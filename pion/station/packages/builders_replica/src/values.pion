@@ -148,7 +148,11 @@ fn u64_from_16(a : Int, b : Int, c : Int, d : Int) -> Int64 {
 }
 
 pub fn fnv64_utf8(text : String) -> Int64 {
-  let bytes = js_json::utf8_bytes(text)
+  fnv64_bytes(js_json::utf8_bytes(text))
+}
+
+/// 64-bit FNV-1a of `bytes` (`fnv64_utf8` of a text whose UTF-8 they are).
+pub fn fnv64_bytes(bytes : Bytes) -> Int64 {
   let mut h = u64_from_16(0xcbf2, 0x9ce4, 0x8422, 0x2325)
   let prime = u64_from_16(0x0000, 0x0100, 0x0000, 0x01b3)
   for i in 0..<bytes.length() {
@@ -648,14 +652,18 @@ pub fn jval_set(o : js_json::JValue, name : String, v : js_json::JValue) -> js_j
   }
 }
 
-/// `o` with each of `pairs` set, as `jval_set` of each in turn gives, in one O(N+M) walk.
+/// `o` with each of `pairs` set, as `jval_set` of each in turn gives, in one O(N+M) walk; `o` itself (the very
+/// value, so what was made of it is known again) when there is nothing to set.
 pub fn jval_set_all(
   o : js_json::JValue,
   pairs : Array[(String, js_json::JValue)],
 ) -> js_json::JValue {
+  if pairs.length() == 0 {
+    return o
+  }
   let entries = match o {
     js_json::JValue::Obj(es) => es
-    _ => if pairs.length() == 0 { return o } else { [] }
+    _ => []
   }
   let n_pairs = pairs.length()
   let at : Map[String, Int] = Map::new()
@@ -691,6 +699,29 @@ pub fn jval_set_all(
     }
   }
   js_json::JValue::Obj(out)
+}
+
+/// `o` with its `name` said as `to` with `v`, where it was (the rest as they are); `o` itself without `name`.
+pub fn jval_renamed(o : js_json::JValue, name : String, to : String, v : js_json::JValue) -> js_json::JValue {
+  let ku = js_json::utf16_units(name)
+  match o {
+    js_json::JValue::Obj(entries) => {
+      let tu = js_json::utf16_units(to)
+      let out : Array[(Array[Int], js_json::JValue)] = []
+      let mut found = false
+      for i in 0..<entries.length() {
+        let (ek, ev) = entries[i]
+        if js_json::units_eq(ek, ku) {
+          out.push((tu, v))
+          found = true
+        } else {
+          out.push((ek, ev))
+        }
+      }
+      if found { js_json::JValue::Obj(out) } else { o }
+    }
+    _ => o
+  }
 }
 
 pub fn jval_without(o : js_json::JValue, name : String) -> js_json::JValue {

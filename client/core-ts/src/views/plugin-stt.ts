@@ -124,11 +124,13 @@ const stateOf = (inner: Inner): SttState => {
 };
 
 const isSttTopic = (topic: Topic): boolean => topic.topic === "sttSession";
+/// A session's topic `{ workspace, station, id }`: `station` "" for one run on this device (`plugin.stt.device.start`,
+/// which only the Pion core runs).
 const topicKey = (topic: Topic): string | null => {
   const ws = topic.workspace;
   const st = topic.station;
   const session = topic.id;
-  return typeof ws === "string" && typeof st === "string" && typeof session === "string" && ws !== "" && st !== "" && !st.includes("/") ? keyOf(`${ws}/${st}`, session) : null;
+  return typeof ws === "string" && typeof st === "string" && typeof session === "string" && ws !== "" && !st.includes("/") ? keyOf(`${ws}/${st}`, session) : null;
 };
 
 /// What a call reads and does, as `install` gives it of the core (tests give their own).

@@ -1522,6 +1522,7 @@ fn rv_run_all_checks(
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
+  passed = passed + rv_check_cloud_evicted(db, client, data_dir, viewer, now_ms)?
   // Refused(503) copy destination sessions pending: s2 not ready in cc_sessions
   match rv_run_sql(db, "UPDATE cc_sessions SET complete = 0 WHERE session = 's2'", []) {
     Ok(_) => ()
@@ -1896,5 +1897,69 @@ fn rv_entry_range_checks(db : sql_db::Db) -> Result[Int, String] {
       None => ()
     }
   }
+  Ok(passed)
+}
+
+/// A thread's summary says `cloudEvicted` while its chat is let go to the cloud archive (`threads.cloud_evicted_at`),
+/// in GET /threads/:id and GET /threads (whose row digest `/changed/threads` compares) alike; left out when on the disk,
+/// and on a store from before the column, read through the `SELECT t.*` fallback.
+fn rv_check_cloud_evicted(
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+  data_dir : String,
+  viewer : base_codec::Json,
+  now_ms : Double,
+) -> Result[Int, String] {
+  let one = fn() -> Result[base_codec::Json, String] {
+    let ask = base_codec::json_obj([
+      ("args", base_codec::json_obj([("viewer", viewer), ("id", base_codec::json_str("50")), ("now", base_codec::json_num(now_ms))])),
+    ])
+    match readops_views::thread_of(db, client, data_dir, "/", ask) {
+      Ok(v) => Ok(v)
+      Err(e) => Err("thread_of(50) failed: " + readops_core::read_error_message(e))
+    }
+  }
+  let listed = fn() -> Result[base_codec::Json, String] {
+    let ask = base_codec::json_obj([("args", base_codec::json_obj([("viewer", viewer), ("now", base_codec::json_num(now_ms))]))])
+    match readops_views::thread_list_of(db, client, data_dir, "/", ask) {
+      Ok(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          if readops_core::js_text(readops_core::json_val_or_null(x, "id")) == "50" {
+            return Ok(x)
+          }
+        }
+        Err("thread_list_of: thread 50 not listed")
+      }
+      Ok(_) => Err("thread_list_of expected array")
+      Err(e) => Err("thread_list_of failed: " + readops_core::read_error_message(e))
+    }
+  }
+  let flag = fn(v : base_codec::Json) -> String {
+    match readops_core::json_val(v, "cloudEvicted") {
+      Some(f) => sql_db::stringify_json(f)
+      None => "absent"
+    }
+  }
+  let mut passed = 0
+  // A store from before the column: read through the fallback, no error, nothing said.
+  rv_assert_eq_str(flag(one()?) + "," + flag(listed()?), "absent,absent", "no cloud_evicted_at column: cloudEvicted left out")?
+  passed = passed + 1
+  rv_run_sql(db, "ALTER TABLE threads ADD COLUMN cloud_evicted_at INTEGER", [])?
+  let on_disk = listed()?
+  rv_assert_eq_str(flag(one()?) + "," + flag(on_disk), "absent,absent", "on the disk: cloudEvicted left out")?
+  passed = passed + 1
+  rv_run_sql(db, "UPDATE threads SET cloud_evicted_at = 12345 WHERE id = 50", [])?
+  let evicted = listed()?
+  rv_assert_eq_str(flag(one()?) + "," + flag(evicted), "true,true", "evicted: cloudEvicted true in /threads/:id and /threads")?
+  passed = passed + 1
+  rv_assert_true(readops_core::digest(on_disk) != readops_core::digest(evicted), "evicted: the row's digest (/changed/threads) changes")?
+  passed = passed + 1
+  rv_run_sql(db, "UPDATE threads SET cloud_evicted_at = NULL WHERE id = 50", [])?
+  let back = listed()?
+  rv_assert_eq_str(flag(one()?) + "," + flag(back), "absent,absent", "back on the disk: cloudEvicted left out")?
+  rv_assert_true(readops_core::digest(on_disk) == readops_core::digest(back), "back on the disk: the row's digest as before")?
+  passed = passed + 2
+  // (as it was: `rv_check_around` adds the column itself)
+  rv_run_sql(db, "ALTER TABLE threads DROP COLUMN cloud_evicted_at", [])?
   Ok(passed)
 }

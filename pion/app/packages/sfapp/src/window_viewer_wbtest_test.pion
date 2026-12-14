@@ -207,7 +207,7 @@ test "大屏: a station's screen and a terminal in a window of their own come ba
     if faults.v.0 != [] { panic("\{mode}: window keys faults") }
     if faults.v.1 { panic("\{mode}: a way back in a window of its own") }
     if faults.v.2 != 1 { panic("\{mode}: \{faults.v.2} 移回主窗口") }
-    if faults.v.3 != sf::bar_key_side + 2.0 { panic("\{mode}: 移回主窗口 not first of the window's own buttons (\{faults.v.3})") }
+    if faults.v.3 != sf::bar_key_side() + 2.0 { panic("\{mode}: 移回主窗口 not first of the window's own buttons (\{faults.v.3})") }
     let pressed = signals::ref_new(false)
     t.in_window(wid, fn() {
       t.move_to(600.0, 300.0)
@@ -250,7 +250,7 @@ test "大屏 on Windows: the whole window's picture in a window of its own has o
     got.v = (docks.length(), before_min, t.window_keys_faults())
   })
   if got.v.0 != 1 { panic("\{got.v.0} 移回主窗口") }
-  if got.v.1 != sf::bar_key_side + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
+  if got.v.1 != sf::bar_key_side() + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
   if got.v.2 != [] { panic("window keys faults") }
   if !wv_has(t, wid, sf::t("web-pages.window.backToMain")) { panic("none") }
   let pressed = signals::ref_new(false)

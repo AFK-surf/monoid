@@ -298,6 +298,18 @@ class CheckAndroidJavaTest(unittest.TestCase):
             with self.assertRaises(MOD.GateError):
                 MOD.check_zero_facebook(out_pion, cfg_pion)
 
+            # (the system's recognizer, which SpeechCapture looks for, is queried; a manifest without it refused)
+            MOD.check_queries(out_pion, cfg_pion)
+            man_path = out_pion / "AndroidManifest.xml"
+            man_text = man_path.read_text(encoding="utf-8")
+            man_path.write_text(man_text.replace('android:name="android.speech.RecognitionService"', 'android:name="x"'), encoding="utf-8")
+            sc = out_pion / "java/dev/mbui/SpeechCapture.java"
+            if not sc.is_file():
+                sc.write_text("package dev.mbui;\nfinal class SpeechCapture { android.speech.SpeechRecognizer r; }\n", encoding="utf-8")
+            with self.assertRaises(MOD.GateError):
+                MOD.check_queries(out_pion, cfg_pion)
+            man_path.write_text(man_text, encoding="utf-8")
+
             # (any other core is refused by android-pion.sh itself: ts and dual are gone)
             for core in ("ts", "dual", "hermes"):
                 with self.assertRaises(MOD.GateError):

@@ -3598,6 +3598,18 @@ export class Views implements Owner {
     return this.#core.data.chatOfThread(station, thread) ?? null;
   }
 
+  /// A listed chat's record by its id on a station, else by its session (none: not listed there): a chat kept read in
+  /// the inbox (views/marks.ts `keptReadItem`), read by key alone.
+  chatOfKey(station: string, id: string): J {
+    const data = this.#core.data;
+    return data.chat(station, id) ?? data.chatOfSession(station, id) ?? null;
+  }
+
+  /// Where a chat of a station is now, as the stations said it went (data.ts `chatNow`), or null where it never went.
+  chatMovedTo(station: string, by: { session: string } | { thread: number }): { station: string; session: string; thread: number | null } | null {
+    return this.#core.data.chatNow(station, by);
+  }
+
   /// The chat an agent's item has: the still.fail chat bound to it, as the station's items say, or its threads do.
   boundThread(station: string, key: string): number | null {
     const data = this.#core.data;

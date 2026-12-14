@@ -16,7 +16,7 @@ import "view"
 fn chat_bar_room(in_pane? : Bool) -> Double {
   let in_pane = match in_pane { Some(v) => v, None => sf::in_pane() }
 
-  sf::wide_bar_h + (if in_pane { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
+  sf::wide_bar_h() + (if in_pane { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
 }
 
 ///|

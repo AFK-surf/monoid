@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -148,7 +149,8 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
   let db2 = match sql_db::Db::create(db_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
   // 2a. Connection 1 holds BEGIN IMMEDIATE write lock -> connection 2 gets busy retry error.
   debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "begin immediate lock")
-  let busy_res = comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2000L)
+  let bridge = host_connects::CommaBridge::new()
+  let busy_res = comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2000L, on_rows=comma_sink(bridge))
   debug_assert(
     match busy_res {
       Err(e) => e.contains("retry the Router request with the same key")
@@ -158,7 +160,7 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
   )
   debug_assert(db.exec("ROLLBACK").is_ok(), "rollback lock")
   // 2b. Connection 2 wins first, then connection 1 writes same key -> both converge on exact same n and 1 message.
-  let (n2, _, oid2) = match comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2001L) {
+  let (n2, _, oid2) = match comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2001L, on_rows=comma_sink(bridge)) {
     Ok(v) => v
     Err(e) => panic(e)
   }
@@ -166,10 +168,11 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
     Some(id) => { let _ = db2.run("UPDATE comma_router_once SET pending=0 WHERE id=?1 AND pending=1", [sql_db::int64_to_json(id)]) }
     None => panic("expected oid2")
   }
-  let (n1, deliv1, _) = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2002L) {
+  let (n1, deliv1, _) = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2002L, on_rows=comma_sink(bridge)) {
     Ok(v) => v
     Err(e) => panic(e)
   }
+  debug_assert(bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[1],\"sessions\":[]}"], "only the committed Router message moved its thread")
   debug_assert(n1 == n2 && !deliv1, "second connection sees committed write and returns same n without re-delivering")
   let msg_cnt = match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND kind='message'", []) {
     Ok(Some(r)) => json_int64_of(sql_db::row_val(r, "n"))
@@ -301,47 +304,57 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
 }
 
 test "comma-stats: production IndexKeeper::notify_peers retry loop retries failed peers only, backs off, and supersedes on new generation" {
+  let tr = PeerNotifyTracker::new()
   let gen_cell = AtomicInt::new(1)
   let delays : Array[Int64] = []
   let sent : Array[String] = []
   let mut roster_calls = 0
   let mut peer_b_fails = true
-  let _ = notify_peers_retry_loop(
+  notify_round(
+    tr,
+    ["ws"],
+    nt_deltas([1], false),
     gen_cell,
     1,
     [100L, 200L],
-    fn() -> Option[Array[String]] {
+    fn(_ws : String) -> Option[Array[String]] {
       roster_calls += 1
       if roster_calls == 1 { None } else { Some(["peer-a", "peer-b"]) }
     },
-    fn(peer : String) -> Bool {
-      sent.push(peer)
-      if peer == "peer-b" && peer_b_fails {
-        peer_b_fails = false
-        false
-      } else {
-        true
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] {
+      let took : Array[Bool] = []
+      for t in targets {
+        sent.push(t.peer)
+        if t.peer == "peer-b" && peer_b_fails { peer_b_fails = false; took.push(false) } else { took.push(true) }
       }
+      took
     },
-    fn(ms : Int64) -> Unit { delays.push(ms) },
+    fn(ms : Int64) -> Bool { delays.push(ms); true },
   )
   // Attempt 0: roster failed -> backoff 100ms; Attempt 1: peer-a ok, peer-b failed -> backoff 200ms; Attempt 2: ONLY peer-b retried!
   debug_assert(roster_calls == 2, "roster looked up until first success, then skipped on partial peer retry")
   debug_assert(delays.length() == 2 && delays[0] == 100L && delays[1] == 200L, "backoff sequence [100, 200]")
   debug_assert(sent.length() == 3 && sent[0] == "peer-a" && sent[1] == "peer-b" && sent[2] == "peer-b", "retry sends ONLY failed peer-b, never re-sends peer-a")
+  debug_assert(tr.owed_by_ws.length() == 0, "every station took it: nothing owed")
 
-  // Generation bump during sleep supersedes pending retry immediately.
+  // Generation bump during sleep supersedes pending retry immediately; the station that did not take it owed it alone.
   let gen2 = AtomicInt::new(5)
   let sent2 : Array[String] = []
-  let _ = notify_peers_retry_loop(
+  notify_round(
+    tr,
+    ["ws"],
+    nt_deltas([1], false),
     gen2,
     5,
     [100L, 200L],
-    fn() -> Option[Array[String]] { Some(["peer-b"]) },
-    fn(peer : String) -> Bool { sent2.push(peer); false },
-    fn(_ms : Int64) -> Unit { let _ = gen2.fetch_add(1) },
+    fn(_ws : String) -> Option[Array[String]] { Some(["peer-a", "peer-b"]) },
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] { let took : Array[Bool] = []; for t in targets { sent2.push(t.peer); took.push(t.peer == "peer-a") }; took },
+    fn(_ms : Int64) -> Bool { let _ = gen2.fetch_add(1); false },
   )
-  debug_assert(sent2.length() == 1, "superseded generation stops retry loop immediately")
+  debug_assert(sent2.length() == 2, "superseded generation stops retry loop immediately")
+  debug_assert(tr.owed("ws", "peer-a") is None && tr.owed("ws", "peer-b") is Some(_), "only peer-b owed")
 }
 
 test "comma-models: default-model profile registers runtime with empty list, honors profile_status checks, and excludes disabledModels" {

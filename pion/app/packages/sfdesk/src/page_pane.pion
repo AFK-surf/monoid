@@ -58,7 +58,7 @@ fn pane_gate_node(g : view::View, src : sfbase::Source) -> Unit {
     p.show(fn() { ui::window_inset() }, fn(t) {
       t
       .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-      .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
       .presses(.Is(true))
       .moves_window(.Is(true))
       |> ignore
@@ -448,7 +448,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(a, core, here, _stint, frame, width) {
-      sfpages::stations_overview_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+      sfpages::stations_overview_node(a, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     .Setting(.Hub) =>
     made("hub", fn(a, core, here, _stint, frame, width) {
@@ -629,7 +629,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
               b.show(fn() { ui::window_inset() }, fn(t) {
                 t
                 .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-                .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+                .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
                 .presses(.Is(true))
                 .moves_window(.Is(true))
                 |> ignore
@@ -797,7 +797,7 @@ fn pane_made_host(p : view::View, src : sfbase::Source, k : Int) -> Unit {
   p.show(fn() { ui::window_inset() }, fn(t) {
     t
     .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-    .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+    .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
     .presses(.Is(true))
     .moves_window(.Is(true))
     |> ignore
@@ -848,7 +848,7 @@ fn pane_chat_narrower(src : sfbase::Source, n : view::View, serial : Int) -> sfb
       let way = side_way(key)
       way.said()
       let t = n.drawn_while(fn(at) { way.goes_at(at) })
-      (t != dmath::inf() && way.goes_at(t)) || side_setting_off(key, side_drawn_open(src, r, key))
+      (t != dmath::inf() && way.goes_at(t)) || side_setting_off(key, side_drawn_open(src, r))
     }
     Some((.NewChat, _)) => true
     _ => false

@@ -335,7 +335,7 @@ test "b6c2a syncing [1], [2], [3]: reports syncing through tally and remaining c
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads?archived=0" {
+      if path == "/threads?archived=0&page=" {
         release_threads[0] = Some(fn() -> Unit {
           let t7 = b6c2a_cor_thread_summary_json(7, 5, 5, 0)
           let t8 = b6c2a_cor_thread_summary_json(8, 5, 5, 0)

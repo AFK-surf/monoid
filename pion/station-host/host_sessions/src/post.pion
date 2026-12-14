@@ -696,7 +696,9 @@ fn post_state_core(
     Ok(s) => {
       // What was said, told to the devices that see its thread as the store wrote it (store.ts `addEntries`' thread
       // change: events.ts tells it `thread` with its entries at once).
-      if posted.length() > 0 {
+      if posted.length() == 0 {
+        if let Some(owner) = owner_opt { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }
+      } else {
         match owner_opt {
           Some(owner) => match owner.told { Some(tell) => tell(posted); None => () }
           // (off the actor: told by it once it has the state written, `StateWriteRetryJob`)

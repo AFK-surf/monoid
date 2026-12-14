@@ -201,7 +201,7 @@ export function normalizeHubUrl(raw: string): string | null {
 
 /// Whether a station request must stay on direct iroh rather than going through the Hub.
 export function isClientHubIrohOnly(head: RequestHead): boolean {
-  return hubIrohOnlyPath(head.path) || head.headers.some(([key]) => {
+  return hubIrohOnlyPath(head.path, head.method) || head.headers.some(([key]) => {
     const name = key.toLowerCase();
     return name === BULK || name === BULK_LANE;
   });

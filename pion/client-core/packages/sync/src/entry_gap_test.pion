@@ -616,9 +616,9 @@ test "entry gap foreground pages use the numbers hook while grouped and single h
     core.history_keep_suffix(entry_span_key(st, 7), suffix, false)
     let mut count = 0
     let previous = core.events.on_entry_numbers
-    core.events.on_entry_numbers = fn(before, after, numbers) -> Unit {
+    core.events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
       count += numbers.length()
-      previous(before, after, numbers)
+      previous(before, after, numbers, removed)
     }
     let read = TRead::Range(152, 201, false)
     let body = dk_parse(nc_page(152, 201, 1000))

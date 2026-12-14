@@ -200,6 +200,38 @@ pub fn history_thread_last_read(db : sql::Sql, st : String, thread : Int) -> Opt
   }
 }
 
+/// Whether a thread's summary says its chat is let go to the station's cloud archive (`"cloudEvicted": true`, kept in
+/// `thread.json` as the station said it, gone as a summary without it is put): `t.json` looked into only where it names
+/// the key, so a thread that does not costs no JSON parse (`sessions-threads.ts` `CLOUD_EVICTED`, byte for byte). A
+/// thread not held is not (`t.json` NULL).
+pub let HISTORY_CLOUD_EVICTED : String = "CASE WHEN instr(t.json, '\"cloudEvicted\"') > 0 AND json_type(t.json, '$.cloudEvicted') = 'true' THEN 1 ELSE 0 END"
+
+/// `history_thread_last_read` with whether the thread is let go to the cloud archive (`HISTORY_CLOUD_EVICTED`): what the
+/// history holds of a thread it plans by (`sync`'s `thread_position_read`). A missing thread gives Some((0, false)).
+pub fn history_thread_position_read(db : sql::Sql, st : String, thread : Int) -> Option[(Int, Bool)] {
+  let q = "SELECT COALESCE(t.last, 0), " + HISTORY_CLOUD_EVICTED + " FROM thread AS t WHERE t.station = ? AND t.id = ?"
+  match row_typed(db, q, [sql::SqlParam::Text(st), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, Bool) {
+    (r.col_int(0), r.col_int(1) == 1)
+  }) {
+    sql::SqlResult::Ok(found) => Some(found.unwrap_or((0, false)))
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// Whether a thread is let go to the cloud archive (`HISTORY_CLOUD_EVICTED`; `threadCloudEvicted`): its key alone looked
+/// up, false where it is not held.
+pub fn thread_cloud_evicted(db : sql::Sql, st : String, thread : Int) -> sql::SqlResult[Bool] {
+  match row_typed(db, sql_thread_cloud_evicted(), [sql::SqlParam::Text(st), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> Bool { r.col_int(0) == 1 }) {
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(false))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// `thread_cloud_evicted`'s statement (`sessions-threads.ts` `THREAD_CLOUD_EVICTED`, byte for byte).
+pub fn sql_thread_cloud_evicted() -> String {
+  "SELECT " + HISTORY_CLOUD_EVICTED + " FROM thread AS t WHERE t.station = ? AND t.id = ?"
+}
+
 /// The numbers held of a thread's entries, in order (`logNumbers` of `entry`).
 pub fn history_entry_numbers(db : sql::Sql, st : String, thread : Int) -> Array[Int] {
   hr_ints(db, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n", [base_codec::json_str(st), base_codec::json_int(thread)])
@@ -212,6 +244,9 @@ pub struct EntryFillSummary {
   pub cnt : Int
   pub min_n : Int
   pub max_n : Int
+  /// Its chat let go to the station's cloud archive (`HISTORY_CLOUD_EVICTED`): the history leaves it there, read only as
+  /// it is opened.
+  pub cloud_evicted : Bool
 }
 
 fn history_ids_json(ids : Array[Int]) -> String {
@@ -220,12 +255,15 @@ fn history_ids_json(ids : Array[Int]) -> String {
   base_codec::json_stringify(base_codec::json_arr(arr))
 }
 
-/// Read the latest thread positions in input order, including repeated and missing IDs.
-pub fn history_threads_last_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sql::SqlResult[Array[(Int, Int)]] {
-  let out : Array[(Int, Int)] = []
+/// Read the latest thread positions in input order, including repeated and missing IDs, each with whether its chat is
+/// let go to the cloud archive (`HISTORY_CLOUD_EVICTED`, on the row its key already found).
+pub fn history_threads_last_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sql::SqlResult[Array[(Int, Int, Bool)]] {
+  let out : Array[(Int, Int, Bool)] = []
   if ids.length() == 0 { return sql::SqlResult::Ok(out) }
-  let q = "SELECT k.value, COALESCE(t.last, 0) FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid"
-  rows_typed(db, q, [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) })
+  let q = "SELECT k.value, COALESCE(t.last, 0), " + HISTORY_CLOUD_EVICTED + " FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid"
+  rows_typed(db, q, [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> (Int, Int, Bool) {
+    (r.col_int(0), r.col_int(1), r.col_int(2) == 1)
+  })
 }
 
 /// The most entries a thread may hold, numbered from 0 up, for `history_entries_batch` to count them (`Q1_bounded`): past
@@ -234,11 +272,14 @@ pub let HISTORY_COUNTED_MOST : Int = 512
 
 /// `history_entries_batch`'s statement: each thread's `thread.last`, how many of its entries are held where it is small
 /// (`cnt`, -1 where `max_n > 512` or `min_n < 0`), and its lowest and highest held, each evaluated once per input id via
-/// a materialized CTE (`entry_n` for `entry`, `sqlite_autoindex_thread_1` for `thread`, zero temp B-tree).
+/// a materialized CTE (`entry_n` for `entry`, `sqlite_autoindex_thread_1` for `thread`, zero temp B-tree); a thread
+/// holding none or one number (`lo = hi`, the key unique) is counted without a third look; and whether its chat is let go
+/// to the cloud archive (`HISTORY_CLOUD_EVICTED`, of the row its key already found: no look more) (`ENTRIES_FILL_BATCH`,
+/// byte for byte).
 pub fn sql_history_entries_batch() -> String {
   let lo = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)"
   let hi = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)"
-  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN COALESCE(s.lo, 0) >= 0 AND COALESCE(s.hi, 0) <= 512 THEN (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, " + lo + " AS lo, " + hi + " AS hi, " + HISTORY_CLOUD_EVICTED + " AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.lo IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN CASE WHEN s.lo = s.hi THEN 1 ELSE (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) END ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s"
 }
 
 /// Batch summary of `ids`'s `thread.last` and held `entry` span (`cnt`, `min_n`, `max_n`), preserving input order
@@ -251,7 +292,7 @@ pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sq
     return sql::SqlResult::Ok([])
   }
   rows_typed(db, sql_history_entries_batch(), [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> EntryFillSummary {
-    EntryFillSummary::{ id: r.col_int(0), last: r.col_int(1), cnt: r.col_int(2), min_n: r.col_int(3), max_n: r.col_int(4) }
+    EntryFillSummary::{ id: r.col_int(0), last: r.col_int(1), cnt: r.col_int(2), min_n: r.col_int(3), max_n: r.col_int(4), cloud_evicted: r.col_int(5) == 1 }
   })
 }
 

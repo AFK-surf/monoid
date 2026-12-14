@@ -220,6 +220,7 @@ class CommaAccounts implements AccountSessions {
     this.#listeners.push(listener);
   }
   setTracer(): void {}
+  noteWake(): void {}
   refreshing(): number {
     return 0;
   }

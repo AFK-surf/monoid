@@ -290,8 +290,8 @@ pub(crate) fn run_sync(op: &str, a: &Value) -> Result<Option<Value>, String> {
             return Err("length is 1 to 64".into());
         }
         let mut out = vec![0u8; length as usize];
-        ring::pbkdf2::derive(
-            ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        aws_lc_rs::pbkdf2::derive(
+            aws_lc_rs::pbkdf2::PBKDF2_HMAC_SHA256,
             std::num::NonZeroU32::new(iterations as u32).expect("checked above"),
             &salt,
             &password,
@@ -312,7 +312,7 @@ pub(crate) fn run_sync(op: &str, a: &Value) -> Result<Option<Value>, String> {
 /// - `crypto.chachaSeal` {key, nonce, aad, plain} -> ciphertext ‖ 16-byte tag; `crypto.chachaOpen` {key, nonce, aad,
 ///   sealed} -> what it held, null where it does not open (ChaCha20-Poly1305, RFC 8439)
 pub(crate) fn vault_crypto(op: &str, a: &Value) -> Result<Option<Value>, String> {
-    use ring::{aead, digest, hkdf, hmac};
+    use aws_lc_rs::{aead, digest, hkdf, hmac};
     let bytes = |k: &str| -> Result<Vec<u8>, String> { hex::decode(str_of(a, k)?).map_err(|e| format!("{k}: {e}")) };
     let fixed = |k: &str| -> Result<[u8; 32], String> { bytes(k)?.try_into().map_err(|_| format!("{k} is not 32 bytes")) };
     let aead_key = |k: &[u8; 32]| aead::LessSafeKey::new(aead::UnboundKey::new(&aead::CHACHA20_POLY1305, k).expect("32 bytes"));

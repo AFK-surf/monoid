@@ -86,6 +86,8 @@ struct ProfileLogins {
   mut pool_write_fails : Int64
   // One-shot hook run after a write of the ended ones (tests: role change while persisting an end).
   mut pool_on_write : Option[() -> Unit]
+  // Auto-update hold kept while any profile or pool sign-in is under way.
+  mut update_hold : Option[host_runtime::UpdateHold]
 }
 
 fn open_profile_logins(
@@ -118,6 +120,37 @@ fn open_profile_logins(
     pool_seen_left: 0L,
     pool_write_fails: 0L,
     pool_on_write: None,
+    update_hold: None,
+  }
+}
+
+fn ProfileLogins::has_active_login(self : ProfileLogins) -> Bool {
+  match self.pool_login {
+    Some(e) if e.ended.is_none() => return true
+    _ => ()
+  }
+  for id in self.pending.keys() {
+    let p = self.pending[id]
+    if is_active_login_state(p.state) || (p.fresh && p.state == "done" && p.created.is_none() && p.create_error.is_none()) {
+      return true
+    }
+  }
+  false
+}
+
+fn ProfileLogins::sync_update_hold(self : ProfileLogins) -> Unit {
+  if self.has_active_login() {
+    if self.update_hold.is_none() {
+      self.update_hold = Some(host_runtime::UpdateHold::acquire())
+    }
+  } else {
+    match self.update_hold {
+      Some(h) => {
+        self.update_hold = None
+        h.release()
+      }
+      None => ()
+    }
   }
 }
 
@@ -519,6 +552,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       }
       self.pending.set(id, p)
       self.events.set(ev_id, id)
+      self.sync_update_hold()
       reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("job", profile_login_job_json(p))])))
     }
   }
@@ -558,6 +592,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
   self.close_page(p,if p.fresh { "" } else { p.home })
   self.kill_and_finalize_pty(p, station_sys::SIG_KILL, false)
   if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
+  self.sync_update_hold()
   reply(200, "{\"ok\":true}")
 }
 
@@ -777,6 +812,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
     changed = true
   }
   self.tick_interactive_polls(now)
+  self.sync_update_hold()
   (changed, signed_in)
 }
 
@@ -903,6 +939,7 @@ fn ProfileLogins::on_sys_with(
           p.error = Some(err_msg)
           self.close_page(p, if p.fresh { "" } else { p.home })
           if p.fresh && p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
+          self.sync_update_hold()
           return (true, true, None)
         }
         None => ()
@@ -939,6 +976,7 @@ fn ProfileLogins::on_sys_with(
       changed = true
     }
   }
+  self.sync_update_hold()
   (true, changed, signed_in)
 }
 
@@ -956,6 +994,8 @@ fn ProfileLogins::close(self : ProfileLogins) -> Unit {
   self.pending.clear()
   self.interactive.clear()
   self.events.clear()
+  self.pool_login = None
+  self.sync_update_hold()
 }
 
 test "Claude OAuth code checks ignore URL fragments" {

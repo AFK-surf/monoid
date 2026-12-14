@@ -637,7 +637,8 @@ fn report_bar_tick() -> Unit {
 }
 
 ///|
-/// Reports cumulative `codec::parse_json` ms since the active Android `bar_switch` began to `BarTiming.java`.
+/// Reports cumulative ms parsing the core's JSON (`core::decode_ms_total`, JSON parsed alone: a bus frame's read is
+/// `core::bus_decode_ms_total`'s) since the active Android `bar_switch` began to `BarTiming.java`.
 fn android_tell_bar_decode() -> Unit {
   if android_bar_decode_start.v >= 0.0 {
     let d = core::decode_ms_total() - android_bar_decode_start.v

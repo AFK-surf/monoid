@@ -588,6 +588,9 @@ pub let keys_searching : String = " search"
 // origin: local_station.mbt:49:1:55:74
 let local_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
 
+// local_station.pion local_station_parsed: the host's words last parsed and what they parsed to
+let local_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
+
 // local_station.pion local_enroll_failed: what the cloud said refusing this machine's token, "" none
 let local_enroll_error : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 
@@ -802,7 +805,7 @@ let new_profiles : collections::OrderedMap[String, NewProfile] = collections::or
 pub let profile_forms : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: rigs_fixture.mbt:29:1:29:29
-let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false }
+let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [] }
 
 // origin: run_more.mbt:10:1:59:74
 let machine_sessions : sf::LiveMap[String, Array[codec::Json]] = sf::LiveMap::new()
@@ -1029,7 +1032,7 @@ fn first_make_line() -> ui::Style {
 
 // station_add.pion relay_card_node: the desktop app offered on a card of its own, over what else adds the first one
 fn relay_card() -> ui::Style {
-  css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")
+  style_kept("relay_card", fn() { sf::comma_card_style(css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")) })
 }
 
 // station_add.pion relay_card_node: its buttons along a line, under its words

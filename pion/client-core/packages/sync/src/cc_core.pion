@@ -158,6 +158,8 @@ pub struct ClientCore {
   limited_gate : LimitGate
   lock_limited_gate : LimitGate
   mut on_limited_workspace : Option[(String) -> Unit]
+  mut on_limited_me : Option[() -> Unit]
+  mut on_me_reconcile_needed : Option[() -> Unit]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
@@ -679,6 +681,8 @@ pub fn ClientCore::new(
     limited_gate: LimitGate::new(),
     lock_limited_gate: LimitGate::new(),
     on_limited_workspace: None,
+    on_limited_me: None,
+    on_me_reconcile_needed: None,
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),

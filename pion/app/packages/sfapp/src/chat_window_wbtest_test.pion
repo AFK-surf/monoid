@@ -23,7 +23,8 @@ import "utf16"
 /// The made-up core of a long chat: its window into 200 messages (`first` to `last`), what it was asked in order
 /// (`asked`: `window <rows>`, `sub`, `older`, `around <seq>`, `newer`), its answers held till the next frame (`held`),
 /// where it opens as the core does: about its first unread (`unread`, 0 none) whatever it was told, else at its end
-/// with as many as it was told (50 untold); what waits to be decided in it (`asks`, their seqs).
+/// with as many as it was told (50 untold); what waits to be decided in it (`asks`, their seqs); its last the viewer's
+/// own (`mine_last`: 0 not, 1 its agents yet to take it, 2 taken, its time said).
 struct LongChat {
   first : signals::Signal[Int]
   last : signals::Signal[Int]
@@ -33,6 +34,7 @@ struct LongChat {
   asks : Array[Int]
   notices : Bool
   pieced : Array[Int]
+  mine_last : Int
 }
 
 ///|
@@ -92,6 +94,14 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
       m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md), ("openedChat", codec::Json::True)])))
     }
     m.set("joined", (if (n > first && (l.notices || n % 4 != 1)) { codec::Json::True } else { codec::Json::False }))
+    if l.mine_last > 0 && n == long_count {
+      m.set("mine", codec::Json::True)
+      m.set("authorKind", codec::Json::String("person"))
+      m.set("author", codec::Json::String("lin@example.com"))
+      m.set("joined", codec::Json::False)
+      m.set("waiting", if l.mine_last == 1 { codec::Json::True } else { codec::Json::False })
+      m.set("time", sffixture::ago("刚刚", "10/19 06:40:00"))
+    }
     for k in ["said", "attachments", "card", "options", "quotes"] {
       m.remove(k)
     }
@@ -216,7 +226,7 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
 
 ///|
 /// A long chat that opens at its end (`unread`: about that message, unread), its asks.
-fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array[Int]) -> LongChat {
+fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array[Int], mine_last? : Int) -> LongChat {
   let unread = match unread { Some(v) => v, None => 0 }
   let asks = match asks { Some(v) => v, None => [] }
   let notices = match notices { Some(v) => v, None => false }
@@ -232,6 +242,7 @@ fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array
     asks: asks,
     notices: notices,
     pieced: pieced,
+    mine_last: mine_last.unwrap_or(0),
   }
 }
 
@@ -833,5 +844,74 @@ test "a chat's page made as nodes gone to a message before its told window, 小�
     if !(l.asked.contains("around 20")) { panic("assertion failed at chat_window_wbtest.mbt:773: \{name}: \{ui::list_text(l.asked)}") }
     if !(!collections::arr_iter(l.asked).any(fn(a) { a.starts_with("older") })) { panic("assertion failed at chat_window_wbtest.mbt:774: \{name}: \{ui::list_text(l.asked)}") }
     if !(long_drawn(t, 20, h)) { panic("assertion failed at chat_window_wbtest.mbt:775: \{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
+  }
+}
+
+///|
+test "comma look: the bell to what waits past a phone's screen stands clear of what is said under the viewer's last message, at 1 and 1.3" {
+  for scale in [1.0, 1.3] {
+    for mine_last in [1, 2] {
+      let l = long_chat(asks=[20], mine_last=mine_last)
+      new_run()
+      // (made once the Tester's env is in: MBUI_LOOK is read as a fixture is made)
+      let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() {
+        match kept.v {
+          Some(s) => s
+          Option::None => {
+            let s = long_source(l)
+            sfbase::open_chat(long_ref)
+            kept.v = Some(s)
+            s
+          }
+        }
+      }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, env=[("MBUI_LOOK", "comma")], begun=fn() {
+        sfbase::window_tall.v = 844.0
+      }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+      t.set_font_scale(scale)
+      let bell = sf::t("web-main.chat.asks.go")
+      long_run(t, l, long_opened_ms)
+      let at = "words at \{scale}, " + (if mine_last == 1 { "waiting" } else { "its time" })
+      let fail = fn(s : String) {
+        sf::set_comma_look(false)
+        panic(at + ": " + s)
+      }
+      if !sf::comma_look_now() {
+        fail("not drawn in Comma's look")
+      }
+      // (the composer focused, opened up as it is to be written in)
+      t.tap_text("发消息")
+      long_run(t, l, ui::move_most_ms)
+      let said = if mine_last == 1 { sf::t("web-main.chat.waitingAgent") } else { "刚刚" }
+      let mut said_r : Option[(Double, Double, Double, Double)] = Option::None
+      for x in t.words() {
+        if x.0 == said && x.5 > 0.99 {
+          said_r = Some((x.1, x.2, x.3, x.4))
+        }
+      }
+      let b = match t.try_get(.Button, label=bell) {
+        Ok(n) => n.rect
+        Err(e) => {
+          fail("the bell not shown: " + e)
+          (0.0, 0.0, 0.0, 0.0)
+        }
+      }
+      match said_r {
+        Some(r) =>
+        if r.1 + r.3 > b.1 + 0.01 && r.1 < b.1 + b.3 && r.0 + r.2 > b.0 && r.0 < b.0 + b.2 {
+          fail("\{said} at \{r.0},\{r.1} \{r.2}x\{r.3} under the bell at \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+        Option::None => fail("\{said} not seen")
+      }
+      t.click(.Button, label=bell)
+      for _ in 0..<6 {
+        long_run(t, l, ui::move_most_ms)
+      }
+      if !(l.first.get() <= 20) {
+        fail("the bell pressed went nowhere: " + ui::list_text(l.asked))
+      }
+      sf::set_comma_look(false)
+    }
   }
 }

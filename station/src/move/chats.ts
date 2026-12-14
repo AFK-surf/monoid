@@ -57,6 +57,9 @@ export type ChatsDeps = {
   sizes?: { seen(id: string, sessions: { key: string; stamp: string }[]): void; read(): void; historyOf?(keys: string[], fresh?: boolean): Promise<number | null> };
   /// What a chat's history may weigh before a move asked to asks (`HISTORY_ASK_BYTES`; a test's less).
   historyAskBytes?: () => number;
+  /// Whether profile `pid` is currently configured, enabled, and allowed in `ws` on this station (used by `stillNeeds`
+  /// to ensure a stopped chat only self-heals when its current active account(s) are locally usable).
+  profilePresent?: (pid: string, ws?: string) => boolean;
 };
 
 /// What a chat's runtimes ran by may weigh before a move asked to (station_move's `askHistory`) is refused until the
@@ -232,6 +235,35 @@ export function chatsModule(d: ChatsDeps): Module {
       const keys = keysOf(item);
       for (const k of keys) d.hub.releaseChat(k);
       d.jobs.startKept(keys);
+    },
+    stillNeeds(item, waitsFor, ws) {
+      if (waitsFor.module !== "accounts") return true;
+      const keys = keysOf(item);
+      const live = keys.filter((k) => {
+        const row = d.store.getSession(k);
+        return row !== null && d.store.handedTo(k) === null;
+      });
+      if (live.length === 0) return true;
+      const accounts = d.handover.accountsOf(live);
+      const left = new Set(d.handover.pastLeft(accounts, live));
+      const active = [...accounts.entries()].filter(([pid]) => !left.has(pid));
+      if (active.length === 0) return true;
+      let ownPid: string | null = null;
+      if (waitsFor.id.startsWith("own:")) {
+        const body = waitsFor.id.slice(4);
+        const at = body.lastIndexOf("@");
+        ownPid = at > 0 ? body.slice(0, at) : body;
+      }
+      for (const [pid, a] of active) {
+        if (accountItemId(pid, a) === waitsFor.id) return true;
+        if (ownPid !== null && ownPid !== "" && pid === ownPid) return true;
+      }
+      if (d.profilePresent !== undefined) {
+        for (const [pid] of active) {
+          if (!d.profilePresent(pid, ws)) return true;
+        }
+      }
+      return false;
     },
   };
 }

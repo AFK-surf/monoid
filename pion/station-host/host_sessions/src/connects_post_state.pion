@@ -246,6 +246,7 @@ fn notify_connect_post_committed(
   done_rep~ : Option[(host_http::Pending, host_http::Reply)] = None,
 ) -> Unit {
   if job.turn_id == "" {
+    job.comma_bridge.nudge_rows([comma_session_row(job.session)])
     match done_rep {
       Some((done, rep)) => { let _ = done.send(rep) }
       None => ()

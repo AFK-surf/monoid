@@ -65,22 +65,29 @@ fn for_each_rig_peer(peers : Array[base_codec::Json], self_id : String, ids : Ar
   }
 }
 
-fn rig_snapshot(devices : host_devices::DevicesService, ws : String, self_id : String, method : String) -> Option[Array[(String,base_codec::Json)]] {
+// What this rig tells a station of itself (rig/module.ts `#tell`): how it is (its own `rig.describe`), with how busy
+// its machine is as the sampler last said it (`load`, none before its first sample: `PlaneInbox::host_load_said`).
+fn rig_snapshot(devices : host_devices::DevicesService, plane : host_mesh::PlaneInbox, ws : String, self_id : String, method : String) -> Option[Array[(String,base_codec::Json)]] {
   let raw = match devices.handle_rig_peer_rpc(ws,self_id,"{\"method\":\"rig.describe\"}",true) {
     Ok(value) => value
     Err(_) => return None
   }
+  rig_snapshot_of(raw,ws,method,plane.host_load_said())
+}
+
+fn rig_snapshot_of(raw : String, ws : String, method : String, load : Option[base_codec::Json]) -> Option[Array[(String,base_codec::Json)]] {
   let fields = match base_codec::json_parse(raw) { Ok(base_codec::Json::Obj(fs)) => fs; _ => return None }
   if base_codec::json_obj_get(fields,"boot").is_none() { return None }
   base_codec::json_obj_set(fields,"method",base_codec::json_str(method))
   base_codec::json_obj_set(fields,"workspace",base_codec::json_str(ws))
+  match load { Some(l) => base_codec::json_obj_set(fields,"load",l); None => () }
   Some(fields)
 }
 
 fn announce_rig_from_cloud(w : World, data : String, devices : host_devices::DevicesService, plane : host_mesh::PlaneInbox) -> Unit {
   let (self_id,targets) = match rig_peer_targets(w,data) { Some(pair) => pair; None => return }
   for ws in targets.keys() {
-    match rig_snapshot(devices,ws,self_id,"rig.hello") {
+    match rig_snapshot(devices,plane,ws,self_id,"rig.hello") {
       Some(fields) => {
         let request = base_codec::json_obj(fields)
         for peer in targets[ws] {
@@ -182,7 +189,7 @@ fn watch_rig_changes(w : World, data : String, devices : host_devices::DevicesSe
           let _ = pending.remove(key)
         }
         None if now >= tell.due => {
-          match rig_snapshot(devices,tell.workspace,self_id,"rig.changed") {
+          match rig_snapshot(devices,plane,tell.workspace,self_id,"rig.changed") {
             Some(fields) => {
               match tell.ended { Some(j) => base_codec::json_obj_set(fields,"ended",j); None => () }
               let queue = host_mesh::ReplyQueue::new(1)

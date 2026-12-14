@@ -49,7 +49,7 @@ fn tus_apply(rows : Int, gone : Int) -> Unit {
   let body = base_codec::json_stringify(base_codec::json_arr(tl_rows(rows, false))).to_bytes()
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   // The reply's own turn unlists at most one slice.
   fs.reply(200, [], body)
   let first = tus_unlisted(core)
@@ -109,7 +109,7 @@ test "thread unlist slices: a short list over a few threads unlists them in its 
   tus_seed_gone(core, THREAD_UNLIST_SLICE)
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(5, false))).to_bytes())
   let applies = [0]
   let _ = rt.run_ready_while(fn() -> Bool {
@@ -142,7 +142,7 @@ test "thread unlist slices: a thread written between slices is never unlisted an
     results.push((ok, retry))
   })
   let _ = rt.run_ready()
-  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0", "GET /threads in flight")
+  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0&page=", "GET /threads in flight")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(5, false))).to_bytes())
   let _ = rt.run_ready_while(fn() -> Bool { tus_unlisted(core) == 0 })
   hrb_must(tus_unlisted(core) == THREAD_UNLIST_SLICE && results.length() == 0, "first slice only")
@@ -187,6 +187,7 @@ fn tus_state(
     writable: fn() -> Bool { true },
     finish: fn(ok : Bool, retry : Bool) -> Unit { results.push((ok, retry)) },
     finalize: fn() -> Unit { finalized[0] = true },
+    cursor: None,
   }
 }
 
@@ -262,7 +263,7 @@ test "thread unlist slices: a list read whole again between slices stops them un
   tus_seed_gone(core, gone)
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(THREAD_APPLY_SLICE_ROWS + 8, false))).to_bytes())
   // Through the row slices and the first unlist slice, then the link's turn moves on.
   let unlisting = [0]

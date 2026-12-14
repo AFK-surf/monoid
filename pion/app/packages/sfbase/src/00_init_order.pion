@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "kit"
@@ -4223,6 +4224,10 @@ let workspace_stations_known : collections::OrderedMap[String, Int] = collection
 // origin: model.mbt:806:5:39:58
 pub let machine_here : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
+// model.pion this_machine: the host's words last asked while none was known, and the station they said ("" none)
+// monoid-process-global: what the host says of this machine's station is the process's, the same in every window
+let machine_said : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
+
 // origin: notices.mbt:58:5:41:53
 pub let notice_host : signals::Ref[NoticeHost] = signals::ref_new(host_notices())
 
@@ -5053,42 +5058,15 @@ pub let chats_scale_seen : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
 // origin: rows.mbt:416:1:39:39
 // origin-probes: mbt_idx_probe=444:20;mbt_val_probe=434:31,444:24;mbt_val_set_probe=439:19,445:8
-let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", fn(v, was) {
-  let jsons : Array[codec::Json] = []
-  let buckets = if settings::field(Some(v), "groups") is Some(codec::Json::Array(_)) {
-    settings::items(Some(v), "groups")
-  } else {
-    settings::items(Some(v), "days")
-  }
-  for d in buckets {
-    for j in settings::items(Some(d), "items") {
-      jsons.push(j)
-    }
-  }
-  let read = made_again(jsons, match was {
-    Some(w) => w.read
-    // (a list asked anew (another of a workspace's lists, a workspace switched to): its rows as the list read before
-    // had them, the same JSON where the core's delta kept them, taken as they were made)
-    // (a list asked anew (another of a workspace's lists, a workspace switched to): its rows as the list read before
-    // had them, the same JSON where the core's delta kept them, taken as they were made)
-    Option::None => chats_read_last.v
-  }, chat_row_key, chat_item)
-  chats_read_last.v = read
-  chats_scale_seen.v = (settings::items(Some(v), "stations").length(), jsons.length() + settings::number(Some(v), "more").to_int())
-  // (each row's JSON to what was made of it, in the order the days hold them; as its station's state makes it)
-  let stations = stations_said(v)
-  let at = signals::ref_new(0)
-  let view = chats_view_by(v, fn(_) {
-    let item = read[at.v].1
-    at.v += 1
-    if stations.is_empty() {
-      item
-    } else {
-      station_on(item, collections::ordered_map_get_mapkey(stations, item.station))
-    }
-  })
-  ChatsRead::{ view: view, read: read }
-})
+let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", chats_read_work)
+
+/// The rows chats_read made last of a list handed typed, of whichever list: what a list asked anew is made from.
+// monoid-process-global: rows made of the core's rows, the same whichever window reads them (as chats_read_last)
+let chats_typed_last : signals::Ref[Array[(core_bus::TypedChatItem, ChatItem)]] = signals::ref_new([])
+
+/// The typed view a `chats` value came with (the app's host: `core::typed_of`); none where no host hands any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_) { Option::None })
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")
@@ -5489,6 +5467,11 @@ let init_app_frame : Unit = {
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
   ui::on_message("native:watch.state", fn(json, _) { live_watch_said(json) })
+  // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
+  // own and posts only a change): what it says now heard, so every page that shows it reads it anew
+  ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
+  // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
+  ui::on_message("speech", speech_heard)
 }
 
 // origin: source_owner.mbt:32:1:61:73
@@ -6513,6 +6496,8 @@ let words_keys : String =
 "web-main.attention.archive\u{1e}" +
 "web-main.attention.clear\u{1e}" +
 "web-main.attention.clearNote\u{1e}" +
+"web-main.attention.clearRead\u{1e}" +
+"web-main.attention.clearReadN\u{1e}" +
 "web-main.attention.dismiss\u{1e}" +
 "web-main.attention.dismissAlert\u{1e}" +
 "web-main.attention.dismissCard\u{1e}" +
@@ -6538,6 +6523,8 @@ let words_keys : String =
 "web-main.attention.read\u{1e}" +
 "web-main.attention.readAll\u{1e}" +
 "web-main.attention.readAllN\u{1e}" +
+"web-main.attention.readMark\u{1e}" +
+"web-main.attention.remove\u{1e}" +
 "web-main.attention.rest\u{1e}" +
 "web-main.attention.rest.hour1\u{1e}" +
 "web-main.attention.rest.hour3\u{1e}" +
@@ -6757,6 +6744,17 @@ let words_keys : String =
 "web-main.composer.retryPaste\u{1e}" +
 "web-main.composer.retryUpload\u{1e}" +
 "web-main.composer.send\u{1e}" +
+"web-main.composer.speech.cancel\u{1e}" +
+"web-main.composer.speech.deniedHint\u{1e}" +
+"web-main.composer.speech.done\u{1e}" +
+"web-main.composer.speech.failed\u{1e}" +
+"web-main.composer.speech.finishing\u{1e}" +
+"web-main.composer.speech.label\u{1e}" +
+"web-main.composer.speech.noDictation\u{1e}" +
+"web-main.composer.speech.releaseCancel\u{1e}" +
+"web-main.composer.speech.settings\u{1e}" +
+"web-main.composer.speech.unavailable\u{1e}" +
+"web-main.composer.speech.unconfigured\u{1e}" +
 "web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismiss\u{1e}" +
@@ -8924,6 +8922,14 @@ let words_keys : String =
 "web-pages.plugins.section.builtin\u{1e}" +
 "web-pages.plugins.section.workspace\u{1e}" +
 "web-pages.plugins.sectionVault\u{1e}" +
+"web-pages.plugins.speechDictation.enableLabel\u{1e}" +
+"web-pages.plugins.speechDictation.lead\u{1e}" +
+"web-pages.plugins.speechDictation.name\u{1e}" +
+"web-pages.plugins.speechDictation.note\u{1e}" +
+"web-pages.plugins.speechDictation.off\u{1e}" +
+"web-pages.plugins.speechDictation.on\u{1e}" +
+"web-pages.plugins.speechDictation.summary\u{1e}" +
+"web-pages.plugins.speechDictation.unavailable\u{1e}" +
 "web-pages.plugins.state.disconnected\u{1e}" +
 "web-pages.plugins.state.locked\u{1e}" +
 "web-pages.plugins.state.off\u{1e}" +
@@ -9001,6 +9007,29 @@ let words_keys : String =
 "web-pages.plugins.ws.readonly.role\u{1e}" +
 "web-pages.plugins.ws.rowNote\u{1e}" +
 "web-pages.plugins.ws.sep\u{1e}" +
+"web-pages.plugins.ws.speech.clear\u{1e}" +
+"web-pages.plugins.ws.speech.clearWhat\u{1e}" +
+"web-pages.plugins.ws.speech.enableFirst\u{1e}" +
+"web-pages.plugins.ws.speech.hosts\u{1e}" +
+"web-pages.plugins.ws.speech.inUse\u{1e}" +
+"web-pages.plugins.ws.speech.keyBad\u{1e}" +
+"web-pages.plugins.ws.speech.keyPlaceholder\u{1e}" +
+"web-pages.plugins.ws.speech.keys\u{1e}" +
+"web-pages.plugins.ws.speech.keysNote\u{1e}" +
+"web-pages.plugins.ws.speech.keysStation\u{1e}" +
+"web-pages.plugins.ws.speech.notSet\u{1e}" +
+"web-pages.plugins.ws.speech.ports\u{1e}" +
+"web-pages.plugins.ws.speech.portsBad\u{1e}" +
+"web-pages.plugins.ws.speech.save\u{1e}" +
+"web-pages.plugins.ws.speech.saveWhat\u{1e}" +
+"web-pages.plugins.ws.speech.saved\u{1e}" +
+"web-pages.plugins.ws.speech.statusWhat\u{1e}" +
+"web-pages.plugins.ws.speech.title\u{1e}" +
+"web-pages.plugins.ws.speech.use\u{1e}" +
+"web-pages.plugins.ws.speech.where\u{1e}" +
+"web-pages.plugins.ws.speech.whereDevice\u{1e}" +
+"web-pages.plugins.ws.speech.whereStation\u{1e}" +
+"web-pages.plugins.ws.speech.whereWeb\u{1e}" +
 "web-pages.plugins.ws.state.disabled\u{1e}" +
 "web-pages.plugins.ws.state.invalid\u{1e}" +
 "web-pages.plugins.ws.state.needsReapproval\u{1e}" +
@@ -10119,15 +10148,84 @@ let words_keys : String =
 "web-pages.stations.network.what\u{1e}" +
 "web-pages.stations.offline\u{1e}" +
 "web-pages.stations.online\u{1e}" +
+"web-pages.stations.overview.actPause\u{1e}" +
+"web-pages.stations.overview.actTagChats\u{1e}" +
+"web-pages.stations.overview.actTagJobs\u{1e}" +
+"web-pages.stations.overview.actTagRig\u{1e}" +
+"web-pages.stations.overview.actUpdateAll\u{1e}" +
+"web-pages.stations.overview.allOnline\u{1e}" +
+"web-pages.stations.overview.attnAllWell\u{1e}" +
+"web-pages.stations.overview.attnBlocked\u{1e}" +
+"web-pages.stations.overview.attnIncompatible\u{1e}" +
+"web-pages.stations.overview.attnLeft\u{1e}" +
+"web-pages.stations.overview.attnPaused\u{1e}" +
+"web-pages.stations.overview.attnRequestNote\u{1e}" +
+"web-pages.stations.overview.attnRequestTag\u{1e}" +
+"web-pages.stations.overview.attnRigRequests\u{1e}" +
+"web-pages.stations.overview.attnSumBlocked\u{1e}" +
+"web-pages.stations.overview.attnSumDown\u{1e}" +
+"web-pages.stations.overview.attnSumRequests\u{1e}" +
+"web-pages.stations.overview.attnSumShort\u{1e}" +
+"web-pages.stations.overview.attnSumUpdates\u{1e}" +
+"web-pages.stations.overview.attnTitle\u{1e}" +
+"web-pages.stations.overview.attnUpdateFailed\u{1e}" +
+"web-pages.stations.overview.boardDown\u{1e}" +
+"web-pages.stations.overview.boardIdle\u{1e}" +
+"web-pages.stations.overview.boardLeft\u{1e}" +
+"web-pages.stations.overview.boardMachine\u{1e}" +
+"web-pages.stations.overview.boardOnline\u{1e}" +
+"web-pages.stations.overview.boardTitle\u{1e}" +
+"web-pages.stations.overview.boardUnsaid\u{1e}" +
+"web-pages.stations.overview.boardWork\u{1e}" +
+"web-pages.stations.overview.crossCount\u{1e}" +
+"web-pages.stations.overview.crossNone\u{1e}" +
+"web-pages.stations.overview.crossRest\u{1e}" +
+"web-pages.stations.overview.crossTitle\u{1e}" +
+"web-pages.stations.overview.distIdle\u{1e}" +
+"web-pages.stations.overview.fleetAuto\u{1e}" +
+"web-pages.stations.overview.fleetAutoValue\u{1e}" +
+"web-pages.stations.overview.fleetDevices\u{1e}" +
+"web-pages.stations.overview.fleetDevicesCount\u{1e}" +
+"web-pages.stations.overview.fleetOs\u{1e}" +
+"web-pages.stations.overview.fleetOsCount\u{1e}" +
+"web-pages.stations.overview.fleetOsOther\u{1e}" +
+"web-pages.stations.overview.fleetOsUnsaid\u{1e}" +
+"web-pages.stations.overview.fleetRigs\u{1e}" +
+"web-pages.stations.overview.fleetRigsAsk\u{1e}" +
+"web-pages.stations.overview.fleetRigsGrants\u{1e}" +
+"web-pages.stations.overview.fleetRigsOpen\u{1e}" +
+"web-pages.stations.overview.fleetTitle\u{1e}" +
+"web-pages.stations.overview.home\u{1e}" +
+"web-pages.stations.overview.jobsQueuedCount\u{1e}" +
+"web-pages.stations.overview.jobsQueuedTag\u{1e}" +
+"web-pages.stations.overview.jobsRunningCount\u{1e}" +
+"web-pages.stations.overview.jobsServicesCount\u{1e}" +
+"web-pages.stations.overview.jobsWatchesCount\u{1e}" +
+"web-pages.stations.overview.kpiFull\u{1e}" +
+"web-pages.stations.overview.kpiJobs\u{1e}" +
+"web-pages.stations.overview.kpiOnline\u{1e}" +
+"web-pages.stations.overview.kpiRunning\u{1e}" +
+"web-pages.stations.overview.kpiStateCount\u{1e}" +
 "web-pages.stations.overview.lead\u{1e}" +
+"web-pages.stations.overview.listSep\u{1e}" +
 "web-pages.stations.overview.noManagerNote\u{1e}" +
 "web-pages.stations.overview.offline\u{1e}" +
-"web-pages.stations.overview.online\u{1e}" +
-"web-pages.stations.overview.stationsTitle\u{1e}" +
+"web-pages.stations.overview.resCpu\u{1e}" +
+"web-pages.stations.overview.resDisk\u{1e}" +
+"web-pages.stations.overview.resMemory\u{1e}" +
+"web-pages.stations.overview.runningIdle\u{1e}" +
+"web-pages.stations.overview.runningOn\u{1e}" +
+"web-pages.stations.overview.stateReconnecting\u{1e}" +
+"web-pages.stations.overview.stateUnknown\u{1e}" +
+"web-pages.stations.overview.stateUpdating\u{1e}" +
 "web-pages.stations.overview.summary\u{1e}" +
 "web-pages.stations.overview.summaryShared\u{1e}" +
 "web-pages.stations.overview.title\u{1e}" +
-"web-pages.stations.overview.workspaceCount\u{1e}" +
+"web-pages.stations.overview.wlDays30\u{1e}" +
+"web-pages.stations.overview.wlDays7\u{1e}" +
+"web-pages.stations.overview.wlSpan\u{1e}" +
+"web-pages.stations.overview.wlTitle\u{1e}" +
+"web-pages.stations.overview.wlUsage\u{1e}" +
 "web-pages.stations.page.cpuBusy\u{1e}" +
 "web-pages.stations.page.cpuBusyChip\u{1e}" +
 "web-pages.stations.page.cpuBusyShort\u{1e}" +
@@ -11618,6 +11716,8 @@ let en_packed : String =
 "Archive\u{1e}" +
 "All caught up\u{1e}" +
 "New items will show up here\u{1e}" +
+"Clear read\u{1e}" +
+"Clear read ({n})\u{1e}" +
 "Dismiss\u{1e}" +
 "Dismiss error\u{1e}" +
 "Dismiss card\u{1e}" +
@@ -11643,6 +11743,8 @@ let en_packed : String =
 "Mark as read\u{1e}" +
 "Mark all read\u{1e}" +
 "Mark all as read ({n})\u{1e}" +
+"Read\u{1e}" +
+"Remove from inbox\u{1e}" +
 "Pause notifications\u{1e}" +
 "Pause for 1 hour\u{1e}" +
 "Pause for 3 hours\u{1e}" +
@@ -11862,6 +11964,17 @@ let en_packed : String =
 "Retry upload\u{1e}" +
 "Retry upload\u{1e}" +
 "Send\u{1e}" +
+"Discard voice input\u{1e}" +
+"No microphone access: turn it on in your system settings, or choose another way in Settings › Plugins\u{1e}" +
+"Done\u{1e}" +
+"Voice input stopped\u{1e}" +
+"Transcribing…\u{1e}" +
+"Voice input: hold to talk\u{1e}" +
+"No dictation on this device: choose a plugin\u{1e}" +
+"Release to cancel\u{1e}" +
+"Plugin settings\u{1e}" +
+"Voice input isn't available here\u{1e}" +
+"Turn on voice input in Settings › Plugins first\u{1e}" +
 "Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "Dismiss\u{1e}" +
@@ -14029,6 +14142,14 @@ let en_packed : String =
 "Built-in\u{1e}" +
 "Workspace plugins\u{1e}" +
 "Built-in\u{1e}" +
+"Enable system dictation\u{1e}" +
+"Hold the microphone in the composer to talk: the words land in your draft for you to check, never sent for you.\u{1e}" +
+"System dictation\u{1e}" +
+"Your device's own speech recognition does it, on the device where it can; the audio never goes through our servers. Turning it on makes it the composer's voice input in place of a workspace's speech plugin chosen before.\u{1e}" +
+"Off\u{1e}" +
+"On\u{1e}" +
+"Hold the composer's microphone to talk; your device's own recognition types it\u{1e}" +
+"This device has no speech recognition of its own: turn on a workspace's speech-to-text plugin for voice input instead.\u{1e}" +
 "Not connected\u{1e}" +
 "Locked\u{1e}" +
 "Off\u{1e}" +
@@ -14106,6 +14227,29 @@ let en_packed : String =
 "Only the workspace's owners and admins can change plugins.\u{1e}" +
 "Version {version}, {tier}\u{1e}" +
 ", \u{1e}" +
+"Clear\u{1e}" +
+"clear the key\u{1e}" +
+"Turn this plugin on above first\u{1e}" +
+"Sent only to {hosts}\u{1e}" +
+"Voice input\u{1e}" +
+"A key is at least 4 bytes, on one line\u{1e}" +
+"Paste the key\u{1e}" +
+"Keys on this device\u{1e}" +
+"Kept only in this device's secure storage (Keychain, Keystore, DPAPI or libsecret). The app adds a key itself to requests to the HTTPS/WSS hosts the plugin names; neither the plugin nor the cloud ever sees it.\u{1e}" +
+"On a station it uses that station's workspace vault: nothing needs to be entered here.\u{1e}" +
+"Not set\u{1e}" +
+"Local services allowed\u{1e}" +
+"Ports are numbers from 1 to 65535, separated by commas, eight at most\u{1e}" +
+"Save\u{1e}" +
+"save the key\u{1e}" +
+"Saved\u{1e}" +
+"read the keys' status\u{1e}" +
+"Voice input\u{1e}" +
+"Use for voice input\u{1e}" +
+"Runs\u{1e}" +
+"On this device\u{1e}" +
+"On a station\u{1e}" +
+"In a browser it runs on a station only.\u{1e}" +
 "Off\u{1e}" +
 "Can't run\u{1e}" +
 "Needs approval\u{1e}" +
@@ -15224,15 +15368,84 @@ let en_packed : String =
 "change network settings\u{1e}" +
 "Offline\u{1e}" +
 "Online\u{1e}" +
-"See each station's status, the workspaces it belongs to, and each workspace's owner.\u{1e}" +
+"Pause new chats\u{1e}" +
+"{n} chats\u{1e}" +
+"{n} jobs\u{1e}" +
+"Task machine\u{1e}" +
+"Update all\u{1e}" +
+"All online\u{1e}" +
+"All well\u{1e}" +
+"Held by safe mode\u{1e}" +
+"Incompatible version\u{1e}" +
+"{what} left {left} ({percent}%)\u{1e}" +
+"Not taking new chats\u{1e}" +
+"{title}: {reason}. Asked by {by}, {time}\u{1e}" +
+"Waiting to borrow\u{1e}" +
+"{n} requests waiting for approval\u{1e}" +
+"{n} held\u{1e}" +
+"{n} unreachable\u{1e}" +
+"{n} to approve\u{1e}" +
+"{n} low on room\u{1e}" +
+"{n} to update\u{1e}" +
+"Needs attention\u{1e}" +
+"{n} failed to update\u{1e}" +
+"Offline / unchecked ({n}): {names}\u{1e}" +
+"Idle\u{1e}" +
+"{left} free\u{1e}" +
+"Machine\u{1e}" +
+"{n} online\u{1e}" +
+"Tasks and resources\u{1e}" +
+"No resource readings\u{1e}" +
+"Chats / jobs\u{1e}" +
+"{n}\u{1e}" +
+"All {n} machines belong to this workspace alone\u{1e}" +
+"The other {n} machines belong to this workspace alone\u{1e}" +
+"Shared with other workspaces\u{1e}" +
+"{n} idle\u{1e}" +
+"New chats handed out\u{1e}" +
+"On for {on} of {of} full stations online\u{1e}" +
+"Devices\u{1e}" +
+"{n} devices\u{1e}" +
+"Full station systems\u{1e}" +
+"{os} {n}\u{1e}" +
+"Other\u{1e}" +
+"{n} not reported\u{1e}" +
+"Task rigs lent\u{1e}" +
+"{n} approved each time\u{1e}" +
+"{n} lendings in force\u{1e}" +
+"{n} without approval\u{1e}" +
+"Fleet and scheduling\u{1e}" +
+"Home workspace\u{1e}" +
+"{n} queued\u{1e}" +
+"{n} queued\u{1e}" +
+"{n} running\u{1e}" +
+"{n} services\u{1e}" +
+"{n} watches\u{1e}" +
+"Full stations online\u{1e}" +
+"Background jobs\u{1e}" +
+"Machines online\u{1e}" +
+"Chats running\u{1e}" +
+"{n} {state}\u{1e}" +
+"Handle what needs you, see machine load and capacity, and what is shared across workspaces.\u{1e}" +
+", \u{1e}" +
 "Only workspace admins can view cross-workspace memberships\u{1e}" +
 "Offline\u{1e}" +
-"Online\u{1e}" +
-"Stations\u{1e}" +
+"CPU\u{1e}" +
+"Disk\u{1e}" +
+"Memory\u{1e}" +
+"All idle now\u{1e}" +
+"{n} running\u{1e}" +
+"reconnecting\u{1e}" +
+"unknown\u{1e}" +
+"updating\u{1e}" +
 "{online}/{total} online\u{1e}" +
 "{online}/{total} online · {shared} in multiple workspaces\u{1e}" +
 "Overview\u{1e}" +
-"{n} workspaces\u{1e}" +
+"30 days\u{1e}" +
+"7 days\u{1e}" +
+"Time span\u{1e}" +
+"Cluster load and resources\u{1e}" +
+"Usage\u{1e}" +
 "CPU busy\u{1e}" +
 "{percent}% busy\u{1e}" +
 "CPU busy\u{1e}" +
@@ -16711,6 +16924,8 @@ let ja_packed : String =
 "アーカイブ\u{1e}" +
 "すべて対応済みです\u{1e}" +
 "新しい項目はここに表示されます\u{1e}" +
+"既読を消去\u{1e}" +
+"既読を消去（{n}）\u{1e}" +
 "非表示\u{1e}" +
 "エラーを閉じる\u{1e}" +
 "カードを閉じる\u{1e}" +
@@ -16736,6 +16951,8 @@ let ja_packed : String =
 "既読にする\u{1e}" +
 "すべて既読にする\u{1e}" +
 "すべて既読にする（{n}）\u{1e}" +
+"既読\u{1e}" +
+"受信箱から外す\u{1e}" +
 "通知を一時停止\u{1e}" +
 "1 時間停止\u{1e}" +
 "3 時間停止\u{1e}" +
@@ -16955,6 +17172,17 @@ let ja_packed : String =
 "再アップロード\u{1e}" +
 "再アップロード\u{1e}" +
 "送信\u{1e}" +
+"音声入力を破棄\u{1e}" +
+"マイクの権限がありません。システム設定か「設定 › プラグイン」で有効にしてください\u{1e}" +
+"完了\u{1e}" +
+"音声入力が止まりました\u{1e}" +
+"文字に変換中…\u{1e}" +
+"音声入力：押したまま話す\u{1e}" +
+"この端末には音声入力がありません。プラグインを選んでください\u{1e}" +
+"指を離すとキャンセル\u{1e}" +
+"プラグイン設定\u{1e}" +
+"ここでは音声入力を使えません\u{1e}" +
+"先に「設定 › プラグイン」で音声入力をオンにしてください\u{1e}" +
 "選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示\u{1e}" +
@@ -19122,6 +19350,14 @@ let ja_packed : String =
 "組み込み\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
 "組み込みプラグイン\u{1e}" +
+"システムの音声入力を使う\u{1e}" +
+"入力欄のマイクを押したまま話すと、文字が下書きに入ります。確認してから送信でき、自動では送信されません。\u{1e}" +
+"システムの音声入力\u{1e}" +
+"端末に組み込まれた音声認識が行い、可能な場合は端末内で処理します。音声が当社のサーバーを経由することはありません。オンにすると、入力欄の音声入力は以前選んだワークスペースの音声プラグインに代わってシステムの音声入力になります。\u{1e}" +
+"オフ\u{1e}" +
+"オン\u{1e}" +
+"入力欄のマイクを押したまま話すと、端末の音声認識が文字にします\u{1e}" +
+"この端末には音声認識が組み込まれていません。代わりにワークスペースの音声認識プラグインを使ってください。\u{1e}" +
 "未接続\u{1e}" +
 "ロック中\u{1e}" +
 "オフ\u{1e}" +
@@ -19199,6 +19435,29 @@ let ja_packed : String =
 "プラグインを変更できるのはワークスペースのオーナーと管理者だけです。\u{1e}" +
 "バージョン {version}、{tier}\u{1e}" +
 "、\u{1e}" +
+"削除\u{1e}" +
+"鍵を削除\u{1e}" +
+"先に上でこのプラグインをオンにしてください\u{1e}" +
+"{hosts} にのみ送信\u{1e}" +
+"音声入力\u{1e}" +
+"鍵は 4 バイト以上で、改行を含められません\u{1e}" +
+"鍵を貼り付け\u{1e}" +
+"この端末の鍵\u{1e}" +
+"この端末の安全な保管場所（キーチェーン、Keystore、DPAPI、libsecret）にだけ保存されます。プラグインが宣言した HTTPS/WSS の宛先への要求にアプリが直接付け加え、プラグイン自身もクラウドも見ることはありません。\u{1e}" +
+"Station で実行する場合はその Station のワークスペースの鍵を使うので、ここで入力する必要はありません。\u{1e}" +
+"未設定\u{1e}" +
+"許可するローカルサービス\u{1e}" +
+"ポートは 1〜65535 の数字をカンマ区切りで最大 8 個です\u{1e}" +
+"保存\u{1e}" +
+"鍵を保存\u{1e}" +
+"保存済み\u{1e}" +
+"鍵の状態を読み込む\u{1e}" +
+"音声入力\u{1e}" +
+"音声入力に使う\u{1e}" +
+"実行する場所\u{1e}" +
+"この端末\u{1e}" +
+"Station\u{1e}" +
+"ブラウザでは Station でのみ実行できます。\u{1e}" +
 "無効\u{1e}" +
 "実行できません\u{1e}" +
 "再承認待ち\u{1e}" +
@@ -20317,15 +20576,84 @@ let ja_packed : String =
 "ネットワーク設定の変更\u{1e}" +
 "オフライン\u{1e}" +
 "オンライン\u{1e}" +
-"現在のワークスペース内の各 station の状態、所属ワークスペース、各ワークスペースのオーナーを確認できます。\u{1e}" +
+"新しい会話を停止\u{1e}" +
+"会話 {n}\u{1e}" +
+"ジョブ {n}\u{1e}" +
+"タスク専用機\u{1e}" +
+"すべて更新\u{1e}" +
+"すべてオンライン\u{1e}" +
+"すべて正常\u{1e}" +
+"セーフモードで保留\u{1e}" +
+"互換性のないバージョン\u{1e}" +
+"{what}残り {left}（{percent}%）\u{1e}" +
+"新しい会話を停止中\u{1e}" +
+"{title}：{reason}。{by} が依頼、{time}\u{1e}" +
+"借用の承認待ち\u{1e}" +
+"{n} 件の借用リクエストが承認待ち\u{1e}" +
+"{n} 台がブロック\u{1e}" +
+"{n} 台が接続不良\u{1e}" +
+"承認待ち {n} 件\u{1e}" +
+"{n} 台が容量不足\u{1e}" +
+"{n} 台が更新待ち\u{1e}" +
+"要対応\u{1e}" +
+"{n} 台が更新に失敗\u{1e}" +
+"オフライン / 未確認（{n} 台）：{names}\u{1e}" +
+"アイドル\u{1e}" +
+"残り {left}\u{1e}" +
+"マシン\u{1e}" +
+"{n} 台オンライン\u{1e}" +
+"タスクとリソース\u{1e}" +
+"リソース未報告\u{1e}" +
+"会話 / タスク\u{1e}" +
+"{n} 台\u{1e}" +
+"{n} 台すべてがこの workspace のみに属しています\u{1e}" +
+"残りの {n} 台はこの workspace のみに属しています\u{1e}" +
+"他の workspace と共有\u{1e}" +
+"{n} 台が待機中\u{1e}" +
+"新しい会話の自動割り当て\u{1e}" +
+"オンラインのフル Station {of} 台中 {on} 台がオン\u{1e}" +
+"外部デバイス\u{1e}" +
+"{n} 台\u{1e}" +
+"フル Station のプラットフォーム\u{1e}" +
+"{os} {n} 台\u{1e}" +
+"その他\u{1e}" +
+"{n} 台が未報告\u{1e}" +
+"タスク機の共有\u{1e}" +
+"{n} 台が都度承認\u{1e}" +
+"{n} 件の借用が有効\u{1e}" +
+"{n} 台が承認不要\u{1e}" +
+"フリートと割り当て\u{1e}" +
+"ホーム workspace\u{1e}" +
+"{n} 件待機\u{1e}" +
+"{n} 待機\u{1e}" +
+"{n} 件実行中\u{1e}" +
+"{n} 件のサービス\u{1e}" +
+"{n} 件の定期監視\u{1e}" +
+"フル Station 稼働\u{1e}" +
+"バックグラウンドジョブ\u{1e}" +
+"オンラインのマシン\u{1e}" +
+"実行中の会話\u{1e}" +
+"{n} 台{state}\u{1e}" +
+"要対応の項目、マシンの負荷と容量、workspace をまたぐ共有を確認します。\u{1e}" +
+"、\u{1e}" +
 "複数ワークスペースの所属詳細はワークスペース管理者のみ閲覧できます\u{1e}" +
 "オフライン\u{1e}" +
-"オンライン\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"ディスク\u{1e}" +
+"メモリ\u{1e}" +
+"現在は待機中\u{1e}" +
+"{n} 台で実行\u{1e}" +
+"再接続中\u{1e}" +
+"状態不明\u{1e}" +
+"更新中\u{1e}" +
 "{online}/{total} オンライン\u{1e}" +
 "{online}/{total} オンライン · {shared} 台が複数ワークスペース\u{1e}" +
 "概要\u{1e}" +
-"{n} 個のワークスペース\u{1e}" +
+"30 日\u{1e}" +
+"7 日\u{1e}" +
+"期間\u{1e}" +
+"クラスターの負荷とリソース\u{1e}" +
+"使用量\u{1e}" +
 "CPU 使用率\u{1e}" +
 "使用率 {percent}%\u{1e}" +
 "CPU 使用率\u{1e}" +
@@ -21804,6 +22132,8 @@ let ko_packed : String =
 "보관\u{1e}" +
 "모두 처리했습니다\u{1e}" +
 "새 항목이 여기에 표시됩니다\u{1e}" +
+"읽은 항목 지우기\u{1e}" +
+"읽은 항목 지우기 ({n})\u{1e}" +
 "무시\u{1e}" +
 "오류 닫기\u{1e}" +
 "카드 닫기\u{1e}" +
@@ -21829,6 +22159,8 @@ let ko_packed : String =
 "읽음으로 표시\u{1e}" +
 "모두 읽음 처리\u{1e}" +
 "모두 읽음으로 표시 ({n})\u{1e}" +
+"읽음\u{1e}" +
+"받은편지함에서 빼기\u{1e}" +
 "알림 일시 중지\u{1e}" +
 "1시간 중지\u{1e}" +
 "3시간 중지\u{1e}" +
@@ -22048,6 +22380,17 @@ let ko_packed : String =
 "다시 업로드\u{1e}" +
 "다시 업로드\u{1e}" +
 "전송\u{1e}" +
+"음성 입력 취소\u{1e}" +
+"마이크 권한이 없습니다. 시스템 설정이나 「설정 › 플러그인」에서 켜세요\u{1e}" +
+"완료\u{1e}" +
+"음성 입력이 멈췄습니다\u{1e}" +
+"변환 중…\u{1e}" +
+"음성 입력: 길게 눌러 말하기\u{1e}" +
+"이 기기에는 받아쓰기가 없습니다. 플러그인을 고르세요\u{1e}" +
+"손을 떼면 취소\u{1e}" +
+"플러그인 설정\u{1e}" +
+"여기서는 음성 입력을 쓸 수 없습니다\u{1e}" +
+"먼저 「설정 › 플러그인」에서 음성 입력을 켜세요\u{1e}" +
 "선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "다시 알리지 않음\u{1e}" +
@@ -24215,6 +24558,14 @@ let ko_packed : String =
 "기본 제공\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
 "내장 플러그인\u{1e}" +
+"시스템 받아쓰기 사용\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 텍스트가 초안에 들어갑니다. 확인한 뒤 보내며, 자동으로 보내지 않습니다.\u{1e}" +
+"시스템 받아쓰기\u{1e}" +
+"기기 자체 음성 인식이 처리하며, 가능하면 기기 안에서 인식합니다. 음성은 저희 서버를 거치지 않습니다. 켜면 입력창의 음성 입력이 이전에 고른 워크스페이스 음성 플러그인 대신 시스템 받아쓰기를 사용합니다.\u{1e}" +
+"꺼짐\u{1e}" +
+"켜짐\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 기기 자체 음성 인식이 글자로 바꿉니다\u{1e}" +
+"이 기기에는 자체 음성 인식이 없습니다. 대신 워크스페이스의 음성 변환 플러그인을 사용하세요.\u{1e}" +
 "연결 안 됨\u{1e}" +
 "잠김\u{1e}" +
 "꺼짐\u{1e}" +
@@ -24292,6 +24643,29 @@ let ko_packed : String =
 "워크스페이스 소유자와 관리자만 플러그인을 변경할 수 있습니다.\u{1e}" +
 "버전 {version}, {tier}\u{1e}" +
 ", \u{1e}" +
+"삭제\u{1e}" +
+"키 삭제\u{1e}" +
+"먼저 위에서 이 플러그인을 켜세요\u{1e}" +
+"{hosts}에만 전송\u{1e}" +
+"음성 입력\u{1e}" +
+"키는 4바이트 이상이어야 하며 줄바꿈을 넣을 수 없습니다\u{1e}" +
+"키 붙여넣기\u{1e}" +
+"이 기기의 키\u{1e}" +
+"이 기기의 보안 저장소(키체인, Keystore, DPAPI, libsecret)에만 보관됩니다. 플러그인이 선언한 HTTPS/WSS 주소로 보내는 요청에 앱이 직접 붙이며, 플러그인도 클라우드도 볼 수 없습니다.\u{1e}" +
+"Station에서 실행하면 그 Station의 워크스페이스 키를 사용하므로 여기서 입력할 필요가 없습니다.\u{1e}" +
+"설정 안 됨\u{1e}" +
+"허용할 로컬 서비스\u{1e}" +
+"포트는 1~65535 사이 숫자를 쉼표로 구분해 최대 8개까지 입력합니다\u{1e}" +
+"저장\u{1e}" +
+"키 저장\u{1e}" +
+"저장됨\u{1e}" +
+"키 상태 읽기\u{1e}" +
+"음성 입력\u{1e}" +
+"음성 입력에 사용\u{1e}" +
+"실행 위치\u{1e}" +
+"이 기기\u{1e}" +
+"Station\u{1e}" +
+"브라우저에서는 Station에서만 실행됩니다.\u{1e}" +
 "꺼짐\u{1e}" +
 "실행할 수 없음\u{1e}" +
 "재승인 필요\u{1e}" +
@@ -25410,15 +25784,84 @@ let ko_packed : String =
 "네트워크 설정 변경\u{1e}" +
 "오프라인\u{1e}" +
 "온라인\u{1e}" +
-"현재 워크스페이스에 있는 각 station의 상태, 소속 워크스페이스 및 각 워크스페이스 소유자를 확인합니다.\u{1e}" +
+"새 대화 중지\u{1e}" +
+"대화 {n}\u{1e}" +
+"작업 {n}\u{1e}" +
+"작업 전용 머신\u{1e}" +
+"모두 업데이트\u{1e}" +
+"모두 온라인\u{1e}" +
+"모두 정상\u{1e}" +
+"안전 모드에서 보류\u{1e}" +
+"호환되지 않는 버전\u{1e}" +
+"{what} 남음 {left} ({percent}%)\u{1e}" +
+"새 대화 중지됨\u{1e}" +
+"{title}: {reason}. {by} 요청, {time}\u{1e}" +
+"대여 승인 대기\u{1e}" +
+"{n}개의 사용 요청이 승인 대기 중\u{1e}" +
+"{n}대 차단됨\u{1e}" +
+"{n}대 연결 이상\u{1e}" +
+"승인 대기 {n}건\u{1e}" +
+"{n}대 용량 부족\u{1e}" +
+"{n}대 업데이트 대기\u{1e}" +
+"조치 필요\u{1e}" +
+"{n}대 업데이트 실패\u{1e}" +
+"오프라인 / 미확인({n}대): {names}\u{1e}" +
+"유휴\u{1e}" +
+"{left} 남음\u{1e}" +
+"머신\u{1e}" +
+"{n}대 온라인\u{1e}" +
+"작업 및 리소스\u{1e}" +
+"리소스 미보고\u{1e}" +
+"대화 / 작업\u{1e}" +
+"{n}대\u{1e}" +
+"{n}대 모두 현재 workspace에만 속해 있습니다\u{1e}" +
+"나머지 {n}대는 현재 workspace에만 속해 있습니다\u{1e}" +
+"다른 workspace와 공유\u{1e}" +
+"{n}대 유휴\u{1e}" +
+"새 대화 자동 배정\u{1e}" +
+"온라인 전체 Station {of}대 중 {on}대 켜짐\u{1e}" +
+"외부 기기\u{1e}" +
+"{n}대\u{1e}" +
+"전체 Station 플랫폼\u{1e}" +
+"{os} {n}대\u{1e}" +
+"기타\u{1e}" +
+"{n}대 미보고\u{1e}" +
+"작업기 공유\u{1e}" +
+"{n}대 매번 승인\u{1e}" +
+"{n}건 사용 중\u{1e}" +
+"{n}대 승인 불필요\u{1e}" +
+"플릿과 배정\u{1e}" +
+"기본 workspace\u{1e}" +
+"{n}개 대기\u{1e}" +
+"{n} 대기\u{1e}" +
+"{n}개 실행 중\u{1e}" +
+"서비스 {n}개\u{1e}" +
+"정기 감시 {n}개\u{1e}" +
+"전체 Station 온라인\u{1e}" +
+"백그라운드 작업\u{1e}" +
+"온라인 머신\u{1e}" +
+"실행 중인 대화\u{1e}" +
+"{n}대 {state}\u{1e}" +
+"처리할 항목, 머신 부하와 용량, workspace 간 공유를 확인합니다.\u{1e}" +
+", \u{1e}" +
 "다중 워크스페이스 소속 정보는 워크스페이스 관리자만 볼 수 있습니다\u{1e}" +
 "오프라인\u{1e}" +
-"온라인\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"디스크\u{1e}" +
+"메모리\u{1e}" +
+"현재 유휴\u{1e}" +
+"{n}대 실행\u{1e}" +
+"다시 연결 중\u{1e}" +
+"상태 알 수 없음\u{1e}" +
+"업데이트 중\u{1e}" +
 "{online}/{total} 온라인\u{1e}" +
 "{online}/{total} 온라인 · {shared}대 다중 워크스페이스\u{1e}" +
 "개요\u{1e}" +
-"{n}개 워크스페이스\u{1e}" +
+"30일\u{1e}" +
+"7일\u{1e}" +
+"기간\u{1e}" +
+"클러스터 부하와 리소스\u{1e}" +
+"사용량\u{1e}" +
 "CPU 사용률\u{1e}" +
 "{percent}% 사용 중\u{1e}" +
 "CPU 사용\u{1e}" +
@@ -26897,6 +27340,8 @@ let zh_packed : String =
 "归档\u{1e}" +
 "全部处理完毕\u{1e}" +
 "新的待处理会出现在这里\u{1e}" +
+"清除已读\u{1e}" +
+"清除已读（{n}）\u{1e}" +
 "忽略\u{1e}" +
 "忽略故障\u{1e}" +
 "忽略此卡\u{1e}" +
@@ -26922,6 +27367,8 @@ let zh_packed : String =
 "标为已读\u{1e}" +
 "全部已读\u{1e}" +
 "全部标为已读（{n}）\u{1e}" +
+"已读\u{1e}" +
+"移出收件箱\u{1e}" +
 "免打扰\u{1e}" +
 "暂停 1 小时\u{1e}" +
 "暂停 3 小时\u{1e}" +
@@ -27141,6 +27588,17 @@ let zh_packed : String =
 "重试上传\u{1e}" +
 "重试上传\u{1e}" +
 "发送\u{1e}" +
+"放弃语音输入\u{1e}" +
+"没有麦克风权限，请在系统设置或「设置 › 插件」中开启\u{1e}" +
+"完成\u{1e}" +
+"语音输入中断了\u{1e}" +
+"正在转写…\u{1e}" +
+"语音输入：按住说话\u{1e}" +
+"这台设备没有系统听写，请选一个插件\u{1e}" +
+"松手取消\u{1e}" +
+"前往插件设置\u{1e}" +
+"这里用不了语音输入\u{1e}" +
+"请先在「设置 › 插件」里开启语音输入\u{1e}" +
 "回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
@@ -29308,6 +29766,14 @@ let zh_packed : String =
 "内置插件\u{1e}" +
 "工作区插件\u{1e}" +
 "内置插件\u{1e}" +
+"启用系统听写\u{1e}" +
+"在输入框按住麦克风说话：文字会落进草稿供你核对，不会自动发送。\u{1e}" +
+"系统听写\u{1e}" +
+"由设备自带的语音识别完成，能在本机识别时优先在本机，音频不经过我们的服务器。开启后，输入框的语音输入改用系统听写，此前选用的工作区语音插件不再使用。\u{1e}" +
+"未启用\u{1e}" +
+"已开启\u{1e}" +
+"按住输入框里的麦克风说话，由设备自带的语音识别转成文字\u{1e}" +
+"这台设备没有自带的语音识别：请改用工作区的语音转文字插件。\u{1e}" +
 "未连接\u{1e}" +
 "已锁定\u{1e}" +
 "未启用\u{1e}" +
@@ -29385,6 +29851,29 @@ let zh_packed : String =
 "只有工作区的所有者和管理员可以更改插件。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
 "、\u{1e}" +
+"清除\u{1e}" +
+"清除密钥\u{1e}" +
+"请先在上方启用此插件\u{1e}" +
+"只发往 {hosts}\u{1e}" +
+"语音输入\u{1e}" +
+"密钥至少 4 个字节，且不能有换行\u{1e}" +
+"粘贴密钥\u{1e}" +
+"本机密钥\u{1e}" +
+"只存在这台设备的系统安全存储里（钥匙串、Keystore、DPAPI 或 libsecret）。请求时由应用直接加到插件声明的 HTTPS/WSS 地址上，插件本身和云端都看不到。\u{1e}" +
+"经 Station 运行时使用该 Station 上工作区的密钥库，无需在此填写本机密钥。\u{1e}" +
+"未设置\u{1e}" +
+"允许访问的本机服务\u{1e}" +
+"端口是 1 到 65535 的数字，用逗号分隔，最多 8 个\u{1e}" +
+"保存\u{1e}" +
+"保存密钥\u{1e}" +
+"已保存\u{1e}" +
+"读取密钥状态\u{1e}" +
+"语音输入\u{1e}" +
+"设为语音输入\u{1e}" +
+"运行位置\u{1e}" +
+"本机运行\u{1e}" +
+"经 Station 运行\u{1e}" +
+"浏览器里只能经 Station 运行。\u{1e}" +
 "已停用\u{1e}" +
 "无法运行\u{1e}" +
 "待重新批准\u{1e}" +
@@ -30503,15 +30992,84 @@ let zh_packed : String =
 "修改网络设置\u{1e}" +
 "离线\u{1e}" +
 "在线\u{1e}" +
-"查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。\u{1e}" +
+"暂停接单\u{1e}" +
+"{n} 对话\u{1e}" +
+"{n} 任务\u{1e}" +
+"任务机\u{1e}" +
+"全部更新\u{1e}" +
+"全部在线\u{1e}" +
+"全部正常\u{1e}" +
+"安全模式拦截\u{1e}" +
+"版本不兼容\u{1e}" +
+"{what}剩余 {left}（{percent}%）\u{1e}" +
+"已暂停接单\u{1e}" +
+"{title}：{reason}。由 {by} 发起，{time}\u{1e}" +
+"借用待批\u{1e}" +
+"{n} 条借用请求等待批准\u{1e}" +
+"{n} 台被拦截\u{1e}" +
+"{n} 台连接异常\u{1e}" +
+"{n} 条待批\u{1e}" +
+"{n} 台资源告急\u{1e}" +
+"{n} 台待更新\u{1e}" +
+"需处理\u{1e}" +
+"{n} 台更新失败\u{1e}" +
+"离线 / 未核对（{n} 台）：{names}\u{1e}" +
+"空闲\u{1e}" +
+"{left} 剩\u{1e}" +
+"机器\u{1e}" +
+"{n} 台在线\u{1e}" +
+"任务与资源大盘\u{1e}" +
+"未上报资源\u{1e}" +
+"对话 / 任务\u{1e}" +
+"{n} 台\u{1e}" +
+"全部 {n} 台机器仅属于当前 workspace\u{1e}" +
+"其余 {n} 台机器仅属于当前 workspace\u{1e}" +
+"跨 workspace 共享\u{1e}" +
+"{n} 台空闲\u{1e}" +
+"自动分配新对话\u{1e}" +
+"{on} / {of} 台在线完整站开启\u{1e}" +
+"外接设备\u{1e}" +
+"{n} 台\u{1e}" +
+"完整站平台分布\u{1e}" +
+"{os} {n} 台\u{1e}" +
+"其他\u{1e}" +
+"{n} 台未上报\u{1e}" +
+"任务机共享\u{1e}" +
+"{n} 台按次审批\u{1e}" +
+"{n} 条借用生效\u{1e}" +
+"{n} 台免批准\u{1e}" +
+"集群与调度\u{1e}" +
+"主 workspace\u{1e}" +
+"{n} 个排队\u{1e}" +
+"{n} 排队\u{1e}" +
+"{n} 个运行\u{1e}" +
+"{n} 个服务\u{1e}" +
+"{n} 个定时\u{1e}" +
+"完整站在线\u{1e}" +
+"后台任务\u{1e}" +
+"在线机器\u{1e}" +
+"运行中对话\u{1e}" +
+"{n} 台{state}\u{1e}" +
+"处理异常、查看机器负载与容量，以及跨 workspace 共享。\u{1e}" +
+"、\u{1e}" +
 "仅 workspace 管理员可查看跨 workspace 所属详情\u{1e}" +
 "离线\u{1e}" +
-"在线\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"磁盘\u{1e}" +
+"内存\u{1e}" +
+"当前空闲\u{1e}" +
+"{n} 台运行\u{1e}" +
+"重连中\u{1e}" +
+"状态未知\u{1e}" +
+"更新中\u{1e}" +
 "{online}/{total} 在线\u{1e}" +
 "{online}/{total} 在线 · {shared} 台跨 workspace\u{1e}" +
 "概览\u{1e}" +
-"{n} 个 workspace\u{1e}" +
+"30 天\u{1e}" +
+"7 天\u{1e}" +
+"时间范围\u{1e}" +
+"集群负载与资源趋势\u{1e}" +
+"用量\u{1e}" +
 "CPU 占用率\u{1e}" +
 "占用 {percent}%\u{1e}" +
 "CPU 占用\u{1e}" +
@@ -31990,6 +32548,8 @@ let zh_tw_packed : String =
 "封存\u{1e}" +
 "全部處理完畢\u{1e}" +
 "新的待處理會出現在這裡\u{1e}" +
+"清除已讀\u{1e}" +
+"清除已讀（{n}）\u{1e}" +
 "忽略\u{1e}" +
 "忽略異常\u{1e}" +
 "忽略此卡\u{1e}" +
@@ -32015,6 +32575,8 @@ let zh_tw_packed : String =
 "標為已讀\u{1e}" +
 "全部已讀\u{1e}" +
 "全部標為已讀（{n}）\u{1e}" +
+"已讀\u{1e}" +
+"移出收件匣\u{1e}" +
 "勿擾\u{1e}" +
 "暫停 1 小時\u{1e}" +
 "暫停 3 小時\u{1e}" +
@@ -32234,6 +32796,17 @@ let zh_tw_packed : String =
 "重試上傳\u{1e}" +
 "重試上傳\u{1e}" +
 "傳送\u{1e}" +
+"放棄語音輸入\u{1e}" +
+"沒有麥克風權限，請在系統設定或「設定 › 外掛」中開啟\u{1e}" +
+"完成\u{1e}" +
+"語音輸入中斷了\u{1e}" +
+"正在轉寫…\u{1e}" +
+"語音輸入：按住說話\u{1e}" +
+"這台裝置沒有系統聽寫，請選一個外掛\u{1e}" +
+"放開取消\u{1e}" +
+"前往外掛設定\u{1e}" +
+"這裡無法使用語音輸入\u{1e}" +
+"請先在「設定 › 外掛」裡開啟語音輸入\u{1e}" +
 "回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
@@ -34401,6 +34974,14 @@ let zh_tw_packed : String =
 "內建外掛\u{1e}" +
 "工作區外掛\u{1e}" +
 "內建外掛\u{1e}" +
+"啟用系統聽寫\u{1e}" +
+"在輸入框按住麥克風說話：文字會落進草稿供你核對，不會自動傳送。\u{1e}" +
+"系統聽寫\u{1e}" +
+"由裝置內建的語音辨識完成，能在本機辨識時優先在本機，音訊不經過我們的伺服器。開啟後，輸入框的語音輸入改用系統聽寫，先前選用的工作區語音外掛不再使用。\u{1e}" +
+"未啟用\u{1e}" +
+"已開啟\u{1e}" +
+"按住輸入框裡的麥克風說話，由裝置內建的語音辨識轉成文字\u{1e}" +
+"這台裝置沒有內建的語音辨識：請改用工作區的語音轉文字外掛。\u{1e}" +
 "未連線\u{1e}" +
 "已鎖定\u{1e}" +
 "未啟用\u{1e}" +
@@ -34478,6 +35059,29 @@ let zh_tw_packed : String =
 "只有工作區的擁有者和管理員可以變更外掛。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
 "、\u{1e}" +
+"清除\u{1e}" +
+"清除金鑰\u{1e}" +
+"請先在上方啟用此外掛\u{1e}" +
+"只傳往 {hosts}\u{1e}" +
+"語音輸入\u{1e}" +
+"金鑰至少 4 個位元組，且不能有換行\u{1e}" +
+"貼上金鑰\u{1e}" +
+"本機金鑰\u{1e}" +
+"只存在這台裝置的系統安全儲存裡（鑰匙圈、Keystore、DPAPI 或 libsecret）。請求時由應用程式直接加到外掛宣告的 HTTPS/WSS 位址上，外掛本身和雲端都看不到。\u{1e}" +
+"經 Station 執行時使用該 Station 上工作區的金鑰庫，無需在此填寫本機金鑰。\u{1e}" +
+"未設定\u{1e}" +
+"允許存取的本機服務\u{1e}" +
+"連接埠是 1 到 65535 的數字，用逗號分隔，最多 8 個\u{1e}" +
+"儲存\u{1e}" +
+"儲存金鑰\u{1e}" +
+"已儲存\u{1e}" +
+"讀取金鑰狀態\u{1e}" +
+"語音輸入\u{1e}" +
+"設為語音輸入\u{1e}" +
+"執行位置\u{1e}" +
+"本機執行\u{1e}" +
+"經 Station 執行\u{1e}" +
+"瀏覽器裡只能經 Station 執行。\u{1e}" +
 "已停用\u{1e}" +
 "無法執行\u{1e}" +
 "待重新批准\u{1e}" +
@@ -35596,15 +36200,84 @@ let zh_tw_packed : String =
 "修改網路設定\u{1e}" +
 "離線\u{1e}" +
 "在線\u{1e}" +
-"查看目前 workspace 中每台 station 的在線狀態、所屬 workspace 以及各 workspace 的 owner。\u{1e}" +
+"暫停接單\u{1e}" +
+"{n} 對話\u{1e}" +
+"{n} 任務\u{1e}" +
+"任務機\u{1e}" +
+"全部更新\u{1e}" +
+"全部在線\u{1e}" +
+"全部正常\u{1e}" +
+"安全模式攔截\u{1e}" +
+"版本不相容\u{1e}" +
+"{what}剩餘 {left}（{percent}%）\u{1e}" +
+"已暫停接單\u{1e}" +
+"{title}：{reason}。由 {by} 發起，{time}\u{1e}" +
+"借用待批\u{1e}" +
+"{n} 條借用請求等待核准\u{1e}" +
+"{n} 台被攔截\u{1e}" +
+"{n} 台連線異常\u{1e}" +
+"{n} 筆待批\u{1e}" +
+"{n} 台資源告急\u{1e}" +
+"{n} 台待更新\u{1e}" +
+"需處理\u{1e}" +
+"{n} 台更新失敗\u{1e}" +
+"離線 / 未核對（{n} 台）：{names}\u{1e}" +
+"閒置\u{1e}" +
+"{left} 剩\u{1e}" +
+"機器\u{1e}" +
+"{n} 台在線\u{1e}" +
+"任務與資源大盤\u{1e}" +
+"未回報資源\u{1e}" +
+"對話 / 任務\u{1e}" +
+"{n} 台\u{1e}" +
+"全部 {n} 台機器僅屬於目前 workspace\u{1e}" +
+"其餘 {n} 台機器僅屬於目前 workspace\u{1e}" +
+"跨 workspace 共享\u{1e}" +
+"{n} 台閒置\u{1e}" +
+"自動分配新對話\u{1e}" +
+"{on} / {of} 台在線完整站開啟\u{1e}" +
+"外接裝置\u{1e}" +
+"{n} 台\u{1e}" +
+"完整站平台分布\u{1e}" +
+"{os} {n} 台\u{1e}" +
+"其他\u{1e}" +
+"{n} 台未回報\u{1e}" +
+"任務機共享\u{1e}" +
+"{n} 台逐次核准\u{1e}" +
+"{n} 條借用生效\u{1e}" +
+"{n} 台免核准\u{1e}" +
+"叢集與調度\u{1e}" +
+"主 workspace\u{1e}" +
+"{n} 個排隊\u{1e}" +
+"{n} 排隊\u{1e}" +
+"{n} 個執行\u{1e}" +
+"{n} 個服務\u{1e}" +
+"{n} 個定時\u{1e}" +
+"完整站在線\u{1e}" +
+"背景任務\u{1e}" +
+"線上機器\u{1e}" +
+"執行中對話\u{1e}" +
+"{n} 台{state}\u{1e}" +
+"處理異常、查看機器負載與容量，以及跨 workspace 共享。\u{1e}" +
+"、\u{1e}" +
 "僅 workspace 管理員可查看跨 workspace 所屬詳情\u{1e}" +
 "離線\u{1e}" +
-"在線\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"磁碟\u{1e}" +
+"記憶體\u{1e}" +
+"目前閒置\u{1e}" +
+"{n} 台執行\u{1e}" +
+"重新連線中\u{1e}" +
+"狀態未知\u{1e}" +
+"更新中\u{1e}" +
 "{online}/{total} 在線\u{1e}" +
 "{online}/{total} 在線 · {shared} 台跨 workspace\u{1e}" +
 "概覽\u{1e}" +
-"{n} 個 workspace\u{1e}" +
+"30 天\u{1e}" +
+"7 天\u{1e}" +
+"時間範圍\u{1e}" +
+"叢集負載與資源趨勢\u{1e}" +
+"用量\u{1e}" +
 "CPU 佔用率\u{1e}" +
 "佔用 {percent}%\u{1e}" +
 "CPU 佔用\u{1e}" +
@@ -36118,7 +36791,7 @@ let sync_tick_ms : Double = 240.0
 let sync_out_ms : Double = 400.0
 
 // origin: tab_full.mbt:22:5:48:55
-pub let tab_full : signals::Signal[Option[TabFull]] = signals::signal(Option::None)
+pub let tab_full : ShellSignal[Option[TabFull]] = ShellSignal::new(signals::signal(Option::None))
 
 // origin: tab_full.mbt:28:1:29:41
 let full_lone : signals::Ref[Bool] = signals::ref_new(false)
@@ -39019,6 +39692,9 @@ let init_window_shell : Unit = {
   shell_kept(list_scope_take, list_scope_fresh)
   shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
+  // (the tab over the whole window each shell's own: tab_full.pion; one shell's layer never closes another's)
+  shell_kept_signal(tab_full, fn() { signals::signal(Option::None) })
+  shell_kept_ref(full_lone, fn() { false })
   // A chat window shares navigation with its opener but has its own full-window viewer.
   preview_state.keep_signal(viz_full, fn() { signals::signal(Option::None) })
   preview_state.keep_ref(preview_choice, fn() { 0 })

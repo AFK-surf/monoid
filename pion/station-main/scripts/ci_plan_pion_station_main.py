@@ -20,7 +20,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
 
 Modes:
   --all       Enable every key (workflow_dispatch or git diff fallback).
-  --pr        Pull-request fast tiering: defer heavy e2e/portable/rows-parity/c-shims to merge_group unless directly touched.
+  --pr        Pull-request fast tiering: defer heavy e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
   --schedule  Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
   --main      Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
   (default)   Scope all keys to the diff (used by merge_group and non-PR branch runs).
@@ -224,6 +224,18 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/client-core/test/fixtures/hub-open.json",
 })
 
+# The Pion core the side scripts drive (e2e/pion-core-driver.ts: login-peer-e2e.ts in the real-binary gate,
+# claude-token-e2e.ts in station-host-token): the driver, the client files it imports, the script that builds the
+# core's stdio driver and the natives only that driver links (the rest of the core is the core-station suite's).
+SIDE_CORE_EXACT = frozenset({
+    "e2e/pion-core-driver.ts",
+    "client/client-auth.ts",
+    "client/delta-apply.ts",
+    "pion/client-core/scripts/build-e2e-stdio.sh",
+    "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
+    "pion/client-core/packages/core_runtime/native/core_secure_e2e.c",
+})
+
 REAL_E2E_EXACT = frozenset({
     "station/side/login-peer-e2e.ts",
     "station/side/multi-workspace-lock-e2e.ts",
@@ -276,6 +288,14 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "pion/sched/pion.lock", "pion/plugin_registry/pion.lock", "pion/plugin_sdk/pion.lock",
       "pion/plugin_sdk/pion.toml"),
      ALL_WORK_KEYS),
+    (("pion/plugin_sdk/examples/connect_echo_demo/manifest.json",
+      "pion/plugin_sdk/examples/hook_audit/manifest.json",
+      "pion/plugin_sdk/examples/kv_counter/manifest.json",
+      "pion/plugin_sdk/examples/provider_cred_demo/manifest.json",
+      "pion/plugin_sdk/examples/provider_stt_batch_demo/manifest.json",
+      "pion/plugin_sdk/examples/provider_stt_stream_demo/manifest.json",
+      "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"),
+     ("host_unit", "host_upkeep", "host_e2e")),
     (("scripts/check.sh", "scripts/mesh-base.ts"),
      ("test_harness", "host_unit")),
     (("station/test/w10-0-station-pion-guards.test.ts", "scripts/ci-timeouts.py"),
@@ -319,6 +339,7 @@ def _is_host_e2e_pr_direct(path: str) -> bool:
 def _is_host_portable_pr_direct(path: str) -> bool:
     return (
         path in REAL_E2E_EXACT
+        or path in SIDE_CORE_EXACT
         or path == "scripts/acquire-pipeline-natives.sh"
         or path == "pion/station-host/scripts/build.sh"
         or path.startswith((
@@ -335,6 +356,46 @@ def _is_host_rows_parity_pr_direct(path: str) -> bool:
         or path.startswith("pion/station-main/packages/station_store/")
         or (path.startswith("pion/station-host/tests/e2e/") and "rows-parity" in path.rsplit("/", 1)[-1])
     )
+
+
+def _is_host_token_pr_direct(path: str) -> bool:
+    return (
+        path in HOST_TOKEN_TESTS_EXACT
+        or path in CORE_E2E_EXACT
+        or path in SIDE_CORE_EXACT
+        or path.startswith("station/native/launcher/")
+        or path in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts")
+    )
+
+
+HOST_ENGINES_DIRECT_PREFIXES = (
+    "station/native/launcher/",
+    "pion/station-host/host_sessions/src/move",
+    "pion/station-host/host_sessions/src/handover",
+    "pion/station-host/host_sessions/src/member_move",
+    "pion/station-host/host_sessions/src/hub_connect_handover",
+    "pion/station-host/host_sessions/src/hub_connect_move",
+    "pion/station-host/host_sessions/src/stall_reopen",
+    "pion/station-host/host_upkeep/src/handover",
+    "pion/station-host/host_upkeep/src/move",
+    "pion/station-host/host_upkeep/src/copies_handover",
+    "pion/station-host/host_upkeep/src/connects_move",
+    "pion/station-host/host_upkeep/src/share_move",
+    "pion/station-host/host_upkeep/move_page/",
+    "pion/station-host/host_upkeep/move_wire/",
+    "pion/station-host/host_main/src/admin_handover",
+    "pion/station-host/host_connects/src/chrome_handover",
+    "pion/station-host/host_passwords/src/handover",
+    "pion/station-host/host_vault/src/handover",
+    "pion/station-host/host_vault/src/move_vault",
+    "pion/station-main/packages/station_sessions_host/src/handover",
+    "pion/station-main/packages/station_store/src/handover",
+    "pion/station-main/packages/station_replica/src/move_",
+)
+
+
+def _is_host_engines_pr_direct(path: str) -> bool:
+    return path in HOST_ENGINES_TESTS_EXACT or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
 
 
 def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
@@ -356,6 +417,11 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             continue
 
         if is_doc_only(p):
+            continue
+
+        if p in SIDE_CORE_EXACT:
+            out["host_portable_x64"] = True
+            out["host_token"] = True
             continue
 
         if p in CORE_E2E_EXACT:
@@ -547,6 +613,10 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out["host_portable_arm64"] = False
             if out["host_rows_parity"] and not any(_is_host_rows_parity_pr_direct(p) for p in cleaned):
                 out["host_rows_parity"] = False
+            if out["host_token"] and not any(_is_host_token_pr_direct(p) for p in cleaned):
+                out["host_token"] = False
+            if out["host_engines"] and not any(_is_host_engines_pr_direct(p) for p in cleaned):
+                out["host_engines"] = False
             if out["c_shims"]:
                 out["c_shims"] = False
 
@@ -558,7 +628,8 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
 WORKFLOW = ".github/workflows/pion-station-main.yml"
 MAIN_RUNS_LOOKED_AT = 5
 MAX_SKIP_REUSE_DEPTH = 5
-MG_RUNS_LOOKED_AT = 5
+MG_RUNS_LOOKED_AT = 16
+ANCESTOR_MG_DEPTH = 12
 PR_RUNS_LOOKED_AT = 5
 MAIN_CACHE_MAX_AGE_S = 4 * 3600
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
@@ -797,6 +868,10 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "pion/wasm_vm/",
     "pion/client-core/test/",
     "pion/client-core/scripts/",
+    "pion/plugin_sdk/",
+    "pion/plugin_registry/",
+    # (the end-to-end runs of scripts/side.sh: their driver, e2e/pion-core-driver.ts, is mapped above)
+    "e2e/",
     "pion/fullstack/",
     "client/core-ts/test/",
     "client/i18n/catalog/",
@@ -921,7 +996,7 @@ def _list_verified_runs(api: str, repo: str, token: str, deadline: float, log) -
             break
         try:
             listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?event={ev_name}"
-                          f"&status=completed&per_page=10", token, deadline)
+                          f"&status=completed&per_page=25", token, deadline)
         except Exception as e:
             log(f"{ev_name} lookup skipped ({type(e).__name__}: {e})")
             continue
@@ -979,6 +1054,24 @@ def _make_verified_matcher(api: str, repo: str, token: str, verified_cands: list
         return {g: v_run["id"] for g in groups if v_ev.get(g) is None and _exact_runs(g, v_jobs)}
 
     return find_for_tree, passed_for_tree
+
+
+def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
+    """Return up to `limit` first-parent ancestors `(commit_sha, tree_sha)` behind HEAD (excluding HEAD)."""
+    try:
+        raw = _git("rev-list", "--first-parent", "--format=%H %T", "-n", str(limit + 1), "HEAD").decode(
+            "utf-8", errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        if line.startswith("commit "):
+            continue
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{40}", parts[0]) and re.fullmatch(r"[0-9a-f]{40}", parts[1]):
+            out.append((parts[0], parts[1]))
+    return out[1:limit + 1]
 
 
 def _fresh_main_cache_groups(
@@ -1048,6 +1141,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
 
     verified_cands = _list_verified_runs(api, repo, token, deadline, log)
     verified_ids = {r["id"] for r in verified_cands}
+    verified_event_by_id = {r["id"]: r.get("event") or "verified" for r in verified_cands}
     find_verified_for_tree, verified_passed_for_tree = _make_verified_matcher(
         api, repo, token, verified_cands, jobs_of, deadline, log,
     )
@@ -1075,8 +1169,11 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
 
         out = {k: True for k in ALL_BOOL_KEYS}
         why = {k: "no earlier run of main given its jobs" for k in ALL_BOOL_KEYS}
+        valid_base = False
+        base_sha = ""
         if base is not None:
             sha = str(base.get("head_sha") or "")
+            base_sha = sha
             log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
                 f"{base.get('conclusion')!r}) at {sha!r}")
             valid_base = True
@@ -1114,6 +1211,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         else:
             log("no earlier run of main given its jobs: fallback to all for groups without merge_group/PR evidence")
 
+        head_disqualified: set[str] = set()
         if verified_run is not None:
             v_event = verified_run["event"]
             for k in ALL_BOOL_KEYS:
@@ -1124,6 +1222,36 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                 elif not _planned_skip(k, verified_jobs):
                     out[k] = True
                     why[k] = f"{v_event} run {verified_run['id']} at same tree did not pass or cleanly skip: {verified_ev.get(k)}"
+                    head_disqualified.add(k)
+
+        remaining = {k for k in ALL_BOOL_KEYS if out[k] and k not in head_disqualified}
+        if remaining and verified_cands and time.monotonic() < deadline:
+            stop_at_base = valid_base and base is not None and base.get("conclusion") == "success"
+            anc_changed_cache: dict[str, dict[str, str]] = {}
+            for anc_sha, anc_tree in _first_parent_ancestors(ANCESTOR_MG_DEPTH):
+                if not remaining or time.monotonic() >= deadline:
+                    break
+                if stop_at_base and anc_sha == base_sha:
+                    break
+                anc_passed = verified_passed_for_tree(anc_tree, remaining)
+                if not anc_passed:
+                    continue
+                if anc_sha not in anc_changed_cache:
+                    try:
+                        anc_changed_cache[anc_sha] = _input_changes(_changes(anc_sha, "HEAD"))
+                    except (OSError, subprocess.SubprocessError):
+                        break
+                anc_changed = anc_changed_cache[anc_sha]
+                for k, passed_rid in anc_passed.items():
+                    if k not in anc_changed:
+                        ev_label = verified_event_by_id.get(passed_rid, "verified")
+                        out[k] = False
+                        why[k] = (
+                            f"passed in {ev_label} run {passed_rid} at ancestor {anc_sha[:8]} "
+                            f"(tree {anc_tree[:12]}), no input changed"
+                        )
+                        tree_reused.add(k)
+                        remaining.discard(k)
 
     stale_check = {k for k in tree_reused if not out[k] and k in MAIN_CACHE_GROUPS}
     if stale_check:

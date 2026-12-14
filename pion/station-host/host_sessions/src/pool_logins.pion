@@ -153,6 +153,7 @@ fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_co
   let now = host_shim::wall_ms()
   e.ended = Some(host_upkeep::pool_with_browser(s,self.pool_browser_available(),false))
   e.ended_at = now
+  self.sync_update_hold()
   if let Some(p) = self.pending.get(e.key) {
     if p.event_id == e.run {
       p.page.end_pool_browser(match field(s,"state") { "done" => "done"; "cancelled" => "cancelled"; _ => "error" })
@@ -265,6 +266,7 @@ fn ProfileLogins::pool_said_now(self : ProfileLogins) -> Option[base_codec::Json
   let s = self.pool_snapshot(e)
   if e.ended_at >= 0L && host_shim::wall_ms() - e.ended_at > host_upkeep::POOL_LOGIN_KEPT_MS {
     self.pool_login = None
+    self.sync_update_hold()
     return None
   }
   // (an end not written yet is not said as one: the console hears it once a station started again would too)
@@ -390,6 +392,7 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     let (run, started, expires) = match logins.pending.get(key) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
     logins.pool_login = Some(PoolLoginEntry::{ id: ask.id, runtime: ask.runtime, key: key, run: run, profile: "", fresh: true, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true })
   }
+  logins.sync_update_hold()
   match logins.pool_login { Some(e) => { let _ = logins.pool_snapshot(e) }; None => () }
   Ok(())
 }
@@ -426,7 +429,7 @@ fn ProfileDoor::pool_left_meanwhile(self : ProfileDoor, q : host_upkeep::ShareEv
   let logins = self.logins
   match logins.pool_login {
     Some(e) if e.id == ask.id && e.ended.is_none() && e.key != "" && (match before { Some(b) => b.id != ask.id; None => true }) =>
-    if logins.drop_login(e.key).status != 409 { logins.pool_login = before }
+    if logins.drop_login(e.key).status != 409 { logins.pool_login = before; logins.sync_update_hold() }
     _ => ()
   }
   true

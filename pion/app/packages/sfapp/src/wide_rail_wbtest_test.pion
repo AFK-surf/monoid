@@ -642,7 +642,7 @@ test "wide: shown a while, the page moves aside as far as what it shows is from 
 /// Where a chat's bar has its title (x, y): the first words of it built, the page's (built before the sidebar's list).
 fn bar_title_at(t : ui::Tester) -> (Double, Double) {
   let (x, y, _, _) = collections::opt_unwrap(t.rect_of("整理发布清单"))
-  if !(y < sf::wide_bar_h) { panic("assertion failed at wide_rail_wbtest.mbt:692: not the bar's: \{dmath::format_double_shortest(y)}") }
+  if !(y < sf::wide_bar_h()) { panic("assertion failed at wide_rail_wbtest.mbt:692: not the bar's: \{dmath::format_double_shortest(y)}") }
   (x, y)
 }
 

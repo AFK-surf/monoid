@@ -73,7 +73,7 @@ pub fn count_badge_node(parent : view::View, count? : () -> Int, look? : CountLo
           pop_w.go_from(b, 0.86, 1.0, motion::snappy_damped, loc="src/controls/count_badge_node.pion@ui")
         })
         b.scale(.By(fn() { pop_w.shown(b) }), loc="src/controls/count_badge_node.pion@ui") |> ignore
-        words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_inline_words(tone) }, loc="src/controls/count_badge_node.pion@ui") |> ignore
+        words_node(b, fn() { count_words(n(), max?=max) }, fn() { count_inline_words(tone) }, loc="src/controls/count_badge_node.pion@ui").words_centered(.Is(true), loc="src/controls/count_badge_node.pion@ui").words_optical_ink(.Is(true), loc="src/controls/count_badge_node.pion@ui") |> ignore
       }
     }
   }, loc="src/controls/count_badge_node.pion@ui")

@@ -46,7 +46,7 @@ fn run_member_fg_guarded[T](db_path : String, method : String, run : () -> T) ->
   res
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "") -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "", store_changes : Option[PendingStoreChanges] = None) -> Result[Unit,String] {
   keep_updates_door(ops.updates)
   set_active_read_cancel(Some(stop))
   // (what the station asks for itself goes through the proxy agentEnv names, told before any of it is asked)
@@ -78,7 +78,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs
   // (what the store says moved, by key, for the Comma Task index's chats-only builds: comma_indexes.pion)
-  remoting.events.on_rows = Some(fn(rows : Array[base_codec::Json]) -> Unit { comma_bridge.nudge_rows(rows) })
+  remoting.events.on_rows = comma_sink(comma_bridge)
   let store_watch = StoreWatch::new(db)
   match (plane, connects) { (Some(p), Some(c)) => p.busy_terminals(c.open_terminals); _ => () }
   // (handover runners are adopted on startup and released once finished)
@@ -201,7 +201,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
     let overview_dirty : Channel[Bool] = Channel::new(64)
     if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_dirty) } }
-    let connects_reload : Channel[host_connects::ConnectsCtl] = Channel::new(8)
+    // (queued without ever waiting: the actor tells the connects before they start, and while they wait on a worker)
+    let connects_reload = host_connects::ConnectsCtlQueue::new()
     // The pauses of connects asked and not told done yet, by the token their end comes back with.
     let pausing : Map[String,Channel[Bool]] = Map::new()
     let slack_answered = SlackAnswered::new()
@@ -439,19 +440,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
         if stall_on != "" && fs_exists(w, stall_on) { while true { sleep_ms(w, 60000) } }
-        // (a write of this actor's own: what it moved is known by the rows it told, `nudge_rows`; one told by none moved
-        // any chat as far as the Task index knows, read whole)
-        let keyed = comma_bridge.take_keyed()
-        if store_watch.look(copies) {
-          if !keyed { comma_bridge.nudge_all() }
-          if store_watch.legacy_said { enqueue_legacy_said() }
-        }
+        let counted = store_watch.drain(copies, counter, comma_bridge)
         engine.tr.drain()
         // (a local Claude login's read the wait pool, full, did not take: asked again, claude_handed.pion)
         owner.borrow.read_unread(owner.failover.waits, owner.data, owner.box, owner.stop)
         drain_mcp_traces(traces, mcp_trace_done)
         let _ = traces.flush_if_due()
-        remoting.fire(remote_now()); for uk in counter.take_counted() { remoting.notify_usage_counted(uk) }
+        remoting.fire(remote_now())
+        for uk in counted { remoting.notify_usage_counted(uk) }
         let url_changed = profile_logins.drain_login_page_urls()
         let tick_changed = profiles.tick_logins(w, profile_logins, remote_now())
         if url_changed || tick_changed {
@@ -459,6 +455,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         // (the console's sign-in on this pool station told the share actor as it moves: pool_logins.pion)
         profiles.pool_login_publish(owner.borrow.share_events)
+        profile_logins.sync_update_hold()
         // (the system cards whose request no longer waits closed, the requests whose day ended let go: system_cards.pion)
         let recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
         if recheck_seq != seen_recheck_seq {
@@ -476,7 +473,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
         }
         if has_pending_platform_edits() {
-          let _ = replay_pending_platform_edits(db)
+          let _ = replay_pending_platform_edits(db, on_rows=remoting.events.on_rows)
         }
         if awaiting_workspace_activity.length() > 0 && take_undelivered_workspace_activity_ready(data + "/stillfail.db") {
           let waiting_ws : Array[String] = []
@@ -767,7 +764,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
           }
           Some(Sys(_, _)) => {
-            match take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }) {
+            // (the store's changes another thread kept, told as the store's are: its mailbox full, it was woken all the
+            // same, store_changes.pion)
+            match store_changes {
+              Some(p) => { let rows = p.take(); if rows.length() > 0 { remoting.store_told(rows, admin, copies) } }
+              None => ()
+            }
+            let taken = take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } })
+            watch.at_request(request_kind_of(taken))
+            match taken {
               Some(LeaseArchive(key, at, ws, room, ch)) => { let _ = ch.send(lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts)) }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
               Some(Hold(key,ch)) => {
@@ -799,6 +804,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
                 let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
               }
+              // (taken up above, as after any request)
+              Some(StoreChanged) => ()
               Some(SharesChanged(raw)) => {
                 let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
                 if rows.length() > 0 {
@@ -852,6 +859,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Told(name, data_json, to_json, key)) => {
                 let said = match base_codec::json_parse(data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
                 let to = match base_codec::json_parse(to_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+                // Card workers and title changes send a thread event directly through thread_told.
+                if name == "thread" { comma_bridge.nudge_rows([comma_thread_row(prop(said, "id"))]) }
                 remoting.events.tell(name, said, to, if key == "" { None } else { Some(key) })
               }
               Some(MachineProfileFinish(runtime, list_json, done)) => {
@@ -947,6 +956,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
                 let _ = remoting.transport_changes_seq.fetch_add(1)
+                comma_bridge.nudge_rows([comma_session_row(key)])
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }

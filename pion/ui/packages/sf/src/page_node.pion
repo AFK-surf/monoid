@@ -130,8 +130,17 @@ pub fn presses_held_node(v : view::View, press : () -> Unit, held_ms : Double, h
   |> ignore
 }
 
+///|
+/// The ink a press lays over a ground where none is asked for: a light theme's black at Material's pressed alpha
+/// (@motion.ripple_ink), a dark theme's the words' ink at press_share_dark (black shows nothing over a dark ground),
+/// followed as the theme changes.
+pub fn press_ink() -> Int64 {
+  let th = theme()
+  if th.dark { alpha(th.p.text, press_share_dark) } else { motion::ripple_ink }
+}
+
 fn rippled_look(v : view::View, corner : view::Live[Double], press : () -> Unit, ink? : () -> Int64, pointer? : Bool, loc~ : String = "") -> Unit {
-  let ink = match ink { Some(x) => x, None => fn() { motion::ripple_ink } }
+  let ink = match ink { Some(x) => x, None => fn() { press_ink() } }
   let pointer = match pointer { Some(x) => x, None => false }
 
   // (a pointer's press lights its ground: press_ripple's)
@@ -1092,6 +1101,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)) }, loc="src/controls/page_node.pion@ui")
       k.lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false }) |> ignore
       corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
+      settings_rows_rule_node(k, corner_inset)
       rows(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1116,11 +1126,11 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       |> ignore
       if comma_made {
         card
-        .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-        .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+        .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
       corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
+      settings_rows_rule_node(card, pad)
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1688,6 +1698,10 @@ fn corner_step(corner : Double, t : Double, ladder? : Array[Double]) -> Option[(
 /// ground grown to the ladder's step nearest at or above it; wide under a finger, by the whole row's side, it is only
 /// as high as that line. How round it is, as it changes.
 pub fn row_corner_key_look(k : view::View, w : Double) -> () -> Double {
+  if comma_look_set.untracked() {
+    k.width(.Is(Some(w))).height(.Is(Some(w))).radius(.Is(comma_control_corner)) |> ignore
+    return fn() { comma_control_corner }
+  }
   let narrow = look_node(k) is .Narrow
   let th = fn() { ui::tree_theme() }
   let line = fn() {
@@ -1743,6 +1757,7 @@ pub fn row_corner_button_node(parent : view::View, label : () -> String, press :
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let b = row_end_button_node(loc=loc, parent, label, press, tone=tone, busy=busy, disabled=disabled)
+  if comma_look_set.untracked() { return b }
   let narrow = look_node(parent) is .Narrow
   if !narrow && signals::untracked(native_input) is .Finger {
     return b
@@ -2182,7 +2197,8 @@ pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Un
 /// `in_words`): a row on it that has a card's form (a switch's row) is told so where it is made, by whoever makes it on
 /// the card (`body` given the card's node), as what is made later on it is.
 
-pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? : Bool, layered? : Bool, layered_narrow? : Bool, glass? : Bool, loc~ : String = "") -> Unit {
+pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? : Bool, layered? : Bool, layered_narrow? : Bool, glass? : Bool, rows? : Bool, loc~ : String = "") -> Unit {
+  let rows = match rows { Some(x) => x, None => false }
   let footed = match footed { Some(x) => x, None => false }
   let layered = match layered { Some(x) => x, None => false }
   let layered_narrow = match layered_narrow { Some(x) => x, None => false }
@@ -2194,7 +2210,7 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
       k
       .padding(.Is((card_pad, card_pad, card_pad, if footed { card_foot_in(button_height()) } else { card_pad })), loc="src/controls/page_node.pion@ui")
       .gap(.Is(page_card_gap), loc="src/controls/page_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/page_node.pion@ui")
+      .radius(.By(page_card_corner), loc="src/controls/page_node.pion@ui")
       .lends(part_at, PartAt::{ ..at, list: false, card: true })
       |> ignore
       if glass {
@@ -2203,14 +2219,16 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
       } else {
         let comma_made = comma_look_set.untracked()
         k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui") |> ignore
+        // (Comma's settings card: a surface's half-point line, no shadow)
         if comma_made {
-          k
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-          |> ignore
+          k.edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui") |> ignore
         }
       }
-      corner_card_node(k, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
+      corner_card_node(k, page_card_corner, inset=fn() { card_pad })
+      // (a card of settings' rows: a line between each two in Comma's look)
+      if rows {
+        settings_rows_rule_node(k, card_pad)
+      }
       body(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

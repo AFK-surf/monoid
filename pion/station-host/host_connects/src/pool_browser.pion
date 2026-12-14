@@ -247,13 +247,22 @@ fn PoolChrome::event(self : PoolChrome, doc : base_codec::Json) -> Result[Unit,S
     return Ok(())
   }
   if let Some(tab) = self.tabs.get(self.sessions.get(sid).unwrap_or("")) {
-    if method == "Page.frameStartedLoading" || method == "Page.frameStoppedLoading" || method == "Page.navigatedWithinDocument" {
-      if method != "Page.navigatedWithinDocument" { tab.loading = method == "Page.frameStartedLoading" }
+    if method == "Page.frameStartedLoading" || method == "Page.frameStoppedLoading" {
+      let frame_id = tab_string(args,"frameId")
+      if frame_id == "" || frame_id == tab.id {
+        tab.loading = method == "Page.frameStartedLoading"
+        self.dirty = true
+      }
+    }
+    if method == "Page.navigatedWithinDocument" {
       self.dirty = true
     }
-    if method == "Page.frameNavigated" && tab.id == self.active {
+    if method == "Page.frameNavigated" {
       if let Some(frame) = base_codec::json_get(args,"frame") {
-        if base_codec::json_get(frame,"parentId").is_none() { self.clip_gesture = 0L }
+        if base_codec::json_get(frame,"parentId").is_none() {
+          if tab.id == self.active { self.clip_gesture = 0L }
+          self.dirty = true
+        }
       }
     }
     if method == "Runtime.bindingCalled" && tab.id == self.active && tab_string(args,"name") == "__stillfailCopied" {
@@ -346,6 +355,11 @@ fn PoolChrome::send_json(self : PoolChrome, kind : Int, fields : Array[(String,b
   let _ = self.send(kind,base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
+// Every pool tab starts on `about:blank` so request guards attach before navigation; never treat that initial entry as a Back target.
+fn pool_history_floor(entries : Array[base_codec::Json]) -> Int {
+  if entries.length() > 0 && tab_string(entries[0], "url") == "about:blank" { 1 } else { 0 }
+}
+
 fn PoolChrome::refresh(self : PoolChrome) -> Unit {
   self.dirty = false
   let tabs = self.tabs_json()
@@ -361,8 +375,9 @@ fn PoolChrome::refresh(self : PoolChrome) -> Unit {
     let history = self.ask(tab.session,"Page.getNavigationHistory",[]).unwrap_or(base_codec::json_null())
     let at = station_common::json_int_field(history,"currentIndex").unwrap_or(-1)
     let entries = login_rows(history,"entries")
+    let floor = pool_history_floor(entries)
     let state = base_codec::json_stringify(base_codec::json_obj([input_word("tabId",tab.id),input_word("host",site_of_browser_url(tab.url).unwrap_or("")),
-      input_word("title",pool_tab_title(tab.title,tab.url)),("canBack",base_codec::json_bool(at > 0)),
+      input_word("title",pool_tab_title(tab.title,tab.url)),("canBack",base_codec::json_bool(at > floor)),
       ("canForward",base_codec::json_bool(at >= 0 && at+1 < entries.length())),("loading",base_codec::json_bool(tab.loading))]))
     if state != self.last_state { self.last_state = state; let _ = self.send(3,state) }
   }
@@ -592,17 +607,23 @@ fn PoolChrome::action(self : PoolChrome, action : PoolBrowserAction) -> Result[U
     PoolBrowserAction::Ack => { if self.sent > 0 { self.sent -= 1 } }
     PoolBrowserAction::Input(input) => self.screen_input(tab,input)?
     PoolBrowserAction::Paste(text) => { if text != "" { self.clip_gesture = clock_monotonic_us(); let _ = self.ask(tab.session,"Input.insertText",[input_word("text",text)])? } }
-    PoolBrowserAction::Nav("reload") => { let _ = self.ask(tab.session,"Page.reload",[])? }
+    PoolBrowserAction::Nav("reload") => {
+      let _ = self.ask(tab.session,"Page.reload",[])
+      self.dirty = true
+    }
     PoolBrowserAction::Nav(dir) => {
-      let history = self.ask(tab.session,"Page.getNavigationHistory",[])?
-      let at = station_common::json_int_field(history,"currentIndex").unwrap_or(-1)
-      let next = at + (if dir == "back" { -1 } else { 1 })
-      let entries = login_rows(history,"entries")
-      if at >= 0 && next >= 0 && next < entries.length() {
-        if let Some(id) = station_common::json_int_field(entries[next],"id") {
-          let _ = self.ask(tab.session,"Page.navigateToHistoryEntry",[input_int("entryId",id)])?
+      if let Ok(history) = self.ask(tab.session,"Page.getNavigationHistory",[]) {
+        let at = station_common::json_int_field(history,"currentIndex").unwrap_or(-1)
+        let entries = login_rows(history,"entries")
+        let floor = pool_history_floor(entries)
+        let next = at + (if dir == "back" { -1 } else { 1 })
+        if at >= 0 && next >= floor && next < entries.length() {
+          if let Some(id) = station_common::json_int_field(entries[next],"id") {
+            let _ = self.ask(tab.session,"Page.navigateToHistoryEntry",[input_int("entryId",id)])
+          }
         }
       }
+      self.dirty = true
     }
     PoolBrowserAction::Resize(fit) => {
       if fit.width != self.fit.width || fit.height != self.fit.height || fit.scale != self.fit.scale {

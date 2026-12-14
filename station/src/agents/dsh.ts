@@ -131,8 +131,9 @@ export function dshSetup(route: DshRoute | null, model: string | undefined, effo
     patch.push({ id: "llm-pi-ai", config: { providers: { [ROUTE]: provider } } });
     chosen = { provider: ROUTE, model };
   } else if (route?.kind === "deepseek") {
+    // Leave `models` unset so dsh keeps its built-in catalog and official /models listing.
+    // Overriding `models` with a bare `{ id }` resets `inputModalities` to `["text"]` and disables live discovery.
     const config: Json = { apiKeyEnv: "DEEPSEEK_API_KEY" };
-    if (model !== undefined) config.models = [{ id: model }];
     const reasoning = deepseekEffort(effort);
     chosenEffort = reasoning;
     if (reasoning) config.reasoningEffort = reasoning;

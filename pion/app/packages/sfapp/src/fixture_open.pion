@@ -633,7 +633,11 @@ fn fixture_web(src : sfbase::Source, mode : String) -> Unit {
     _ => {
       sfdesk::web_page_beside(src, r, fixture_web_url, owner, at.epoch) |> ignore
       if mode == "chat-web-full" {
-        sfbase::tab_full_open(r, sfdesk::side_now(src, r).1)
+        // (no tab in front, none over the whole window: never one of no key)
+        let front = sfdesk::side_now(src, r).1
+        if front != "" {
+          sfbase::tab_full_open(r, front)
+        }
       }
     }
   }
@@ -794,7 +798,8 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode.starts_with("plugin-view-side") {
     // (a workspace plugin's sidebar applet as its rail's place: the counter's, 实验性功能's `plugins` on)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-counter/counter"))
-  } else if mode == "place-stations-overview" {
+  } else if mode == "place-stations-overview" || mode.starts_with("place-stations-overview-fleet") {
+    // (-fleet: a workspace of real size, settings' fleet_fixture.pion)
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::StationsOverview)
   } else if mode.starts_with("place-stations-scheduling") {
@@ -857,7 +862,7 @@ pub fn open_mode(mode : String) -> Unit {
     }
     sfbase::open_setting("station:ws1/st1")
     sfbase::app.nav.push(.Terminal({ station: "ws1/st1", terminal: tid, watch: false, cwd: "" }))
-  } else if mode == "triage-place" || mode == "triage-phase2" {
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" {
     // (待处理 as a phone's place, the bar's)
     sfbase::app.nav.replace(.Place("attention"))
   } else if mode == "triage-review" {

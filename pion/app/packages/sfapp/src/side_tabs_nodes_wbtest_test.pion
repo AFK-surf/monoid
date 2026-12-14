@@ -69,7 +69,17 @@ test "中屏, 大屏: 任务 beside the chat, nodes: its services and jobs, the 
     t.tap_text("通知")
     t.run_for(ui::move_most_ms)
     if !(t.find("第 3 步通过：单元测试全部通过") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:59: \{win.0}: its notices again") }
+    // pressed: over the whole window alone, the panel's tabs as they were
     t.tap_text("web")
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::tab_full_lone() && (match sfbase::tab_full.get() { Some(f) => f.tab, None => "" }) == "service:j-web") { panic("assertion failed: \{win.0}: over the whole window alone") }
+    if side_now(side_tab_chat).0.contains("service:j-web") { panic("assertion failed: \{win.0}: never put in the panel") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    // with ⌘ held: its own tab
+    t.hold_mods(ui::mod_cmd)
+    t.tap_text("web")
+    t.hold_mods(0)
     t.run_for(ui::move_most_ms)
     if !(side_now(side_tab_chat).0.contains("service:j-web")) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:62: \{win.0}: \{{ let tup = side_now(side_tab_chat); repr_tuple([repr_array(collections::arr_map(tup.0, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(tup.1)]) }}") }
   }

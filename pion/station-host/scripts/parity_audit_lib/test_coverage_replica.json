@@ -550,6 +550,14 @@
       {
         "file": "pion/station-host/host_upkeep/tests/integration.mjs",
         "test": "S3 multipart upload, abort on part failure, and Pace streaming rate limit over local HTTP"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_s3_retiring_backoff_test.pion",
+        "test": "a failing S3 target with old generations to retire keeps its backoff; a healthy one skips the coalescing wait"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/copies_s3_retiring_backoff_test.pion",
+        "test": "a backup config read anew starts every handover's backoff over"
       }
     ],
     "bugs_fixed": [
@@ -730,6 +738,18 @@
       {
         "file": "pion/station-host/host_sessions/src/member_files_test.pion",
         "test": "member session files: cloud archive fallback reply headers (Whole + Part + 404 + 502)"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_stale_evicted_test.pion",
+        "test": "d265: partly back with a transcript its archive does not hold: marked stale, then brought back whole, sealed anew and let go once"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_stale_evicted_test.pion",
+        "test": "d265: partly back with a file sent in its chat its archive does not hold: marked stale, then sealed anew and let go once"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_stale_evicted_test.pion",
+        "test": "d265: a piece of a let go conversation's archive gone from the bucket: its evicted receipt still counts; one not evicted is sealed again"
       }
     ],
     "bugs_fixed": [
@@ -762,5 +782,6 @@
     "bugs_fixed": [],
     "missing_assertions": [],
     "notes": "P0 privacy delete cascade, external repo upload isolation + 4-gate legacy cleanup, persistent cloud_delete_queue + remote CAS GC with shared-object protection, S3 old-gen retirement + drop/prune, and .jsonl.zst no-double-compression parity."
-  }
+  },
+  {"ts_file": "station/test/replica-ipc-files.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station/packages/builders_replica/src/w24_ipc_files_test.pion", "test": "W24 ipc_files_said: first said whole, the very files again said the same in their place, new ones whole, a workspace away said whole"}, {"file": "pion/station-host/host_main/src/replica_test.pion", "test": "W24: the export's answer is made whole once, at the read ending its line (a line over 64 KiB in many reads)"}, {"file": "pion/station-host/host_upkeep/src/builders_replica_w24_ipc_files_test.pion", "test": "W24 export --ipc-reuse-files: a pass with no places keeps no files said; one failing after its commit keeps none"}], "bugs_fixed": [], "missing_assertions": [], "notes": "--ipc-reuse-files is the Node runner's (runner.ts ProgramRunner); the Pion station's exporter asks without it and reads every head whole (host_main replica.pion). The export's side is ipc_files_said's."}
 ]

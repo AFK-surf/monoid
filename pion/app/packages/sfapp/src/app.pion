@@ -335,10 +335,11 @@ fn open_chat_beside(r : sfbase::ChatRef) -> Unit {
 }
 
 ///|
-/// Chat `r`'s detail `tab` opened where the layout has it: on the wide frame its side panel's tab, toggled; laid out
-/// Small the page it is (an agent's history, what the pages' message rows ask).
+/// Chat `r`'s detail `tab` opened where the layout has it: on the wide frame (or in the chat's window of its own) its
+/// side panel's tab, toggled; laid out Small the page it is (an agent's history, what the pages' message rows ask).
 fn detail_where(src : sfbase::Source, wide : Bool, r : sfbase::ChatRef, tab : String) -> Unit {
-  if wide {
+  // (the chat in a window of its own: that window's panel, whatever the first window's layout)
+  if wide || sfdesk::chat_in_window_side(r) {
     sfdesk::side_toggle(src, r, tab)
   } else {
     close_covering_sheets()
@@ -1627,7 +1628,8 @@ fn lone_chat_escape(root : view::View, wid : Int) -> Bool {
   if sfpages::find_chat() == sfpages::chat_key(r) {
     if sfpages::find_composing() { return false }
     sfpages::find_forget()
-  } else {
+  } else if !sfdesk::window_side_close(wid) {
+    // (its own panel open: that closed first, the window kept; none: the window)
     lone_closed(root)
   }
   true

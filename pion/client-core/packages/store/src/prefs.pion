@@ -29,7 +29,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
 }
 
@@ -153,6 +153,46 @@ fn is_valid_share_look(s : String) -> Bool {
     }
   }
   true
+}
+
+/// The longest plugin id or station address `speechPlugin` / `speechStation` keeps (`prefs.ts` `SPEECH_NAME_MOST`).
+let speech_name_most : Int = 300
+
+fn is_valid_speech_name(s : String) -> Bool {
+  let n = utf16_len(s)
+  n > 0 && n <= speech_name_most
+}
+
+/// `speechPorts` (`prefs.ts` `speechPortsOk`): up to eight local ports, comma-separated, each 1 to 65535 with no
+/// leading zero.
+fn is_valid_speech_ports(s : String) -> Bool {
+  let bs = s.to_bytes()
+  let mut count = 0
+  let mut digits = 0
+  let mut value = 0
+  for i in 0..=bs.length() {
+    let c = if i < bs.length() { bs[i].to_int() } else { 44 }
+    if c == 44 {
+      if digits == 0 || value > 65535 {
+        return false
+      }
+      count += 1
+      digits = 0
+      value = 0
+    } else if c >= 48 && c <= 57 {
+      if digits == 0 && c == 48 {
+        return false
+      }
+      digits += 1
+      if digits > 5 {
+        return false
+      }
+      value = value * 10 + (c - 48)
+    } else {
+      return false
+    }
+  }
+  count >= 1 && count <= 8
 }
 
 fn is_valid_screen_fps(n : Double) -> Bool {
@@ -942,6 +982,26 @@ pub fn apply_prefs_patch(
   match prefs.get("sendKey") {
     Some(base_codec::Json::Str("mod")) => ()
     Some(_) => return Err("invalid:sendKey")
+    None => ()
+  }
+  match prefs.get("speechMode") {
+    Some(base_codec::Json::Str("system")) | Some(base_codec::Json::Str("device")) | Some(base_codec::Json::Str("station")) => ()
+    Some(_) => return Err("invalid:speechMode")
+    None => ()
+  }
+  match prefs.get("speechPlugin") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_name(s) { return Err("invalid:speechPlugin") }
+    Some(_) => return Err("invalid:speechPlugin")
+    None => ()
+  }
+  match prefs.get("speechStation") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_name(s) { return Err("invalid:speechStation") }
+    Some(_) => return Err("invalid:speechStation")
+    None => ()
+  }
+  match prefs.get("speechPorts") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_ports(s) { return Err("invalid:speechPorts") }
+    Some(_) => return Err("invalid:speechPorts")
     None => ()
   }
   match prefs.get("reports") {

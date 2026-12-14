@@ -450,7 +450,7 @@ fn storage_get_verifies_sha256_off_disk_thread() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let payload = b"hello verified font bytes".to_vec();
-    let expected = hex::encode(ring::digest::digest(&ring::digest::SHA256, &payload).as_ref());
+    let expected = hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &payload).as_ref());
 
     shell.call(101, "storage.set".into(), br#"{"key":"font-test"}"#, Some(payload.clone()));
     assert_eq!(answer(101).1, "");

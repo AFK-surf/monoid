@@ -179,6 +179,7 @@ fn ProfileLogins::launch_interactive_login_with(
   }
   self.pending.set(id, p)
   self.interactive.set(id, st)
+  self.sync_update_hold()
   match kind {
     Cursor | Colab => ()
     Console | Kimi | KimiGlobal | Copilot => {

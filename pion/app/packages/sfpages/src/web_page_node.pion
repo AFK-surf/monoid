@@ -208,7 +208,7 @@ fn web_bar_row(parent : view::View, way : WebPageIn, keys : WebKeys) -> view::Vi
     w
     .row(.Is(true))
     .lines_up(.Is(Some(view::Along::Middle)))
-    .height(.By(fn() { Some(sf::wide_bar_h + (if under() { 0.0 } else { sf::window_keys_bar_over_now() })) }))
+    .height(.By(fn() { Some(sf::wide_bar_h() + (if under() { 0.0 } else { sf::window_keys_bar_over_now() })) }))
     .shrink(.Is(0.0))
     .moves_window(.By(fn() { ui::window_inset_now() && !under() }))
     .padding(.By(fn() {

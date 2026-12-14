@@ -876,8 +876,10 @@ pub fn chat_find_records(db : sql::Sql, owners : Array[(String, String)]) -> sql
   if owners.length() == 0 { return sql::SqlResult::Ok([]) }
   let ks : Array[base_codec::Json] = []
   for o in owners { ks.push(base_codec::json_arr([base_codec::json_str(o.0), base_codec::json_str(o.1)])) }
-  search_chat_hits(db.all(
+  rows_typed(
+    db,
     "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = 0 AND c.id = k.value ->> 1",
-    params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ks)))],
-  ))
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks)))],
+    search_chat_hit_of,
+  )
 }

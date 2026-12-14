@@ -54,10 +54,10 @@ test "a wait or a failure keeps a slot of its own (notices.ts chatTag) and a rea
 }
 
 test "a chat newly dismissed or snoozed is put aside once (inbox-state.ts newlyAsideKeys)" {
-  let was = InboxState::{ dismissed: Map::new(), snoozed: Map::new() }
+  let was = InboxState::{ dismissed: Map::new(), snoozed: Map::new(), kept: Map::new(), kept_ctx: Map::new() }
   was.dismissed.set("chat:w1/st/old", InboxDismissed::{ at: 1L, deleted: false })
   was.snoozed.set("chat:w1/st/later", InboxSnoozed::{ until: 9000L, at: 1L, wake_seq: None })
-  let now = InboxState::{ dismissed: Map::new(), snoozed: Map::new() }
+  let now = InboxState::{ dismissed: Map::new(), snoozed: Map::new(), kept: Map::new(), kept_ctx: Map::new() }
   now.dismissed.set("chat:w1/st/old", InboxDismissed::{ at: 1L, deleted: false })
   now.dismissed.set("chat:w1/st/k", InboxDismissed::{ at: 2L, deleted: false })
   now.dismissed.set("chat:w1/st/thread:4", InboxDismissed::{ at: 2L, deleted: false })

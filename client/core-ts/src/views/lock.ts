@@ -56,7 +56,7 @@ import { askManagers, askText, askedIn, newcomerOf, readRequests, readyNewcomer,
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
 import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statements, checkChain, personOf, personRules } from "../personal-lock.ts";
-import { CHAIN_MOST, type Folded, type InForce, allFoldedDevices, bodyHash, bodyRefused, chainSettings, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
+import { CHAIN_MOST, type Folded, type InForce, allFoldedDevices, bodyHash, bodyRefused, chainSettings, fold, goodFor, inForce, lackingOf, movedReturnOk, movedRoot, withLog, wsTag } from "../lock-moved.ts";
 import { type Said, bindBytes, bodiesOf, byHash, plan, prevOf, rootOf as rootNamed } from "../lock-statements.ts";
 import { HAND_OVER_FIRST_SECS, HAND_OVER_FROM, type HandOverPlan, type Who, ableBuild, ableLarge, handOverPlan, mayHandOver } from "../lock-handover.ts";
 import { LOGS_BEFORE, MOVED_FROM_BUILD } from "../../../../shared/moved-from.ts";
@@ -487,6 +487,7 @@ function keepLogs(inner: Inner, ws: string, chains: readonly J[]): boolean {
     changed = true;
   }
   if (changed) inner.data.put("lockLogs", ws, { logs });
+  if (changed) movedReturnAgain(inner, ws);
   return changed;
 }
 
@@ -506,6 +507,7 @@ function keepBodies(inner: Inner, ws: string, given: readonly unknown[]): boolea
   }
   if (taken.length === 0) return false;
   inner.data.put("lockBodies", ws, { bodies: [...kept, ...taken] });
+  movedReturnAgain(inner, ws);
   return true;
 }
 
@@ -1069,8 +1071,9 @@ export function read(inner: Inner, ws: string): Effect.Effect<void, CoreError> {
           nowHeld?.head != null
           && !fold(nowHeld.entries).disabled
           && saysHead !== null
-          && saysHead.genesis === nowHeld.head.genesis
-          && !hasHead(nowHeld, saysHead)
+          && ((saysHead.genesis === nowHeld.head.genesis && !hasHead(nowHeld, saysHead))
+            // (a moved chain held and the cloud's another: maybe the linear one an owner said follows it, `movedReturn`)
+            || (saysHead.genesis !== nowHeld.head.genesis && movedRoot(nowHeld.entries) !== null))
         ) {
           yield* Effect.ignore(readOnce(inner, ws), { log: "Unhandled", message: "lock read from cloud after station lag" });
         }
@@ -1099,12 +1102,18 @@ function readOnce(inner: Inner, ws: string): Effect.Effect<void, CoreError> {
     const was = held(inner, ws);
     const activePinned = was?.head != null && !fold(was.entries).disabled;
     const cloud = (path: string) => inner.provider.request(sub, "GET", `/v1/workspaces/${encodeURIComponent(ws)}${path}`, null);
+    // (its number as a read of a return, given as it begins: `WaitingReturn.gen`)
+    const gen = returnGenNext(inner, ws);
     // What follows what is held, when it is the same lock; all of it otherwise.
     const said = yield* cloud(`/lock?after=${was?.head ? was.head.seq : -1}`);
     const head = readHead(get(said, "head"));
     // Zero trust in Cloud: Cloud alone can neither clear nor replace an active pinned workspace lock root. Only
     // stations all keeping none (`readLockOf`) or a verified `disable` entry can end a pinned lock.
-    if (activePinned && (head === null || head.genesis !== was!.head!.genesis)) return;
+    if (activePinned && (head === null || head.genesis !== was!.head!.genesis)) {
+      // (but a moved chain held, and the cloud's a linear one an owner said follows it: taken, checked here alone)
+      if (head !== null && movedRoot(was!.entries) !== null) yield* movedReturn(inner, ws, sub, was!, cloud, gen);
+      return;
+    }
     const more = arr(get(said, "entries")) as Entry[];
     const same = was?.head && head && was.head.genesis === head.genesis;
     // Of the same lock, its entries are signed entries as a station's are (it only carries them): what goes on from the
@@ -1921,7 +1930,7 @@ function carryBodies(inner: Inner, ws: string, served: readonly { id: string; la
 /// `hold`'s `seen` where what it holds does not read them: the devices that came as held when it writes, not as held when
 /// its read began (`readSeen` may have kept newer ones meanwhile).
 const SEEN_KEPT = "kept" as const;
-function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries: Entry[], seenSaid: J[] | null | typeof SEEN_KEPT, parted: Entry[] = [], made = false, told = false, cloudOnly = false, preserveReset = false): Effect.Effect<void> {
+function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries: Entry[], seenSaid: J[] | null | typeof SEEN_KEPT, parted: Entry[] = [], made = false, told = false, cloudOnly = false, preserveReset = false, swapFrom?: { genesis: string; hash: string }): Effect.Effect<void> {
   return Effect.gen(function* () {
     if (said !== null && inner.provider.kind === "stillfail") yield* Effect.ignore(new Lock(inner, ws, sub, null).base());
     // (as held now, not as it was when the read began)
@@ -1932,7 +1941,18 @@ function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries:
     if (cloudOnly && was?.head != null && was.cloudOnly !== true && !fold(was.entries).disabled) {
       if (said === null || said.genesis !== was.head.genesis) return;
     }
-    const now = chosen(was, said, entries, parted, cloudOnly);
+    // (the one root-to-root move a moved chain's return makes, `movedReturn`, decided here, after the last wait: from
+    // exactly the head held, the new chain held whole in its place, its old actions waiting let go of; where another
+    // read already swapped in the same successor, held as any chain of that lock is, its actions kept; anything else
+    // held now, or another account: nothing done)
+    let now: { head: Head | null; entries: Entry[]; aside: Entry[] };
+    if (swapFrom === undefined) now = chosen(was, said, entries, parted, cloudOnly);
+    else if (said === null || inner.workspaces.owner(ws) !== sub) return;
+    else if (was?.head?.genesis === swapFrom.genesis && was.head.hash === swapFrom.hash) {
+      now = { head: said, entries, aside: [] };
+      putPending(inner, ws, []);
+    } else if (was?.head != null && was.head.genesis === said.genesis && !fold(was.entries).disabled) now = chosen(was, said, entries, parted, cloudOnly);
+    else return;
     const head = now.head;
     // Only the exact genesis positively confirmed by a station (`!cloudOnly && said.genesis === head.genesis`) may
     // clear `cloudOnly`; if `chosen()` retained a prior `was` root, its existing `cloudOnly` state is preserved verbatim.
@@ -1986,6 +2006,101 @@ function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries:
   });
 }
 
+/// A return read and not taken yet (`movedReturn`), by workspace: the cloud's chain and what came with it, for the moved
+/// chain held then (`held`) on `sub`'s account. Tried again as a log or body is kept here or the person's own lock moves
+/// on (`movedReturnAgain`), never on a timer; let go once what is held is another or the account is.
+type WaitingReturn = { sub: string; held: Head; head: Head; entries: Entry[]; body: unknown; log: unknown; gen: number };
+const waitingReturns = new WeakMap<Inner, Map<string, WaitingReturn>>();
+/// Each workspace's reads that may read a return, numbered as they begin, before the cloud is asked anything
+/// (`WaitingReturn.gen`): an answer come late never puts its return over one of a read begun after it.
+const returnGens = new WeakMap<Inner, Map<string, number>>();
+function returnGenNext(inner: Inner, ws: string): number {
+  let gens = returnGens.get(inner);
+  if (gens === undefined) returnGens.set(inner, (gens = new Map()));
+  const gen = (gens.get(ws) ?? 0) + 1;
+  gens.set(ws, gen);
+  return gen;
+}
+
+/// The moved chain held (`was`) and the cloud's chain of another genesis: that chain read whole with what the cloud
+/// keeps of its return (`movedReturn {from, body, log?}`, an owner's `succeed` and their log, trusted for nothing), and
+/// pinned in place of the moved one only where it checks out by itself (`verifiedWorkspaceChain`) and the rules' steps
+/// take it as one an owner as the list stands now said follows the one held (lock-moved.ts `movedReturnOk`, with the
+/// logs and bodies held here and the owner's log carried, read beside them for this once, `withLog`): no pairing again,
+/// every key kept. Refused, this person's own log read once and tried again, then kept waiting (`WaitingReturn`);
+/// nothing changes meanwhile, the moved chain still held (a lying cloud moves nothing).
+function movedReturn(inner: Inner, ws: string, sub: string, was: Held, cloud: (path: string) => Effect.Effect<unknown, CoreError>, gen: number): Effect.Effect<void, CoreError> {
+  return Effect.gen(function* () {
+    const got = yield* cloud("/lock");
+    const head = readHead(get(got, "head"));
+    const entries = arr(get(got, "entries")) as Entry[];
+    if (
+      head === null
+      || !verifiedWorkspaceChain(ws, entries, now(inner))
+      || entries.length !== head.seq + 1
+      || entryHash(entries[0]!) !== head.genesis
+      || entryHash(entries[entries.length - 1]!) !== head.hash
+    ) return;
+    const said = get(got, "movedReturn");
+    const ours = get(said, "from") === was.head!.genesis;
+    const waiting: WaitingReturn = { sub, held: was.head!, head, entries, body: ours ? get(said, "body") : undefined, log: ours ? get(said, "log") : undefined, gen };
+    if ((yield* tryReturn(inner, ws, waiting)) !== "waiting") return;
+    yield* Effect.ignore(inner.adb.personal().refresh(sub));
+    if ((yield* tryReturn(inner, ws, waiting)) !== "waiting") return;
+    let kept = waitingReturns.get(inner);
+    if (kept === undefined) waitingReturns.set(inner, (kept = new Map()));
+    // (never over a return of a read begun after this one, nor one of the same chain gone further)
+    const existing = kept.get(ws);
+    if (existing !== undefined && (existing.gen > waiting.gen || (existing.head.genesis === waiting.head.genesis && existing.entries.length > waiting.entries.length))) return;
+    kept.set(ws, waiting);
+  });
+}
+
+/// A return waiting in `ws` tried again, in a turn of its own: a log or body was kept, or the person's own lock moved.
+function movedReturnAgain(inner: Inner, ws: string): void {
+  const waiting = waitingReturns.get(inner)?.get(ws);
+  if (waiting === undefined) return;
+  inner.runner.fork(laterSleep(0).pipe(Effect.andThen(Effect.ignore(Effect.gen(function* () {
+    if (waitingReturns.get(inner)?.get(ws) !== waiting) return;
+    yield* tryReturn(inner, ws, waiting);
+  }), { log: "Unhandled", message: "a moved return tried again" }))));
+}
+
+/// `waiting` checked with what is held now and, where the rules take it, held in place of the moved chain in one step
+/// (`hold`'s `swapFrom`): `applied`, as also where another read already swapped in its successor (then held as any
+/// chain of the lock held is); `stale` where what is held is neither, or its account not `ws`'s now; `waiting` where
+/// the rules refuse it still. Let go of (where it is the one waiting) once applied or stale.
+function tryReturn(inner: Inner, ws: string, waiting: WaitingReturn): Effect.Effect<"applied" | "stale" | "waiting"> {
+  return Effect.gen(function* () {
+    const letGo = () => {
+      if (waitingReturns.get(inner)?.get(ws) === waiting) waitingReturns.get(inner)?.delete(ws);
+    };
+    const current = held(inner, ws);
+    if (current?.head == null || inner.workspaces.owner(ws) !== waiting.sub) {
+      letGo();
+      return "stale";
+    }
+    // (another read swapped in the same successor meanwhile: this one goes the way of any chain of the lock held, on
+    // from it where it is longer, nothing where it is behind)
+    if (current.head.genesis === waiting.head.genesis && !fold(current.entries).disabled) {
+      yield* hold(inner, ws, waiting.sub, waiting.head, waiting.entries, SEEN_KEPT, [], true);
+      letGo();
+      return "applied";
+    }
+    if (current.head.hash !== waiting.held.hash || current.head.genesis !== waiting.held.genesis) {
+      letGo();
+      return "stale";
+    }
+    const bodies = waiting.body === undefined ? bodiesHeld(inner, ws) : [...bodiesHeld(inner, ws), waiting.body];
+    const r = movedReturnOk(ws, current.entries, waiting.entries, withLog(logsOf(inner, ws, false), waiting.log), bodies, inner.host.nowMs());
+    if ("refusal" in r) return "waiting";
+    yield* hold(inner, ws, waiting.sub, waiting.head, waiting.entries, SEEN_KEPT, [], true, false, false, false, { genesis: waiting.held.genesis, hash: waiting.held.hash });
+    if (held(inner, ws)?.head?.genesis !== waiting.head.genesis) return "waiting";
+    letGo();
+    return "applied";
+  });
+}
+
 /// What `hold` writes of a read (`said`, `entries`, `parted`) with what is held now (`was`): a chain read that goes only
 /// as far as some entry of the one held, the one held; none read, none; another lock's, or one read where the lock held
 /// is off or none is, as read. Of the lock held and on: a chain that goes on from its head, taken as it is; else all of
@@ -2032,6 +2147,8 @@ function moved(inner: Inner, ws: string): void {
 export function refusedAgain(inner: Inner, ws: string): void {
   const p = inner.workspaces.get(ws)?.own.get("lock") as Part | undefined;
   if (!p) return;
+  // (the person's own lock moved on too, maybe: a return waiting on it tried again)
+  movedReturnAgain(inner, ws);
   for (const station of [...p.refused.keys()]) {
     p.refused.delete(station);
     p.refusedCoded.delete(station);
@@ -5215,9 +5332,10 @@ function bindNeeded(inner: Inner, ws: string, sub: string): { moved: string; key
 
 /// Where a `bind` of `sub`'s by this device would count in moved workspace `ws`, their log aside: the state in force
 /// names them and binds them to no log, the chain as it moved bound them to none, and this device is one it names as
-/// an own app device of theirs by the signer it keeps. What it proves: the `moved` entry's hash and the signer.
+/// an own app device of theirs by the signer it keeps, one that can seal their own lock's key (no sealer, none begins
+/// here). What it proves: the `moved` entry's hash and the signer.
 function bindable(inner: Inner, ws: string, sub: string): { moved: string; key: string } | null {
-  if (inner.host.appKeys !== true || !movedHere(inner, ws)) return null;
+  if (inner.host.appKeys !== true || !inner.host.secureSet || !movedHere(inner, ws)) return null;
   const force = inForceOf(inner, ws);
   if ((force.said !== "on" && force.said !== "off") || force.root === null) return null;
   if (!force.f.members.has(sub) || force.f.persons.has(sub)) return null;

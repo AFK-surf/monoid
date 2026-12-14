@@ -73,10 +73,9 @@ pub fn StationEvents::apply_marks_to_db(
       for si in 0..<scoped_sessions.length() {
         let sess = scoped_sessions[si]
         if sess.length() > 0 {
-          match b.run(
+          match b.run_typed(
             "DELETE FROM shared_mark WHERE station = ? AND kind = 'pin' AND k = ?",
-            params=[base_codec::json_str(self.station), base_codec::json_str(sess)],
-          ) {
+            params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
@@ -86,17 +85,15 @@ pub fn StationEvents::apply_marks_to_db(
       for ti in 0..<scoped_threads.length() {
         let tid = scoped_threads[ti]
         let tk = tid.to_string()
-        match b.run(
+        match b.run_typed(
           "DELETE FROM shared_mark WHERE station = ? AND kind IN ('read', 'kept', 'hidden', 'muted') AND k = ?",
-          params=[base_codec::json_str(self.station), base_codec::json_str(tk)],
-        ) {
+          params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(tk)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        match b.run(
+        match b.run_typed(
           "DELETE FROM shared_mark WHERE station = ? AND kind = 'dismissed' AND k >= ? AND k < ?",
-          params=[base_codec::json_str(self.station), base_codec::json_str(tk + ":"), base_codec::json_str(tk + ";")],
-        ) {
+          params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(tk + ":"), sql::SqlParam::Text(tk + ";")]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -633,7 +630,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
             _ => ()
           }
         }
-        if removed_peek_threads.length() == 0 && numbers.length() > 0 { (self.on_entry_numbers)(before_entry, after_entry, numbers) }
+        if numbers.length() > 0 || removed_peek_threads.length() > 0 { (self.on_entry_numbers)(before_entry, after_entry, numbers, removed_peek_threads) }
         if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
       }
       self.burst_committed()

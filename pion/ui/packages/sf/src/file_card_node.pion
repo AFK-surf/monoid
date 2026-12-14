@@ -40,7 +40,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
       .max_width(.Is(Some(280.0)), loc="src/controls/file_card_node.pion@ui")
       .radius(.Is(8.0), loc="src/controls/file_card_node.pion@ui")
       .ground(.By(fn() { theme().p.sidebar }), loc="src/controls/file_card_node.pion@ui")
-      .edge(.By(fn() { (1.0, theme().p.line) }), loc="src/controls/file_card_node.pion@ui")
+      .edge(.By(fn() { (comma_surface_edge_w, theme().p.line) }), loc="src/controls/file_card_node.pion@ui")
       |> ignore
       hover_ground_node(card, on=open)
     } else if embedded {
@@ -53,7 +53,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
       }, loc="src/controls/file_card_node.pion@ui")
       card.ground(.By(fn() { if comma_look() { theme().p.raised } else if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/file_card_node.pion@ui") |> ignore
       hover_ground_node(card, on=open, color=fn() {
-        if comma_look() { theme().p.hover } else if glass::is_dark() { embedded_hover_dark } else { embedded_hover_light }
+        if comma_look() { theme().p.hover } else if glass::is_dark() { theme().p.hover } else { embedded_hover_light }
       })
       card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
     } else {
@@ -65,7 +65,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
         }
       }, loc="src/controls/file_card_node.pion@ui")
       if comma_look_set.untracked() {
-        card.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/file_card_node.pion@ui") |> ignore
+        card.edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/file_card_node.pion@ui") |> ignore
       }
       hover_ground_node(card, on=open)
     }

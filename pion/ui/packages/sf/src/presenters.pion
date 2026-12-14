@@ -1725,11 +1725,12 @@ fn taken_as_sheet(p : Presented) -> Bool {
 // moved to 00_init_order.pion: pushed_gap
 
 ///|
-/// How far up a sheet goes for a sheet `over` tall risen under it (the person's 2026-11-02: 「把上一层整个挤上去」,
-/// 「往上推到上面被遮盖」, 「为啥叠着」): its foot, which reaches on under the window's (sheet_under), all of it over that
-/// one, `pushed_gap` apart, its own foot's corners shown; what of it that takes past the window's top is cut off there.
-fn push_of(over : Double) -> Double {
-  over + sheet_under + pushed_gap
+/// How far up a floating sheet goes for a sheet `over` tall risen under it (the person's 2026-11-02: 「把上一层整个挤上去」,
+/// 「往上推到上面被遮盖」, 「为啥叠着」): its foot, drawn `foot_clear` over the window's, all of it over that one,
+/// `pushed_gap` apart, its own foot's corners shown (the foot reaching on under the window's, sheet_under, is not
+/// drawn while it floats, so no room is taken for it).
+fn push_of(over : Double, foot_clear : Double) -> Double {
+  dmax(0.0, over + pushed_gap - foot_clear)
 }
 
 ///|

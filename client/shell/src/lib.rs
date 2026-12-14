@@ -19,8 +19,15 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use serde_json::{Value, json};
 
+// The phone's own adb (`adb.*`): of the apps only Android's links it (and libadb, RSA and ring with it), the station
+// beside its Android TV identity; elsewhere those ops are refused (net.rs). Its tests run with `--features station`, so
+// a test build of the apps' shell (Windows': its DLL) links no more than the app does.
+#[cfg(any(target_os = "android", feature = "station"))]
 mod adb;
 mod crypto;
+// CoW extent deduplication (`fs.dedup`) and workspace archives (`tar.*`): a station's, and the Mac's station reader
+// links the apps' shell (`shell-apple`, scripts/native.ts `pion-reader`), so only the phones leave them out.
+#[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 mod dedup;
 mod ffi;
 mod fs_ops;
@@ -46,6 +53,7 @@ mod sql_meter;
 mod sqlite_ffi;
 #[cfg(test)]
 mod sql_tests;
+#[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 mod tar;
 mod tls;
 mod zstd_ops;
@@ -71,6 +79,12 @@ use screen_tap::Tell;
 use sql::{DbHandle, open_wait};
 use tls::tls_config;
 use zstd_ops::Unzstd;
+
+/// What `fs.dedup` holds to be cancelled by (`fs.dedup_cancel`): none can be where dedup is not built.
+#[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
+type DedupReg = dedup::CancelRegistration;
+#[cfg(not(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test)))]
+type DedupReg = std::convert::Infallible;
 
 /// An answer: JSON, and bytes where the operation has them.
 pub(crate) struct Answer {
@@ -211,6 +225,7 @@ pub(crate) struct Inner {
     pub(crate) say: Mutex<Option<(Say, Ctx)>>,
     /// Where a tapped view's records are offered first (`sf_shell_set_media`): none, all are said.
     pub(crate) media: Mutex<Option<(Media, Ctx)>>,
+    #[cfg(any(target_os = "android", feature = "station"))]
     pub(crate) adb: adb::Adb,
     /// Each connection's datagrams' reader, by its handle, while a view takes them (screen_dgram.rs `route`).
     pub(crate) demuxes: Mutex<HashMap<u64, Arc<Mutex<std::sync::Weak<screen_dgram::Demux>>>>>,
@@ -332,8 +347,11 @@ impl Inner {
         op: &str,
         a: Value,
         bytes: Option<Vec<u8>>,
-        dedup_reg: Option<dedup::CancelRegistration>,
+        dedup_reg: Option<DedupReg>,
     ) -> Done {
+        #[cfg(not(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test)))]
+        let _ = dedup_reg;
+        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
         if op == "fs.dedup" {
             let value = tokio::task::spawn_blocking(move || match dedup_reg {
                 Some(reg) => {
@@ -347,6 +365,7 @@ impl Inner {
             .map_err(err)??;
             return Ok(Answer::json(value));
         }
+        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
         if op == "fs.dedup_cancel" {
             return Ok(Answer::json(dedup::cancel_json(&a)?));
         }
@@ -528,9 +547,11 @@ impl Inner {
             let pending = self.fetches.lock().unwrap().remove(&id_of(a)?);
             return Ok(json!(pending.is_some_and(|cancel| cancel.send(()).is_ok())));
         }
+        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
         if op == "fs.dedup" {
             return dedup::run_json(a);
         }
+        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
         if op == "fs.dedup_cancel" {
             return dedup::cancel_json(a);
         }
@@ -567,6 +588,7 @@ impl Shell {
         let http = Mutex::new(http_client(&tls, false));
         let http_follow = Mutex::new(http_client(&tls, true));
         let db = Arc::new(Mutex::new(DbHandle { path: dir.join("core.db"), conn: None }));
+        #[cfg(any(target_os = "android", feature = "station"))]
         let adb = adb::Adb::new(dir.clone());
         let inner = Arc::new(Inner {
             complete,
@@ -591,6 +613,7 @@ impl Shell {
             open_wait,
             say: Mutex::default(),
             media: Mutex::default(),
+            #[cfg(any(target_os = "android", feature = "station"))]
             adb,
             demuxes: Mutex::default(),
             routed: Mutex::default(),
@@ -627,16 +650,13 @@ impl Shell {
         // Register `fs.dedup` cancel handles and apply `fs.dedup_cancel` synchronously on the
         // caller thread BEFORE spawning onto tokio/blocking workers so a foreground preemption
         // can never miss a queued or not-yet-started dedup round.
-        let dedup_reg = if op == "fs.dedup" {
-            Some(dedup::register_cancel(&dedup::session_key_from_json(&args)))
-        } else {
-            None
-        };
-        let sync_dedup_cancel = if op == "fs.dedup_cancel" {
-            Some(dedup::cancel_json(&args).map(Answer::json))
-        } else {
-            None
-        };
+        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
+        let (dedup_reg, sync_dedup_cancel) = (
+            (op == "fs.dedup").then(|| dedup::register_cancel(&dedup::session_key_from_json(&args))),
+            (op == "fs.dedup_cancel").then(|| dedup::cancel_json(&args).map(Answer::json)),
+        );
+        #[cfg(not(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test)))]
+        let (dedup_reg, sync_dedup_cancel): (Option<DedupReg>, Option<Done>) = (None, None);
         counted(&op, true);
         self.runtime.spawn(async move {
             let done = if let Some(res) = sync_dedup_cancel {

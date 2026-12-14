@@ -4424,7 +4424,7 @@ export class Data {
   /// Resolves once what the opens left to after the first views is made in every open database: the chat indexes,
   /// `chat_agent`, `chat_tag` and `chat_counts` made again, the large tables' indexes, the `slack_said` backfill.
   get logNumbersEnsured(): Effect.Effect<void> {
-    return this.#maintUntil(["index", "entry.things", "chat.remake", "chat.counts", "slack.bot"]);
+    return this.#maintUntil(["index", "log.index", "entry.things", "chat.remake", "chat.counts", "slack.bot"]);
   }
 
   /// Resolves once the room every open database no longer uses is given back to the device (`room.vacuum`,
@@ -4553,8 +4553,14 @@ export class Data {
   }
 
   /// Batch summary of `ids`'s `thread.last` and held `entry` span, preserving input order (`sessions-threads.ts` `entriesFillBatch`).
-  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] {
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number; cloudEvicted: boolean }[] {
     return this.of(station)?.entriesFillBatch(station, ids) ?? [];
+  }
+
+  /// Whether a thread's chat is let go to the station's cloud archive (`sessions-threads.ts` `threadCloudEvicted`).
+  threadCloudEvicted(station: string, id: number): boolean {
+    if (!Number.isInteger(id)) return false;
+    return this.of(station)?.threadCloudEvicted(station, id) ?? false;
   }
 
   /// Of a thread's entries at or below `top`, the highest `most` numbers (`sessions-threads.ts` `numbersBelow`).

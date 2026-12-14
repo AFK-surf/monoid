@@ -1769,6 +1769,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       })])
       // the board's (board_fixture.mbt)
       board_prefs_into(o)
+      // voice input's (speech_fixture.pion)
+      fix_speech_prefs_into(o)
       if f.notice_window != "" { o.set("noticeWindow", codec::Json::String(f.notice_window)) }
       if f.notice_window_on_top != "" { o.set("noticeWindowOnTop", codec::Json::String(f.notice_window_on_top)) }
       let chosen_lang = f_language(f)
@@ -1867,10 +1869,10 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "workspaceMarks" if board_mode(f.mode) => Some(board_marks())
     "workspaceMarks" if f.mode.starts_with("home-workspaces") => Some(fix_many_workspaces_marks())
     // (triage-phase2: Phase 2 inbox with the system items answered in place, snoozed footer, and live dismiss/snooze)
-    "workspaceMarks" if f.mode == "triage-phase2" => Some(fix_triage_phase2_marks(f_inbox_dismissed(f), f_inbox_snoozed(f)))
+    "workspaceMarks" if f.mode == "triage-phase2" || f.mode == "triage-linear" => Some(fix_triage_phase2_marks(f_inbox_dismissed(f), f_inbox_snoozed(f), kept=f_inbox_kept(f), read=f_inbox_read(f), linear=f.mode == "triage-linear"))
     // (triage-*: what a phone goes through in 待处理, cards answered in place)
     "workspaceMarks" if f.mode.starts_with("triage-") => Some(fix_triage_marks())
-    "notices" if f.mode == "triage-place" || f.mode == "triage-phase2" => Some(fix_triage_phase2_notices())
+    "notices" if f.mode == "triage-place" || f.mode == "triage-phase2" || f.mode == "triage-linear" => Some(fix_triage_phase2_notices())
     "workspaceMarks" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([(// (each with what the other has waiting)
       "ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("wait", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("alert")), ("others", codec::Json::String("done"))]))), ("ws2", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("others", codec::Json::String("alert"))])))]))), (// what the badge counts, as the core says it (the prefs' badgeKinds, or their defaults)
@@ -1935,6 +1937,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // none left up long, as the core answers it (the first page waits for it); decide_fixture.mbt's modes say theirs
     // none left up long, as the core answers it (the first page waits for it); decide_fixture.mbt's modes say theirs
     // (the 后台任务 page's: every running job and watch, settings-jobs)
+    // (the stations' overview of a workspace of real size: its jobs on several of its stations, fleet_long_jobs)
+    "longJobs" if f.mode.contains("stations-overview-fleet") => Some(fleet_long_jobs())
     "longJobs" if f.mode == "settings-jobs" => Some(long_every_view())
     "longJobs" if f.mode == "settings-jobs-queued" => Some(long_every_view_queued())
     "longJobs" if !decide_mode(f.mode) => Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])))
@@ -2441,6 +2445,9 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   if ui::env("MBUI_LOOK") == "comma" {
     on.set("commaLook", true)
   }
+  if fix_speech_plugins() {
+    on.set("plugins", true)
+  }
   on
 }
 
@@ -2451,7 +2458,7 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
-  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "home-foot-inbox" {
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" {
     // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on)
     ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
   } else {
@@ -2519,6 +2526,34 @@ fn f_inbox_dismissed(f : Fixture) -> collections::OrderedMap[String, Bool] {
     Option::None => {
       let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       fixture_inbox_dismissed.set(id, m)
+      m
+    }
+  }
+}
+
+///|
+/// The chats of the triage inbox read (`chat.read`), by `<station>#<thread>`.
+fn f_inbox_read(f : Fixture) -> collections::OrderedMap[String, Bool] {
+  let id = fixture_id(f)
+  match fixture_inbox_read.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+      fixture_inbox_read.set(id, m)
+      m
+    }
+  }
+}
+
+///|
+/// The chats read in the inbox kept there (true) or taken out (false), by their keys (`inbox.keep`, `inbox.clearRead`).
+fn f_inbox_kept(f : Fixture) -> collections::OrderedMap[String, Bool] {
+  let id = fixture_id(f)
+  match fixture_inbox_kept.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+      fixture_inbox_kept.set(id, m)
       m
     }
   }
@@ -2890,6 +2925,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
         done(fixture_signin_bitwarden(f.mode, params))
         return
       }
+      // a speech-to-text plugin's keys on this device (speech_fixture.pion)
+      if name.starts_with("plugin.stt.device.") && fix_speech_secret_call(name, params, done) {
+        return
+      }
       // chat-plugin's ask read and answered (plugin_fixture.pion)
       if name.starts_with("plugin.") && fix_plugin_call(f, name, params, done) {
         return
@@ -3108,6 +3147,43 @@ pub fn fixture(mode : String) -> sfbase::Source {
           f.changed()
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
+        // (a chat read in the triage inbox: read, as its station keeps it, apart from being kept in the inbox)
+        "chat.read" if f.mode == "triage-phase2" || f.mode == "triage-linear" => {
+          let st = settings::text(Some(params), "station")
+          let th = settings::number(Some(params), "thread")
+          if st != "" {
+            f_inbox_read(f).set(st + "#" + th.to_int64().to_string(), true)
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        // (a chat of the triage inbox shown at its end: read, as the core reads what is shown)
+        "client.focus" if f.mode == "triage-phase2" || f.mode == "triage-linear" => {
+          let chat = settings::field(Some(params), "chat")
+          if settings::flag(chat, "end") && settings::text(chat, "session") != "" {
+            f_inbox_read(f).set(settings::text(chat, "station") + "/" + settings::text(chat, "session"), true)
+            f.changed()
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "inbox.keep" => {
+          let key = settings::text(Some(params), "key")
+          if key != "" {
+            f_inbox_kept(f).set(key, !settings::flag(Some(params), "remove"))
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "inbox.clearRead" => {
+          for k in settings::items(Some(params), "keys") {
+            match k {
+              codec::Json::String(key) if key != "" => f_inbox_kept(f).set(key, false)
+              _ => ()
+            }
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
         "inbox.snooze" => {
           let key = settings::text(Some(params), "key")
           let until = settings::number(Some(params), "until")
@@ -3126,6 +3202,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
         "prefs.set" => {
+          fix_speech_prefs_set(params)
           if settings::field(Some(params), "workspaceOrder") is Some(codec::Json::Array(order)) { f.workspace_order = codec::Json::Array(order) }
           if settings::field(Some(params), "workspacePinned") is Some(codec::Json::Array(kept)) { f.workspace_pinned = codec::Json::Array(kept) }
           // (a workspace's rail kept: rail.ts railOf's, told back in railView; null, none kept: prefs.ts's whole field
@@ -3675,13 +3752,61 @@ fn fixture_stations_behind(f : Fixture, v : Option[codec::Json]) -> Option[codec
 }
 
 ///|
+/// What runs long on the fleet of the stations' overview (settings' fleet_fixture.pion), as `longJobs {every}` says it:
+/// fifteen jobs at work and two queued over forge-01, Juniper, lab-gpu, Birch, Pine and the rigs build-box and gpu-01
+/// (Birch's, Pine's and gpu-01's started by others, under `otherGroups`), five services and three watches.
+fn fleet_long_jobs() -> codec::Json {
+  let names : collections::OrderedMap[String, String] = collections::ordered_map_from_array([("st1", "Willow"), ("st2", "Maple"), ("st4", "forge-01"), ("st5", "lab-gpu"), ("st6", "Birch"), ("st8", "Juniper"), ("st9", "Pine"), ("st12", "Hazel"), ("st13", "Spruce"), ("aa11", "build-box"), ("bb22", "gpu-01"), ("cc33", "arm-runner")])
+  let n = signals::ref_new(0)
+  let job = fn(st : String, name : String, age : String, service : Bool, tone : String) {
+    let m = match long_job() {
+      codec::Json::Object(m) => m.copy()
+      _ => collections::ordered_map_new()
+    }
+    n.v += 1
+    let station_name = collections::ordered_map_get_mapkey(names, st).unwrap_or(st)
+    m.set("id", codec::Json::String("fj-\{n.v}"))
+    m.set("station", codec::Json::String("ws1/" + st))
+    m.set("stationName", codec::Json::String(station_name))
+    m.set("name", codec::Json::String(name))
+    m.set("whereText", codec::Json::String(station_name))
+    m.set("age", codec::Json::String(age))
+    m.set("service", if service { codec::Json::True } else { codec::Json::False })
+    m.set("tone", codec::Json::String(tone))
+    if !service {
+      m.set("port", codec::Json::Null)
+    }
+    codec::Json::Object(m)
+  }
+  let run = fn(st : String, k : Int) { collections::arr_makei(k, fn(i) { job(st, "构建 \{i + 1}", "\{i + 3} 分钟", false, "live") }) }
+  let group = fn(key : String, head : String, jobs : Array[codec::Json]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("head", codec::Json::String(head)), ("jobs", codec::Json::Array(jobs))]))
+  }
+  let mine = collections::arr_concat(collections::arr_concat(collections::arr_concat(run("st4", 5), run("st8", 2)), run("st5", 2)), collections::arr_concat(run("aa11", 1), run("cc33", 1)))
+  let queued = [job("st4", "全量回归测试", "排队中", false, "wait"), job("st8", "打包 Android 测试版", "排队中", false, "wait")]
+  let services = [job("st1", "发布清单预览", "3 小时", true, "up"), job("st1", "文档预览", "1 小时", true, "up"), job("st6", "看板", "2 天", true, "up"), job("st2", "设计稿预览", "20 分钟", true, "up"), job("st13", "接口模拟", "5 小时", true, "up")]
+  let watches = [job("st1", "盯 CI，绿了告诉我", "12 分钟", false, "live"), job("st1", "每天 9 点汇总昨日用量", "2 天", false, "live"), job("st12", "盯发布流水线", "40 分钟", false, "live")]
+  // (rigs at work too: build-box's, the viewer's; gpu-01's, another's)
+  let others = collections::arr_concat(collections::arr_concat(run("st6", 1), run("st9", 1)), run("bb22", 2))
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("groups", codec::Json::Array([group("queued", "排队中 · 2", queued), group("services", "网页服务 · 5", services), group("watches", "定时监控 · 3", watches), group("jobs", "后台任务 · 11", mine)])),
+    ("lit", codec::Json::False),
+    ("ids", codec::Json::Array([])),
+    ("otherGroups", codec::Json::Array([group("jobs", "后台任务 · 4", others)])),
+    ("otherCount", codec::Json::Number(4.0, Option::None)),
+    ("otherText", codec::Json::String("其他运行中 · 4")),
+  ]))
+}
+
+///|
 /// The stations' newer releases waiting for this person (the core's `stationUpdates`, views/station-updates.ts), of the
 /// stations whole the made-up cores describe (`wholes`): only where a mode shows them (`…station-updates…`: the
 /// sidebar's and Home's key of them, their dialog), each up whose own software is newer and does not update itself; none
 /// elsewhere, so no other screen shows their key.
 fn fixture_station_updates(f : Fixture, wholes : Option[codec::Json]) -> codec::Json {
   let listed : Array[codec::Json] = []
-  if f.mode.contains("station-updates") {
+  // (…stations-overview-fleet: its machines say their own, settings' fleet_fixture.pion)
+  if f.mode.contains("station-updates") || f.mode.contains("stations-overview-fleet") {
     let stations = match wholes {
       Some(codec::Json::Array(a)) => a
       _ => []

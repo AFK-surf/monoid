@@ -22,6 +22,9 @@ pub struct Review {
   pub stops : Array[ReviewStop]
   pub at : Int
   pub stay : (Int, Int)
+  /// What is done of each stop as it is gone on to, before its chat is opened (`review_next`): the inbox keeping it
+  /// read there before the chat reads it.
+  pub on_enter : Option[(ReviewStop) -> Unit]
 }
 
 ///|
@@ -35,12 +38,12 @@ fn review_open(stop : ReviewStop) -> Unit {
 
 ///|
 /// 待处理's chats `stops` gone through from `at`, its chat just opened at the top of the stack: said where it is from now.
-pub fn review_begin(stops : Array[ReviewStop], at : Int) -> Unit {
+pub fn review_begin(stops : Array[ReviewStop], at : Int, on_enter? : (ReviewStop) -> Unit) -> Unit {
   if at < 0 || at >= stops.length() || stops.length() < 2 {
     review.set(Option::None)
     return
   }
-  review.set(Some(Review::{ stops, at, stay: signals::untracked(fn() { app.nav.top_stay() }) }))
+  review.set(Some(Review::{ stops, at, stay: signals::untracked(fn() { app.nav.top_stay() }), on_enter }))
 }
 
 ///|
@@ -100,6 +103,10 @@ pub fn review_next() -> Unit {
     return
   }
   let stop = r.stops[next]
+  match r.on_enter {
+    Some(f) => f(stop)
+    Option::None => ()
+  }
   review_open(stop)
   signals::start_batch()
   history_act(fn() { app.nav.replace(.Chat(stop.chat)) })

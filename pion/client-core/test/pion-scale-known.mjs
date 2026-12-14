@@ -36,8 +36,8 @@ export const KNOWN_RUN = {
   "fleet | chats | 27b20984e9467050 | stepsMax": 632,
   "fleet | stations | 27b20984e9467050 | calls": 15,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
-  "fleet | stations | a011e9354ec6a5d1 | steps": 791,
-  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 791,
+  "fleet | stations | 9b676ab8d2d4b615 | steps": 713,
+  "fleet | stations | 9b676ab8d2d4b615 | stepsMax": 713,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
   "search | stations | bbab11d12e271074 | calls": 27,
@@ -82,8 +82,8 @@ export const KNOWN_TEN = {
   "fleet | stations | 27b20984e9467050 | calls": 50,
   "fleet | stations | 27b20984e9467050 | stepsMax": 416,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
-  "fleet | stations | a011e9354ec6a5d1 | steps": 2541,
-  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 2541,
+  "fleet | stations | 9b676ab8d2d4b615 | steps": 2288,
+  "fleet | stations | 9b676ab8d2d4b615 | stepsMax": 2288,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
@@ -145,8 +145,8 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9a60ec23cfb52af3":
     "Grouped chat list counts aggregated from chat_counts per (station, project) bucket across all stations in the workspace: scales with workspace stations (3440 -> 10164 at 3x stations) and sparse bucket fill (3440 -> 4027 at 3x chats), previously masked when chats grouped output grew above G_EDGE at 3x. Mender: the database performance line.",
-  "a011e9354ec6a5d1":
-    "Per-station overview and kept profile row scan for fleet (`kept_stations_for_profiles`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "9b676ab8d2d4b615":
+    "Per-station overview and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_address`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "bbab11d12e271074":
     "Run once a station or a row more as the data grows (draft). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":

@@ -10,14 +10,30 @@ import "station_drivers"
 // `dsh`, `cursor`, `copilot` (`copilot->cursor` hosting), and `pi`.
 
 let BRIDGE_HANDSHAKE_TIMEOUT_US : Int64 = 30000000L
-let BRIDGE_STDERR_TAIL_MAX : Int = 2048
+let BRIDGE_STDERR_TAIL_MAX : Int = 8192
+let BRIDGE_STDERR_FORMAT_MAX : Int = 1200
+
+// `s` cut to its last `max` UTF-8 characters, never starting inside a multi-byte sequence.
+fn tail_chars(s : String, max : Int) -> String {
+  if max <= 0 || s == "" { return "" }
+  let mut n = 0
+  let mut i = s.length()
+  while i > 0 {
+    i -= 1
+    if (s.code_unit_at(i) & 0xC0) == 0x80 { continue }
+    n += 1
+    if n == max { return s.slice(i, s.length()) }
+  }
+  s
+}
 
 struct StderrTail {
   mut buf : String
+  mut truncated : Bool
 }
 
 fn StderrTail::new() -> StderrTail {
-  StderrTail::{ buf: "" }
+  StderrTail::{ buf: "", truncated: false }
 }
 
 fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
@@ -25,7 +41,12 @@ fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
   if chunk == "" { return }
   let combined = self.buf + chunk
   if combined.length() > BRIDGE_STDERR_TAIL_MAX {
-    self.buf = combined.slice(combined.length() - BRIDGE_STDERR_TAIL_MAX, combined.length())
+    let mut start = combined.length() - BRIDGE_STDERR_TAIL_MAX
+    while start < combined.length() && (combined.code_unit_at(start) & 0xC0) == 0x80 {
+      start += 1
+    }
+    self.buf = combined.slice(start, combined.length())
+    self.truncated = true
   } else {
     self.buf = combined
   }
@@ -37,7 +58,9 @@ fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) 
   if tail == "" {
     clean_base
   } else {
-    clean_base + " (stderr: " + head_chars(tail, 512) + ")"
+    let shown = tail_chars(tail, BRIDGE_STDERR_FORMAT_MAX)
+    let prefix = if self.truncated || shown.length() < tail.length() { "…" } else { "" }
+    clean_base + " (stderr: " + prefix + shown + ")"
   }
 }
 

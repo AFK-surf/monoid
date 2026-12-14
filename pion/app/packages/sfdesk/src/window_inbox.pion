@@ -17,11 +17,12 @@ import "view"
 ///|
 /// 待处理's rows whole, whatever the first window's tab or space shows of it (`attention_groups` of every workspace
 /// heard, those let go of here left out), each with its workspace: by urgency (alert, wait, done), the newest first.
+/// A chat read and kept in it is none of them: nothing to go on to.
 fn window_inbox_all(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, codec::Json)] {
   let out : Array[(String, codec::Json)] = []
   for g in attention_groups(src, w, true) {
     for i in g.2 {
-      if attention_in_tab("all", settings::text(Some(i), "kind")) {
+      if !attention_read_kept(i) && attention_in_tab("all", settings::text(Some(i), "kind")) {
         out.push((g.0, i))
       }
     }
@@ -124,9 +125,9 @@ fn window_inbox_node(slot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   slot.show(at_once=true, fn() { sfbase::inbox_on(src) }, fn(on) {
     let count = signals::computed(fn(_) { window_inbox_others(src, r).length() }, same=fn(a, b) { a == b }, loc="src/sfdesk/window_inbox.pion@stillfail")
     on.show(at_once=true, fn() { count.get() > 0 }, fn(holder) {
-      sf::bar_pill_group_node(holder, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(p) {
+      sf::bar_pill_group_node(holder, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
         let next = fn() { sf::t("web-pages.chatWindow.next", args=[("n", count.get().to_string())]) }
-        sf::capsule_words_button_node(p, next, next, fn() { window_inbox_next(src, r) }, fn() { att_rest_words }, tips=tips, quiet=true, side=sf::icon_button_side, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
+        sf::capsule_words_button_node(p, next, next, fn() { window_inbox_next(src, r) }, fn() { att_rest_words }, room=8.0, tips=tips, quiet=true, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
         // (在收件箱查看 as the group's icon key, beside the window's own: its words its name and tip)
         sf::icon_button_node(p, "bell", fn() { sf::t("web-pages.chatWindow.inInbox") }, fn() { window_inbox_view(src, r) }, tips=tips, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
       }, loc="src/sfdesk/window_inbox.pion@stillfail")

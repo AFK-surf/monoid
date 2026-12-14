@@ -309,3 +309,36 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
   if steps.join(",") != "close,security" { panic(steps.join(",")) }
   adding_reset([], false)
 }
+
+///|
+test "what the host says of this machine's station: parsed once while the words stay the same, anew as they change" {
+  reset()
+  let raw = "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}"
+  let first = local_station_parsed(raw)
+  // the same words again: what was parsed, the very value (never parsed again)
+  if !physical_equal(local_station_parsed(raw), first) {
+    panic("expected the same words answered from what was kept")
+  }
+  // and what is kept for them is what every reader is given (is_this_machine's id, add_here_offered's)
+  local_parsed_kept.v = Some((raw, codec::Json::String("kept")))
+  if !(match local_station_parsed(raw) { codec::Json::String(k) => k == "kept", _ => false }) {
+    panic("expected the kept value for the same words")
+  }
+  // words changed (a test's set_app_said, a station added): parsed anew at once
+  let other = "{\"runner\":\"none\"}"
+  if text(Some(local_station_parsed(other)), "runner") != "none" {
+    panic("expected the new words parsed")
+  }
+  if text(Some(local_station_parsed(raw)), "runner") != "service" {
+    panic("expected the first words parsed anew once others came between")
+  }
+  // what the id of a list's rows is matched with (is_this_machine_of), read once for the list
+  let row = Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1"))])))
+  if !is_this_machine_of(row, "st1") || is_this_machine_of(row, "st2") || is_this_machine_of(row, "") {
+    panic("expected is_this_machine_of to match the row's id alone")
+  }
+  reset()
+  if !(local_parsed_kept.v is Option::None) {
+    panic("expected reset to forget what was parsed")
+  }
+}

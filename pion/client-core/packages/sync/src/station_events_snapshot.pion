@@ -232,17 +232,16 @@ pub fn StationEvents::apply_jobs_at_cut(
     let mut count = 0
     let held_open : Map[String, (Double, String, Option[String], Option[String])] = Map::new()
     let held_open_order : Array[String] = []
-    match b.all("SELECT id, ord, json, chat, session FROM job WHERE station = ? AND open = 1", params=[base_codec::json_str(self.station)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        for r in rows {
-          let hid = sql::col_text(r, 0)
-          if hid.length() > 0 && held_open.get(hid).is_none() {
-            held_open_order.push(hid)
-          }
-          held_open.set(hid, (sql::col_double(r, 1), sql::col_text(r, 2), sql::col_opt_text(r, 3), sql::col_opt_text(r, 4)))
-        }
+    match b.query_each("SELECT id, ord, json, chat, session FROM job WHERE station = ? AND open = 1", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+      let hid = r.col_text(0)
+      if hid.length() > 0 && held_open.get(hid).is_none() {
+        held_open_order.push(hid)
       }
+      held_open.set(hid, (r.col_double(1), r.col_text(2), r.col_opt_text(3), r.col_opt_text(4)))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
     for i in 0..<merged_order.length() {
       let jid = merged_order[i]
@@ -262,14 +261,14 @@ pub fn StationEvents::apply_jobs_at_cut(
             next_raw_jobs.push((row.id, row.view_json))
             continue
           }
-          match b.run(sql_job_upsert(), params=[
-            base_codec::json_str(self.station),
-            base_codec::json_str(row.id),
-            opt_str_json(row.session),
-            base_codec::json_int(if row.open { 1 } else { 0 }),
-            base_codec::json_num(row.ord),
-            opt_str_json(row.chat),
-            base_codec::json_str(row.raw_sql),
+          match b.run_typed(sql_job_upsert(), params=[
+            sql::SqlParam::Text(self.station),
+            sql::SqlParam::Text(row.id),
+            opt_str_p(row.session),
+            sql::SqlParam::Int(if row.open { 1 } else { 0 }),
+            sql::SqlParam::Double(row.ord),
+            opt_str_p(row.chat),
+            sql::SqlParam::Text(row.raw_sql),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => {
@@ -287,9 +286,9 @@ pub fn StationEvents::apply_jobs_at_cut(
     for i in 0..<deleted_order.length() {
       let did = deleted_order[i]
       if deleted_ids.get(did).is_some() {
-        match b.run("DELETE FROM job WHERE station = ? AND id = ?", params=[
-          base_codec::json_str(self.station),
-          base_codec::json_str(did),
+        match b.run_typed("DELETE FROM job WHERE station = ? AND id = ?", params=[
+          sql::SqlParam::Text(self.station),
+          sql::SqlParam::Text(did),
         ]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
@@ -526,7 +525,7 @@ pub fn StationEvents::apply_thread_entries(
       if entries.length() > 0 {
         let numbers : Array[(Int, Int)] = []
         for e in entries { numbers.push((expected_thread, j_int(e, "n"))) }
-        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers)
+        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers, [])
         (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), [expected_thread])
       }
       self.commit_thread_entries_side_effects(expected_thread, entries, before, self.db.write_generation(), quiet, added_entries)
@@ -582,8 +581,10 @@ fn StationEvents::write_chat_listing_in_burst(
     }
   }
   let changed = if self.rows_told.length() > 0 { 1 } else { 0 }
-  match b.run("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?", params=[
-    base_codec::json_str(self.station), base_codec::json_int(changed), base_codec::json_int(changed),
+  match b.run_typed("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Int(changed),
+    sql::SqlParam::Int(changed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(chats.length())
@@ -730,16 +731,15 @@ pub fn StationEvents::apply_snapshot(
         }
         let held_rows : Map[String, (Double, String, Option[String], Int)] = Map::new()
         if ids.length() > 0 {
-          match b.all("SELECT id, ord, json, chat, open FROM job WHERE station = ? AND id IN (SELECT value FROM json_each(?))", params=[
-            base_codec::json_str(self.station),
-            base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))),
-          ]) {
+          match b.query_each("SELECT id, ord, json, chat, open FROM job WHERE station = ? AND id IN (SELECT value FROM json_each(?))", [
+            sql::SqlParam::Text(self.station),
+            sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))),
+          ], fn(r : sql::SqlRow) -> Bool {
+            held_rows.set(r.col_text(0), (r.col_double(1), r.col_text(2), r.col_opt_text(3), r.col_int(4)))
+            true
+          }) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(rows) => {
-              for r in rows {
-                held_rows.set(sql::col_text(r, 0), (sql::col_double(r, 1), sql::col_text(r, 2), sql::col_opt_text(r, 3), sql::col_int(r, 4)))
-              }
-            }
+            sql::SqlResult::Ok(_) => ()
           }
         }
         for i in 0..<jobs.length() {
@@ -763,14 +763,14 @@ pub fn StationEvents::apply_snapshot(
             }
             None => ()
           }
-          match b.run(sql_job_upsert(), params=[
-            base_codec::json_str(self.station),
-            base_codec::json_str(jid),
-            opt_str_json(sess),
-            base_codec::json_int(if open { 1 } else { 0 }),
-            base_codec::json_num(ord),
-            opt_str_json(chat),
-            base_codec::json_str(raw),
+          match b.run_typed(sql_job_upsert(), params=[
+            sql::SqlParam::Text(self.station),
+            sql::SqlParam::Text(jid),
+            opt_str_p(sess),
+            sql::SqlParam::Int(if open { 1 } else { 0 }),
+            sql::SqlParam::Double(ord),
+            opt_str_p(chat),
+            sql::SqlParam::Text(raw),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => {
@@ -800,7 +800,7 @@ pub fn StationEvents::apply_snapshot(
           threads.push(e.0)
           numbers.push((e.0, e.1.n))
         }
-        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers)
+        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers, [])
         (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), threads)
       }
       self.burst_committed()
@@ -837,18 +837,15 @@ pub fn StationEvents::apply_snapshot(
 /// automatically self-heals missing chats.
 pub fn StationEvents::read_shared_baseline_digests(self : StationEvents) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
-  match self.db.all(
+  match store::rows_typed(
+    self.db,
     "SELECT s.id, s.digest FROM shared_sidecar s WHERE s.station = ? AND EXISTS (SELECT 1 FROM chat c WHERE c.station = s.station AND c.archived = 0 AND c.id = s.id) ORDER BY s.id",
-    params=[base_codec::json_str(self.station)],
+    [sql::SqlParam::Text(self.station)],
+    fn(r : sql::SqlRow) -> (String, base_codec::Json) { (r.col_text(0), base_codec::json_str(r.col_text(1))) },
   ) {
-    sql::SqlResult::Ok(rows) => {
-      for i in 0..<rows.length() {
-        out.push((sql::col_text(rows[i], 0), base_codec::json_str(sql::col_text(rows[i], 1))))
-      }
-    }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => out
   }
-  out
 }
 
 fn StationEvents::drop_one_shared_in_burst(
@@ -858,8 +855,8 @@ fn StationEvents::drop_one_shared_in_burst(
   changed : Array[String],
 ) -> sql::SqlResult[Unit] {
   let key = base_codec::json_str(id)
-  let st = base_codec::json_str(self.station)
-  match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[st, key]) {
+  let st = sql::SqlParam::Text(self.station)
+  match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[st, sql::SqlParam::Text(id)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -871,7 +868,7 @@ fn StationEvents::drop_one_shared_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[st, base_codec::json_int(0), key]) {
+  match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[st, sql::SqlParam::Int(0), sql::SqlParam::Text(id)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       self.rows_told_chat_writes += 1L
@@ -1040,16 +1037,16 @@ pub fn StationEvents::shared_baseline_identity_valid(self : StationEvents) -> Bo
   if self.viewer_email.length() == 0 {
     return false
   }
-  match self.db.all("SELECT me, selves FROM shared_meta WHERE station = ?", params=[base_codec::json_str(self.station)]) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-      if sql::col_text(rows[0], 0) != self.viewer_email {
+  match shared_viewer_row(self.db, "SELECT me, selves FROM shared_meta WHERE station = ?", self.station) {
+    sql::SqlResult::Ok(Some(row)) => {
+      if row.me != self.viewer_email {
         return false
       }
       if !self.marks_pending {
         match self.shared_viewer {
           Some(v) => {
             let previous : Array[String] = []
-            match shared_object_from_sql(rows[0], 1) {
+            match row.selves {
               base_codec::Json::Arr(items) => {
                 for value in items {
                   match value {

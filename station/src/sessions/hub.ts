@@ -1206,6 +1206,10 @@ export class Hub {
     await this.actors.get(key)?.suspend(`the chat is held: ${why}`);
   }
 
+  /// Optional hook invoked after `configure()` updates a session's runtime/profile (wired by `move/live.ts` to
+  /// release a move-stopped chat immediately when it no longer depends on the moved-away account).
+  onSessionConfigured?: (key: string) => Promise<boolean>;
+
   /// `holdChat` taken back: what it cut off resumes and what waited goes on, as `unquiet` does. False: it was not held.
   releaseChat(key: string): boolean {
     this.stopNotices.delete(key);

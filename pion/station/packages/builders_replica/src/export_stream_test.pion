@@ -131,6 +131,7 @@ test "spool_each_line_with refuses mid-stream fallback to prevent duplicate deli
   // Verify out_drain_runs_with cleans up the spool file when spool_each_line_with fails mid-stream.
   let out_mid = Out::{
     head: jval_obj([]),
+    tf: None,
     ws_idx: 0,
     lines: [],
     bytes: 12,
@@ -196,6 +197,7 @@ test "spool_each_line_with refuses mid-stream fallback to prevent duplicate deli
 test "out_flush_spool_with fails closed and removes spool when write succeeds but close fails" {
   let out = Out::{
     head: jval_obj([]),
+    tf: None,
     ws_idx: 0,
     lines: ["{\"r\":\"entries\",\"row\":{\"n\":1}}"],
     bytes: 31,

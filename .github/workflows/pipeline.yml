@@ -2104,7 +2104,7 @@ jobs:
         run: node pion/app/scripts/cold-start-web.mjs "$RUNNER_TEMP/web"
 
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when core-ts auth/host/protocol/lock/vault paths,
-  # station lock paths, or e2e harnesses change. Kept out of `gate.needs` on purpose: `rigs` exercises real multi-process
+  # station lock paths, or e2e harnesses (e2e/, the Pion core's stdio driver they run) change. Kept out of `gate.needs` on purpose: `rigs` exercises real multi-process
   # sockets/timing and cannot block merge under `gate-rerun-check.mjs` (consistent with root AGENTS.md and side.yml).
   # (rigs ~90s, locks-moved ~160-185s on ubuntu-24.04, well within the 5-minute PR budget; full `locks` takes 303-361s
   # and stays on side.yml's 10-minute schedule.)
@@ -2129,6 +2129,18 @@ jobs:
         with: { token: "${{ secrets.PION_TOKEN }}" }
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      # (the runs' devices are still.fail's Pion core, e2e/pion-core-driver.ts: pionc at pion/app/TOOLCHAIN and a CAS
+      # seeded from pion-ui.yml's client core, so the stdio driver built below takes what that built; the shell
+      # library it links is the natives', native.ts path)
+      - id: pion-ui
+        uses: ./.github/actions/pion-ui
+        with: { slot: check-side-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+      - name: The Pion core's stdio driver
+        run: |
+          set -euo pipefail
+          out=$(sh pion/client-core/scripts/build-e2e-stdio.sh "$RUNNER_TEMP/core_runtime_e2e_stdio")
+          echo "E2E_PION_CORE_BIN=$RUNNER_TEMP/core_runtime_e2e_stdio" >> "$GITHUB_ENV"
+          echo "E2E_PION_SHELL_LIB_DIR=$(printf '%s\n' "$out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)" >> "$GITHUB_ENV"
       - name: side (${{ matrix.part }})
         run: sh scripts/side.sh ${{ matrix.part }}
       - if: failure()
@@ -2184,6 +2196,7 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - uses: ./.github/actions/natives

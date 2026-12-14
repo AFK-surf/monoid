@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "codec"
 import "collections"
 import "glass"
@@ -20,11 +21,33 @@ let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
 /// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
-pub let comma_menu_row_corner : Double = 6.0
-pub let comma_control_corner : Double = 8.0
-pub let comma_float_corner : Double = 12.0
-pub let comma_card_corner : Double = 16.0
-pub let comma_composer_corner : Double = 20.0
+pub let comma_menu_row_corner : Double = comma_tokens::radius_sm
+pub let comma_control_corner : Double = comma_tokens::radius_md
+pub let comma_float_corner : Double = comma_tokens::radius_xl
+pub let comma_card_corner : Double = comma_tokens::radius_2xl
+pub let comma_composer_corner : Double = comma_tokens::radius_3xl
+
+/// The Comma look's corner of a group of controls round them (a segmented control's track: radius-lg, 10 pt), what it
+/// holds concentric with it.
+pub let comma_group_corner : Double = comma_tokens::radius_lg
+
+/// The Comma look's lines by what they are round (theme.css's border widths): a surface's or what parts it (a card, a
+/// menu, a dialog, a tooltip, the line between rows: border-width-0-5) half a point; a control's outline (a field's
+/// ring-1, a button, a tag, a group of keys) a point.
+pub let comma_surface_edge_w : Double = comma_tokens::border_width_0_5
+
+pub let comma_control_edge_w : Double = comma_tokens::border_width_default
+
+/// The Comma look's window bar (WindowBar): 42 high, its icon keys 28 (size-7).
+pub let comma_bar_h : Double = 42.0
+
+pub let comma_bar_key_side : Double = 28.0
+
+/// How far in a bar's group of keys holds them (bar_pill_group_node's `pad`), and the side a key in such a group takes
+/// where its group says it (bar_keys_lent: bar_pill_group_node's `keys`), not icon_button_side.
+pub let bar_group_pad : Double = 2.0
+
+let bar_keys_lent : view::Lent[Double] = view::Lent::new()
 
 // origin: accent_pick.mbt:295:1:31:31
 let hue_thumb_room : Double = glass::slider_thumb_w
@@ -1139,9 +1162,6 @@ let embedded_ground_dark : Int64 = 0x00000024L
 
 // origin: files.mbt:462:1:36:36
 let embedded_hover_light : Int64 = 0x24272B12L
-
-// origin: files.mbt:465:1:35:35
-let embedded_hover_dark : Int64 = 0x00000018L
 
 // origin: files.mbt:468:1:33:33
 let file_embedded_px : Double = 10.0
@@ -6030,6 +6050,7 @@ fn tabs_list_line() -> ui::Style {
 
 // origin: tabs_node.mbt:642:1:34:34
 fn tabs_list_pill() -> ui::Style {
+  if comma_look_set.untracked() { return ui::css("row p=S0_5 bg=A(Fg,O5)").then(ui::style(radius=.Exact(comma_group_corner))) }
   css_kept(330, "row p=S1 radius=Full bg=A(Fg,O5)")
 }
 
@@ -6270,6 +6291,28 @@ pub let medium_from : Double = 600.0
 pub let large_from : Double = 840.0
 
 // origin: tokens.mbt:915:1:31:31
+///|
+/// How far a dark theme's hovered ground must stand off the lightest ground it lies on (WCAG contrast ratio, lit_grounds).
+/// No higher: past it the accent's ink on a hovered chosen option (a pick's) falls under 4.5 (glass_floating_menu_wbtest).
+let hover_floor : Double = 1.3
+
+///|
+/// The most opaque a dark theme's hover wash is lifted to meet hover_floor (0..255).
+let hover_most : Int64 = 80L
+
+///|
+/// How far a dark theme's chosen ground (`selected`) must stand off the lightest ground it lies on (lit_grounds).
+let chosen_floor : Double = 1.4
+
+///|
+/// The most a dark theme's chosen ground is turned toward white to meet chosen_floor (a share).
+let chosen_most : Double = 0.6
+
+///|
+/// A press's ink in a dark theme, the words' ink at this share of its opacity (a light theme's is black at Material's
+/// pressed alpha, motion::ripple_ink: black over a dark ground shows nothing).
+let press_share_dark : Double = 0.14
+
 let light_palette : Palette = Palette::{ ..web_light, code_ground: 0xFFFFFFFFL, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
 
 // origin: tokens.mbt:949:1:30:30
@@ -7057,10 +7100,16 @@ pub let glass_chooser_h : ui::Len = .Fixed(30.0)
 pub let glass_chooser_station_most : ui::Len = .Fixed(128.0)
 
 // origin: tokens.mbt:2422:5:31:31
-pub let wide_bar_h : Double = 45.0
+// A page's bar in the wide frame: 45 high; in Comma's look its window bar's 42 (WindowBar: pt-sm, a 32 row, pb-xs).
+pub fn wide_bar_h() -> Double {
+  if comma_look_set.untracked() { comma_bar_h } else { 45.0 }
+}
 
 // origin: tokens.mbt:2426:5:33:33
-pub let bar_key_side : Double = 32.0
+// A bar's key's side: 32; in Comma's look its window bar's icon keys' 28 (ShellIconButton: size-7).
+pub fn bar_key_side() -> Double {
+  if comma_look_set.untracked() { comma_bar_key_side } else { 32.0 }
+}
 
 // origin: tokens.mbt:2446:5:32:32
 pub let tools_apart : Double = 6.0
@@ -7246,6 +7295,11 @@ let pick_high_narrow : ui::Style = ui::style(min_h=.Fixed(narrow_rows.pick))
 
 // origin: tokens.mbt:2746:5:34:34
 pub let menu_row_over : Double = 7.0
+
+///|
+/// How far apart a menu's rows stand (not menu_row_gap: that is the gap inside a row), so the hover ground of one never
+/// meets the next one's; the same in a level sliding out (menu_leaving_level_node).
+pub let menu_rows_apart : Double = 1.0
 
 // origin: tokens.mbt:2761:5:27:27
 pub let rule_w : Double = 0.5
@@ -8151,7 +8205,7 @@ let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog
 let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
 
 // Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
-let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_composer_corner, comma_group_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
 
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61
@@ -8697,16 +8751,24 @@ pub let way_more : String = "…"
 pub let window_keys_band : Double = 54.0
 
 // origin: window_keys.mbt:19:5:42:42
-pub let window_keys_bar_extra : Double = 5.0
+// In Comma's look none: its window bar is one height on every platform, its keys on its row's line.
+pub fn window_keys_bar_extra() -> Double {
+  if comma_look_set.untracked() { 0.0 } else { 5.0 }
+}
 
 // origin: window_keys.mbt:45:5:35:35
-pub let window_keys_in : Double = 9.0
+// In Comma's look as far in as its bar's keys stand under its top (bar_keys_top), less the keys' room in their row.
+pub fn window_keys_in() -> Double {
+  if comma_look_set.untracked() { bar_keys_top() - window_keys_pill_pad } else { 9.0 }
+}
 
 // origin: window_keys.mbt:50:1:37:37
 let window_keys_pill_pad : Double = 2.0
 
 // origin: window_keys.mbt:54:1:35:35
-let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
+fn window_keys_pill_h() -> Double {
+  bar_key_side() + 2.0 * window_keys_pill_pad
+}
 
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0

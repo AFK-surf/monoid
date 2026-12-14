@@ -335,3 +335,57 @@ pub fn chat_with_tabs(chat : codec::Json, tabs : codec::Json) -> codec::Json {
     _ => chat
   }
 }
+
+/// A grouped `chats` value cut to `limit` rows across its groups, in order: the group it ends in cut there (its
+/// count what is left of it, its days past the cut dropped), the groups after it dropped. A value with no groups as it is.
+pub fn cap_groups_to(v : codec::Json, limit : Int) -> codec::Json {
+  guard v is codec::Json::Object(o) && o.get("groups") is Some(codec::Json::Array(groups)) else {
+    return v
+  }
+  let out_groups : Array[codec::Json] = []
+  let mut remaining = limit
+  for g in groups {
+    if remaining <= 0 {
+      break
+    }
+    guard g is codec::Json::Object(gm) else { continue }
+    let items = json_arr(gm, "items")
+    if items.length() <= remaining {
+      out_groups.push(g)
+      remaining -= items.length()
+    } else {
+      let cut : Array[codec::Json] = []
+      for i in 0..<remaining {
+        cut.push(items[i])
+      }
+      let g2 = gm.copy()
+      g2.set("items", codec::Json::Array(cut))
+      g2.set("chatCount", codec::Json::Number(remaining.to_double(), Option::None))
+      let breaks : Array[codec::Json] = []
+      for b in json_arr(gm, "dayBreaks") {
+        match b {
+          codec::Json::Object(bm) =>
+          match bm.get("at") {
+            Some(codec::Json::Number(at, _)) if at.to_int() < remaining => breaks.push(b)
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      g2.set("dayBreaks", codec::Json::Array(breaks))
+      out_groups.push(codec::Json::Object(g2))
+      remaining = 0
+    }
+  }
+  let out = o.copy()
+  out.set("groups", codec::Json::Array(out_groups))
+  codec::Json::Object(out)
+}
+
+/// `m`'s array `k`, else none.
+fn json_arr(m : collections::OrderedMap[String, codec::Json], k : String) -> Array[codec::Json] {
+  match m.get(k) {
+    Some(codec::Json::Array(a)) => a
+    _ => []
+  }
+}

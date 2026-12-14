@@ -56,13 +56,14 @@ fn runtime_models_check_at(w_opt : Option[World], db : sql_db::Db, data : String
   if station_drivers::is_runtime_disabled(kind,string_items(prop(cfg,"disabledRuntimes"))) { return Ok(()) }
   let mut any_ws = false
   let mut any_serving = false
+  let snap = ProfileStatusSnapshot::load(db)
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
     if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
     match parse_profile_config(cfg,data,id,runtime) {
       Ok(p) => {
         any_ws = true
-        if station_drivers::profile_serves_model(live_catalog(db,p),model) {
+        if station_drivers::profile_serves_model(snap.live_catalog(p),model) {
           any_serving = true
           break
         }
@@ -82,6 +83,7 @@ fn model_runtimes_at(w_opt : Option[World], db : sql_db::Db, data : String, ws :
   let out : Array[String] = []
   let cfg = match failover_disk_json(w_opt,data + "/config.json") { Ok(c) => c; Err(_) => return out }
   let disabled = string_items(prop(cfg,"disabledRuntimes"))
+  let snap = ProfileStatusSnapshot::load(db)
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
     if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
@@ -91,7 +93,7 @@ fn model_runtimes_at(w_opt : Option[World], db : sql_db::Db, data : String, ws :
       if out.contains(rt) { continue }
       match station_drivers::runtime_kind_from_str(rt) { Some(k) if !station_drivers::is_runtime_disabled(k,disabled) => (); _ => continue }
       // (`runs`: one it offers, never merely one not turned off)
-      match parse_profile_config(cfg,data,id,rt) { Ok(p) if station_drivers::profile_serves_model(live_catalog(db,p),Some(model)) => out.push(rt); _ => () }
+      match parse_profile_config(cfg,data,id,rt) { Ok(p) if station_drivers::profile_serves_model(snap.live_catalog(p),Some(model)) => out.push(rt); _ => () }
     }
   }
   out

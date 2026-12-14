@@ -5,7 +5,7 @@
 // Node's V8 (not a phone's Hermes); the bytes each core sends its UI, what it asks of the station and what it keeps on
 // the disk are the core's own and hold anywhere.
 //
-//   node pion/client-core/scripts/core-perf-bench.mjs [--mode=both|ts|pion] [--runs=5] [--json] [--big]
+//   node pion/client-core/scripts/core-perf-bench.mjs [--mode=pion|both|ts] [--runs=5] [--json] [--big]
 //        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small] [--st] [--sqlite=shell|direct]
 //   node pion/client-core/scripts/core-perf-bench.mjs --from=<report.json>   (a `--json` report as Markdown)
 //   node pion/client-core/scripts/core-perf-bench.mjs --self-test           (its own checks; no core is run)
@@ -21,6 +21,9 @@
 // A figure that could not be measured is never left out quietly: a wait that ran out, an `error` where a value was
 // waited for, a line of the core's that is not JSON, a delta that does not apply, a value with no rows or messages
 // where they were waited for. Each is listed under the report and the bench exits 1, whatever the medians say.
+//
+// The Pion core alone runs unless `--mode=both|ts` asks for the TypeScript core beside it (its host process is all of it
+// the bench reads, started only then).
 //
 // Each core first syncs the workspace from cold once (its data directory then the template every run starts from, so
 // every run opens a database already holding the workspace: what a phone opening the app again has). Then `--runs`
@@ -43,8 +46,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
-import { applyKeyed, keyOf } from "../../../client/core-ts/src/collections.ts";
-// (the loopback cloud and station, taken as a bench runs: `--self-test` reads only the TypeScript core's `collections`)
+import { applyKeyed, keyOf } from "../../../client/delta-apply.ts";
+// (the loopback cloud and station, taken as a bench runs: `--self-test` reads only `client/delta-apply.ts`)
 let BIG, ST, WS, makeWorkspace, overviewOf, startLoopback;
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -53,7 +56,7 @@ const arg = (name, dflt) => {
   if (!hit) return dflt;
   return hit.includes("=") ? hit.slice(hit.indexOf("=") + 1) : true;
 };
-const MODE = arg("mode", "both");
+const MODE = arg("mode", "pion");
 const RUNS = Number(arg("runs", 5));
 const BIG_SIZE = arg("big", false) === true;
 const JSON_OUT = arg("json", false) === true;

@@ -34,9 +34,9 @@ test "a Comma dispatch serves and infers a runtime by what each login's check ru
   let (dir, db, cfg) = lcr_station("lcr-cmft")
   let s = CmftAccount::{ id: "s", runtimes: ["claude"] }
   let n = CmftAccount::{ id: "n", runtimes: ["claude"] }
-  lc_must(!cmft_serves(db, cfg, dir, s, "claude", Some("claude-opus-5-5")), "s's tier runs no Opus, whatever config.json names")
-  lc_must(cmft_serves(db, cfg, dir, s, "claude", Some("claude-sonnet-4-6")), "s runs the Sonnet its check found")
-  lc_must(cmft_serves(db, cfg, dir, n, "claude", Some("claude-opus-5-5")), "n runs the Opus its check found")
+  lc_must(!cmft_serves(ProfileStatusSnapshot::load(db), cfg, dir, s, "claude", Some("claude-opus-5-5")), "s's tier runs no Opus, whatever config.json names")
+  lc_must(cmft_serves(ProfileStatusSnapshot::load(db), cfg, dir, s, "claude", Some("claude-sonnet-4-6")), "s runs the Sonnet its check found")
+  lc_must(cmft_serves(ProfileStatusSnapshot::load(db), cfg, dir, n, "claude", Some("claude-opus-5-5")), "n runs the Opus its check found")
   lc_must(cmft_infer_runtime(db, cfg, dir, [s], "claude-sonnet-4-6", "codex") == "claude", "Sonnet is run on Claude")
   lc_must(cmft_infer_runtime(db, cfg, dir, [s], "claude-opus-5-5", "codex") == "codex", "Opus on none of them: as preferred")
   match cmft_pick_with(db, cfg, dir, [s, n], "claude", Some("claude-opus-5-5"), None, fn(_rt, _m, listed : Array[String]) -> String { listed[0] }) {
@@ -128,7 +128,7 @@ test "a peer's chat runs on a login whose check runs its model, as the pool read
 test "the title and intent helper reads a login as the pool does" {
   let (dir, db, cfg) = lcr_station("lcr-infer")
   let ok = fn(_id : String, _ws : Option[String], _h : Option[String]) -> Bool { true }
-  match infer_profile_in(db, dir, cfg, "s", Map::new(), None, ok) {
+  match infer_profile_in(ProfileStatusSnapshot::load(db), dir, cfg, "s", Map::new(), None, ok) {
     Some(ip) => {
       lc_must(ip.p.models == ["claude-sonnet-4-6"], "s runs Sonnet now: " + ip.p.models.join(","))
       lc_must(ip.spelling("claude-opus-5-5").is_none() && ip.spelling("claude-sonnet-4-6") == Some("claude-sonnet-4-6"), "spelled as it runs now")

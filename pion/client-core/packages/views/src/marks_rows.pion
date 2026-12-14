@@ -621,6 +621,10 @@ pub struct MarksMemo {
   unsent_chats_by_station : Map[String, MarksUnsentStation]
   empty_unsent_chats : Map[Int, MarksUnsentChat]
   outbox_summary_by_station : Map[String, MarksOutboxSummaryCache]
+  /// Each workspace's stations as its marks were last made, by address: their names (`marks_kept.pion`).
+  station_names : Map[String, Map[String, String]]
+  /// Each workspace's stations' places in its list as its marks were last made (`marks_kept.pion`).
+  station_rank : Map[String, Map[String, Int]]
   mut db_id : Int
   mut outbox_gen : Int64
   mut outbox_notified_gen : Int64
@@ -661,6 +665,8 @@ pub fn MarksMemo::new() -> MarksMemo {
     unsent_chats_by_station: Map::new(),
     empty_unsent_chats: Map::new(),
     outbox_summary_by_station: Map::new(),
+    station_names: Map::new(),
+    station_rank: Map::new(),
     db_id: -1,
     outbox_gen: -1L,
     outbox_notified_gen: -1L,
@@ -709,6 +715,8 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
   self.changing_loaded = false
   self.unsent_chats_by_station.clear()
   self.outbox_summary_by_station.clear()
+  self.station_names.clear()
+  self.station_rank.clear()
   self.prefs_gen = -1L
   self.prefs_loaded = false
   self.prefs_doc = base_codec::Json::Null
@@ -719,6 +727,8 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
 pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String], keep_sent_in~ : Bool = false) -> Unit {
   self.workspaces.remove(ws)
   self.workspaces.remove(ws + "\u{1}s")
+  self.station_names.remove(ws)
+  self.station_rank.remove(ws)
   let slice_prefix = ws + "\u{0}"
   for k in self.slices.keys() {
     if k.starts_with(slice_prefix) { self.slices.remove(k) }

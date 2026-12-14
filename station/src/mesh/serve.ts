@@ -445,15 +445,17 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     // it names says it, as those of before keep no more)
     const head = lockHead(cloud, ws);
     const reset = head === null ? cloud.lockReset(ws) : null;
-    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person", "settings"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads", "person-retire"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
+    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person", "settings"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads", "person-retire", "moved-return"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
   if (method !== "POST") return [405, { error: "GET or POST" }];
   let entries: (Entry | null)[];
   let keep = false;
   let withState: { logs: unknown; bodies: unknown } = { logs: undefined, bodies: undefined };
+  let movedReturn: unknown;
   try {
     const said = JSON.parse(body.toString("utf8") || "{}");
     withState = { logs: said?.logs, bodies: said?.bodies };
+    movedReturn = said?.movedReturn;
     // (`keep`: what is brought was taken by another keeper already, a station the device read it of: kept as a station's
     // would be, also off the chain gone by; else only what goes on from its head, cloud/state.ts `keepLock`)
     keep = said?.keep === true;
@@ -474,6 +476,15 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
   if (cloud.cloudLevel?.(ws, false) === true && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
     const had = new Set(cloud.lockKept(ws).map(hashOf));
     if ((entries as Entry[]).some((e) => e.kind === "moved" && !had.has(hashOf(e)))) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
+  }
+  // A whole chain from another genesis where the one pinned moved (`serves` `moved-return`): taken only as one an owner
+  // said follows it, checked here with the logs and bodies kept (Cloud `acceptMovedReturn`); else kept to try again as
+  // what proves it comes, the moved chain still in force.
+  const pinned = cloud.chain(ws)?.state;
+  const first = entries[0]!;
+  if (pinned?.moved !== undefined && first.seq === 0 && first.kind === "genesis" && hashOf(first) !== pinned.genesis) {
+    if (cloud.acceptMovedReturn(entries as Entry[], ws, movedReturn)) return [200, { taken: entries.length, head: lockHead(cloud, ws) }];
+    return [409, refusalFields("no owner's word that this chain follows the moved one is here yet", undefined, { head: lockHead(cloud, ws) })];
   }
   try {
     if (cloud.chain(ws) === null) {

@@ -8,6 +8,7 @@
 import "base_codec"
 import "form"
 import "lock"
+import "views"
 
 /// An event of the account `sub`'s `/v1/events` socket.
 pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEvent) -> Unit {
@@ -69,7 +70,48 @@ pub fn ClientCore::workspace_lock_told(self : ClientCore, sub : String, ws : Str
     Some(base_codec::Json::Str(h)) => h
     _ => return
   }
-  if told_genesis != genesis || told_hash == held_head {
+  if told_genesis != genesis {
+    // (a moved chain held and the cloud's another: the linear one an owner said follows it, maybe, read of the cloud
+    // with its return, in this workspace whether in view or not, one read at a time, the newest head told meanwhile
+    // read after it)
+    let was = self.lock_was(ws)
+    match was.head {
+      Some(h) if !was.off && (was.moved || views::moved_root(was.entries).is_some()) => {
+        match self.lock_writes.ws_pulling.get(ws) {
+          Some(true) => {
+            self.lock_writes.ws_again_head.set(ws, head)
+            return
+          }
+          _ => ()
+        }
+        let no = self.lock_writes.ws_pull_no.get(ws).unwrap_or(0) + 1
+        self.lock_writes.ws_pull_no.set(ws, no)
+        self.lock_writes.ws_pulling.set(ws, true)
+        self.lock_writes.ws_again_head.remove(ws)
+        let epoch = self.account_epoch
+        let f = self.lock_read_fence(ws)
+        let ends = self.lock_read_part(ws).ends
+        let gen = self.moved_return_gen_next(ws)
+        self.read_lock_moved_return_k(f, ends, gen, h, was.entries, fn(_ : LockReadOut) -> Unit {
+          // (an answer of a read since let go of, or of an account before, touches nothing)
+          if self.account_epoch != epoch || self.lock_writes.ws_pull_no.get(ws) != Some(no) {
+            return
+          }
+          self.lock_writes.ws_pulling.set(ws, false)
+          match self.lock_writes.ws_again_head.get(ws) {
+            Some(next) => {
+              self.lock_writes.ws_again_head.remove(ws)
+              self.workspace_lock_told(sub, ws, next)
+            }
+            None => ()
+          }
+        })
+      }
+      _ => ()
+    }
+    return
+  }
+  if told_hash == held_head {
     return
   }
   match self.lock_writes.ws_pulling.get(ws) {
@@ -130,6 +172,8 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
   if sub.length() == 0 || self.person_lock_entries.length() == 0 {
     return
   }
+  // (the person's own lock moved on: a return waiting on it tried again, `refusedAgain`'s `movedReturnAgain`)
+  self.moved_returns_again()
   self.keep_person_lock_pinned_k(sub, fn(_ : Bool) -> Unit { () })
 }
 

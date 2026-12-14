@@ -9,6 +9,7 @@ import {
   EMPTY_HUB_BODY,
   encodeHubStream,
   FLAG_FIN,
+  HUB_RESET,
   HUB_STREAM_CHUNK_MAX,
   type HubStreamFrame,
 } from "../../shared/hub-stream-frame.ts";
@@ -41,7 +42,7 @@ function makeCred(privateKey: ReturnType<typeof generateKeyPairSync>["privateKey
   return `${head}.${body}.${sig}`;
 }
 
-async function runBridgeCase(answer: Answer): Promise<HubStreamFrame[]> {
+async function runBridgeCase(answer: Answer, method = "GET", path = "/sessions/s1/files?name=pic.png&thumb=1"): Promise<HubStreamFrame[]> {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const jwk = publicKey.export({ format: "jwk" }) as { x: string };
   const kid = "k-1";
@@ -94,8 +95,8 @@ async function runBridgeCase(answer: Answer): Promise<HubStreamFrame[]> {
       workspace: WS,
       station: STATION,
       meta: {
-        method: "GET",
-        path: "/sessions/s1/files?name=pic.png&thumb=1",
+        method,
+        path,
         headers: [],
         credential: cred,
         sse: false,
@@ -147,4 +148,19 @@ test("HubStreamBridge preserves explicit content-length and omits content-length
   const encodedRes = encodedFrames.find((f) => f.kind === "RES");
   assert.ok(encodedRes);
   assert.equal(headerOf(encodedRes, "content-length"), undefined);
+});
+
+test("HubStreamBridge refuses device-proved vault writes as direct-iroh-only and carries their reads", async () => {
+  for (const path of ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins?x=1", "/admin/api/vault/joins/dismiss"]) {
+    const frames = await runBridgeCase({ status: 200, headers: {}, body: Buffer.from("{}") }, "PUT", path);
+    const rst = frames.find((f) => f.kind === "RST");
+    assert.ok(rst && rst.kind === "RST", `PUT ${path} is reset`);
+    assert.equal(rst.code, HUB_RESET.UNSUPPORTED, `PUT ${path} asks for direct iroh`);
+    assert.ok(!frames.some((f) => f.kind === "RES"), `PUT ${path} is not answered over the Hub`);
+  }
+  for (const [method, path] of [["GET", "/admin/api/vault/boxes"], ["GET", "/admin/api/vault/asks"], ["GET", "/admin/api/vault/joins"], ["PUT", "/admin/api/vault/vaults"]] as const) {
+    const frames = await runBridgeCase({ status: 200, headers: { "content-type": "application/json" }, body: Buffer.from("{}") }, method, path);
+    assert.ok(frames.some((f) => f.kind === "RES"), `${method} ${path} is answered over the Hub`);
+    assert.ok(!frames.some((f) => f.kind === "RST"), `${method} ${path} is not reset`);
+  }
 });

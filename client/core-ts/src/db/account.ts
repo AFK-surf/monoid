@@ -836,7 +836,9 @@ export class AccountDb {
       else if (name === CHAT_DERIVE) out.push({ name: "chat.derive", step: (ctx) => this.#deriveStep(ctx) });
       else out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureChatLater(this.sql, name)) });
     }
-    for (const name of this.#pendingLogNumbers) out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureLogNumberIndex(this.sql, name, true)) });
+    // (the small `thread_unread` is what the first threads are found by, `index`; the large logs' own, which no list
+    // waits for, never run with no budget: `log.index`)
+    for (const name of this.#pendingLogNumbers) out.push({ name: `${name === THREAD_UNREAD_NAME ? "index" : "log.index"}:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureLogNumberIndex(this.sql, name, true)) });
     if (this.#pendingEntryThings) out.push({ name: "entry.things", step: (ctx) => {
       const w = ctx.within(() => entryThingStep(this.sql, ctx.n, this.#legacyEntryThings));
       if (!("done" in w)) return w;
@@ -1682,7 +1684,8 @@ export class AccountDb {
   listedThreadForSession(station: string, session: string): number | null { return this.#sessions.listedThreadForSession(station, session); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
-  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number; cloudEvicted: boolean }[] { return this.#sessions.entriesFillBatch(station, ids); }
+  threadCloudEvicted(station: string, id: number): boolean { return this.#sessions.threadCloudEvicted(station, id); }
   numbersBelow(station: string, id: number, top: number, most: number): number[] { return this.#sessions.numbersBelow(station, id, top, most); }
   priorityThreads(station: string, first: number): number[] { return this.#sessions.priorityThreads(station, first); }
   unreadPage(station: string, before: number, most: number): number[] { return this.#sessions.unreadPage(station, before, most); }

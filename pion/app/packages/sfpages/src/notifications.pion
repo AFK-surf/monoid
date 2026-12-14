@@ -240,7 +240,7 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
     // keeps watch what went wrong in what they started, notices.ts `noticed`)
     sf::section_node(b, fn() { sf::t("web-pages.notifications.kinds.title") }, about=fn() { sf::t("web-pages.notifications.kinds.threads") + "\n" + sf::t("web-pages.notifications.kinds.others") }, fn(sec) {
       sf::kinds_card_node(sec, fn(k) {
-        // (each its row, apart by its room: no line between)
+        // (each its row, apart by its room; a line between them in Comma's look alone, kinds_card_node's)
         for kind in notify_kinds_shown {
           kind_row_node(k, core, notify, on, kind)
         }
@@ -253,7 +253,7 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
     // whether a notice says what was said
     sf::section_node(b, fn() { sf::t("web-pages.notifications.privacy.title") }, fn(sec) {
       sec.show(fn() { settings::items(notify(), "workspaces").length() > 1 }, fn(ws) {
-        sf::page_card_node(ws, fn(k) {
+        sf::page_card_node(ws, rows=true, fn(k) {
           k.each(fn() { settings::items(notify(), "workspaces") }, fn(w) { settings::text(Some(w), "id") }, fn(row, w) {
             let wv = fn() { Some(w.get()) }
             let name = fn() { settings::text(wv(), "name") }
@@ -373,7 +373,7 @@ fn notify_rest_node(b : view::View, core : settings::Core, rest_until : () -> Do
 /// `suppressWhenActive`); where the app opens its own windows, a notice's chat in a window of its own and that window
 /// on top; with more than one workspace, whether the others are kept in step too (`prefs.otherWorkspaces`).
 fn notify_devices_card_node(sec : view::View, core : settings::Core, notify : () -> Option[codec::Json], on : () -> Bool) -> Unit {
-  sf::page_card_node(sec, fn(k) {
+  sf::page_card_node(sec, rows=true, fn(k) {
     let active = fn() { !(settings::field(notify(), "suppressWhenActive") is Some(codec::Json::False)) }
     sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.devices.active") }, active, fn(now) {
       settings::act(core, sf::t("web-pages.notifications.devices.active"), "notify.set", settings::obj([("suppressWhenActive", (if now { codec::Json::True } else { codec::Json::False }))]))

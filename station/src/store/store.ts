@@ -3025,9 +3025,12 @@ export class Store {
     });
   }
 
-  /// A receipt that no longer holds what is on the disk (a transcript packed since): sealed again next round.
-  cloudReceiptStale(anchor: string, target: string): void {
-    this.db.prepare("UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ? AND target_id = ? AND evicted_at IS NULL").run(anchor, target);
+  /// A receipt that no longer holds what is on the disk (a transcript packed since): sealed again next round. An evicted
+  /// receipt is the only record of what was let go, so a missing object leaves it as it is; `includeEvicted` marks it too
+  /// once its archive checked out whole and the disk holds something it does not (a conversation partly back, which
+  /// otherwise is checked again every round and never sealed anew).
+  cloudReceiptStale(anchor: string, target: string, includeEvicted = false): void {
+    this.db.prepare(`UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ? AND target_id = ?${includeEvicted ? "" : " AND evicted_at IS NULL"}`).run(anchor, target);
   }
 
   /// A conversation's receipts marked as read again (brought back for a while: its eviction waits).
@@ -3193,7 +3196,7 @@ export class Store {
     return this.#with((changes) => {
       const done = this.#tx(() => cloudEvictInTx(this.db, plan, this.now()));
       if (done) {
-        for (const id of plan.threads) changes.push({ type: "thread", id, entries: [] });
+        for (const id of plan.threads) changes.push({ type: "thread", id, entries: [], quiet: true });
         for (const key of plan.members) changes.push({ type: "session", key });
       }
       return done;
@@ -3209,7 +3212,8 @@ export class Store {
   cloudChatBack(threads: readonly number[]): void {
     this.#with((changes) => {
       this.#tx(() => this.db.prepare("UPDATE threads SET cloud_evicted_at = NULL WHERE id IN (SELECT value FROM json_each(?1))").run(JSON.stringify(threads)));
-      for (const id of threads) changes.push({ type: "thread", id, entries: [] });
+      // (`quiet`, as `cloudEvict`: what it says is the same, so no device is told to read it again)
+      for (const id of threads) changes.push({ type: "thread", id, entries: [], quiet: true });
     });
   }
 

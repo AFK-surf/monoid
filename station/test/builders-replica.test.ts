@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -1839,6 +1840,122 @@ test("dual-exporter A -> B -> A --compact-heads handover refreshes manifest_cach
       `${labelA}->${labelB}->${labelA}: restored transcript must match B's updated content byte-for-byte`,
     );
   }
+});
+
+/// Reads `root` and every leaf it names straight from `manifests/`, each file's SHA-256 its name: the leaf hashes.
+function manifestWhole(manifestsDir: string, root: string, label: string): string[] {
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  assert.ok(existsSync(join(manifestsDir, root)), `${label}: root ${root} is in manifests/`);
+  const rootBytes = readFileSync(join(manifestsDir, root));
+  assert.equal(sha(rootBytes), root, `${label}: root file's SHA-256 is its name`);
+  const leaves = Object.values((JSON.parse(rootBytes.toString("utf8")) as { buckets: Record<string, string> }).buckets);
+  assert.ok(leaves.length >= 1, `${label}: the root names leaves`);
+  for (const lh of leaves) {
+    assert.ok(existsSync(join(manifestsDir, lh)), `${label}: leaf ${lh} of root ${root} is in manifests/`);
+    const leafBytes = readFileSync(join(manifestsDir, lh));
+    assert.equal(sha(leafBytes), lh, `${label}: leaf file's SHA-256 is its name`);
+    const leaf = JSON.parse(leafBytes.toString("utf8")) as { files: Record<string, number> };
+    assert.ok(Object.keys(leaf.files).length >= 1, `${label}: leaf ${lh} names chunks`);
+  }
+  return leaves;
+}
+
+const NOTES_PATH = (data: string) => join(data, "homes", "p1", "agy", ".gemini", "antigravity-cli", "brain", "cid-manifest", "notes.md");
+
+async function settledRoot(exp: ExportClient, told: Json): Promise<string> {
+  let p = await exp.ask({ type: "pass", told });
+  while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
+  const root = String((p.heads[HOME] as Record<string, any>).transcriptManifest);
+  assert.match(root, /^[0-9a-f]{64}$/);
+  return root;
+}
+
+test("--compact-heads: manifests/ emptied, then one bucket changed in a pass: the new root's every leaf is written again, and kept for the grace once superseded", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const made = makeTranscriptSeedStation();
+  const trFile = NOTES_PATH(made.data);
+  const rep = join(made.data, "replica-manifests-emptied");
+  const manifestsDir = join(rep, "manifests");
+  const trTold = () => ({ ...nothingTold(), transcriptSessions: ["chat:a"] });
+  const original = readFileSync(trFile, "utf8");
+  const setTr = (text: string, at: number) => {
+    writeFileSync(trFile, text);
+    utimesSync(trFile, new Date(at), new Date(at));
+  };
+
+  const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
+  await exp.ask({ type: "places", places: PLACES });
+  const root1 = await settledRoot(exp, nothingTold());
+  const leaves1 = manifestWhole(manifestsDir, root1, "first");
+  assert.ok(leaves1.length >= 2, `the seed's chunks fall in at least two buckets (${leaves1.length})`);
+
+  // Emptied (as a sweep of a workspace away from the places leaves it), then only the transcript's last chunk changes.
+  for (const n of readdirSync(manifestsDir)) rmSync(join(manifestsDir, n));
+  exp.now = NOW + 10_000;
+  setTr(original + "tail-1", exp.now);
+  const root2 = await settledRoot(exp, trTold());
+  assert.notEqual(root2, root1, "the changed chunk makes a new root");
+  const leaves2 = manifestWhole(manifestsDir, root2, "after manifests/ emptied");
+  assert.ok(leaves2.some((l) => leaves1.includes(l)), "a bucket no chunk changed in keeps its leaf (written again all the same)");
+
+  // A newer root: the one before stays whole for the grace.
+  exp.now = NOW + 20_000;
+  setTr(original + "tail-2", exp.now);
+  const root3 = await settledRoot(exp, trTold());
+  assert.notEqual(root3, root2);
+  manifestWhole(manifestsDir, root3, "next root");
+  manifestWhole(manifestsDir, root2, "the root before, within the grace");
+  await exp.close();
+});
+
+test("--compact-heads: an exporter taking over after another's commits starts a superseded manifest's grace again (A: X -> Y at 0; B: X at 590 s, Y at 599 s; A keeps X from 600 s until 1200 s)", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const made = makeTranscriptSeedStation();
+  const trFile = NOTES_PATH(made.data);
+  const rep = join(made.data, "replica-manifests-handover-grace");
+  const manifestsDir = join(rep, "manifests");
+  const flags = ["--compact-heads", "--chunk-bytes", "1024"];
+  const trTold = () => ({ ...nothingTold(), transcriptSessions: ["chat:a"] });
+  const original = readFileSync(trFile, "utf8");
+  const changed = original + "the-y-version";
+  const setTr = (text: string, at: number) => {
+    writeFileSync(trFile, text);
+    utimesSync(trFile, new Date(at), new Date(at));
+  };
+  const T0 = NOW + 1_000;
+
+  const a = new ExportClient(bins.pion, made.db, rep, made.data, flags);
+  await a.ask({ type: "places", places: PLACES });
+  const x = await settledRoot(a, nothingTold());
+  a.now = T0;
+  setTr(changed, T0);
+  const y = await settledRoot(a, trTold());
+  assert.notEqual(y, x, "A: X superseded by Y at 0 s");
+  assert.ok(existsSync(join(manifestsDir, x)), "X kept within the grace");
+
+  const b = new ExportClient(bins.pion, made.db, rep, made.data, flags);
+  b.now = T0 + 590_000;
+  setTr(original, b.now);
+  await b.ask({ type: "places", places: PLACES });
+  assert.equal(await settledRoot(b, trTold()), x, "B names X again at 590 s");
+  b.now = T0 + 599_000;
+  setTr(changed, b.now);
+  assert.equal(await settledRoot(b, trTold()), y, "B back to Y at 599 s");
+  await b.close();
+
+  a.now = T0 + 600_000;
+  assert.equal(await settledRoot(a, nothingTold()), y, "A takes up B's head");
+  assert.ok(existsSync(join(manifestsDir, x)), "600 s: X, named by B a second ago, is not removed on A's old mark");
+  a.now = T0 + 1_199_000;
+  await settledRoot(a, nothingTold());
+  assert.ok(existsSync(join(manifestsDir, x)), "1199 s: X still within the grace started again at 600 s");
+  a.now = T0 + 1_200_000;
+  await settledRoot(a, nothingTold());
+  assert.ok(!existsSync(join(manifestsDir, x)), "1200 s: the grace over, X goes");
+  manifestWhole(manifestsDir, y, "Y, live, whole throughout");
+  await a.close();
 });
 
 function makeFourTranscriptStation(prefix: string) {

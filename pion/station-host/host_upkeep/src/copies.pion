@@ -416,9 +416,7 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
     "p" => self.gather(now)
     "c" => {
       self.read_backup(w)
-      self.hand_backoff_sets.clear()
-      for target in self.backup.s3 { if target.include_transcripts { self.want_transcripts = true } }
-      self.gather(now)
+      self.backup_changed(now)
     }
     "r" => self.removal_notice(rest, now)
     "h" => match base_codec::json_parse(rest) {
@@ -530,6 +528,14 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
 }
 
 // The station's `backup` settings (backup-config.ts), read again as the copies are worked out and at each pass.
+// The backup's config read anew (copies.ts `configChanged`): every handover's backoff starts over.
+fn Copies::backup_changed(self : Copies, now : Int64) -> Unit {
+  self.hand_backoff.clear()
+  self.hand_backoff_sets.clear()
+  for target in self.backup.s3 { if target.include_transcripts { self.want_transcripts = true } }
+  self.gather(now)
+}
+
 fn Copies::read_backup(self : Copies, w : World) -> Unit {
   self.backup = station_replica::read_backup_config(match read_json(w,self.data + "/config.json") { Ok(j) => j; Err(_) => base_codec::json_null() })
 }

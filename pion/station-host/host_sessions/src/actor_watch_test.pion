@@ -87,3 +87,21 @@ test "a look that slept or was frozen counts a stall from the wake, once until t
   debug_assert(since3 == 60000L && renewed3, "renewed once only until the actor goes round")
   debug_assert(stall_ends(STEP_ROUND, 200000L - since3, true, false), "and ends")
 }
+
+test "a stall on a request says which request it was, until the next step begins" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_REQUEST)
+  debug_assert(step_label(watch.step.load(), watch.req_kind.load()) == "a request from a door or another actor", "not known yet: as before")
+  watch.at_request(request_kind_of(Some(Request::RostersChanged)))
+  debug_assert(step_label(watch.step.load(), watch.req_kind.load()) == "a request from a door or another actor (RostersChanged)", "named: " + step_label(watch.step.load(), watch.req_kind.load()))
+  watch.at(STEP_ROUND)
+  debug_assert(watch.req_kind.load() == 0, "cleared as the next step begins")
+  debug_assert(step_label(watch.step.load(), watch.req_kind.load()) == step_name(STEP_ROUND), "a round says no request")
+  // (a request's kind is said only on a request)
+  debug_assert(step_label(STEP_ROUND, request_kind_of(Some(Request::ConnectsFenced))) == step_name(STEP_ROUND), "kind ignored off a request")
+  debug_assert(request_kind_name(request_kind_of(Some(Request::ConnectsChanged))) == "ConnectsChanged", "ConnectsChanged named")
+  debug_assert(request_kind_name(request_kind_of(Some(Request::ConnectsFenced))) == "ConnectsFenced", "ConnectsFenced named")
+  debug_assert(request_kind_name(request_kind_of(Some(Request::PublishOverview))) == "PublishOverview", "PublishOverview named")
+  debug_assert(request_kind_name(request_kind_of(Some(Request::ProfilesConfigChanged))) == "Other", "one not named is Other")
+  debug_assert(request_kind_of(None) == 0, "none taken: unknown")
+}

@@ -859,6 +859,9 @@ setTimeout(main, 120);
     let r5DelayDecisionRefuseMs = 0;
     let r5DelayEventAcceptMs = 0;
     const r5PostedEvents: string[] = [];
+    // Delayed answers the mock wrote out in full: what a part below waits for before it posts behind them.
+    let r5UploadsAnswered = 0;
+    let r5RefusalsAnswered = 0;
     let r5AcceptOpen = true;
     (async () => {
       while (r5AcceptOpen) {
@@ -899,6 +902,7 @@ setTimeout(main, 120);
                 body: Buffer.from(JSON.stringify({ file: { sha256: sha, name: "slow.txt", mime: "text/plain", size: body.length } })),
               });
               await asked.stream.finish().catch(() => {});
+              if (r5DelayUploadsMs > 0) r5UploadsAnswered++;
             } else if (m === "POST" && p === "/events") {
               const rawEv = body.toString("utf8");
               if (r5DelayDecisionRefuseMs > 0 && rawEv.includes('"decision.ask"')) {
@@ -910,6 +914,7 @@ setTimeout(main, 120);
                   body: Buffer.from(JSON.stringify({ results: [{ why: "unsupported" }] })),
                 });
                 await asked.stream.finish().catch(() => {});
+                r5RefusalsAnswered++;
                 return;
               }
               if (r5DelayEventAcceptMs > 0) {
@@ -1022,12 +1027,17 @@ setTimeout(main, 120);
       const slowMs = Date.now() - tSlow;
       assert.equal(timedOutPost.result?.isError, true, `delayed upload must time out, got ${JSON.stringify(timedOutPost)}`);
       assert.ok(slowMs < 2200, `timeout must return near 1200ms deadline, took ${slowMs}ms`);
-      // Wait for the delayed POST /files response to return to aux worker; verify NO ghost POST /events is ever sent!
-      await new Promise((r) => setTimeout(r, 1800));
-      assert.equal(r5PostedEvents.length, 1, `timed-out post must NOT land ghost message (events=${r5PostedEvents.length})`);
+      // Wait for the delayed POST /files response to be written to the aux worker, then post a file behind it: the aux
+      // worker uploads one at a time and the outbound worker takes their posts in that order, so once it lands the
+      // timed-out post was settled, and NO ghost POST /events was ever sent!
+      await waitFor("delayed upload answered", () => r5UploadsAnswered >= 1, 6000);
+      r5DelayUploadsMs = 0;
+      const afterUpload = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", { to: "sp_r5/sp_r5", text: "barrier after upload", files: [slowFile] });
+      assert.equal(afterUpload.result?.isError, undefined, `post behind the timed-out upload must succeed, got ${JSON.stringify(afterUpload)}`);
+      assert.equal(r5PostedEvents.length, 2, `timed-out post must NOT land ghost message (events=${r5PostedEvents.length})`);
+      assert.equal(r5PostedEvents.filter((ev) => ev.includes("ghost message must never land")).length, 0, "no ghost message landed");
 
       // (c) P1 (R6): delayed decision.ask refusal after caller timeout must NOT send fallback msg.post!
-      r5DelayUploadsMs = 0;
       r5DelayDecisionRefuseMs = 1800;
       const cardTimeoutPost = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", {
         to: "sp_r5/sp_r5",
@@ -1035,12 +1045,16 @@ setTimeout(main, 120);
         card: { type: "options", assignee: "ada@example.com", options: [{ label: "Yes" }, { label: "No" }] },
       });
       assert.equal(cardTimeoutPost.result?.isError, true, `delayed decision.ask must time out, got ${JSON.stringify(cardTimeoutPost)}`);
-      await new Promise((r) => setTimeout(r, 1200));
+      // The worker waits on the delayed refusal past the caller's deadline: wait until the mock wrote it, then post
+      // behind it, so the refusal was settled (and any fallback sent) before (d) is queued with its own deadline.
+      await waitFor("delayed decision.ask refusal answered", () => r5RefusalsAnswered >= 1, 6000);
+      r5DelayDecisionRefuseMs = 0;
+      const afterRefusal = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", { to: "sp_r5/sp_r5", text: "barrier after refusal" });
+      assert.equal(afterRefusal.result?.isError, undefined, `post behind the timed-out decision.ask must succeed, got ${JSON.stringify(afterRefusal)}`);
       const fallbackPosts = r5PostedEvents.filter((ev) => ev.includes("Proceed with rollout?") && ev.includes('"msg.post"'));
       assert.equal(fallbackPosts.length, 0, `timed-out decision.ask must NOT emit fallback msg.post (got ${fallbackPosts.length})`);
 
       // (d) P1-1 (R7): multi-part long post where part 0 is accepted late after caller timeout -> part 1 aborts, part 0 persists locally with full author & agent_identity!
-      r5DelayDecisionRefuseMs = 0;
       r5DelayEventAcceptMs = 1600;
       const beforeChunkCount = r5PostedEvents.length;
       const longText = "A".repeat(10_500);

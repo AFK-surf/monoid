@@ -4093,3 +4093,19 @@ test("sparse deadlines preserve registration order through nested opens and snap
   assert.equal(source.overviewCountsTimer, null);
   for (const c of streams.values()) c.abort();
 });
+
+test("a chat let go to the cloud archive (quiet) is not told chat-changed, its shared row still read again", async () => {
+  // Told chat-changed as it was evicted, devices read it and brought it straight back from the archive.
+  const { events, change, reads } = setup(testClock().clock);
+  const theirs = reader((await events.open(viewer("a@x"), "zh", false, [], [], null)).body as AsyncIterable<Buffer>);
+  await settle();
+  assert.deepEqual(reads, ["sharedOf"]);
+  change({ type: "thread", id: 4, entries: [], quiet: true });
+  await settle();
+  assert.deepEqual(reads, ["sharedOf", "sharedOf"], "the shared chat list still hears it");
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed"), [], "evicted: no chat-changed");
+  change({ type: "thread", id: 4, entries: [] });
+  await settle();
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed").map((e) => e.data), [{ thread: 4 }], "not quiet: told");
+  await theirs.close();
+});

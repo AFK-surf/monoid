@@ -150,6 +150,9 @@ export const MovesLive = Layer.effectDiscard(
     // (the logins changed: what is stopped here for one looked at again, one that came by no move among them)
     const offLogins = agents.config.listen(() => moves.loginsChanged());
     yield* Effect.addFinalizer(() => Effect.sync(offLogins));
+    // (a stopped chat switched onto another available login: release its stop immediately)
+    hub.onSessionConfigured = (k) => moves.sessionConfigured(k);
+    yield* Effect.addFinalizer(() => Effect.sync(() => { hub.onSessionConfigured = undefined; }));
     const asks = new MoveAsks({
       data, scheduler: moves.scheduler,
       here: () => key.id,

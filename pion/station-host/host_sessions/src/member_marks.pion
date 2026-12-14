@@ -81,6 +81,9 @@ fn put_read_mark(db : sql_db::Db, events : MemberEvents, email : String, ws : St
     Ok(Some(row)) => station_store::member_read_mark(thread,sql_db::row_val(row,"n"),viewer)
     _ => return said(500,"cannot save read position")
   }
+  if let Some(tell) = events.on_rows {
+    tell([base_codec::json_obj([("type",base_codec::json_str("read")),("thread",thread)])])
+  }
   events.tell(station_store::MEMBER_READ_EVENT,kept,base_codec::json_obj([("email",viewer),("workspace",base_codec::json_str(ws))]),None)
   reply(200,base_codec::json_stringify(kept))
 }

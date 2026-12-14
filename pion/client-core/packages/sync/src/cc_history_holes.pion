@@ -250,7 +250,7 @@ fn ClientCore::history_probe_step(self : ClientCore, st : String, probes : HoleP
   let id = probes.take()
   match self.entry_span_cached(st, id) {
     Some(span_opt) => {
-      let last = match store::history_thread_last_read(self.db, st, id) {
+      let (last, cloud_evicted) = match self.thread_position_read(st, id) {
         Some(v) => v
         None => {
           probes.failed = true
@@ -259,8 +259,8 @@ fn ClientCore::history_probe_step(self : ClientCore, st : String, probes : HoleP
         }
       }
       let sum = match span_opt {
-        None => store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0 }
-        Some((lo, hi, cnt)) => store::EntryFillSummary::{ id, last, cnt, min_n: lo, max_n: hi }
+        None => store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0, cloud_evicted }
+        Some((lo, hi, cnt)) => store::EntryFillSummary::{ id, last, cnt, min_n: lo, max_n: hi, cloud_evicted }
       }
       return self.history_entries_read_summary(st, sum, probes, [false])
     }

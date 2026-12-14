@@ -19,6 +19,8 @@ nothing of Hermes's Java (`com.facebook.*`, `NativeLoader`, fbjni) is staged int
    runs `aapt2 compile` + `aapt2 link --java` (default `beta` variant, exercising
    `app/src/beta/res`), and runs `javac -source 17 -target 17` over the staged Java.
 5. Refuses any staged Java source, R8 rule or `apk.lock` line naming Hermes's Java (`check_zero_facebook`).
+6. Refuses a staged Java source using a system service the manifest's `<queries>` do not name (`check_queries`):
+   Android 11+ shows an app no service it did not query, so it would quietly find none.
 """
 from __future__ import annotations
 
@@ -580,6 +582,29 @@ def check_zero_facebook(stage_dir: Path, cfg: dict) -> None:
         raise GateError("the staged app carries Hermes's Java:\n  " + "\n  ".join(bad))
 
 
+# What a staged Java source uses (its code, comments aside) and the `<queries>` intent action it needs.
+QUERIED_FOR = ((re.compile(r"\bSpeechRecognizer\b"), "android.speech.RecognitionService"),)
+
+
+def check_queries(stage_dir: Path, cfg: dict) -> None:
+    """Every system service the staged Java looks for is named in the manifest's `<queries>`."""
+    man = (stage_dir / "AndroidManifest.xml").read_text(encoding="utf-8")
+    queried: set[str] = set()
+    for block in re.findall(r"<queries>(.*?)</queries>", re.sub(r"<!--.*?-->", "", man, flags=re.S), flags=re.S):
+        queried.update(re.findall(r'<action\s+android:name="([^"]+)"', block))
+    bad: list[str] = []
+    for jdir in cfg.get("java") or ():
+        root = (stage_dir / jdir).resolve()
+        for src in sorted(root.rglob("*.java")):
+            for n, line in enumerate(src.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("//", 1)[0]
+                for pat, action in QUERIED_FOR:
+                    if action not in queried and pat.search(code):
+                        bad.append(f"{src.relative_to(root)}:{n}: needs <queries><intent><action android:name=\"{action}\"/>")
+    if bad:
+        raise GateError("the manifest queries no service the app's Java looks for:\n  " + "\n  ".join(bad))
+
+
 def run_gate(args: argparse.Namespace) -> None:
     t0 = time.monotonic()
     app_dir = Path(args.app_dir).resolve()
@@ -607,6 +632,7 @@ def run_gate(args: argparse.Namespace) -> None:
         t_stage = time.monotonic() - t_stage0
         for mode in modes:
             check_zero_facebook(staged[mode][0], staged[mode][1])
+            check_queries(staged[mode][0], staged[mode][1])
 
         # Primary config supplies compileSdk/variants/res.
         primary_mode = modes[0]

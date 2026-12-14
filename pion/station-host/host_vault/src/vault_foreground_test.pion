@@ -34,3 +34,60 @@ test "foreground vault requests and browser approvals wait longer than backgroun
   let request = match asked { Ok(a) => a.request; Err(e) => panic("browse: " + e) }
   debug_assert(kept is Ok(Some(row)) && row_text(row, "id") == request, "kept the request the door returned")
 }
+
+fn vf_run(id : String, version : String, until : Int64) -> RunGrant {
+  RunGrant::{
+    id: id, mode: "browser", hosts: ["example.test"].to_imm(), secret: "[]", signer: "", device: "", sign_key: "",
+    filename: "", variable: "", username: "", version: version, locked: false, until: until, run_on: "", run_on_name: "",
+    secret_json: "", timeout_json: "", extra_scrub: [].to_imm(),
+  }
+}
+
+fn vf_until(db : sql_db::Db, id : String) -> Int64 {
+  match db.first("SELECT json_extract(body,'$.until') AS until FROM vault_grants WHERE ws='w' AND id=?1", [text(id)]) {
+    Ok(Some(r)) => sql_db::row_int(r, "until").to_int64()
+    _ => panic("read until of " + id)
+  }
+}
+
+test "a remote grant's use that writes nothing never waits on another writer's lock; an idle renewal waits as its caller does" {
+  let dir = match private_directory() { Ok(d) => d; Err(e) => panic(e) }
+  let path = dir + "/stillfail.db"
+  let db = vm_ok(sql_db::Db::create(path), "create")
+  vm_ok(db.exec("PRAGMA journal_mode=WAL"), "wal")
+  vm_ok(db.exec(schema()), "schema")
+  vm_ok(db.exec(
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER);" +
+    "INSERT INTO sessions VALUES('s','w','tok','lin@example.com',NULL);",
+  ), "session")
+  let now = 1000L
+  let kept = now + 1800L
+  let plain_ver = vrb_seed_browser_grant(db, "w", "plain", "s", "i_00000000000000000000000001", "lin@example.com", "[]", kept, 1L)
+  let idle_ver = vrb_seed_browser_grant(db, "w", "idle", "s", "i_00000000000000000000000002", "lin@example.com", "[]", now + 10L, 1L)
+  vm_ok(db.run("UPDATE vault_grants SET body=json_set(body,'$.grant.timeout',json('{\"kind\":\"idle\",\"seconds\":600}')) WHERE ws='w' AND id='idle'", []), "idle timeout")
+  let (actor, door) = vm_actor(path)
+  let caller = Caller::{ token: "tok", workspace: "w" }
+  let allowed = fn() -> Bool { true }
+  let foreground = vault_busy_timeout(door.used_db(true))
+  let background = vault_busy_timeout(door.used_db(false))
+  // Another connection holds the store's write lock (`BEGIN IMMEDIATE`) while the grants are used.
+  let other = vm_ok(sql_db::Db::attach(path), "attach other writer")
+  vm_ok(other.exec("BEGIN IMMEDIATE"), "hold write lock")
+  let short = vm_ok(door.used_db(false), "background connection")
+  let plain_held = renew_plain(short, caller, "current", vf_run("plain", plain_ver, kept), now, allowed)
+  let idle_held = renew_plain(short, caller, "current", vf_run("idle", idle_ver, now + 10L), now, allowed)
+  vm_ok(other.exec("ROLLBACK"), "release write lock")
+  let idle_free = renew_plain(short, caller, "current", vf_run("idle", idle_ver, now + 10L), now, allowed)
+  let plain_kept = vf_until(db, "plain")
+  let idle_kept = vf_until(db, "idle")
+  short.close()
+  other.close()
+  actor.reads.stop()
+  db.close()
+  p3_wal_cleanup(dir, path)
+  debug_assert(foreground == 5000 && background == 250, "a command about to be sent waits as foreground requests do; a renewal heard keeps the short wait")
+  debug_assert(plain_held == Some(kept), "a grant with no idle timeout is answered from a snapshot while another writer holds the lock")
+  debug_assert(idle_held is None, "an idle renewal on the short wait gives up while another writer holds the lock")
+  debug_assert(idle_free == Some(now + 600L) && idle_kept == now + 600L, "an idle renewal extends the grant once the lock is free")
+  debug_assert(plain_kept == kept, "a use that renews nothing writes nothing")
+}

@@ -150,6 +150,9 @@ pub struct LocalOutbox {
   in_flight_threads : OutboxByStation[OutboxAttempt]
   delivering_threads : OutboxByStation[OutboxDelivery]
   in_flight_pending : OutboxByStation[Int]
+  /// The threads with a refusal kept in memory whose write failed (`keep_refused_send`): nothing more of theirs goes
+  /// till it is written, and their pages are told which sends it holds (`refused_keys`).
+  refusal_dirty : OutboxByStation[Bool]
   mut first_flight_seq : Int
   in_flight_overlays : OutboxByStation[(Int64, Int)]
   station_epochs : Map[String, Int64]
@@ -265,6 +268,7 @@ pub fn LocalOutbox::new(
     in_flight_threads: OutboxByStation::new(),
     delivering_threads: OutboxByStation::new(),
     in_flight_pending: OutboxByStation::new(),
+    refusal_dirty: OutboxByStation::new(),
     first_flight_seq: 0,
     in_flight_overlays: OutboxByStation::new(),
     station_epochs: Map::new(),
@@ -335,6 +339,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.in_flight_threads.clear()
   self.delivering_threads.clear()
   self.in_flight_pending.clear()
+  self.refusal_dirty.clear()
   self.in_flight_overlays.clear()
   self.station_rows_revs.clear()
   self.archive_rows.clear()
@@ -428,6 +433,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.in_flight_threads.forget(station)
   self.delivering_threads.forget(station)
   self.in_flight_pending.forget(station)
+  self.refusal_dirty.forget(station)
   self.in_flight_overlays.forget(station)
   self.station_rows_revs.remove(station)
   let aks = self.archive_rows.keys()
@@ -785,6 +791,27 @@ fn encode_outbox_item(m : OutboxMessage) -> base_codec::Json {
   obj
 }
 
+/// The chat's newest entry as far as this device knows it now (`views.ts` `outboxAdd`'s `after`): its thread's `last`,
+/// the newest entry held and the newest a send of it was answered with, whichever is furthest. A send is settled only
+/// by an entry past it, so its words already said in the chat never take it; a read that fails is said, never taken
+/// as none (a send gone with too low an `after` could take an earlier message for its own).
+fn LocalOutbox::thread_after(self : LocalOutbox, station : String, thread : Int) -> sql::SqlResult[Int] {
+  let mut after = 0
+  match store::get_thread(self.db, station, thread) {
+    sql::SqlResult::Ok(Some(t)) => match t.last { Some(l) => if l > after { after = l }; None => () }
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match store::log_max_n(self.db, "entry", station, thread) {
+    sql::SqlResult::Ok(n) => if n > after { after = n }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  for m in self.thread_messages(station, thread) {
+    match m.seq { Some(s) => if s > after { after = s }; None => () }
+  }
+  sql::SqlResult::Ok(after)
+}
+
 /// A reply confirms delivery before the transcript arrives. Keep that state with the
 /// message so a chat move can carry it to the destination without sending it again.
 fn LocalOutbox::keep_message_ack(self : LocalOutbox, st : String, th : Int, key : String, n : Int) -> Bool {
@@ -887,6 +914,10 @@ pub fn LocalOutbox::send_message(
     None => ()
   }
   let st = resolve_station(self.station, station)
+  let after = match self.thread_after(st, thread) {
+    sql::SqlResult::Ok(a) => a
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
   let msg_id = if client_key.length() > 0 {
     client_key
   } else {
@@ -905,7 +936,9 @@ pub fn LocalOutbox::send_message(
     ("attachments", att_j),
     ("quotes", q_j),
     ("queued", base_codec::json_bool(true)),
-    ("after", base_codec::json_int(0)),
+    ("after", base_codec::json_int(after)),
+    // (its `after` read as it was made: an older Pion core wrote 0 whatever the chat held, `chat_settle.pion`)
+    ("afterKnown", base_codec::json_bool(true)),
     ("createdAt", base_codec::json_int64(now)),
     ("at", base_codec::json_int64(now)),
     ("state", base_codec::json_str("sending")),
@@ -974,6 +1007,10 @@ fn LocalOutbox::pump_thread(self : LocalOutbox, rt : effect::Runtime, station : 
   }
   let fk = thread_flight_key(station, thread)
   if self.in_flight_threads.get(fk).is_some() {
+    return
+  }
+  // (a refusal not written yet is written first: nothing after it goes till it is)
+  if !self.flush_refusal_if_dirty(station, thread) {
     return
   }
   if self.threads.ready(fk, outbox_active) is Some(msg) {

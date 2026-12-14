@@ -1285,7 +1285,18 @@ test("carried unbound approver (beginsHere) refuses to show a code when personal
   assert.deepEqual(res1b.ok, { t: "no", error: "retry" }, "Success refresh with keptNone=false returns retry instead of showing code");
   realPersonal.refresh = origRefresh;
 
-  // 3) Another device created s1's personal lock on the station: refresh discovers `outside`, returns `not_here`, no code.
+  // 3) This app with nothing to seal a lock's key in (no `secureSet`) can begin none: no code for one, `not_here`.
+  failPerson = false;
+  remoteOwn = [];
+  const secureSet = inner.host.secureSet;
+  (inner.host as { secureSet?: unknown }).secureSet = undefined;
+  const [t3, p3] = await pipe();
+  inner.runner.fork(serveTrusted(inner, NEW, ME, t3));
+  const res3 = await run(Effect.andThen(p3.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: g.credential("ws", NEW, "r9") }], kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), log: nc.chain }), p3.next()));
+  (inner.host as { secureSet?: unknown }).secureSet = secureSet;
+  assert.deepEqual(res3.ok, { t: "no", error: "not_here" }, "no sealer: begins none, so shows no code");
+
+  // 4) Another device created s1's personal lock on the station: refresh discovers `outside`, returns `not_here`, no code.
   failPerson = false;
   const otherS1 = person("s1", 6299, key(6399).hex);
   remoteOwn = otherS1.chain as unknown as Entry[];

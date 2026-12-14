@@ -9,8 +9,8 @@
 //    after any step and the other opening the database after it ends where neither stopped would; ④ (a burst whose
 //    commit fails) is each core's own: `client/core-ts/test/maintenance.test.ts` (`settle_says_rolled_back…`) and
 //    `sync`'s `cc_maint_test.pion` (`a burst whose commit failed is held`) on `sqlite_shell`'s `fail_commits`; ⑤ a
-//    whole task's four cases (§4.2) decided alike over a grid; A4: once all are done, the database holds what a new one
-//    does, its counts what its rows hold.
+//    whole task's four cases (§4.2) decided alike over a grid, on a host whose budget gives way and on the web's;
+//    A4: once all are done, the database holds what a new one does, its counts what its rows hold.
 //
 //   PIONC=<pionc> node --test pion/client-core/test/parity-maint.test.mjs   (client/core-ts's packages installed; in CI,
 //   pion-ui.yml's pion-client-core-contract, whose sparse checkout carries what it imports)
@@ -359,14 +359,17 @@ test("A4 once every task is done the database holds what a new one does, and its
 test("⑤ a whole task's four cases (§4.2) are decided alike by both cores", async () => {
   const now = 1_000_000;
   const cases = [];
-  for (const task of ["index", "chat.remake", "room.vacuum"]) {
-    for (const tries of [0, core.TRIES - 1, core.TRIES]) {
-      for (const opens of [1, core.OPENS - 1, core.OPENS]) {
-        cases.push({ task, tries, opens, quiet: null, now });
-        for (const hidden of [false, true]) {
-          for (const firstPending of [false, true]) {
-            for (const idle of [0, core.IDLE_HIDDEN_MS - 1, core.IDLE_HIDDEN_MS, core.IDLE_MS - 1, core.IDLE_MS]) {
-              cases.push({ task, tries, opens, quiet: { since: now - idle, hidden, firstPending }, now });
+  // (each on both hosts: one whose budget gives way, `yields`, and the web's worker, whose does not)
+  for (const yields of [true, false]) {
+    for (const task of ["index", "log.index:entry_edit", "log.index:entry_n", "chat.remake", "room.vacuum"]) {
+      for (const tries of [0, core.TRIES - 1, core.TRIES, 99]) {
+        for (const opens of [1, core.OPENS - 1, core.OPENS, 99]) {
+          cases.push({ task, tries, opens, quiet: null, now, yields });
+          for (const hidden of [false, true]) {
+            for (const firstPending of [false, true]) {
+              for (const idle of [0, core.IDLE_HIDDEN_MS - 1, core.IDLE_HIDDEN_MS, core.IDLE_MS - 1, core.IDLE_MS, core.IDLE_MS * 10]) {
+                cases.push({ task, tries, opens, quiet: { since: now - idle, hidden, firstPending }, now, yields });
+              }
             }
           }
         }
@@ -374,15 +377,25 @@ test("⑤ a whole task's four cases (§4.2) are decided alike by both cores", as
     }
   }
   const said = { no: 0, budget: 1, force: 2 };
-  const ts = cases.map((c) => said[core.wholeMay(core.specOf(c.task), c.tries, c.opens, c.quiet, c.now)]);
+  const ts = cases.map((c) => said[core.wholeMay(core.specOf(c.task), c.tries, c.opens, c.quiet, c.now, c.yields)]);
   assert.deepEqual(await pion.call("l5real.maintPolicy", { cases }), ts);
   // (the four of §4.2: in a quiet with a budget; forced at the third open after the first views; forced at the first
   // short quiet after three interruptions; VACUUM never with no budget while a page is shown)
-  const at = (task, tries, opens, idle, hidden = false, firstPending = false) => said[core.wholeMay(core.specOf(task), tries, opens, { since: now - idle, hidden, firstPending }, now)];
+  const at = (task, tries, opens, idle, hidden = false, firstPending = false, yields = false) => said[core.wholeMay(core.specOf(task), tries, opens, { since: now - idle, hidden, firstPending }, now, yields)];
   assert.equal(at("index", 0, 1, core.IDLE_MS), 1);
   assert.equal(at("index", 0, core.OPENS, 0, false, true), 2);
   assert.equal(at("index", core.TRIES, 1, core.IDLE_HIDDEN_MS), 2);
   assert.equal(at("room.vacuum", core.TRIES, core.OPENS, core.IDLE_MS * 10), 1);
+  // (a large log's index and VACUUM: never forced while a page is shown; hidden and quiet, forced on the web alone, a
+  // host whose budget gives way keeping it so coming back interrupts them)
+  for (const task of ["log.index:entry_edit", "room.vacuum"]) {
+    assert.equal(at(task, 99, 99, core.IDLE_MS * 10), 1, task);
+    assert.equal(at(task, 99, 99, core.IDLE_HIDDEN_MS, true), 2, task);
+    assert.equal(at(task, 99, 99, core.IDLE_HIDDEN_MS, true, false, true), 1, task);
+    assert.equal(at(task, 99, 99, core.IDLE_MS * 10, true, false, true), 1, task);
+  }
+  assert.ok(cases.some((c, i) => c.yields && c.task === "index" && ts[i] === 2), "natively an index of readers is still forced");
+  assert.ok(!cases.some((c, i) => c.yields && c.task !== "index" && c.task !== "chat.remake" && ts[i] === 2), "natively nothing else is");
 });
 
 // A literal old schema: changing ensureMdKept must not change the fixture.

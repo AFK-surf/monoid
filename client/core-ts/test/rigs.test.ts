@@ -611,3 +611,47 @@ test("a coded 504 rig.noAnswer is kept instead of rig_no_station, while 200 and 
     w.runner.shutdown();
   }
 });
+
+test("the topic: each rig's machine as it last said it to the station that heard it last, none where it said none", async () => {
+  const w = world();
+  const was = current();
+  setCurrent("en");
+  try {
+    const { rigHostRow, host: presentHost } = await import("../src/present.ts");
+    const { conform } = await import("../src/conform.ts");
+    const GIB = 1024 ** 3;
+    // What a rig says (station/src/jobs/load.ts `Load`): its CPUs busy as a share, its run queue, memory left.
+    const load = {
+      os: "Linux 6.12", arch: "x64", cpus: 8, cpuModel: "Example CPU", cpuBusy: { share: 0.8, seconds: 60 }, loadAvg: [4, 2, 1],
+      memory: { totalBytes: 16 * GIB, availableBytes: 1 * GIB }, disk: { path: "/data", totalBytes: 100 * GIB, freeBytes: 50 * GIB },
+      gpus: null, running: { remoteTasks: 1, jobs: 0, services: 0, turns: 0 }, relay: null, checkedAt: 1000,
+    };
+    w.stations.get(ST1)!.rigs = [{ id: RIG, at: 100, reached: true, open: false, grants: [], requests: [], load }];
+    await w.run(w.rigs.read(`${WS}/${ST1}`));
+    const row: any = w.rigs.value(WS).rigs[0].host;
+    // As the station's own row: a host reading of the same machine (`present.host`, `HostRow`).
+    const same = presentHost({ os: "Linux 6.12", arch: "x64", cpus: 8, cpuModel: "Example CPU", cpuBusy: 0.8, load: 0.5, memory: { totalBytes: 16 * GIB, usedBytes: 15 * GIB }, disk: { totalBytes: 100 * GIB, freeBytes: 50 * GIB } });
+    const expected = conform("HostRow", { identity: same.identity, os: same.os, meters: same.meters, egressText: "" });
+    assert.ok("ok" in expected);
+    assert.deepEqual(row, expected.ok as any);
+    assert.equal(row.identity, "Example CPU · 16 GB · Linux 6.12");
+    assert.deepEqual(row.meters.map((m: any) => [m.short, m.percent, m.level]), [["CPU", 80, "amber"], ["Mem", 94, "red"], ["Disk", 50, "ok"]]);
+    assert.equal(row.meters[0].total, "Load 4.0");
+    // A host reading itself (`GET /host`'s) reads the same.
+    assert.deepEqual(rigHostRow({ ...same }), expected.ok);
+    // A later station that heard it says no load (a rig from before, or not reached since): none, whatever the earlier said.
+    w.rigs.heard(`${WS}/${ST2}`, "rigs", { workspace: WS, rigs: [{ id: RIG, at: 200, reached: false, open: false, grants: [], requests: [] }] });
+    assert.equal("host" in w.rigs.value(WS).rigs[0], false);
+    assert.equal("host" in w.rigs.value(WS).rigs[1], false, "a rig none said anything of");
+    // Nothing of the machine: none.
+    for (const none of [null, undefined, 3, "x", [], {}, { unavailable: "first sample pending" }, { running: { jobs: 1 } }, { cpus: 0, memory: { totalBytes: null }, disk: { totalBytes: 0 } }])
+      assert.equal(rigHostRow(none), null, JSON.stringify(none));
+    // What it says only partly: the rest as none (no run queue on Windows, memory unknown).
+    const partly: any = rigHostRow({ os: "Windows 11", cpus: 4, cpuBusy: null, loadAvg: null, memory: { totalBytes: null, availableBytes: null }, disk: { totalBytes: null, freeBytes: null } });
+    assert.equal(partly.identity, "Windows 11");
+    assert.deepEqual(partly.meters.map((m: any) => [m.short, m.percent]), [["CPU", 0], ["Mem", 0], ["Disk", 0]]);
+  } finally {
+    setCurrent(was);
+    w.runner.shutdown();
+  }
+});

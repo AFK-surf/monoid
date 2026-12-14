@@ -61,7 +61,16 @@ fn maint_policy_parity(args : base_codec::Json) -> String {
       }
       _ => None
     }
-    out.push(base_codec::json_int(store::maint_whole_may(spec, j_i(c, "tries"), j_i(c, "opens"), quiet, j_i64(c, "now"))))
+    // (the host: `yields` as the TypeScript core says it, `web` its opposite; neither said, the web's)
+    let web = match base_codec::json_get(c, "yields") {
+      Some(base_codec::Json::Bool(y)) => !y
+      _ =>
+      match base_codec::json_get(c, "web") {
+        Some(base_codec::Json::Bool(w)) => w
+        _ => true
+      }
+    }
+    out.push(base_codec::json_int(store::maint_whole_may(spec, j_i(c, "tries"), j_i(c, "opens"), quiet, j_i64(c, "now"), web=web)))
   }
   ok_resp(base_codec::json_arr(out))
 }

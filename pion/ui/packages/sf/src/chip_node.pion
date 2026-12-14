@@ -55,6 +55,7 @@ pub fn chip_node(parent : view::View, label : () -> String, press : () -> Unit, 
       .words(.By(label), loc="src/controls/chip_node.pion@ui")
       .words_look(.By(fn() { view::WordsLook::{ size: theme().t.meta, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/chip_node.pion@ui")
       .ink(.By(ink), loc="src/controls/chip_node.pion@ui")
+      .words_optical_ink(.Is(true), loc="src/controls/chip_node.pion@ui")
       |> ignore
     }, loc="src/controls/chip_node.pion@ui")
     match tips {
@@ -219,7 +220,7 @@ fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () ->
     |> ignore
     if comma_made {
       b
-      .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/chip_node.pion@ui")
+      .edge(.By(fn() { if comma_look() { (comma_control_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/chip_node.pion@ui")
       .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/chip_node.pion@ui")
       |> ignore
     }

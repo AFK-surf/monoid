@@ -676,7 +676,7 @@ pub struct StationEvents {
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
-  mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)]) -> Unit
+  mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
   mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
   mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
@@ -813,7 +813,7 @@ pub fn StationEvents::new(
 ) -> StationEvents {
   StationEvents::{
     kept_docs: StationSearches::new(fn() -> Unit { }),
-    on_entry_numbers: fn(_, _, _) -> Unit {},
+    on_entry_numbers: fn(_, _, _, _) -> Unit {},
     on_entries_committed: fn(_, _, _) -> Unit {},
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
@@ -1218,6 +1218,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.cancel_marks_retry()
   self.paused_for_admission = true
+  self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
   self.stream_epoch += 1L
@@ -1264,7 +1265,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
-  self.on_entry_numbers = fn(_, _, _) -> Unit {}
+  self.on_entry_numbers = fn(_, _, _, _) -> Unit {}
   self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }

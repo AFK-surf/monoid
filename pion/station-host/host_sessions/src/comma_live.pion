@@ -394,6 +394,7 @@ fn handle_comma_put(
   let home_ws = home_workspace(w, data).unwrap_or("")
   let eff_ws = target_ws.unwrap_or(home_ws)
   let models_map = comma_task_models_for_actor(data, eff_ws, home_ws, db)
+  let mut moved = 0L
   let mut delivered_any = false
   let mut began = false
   let creator = comma_session_creator(connect_id, msgs, answered)
@@ -551,12 +552,14 @@ fn handle_comma_put(
       let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[key])?
       delivered_any = true
     }
+    moved = tid
     Ok(())
   })
   match tx_res {
     Err(e) => return Err(e.message)
     Ok(_) => ()
   }
+  comma_inbound_rows(comma_sink(owner.comma_bridge), moved, if began { [key] } else { [] })
   if began {
     chat_made(owner, key, now)
   }
@@ -648,6 +651,7 @@ pub fn handle_comma_status(
 fn handle_comma_leave(
   w : World,
   db : sql_db::Db,
+  bridge : host_connects::CommaBridge,
   data : String,
   connect_id : String,
   thread_ts : String,
@@ -657,12 +661,12 @@ fn handle_comma_leave(
   let target_ws = comma_scope_of(w, data, connect_id, connect_ws, scoped)?
   let home_ws = home_workspace(w, data).unwrap_or("")
   let eff_ws = target_ws.unwrap_or(home_ws)
-  comma_leave_in_db(db, connect_id, thread_ts, home_ws, eff_ws, clock_now_ms(w))
+  comma_leave_in_db(db, connect_id, thread_ts, home_ws, eff_ws, clock_now_ms(w), on_rows=comma_sink(bridge))
 }
 
 // Task `thread_ts`'s session leaves its thread, found by the session in it (a Task's thread has no home: store.ts
 // `openThread`), of workspace `eff_ws`.
-fn comma_leave_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, home_ws : String, eff_ws : String, now : Int64) -> Result[String, String] {
+fn comma_leave_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, home_ws : String, eff_ws : String, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String, String] {
   let key = base_codec::json_str(connect_id + ":TASK:" + thread_ts)
   let th = match db.first(
     "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id AND m.session=?5 JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel='TASK' AND t.thread_ts=?2 AND COALESCE(s.ws,?3)=?4 LIMIT 1",
@@ -679,7 +683,7 @@ fn comma_leave_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, h
         "UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3 AND left_at IS NULL",
         [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), key],
       ) {
-        Ok(_) => Ok("{}")
+        Ok(n) => { if n > 0 { comma_inbound_rows(on_rows, tid, []) }; Ok("{}") }
         Err(e) => Err(e.message)
       }
     }
@@ -740,7 +744,7 @@ fn handle_comma_rpc(
     Invite(task, tts, cws, _req, _title, rt, _model, _brt, _bprof, links_j) => handle_comma_invite(w, db, data, rpc.connect_id, cws, task, tts, rt, links_j)
     Put(task, tts, cws, start_j, msgs_j, links_j, brt, bprof, answered) => handle_comma_put(w, s, engine, db, data, owner, rpc.connect_id, task, tts, cws, start_j, msgs_j, links_j, brt, bprof, answered)
     Status(_task, tts, cws) => handle_comma_status(w, db, data, rpc.connect_id, tts, cws)
-    Leave(_task, tts, cws) => handle_comma_leave(w, db, data, rpc.connect_id, tts, cws)
+    Leave(_task, tts, cws) => handle_comma_leave(w, db, owner.comma_bridge, data, rpc.connect_id, tts, cws)
     VerifyTaskWorkspace(tts, cws) => handle_comma_verify_task_ws(w, db, data, rpc.connect_id, tts, cws)
     PersistPeerInfo(dial_server, dial_token, prod, tenant, group) => {
       let learned = host_connects::CommaPeerInfo::{ product: prod, tenant_name: tenant, group_name: group }

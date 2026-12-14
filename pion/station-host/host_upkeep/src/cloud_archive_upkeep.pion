@@ -82,7 +82,7 @@ fn CloudArchive::evict_checked_inner(
       Some(want) if want == sha => going.push(f.1)
       _ => {
         (self.cfg.log_warn)("cloud-archive: transcript mismatch for " + anchor + " (" + rel + "); marking receipt stale")
-        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id)
+        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
         return Ok(false)
       }
     }
@@ -95,7 +95,7 @@ fn CloudArchive::evict_checked_inner(
       let (sha, _) = ca_file_sha256(file)?
       if !sent.contains(m.key + "\n" + ca_basename(file) + "\n" + sha) {
         (self.cfg.log_warn)("cloud-archive: upload mismatch for " + anchor + " (" + file + "); marking receipt stale")
-        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id)
+        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
         return Ok(false)
       }
       uploads.push(file)
@@ -533,23 +533,6 @@ fn CloudArchive::recover_page(self : CloudArchive,t : station_replica::Normalize
   Ok(true)
 }
 
-fn CloudArchive::needs_seal(self : CloudArchive, db : sql_db::Db, anchor : String) -> Bool {
-  let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(_) => return false }
-  if conv.blocked.is_some() { return false }
-  let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(_) => return false }
-  if conv.evicted {
-    if receipts.length()==0 { return false }
-    for r in receipts { if r.evicted_at.is_some() && station_store::receipt_fresh(r, conv) { return false } }
-    return true
-  }
-  for t in self.targets(true) {
-    let mut fresh = false
-    for r in receipts { if archive_matches(t,r.target_id,receipt_target_scope(db,r).unwrap_or("!")) && station_store::receipt_fresh(r, conv) { fresh = true } }
-    if !fresh { return true }
-  }
-  false
-}
-
 fn CloudArchive::whole_if_stale(self : CloudArchive, db : sql_db::Db, anchor : String, now : Int64, days : Int) -> Result[Bool, String] {
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
   if conv.blocked.is_some() || !conv.evicted { return Ok(false) }
@@ -557,11 +540,75 @@ fn CloudArchive::whole_if_stale(self : CloudArchive, db : sql_db::Db, anchor : S
   let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }
   for r in receipts { if r.evicted_at.is_some() && station_store::receipt_fresh(r, conv) { return Ok(false) } }
   self.active_anchor = anchor
-  let res = cloud_bring_back(self.cfg.data, self.cfg.origin, db, self.targets(false), self.cfg.send, (self.cfg.now)(), anchor, true, true)
+  let res = cloud_bring_back(self.cfg.data, self.cfg.origin, db, self.targets(false), self.cfg.send, (self.cfg.now)(), anchor, true, true, on_back=self.cfg.on_evicted)
   self.active_anchor = ""
   res?
   (self.cfg.log_info)("cloud-archive: brought back stale evicted conversation " + anchor + " to re-seal")
   Ok(true)
+}
+
+/// What a round does with a conversation (cloud-archive.ts `#scanStatus`).
+enum CloudScan {
+  /// Seal it into some target (or, let go and gone on with since, bring it back whole to be).
+  Seal
+  /// Look at whether it is due to go.
+  Check
+  /// Pass it over uncounted: its archive done and not due to go (eviction off, archived under `days`, or brought back
+  /// to be read within CLOUD_BACK_KEEP_MS), let go wholly already, or held, as `evict_if_due` would find it.
+  Settled
+}
+
+/// What a round does with a conversation, read once (its row and receipts, the round's `targets`): one whose row or
+/// receipts are not read is looked at.
+fn CloudArchive::scan_status(self : CloudArchive, db : sql_db::Db, anchor : String, targets : Array[station_replica::NormalizedS3Target], now : Int64, days : Int) -> CloudScan {
+  let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(_) => return CloudScan::Check }
+  if conv.blocked.is_some() { return CloudScan::Settled }
+  let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(_) => return CloudScan::Check }
+  let scopes : Array[String] = []
+  for r in receipts { scopes.push(receipt_target_scope(db,r).unwrap_or("!")) }
+  if conv.evicted {
+    if receipts.length() > 0 {
+      let mut held = false
+      for r in receipts { if r.evicted_at.is_some() && station_store::receipt_fresh(r, conv) { held = true } }
+      if !held { return CloudScan::Seal }
+    }
+  } else {
+    for t in targets {
+      let mut fresh = false
+      for i in 0..<receipts.length() {
+        if archive_matches(t,receipts[i].target_id,scopes[i]) && station_store::receipt_fresh(receipts[i], conv) { fresh = true }
+      }
+      if !fresh { return CloudScan::Seal }
+    }
+  }
+  if conv.wholly || days <= 0 || now - conv.max_archived_at < days.to_int64() * CLOUD_DAY_MS { return CloudScan::Settled }
+  // (as `usable_receipt`: the first fresh receipt on a target that keeps transcripts)
+  for i in 0..<receipts.length() {
+    let r = receipts[i]
+    let mut on_target = false
+    for t in targets { if archive_matches(t,r.target_id,scopes[i]) { on_target = true } }
+    if on_target && station_store::receipt_fresh(r, conv) {
+      return match r.touched_at { Some(at) if now - at < CLOUD_BACK_KEEP_MS => CloudScan::Settled; _ => CloudScan::Check }
+    }
+  }
+  CloudScan::Check
+}
+
+/// Rounds of `upkeep` while each seals or lets go something (cloud-archive.ts `kick`), so a backlog drains at the
+/// backup's pace rather than a round a kick; the first that moves nothing ends them. `between` runs between rounds (the
+/// archive thread's asks first), each next round at the clock's time.
+fn CloudArchive::drain(self : CloudArchive, db : sql_db::Db, now : Int64, between : () -> Unit) -> Result[Unit, String] {
+  let mut at = now
+  let mut round = 0
+  while round < CLOUD_DRAIN_ROUNDS_MOST && !self.is_stopping() {
+    let done = self.upkeep(db, at)?
+    if done.sealed == 0 && done.evicted == 0 { break }
+    between()
+    let t = (self.cfg.now)()
+    if t > at { at = t }
+    round += 1
+  }
+  Ok(())
 }
 
 fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array[String]) -> Result[Int,String] {
@@ -581,9 +628,24 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
       groups[ws].push(anchor)
     }
     for ws in groups.keys() {
-      match self.seal_batch(db,t,ws,groups[ws]) {
-        Ok(rs) => { for r in rs { sealed.set(r.conversation_key,true) } }
-        Err(e) => (self.cfg.log_warn)("Archive batch deferred: "+e)
+      // Batch after batch until the group is sealed (each committed once it reaches CLOUD_SEAL_BATCH_BYTES, cloud-archive.ts
+      // `#sealGroups`): one that fails leaves the rest of the group for the next round, as the whole group was.
+      let mut rest = groups[ws]
+      while rest.length() > 0 && !self.is_stopping() {
+        match self.seal_batch_taking(db,t,ws,rest) {
+          Ok((rs, took)) => {
+            for r in rs { sealed.set(r.conversation_key,true) }
+            let left : Array[String] = []
+            let mut k = 0
+            for a in rest {
+              if k >= took { left.push(a) }
+              k += 1
+            }
+            rest = left
+            if rest.length() > 0 { (self.cfg.yield_asks)() }
+          }
+          Err(e) => { (self.cfg.log_warn)("Archive batch deferred: "+e); break }
+        }
       }
     }
   }
@@ -596,7 +658,8 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   let done = CloudUpkeepResult::{ sealed: 0, evicted: 0 }
   // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same, cloud-archive.ts
   // `#derivedOnly`)
-  let derived_only = self.targets(true).length() == 0
+  let targets = self.targets(true)
+  let derived_only = targets.length() == 0
   if let Err(e) = self.recover_receipts(db) { (self.cfg.log_warn)("Archive recovery failed: "+e) }
   match self.drain_delete_queue(db,recovered=true) {
     Ok(_) => ()
@@ -617,10 +680,18 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   let days = (self.cfg.backup)().evict_archived_after_days
   let seen : Map[String, Bool] = Map::new()
   let anchors : Array[String] = []
+  // (where the cursor stood before each conversation looked at: one not let go for the round's bound is gone on from)
+  let before : Map[String, Option[station_store::CloudCursor]] = Map::new()
   let mut to_seal = 0
   let mut checked = 0
   let mut more = true
   let through = now - CLOUD_SEAL_AFTER_MS
+  // (none let go this round: a round let some go within `evict_every_ms`; a clock set back holds back nothing,
+  // cloud-archive.ts `evictHeld`)
+  let evict_held = match self.last_evict_at {
+    Some(at) => self.cfg.evict_every_ms > 0L && now >= at && now - at < self.cfg.evict_every_ms
+    None => false
+  }
   while more && checked < self.cfg.check_most {
     let page = catalog_sql(station_store::cloud_archived_sessions(db,self.cursor,through,limit=64))?
     if page.length()==0 { self.cursor=None; break }
@@ -630,10 +701,17 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       if checked>=self.cfg.check_most { break }
       let anchor = sql_db::conversation_of(db,s.key).unwrap_or(s.key)
       if seen.contains(anchor) { self.cursor=Some(s); continue }
-      let needs = !derived_only && self.needs_seal(db,anchor)
+      let status = if derived_only { CloudScan::Check } else { self.scan_status(db, anchor, targets, now, days) }
+      let needs = match status { CloudScan::Seal => true; _ => false }
       if needs && to_seal>=self.cfg.seal_most { more=false; break }
       seen.set(anchor, true)
+      // Done with for now: passed over uncounted, so a station started again (its cursor gone) reaches what is left to
+      // do in its first round.
+      // (due to go while no round may let any go: passed over too, so sealing goes on while evictions wait)
+      let settled = match status { CloudScan::Settled => true; CloudScan::Check => evict_held && !derived_only; _ => false }
+      if settled { self.cursor = Some(s); continue }
       checked = checked + 1
+      before.set(anchor, self.cursor)
       self.cursor = Some(s)
       match self.drop_derived_caches(db, anchor) {
         Ok(_) => ()
@@ -651,14 +729,22 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     }
   }
   if to_seal > 0 { done.sealed = self.seal_groups(db,anchors)? }
+  if evict_held { return Ok(done) }
   for anchor in anchors {
-    if self.is_stopping() || days <= 0 || done.evicted>=self.cfg.evict_most { break }
+    if self.is_stopping() || days <= 0 { break }
+    // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
+    if done.evicted>=self.cfg.evict_most {
+      self.cursor = match before.get(anchor) { Some(c) => c; None => None }
+      break
+    }
     match self.evict_if_due(db,anchor,now,days) {
       Ok(true) => done.evicted += 1
       Ok(false) => ()
       Err(e) => (self.cfg.log_warn)("Archive eviction deferred: "+e)
     }
   }
+  // (a round letting none go keeps the next free to)
+  if done.evicted > 0 { self.last_evict_at = Some(now) }
   Ok(done)
 }
 

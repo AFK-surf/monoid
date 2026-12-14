@@ -359,6 +359,7 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
   let chunk_gc_grace_ms = parse_double_flag(flag_first(argv, "--chunk-gc-grace-ms"), CHUNK_GC_GRACE_MS)
   let fold = !has_flag(argv, "--no-fold")
   let compact_heads = has_flag(argv, "--compact-heads")
+  let ipc_reuse_files = has_flag(argv, "--ipc-reuse-files")
   let test_faults = match flag_first(argv, "--test-faults") {
     Some(raw) => TestFaults::from_json(raw)
     None => None
@@ -385,6 +386,7 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
     chunk_gc_grace_ms=chunk_gc_grace_ms,
     fold=fold,
     compact_heads=compact_heads,
+    ipc_reuse_files=ipc_reuse_files,
     test_faults=test_faults,
   ) {
     Ok(e) => e

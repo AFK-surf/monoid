@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use crate::fs_ops::{own_file, read_up_to};
-use crate::{Answer, Done, Handle, Inner, err, id_of, str_of, tar};
+#[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
+use crate::tar;
+use crate::{Answer, Done, Handle, Inner, err, id_of, str_of};
 
 /// A zstd stream being taken apart, a piece at a time as the core is given them: libzstd's streaming decoder (frames
 /// one after another, a piece cut anywhere), and whether what it took so far ended a frame.
@@ -500,6 +502,7 @@ impl Inner {
             // A workspace put away as a GNU tar in zstd (mod tar; station/mb src/packed for sessions/archive.ts), each off
             // the caller's thread, a block at a time. `tar.pack` {dir, out}: the tree at `dir` (no link followed) into
             // `out` (made anew, 0600, on disk), read back to its zstd checksum, and the tree found unchanged meanwhile.
+            #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
             "tar.pack" => {
                 let dir = PathBuf::from(str_of(a, "dir")?);
                 let out = PathBuf::from(str_of(a, "out")?);
@@ -509,6 +512,7 @@ impl Inner {
             // `tar.unpack` {path, dest, prefix?}: the archive at `path` made in `dest` (only what is under `prefix`, its
             // files and directories, where given), read to its zstd checksum; {refused: [[path, target]…]}, the links the
             // machine refused (Windows without the privilege).
+            #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
             "tar.unpack" => {
                 let path = PathBuf::from(str_of(a, "path")?);
                 let dest = PathBuf::from(str_of(a, "dest")?);
@@ -518,6 +522,7 @@ impl Inner {
             }
             // `tar.file` {path, wanted, out}: the file named `wanted` (its path's components) in the archive at `path`
             // written to `out` (made anew, 0600) where it is there: {found, size}.
+            #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
             "tar.file" => {
                 let path = PathBuf::from(str_of(a, "path")?);
                 let out = PathBuf::from(str_of(a, "out")?);

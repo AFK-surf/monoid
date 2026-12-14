@@ -263,7 +263,7 @@ fn emit_topic_refresh(
           sess.core.router.clear_active_kept_tokens(sub.topic)
           clear_runtime_kept_tokens(sess, sub.topic)
           sub.asked = None
-          emit_sub(sess.core, sub.topic, protocol::CoreEvent::Err(eid, err))
+          emit_runtime(sess, sub, protocol::CoreEvent::Err(eid, err))
         }
       }
       Some(protocol::CoreEvent::Value(_, new_val, _)) => {
@@ -288,7 +288,14 @@ fn emit_topic_refresh(
               sub.last_val = Some(shared.value)
               sess.core.router.clear_active_kept_tokens(sub.topic)
               clear_runtime_kept_tokens(sess, sub.topic)
-              if sub.keyed {
+              // (typed: the list whole, its rows read again only where they changed, never a keyed change)
+              let tried = typed_sub(sub)
+              if tried && emit_typed(sess, sub, shared.value, changed=true) {
+                ()
+              } else if tried {
+                // (the bus turned off in between: the list whole as JSON, never a change of what went typed)
+                emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, shared.value, None))
+              } else if sub.keyed {
                 let ops = sub.walks.changes(prev_val, shared.value, spec)
                 if ops.length() > 0 {
                   let ev = if protocol::profile_models_delta_too_large(topic_name, ops) || protocol::change_is_heavier(ops, shared.value, spec) {
@@ -328,7 +335,7 @@ fn emit_topic_refresh(
             }
             let timed_emit = sub.topic.name == "chat"
             let emit_from = if timed_emit { sess.core.spent_from() } else { 0L }
-            emit_sub(sess.core, sub.topic, fev)
+            emit_runtime(sess, sub, fev, whole=Some(new_val))
             if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
             pool_chats_sent(sess, sub.topic)
           }

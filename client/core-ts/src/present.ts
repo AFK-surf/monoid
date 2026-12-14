@@ -1848,6 +1848,37 @@ export function host(h: J): J {
   return o;
 }
 
+/// A rig's machine as its card shows it (`RigRow.host`, as a station's row shows its own: `HostRow`), of what the rig
+/// last said of how busy it is (`load` beside `rig.describe` / `rig.hello`: station/src/jobs/load.ts `Load`, its CPUs
+/// busy as `{ share }`, its run queue as `loadAvg`, its memory as `availableBytes`) or a host reading (`GET /host`): none
+/// where it says nothing of the machine (none said, a load `unavailable`, or not an object).
+export function rigHostRow(load: J): J | null {
+  if (!isObject(load)) return null;
+  const l = load as J;
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const cpus = num(l.cpus);
+  const memTotal = num(getU(l.memory, "totalBytes"));
+  const diskTotal = num(getU(l.disk, "totalBytes"));
+  const os = typeof l.os === "string" ? l.os : "";
+  const cpuModel = typeof l.cpuModel === "string" ? l.cpuModel : "";
+  const known = (n: number | null) => n !== null && n > 0;
+  if (os === "" && cpuModel === "" && !known(cpus) && !known(memTotal) && !known(diskTotal)) return null;
+  const busy = num(l.cpuBusy) ?? num(getU(l.cpuBusy, "share"));
+  const avg = Array.isArray(l.loadAvg) ? num(l.loadAvg[0]) : null;
+  const perCore = num(l.load) ?? (avg !== null && cpus !== null && cpus > 0 ? avg / cpus : null);
+  const available = num(getU(l.memory, "availableBytes"));
+  const memUsed = num(getU(l.memory, "usedBytes")) ?? (memTotal !== null && available !== null ? memTotal - available : null);
+  const h = host({
+    os, arch: typeof l.arch === "string" ? l.arch : "", cpus: cpus ?? 0, cpuModel,
+    ...(busy !== null ? { cpuBusy: busy } : {}),
+    load: perCore ?? 0,
+    memory: { totalBytes: memTotal ?? 0, usedBytes: memUsed ?? 0 },
+    disk: { totalBytes: diskTotal ?? 0, freeBytes: num(getU(l.disk, "freeBytes")) ?? 0 },
+  });
+  const row = conform("HostRow", { identity: h.identity, os: h.os, meters: h.meters, egressText: h.egressText ?? "" });
+  return "ok" in row ? row.ok : null;
+}
+
 /// How a connection to a station goes, in words (直连, Tailscale, 北京中继) and as a word to tell apart (Tailscale's is
 /// direct: no relay of still.fail's or the workspace's on the way): a reading's (`net`) or
 /// its way alone (`way`), `{ path, relay }`.

@@ -518,6 +518,39 @@ def _planned_skip(group: str, jobs: list[dict]) -> bool:
     return True
 
 
+_MAIN_IGNORED_DOC_RE = re.compile(r"(?:^|/)(?:AGENTS|CLAUDE|README)\.md$")
+_MAIN_IGNORED_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.yml$")
+_MAIN_IGNORED_GITHUB_FILES = frozenset({
+    ".github/action-archives.sh",
+    ".github/actionlint.yaml",
+    ".github/dependabot.yml",
+    ".github/deploy.sh",
+    ".github/mac_signing.py",
+    ".github/rcodesign.sh",
+    ".github/release-desktop-both.sh",
+    ".github/release-desktop.sh",
+    ".github/release.sh",
+    ".github/sign-station.sh",
+    ".github/sign_rcodesign.py",
+    ".github/stable-plan.py",
+    ".github/station_sign_parity.py",
+    ".github/test_ensure_win_unzip.sh",
+    ".github/test_mac_signing.py",
+    ".github/test_setup_mac_disk_floor.sh",
+    ".github/test_setup_mac_upkeep.sh",
+    ".github/test_stable_plan.py",
+})
+
+
+def _is_main_ignored(path: str) -> bool:
+    """Paths visible in cone-mode sparse checkouts (because every job checks out `.github`) that no pion-ui.yml job reads."""
+    return (
+        bool(_MAIN_IGNORED_DOC_RE.search(path))
+        or bool(_MAIN_IGNORED_WORKFLOW_RE.match(path))
+        or path in _MAIN_IGNORED_GITHUB_FILES
+    )
+
+
 def _input_changes(paths: list[str], sparse: dict[str, list[str] | None]) -> dict[str, str]:
     """The first changed input for each affected group."""
     for p in paths:
@@ -536,6 +569,8 @@ def _input_changes(paths: list[str], sparse: dict[str, list[str] | None]) -> dic
             if v and k not in why:
                 why[k] = f"changed {ascii(p)}"
         if not any(mapped.values()):
+            if _is_main_ignored(p):
+                continue
             for job, groups in groups_of.items():
                 if visible(p, sparse.get(job)):
                     for k in sorted(groups):
@@ -581,7 +616,8 @@ def _git(*args: str) -> bytes:
 
 
 MAX_SKIP_REUSE_DEPTH = 5
-MG_RUNS_LOOKED_AT = 5
+MG_RUNS_LOOKED_AT = 16
+ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 
 SCHEDULE_WARM_GROUPS = (
@@ -755,13 +791,14 @@ def _exact_runs(group: str, jobs: list[dict]) -> bool:
 def _list_merge_group_runs(api: str, repo: str, token: str, deadline: float, log) -> list[dict]:
     try:
         listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?event=merge_group"
-                      f"&status=completed&per_page=10", token, deadline)
+                      f"&status=completed&per_page=25", token, deadline)
     except Exception as e:
         log(f"merge_group lookup skipped ({type(e).__name__}: {e})")
         return []
     cands = []
     for r in listing.get("workflow_runs") or []:
         if (r.get("event") == "merge_group" and r.get("status") == "completed"
+                and r.get("conclusion") == "success"
                 and r.get("run_attempt") == 1
                 and str(r.get("path") or "").split("@")[0] == WORKFLOW
                 and (r.get("head_repository") or {}).get("full_name") == repo
@@ -812,6 +849,24 @@ def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs
     return find_for_tree, passed_for_tree
 
 
+def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
+    """Return up to `limit` first-parent ancestors `(commit_sha, tree_sha)` behind HEAD (excluding HEAD)."""
+    try:
+        raw = _git("rev-list", "--first-parent", "--format=%H %T", "-n", str(limit + 1), "HEAD").decode(
+            "utf-8", errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        if line.startswith("commit "):
+            continue
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{40}", parts[0]) and re.fullmatch(r"[0-9a-f]{40}", parts[1]):
+            out.append((parts[0], parts[1]))
+    return out[1:limit + 1]
+
+
 def main_push(workflow_path: str, log) -> dict[str, bool]:
     """Plans this push to main (the environment GitHub gives a job, git at HEAD with main's history), else all."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
@@ -859,8 +914,11 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
 
     out: dict[str, bool] = {k: True for k in ALL_KEYS}
     why: dict[str, str] = {k: "no earlier run of main given its jobs" for k in ALL_KEYS}
+    valid_base = False
+    base_sha = ""
     if base is not None:
         sha = str(base.get("head_sha") or "")
+        base_sha = sha
         log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
             f"{base.get('conclusion')!r}) at {sha!r}")
         valid_base = True
@@ -897,6 +955,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     else:
         log("no earlier run of main given its jobs: fallback to all for groups without merge_group evidence")
 
+    head_disqualified: set[str] = set()
     if mg_run is not None:
         for k in ALL_KEYS:
             if k in mg_passed:
@@ -905,6 +964,34 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
             elif not _planned_skip(k, mg_jobs):
                 out[k] = True
                 why[k] = f"merge_group run {mg_run['id']} at same tree did not pass or cleanly skip: {mg_ev.get(k)}"
+                head_disqualified.add(k)
+
+    remaining = {k for k in ALL_KEYS if out[k] and k not in head_disqualified}
+    if remaining and mg_cands and time.monotonic() < deadline:
+        stop_at_base = valid_base and base is not None and base.get("conclusion") == "success"
+        anc_changed_cache: dict[str, dict[str, str]] = {}
+        for anc_sha, anc_tree in _first_parent_ancestors(ANCESTOR_MG_DEPTH):
+            if not remaining or time.monotonic() >= deadline:
+                break
+            if stop_at_base and anc_sha == base_sha:
+                break
+            anc_passed = mg_passed_for_tree(anc_tree, remaining)
+            if not anc_passed:
+                continue
+            if anc_sha not in anc_changed_cache:
+                try:
+                    anc_changed_cache[anc_sha] = _input_changes(_changes(anc_sha, "HEAD"), sparse)
+                except (OSError, subprocess.SubprocessError):
+                    break
+            anc_changed = anc_changed_cache[anc_sha]
+            for k, passed_rid in anc_passed.items():
+                if k not in anc_changed:
+                    out[k] = False
+                    why[k] = (
+                        f"passed in merge_group run {passed_rid} at ancestor {anc_sha[:8]} "
+                        f"(tree {anc_tree[:12]}), no input changed"
+                    )
+                    remaining.discard(k)
 
     for k in ALL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")

@@ -285,6 +285,8 @@ export interface DirectoryHost {
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];
+  /** The moved chain the kept chain of genesis `genesis` followed and the owner's `succeed` body (directory/locks.ts). */
+  movedReturn(workspace: string, genesis: string): { from: string; body: unknown; log?: unknown[] } | null;
   appendLockInternal(workspace: string, raw: unknown): Promise<LockHead | null>;
   stationSeesSub(station: string, sub: string, workspace?: string): boolean;
   resetFixesMarked(): void;

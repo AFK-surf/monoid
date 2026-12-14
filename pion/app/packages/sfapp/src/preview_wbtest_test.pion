@@ -800,6 +800,8 @@ test "a long log a message names: its first part shown at once, the next read as
   if !(settings::number(Some(reads()[0].1), "offset") == 0.0) { panic("assert_eq failed at preview_wbtest.mbt:760") }
   if !(settings::number(Some(reads()[0].1), "length") == sfbase::flow_part.to_double()) { panic("assert_eq failed at preview_wbtest.mbt:761") }
   if !(t.find("[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms") is Some(_)) { panic("assertion failed at preview_wbtest.mbt:762: expected true") }
+  // (never read whole, yet it can be downloaded: read whole as it is asked)
+  if !(!t.get(.Button, label=sf::t("web-main.preview.download")).disabled) { panic("a text shown as it comes: 下载 able") }
   // scrolled on towards the end of what has come: the next part read
   for _ in 0..<80 {
     if reads().length() > 1 {

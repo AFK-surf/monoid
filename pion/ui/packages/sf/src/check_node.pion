@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "headless"
 import "motion"
 import "paint"
@@ -44,6 +45,11 @@ pub fn check_node_of(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit
 
 fn check_box_node_by(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled : () -> Bool, side : () -> Double, corner : () -> Double, edge : Option[() -> Int64], loc~ : String = "") -> view::View {
   headless::toggle(made_for=loc, parent, .Checkbox, label, on, turn, disabled=disabled, fn(b, _) {
+    if comma_look_set.untracked() {
+      comma_ui::check_look(b, on, fn() { false }, disabled, if signals::untracked(side) <= 16.0 { .ControlSm } else { .ControlMd })
+      focus_ring_node(b)
+      return
+    }
     let checked_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
     b.reacts(on, at_start=false, fn(now) { checked_w.go_ms(b, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_node.pion@ui") })
     let hover = fn() { !on() && b.pointed() && !disabled() }

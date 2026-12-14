@@ -1,0 +1,232 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+
+// The chats' list handed typed (chats_typed.pion) is the list its JSON makes, field for field: every field of a row, a
+// day, a project group and the list (its note, its stations' state put on their rows, those a restart cut off), each
+// left out and said; and what reads the list (chats_of_query, chats_live_query, chats_more_query) reads it so from a
+// value that holds no row.
+
+///|
+/// A row saying every field a row may say.
+let ct_row_full : String = "{\"id\":\"c1\",\"session\":\"s1\",\"thread\":12,\"title\":\"Full\",\"unread\":true,\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"stationEmoji\":\"M\",\"stationIcon\":\"i\",\"state\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"stateLead\":\"need\",\"stateLeadText\":\"Needs\",\"stateRest\":\"rest\",\"stateAbout\":1700,\"unsent\":true,\"decision\":{\"text\":\"Pick\",\"seq\":4},\"askSeq\":8,\"last\":{\"preview\":\"hi\",\"seq\":30,\"by\":{\"mine\":true}},\"offline\":\"off\",\"updating\":true,\"reconnecting\":\"again\",\"connect\":\"c\",\"originText\":\"Slack\",\"originKind\":\"slack\",\"originThread\":3,\"peopleText\":\"Lin\",\"pending\":true,\"settled\":true,\"swipeArchive\":true,\"watch\":{\"ask\":\"w\"},\"swipeAsk\":\"sa\",\"time\":{\"lastActiveAt\":{\"ago\":\"2m\",\"full\":\"12:00\"}},\"agents\":[{\"key\":\"a1\",\"maker\":{\"id\":\"anthropic\"},\"runtime\":\"claude\",\"agentText\":\"Opus\"},{\"key\":\"a2\"}],\"people\":[{\"id\":\"p1\",\"email\":\"lin@example.com\",\"shown\":{\"name\":\"Lin\",\"display\":\"L\",\"picture\":\"pic\",\"mine\":true}},{\"id\":\"p2\"}],\"creator\":{\"id\":\"p1\"},\"pinned\":true,\"kept\":true,\"hidden\":false,\"muted\":true,\"clientKey\":\"ck\",\"opener\":{\"station\":\"ws/st2\",\"session\":\"s0\",\"title\":\"Parent\",\"text\":\"from\",\"archived\":true,\"note\":\"n\",\"led\":true},\"mayShare\":true,\"mayPublish\":true,\"mayMove\":true,\"deletable\":true,\"hasOpened\":true,\"moving\":{\"to\":\"ws/st3\",\"text\":\"Moving\",\"held\":true,\"detail\":\"d\",\"progress\":{\"done\":1,\"total\":4,\"unit\":\"files\",\"text\":\"1/4\"}},\"moveFailed\":{\"to\":\"ws/st4\",\"toName\":\"Box\",\"error\":\"no\",\"at\":99},\"slackUrl\":\"su\",\"slackApp\":\"sa\",\"feishuUrl\":\"fu\",\"commaUrl\":\"cu\",\"commaApp\":\"ca\",\"stage\":\"st\",\"subchats\":\"3\",\"archiveRead\":true,\"project\":\"p\",\"projectLocked\":true,\"tags\":[\"t1\",5,\"t2\"],\"title\":\"Full again\"}"
+
+///|
+/// Rows saying little, or saying it otherwise (a card's seq dismissed, written by someone else, no progress to measure).
+let ct_rows_lean : Array[String] = [
+  "{\"id\":\"c2\",\"station\":\"ws/st2\"}",
+  "{\"id\":\"c3\",\"station\":\"ws/st1\",\"decision\":{\"seq\":6,\"dismissed\":true},\"last\":{\"seq\":2,\"by\":{\"mine\":false}},\"moving\":{\"to\":\"x\",\"progress\":{\"done\":5,\"total\":4,\"unit\":\"files\"}},\"swipeArchive\":true,\"pinned\":false,\"stateLead\":\"need\"}",
+  "{\"id\":\"c4\",\"station\":\"ws/st3\",\"decision\":{\"seq\":7},\"opener\":\"no\",\"moveFailed\":true,\"stateLead\":\"run\",\"stateText\":\"s\",\"swipeArchive\":true,\"swipeAsk\":\"q\"}",
+  "{\"id\":\"c5\",\"station\":\"ws/st5\",\"thread\":null,\"project\":1}",
+]
+
+///|
+fn ct_stations() -> String {
+  "[{\"station\":\"ws/st1\",\"offline\":\"Mac is off\",\"updating\":true},{\"station\":\"ws/st2\",\"reconnecting\":\"again\"},{\"station\":\"ws/st3\",\"offline\":\"off3\",\"updating\":true},{\"station\":\"ws/st5\",\"offline\":null},{\"station\":\"ws/st9\"}]"
+}
+
+///|
+fn ct_rows() -> String {
+  let parts = [ct_row_full]
+  for r in ct_rows_lean {
+    parts.push(r)
+  }
+  "[" + parts.join(",") + "]"
+}
+
+///|
+fn ct_tail() -> String {
+  ",\"stations\":" + ct_stations() +
+  ",\"leading\":\"people\",\"note\":{\"reading\":true,\"text\":\"Reading\",\"failing\":[{\"text\":\"st1 failed\"},{}],\"empty\":true},\"syncing\":\"Syncing\",\"interrupted\":[{\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"count\":2,\"chats\":[{\"key\":\"k1\",\"thread\":4,\"title\":\"T\",\"at\":5,\"last\":\"l\",\"led\":true},{\"title\":\"no key\"}]},{\"station\":\"\",\"count\":1},{\"station\":\"ws/st2\",\"count\":0}],\"projects\":true,\"projectsWritable\":true,\"more\":7,\"glyph\":{\"online\":1},\"trouble\":{\"text\":\"t\"}}"
+}
+
+///|
+fn ct_payloads() -> Array[String] {
+  [
+    "{\"days\":[{\"label\":\"Today\",\"items\":" + ct_rows() + "},{\"label\":\"Yesterday\",\"items\":[]},{\"items\":[" + ct_rows_lean[0] + "]}]" + ct_tail(),
+    "{\"groups\":[{\"key\":\"g1\",\"label\":\"Project\",\"kind\":\"project\",\"project\":\"p\",\"chatCount\":9,\"runningCount\":1,\"alertCount\":2,\"askingCount\":3,\"unreadCount\":4,\"dayBreaks\":[{\"at\":1,\"label\":\"Today\"},{\"at\":2,\"label\":\"\"}],\"items\":" + ct_rows() + "},{\"label\":\"No key\",\"items\":[" + ct_rows_lean[1] + "]}],\"days\":[{\"label\":\"ignored\",\"items\":[]}]" + ct_tail(),
+    "{\"days\":[],\"leading\":\"\",\"note\":\"none\"}",
+    "{}",
+  ]
+}
+
+///|
+fn ct_same_note(a : Option[ListNote], b : Option[ListNote]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x.reading == y.reading && x.text == y.text && x.failing == y.failing && x.empty == y.empty
+    _ => false
+  }
+}
+
+///|
+fn ct_check_same(json : ChatsView, typed : ChatsView, what : String) -> Unit {
+  if json.stations != typed.stations { panic(what + ": stations") }
+  if json.days.length() != typed.days.length() { panic(what + ": days") }
+  for i in 0..<json.days.length() {
+    let a = json.days[i]
+    let b = typed.days[i]
+    if a.items.length() != b.items.length() { panic(what + ": day " + i.to_string() + " rows") }
+    for k in 0..<a.items.length() {
+      if a.items[k] != b.items[k] { panic(what + ": day " + i.to_string() + " row " + k.to_string() + " differs") }
+    }
+    if a != b { panic(what + ": day " + i.to_string() + " differs") }
+  }
+  if json.leading != typed.leading { panic(what + ": leading") }
+  if !ct_same_note(json.note, typed.note) { panic(what + ": note") }
+  if json.syncing != typed.syncing { panic(what + ": syncing") }
+  if json.interrupted != typed.interrupted { panic(what + ": interrupted") }
+  if json.projects != typed.projects || json.projects_writable != typed.projects_writable { panic(what + ": projects") }
+  if json.grouped != typed.grouped { panic(what + ": grouped") }
+}
+
+///|
+fn ct_base(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON")
+  }
+}
+
+///|
+fn ct_codec(text : String) -> codec::Json {
+  match codec::parse_json(text) {
+    Ok(j) => j
+    Err(_) => panic("not JSON")
+  }
+}
+
+///|
+test "a chats list handed typed is the list its JSON makes, field for field" {
+  for i, text in ct_payloads() {
+    let made = chats_view_made(ct_codec(text))
+    let snap = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+    let (typed, read) = chats_view_from_typed(snap, [])
+    ct_check_same(made, typed, "payload " + i.to_string())
+    if read.length() != snap.rows { panic("rows read") }
+    // (made again from what was made: every row the same one, the list the same)
+    let snap2 = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+    let (again, read2) = chats_view_from_typed(snap2, read)
+    ct_check_same(made, again, "payload " + i.to_string() + " again")
+    if read2.length() != read.length() { panic("rows read again") }
+  }
+}
+
+///|
+test "rows handed typed made again only where they changed" {
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let rows = ct_base(ct_rows())
+  let items = match rows { base_codec::Json::Arr(a) => a; _ => panic("rows") }
+  let list = fn(xs : Array[base_codec::Json]) {
+    base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Today")), ("items", base_codec::json_arr(xs))])]))])
+  }
+  let (v1, r1) = chats_view_from_typed(core_bus::typed_chats_from_base(list(items), memo), [])
+  // (the last row changed and come to the top)
+  let changed = ct_base("{\"id\":\"c5\",\"station\":\"ws/st5\",\"title\":\"new\"}")
+  let next : Array[base_codec::Json] = [changed]
+  for k in 0..<(items.length() - 1) {
+    next.push(items[k])
+  }
+  let (v2, r2) = chats_view_from_typed(core_bus::typed_chats_from_base(list(next), memo), r1)
+  if v2.days[0].items[0].title != "new" { panic("changed row") }
+  for k in 1..<r2.length() {
+    if !physical_equal(r2[k].1, r1[k - 1].1) { panic("an unchanged row made again: " + k.to_string()) }
+  }
+  if physical_equal(r2[0].1, r1[r1.length() - 1].1) { panic("a changed row taken as it was") }
+  if v1.days[0].items.length() != v2.days[0].items.length() { panic("rows") }
+}
+
+///|
+test "the list read, live and its more read of a value handed typed, which holds no row" {
+  let text = ct_payloads()[0]
+  let snap = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+  // (the value as the app's core hands it beside a typed view: the list without its days and groups)
+  let head = match ct_codec(text) {
+    codec::Json::Object(m) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => if k != "days" && k != "groups" { out.set(k, v) }, None => break } } }
+      codec::Json::Object(out)
+    }
+    _ => panic("object")
+  }
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Chats(snap)) } else { None } }
+  let src = made_source(topic=fn(name, _) { if name == "chats" { Some(head) } else { None } })
+  let q = default_list_query("all")
+  match chats_of_query(src, "ws1", q) {
+    (Some(view), None) => ct_check_same(chats_view_made(ct_codec(text)), view, "read typed")
+    _ => panic("no list read of a typed value")
+  }
+  if !chats_live_query(src, "ws1", q) { panic("not live") }
+  if chats_more_query(src, "ws1", q) != 7 { panic("more") }
+  if chats_scale_seen.v != (5, snap.rows + 7) { panic("scale") }
+  chat_windows_reset()
+  chats_typed_lookup.v = was
+}
+
+///|
+/// (test-only) a typed list of `text` and the value it comes as (no rows of its own).
+fn ct_typed(text : String) -> (codec::Json, core_bus::TypedChatsView) {
+  let snap = core_bus::typed_chats_from_base(ct_base(text), Map::new())
+  let head = match ct_codec(text) {
+    codec::Json::Object(m) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => if k != "days" && k != "groups" { out.set(k, v) }, None => break } } }
+      codec::Json::Object(out)
+    }
+    _ => panic("object")
+  }
+  (head, snap)
+}
+
+///|
+test "what was made of a value handed typed stands for that very value alone, never for another with no rows" {
+  let (head, snap) = ct_typed(ct_payloads()[0])
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Chats(snap)) } else { None } }
+  let made = chats_read_work(head, None)
+  if made.view.days.length() == 0 || made.typed.length() == 0 { panic("not made typed") }
+  // (its view no longer found: the same value made again is what was made)
+  chats_typed_lookup.v = fn(_) { None }
+  let again = chats_read_work(head, Some(made))
+  if !physical_equal(again, made) { panic("the same value made anew without its rows") }
+  // (another value with no rows, said as JSON: read as it says, never the list before)
+  for text in ["{}", "{\"note\":{\"empty\":true}}"] {
+    let other = chats_read_work(ct_codec(text), Some(made))
+    if physical_equal(other, made) || other.view.days.length() != 0 { panic("stuck on the list before: " + text) }
+  }
+  chats_typed_lookup.v = was
+  chat_windows_reset()
+}
+
+///|
+test "a list said before kept with its typed view lets it go on the core's thread as it is let go of" {
+  let (h1, s1) = ct_typed(ct_payloads()[0])
+  let (h2, s2) = ct_typed(ct_payloads()[1])
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, h1) { Some(core_bus::TypedView::Chats(s1)) } else if physical_equal(v, h2) { Some(core_bus::TypedView::Chats(s2)) } else { None }
+  }
+  let _ = core_bus::enable()
+  core_bus::drain_trash()
+  last_said_set([])
+  core_bus::drain_trash()
+  let src = made_source()
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  last_put(src, "chats", params, "chats\u{1}k", h1)
+  if core_bus::released() != 0 { panic("let go of as it was kept") }
+  match chats_typed_of(h1) {
+    Some(v) => if !physical_equal(v, s1) { panic("another view kept") }
+    None => panic("not kept with it")
+  }
+  // (said anew under the same key: the one before let go of on the core's thread)
+  last_put(src, "chats", params, "chats\u{1}k", h2)
+  if core_bus::released() != 1 { panic("the one said over not let go of: " + core_bus::released().to_string()) }
+  // (all let go of: the rest too)
+  last_said_set([])
+  if core_bus::released() != 2 { panic("the rest not let go of: " + core_bus::released().to_string()) }
+  core_bus::drain_trash()
+  core_bus::disable()
+  chats_typed_lookup.v = was
+}

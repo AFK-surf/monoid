@@ -280,7 +280,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
     match self.station_events(st) {
       Some(ev) if ev.move_read_after.is_some() || (ev.overview_fetch.is_some() && self.any_moving(st)) => {
         ev.move_read_after = None
-        ev.overview_fetch = None
+        ev.clear_overview_fetch()
       }
       _ => ()
     }

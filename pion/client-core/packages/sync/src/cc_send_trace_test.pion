@@ -651,7 +651,7 @@ test "chat.send.e2e says where a message to a chat not made yet failed: offline,
 }
 
 test "chat.send.e2e says a message whose going could not be written down failed for storage" {
-  // (the one before refused as the database refuses writes: the next cannot be kept as going, `keep_delivering`)
+  // (the one before answered: the next cannot read how far its chat is, so it is not kept as going, `keep_delivering`)
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let station = ChStation::new()
@@ -661,12 +661,39 @@ test "chat.send.e2e says a message whose going could not be written down failed 
   send_trace_call(core, st, 1, 7, "session-s")
   send_trace_call(core, st, 2, 7, "session-s")
   let _ = traced_sends(core)
-  sim_db.fail_sql_contains = "INTO outbox"
-  station.answer("POST", "/threads/7/messages", 503, "{}")
+  sim_db.fail_sql_contains = "ORDER BY n DESC LIMIT 1"
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":4}")
   let _ = rt.run_ready()
   sim_db.fail_sql_contains = ""
   ch_must(station.count("POST", "/threads/7/messages") == 1, "the next does not go unkept")
-  let _ = send_trace_failed_one(core, "storage", secrets=["INTO", "outbox"])
+  let spans = traced_sends(core)
+  let storage : Array[base_codec::Json] = []
+  for sp in spans {
+    if send_trace_error_types(sp).1 == "storage" { storage.push(sp) }
+  }
+  ch_must(storage.length() == 1, "one storage span, got " + storage.length().to_string())
+  send_trace_why(storage[0], "storage")
+  ch_must(!base_codec::json_stringify(storage[0]).contains("ORDER BY"), "says nothing of the statement")
+  core.stop()
+}
+
+test "chat.send.e2e: a refusal that could not be written holds the next till it is" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let station = ChStation::new()
+  let core = ch_core(rt, station, backing=Some(sim_db))
+  let st = ch_st("st1")
+  core.attach_station_transport(st, station.transport())
+  send_trace_call(core, st, 1, 7, "session-s")
+  send_trace_call(core, st, 2, 7, "session-s")
+  sim_db.fail_sql_contains = "INTO outbox"
+  station.answer("POST", "/threads/7/messages", 503, "{}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 1, "nothing more goes while its refusal is not written")
+  sim_db.fail_sql_contains = ""
+  core.local_outbox.pump_thread(rt, st, 7)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == 2, "the next goes once it is")
   core.stop()
 }
 

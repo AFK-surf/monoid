@@ -1051,6 +1051,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true) -> Unit {
   self.stream_epoch += 1L
+  self.clear_overview_fetch()
   self.woke.reads_confirmed.clear()
   self.woke.reads_asked.clear()
   self.move_read_after = None
@@ -1111,6 +1112,7 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   }
   self.clear_shared_reconciliation()
   self.stopped = true
+  self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
   self.stop_idle_watch()

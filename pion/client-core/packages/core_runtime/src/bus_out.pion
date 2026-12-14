@@ -9,6 +9,7 @@
 // clients (`HOST_JAVA_IDS` and up, `stillfail_host_android.c`: `AdbCore` reads the JSON), and every frame that is no
 // `protocol::CoreEvent` (`auth`, `clocked`, ...).
 
+import "base_codec"
 import "core_bus"
 import "protocol"
 import "sync"
@@ -57,6 +58,12 @@ fn bus_said(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
     protocol::CoreEvent::Value(_, _, b) | protocol::CoreEvent::Ok(_, _, b) => b
     _ => None
   }
+  bus_send(bus, frame, payload)
+  true
+}
+
+/// `frame` put on bus generation `bus` and its marker posted to the app, `payload` beside it.
+fn bus_send(bus : Int, frame : core_bus::CoreBusFrame, payload : Option[Bytes]) -> Unit {
   let mark = core_bus::send(bus, frame).to_bytes()
   match payload {
     Some(pb) => {
@@ -70,7 +77,6 @@ fn bus_said(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
     }
   }
   let _ = mark.length()
-  true
 }
 
 /// Whether frames for `id` may go on the bus (`bus_said`).
@@ -103,4 +109,59 @@ fn emit_with_gen(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -
 /// The event sink a core's frames go through (`sync::ClientCore::set_event_sink`): onto the bus where they may.
 fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Bool {
   bus_said(ev, gen)
+}
+
+/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list of the app's
+/// own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing app's).
+fn typed_sub(sub : RuntimeSub) -> Bool {
+  sub.topic.name == "chats" && bus_id(sub.id) && core_bus::typed_enabled()
+}
+
+/// Runtime subscription `sub`'s value `v` said whole, typed (`core_bus::typed_chats_from_base`, its rows read again
+/// only where they changed: `sub.chats_memo`). Where `changed` and the app holds what went last (`sub.last_typed`)
+/// and it shows the same, nothing goes, as no keyed change goes for none (`topics.pion`). False where the bus went
+/// off since `typed_sub` read it: nothing said, nothing noted as said, for the caller to say it as JSON.
+fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, changed : Bool = false) -> Bool {
+  let bus = core_bus::active_gen()
+  if bus <= 0 {
+    sub.last_typed = None
+    return false
+  }
+  let snap = core_bus::typed_chats_from_base(v, sub.chats_memo)
+  let same = changed && (match sub.last_typed { Some(was) => core_bus::typed_chats_same(was, snap); None => false })
+  sub.last_typed = Some(snap)
+  if same {
+    return true
+  }
+  let g = sess.core.sub_wire_out_gen(sub.topic)
+  let kind = core_bus::CoreFrameKind::Typed(sub.id, core_bus::TypedView::Chats(snap))
+  bus_send(bus, core_bus::CoreBusFrame::{ kind, conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen }, None)
+  true
+}
+
+/// Runtime subscription `sub`'s event `ev` said (`emit_sub`): where its values go typed (`typed_sub`) a value goes
+/// typed, and any change of it (`Delta`, a first one against what was kept) as its whole value now (`whole`),
+/// never a change the app could not apply to what it holds typed.
+fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent, whole : Option[base_codec::Json] = None) -> Unit {
+  if typed_sub(sub) {
+    match ev {
+      protocol::CoreEvent::Value(_, v, _) => if emit_typed(sess, sub, v) { return }
+      protocol::CoreEvent::Delta(id, _, _, _) =>
+      match whole {
+        Some(v) => {
+          if emit_typed(sess, sub, v) {
+            return
+          }
+          // (the bus off in between: the value whole as JSON, never a change of what went typed)
+          emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, v, None))
+          return
+        }
+        None => sub.last_typed = None
+      }
+      // (what the app holds now is none of what went typed: the next goes whole)
+      protocol::CoreEvent::Same(_) => ()
+      _ => sub.last_typed = None
+    }
+  }
+  emit_sub(sess.core, sub.topic, ev)
 }

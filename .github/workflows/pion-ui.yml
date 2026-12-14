@@ -368,6 +368,9 @@ jobs:
             # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
             "$RUNNER_TEMP/stillfail_host_win_dir_test"
+            # the voice input's microphone pieces and messages, every platform's (speech_pcm.h, pure C)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$RUNNER_TEMP/speech_pcm_test"
+            "$RUNNER_TEMP/speech_pcm_test"
             # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
             # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
             cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
@@ -376,6 +379,9 @@ jobs:
             (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
             "$RUNNER_TEMP/station_home_test"
+            # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
+            "$RUNNER_TEMP/station_snap_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
             "$RUNNER_TEMP/station_with_app_test"
           ) &
@@ -2124,8 +2130,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
           restore-keys: |
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
@@ -2200,7 +2207,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2339,7 +2346,7 @@ jobs:
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
           if [ "$rem" -ge 35 ]; then
-            rm -rf ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
@@ -3146,6 +3153,9 @@ jobs:
             "$RUNNER_TEMP/stillfail_reports_win_test.exe"
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
             "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            # what local_station says, kept and looked at on a thread of its own (Win32's threads and SRW lock)
+            clang -O2 -Wall -Wextra -Werror -Ipion/app/native pion/app/native/station_snap_test.c -o "$RUNNER_TEMP/station_snap_test.exe"
+            "$RUNNER_TEMP/station_snap_test.exe"
             # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
             clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native \
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
@@ -3528,6 +3538,8 @@ jobs:
             node pion/client-core/scripts/gen-hub-open-contract.mjs --check
             # (what each page of a workspace no account reaches is told, as the TypeScript core's test says it is)
             node pion/client-core/scripts/gen-unreached-topics.mjs --check
+            # (the maintenance register both cores run, as maintenance.json and maint-sql.mjs declare it)
+            node pion/client-core/scripts/gen-maint.mjs --check
             # (the bench's own checks: a figure not measured fails it, never a green median of what was)
             node pion/client-core/scripts/core-perf-bench.mjs --self-test
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
