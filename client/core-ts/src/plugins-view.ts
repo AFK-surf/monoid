@@ -114,9 +114,16 @@ function fits(s: unknown, most: number): string {
   return utf8(s).length <= most ? s : "";
 }
 
-/// The titles of the sidebar applets `granted` (an entry's `granted_caps`) gives: `ui.view` of two words, the slot and
-/// the title (`plugin_proto` grants.pion `grant_key`).
-function appletsGranted(granted: string): Set<string> {
+/// Built-in rail icon names a plugin view may declare (`plugin_proto` manifest.pion `VIEW_ICONS`).
+const VIEW_ICONS = new Set([
+  "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
+]);
+
+export type PluginMainPage = { id: string; title: string; icon?: string };
+
+/// The titles of the views of `slot` `granted` (an entry's `granted_caps`) gives: `ui.view` of two words, the slot
+/// and the title (`plugin_proto` grants.pion `grant_key`).
+function viewsGranted(granted: string, slot: string): Set<string> {
   const out = new Set<string>();
   let j: unknown;
   try {
@@ -127,36 +134,50 @@ function appletsGranted(granted: string): Set<string> {
   for (const g of Array.isArray(j) ? j : []) {
     const o = obj(g);
     const params = o?.params;
-    if (o?.key !== "ui.view" || !Array.isArray(params) || params.length !== 2 || params[0] !== "sidebar_applet") continue;
+    if (o?.key !== "ui.view" || !Array.isArray(params) || params.length !== 2 || params[0] !== slot) continue;
     if (typeof params[1] === "string") out.add(params[1]);
   }
   return out;
 }
 
-/// What a manifest says of the plugin to show: its name and summary, where they fit, and the ids of the sidebar applets
-/// it was granted (`contributes.views[]` of slot `sidebar_applet`, each an id as `plugin_proto`'s manifest has one, as
-/// `plugin_proto` `effective_manifest` cuts them: by its title, none of two that share one), ROW_VIEWS at most.
-function shownOf(manifest: string, granted: string): { name: string; summary: string; views: string[] } {
+/// What a manifest says of the plugin to show: its name and summary, where they fit, the ids of the sidebar applets
+/// it was granted (`contributes.views[]` of slot `sidebar_applet`), and the full-width main pages it was granted
+/// (`contributes.views[]` of slot `main_page`), each as `plugin_proto` `effective_manifest` cuts them (by its title,
+/// none of two that share one), ROW_VIEWS at most per slot.
+function shownOf(manifest: string, granted: string): { name: string; summary: string; views: string[]; mainPages: PluginMainPage[] } {
   let m: unknown;
   try {
     m = JSON.parse(manifest);
   } catch {
-    return { name: "", summary: "", views: [] };
+    return { name: "", summary: "", views: [], mainPages: [] };
   }
   const o = obj(m);
   const views: string[] = [];
+  const mainPages: PluginMainPage[] = [];
   const all = obj(o?.contributes)?.views;
-  const applets = (Array.isArray(all) ? all : []).map(obj).filter((x) => x?.slot === "sidebar_applet");
-  // (a view that names no title has the empty one)
+  const list = (Array.isArray(all) ? all : []).map(obj);
   const titleOf = (x: Record<string, unknown> | null): unknown => (x?.title === undefined ? "" : x.title);
-  const given = applets.length === 0 ? new Set<string>() : appletsGranted(granted);
+  const applets = list.filter((x) => x?.slot === "sidebar_applet");
+  const givenApplets = applets.length === 0 ? new Set<string>() : viewsGranted(granted, "sidebar_applet");
   for (const x of applets) {
     if (views.length >= ROW_VIEWS) break;
     const title = titleOf(x);
-    if (typeof title !== "string" || !given.has(title) || applets.filter((y) => titleOf(y) === title).length !== 1) continue;
+    if (typeof title !== "string" || !givenApplets.has(title) || applets.filter((y) => titleOf(y) === title).length !== 1) continue;
     if (typeof x?.id === "string" && VIEW_ID.test(x.id)) views.push(x.id);
   }
-  return { name: fits(o?.name, NAME_BYTES), summary: fits(o?.summary, SUMMARY_BYTES), views };
+  const pages = list.filter((x) => x?.slot === "main_page");
+  const givenPages = pages.length === 0 ? new Set<string>() : viewsGranted(granted, "main_page");
+  for (const x of pages) {
+    if (mainPages.length >= ROW_VIEWS) break;
+    const title = titleOf(x);
+    if (typeof title !== "string" || !givenPages.has(title) || pages.filter((y) => titleOf(y) === title).length !== 1) continue;
+    if (typeof x?.id === "string" && VIEW_ID.test(x.id)) {
+      const entry: PluginMainPage = { id: x.id, title: fits(title, NAME_BYTES) };
+      if (typeof x.icon === "string" && VIEW_ICONS.has(x.icon)) entry.icon = x.icon;
+      mainPages.push(entry);
+    }
+  }
+  return { name: fits(o?.name, NAME_BYTES), summary: fits(o?.summary, SUMMARY_BYTES), views, mainPages };
 }
 
 /// Whether `granted` (an entry's `granted_caps`) gives a provider of kind `kind` (`plugin_proto` `perm("provider", [kind])`).
@@ -283,6 +304,7 @@ function rowOf(read: PluginsRead, e: PluginRegistry["entries"][number]) {
     state: read.states.get(e.id)?.state ?? (read.headOk ? "invalid" : "needs_reapproval"),
     views: shown.views,
   };
+  if (shown.mainPages.length > 0) row.mainPages = shown.mainPages;
   const stt = sttOf(e.manifest_json, e.granted_caps);
   if (stt !== null) row.stt = stt;
   return row;

@@ -354,3 +354,37 @@ test("a row names the sidebar applets it was granted alone, ROW_VIEWS at most, n
   assert.deepEqual(pluginValue("st1", read, VIEWER, "dev.example.p000")!.views, ["counter", "second"]);
   assert.deepEqual(pluginValue("st1", read, VIEWER, "dev.example.p002")!.views, []);
 });
+
+test("a row names the main_page views it was granted with allowlisted icons, ROW_VIEWS at most, omitted when empty", () => {
+  const page = (id: string, title?: string, icon?: string) => ({
+    slot: "main_page",
+    id,
+    ...(title === undefined ? {} : { title }),
+    ...(icon === undefined ? {} : { icon }),
+  });
+  const give = (...titles: string[]): [string, string[]][] => titles.map((t) => ["ui.view", ["main_page", t]]);
+  const entries = [
+    entryOf(0, {
+      manifest: manifestOf("dev.example.p000", {
+        views: [page("daily", "Daily Board", "chart"), page("ops", "Ops", "not-an-icon"), page("third", "Third", "watch")],
+      }),
+      grants: give("Daily Board", "Ops", "Third"),
+    }),
+    entryOf(1, {
+      manifest: manifestOf("dev.example.p001", { views: [page("a", "Dup"), page("b", "Dup")] }),
+      grants: give("Dup"),
+    }),
+  ];
+  const reg = registryOf(entries);
+  const read = readOf(answerOf(reg), WS)!;
+  const rows = pluginsValue("st1", read, VIEWER, 0).plugins;
+  assert.deepEqual(rows[0]!.mainPages, [
+    { id: "daily", title: "Daily Board", icon: "chart" },
+    { id: "ops", title: "Ops" },
+  ]);
+  assert.equal("mainPages" in rows[1]!, false);
+  assert.deepEqual(pluginValue("st1", read, VIEWER, "dev.example.p000")!.mainPages, [
+    { id: "daily", title: "Daily Board", icon: "chart" },
+    { id: "ops", title: "Ops" },
+  ]);
+});

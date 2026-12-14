@@ -150,9 +150,23 @@ fn rail_label(src : sfbase::Source, place : String) -> String {
 }
 
 ///|
-/// Whether the place has no sidebar: its page is the pane's whole (连接, 用量, 密钥: an iPhone Duo's tab of it).
+/// Whether the place has no sidebar: its page is the pane's whole (连接, 用量, 密钥, and full-width `main_page` plugin
+/// views).
 pub fn place_bare(place : String) -> Bool {
-  place == "connects" || place == "usage" || place == "vault"
+  if place == "connects" || place == "usage" || place == "vault" {
+    return true
+  }
+  if place.starts_with("plugin:") {
+    match board_frame_src.v {
+      Some(src) =>
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => return sfbase::plugin_place_is_main_page(src, w.id, place)
+          Option::None => ()
+        }
+      Option::None => ()
+    }
+  }
+  false
 }
 
 ///|
@@ -571,7 +585,7 @@ fn rail_in_view(src : sfbase::Source, w : sfbase::Workspace) -> String {
 
 ///|
 /// A place's icon in the rail (the stations' is their glyph, rail_place).
-fn rail_icon(place : String) -> String {
+fn rail_icon(src : sfbase::Source, place : String) -> String {
   match place {
     "attention" => "bell"
     "chats" => "chats"
@@ -585,7 +599,10 @@ fn rail_icon(place : String) -> String {
     "profiles" => "quota"
     "connects" => "plug"
     "usage" => "chart"
-    p if p.starts_with("plugin:") => "boxes"
+    p if p.starts_with("plugin:") => {
+      let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
+      if ws != "" { sfbase::plugin_place_icon(src, ws, p) } else { "boxes" }
+    }
     _ => "server"
   }
 }

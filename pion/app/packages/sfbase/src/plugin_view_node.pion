@@ -37,9 +37,53 @@ pub fn plugin_place_of(place : String) -> Option[(String, String)] {
 }
 
 ///|
-/// The rail's places of workspace `ws`'s plugins' sidebar applets, each with the plugin's name: of those turned on and
-/// `ready` on the station (plugin_views_station), in the registry's order. None while 实验性功能's `plugins` is off, and
-/// then nothing is read.
+/// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
+pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
+  guard plugins_feature.get() else { return false }
+  guard plugin_place_of(place) is Some((id, vid)) else { return false }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return false }
+  let (name, params) = plugins_ask(ws, station, 0)
+  for row in settings::items(src.topic(name, params).get().value, "plugins") {
+    let r = Some(row)
+    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
+      for mp in settings::items(r, "mainPages") {
+        if settings::text(Some(mp), "id") == vid {
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+///|
+/// The rail icon for `place` (`plugin:<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
+pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
+  guard plugins_feature.get() else { return "boxes" }
+  guard plugin_place_of(place) is Some((id, vid)) else { return "boxes" }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return "boxes" }
+  let (name, params) = plugins_ask(ws, station, 0)
+  for row in settings::items(src.topic(name, params).get().value, "plugins") {
+    let r = Some(row)
+    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
+      for mp in settings::items(r, "mainPages") {
+        let m = Some(mp)
+        if settings::text(m, "id") == vid {
+          let icon = settings::text(m, "icon")
+          return if icon != "" { icon } else { "boxes" }
+        }
+      }
+    }
+  }
+  "boxes"
+}
+
+///|
+/// The rail's places of workspace `ws`'s plugins' views (`sidebar_applet` and `main_page`), each with its display
+/// label: of those turned on and `ready` on the station (plugin_views_station), in the registry's order. None while
+/// 实验性功能's `plugins` is off, and then nothing is read.
 pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   guard plugins_feature.get() else { return out }
@@ -55,6 +99,15 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
         match view {
           codec::Json::String(vid) => out.push(("plugin:" + id + "/" + vid, shown))
           _ => ()
+        }
+      }
+      for mp in settings::items(r, "mainPages") {
+        let m = Some(mp)
+        let vid = settings::text(m, "id")
+        if vid != "" {
+          let title = settings::text(m, "title")
+          let label = if title != "" { title } else { shown }
+          out.push(("plugin:" + id + "/" + vid, label))
         }
       }
     }
@@ -76,7 +129,9 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
   if state != "ready" {
     return state
   }
-  if !collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) }) {
+  let in_applets = collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) })
+  let in_pages = collections::arr_iter(settings::items(pv, "mainPages")).any(fn(x) { settings::text(Some(x), "id") == view })
+  if !in_applets && !in_pages {
     return "removed"
   }
   ""
