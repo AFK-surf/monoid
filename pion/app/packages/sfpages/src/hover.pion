@@ -111,10 +111,6 @@ pub struct ContextEntry {
 // moved to 00_init_order.pion: agent_card_box
 
 ///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_across
-
-///|
 /// Its head: a small panel's row (presenters' small_panel_row_in), its ground under the hand, concentric with the
 /// card's corners.
 // kept across runs: a value (no field of it changes)
@@ -434,28 +430,11 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
         dmath::round_half_up(settings::number(ctx(), "percent")).to_int().to_string() + "%"
       }
     }
-    let compaction_text = fn() { settings::text(ctx(), "compactionText") }
-    let compaction_level = fn() { settings::text(ctx(), "compactionLevel") }
     let compaction_tip = fn() { settings::text(ctx(), "compactionTip") }
     let ctx_tip = fn() {
       let base = if unknown() { "" } else { settings::text(ctx(), "text") }
       let ct = compaction_tip()
       if base == "" { ct } else if ct == "" { base } else { base + "\n" + ct }
-    }
-    let compaction_sub : (view::View) -> Unit = fn(b : view::View) {
-      b.show(at_once=true, fn() { compaction_text() != "" }, fn(s) {
-        if roomy {
-          s.margin(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/hover.pion@stillfail") |> ignore
-        }
-        sf::words_node(s, compaction_text, fn() {
-          match compaction_level() {
-            "red" => agent_card_compaction_red
-            "amber" => agent_card_compaction_amber
-            _ => agent_card_tile_name
-          }
-        }, loc="src/sfpages/hover.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/hover.pion@stillfail")
     }
     let has_ctx_tip = fn() { !unknown() || compaction_tip() != "" }
     r.show(at_once=true, fn() { ctx() is Some(codec::Json::Object(_)) }, fn(t) {
@@ -484,7 +463,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
                 _ => sf::icon_node(i, "chevron-right", usage_more_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/hover.pion@stillfail") |> ignore
               }
             }, loc="src/sfpages/hover.pion@stillfail")
-          }), Some(compaction_sub))
+          }), Option::None)
           if show_tip {
             sf::tip_node(tips, shown, ctx_tip) |> ignore
           }
@@ -492,7 +471,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
         Option::None =>
         t.pick(at_once=true, has_ctx_tip, fn(k, show_tip) {
           k.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail") |> ignore
-          let shown = tile(k, figure, fn() { sf::t("web-main.chat.agentCard.context") }, level, Option::None, Option::None, Some(compaction_sub))
+          let shown = tile(k, figure, fn() { sf::t("web-main.chat.agentCard.context") }, level, Option::None, Option::None, Option::None)
           if show_tip {
             sf::tip_node(tips, shown, ctx_tip) |> ignore
           }

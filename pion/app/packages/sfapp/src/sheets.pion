@@ -970,9 +970,14 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       })
       |> ignore
       agent_row_node(list, sfbase::tr("android-chat.agent.history"), fn() {
-        match settings::text(card(), "work") {
-          "" => sfbase::tr("android-chat.agent.history.none")
-          w => w
+        let w = settings::text(card(), "work")
+        let ct = settings::text(settings::field(card(), "context"), "compactionText")
+        let has_attention = settings::items(card(), "attention").length() > 0
+        let parts = collections::arr_filter([w, if ct != "" && !has_attention { ct } else { "" }], fn(q) { q != "" })
+        if parts.length() == 0 {
+          sfbase::tr("android-chat.agent.history.none")
+        } else {
+          parts.join(" · ")
         }
       }, label_w, fn() {
         close()

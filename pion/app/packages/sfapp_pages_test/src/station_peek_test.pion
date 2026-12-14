@@ -202,8 +202,8 @@ test "a chat with no agent yet, tapped by a finger on a desktop: its station's c
   let tag = collections::arr_filter(t.locate("Willow"), fn(p) { p.1 > 600.0 && p.0 > 260.0 })
   if !(tag.length() > 0) { panic("assertion failed at station_peek_test.mbt:173: expected true") }
   t.tap(tag[0].0, tag[0].1)
-  t.frame()
-  if !(sf::presenting()) { panic("assertion failed at station_peek_test.mbt:176: the station's card") }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("机器详情") is Some(_)) { panic("assertion failed at station_peek_test.mbt:176: the station's card") }
 }
 
 ///|

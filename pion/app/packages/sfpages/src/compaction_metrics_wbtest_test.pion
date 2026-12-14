@@ -33,7 +33,7 @@ fn cm_card_json(compaction_text : String, compaction_level : String, compaction_
   ]))
 }
 
-test "usage_tiles_node: hides compaction subtitle at 0 and renders normal/amber/red subtitle" {
+test "usage_tiles_node: keeps all three tiles strictly 2-row even when compactionText is present" {
   sf::set_words(sfbase::fill)
   let card_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(cm_card_json("", "", "")), same=fn(_, _) { false })
   let t = ui::Tester::new(fn(c) {
@@ -53,18 +53,17 @@ test "usage_tiles_node: hides compaction subtitle at 0 and renders normal/amber/
     panic("expected no compaction subtitle when compactionText is empty")
   }
 
-  // Amber state
+  // Amber & red states: compactionText lives in the card footer line, not as a 3rd row inside the context tile
   card_sig.set(Some(cm_card_json("压缩 6 次", "amber", "累计压缩 6 次，近 3 小时 3 次")))
   t.frame()
-  if t.find("压缩 6 次") is Option::None {
-    panic("expected amber compaction subtitle on context tile")
+  if t.find("压缩 6 次") is Some(_) {
+    panic("usage_tiles_node should stay 2-row and not render compactionText inside the context tile")
   }
 
-  // Red state
   card_sig.set(Some(cm_card_json("压缩 12 次", "red", "累计压缩 12 次，近 3 小时 6 次")))
   t.frame()
-  if t.find("压缩 12 次") is Option::None {
-    panic("expected red compaction subtitle on context tile")
+  if t.find("压缩 12 次") is Some(_) {
+    panic("usage_tiles_node should stay 2-row and not render compactionText inside the context tile")
   }
 }
 
