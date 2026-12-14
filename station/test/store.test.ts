@@ -2688,6 +2688,29 @@ test("a rotation whose read-back cannot be kept is rolled back whole, told nothi
   assert.ok(told.length > 0, "told as it went through");
 });
 
+test("a rotation inside a transaction its caller holds is a savepoint of it: a failed one rolls back alone", () => {
+  const store = memory();
+  session(store, "a");
+  session(store, "b");
+  store.setRuntimeSessionId("a", "r1");
+  store.setRuntimeSessionId("b", "r2");
+  const id = (key: string) => (store.db.prepare("SELECT runtime_session_id AS id FROM sessions WHERE key = ?").get(key) as { id: string | null }).id;
+  store.db.exec("BEGIN");
+  store.setRuntimeSessionId("a", null, true);
+  assert.ok(store.db.isTransaction, "the caller's transaction still open");
+  store.db.exec("CREATE TRIGGER no_read_back BEFORE INSERT ON session_read_back BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  assert.throws(() => store.setRuntimeSessionId("b", null, true), /injected/);
+  assert.ok(store.db.isTransaction, "and still open after one that failed");
+  assert.equal(id("b"), "r2", "the failed one rolled back to its savepoint");
+  assert.equal(id("a"), null, "what the caller did before it kept");
+  store.db.exec("DROP TRIGGER no_read_back");
+  store.db.exec("COMMIT");
+  assert.equal(id("a"), null);
+  assert.equal(store.getSession("a")!.readBack, true);
+  assert.equal(id("b"), "r2");
+  assert.equal(store.getSession("b")!.readBack, undefined);
+});
+
 test("a database from before session_read_back gains it on open, its sessions never widened", () => {
   const path = join(tempdir(), "before-read-back.db");
   const db = new DatabaseSync(path);

@@ -1213,6 +1213,22 @@ export class Store {
     }, true);
   }
 
+  /// `run` written whole or not at all: a transaction of its own (`#tx`), or within one its caller holds open a
+  /// savepoint, rolled back alone where `run` throws and the caller's transaction left as it was.
+  #atomic<T>(name: string, run: () => T): T {
+    if (!this.db.isTransaction) return this.#tx(run);
+    this.db.exec(`SAVEPOINT ${name}`); // deferred: inside the caller's transaction
+    let result: T;
+    try {
+      result = run();
+    } catch (e) {
+      try { this.db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`); } catch {}
+      throw e;
+    }
+    this.db.exec(`RELEASE ${name}`);
+    return result;
+  }
+
   /// A transaction that writes, committed when `run` returns, rolled back when it throws: it takes the database's writing
   /// from its start, waiting its turn as long as busy_timeout says, unless tryWrite asks to retry elsewhere. Begun
   /// deferred (rusqlite's transaction()), it read
@@ -1580,7 +1596,7 @@ export class Store {
     };
     this.#with((changes) => {
       // (a reset is the row and what is kept beside it, written together or not at all)
-      if (resetTranscript) this.#tx(write);
+      if (resetTranscript) this.#atomic("set_session_runtime", write);
       else write();
       changes.push({ type: "session", key });
     });
@@ -1650,7 +1666,7 @@ export class Store {
   setRuntimeSessionId(key: string, id: string | null, readBack = false): void {
     this.#with((changes) => {
       // (one transaction: a rotation whose read-back cannot be kept leaves the old context as it was, told nothing)
-      this.#tx(() => {
+      this.#atomic("set_runtime_session_id", () => {
         this.#run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", id, key);
         this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", id, key);
         if (id === null && readBack) this.#run("INSERT OR IGNORE INTO session_read_back (session) SELECT key FROM sessions WHERE key = ?", key);
