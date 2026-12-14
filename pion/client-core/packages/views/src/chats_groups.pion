@@ -391,11 +391,13 @@ fn project_groups_of(rows : Array[DayRow], totals : Map[String, GroupCounts], la
 
 /// Whether a listed row asks something of its person, as its `asks` column says (`chatDerive.asks` of its record).
 fn chat_asks(db : sql::Sql, wr : store::ChatWindowRow) -> (Bool, Option[String]) {
-  match db.all(
+  match store::row_typed(
+    db,
     "SELECT asks, tone FROM chat WHERE station = ? AND archived = ? AND id = ?",
-    params=[base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)],
+    [sql::SqlParam::Text(wr.station), sql::SqlParam::Int(wr.archived), sql::SqlParam::Text(wr.id)],
+    fn(r : sql::SqlRow) -> (Bool, Option[String]) { (r.col_int(0) == 1, r.col_opt_text(1)) },
   ) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { (sql::col_int(rows[0], 0) == 1, sql::col_opt_text(rows[0], 1)) } else { (false, None) }
+    sql::SqlResult::Ok(found) => found.unwrap_or((false, None))
     sql::SqlResult::Err(_) => (false, None)
   }
 }

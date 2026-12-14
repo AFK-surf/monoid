@@ -920,18 +920,32 @@ fn count_params(q : ChatWindowQuery, f : ChatListFilter, with_project : Bool) ->
   ps
 }
 
-fn unpack_chat_groups(rows : Array[Array[base_codec::Json]]) -> Array[Array[base_codec::Json]] {
-  if rows.length() > 0 { unpack_chat_groups_text(sql::col_text(rows[0], 0)) } else { [] }
+/// One group of `chat_counts` (`CHAT_COUNTS_GROUPS`, `sql_chat_group_summary*`): its station and project (none and
+/// "" two groups), its counts, its latest activity.
+struct ChatBucketGroup {
+  station : String
+  project : Option[String]
+  mut cn : Int
+  mut run : Int
+  mut ask : Int
+  mut done : Int
+  mut latest : Int64
+  mut alert : Int
+  mut active : Int
 }
 
-/// The groups' rows `json_group_array` packed into one text.
-fn unpack_chat_groups_text(text : String) -> Array[Array[base_codec::Json]] {
-  let items : Array[Array[base_codec::Json]] = []
+/// The groups' rows `json_group_array` packed into one text, each read as `sql::col_*` read its JSON row.
+fn unpack_chat_groups_text(text : String) -> Array[ChatBucketGroup] {
+  let items : Array[ChatBucketGroup] = []
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
       for x in xs {
         match x {
-          base_codec::Json::Arr(cols) => items.push(cols)
+          base_codec::Json::Arr(r) => items.push(ChatBucketGroup::{
+            station: sql::col_text(r, 0), project: sql::col_opt_text(r, 1), cn: sql::col_int(r, 2), run: sql::col_int(r, 3),
+            ask: sql::col_int(r, 4), done: sql::col_int(r, 5), latest: sql::col_int64(r, 6), alert: sql::col_int(r, 7),
+            active: sql::col_int(r, 8),
+          })
           _ => ()
         }
       }
@@ -942,72 +956,122 @@ fn unpack_chat_groups_text(text : String) -> Array[Array[base_codec::Json]] {
 }
 
 // Keep NULL and "" separate through the overlay subtraction. Their latest rows use distinct index seeks.
-fn bucket_key(row : Array[base_codec::Json], start : Int, groups : Bool) -> String {
-  if !groups { return sql::col_text(row, start) }
-  base_codec::json_stringify(base_codec::json_arr([row[start], row[start + 1]]))
+fn group_bucket_key(station : String, project : Option[String]) -> String {
+  station + "\u{0}" + (match project { None => "N"; Some(p) => "S" + p })
 }
 
-fn json_params(ps : Array[sql::SqlParam]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for p in ps { out.push(p.json()) }
+/// A station's count of `chat_counts` (`CHAT_COUNTS_LIST`).
+struct ChatBucketCount {
+  station : String
+  mut n : Int
+  mut run : Int
+}
+
+/// The filter's parameters of `CHAT_COUNTS_LIST` / `CHAT_COUNTS_GROUPS` (`?1` to `?7`).
+fn bucket_params(q : ChatWindowQuery, f : ChatListFilter) -> Array[sql::SqlParam] {
+  [json_array_param(q.stations), b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching), sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project), b01(f.unread)]
+}
+
+/// The same with the rows read apart (`?8`, `?9`): what `CHAT_COUNTS_APART` reads.
+fn apart_params(q : ChatWindowQuery, args : Array[sql::SqlParam]) -> Array[sql::SqlParam] {
+  let out = args.copy()
+  out.push(json_array_param(q.apart_threads))
+  out.push(json_array_param(q.apart_sessions))
   out
 }
 
-// The rows are private to this answer. Publish them only after all point reads have succeeded.
-// (Left as JSON rows on purpose: each bucket's counts are taken down in place by the rows read apart, its key told
-// apart by its project's spelling (null and "" are two buckets), and its latest put back from a point read.)
-fn chat_bucket_query(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, groups : Bool) -> sql::SqlResult[Array[Array[base_codec::Json]]] {
-  let args = json_params([json_array_param(q.stations), b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching), sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project), b01(f.unread)])
-  let stmt = if groups { CHAT_COUNTS_GROUPS } else { CHAT_COUNTS_LIST }
-  let rows = match db.all(stmt, params=args) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => if groups { unpack_chat_groups(rs) } else { rs }
-  }
-  if rows.length() == 0 || (q.apart_threads.length() == 0 && q.apart_sessions.length() == 0) {
-    return sql::SqlResult::Ok(rows)
-  }
-  args.push(json_array_param(q.apart_threads).json())
-  args.push(json_array_param(q.apart_sessions).json())
-  let apart = match db.all(CHAT_COUNTS_APART, params=args) {
+fn has_apart(q : ChatWindowQuery) -> Bool {
+  q.apart_threads.length() > 0 || q.apart_sessions.length() > 0
+}
+
+// The rows are private to this answer. Publish them only after all point reads have succeeded. Each bucket's counts
+// are taken down in place by the rows read apart, each such row once.
+/// Each station's count of the rows `f` filters (`CHAT_COUNTS_LIST`), without those read apart.
+fn chat_count_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) -> sql::SqlResult[Array[ChatBucketCount]] {
+  let args = bucket_params(q, f)
+  let rows = match rows_typed(db, CHAT_COUNTS_LIST, args, fn(r : sql::SqlRow) -> ChatBucketCount {
+    ChatBucketCount::{ station: r.col_text(0), n: r.col_int(1), run: r.col_int(2) }
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
-  let seen : Map[String, Bool] = Map::new()
-  let by_key : Map[String, Array[base_codec::Json]] = Map::new()
-  let seek : Map[String, Array[String]] = Map::new()
-  for row in rows { by_key.set(bucket_key(row, 0, groups), row) }
-  for c in apart {
-    let id = sql::col_text(c, 0)
-    if seen.contains(id) { continue }
-    seen.set(id, true)
-    let key = bucket_key(c, 1, groups)
-    let row = match by_key.get(key) { Some(r) => r; None => continue }
-    if !groups {
-      row[1] = base_codec::json_int(sql::col_int(row, 1) - 1)
-      row[2] = base_codec::json_int(sql::col_int(row, 2) - sql::col_int(c, 3))
-    } else {
-      row[2] = base_codec::json_int(sql::col_int(row, 2) - 1)
-      row[3] = base_codec::json_int(sql::col_int(row, 3) - sql::col_int(c, 4))
-      row[4] = base_codec::json_int(sql::col_int(row, 4) - sql::col_int(c, 5))
-      row[5] = base_codec::json_int(sql::col_int(row, 5) - sql::col_int(c, 6))
-      row[7] = base_codec::json_int(sql::col_int(row, 7) - sql::col_int(c, 7))
-      row[8] = base_codec::json_int(sql::col_int(row, 8) - sql::col_int(c, 9))
-      match seek.get(key) {
-        Some(ids) => ids.push(id)
-        None => seek.set(key, [id])
-      }
-    }
+  if rows.length() == 0 || !has_apart(q) {
+    return sql::SqlResult::Ok(rows)
   }
-  if !groups { return sql::SqlResult::Ok(rows) }
-  let kept : Array[Array[base_codec::Json]] = []
+  let by_key : Map[String, ChatBucketCount] = Map::new()
+  for row in rows { by_key.set(row.station, row) }
+  let seen : Map[String, Bool] = Map::new()
+  match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
+    let id = c.col_text(0)
+    if seen.contains(id) { return true }
+    seen.set(id, true)
+    match by_key.get(c.col_text(1)) {
+      Some(row) => {
+        row.n = row.n - 1
+        row.run = row.run - c.col_int(3)
+      }
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(rows)
+  }
+}
+
+/// Each station's and project's group of the rows `f` filters (`CHAT_COUNTS_GROUPS`), without those read apart: a
+/// group they empty left out, one whose latest they were read again without them (`CHAT_COUNTS_LATEST`).
+fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) -> sql::SqlResult[Array[ChatBucketGroup]] {
+  let args = bucket_params(q, f)
+  // (one row of their groups packed as JSON text, read as text and unpacked)
+  let rows = match row_typed(db, CHAT_COUNTS_GROUPS, args, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => []
+    sql::SqlResult::Ok(Some(text)) => unpack_chat_groups_text(text)
+  }
+  if rows.length() == 0 || !has_apart(q) {
+    return sql::SqlResult::Ok(rows)
+  }
+  let by_key : Map[String, ChatBucketGroup] = Map::new()
+  for row in rows { by_key.set(group_bucket_key(row.station, row.project), row) }
+  let seen : Map[String, Bool] = Map::new()
+  let seek : Map[String, Array[String]] = Map::new()
+  match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
+    let id = c.col_text(0)
+    if seen.contains(id) { return true }
+    seen.set(id, true)
+    let key = group_bucket_key(c.col_text(1), c.col_opt_text(2))
+    match by_key.get(key) {
+      Some(row) => {
+        row.cn = row.cn - 1
+        row.run = row.run - c.col_int(4)
+        row.ask = row.ask - c.col_int(5)
+        row.done = row.done - c.col_int(6)
+        row.alert = row.alert - c.col_int(7)
+        row.active = row.active - c.col_int(9)
+        match seek.get(key) {
+          Some(ids) => ids.push(id)
+          None => seek.set(key, [id])
+        }
+      }
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let kept : Array[ChatBucketGroup] = []
   for row in rows {
-    if sql::col_int(row, 2) == 0 { continue }
-    match seek.get(bucket_key(row, 0, true)) {
+    if row.cn == 0 { continue }
+    match seek.get(group_bucket_key(row.station, row.project)) {
       Some(ids) => {
-        let ps = [row[0], args[1], args[2], args[3], row[1], json_array_param(ids).json(), args[6]]
-        match db.all(CHAT_COUNTS_LATEST, params=ps) {
+        let project = match row.project { Some(p) => sql::SqlParam::Text(p); None => sql::SqlParam::Null }
+        let ps = [sql::SqlParam::Text(row.station), args[1], args[2], args[3], project, json_array_param(ids), args[6]]
+        match row_typed(db, CHAT_COUNTS_LATEST, ps, fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rs) => if rs.length() > 0 { row[6] = rs[0][0] }
+          sql::SqlResult::Ok(Some(at)) => row.latest = at
+          sql::SqlResult::Ok(None) => ()
         }
       }
       None => ()
@@ -1022,11 +1086,11 @@ fn chat_bucket_query(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, gro
 pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)]) -> sql::SqlResult[Unit] {
   if q.stations.length() == 0 { return sql::SqlResult::Ok(()) }
   if f.tag.is_none() && db.verified_tables.contains("chat_counts") {
-    match chat_bucket_query(db, q, f, false) {
+    match chat_count_buckets(db, q, f) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
         for st in q.stations { counts.set(st, (0, 0)) }
-        for row in rows { counts.set(sql::col_text(row, 0), (sql::col_int(row, 1), sql::col_int(row, 2))) }
+        for row in rows { counts.set(row.station, (row.n, row.run)) }
         return sql::SqlResult::Ok(())
       }
     }
@@ -1155,7 +1219,7 @@ pub fn read_chat_group_sums_by_station(
   }
   let counted = f.tag.is_none() && db.verified_tables.contains("chat_counts")
   let result = if counted {
-    chat_bucket_query(db, q, f, true)
+    chat_group_buckets(db, q, f)
   } else {
     let stmt = match f.tag {
       Some(_) => sql_chat_group_summary_tag(f.unread)
@@ -1176,19 +1240,19 @@ pub fn read_chat_group_sums_by_station(
       }
       for i in 0..<items.length() {
         let r = items[i]
-        let st = sql::col_text(r, 0)
-        let proj = match sql::col_opt_text(r, 1) {
+        let st = r.station
+        let proj = match r.project {
           Some(p) => p
           None => ""
         }
         let unclassified = proj.length() == 0
-        let cn = sql::col_int(r, 2)
-        let run = sql::col_int(r, 3)
-        let asking = sql::col_int(r, 4)
-        let unread = sql::col_int(r, 5)
-        let latest = sql::col_int64(r, 6)
-        let alert = sql::col_int(r, 7)
-        let active = sql::col_int(r, 8)
+        let cn = r.cn
+        let run = r.run
+        let asking = r.ask
+        let unread = r.done
+        let latest = r.latest
+        let alert = r.alert
+        let active = r.active
         let list = match into.get(st) {
           Some(xs) => xs
           None => {

@@ -144,14 +144,13 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
 
 /// A marked chat's row as `marks.ts` reads it; its state line (`what`) made now only where `said` asks it and the row
 /// may be listed (`marks_may_list`), else as a list first names it (`MarkedRow::what_of`).
-fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
-  lang : String, said : Bool) -> Option[MarkedRow] {
-  let text = sql::col_text(r, 2)
+fn read_marked_row(station : String, id : String, last_active : Int64, text : String, unread_col : Option[Int64],
+  me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
   let raw = parse_json_or_null(text)
   if j_bool(raw, "archived") || is_led_subchat(raw) { return None }
   let agents = j_arr(raw, "agents")
   let mine = j_bool(raw, "mine")
-  let unread = match sql::col_opt_int64(r, 3) {
+  let unread = match unread_col {
     Some(v) => v != 0L
     None => j_bool(raw, "unread")
   }
@@ -194,11 +193,10 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
   } else {
     (None, text)
   }
-  let id = sql::col_text(r, 0)
   let thread = j_opt_int(raw, "thread")
   Some(MarkedRow::{
     id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: j_opt_str_any(raw, "title").unwrap_or(""),
-    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread,
+    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active), thread,
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
     login, quick, waits, system, mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
@@ -1133,16 +1131,16 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
     self.outbox_gen = gen
     return sql::SqlResult::Ok(self.outbox_by_station)
   }
-  let rows = match db.all(store::sql_outbox_all()) {
+  let rows = match store::list_all_outbox(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
   let next_failed : Map[String, Map[Int, base_codec::Json]] = Map::new()
   let next_active : Map[String, Map[Int, Bool]] = Map::new()
   for i in 0..<rows.length() {
-    let st = sql::col_text(rows[i], 0)
-    let th = sql::col_int(rows[i], 1)
-    let (failed_opt, has_active) = marks_parse_outbox_row(sql::col_text(rows[i], 2))
+    let st = rows[i].station
+    let th = rows[i].thread
+    let (failed_opt, has_active) = marks_parse_outbox_row(rows[i].json)
     match failed_opt {
       Some(m) => {
         match next_failed.get(st) {
@@ -1348,14 +1346,16 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
   }
   let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
   let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
+  // (its id, when, its JSON and its unread)
+  let of = fn(r : sql::SqlRow) -> (String, Int64, String, Option[Int64]) { (r.col_text(0), r.col_int64(1), r.col_text(2), r.col_opt_int64(3)) }
   let select = if prior.is_none() {
-    db.all("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
-      params=[base_codec::json_str(station)])
+    store::rows_typed(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
+      [sql::SqlParam::Text(station)], of)
   } else {
     let ids : Array[base_codec::Json] = []
     for key in dirty { ids.push(base_codec::json_str(key)) }
-    db.all(fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
-      params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(station)])
+    store::rows_typed(db, fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)], of)
   }
   let held = match select {
     sql::SqlResult::Ok(rows) => rows
@@ -1368,7 +1368,7 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
     }
   }
   for r in held {
-    match read_marked_row(station, r, me, lang, need_ordered) {
+    match read_marked_row(station, r.0, r.1, r.2, r.3, me, lang, need_ordered) {
       Some(row) => { st.put_row(row); changed = true }
       None => ()
     }
