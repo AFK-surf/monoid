@@ -172,6 +172,8 @@ let fx : SettingsFixture = SettingsFixture::{
   vault_told_again: false,
   vault_told_setup: false,
   vault_undo: false,
+  grants_gone: [],
+  grants_look: "",
   vault_tofu: "",
   vault_workspace: "",
   vault_workspace_members: ["u1", "u2", "u3"],
@@ -3810,6 +3812,9 @@ let words_keys : String =
 "web-pages.vault.deleteVaultEmpty\u{1e}" +
 "web-pages.vault.deleteWhat\u{1e}" +
 "web-pages.vault.deleted\u{1e}" +
+"web-pages.vault.devicesDialog.sourcePersonal\u{1e}" +
+"web-pages.vault.devicesDialog.sourceWorkspace\u{1e}" +
+"web-pages.vault.devicesDialog.toSecurity\u{1e}" +
 "web-pages.vault.devicesHold\u{1e}" +
 "web-pages.vault.editor.about\u{1e}" +
 "web-pages.vault.editor.aboutNote\u{1e}" +
@@ -3847,6 +3852,32 @@ let words_keys : String =
 "web-pages.vault.empty\u{1e}" +
 "web-pages.vault.find\u{1e}" +
 "web-pages.vault.forAgents\u{1e}" +
+"web-pages.vault.grants.amend\u{1e}" +
+"web-pages.vault.grants.amendNote\u{1e}" +
+"web-pages.vault.grants.amended\u{1e}" +
+"web-pages.vault.grants.autoReuse\u{1e}" +
+"web-pages.vault.grants.current\u{1e}" +
+"web-pages.vault.grants.empty\u{1e}" +
+"web-pages.vault.grants.ends\u{1e}" +
+"web-pages.vault.grants.needsApp\u{1e}" +
+"web-pages.vault.grants.offlineShort\u{1e}" +
+"web-pages.vault.grants.offlineTitle\u{1e}" +
+"web-pages.vault.grants.offlineView\u{1e}" +
+"web-pages.vault.grants.revoke\u{1e}" +
+"web-pages.vault.grants.revokeAll\u{1e}" +
+"web-pages.vault.grants.revokeAllWords\u{1e}" +
+"web-pages.vault.grants.revokePoolWords\u{1e}" +
+"web-pages.vault.grants.revokeSession\u{1e}" +
+"web-pages.vault.grants.revokeSessionWords\u{1e}" +
+"web-pages.vault.grants.revokeTitle\u{1e}" +
+"web-pages.vault.grants.revokeWords\u{1e}" +
+"web-pages.vault.grants.revoked\u{1e}" +
+"web-pages.vault.grants.rule\u{1e}" +
+"web-pages.vault.grants.ruleFact\u{1e}" +
+"web-pages.vault.grants.showLess\u{1e}" +
+"web-pages.vault.grants.showMore\u{1e}" +
+"web-pages.vault.grants.title\u{1e}" +
+"web-pages.vault.grants.where\u{1e}" +
 "web-pages.vault.hidden\u{1e}" +
 "web-pages.vault.how\u{1e}" +
 "web-pages.vault.kind.browser\u{1e}" +
@@ -6130,7 +6161,7 @@ let en_packed : String =
 "This request isn’t listed. Check the original chat.\u{1e}" +
 "If you don’t have a trusted device yet, trust this one to approve computer tasks and phone debugging, use your vault, and approve new devices.\u{1e}" +
 "The computer is offline. Return to the chat to review the request when it reconnects.\u{1e}" +
-"This is your only trusted device for computer tasks, phone debugging, vault access, and new device approvals. Add a phone or another computer to approve requests while away.\u{1e}" +
+"This is your only trusted device for computer tasks, phone debugging, vault access, and new device approvals. Trusted devices are also the devices your vault is authorized on: removing one also takes away its access to your vault. Add a phone or another computer to approve requests while away.\u{1e}" +
 "This device is trusted. Return to the chat to allow “{title}” manually.\u{1e}" +
 "Device approved\u{1e}" +
 "Once removed, this device will need approval again to approve computer tasks and phone debugging, access the vault, or approve new devices.\u{1e}" +
@@ -6139,7 +6170,7 @@ let en_packed : String =
 "Stay here\u{1e}" +
 "1. Open the app on your other phone or computer and sign in to the same account. In Settings › Security, select Send approval request.\u{1e}" +
 "2. The request opens here automatically. Check the device and accept, then enter the six-digit code shown here on the new device.\u{1e}" +
-"Use these devices to approve computer tasks and phone debugging, access your vault, and approve new devices.\u{1e}" +
+"Use these devices to approve computer tasks and phone debugging, access your vault, and approve new devices. They are also the devices your vault is authorized on: removing one also takes away its access to your vault.\u{1e}" +
 "Manage trusted devices in the desktop or mobile app.\u{1e}" +
 "Trusted devices\u{1e}" +
 "Turn off security mode\u{1e}" +
@@ -6343,6 +6374,9 @@ let en_packed : String =
 "There are no secrets in this vault\u{1e}" +
 "delete\u{1e}" +
 "Deleted\u{1e}" +
+"These devices come from Security › My trusted devices and hold this vault's encryption key. Add or remove trusted devices in Security.\u{1e}" +
+"Includes the trusted devices of members who joined this shared vault. Manage your own trusted devices in Security.\u{1e}" +
+"Go to Security\u{1e}" +
 "{n} devices hold the key\u{1f}{n} device holds the key\u{1e}" +
 "About\u{1e}" +
 "Agents see the about when they ask for it: never put a password in it.\u{1e}" +
@@ -6380,6 +6414,32 @@ let en_packed : String =
 "Nothing here yet\u{1e}" +
 "Search names, hosts, variables\u{1e}" +
 "For agents\u{1e}" +
+"Change duration\u{1e}" +
+"Counted from now, never longer than this secret allows.\u{1e}" +
+"Duration changed\u{1e}" +
+"Auto reuse\u{1e}" +
+"Current\u{1e}" +
+"No grants are active. When an agent's request for a secret is approved it shows here, and you can change how long it lasts or take it back at any time.\u{1e}" +
+"Ends {until}\u{1e}" +
+"Change or revoke an encrypted vault's grants from a trusted app.\u{1e}" +
+"{n} station(s) offline\u{1e}" +
+"Some stations are offline\u{1e}" +
+"Details\u{1e}" +
+"Revoke\u{1e}" +
+"Revoke all\u{1e}" +
+"All {n} active grants of this secret are revoked at once.\u{1e}" +
+"Grants that chats on this station reused from this shared grant are revoked too. Agents ask again if they need it.\u{1e}" +
+"Revoke all of this chat's grants\u{1e}" +
+"Every secret this chat holds on this station is revoked at once.\u{1e}" +
+"Revoke grant\u{1e}" +
+"The chat can no longer use this secret, and any command running with it stops. The agent asks again if it needs it.\u{1e}" +
+"Revoked\u{1e}" +
+"{rule} · {uses}\u{1e}" +
+"Ends\u{1e}" +
+"Show less\u{1e}" +
+"Show {n} more\u{1e}" +
+"Active grants\u{1e}" +
+"{station} · {how}\u{1e}" +
 "{n} more, shown once unlocked\u{1f}{n} more, shown once unlocked\u{1e}" +
 "How\u{1e}" +
 "Sign-in\u{1e}" +
@@ -8651,7 +8711,7 @@ let ja_packed : String =
 "リクエストが見つかりません。元のチャットで確認してください。\u{1e}" +
 "信頼済みデバイスがまだない場合は、このデバイスを追加してください。追加すると、パソコンのタスクとスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認ができます。\u{1e}" +
 "パソコンがオフラインです。再接続後、元のチャットでリクエストを確認してください。\u{1e}" +
-"パソコンのタスク、スマホのデバッグ、保管庫へのアクセス、新しいデバイスの承認ができるのはこの1台だけです。スマホや別のパソコンを追加すると、外出先でも承認できます。\u{1e}" +
+"パソコンのタスク、スマホのデバッグ、保管庫へのアクセス、新しいデバイスの承認ができるのはこの1台だけです。信頼済みデバイスは保管庫の承認済みデバイスでもあり、削除するとその保管庫へのアクセスも取り消されます。スマホや別のパソコンを追加すると、外出先でも承認できます。\u{1e}" +
 "このデバイスは信頼済みです。元のチャットに戻って「{title}」を手動で許可できます。\u{1e}" +
 "デバイスを承認しました\u{1e}" +
 "削除したデバイスでパソコンのタスクやスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認を行うには、再承認が必要です。\u{1e}" +
@@ -8660,7 +8720,7 @@ let ja_packed : String =
 "ここに留まる\u{1e}" +
 "1. 追加するスマホかパソコンでアプリを開き、同じアカウントでログインします。「設定 › セキュリティ」で承認をリクエストします。\u{1e}" +
 "2. ここにリクエストが自動で表示されます。デバイスを確認して受け入れ、表示された6桁のコードを新しいデバイスに入力します。\u{1e}" +
-"ここからパソコンのタスクとスマホのデバッグを承認し、保管庫を使い、新しいデバイスを承認できます。\u{1e}" +
+"ここからパソコンのタスクとスマホのデバッグを承認し、保管庫を使い、新しいデバイスを承認できます。これらは保管庫の承認済みデバイスでもあり、デバイスを削除するとその保管庫へのアクセスも取り消されます。\u{1e}" +
 "信頼済みデバイスの管理にはパソコンかスマホのアプリを使ってください。\u{1e}" +
 "信頼済みデバイス\u{1e}" +
 "セキュリティモードをオフにする\u{1e}" +
@@ -8864,6 +8924,9 @@ let ja_packed : String =
 "このキー保管庫にシークレットはありません\u{1e}" +
 "削除\u{1e}" +
 "削除しました\u{1e}" +
+"ここのデバイスは「セキュリティ › 信頼済みデバイス」のもので、この保管庫の暗号鍵を持っています。信頼済みデバイスの追加・削除はセキュリティ設定で行います。\u{1e}" +
+"この共有保管庫に参加したメンバーの信頼済みデバイスを含みます。自分の信頼済みデバイスはセキュリティ設定で管理します。\u{1e}" +
+"セキュリティへ\u{1e}" +
 "{n} 台のデバイスがキーを保持\u{1f}{n} 台のデバイスがキーを保持\u{1e}" +
 "説明\u{1e}" +
 "agent は使用をリクエストする際にこの説明を参照できます。パスワード自体は絶対に記載しないでください。\u{1e}" +
@@ -8901,6 +8964,32 @@ let ja_packed : String =
 "項目はまだありません\u{1e}" +
 "名前、ドメイン、変数名を検索\u{1e}" +
 "agent 利用可\u{1e}" +
+"期限を変更\u{1e}" +
+"今から数え、このシークレットが許す期限を超えることはありません。\u{1e}" +
+"期限を変更しました\u{1e}" +
+"自動再利用\u{1e}" +
+"現在\u{1e}" +
+"有効な許可はありません。agent のシークレット申請が承認されるとここに表示され、いつでも期限の変更や取り消しができます。\u{1e}" +
+"{until}に失効\u{1e}" +
+"暗号化された保管庫の許可の変更・取り消しは、信頼済みのアプリから行えます。\u{1e}" +
+"{n} 台の Station がオフライン\u{1e}" +
+"一部の Station がオフライン\u{1e}" +
+"表示\u{1e}" +
+"取り消す\u{1e}" +
+"すべて取り消す\u{1e}" +
+"このシークレットの有効な許可 {n} 件がすべてすぐに取り消されます。\u{1e}" +
+"この Station でこの共有許可から再利用されたチャットの許可も取り消されます。必要なら agent が再申請します。\u{1e}" +
+"このチャットの許可をすべて取り消す\u{1e}" +
+"このチャットがこの Station で持つシークレットの許可がすべてすぐに取り消されます。\u{1e}" +
+"許可を取り消す\u{1e}" +
+"このチャットはすぐにこのシークレットを使えなくなり、実行中のコマンドも止まります。必要なら agent が再申請します。\u{1e}" +
+"取り消しました\u{1e}" +
+"{rule} · {uses}\u{1e}" +
+"期限\u{1e}" +
+"折りたたむ\u{1e}" +
+"残り {n} 件を表示\u{1e}" +
+"現在の許可\u{1e}" +
+"{station} · {how}\u{1e}" +
 "他 {n} 件（ロック解除後に表示）\u{1f}他 {n} 件（ロック解除後に表示）\u{1e}" +
 "方法\u{1e}" +
 "サインイン状態\u{1e}" +
@@ -11172,7 +11261,7 @@ let ko_packed : String =
 "요청을 찾을 수 없습니다. 원래 대화에서 확인하세요.\u{1e}" +
 "아직 신뢰하는 기기가 없다면 이 기기를 추가하세요. 추가하면 컴퓨터 작업과 휴대폰 디버깅을 승인하고 보관함을 사용하며 새 기기를 승인할 수 있습니다.\u{1e}" +
 "컴퓨터가 오프라인입니다. 다시 연결되면 원래 대화에서 요청을 검토하세요.\u{1e}" +
-"컴퓨터 작업, 휴대폰 디버깅, 보관함 접근 및 새 기기를 승인할 수 있는 기기가 이 기기 한 대뿐입니다. 휴대폰이나 다른 컴퓨터를 추가하면 외출 중에도 요청을 승인할 수 있습니다.\u{1e}" +
+"컴퓨터 작업, 휴대폰 디버깅, 보관함 접근 및 새 기기를 승인할 수 있는 기기가 이 기기 한 대뿐입니다. 신뢰하는 기기는 보관함 승인 기기이기도 하며, 제거하면 보관함 접근 권한도 함께 철회됩니다. 휴대폰이나 다른 컴퓨터를 추가하면 외출 중에도 요청을 승인할 수 있습니다.\u{1e}" +
 "이제 신뢰하는 기기입니다. 원래 대화로 돌아가 ‘{title}’ 요청을 직접 허용할 수 있습니다.\u{1e}" +
 "기기 승인 완료\u{1e}" +
 "삭제한 기기에서 컴퓨터 작업과 휴대폰 디버깅을 승인하거나 보관함을 사용하거나 새 기기를 승인하려면 다시 승인을 받아야 합니다.\u{1e}" +
@@ -11181,7 +11270,7 @@ let ko_packed : String =
 "여기에 머물기\u{1e}" +
 "1. 추가할 휴대폰이나 컴퓨터에서 앱을 열고 같은 계정으로 로그인하세요. 설정 › 보안에서 승인 요청을 보내세요.\u{1e}" +
 "2. 이 기기에 요청이 자동으로 표시됩니다. 기기를 확인하고 수락한 뒤 여기에 표시된 6자리 코드를 새 기기에 입력하세요.\u{1e}" +
-"이 기기에서 컴퓨터 작업과 휴대폰 디버깅을 승인하고, 보관함을 사용하고, 새 기기를 승인할 수 있습니다.\u{1e}" +
+"이 기기에서 컴퓨터 작업과 휴대폰 디버깅을 승인하고, 보관함을 사용하고, 새 기기를 승인할 수 있습니다. 이 기기들은 보관함 승인 기기이기도 하며, 기기를 제거하면 보관함 접근 권한도 함께 철회됩니다.\u{1e}" +
 "컴퓨터나 휴대폰 앱에서 신뢰하는 기기를 관리하세요.\u{1e}" +
 "신뢰할 수 있는 기기\u{1e}" +
 "보안 모드 끄기\u{1e}" +
@@ -11385,6 +11474,9 @@ let ko_packed : String =
 "이 보관함에 시크릿이 없습니다\u{1e}" +
 "삭제\u{1e}" +
 "삭제됨\u{1e}" +
+"여기의 기기는 '보안 › 내 신뢰하는 기기'에서 온 것으로, 이 보관함의 암호화 키를 갖고 있습니다. 신뢰하는 기기 추가·제거는 보안 설정에서 하세요.\u{1e}" +
+"이 공유 보관함에 참여한 멤버의 신뢰하는 기기를 포함합니다. 내 신뢰하는 기기는 보안 설정에서 관리하세요.\u{1e}" +
+"보안으로 이동\u{1e}" +
 "키를 보유한 기기 {n}대\u{1f}키를 보유한 기기 {n}대\u{1e}" +
 "설명\u{1e}" +
 "agent가 사용을 요청할 때 설명을 볼 수 있으므로 비밀번호는 절대 적지 마세요.\u{1e}" +
@@ -11422,6 +11514,32 @@ let ko_packed : String =
 "아직 항목이 없습니다\u{1e}" +
 "이름, 호스트, 변수명 검색\u{1e}" +
 "agent 사용 가능\u{1e}" +
+"기간 변경\u{1e}" +
+"지금부터 계산하며, 이 시크릿이 허용하는 기간을 넘지 않습니다.\u{1e}" +
+"기간을 변경했습니다\u{1e}" +
+"자동 재사용\u{1e}" +
+"현재\u{1e}" +
+"유효한 권한이 없습니다. agent의 시크릿 요청이 승인되면 여기에 표시되며, 언제든 기간을 바꾸거나 철회할 수 있습니다.\u{1e}" +
+"{until} 만료\u{1e}" +
+"암호화된 보관함의 권한 변경·철회는 신뢰하는 앱에서 할 수 있습니다.\u{1e}" +
+"Station {n}대 오프라인\u{1e}" +
+"일부 Station이 오프라인\u{1e}" +
+"보기\u{1e}" +
+"철회\u{1e}" +
+"모두 철회\u{1e}" +
+"이 시크릿의 유효한 권한 {n}개가 모두 즉시 철회됩니다.\u{1e}" +
+"이 Station에서 이 공유 권한을 재사용한 대화의 권한도 함께 철회됩니다. 필요하면 agent가 다시 요청합니다.\u{1e}" +
+"이 대화의 모든 권한 철회\u{1e}" +
+"이 대화가 이 Station에서 가진 시크릿 권한이 모두 즉시 철회됩니다.\u{1e}" +
+"권한 철회\u{1e}" +
+"이 대화는 즉시 이 시크릿을 쓸 수 없고, 실행 중인 명령도 멈춥니다. 필요하면 agent가 다시 요청합니다.\u{1e}" +
+"철회했습니다\u{1e}" +
+"{rule} · {uses}\u{1e}" +
+"기한\u{1e}" +
+"접기\u{1e}" +
+"나머지 {n}개 펼치기\u{1e}" +
+"현재 권한\u{1e}" +
+"{station} · {how}\u{1e}" +
 "외 {n}개, 잠금 해제 후 표시\u{1f}외 {n}개, 잠금 해제 후 표시\u{1e}" +
 "방식\u{1e}" +
 "로그인 상태\u{1e}" +
@@ -13693,7 +13811,7 @@ let zh_packed : String =
 "暂未找到这条请求，请返回原对话查看。\u{1e}" +
 "如果还没有受信任设备，可以先添加这台。添加后就能批准电脑任务和手机调试、使用密钥库和批准新设备。\u{1e}" +
 "电脑当前离线。等它上线后，回到原对话再处理请求。\u{1e}" +
-"用这些设备批准电脑任务、手机调试、密钥库及新设备。目前只有这台受信任设备，建议再添加手机或另一台电脑，外出时也能随时批准请求。\u{1e}" +
+"用这些设备批准电脑任务、手机调试、密钥库及新设备。这些设备同时是你的密钥库授权设备，不再信任一台设备，也会同时撤回它对密钥库的访问权限。目前只有这台受信任设备，建议再添加手机或另一台电脑，外出时也能随时批准请求。\u{1e}" +
 "此设备已受信任。返回原对话后，可手动允许「{title}」。\u{1e}" +
 "已完成设备批准\u{1e}" +
 "移除后，这台设备需重新获批，才能批准电脑任务和手机调试、使用密钥库或批准新设备。\u{1e}" +
@@ -13702,7 +13820,7 @@ let zh_packed : String =
 "留在此页\u{1e}" +
 "1. 在要添加的手机或电脑上打开应用，登录同一账号。在「设置 › 安全」点「发送批准请求」。\u{1e}" +
 "2. 本机会自动弹出请求。核对设备并接受后，将这里显示的 6 位安全码输入新设备。\u{1e}" +
-"用这些设备批准电脑任务和手机调试、使用密钥库，也可以批准新设备。\u{1e}" +
+"用这些设备批准电脑任务和手机调试、使用密钥库，也可以批准新设备。这些设备同时是你的密钥库授权设备，不再信任一台设备，也会同时撤回它对密钥库的访问权限。\u{1e}" +
 "请在电脑或手机上的客户端中管理受信任设备。\u{1e}" +
 "受信任设备\u{1e}" +
 "关闭安全模式\u{1e}" +
@@ -13906,6 +14024,9 @@ let zh_packed : String =
 "此库中暂无密钥\u{1e}" +
 "删除\u{1e}" +
 "已删除\u{1e}" +
+"这里的设备来自「安全 › 我的受信任设备」，并已同步此密钥库的加密密钥。添加或移除受信任设备请前往安全设置。\u{1e}" +
+"包含已加入此共享库的成员受信任设备。管理你自己的受信任设备请前往安全设置。\u{1e}" +
+"前往安全\u{1e}" +
 "{n} 台设备已授权\u{1f}{n} 台设备已授权\u{1e}" +
 "说明\u{1e}" +
 "agent 申请使用时能看到说明，不要写密码。\u{1e}" +
@@ -13943,6 +14064,32 @@ let zh_packed : String =
 "暂无条目\u{1e}" +
 "搜索名称、域名、变量名\u{1e}" +
 "agent 可用\u{1e}" +
+"调整期限\u{1e}" +
+"从现在起计算，最长不超过这把密钥允许的期限。\u{1e}" +
+"已调整期限\u{1e}" +
+"自动复用\u{1e}" +
+"当前\u{1e}" +
+"没有生效中的授权。agent 申请密钥并获批后会显示在这里，你可以随时调整期限或撤回。\u{1e}" +
+"{until}到期\u{1e}" +
+"调整或撤回加密密钥库的授权需要在已受信任的 App 上进行。\u{1e}" +
+"{n} 台 Station 离线\u{1e}" +
+"部分 Station 离线\u{1e}" +
+"查看\u{1e}" +
+"撤回\u{1e}" +
+"撤回全部\u{1e}" +
+"这把密钥当前的 {n} 项授权都会立即撤回。\u{1e}" +
+"撤回后，本 Station 上从这项共享授权自动复用的会话授权也会一并撤回；需要时 agent 会重新申请。\u{1e}" +
+"撤回此会话全部授权\u{1e}" +
+"这个会话在本 Station 上持有的全部密钥授权都会立即撤回。\u{1e}" +
+"撤回授权\u{1e}" +
+"撤回后，这个会话立即无法再使用这把密钥，正在运行的命令也会停止；需要时 agent 会重新申请。\u{1e}" +
+"已撤回\u{1e}" +
+"{rule} · {uses}\u{1e}" +
+"期限\u{1e}" +
+"收起\u{1e}" +
+"展开其余 {n} 条\u{1e}" +
+"当前授权\u{1e}" +
+"{station} · {how}\u{1e}" +
 "另有 {n} 条，解锁后显示\u{1f}另有 {n} 条，解锁后显示\u{1e}" +
 "方式\u{1e}" +
 "登录态\u{1e}" +
@@ -16214,7 +16361,7 @@ let zh_tw_packed : String =
 "暫時找不到這項請求，請返回原對話查看。\u{1e}" +
 "如果還沒有受信任裝置，可以先加入這台。加入後就能核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。\u{1e}" +
 "電腦目前離線。等它上線後，回到原對話再處理請求。\u{1e}" +
-"用這些裝置核准電腦任務、手機偵錯、金鑰庫存取及新裝置。目前只有這台受信任裝置，建議再加入手機或另一台電腦，外出時也能隨時核准請求。\u{1e}" +
+"用這些裝置核准電腦任務、手機偵錯、金鑰庫存取及新裝置。這些裝置同時是你的金鑰庫授權裝置，不再信任一台裝置，也會同時撤回它對金鑰庫的存取權限。目前只有這台受信任裝置，建議再加入手機或另一台電腦，外出時也能隨時核准請求。\u{1e}" +
 "此裝置已受信任。返回原對話後，可手動允許「{title}」。\u{1e}" +
 "已核准裝置\u{1e}" +
 "移除後，這台裝置須重新獲得核准，才能核准電腦任務和手機偵錯、使用金鑰庫或核准新裝置。\u{1e}" +
@@ -16223,7 +16370,7 @@ let zh_tw_packed : String =
 "留在此頁\u{1e}" +
 "1. 在要加入的手機或電腦上開啟應用程式，登入同一帳號。在「設定 › 安全」點「傳送核准請求」。\u{1e}" +
 "2. 本機會自動顯示請求。核對裝置並接受後，將這裡顯示的 6 位安全碼輸入新裝置。\u{1e}" +
-"用這些裝置核准電腦任務和手機偵錯、使用金鑰庫，也可以核准新裝置。\u{1e}" +
+"用這些裝置核准電腦任務和手機偵錯、使用金鑰庫，也可以核准新裝置。這些裝置同時是你的金鑰庫授權裝置，不再信任一台裝置，也會同時撤回它對金鑰庫的存取權限。\u{1e}" +
 "請在電腦或手機上的應用程式中管理受信任裝置。\u{1e}" +
 "受信任裝置\u{1e}" +
 "關閉安全模式\u{1e}" +
@@ -16427,6 +16574,9 @@ let zh_tw_packed : String =
 "此金鑰庫中尚無金鑰\u{1e}" +
 "刪除\u{1e}" +
 "已刪除\u{1e}" +
+"這裡的裝置來自「安全 › 我的受信任裝置」，並已同步此金鑰庫的加密金鑰。新增或移除受信任裝置請前往安全設定。\u{1e}" +
+"包含已加入此共享庫的成員受信任裝置。管理你自己的受信任裝置請前往安全設定。\u{1e}" +
+"前往安全\u{1e}" +
 "{n} 台裝置已授權\u{1f}{n} 台裝置已授權\u{1e}" +
 "說明\u{1e}" +
 "agent 申請使用時能看到說明，請勿填寫密碼。\u{1e}" +
@@ -16464,6 +16614,32 @@ let zh_tw_packed : String =
 "尚無項目\u{1e}" +
 "搜尋名稱、網域、變數名稱\u{1e}" +
 "agent 可用\u{1e}" +
+"調整期限\u{1e}" +
+"從現在起計算，最長不超過這把密鑰允許的期限。\u{1e}" +
+"已調整期限\u{1e}" +
+"自動複用\u{1e}" +
+"目前\u{1e}" +
+"沒有生效中的授權。agent 申請密鑰並獲准後會顯示在這裡，你可以隨時調整期限或撤回。\u{1e}" +
+"{until}到期\u{1e}" +
+"調整或撤回加密金鑰庫的授權需要在已受信任的 App 上進行。\u{1e}" +
+"{n} 台 Station 離線\u{1e}" +
+"部分 Station 離線\u{1e}" +
+"查看\u{1e}" +
+"撤回\u{1e}" +
+"撤回全部\u{1e}" +
+"這把密鑰目前的 {n} 項授權都會立即撤回。\u{1e}" +
+"撤回後，本 Station 上從這項共享授權自動複用的對話授權也會一併撤回；需要時 agent 會重新申請。\u{1e}" +
+"撤回此對話全部授權\u{1e}" +
+"這個對話在本 Station 上持有的全部密鑰授權都會立即撤回。\u{1e}" +
+"撤回授權\u{1e}" +
+"撤回後，這個對話立即無法再使用這把密鑰，正在執行的命令也會停止；需要時 agent 會重新申請。\u{1e}" +
+"已撤回\u{1e}" +
+"{rule} · {uses}\u{1e}" +
+"期限\u{1e}" +
+"收起\u{1e}" +
+"展開其餘 {n} 條\u{1e}" +
+"目前授權\u{1e}" +
+"{station} · {how}\u{1e}" +
 "另有 {n} 項，解鎖後顯示\u{1f}另有 {n} 項，解鎖後顯示\u{1e}" +
 "方式\u{1e}" +
 "登入狀態\u{1e}" +

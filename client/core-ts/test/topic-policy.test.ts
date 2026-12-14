@@ -31,6 +31,7 @@ const EXPECTED_SENSITIVE = [
   "rigs",
   "slackTokens",
   "sttSession",
+  "vaultGrants",
   "vaultItems",
   "vaultUses",
   "vaults",
@@ -134,9 +135,9 @@ describe("topic-policy SSOT", () => {
     );
   });
 
-  it("enforces all 20 unconditional sensitive topics and stationPart byParam branches", () => {
+  it("enforces all 21 unconditional sensitive topics and stationPart byParam branches", () => {
     const sensitive = [...topicsWhere((p) => p.retention === "sensitive")].sort();
-    assert.equal(sensitive.length, 20);
+    assert.equal(sensitive.length, 21);
     assert.deepEqual(sensitive, EXPECTED_SENSITIVE);
     for (const name of EXPECTED_SENSITIVE) {
       for (const topicPolicy of [true, false]) {

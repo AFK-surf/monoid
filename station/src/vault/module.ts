@@ -78,7 +78,10 @@ export const VaultLive = Layer.effectDiscard(
         revokeSignIn: (session, request) => browsers.revokeSignIn(session, request),
         reconcileSignIns: (isActive) => browsers.reconcileSignIns(isActive),
       },
+      station: () => cloud.state?.station ?? null,
     });
+    // (nothing of a grant goes with it: who may see them reads GET vault/grants again)
+    secrets.onGrantsChanged((ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }));
     const offCloud = cloud.listen(() => secrets.recheck());
     yield* Effect.addFinalizer(() => Effect.sync(() => offCloud()));
     yield* Effect.addFinalizer(() => Effect.promise(() => secrets.close()));

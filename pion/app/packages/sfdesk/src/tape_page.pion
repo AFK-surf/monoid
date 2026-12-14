@@ -622,6 +622,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
     })
+    .Setting(.VaultGrants) =>
+    made("vault-grants", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::vault_grants_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+    })
     // 文件 and a station's drive (sfpages' files_page_node.mbt): a bar of their own (no tape bar over them:
     // tape_bar_head), a folder opened from them another entry over them (files_go)
     // 文件 and a station's drive (sfpages' files_page_node.mbt): a bar of their own (no tape bar over them:

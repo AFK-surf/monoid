@@ -167,7 +167,7 @@ fn station_read_topic_names() -> Array[String] {
 pub fn topics_for_confirmed_key(key : String) -> Array[String] {
   let out : Array[String] = if key.starts_with("workspace:") {
     [
-      "workspace", "settings", "vaults", "vaultItems", "vaultUses", "fleet", "usage", "usageWorkload", "lockDraft",
+      "workspace", "settings", "vaults", "vaultItems", "vaultUses", "vaultGrants", "fleet", "usage", "usageWorkload", "lockDraft",
       "projects", "project", "tags", "driveTransfers", "agentRates",
     ]
   } else if key.starts_with("stations:") {

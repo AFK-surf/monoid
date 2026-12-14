@@ -19,6 +19,7 @@
 //   vaults {workspace}            the vaults this person is in, whether this device is set up, requests to approve
 //   vaultItems {workspace, vault} a vault's items: names once it is unlocked (the listed ones' always)
 //   vaultUses {workspace, vault, item}  an item's uses by agents (the requests decided), the latest first
+//   vaultGrants {workspace, vault?, item?}  the grants the workspace's stations hold now, by item (views/vault-grants.ts)
 //   (`lockPrompts` `asks`, views/lock.ts: members' devices that asked (申请授权) and wait on this one for a vault's key, every
 //   workspace's, wherever the person is: `vault.addDevice {vault, device}` gives it, `vault.hidePrompt` puts one away
 //   until that device asks again; `vaultAsks` here)
@@ -57,6 +58,9 @@
 //                                 one (secret_save `oauth`), its card approved with the token as it comes
 //   oauthComplete {query}         what the browser came back with: their token written into `vault` (`{name}`)
 //   lock                          the unlocked keys forgotten now
+//   revokeGrant {station, request, kind, cascade?, plain?}  a grant held on `station` taken back (`kind` grant, pool:
+//                                 the station's shared one, session: every one its chat holds), signed by this device
+//   amendGrant {station, request, kind, scope, timeout?, plain?}  a grant held on `station` given another end, signed
 //   state                         the `vaults` topic's value, as a call
 import { Deferred, Effect, Exit, Option, Semaphore } from "effect";
 import type { Inner } from "../core.ts";
@@ -104,6 +108,7 @@ import { type Checked, type Device as LockDevice, type ExtraDevice, checkLock } 
 import * as oauth from "../vault/oauth.ts";
 import { ofAddress } from "../workspace.ts";
 import { stamp } from "../present.ts";
+import { type VaultGrantViews, grantStationsOf, grantsReached, install as installGrants } from "./vault-grants.ts";
 import type { VaultOutcome } from "./local.ts";
 import { aboutText, describeText, fileBytes, howText, itemWords, kindText, modeText, shownFields, statusWords } from "../vault-words.ts";
 import { timed } from "../spent.ts";
@@ -2351,6 +2356,7 @@ export function install(inner: Inner): void {
     event: (address, name, data) => heard(inner, address, name, data),
   });
   inner.router.owners.push(owner(inner));
+  grantViews.set(inner, installGrants(inner, (ws) => signsGrants(inner, ws)));
   // What this app keeps (no person asked): its box key's public half.
   inner.runner.fork(
     Effect.gen(function* () {
@@ -2364,6 +2370,20 @@ export function install(inner: Inner): void {
       inner.startRead("box");
     }),
   );
+}
+
+const grantViews = new WeakMap<Inner, VaultGrantViews>();
+/// When a change of a grant was last signed here (`changeGrant`).
+const grantSignedAt = new WeakMap<Inner, number>();
+
+/// Whether this device signs a change of an encrypted vault's grant of `ws`: an app keeping keys, its signer in the lock.
+function signsGrants(inner: Inner, ws: string): boolean {
+  const seen = lockSeen(inner);
+  seen.read("self");
+  seen.read(`lock ${ws}`);
+  if (!able(inner)) return false;
+  const lock = lockOf(inner, ws);
+  return !(lock instanceof CoreError) && me(lock, signerShown(inner)) !== null;
 }
 
 /// A station's stream opened again (read or resumed), whatever its read came to but its link let go of (interrupted:
@@ -5497,10 +5517,12 @@ export function forgetWorkspace(inner: Inner, ws: string): void {
   if (!m) return;
   m.askMemo.delete(ws);
   for (const entry of m.askMemo.values()) entry.browseMemo = undefined;
+  grantViews.get(inner)?.forget(ws);
 }
 
 export function forgetAccount(inner: Inner): void {
   mems.get(inner)?.askMemo.clear();
+  grantViews.get(inner)?.forget(null);
 }
 
 function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknown, CoreError> {
@@ -5637,6 +5659,10 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
       return v.deny(p("request"));
     case "setLasts":
       return v.setLasts(p("vault"), p("lasts"));
+    case "revokeGrant":
+      return v.changeGrant("revoke", c.params);
+    case "amendGrant":
+      return v.changeGrant("amend", c.params);
     default:
       return Effect.fail(CoreError.invalid(`no vault call ${c.name}`));
   }
@@ -11159,6 +11185,52 @@ export class Vaults {
 
   /// Post a request decision to its station. When the station refuses because the request is already settled or gone,
   /// drop it locally and resync from that station so no stale pending card remains.
+  /// A grant held on a station taken back (`revoke`) or given another end (`amend`, `scope` and `timeout` from now) as
+  /// the person asked on the page of current grants: an encrypted vault's signed by this device (an app keeping keys:
+  /// the web is refused), the plain library's as its owner asks; a station not reached is refused, not waited for. The
+  /// station's grants read again after.
+  changeGrant(what: "revoke" | "amend", params: Record<string, unknown>): Effect.Effect<unknown, CoreError> {
+    const self = this;
+    return Effect.gen(function* () {
+      const inner = self.#inner;
+      const station = str(params.station) ?? "";
+      const request = str(params.request) ?? "";
+      const kind = str(params.kind) ?? "";
+      const scope = str(params.scope) ?? "";
+      const timeout = isObject(params.timeout) && (params.timeout.kind === "idle" || params.timeout.kind === "fixed") && Number.isSafeInteger(params.timeout.seconds) && (params.timeout.seconds as number) >= 1
+        ? { kind: params.timeout.kind as "idle" | "fixed", seconds: params.timeout.seconds as number } : undefined;
+      if (station === "" || request === "" || !(what === "revoke" ? ["grant", "pool", "session"] : ["grant", "pool"]).includes(kind)) return yield* Effect.fail(CoreError.invalid("{station, request, kind}"));
+      if (what === "amend" && (scope !== "hour" && scope !== "chat")) return yield* Effect.fail(CoreError.invalid("scope: hour or chat"));
+      const address = `${self.ws}/${station}`;
+      if (!grantsReached(inner, address)) {
+        const name = grantStationsOf(inner, self.ws).find((s) => s.id === station)?.name || station;
+        return yield* fail("vault_station_offline", t("core-misc.vault.grantStationOffline", { station: name }));
+      }
+      let path: string;
+      let body: unknown;
+      if (params.plain === true) {
+        path = `/vault/plain/grants/${what}`;
+        body = what === "revoke" ? { request, kind } : { request, kind, scope, ...(timeout ? { timeout } : {}) };
+      } else {
+        const { signer } = yield* self.#ready();
+        // (a second after the last change signed here at least: two in one second are never the same change)
+        const at = Math.max(nowS(inner), (grantSignedAt.get(inner) ?? 0) + 1);
+        grantSignedAt.set(inner, at);
+        if (what === "revoke") {
+          body = sign({ v: 1 as const, ws: self.ws, station, request, kind, ...(params.cascade === false ? { cascade: false } : {}), at }, TAG.grantRevoke, signer);
+        } else {
+          const exp = at + (timeout?.seconds ?? (scope === "chat" ? 30 * 86400 : 3600));
+          body = sign({ v: 1 as const, ws: self.ws, station, request, kind, scope, exp, ...(timeout ? { timeout } : {}), at }, TAG.grantAmend, signer);
+        }
+        path = `/vault/grants/${what}`;
+      }
+      const answer = yield* self.#station(station, "POST", path, body);
+      const views = grantViews.get(inner);
+      if (views !== undefined) yield* views.read(address);
+      return answer;
+    });
+  }
+
   #postDecision(station: string, path: string, body: unknown, requestId: string, cap?: AuthScopeCapability): Effect.Effect<unknown, CoreError> {
     const self = this;
     const guard = cap ? () => cap.isValid() : undefined;

@@ -954,9 +954,10 @@ fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> 
 /// what is done on its title's line, at its end, 8 apart across the line's middle and no taller than it (heading's
 /// `actions`: their room for a finger past it into the heading's own over and under it); where the two have not the
 /// room for both whole, on a line of its own under the title, at its end, 8 under it. `lead`: what stands before its
-/// title on its line (a kind's mark), 6 from it across the line's middle.
+/// title on its line (a kind's mark), 6 from it across the line's middle. `after`: what follows its title on its line
+/// (a quieter word of what it is of), 6 from it across the line's middle, the title giving way first.
 
-pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::View) -> Unit, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
+pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::View) -> Unit, lead? : (view::View) -> Unit, after? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(l) {
     // (what is at its end on its title's first line, as high as that line: never across a title gone on in lines)
     l.row(.Is(true), loc="src/controls/page_node.pion@ui").padding(.Is((12.0, 14.0, 8.0, title_card_narrow)), loc="src/controls/page_node.pion@ui").gap(.Is(8.0), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/page_node.pion@ui") |> ignore
@@ -983,7 +984,19 @@ pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::Vi
           }, loc="src/controls/page_node.pion@ui")
           |> ignore
         }
-        Option::None => styled_words(w, title, fn() { pg_heading }) |> ignore
+        Option::None =>
+        match after {
+          Some(make) => {
+            w.row(.Is(true), loc="src/controls/page_node.pion@ui").gap(.Is(heading_lead_gap), loc="src/controls/page_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui") |> ignore
+            w.box(fn(t) {
+              t.shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
+              styled_words(t, title, fn() { pg_heading }) |> ignore
+            }, loc="src/controls/page_node.pion@ui")
+            |> ignore
+            make(w)
+          }
+          Option::None => styled_words(w, title, fn() { pg_heading }) |> ignore
+        }
       }
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

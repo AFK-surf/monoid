@@ -54,15 +54,25 @@ fn pooled_live(db : sql_db::Db, p : Pooled, now : Int64, device_on : Option[(Lea
   !mine_lapses(db, p.ws, g) && current_listing(db, p.ws, g).is_ok()
 }
 
-fn pool_expire(pool : Map[String, Pooled], now : Int64) -> Unit {
+fn pool_expire(pool : Map[String, Pooled], now : Int64) -> Array[String] {
   let keys : Array[String] = []
   for k in pool.keys() { keys.push(k) }
+  let gone : Array[String] = []
   for k in keys {
     match pool.get(k) {
-      Some(p) if pooled_out(p, now) => { let _ = pool.remove(k) }
+      Some(p) if pooled_out(p, now) => {
+        let _ = pool.remove(k)
+        if !gone.contains(p.ws) { gone.push(p.ws) }
+      }
       _ => ()
     }
   }
+  gone
+}
+
+// As `pool_expire`, each workspace whose shared grant ran out told (keeper.ts `#poolForget`).
+fn VaultActor::pool_expire_told(self : VaultActor, pool : Map[String, Pooled], now : Int64) -> Unit {
+  for ws in pool_expire(pool, now) { self.grants_changed(ws) }
 }
 
 // Whether `g`'s signer's device is still on the workspace's lock as `lock` has it.
@@ -87,7 +97,7 @@ fn VaultActor::pool_share(self : VaultActor, db : sql_db::Db, ws : String, id : 
   let shared = Pooled::{ ws, id, lease: Lease::{ ..g, mine_end: g.at + MINE_LASTS }, until }
   let key = pooled_key(shared)
   let pool = self.handover.pool.lock()
-  pool_expire(pool, now)
+  self.pool_expire_told(pool, now)
   let keep = match pool.get(key) {
     Some(there) => there.until >= until && pooled_live(db, there, now, device_on)
     None => false
@@ -102,7 +112,7 @@ fn VaultActor::pool_share(self : VaultActor, db : sql_db::Db, ws : String, id : 
 fn VaultActor::pool_source(self : VaultActor, db : sql_db::Db, ws : String, vault : String, item : String, sub : String, mode : String, hosts : Array[String], now : Int64, ls : lock::LockState) -> Option[Pooled] {
   let key = pool_key(ws, vault, item, sub, mode)
   let pool = self.handover.pool.lock()
-  pool_expire(pool, now)
+  self.pool_expire_told(pool, now)
   let found = match pool.get(key) {
     Some(p) if pooled_live(db, p, now, Some(device_on_lock(ls))) => Some(p)
     Some(_) => {
