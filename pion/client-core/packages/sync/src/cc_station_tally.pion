@@ -377,6 +377,23 @@ pub fn ClientCore::station_tally_refresh(
     }
     all("fleet")
     if updates { all("stationUpdates") }
+    // (a lock's page whose upgrade lists its stations with their updates reads them again: `upgrade_reads_updates`)
+    let waited : Array[String] = []
+    for ev in s.overviews {
+      if s.stations_broad || overview_changes_updates(ev.1, ev.2) {
+        let ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
+        if self.upgrade_reads_updates(ws, ev.0) && !waited.contains(ws) {
+          waited.push(ws)
+        }
+      }
+    }
+    if waited.length() > 0 {
+      out.push(ChatRefresh::Topic("lock", fn(topic : protocol::Topic) -> Bool {
+        let named = topic_text(topic, "workspace")
+        let scoped = topic_text(topic, "scope")
+        waited.contains(if named.length() > 0 { named } else if scoped.length() > 0 { scoped } else { self.workspace })
+      }))
+    }
     // (a connect's page and its choice of a session, the stations a station's things may move to and their use: each
     // of the stations' overviews, `views.ts` `#connectOf`, `topics.ts` `#moveShown`)
     for name in ["connect", "connectCandidates", "stationMove", "resources"] {

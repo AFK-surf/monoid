@@ -1698,3 +1698,228 @@ test "trusted devices: an open Security page leaves checking for first setup or 
     sfbase::reset()
   }
 }
+
+///|
+test "安全, at each width and with either hand: a moved workspace's return ready, 升级安全模式 under the state, its confirmation naming the workspace, then lock.returnToLinear; waiting on a station, no button" {
+  for pair in page_cases { let (w, platform) = pair;
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    // (waiting on a station: its line and no button, as before)
+    let waiting = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station")
+    waiting.run_for(ui::move_most_ms)
+    if !(waiting.find(upgrade_maple) is Some(_)) { panic("return waiting: no station line at " + at) }
+    if !(waiting.find("升级安全模式") is Option::None) { panic("return waiting: a button at " + at) }
+    // (the handover's waiting says no note: the core's `noteText` is the return's alone)
+    if !(waiting.find("本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。") is Option::None) { panic("return waiting: a note of the handover's at " + at) }
+    // (the return waiting on a station: its title, its line, then why it is offered and what it brings, and no button)
+    let noted = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        let r = (base.topic_read)(name, params)
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            let lines = match m.get("upgrade") { Some(codec::Json::Object(u)) => match u.get("lines") { Some(xs) => xs, None => codec::Json::Array([]) }, _ => codec::Json::Array([]) }
+            copy.set("upgrade", codec::Json::Object(collections::ordered_map_from_array([
+              ("titleText", codec::Json::String("升级安全模式")),
+              ("noteText", codec::Json::String("本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。")),
+              ("lines", lines),
+            ])))
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 1 }
+          }
+          _ => r
+        }
+      } }
+    })
+    noted.run_for(ui::move_most_ms)
+    if !(drawn_whole(noted, "本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。")) { panic("return waiting: no note at " + at) }
+    match (noted.find("升级安全模式"), noted.find(upgrade_maple), noted.find("本次升级将安全模式记录改为由云端统一排序的新格式，升级后不会再分叉，成员角色与权限不再错位，离线 station 上线后也会自动追平。所有 station 更新就绪后即可在此一键完成，现有成员、设备与密钥库不受影响。")) {
+      (Some((_, ty)), Some((_, ly)), Some((_, ny))) => if !(ty < ly && ly < ny) { panic("return waiting: title, line, then its note at " + at) }
+      _ => panic("return waiting: a piece missing at " + at)
+    }
+    if noted.query(.Button, label="升级安全模式").is_some() { panic("return waiting: a button at " + at) }
+    let noted_faults = noted.audit()
+    if !(noted_faults.is_empty()) { panic("return waiting: " + at + ": " + noted_faults.join(" | ")) }
+    sfbase::reset()
+    // (ready: the core's ask, nothing waited for)
+    let ready = signals::ref_new(true)
+    let asked : Array[(String, codec::Json)] = []
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let going = signals::ref_new(false)
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "lock.returnToLinear" {
+          asked.push((name, params))
+          answers.push(done)
+          // (under way, as the core's `doing` says it till its answer: cc_call_doing.pion)
+          going.v = true
+          settings::fixture_changed()
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name == "doing" && going.v {
+          return sfbase::Topic::{ ..r, value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+            ("call", codec::Json::String("lock.returnToLinear")),
+            ("params", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))),
+            ("stage", codec::Json::String("running")),
+          ]))]))]))), version: r.version + 1000 }
+        }
+        if name == "lock" {
+          match r.value {
+            Some(codec::Json::Object(m)) => {
+              let copy = m.copy()
+              copy.set("upgrade", if ready.v {
+                codec::Json::Object(collections::ordered_map_from_array([
+                  ("titleText", codec::Json::String("升级安全模式")),
+                  ("lines", codec::Json::Array([])),
+                  ("askText", codec::Json::String("升级安全模式")),
+                ]))
+              } else {
+                codec::Json::Null
+              })
+              sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + (if ready.v { 1 } else { 2 }) }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if !(drawn_whole(t, "将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。")) { panic("return ready: no lead at " + at) }
+    // (what it brings and what it keeps, a line each with its mark)
+    for said in [
+      "不会再分叉", "多人或多台设备同时变更成员、设备或 station 时按同一顺序提交，各 station 状态始终一致。",
+      "成员角色不再错位，离线 station 自动追平", "修改成员角色与移除成员时云端与安全模式严格对齐，离线 station 重新上线后自动同步。",
+      "现有配置原样保留", "所有 station 均已就绪，升级会保留现有成员、受信任设备、station 和密钥库，无需重新批准。",
+    ] {
+      if !(drawn_whole(t, said)) { panic("return ready: no point " + said + " at " + at) }
+    }
+    match (t.find("将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。"), t.find("不会再分叉"), t.find("成员角色不再错位，离线 station 自动追平"), t.find("现有配置原样保留"), t.find("升级安全模式")) {
+      (Some((_, ly)), Some((_, ay)), Some((_, by)), Some((_, cy)), Some(_)) => if !(ly < ay && ay < by && by < cy) { panic("return ready: lead then its points in order at " + at) }
+      _ => panic("return ready: a piece missing at " + at)
+    }
+    match (t.find("安全模式已开启"), t.find("升级安全模式")) {
+      (Some((_, state_y)), Some((_, title_y))) => if !(state_y < title_y) { panic("return ready: not under the state at " + at) }
+      _ => panic("return ready: no state or title at " + at)
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("return ready: " + at + ": " + faults.join(" | ")) }
+    let (cx, cy, cw, ch) = t.get(.Button, label="升级安全模式").rect
+    t.click(.Button, label="升级安全模式")
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting()) { panic("return: no confirmation at " + at) }
+    if !(drawn_whole(t, "工作区")) { panic("return: no workspace fact at " + at) }
+    if !(drawn_whole(t, "星火工作室")) { panic("return: the workspace's name not in its facts at " + at) }
+    if !(drawn_whole(t, "将此 workspace 升级为统一排序的新版安全模式，以后不会再分叉，成员角色也与云端保持一致。需要在此设备上验证一次，完成后自动同步到各 station，现有成员、设备与密钥库不受影响。")) { panic("return: no body at " + at) }
+    let dlg_faults = t.audit()
+    if !(dlg_faults.is_empty()) { panic("return dialog: " + at + ": " + dlg_faults.join(" | ")) }
+    let (bx, by, bw, bh) = t.get(.Button, label="升级安全模式").rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !(asked.length() == 1 && asked[0].0 == "lock.returnToLinear") { panic("return: not asked at " + at) }
+    if !(asked[0].1 == codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))) { panic("return: params at " + at) }
+    if sf::presenting() { panic("return: the confirmation left open at " + at) }
+    // (while it is asked, the card's button busy: pressed again, nothing opens and nothing more is asked)
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(ui::move_most_ms)
+    if sf::presenting() { panic("return: a busy button opened the confirmation again at " + at) }
+    if !(asked.length() == 1) { panic("return: asked again while busy at " + at) }
+    ready.v = false
+    going.v = false
+    settings::fixture_changed()
+    answers[0](Ok(codec::Json::Null))
+    t.run_for(ui::move_most_ms)
+    if !(t.find("将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。") is Option::None) { panic("return: the card left at " + at) }
+  }
+}
+
+///|
+test "安全, at each width and with either hand: a return waiting for stations, one row saying how many; pressed, their dialog with each one's update and 自动更新 and its foot's for all; closed once none is left" {
+  for pair in page_cases { let (w, platform) = pair;
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let left = signals::ref_new(2)
+    let s = fn(x : String) { codec::Json::String(x) }
+    let o = fn(fs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(fs)) }
+    let waiting = o([
+      ("titleText", s("升级安全模式")),
+      ("noteText", s("NOTE")),
+      ("waitedCount", codec::Json::Number(2.0, Option::None)),
+      ("lines", codec::Json::Array([
+        o([("text", s("等待 station Maple：请将它更新到最新版本并保持在线")), ("of", s("station")), ("station", s("ws1/st2")), ("canUpdate", codec::Json::True), ("name", s("Maple")), ("online", codec::Json::True), ("versionText", s("0.1.14900 → 0.1.15180")), ("canAuto", codec::Json::True)]),
+        o([("text", s("等待 station Cedar：请将它更新到最新版本并保持在线")), ("of", s("station")), ("station", s("ws1/st3")), ("name", s("Cedar")), ("online", codec::Json::False)]),
+      ])),
+    ])
+    let ready = o([("titleText", s("升级安全模式")), ("lines", codec::Json::Array([])), ("askText", s("升级安全模式"))])
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "software.update" || name == "software.auto" {
+          calls.push((name, params))
+          done(Ok(codec::Json::Null))
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            copy.set("upgrade", if left.v > 0 { waiting } else { ready })
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 10 - left.v }
+          }
+          _ => r
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    // (one row: its title, what it brings in a line, how many are left; none of the stations, nor the long note)
+    for said in ["升级安全模式", "升级后不会再分叉，成员角色保持一致", "还有 2 台 station 未升级"] {
+      if !(drawn_whole(t, said)) { panic("return waiting: no " + said + " at " + at) }
+    }
+    for unsaid in ["NOTE", "以下 2 台 station 更新后即可开始升级", "等待 station Maple：请将它更新到最新版本并保持在线"] {
+      if t.find(unsaid) is Some(_) { panic("return waiting: " + unsaid + " on the page at " + at) }
+    }
+    if t.query(.Button, label="升级安全模式").is_some() { panic("return waiting: a button at " + at) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("return waiting: " + at + ": " + faults.join(" | ")) }
+    // (pressed: their dialog)
+    (match tap_words(t, "还有 2 台 station 未升级") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting()) { panic("return waiting: no dialog at " + at) }
+    for said in ["NOTE", "以下 2 台 station 更新后即可开始升级", "Maple", "Cedar", "0.1.14900 → 0.1.15180", "离线", "离线 · 上线后更新，或在其页面移除", "开启自动更新", "全部开启自动更新", "全部更新"] {
+      if !(drawn_whole(t, said)) { panic("return dialog: no " + said + " at " + at) }
+    }
+    let dlg_faults = t.audit()
+    if !(dlg_faults.is_empty()) { panic("return dialog: " + at + ": " + dlg_faults.join(" | ")) }
+    let update = fn(st : String) { ("software.update", o([("station", s(st)), ("id", s("station"))])) }
+    let auto = fn(st : String) { ("software.auto", o([("station", s(st)), ("on", codec::Json::True)])) }
+    // (a row's own: Maple's 更新 and 开启自动更新; Cedar, away, offers neither)
+    t.click(.Button, label="更新")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 1 && calls[0] == update("ws1/st2")) { panic("return dialog: 更新 at " + at) }
+    (match tap_words(t, "开启自动更新") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 2 && calls[1] == auto("ws1/st2")) { panic("return dialog: 开启自动更新 at " + at) }
+    // (its foot's, of each that may: Maple alone)
+    t.click(.Button, label="全部开启自动更新")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 3 && calls[2] == auto("ws1/st2")) { panic("return dialog: 全部开启自动更新 at " + at) }
+    t.click(.Button, label="全部更新")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 4 && calls[3] == update("ws1/st2")) { panic("return dialog: 全部更新 at " + at) }
+    // (every station updated: the dialog closes by itself, the page's button in the row's place)
+    left.v = 0
+    settings::fixture_changed()
+    t.run_for(ui::move_most_ms)
+    if sf::presenting() { panic("return dialog: left open at " + at) }
+    if !(drawn_whole(t, "将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。")) { panic("return ready: no lead after at " + at) }
+    if t.find("还有 2 台 station 未升级") is Some(_) { panic("return ready: the row left at " + at) }
+    sfbase::reset()
+  }
+}
