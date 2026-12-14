@@ -425,6 +425,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
         },on_suspended=fn() -> Unit { remoting.events.end_live(key) })
       }
+      // (a connect's event as the actor takes one: what was kept for chats on their way given back so)
+      let take_inbound = fn(ev : host_connects::ConnectInboundEvent) -> Bool {
+        take_awaited_event(ev, fn(e : host_connects::ConnectInboundEvent) -> Unit { take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, e) }, fn(e : host_connects::ConnectInboundEvent) -> Bool { dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, e) })
+      }
       let active_ids : Map[String, Array[String]] = Map::new()
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -766,7 +770,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldAllOrWait(keys,ch)) => handle_hold_all_or_wait(db,jobs,owner,keys.split("\n"),ch)
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
-              Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys)
+              Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys,take_inbound)
               Some(MoveShown) => {
                 match owner.moves {
                   Some(m) => {
@@ -855,6 +859,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 set_legacy_edits_handover_ready(true)
                 release_active_read_index_handover(data + "/stillfail.db")
                 remoting.start(s)
+                // (chats a connect here waited for that came before a stop cut short what was kept for them: delivered
+                // with the rest below)
+                let _ = arrived_awaited(db, data, awaited_here(db, data), take_inbound)
                 let now_serve = owner.wall_ms(w)
                 expire_next_at = next_expire_archived_at(
                   now_serve,
@@ -867,23 +874,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               // (a pause's end: what the paused connects took before it is in the store now)
               Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => match pausing.get(ev.connect_id) { Some(reply) => { let _ = pausing.remove(ev.connect_id); let _ = reply.send(ev.kind == "drained") }; None => () }
-              Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => {
-                let ack = ev.ack
-                let on_done : Option[(World, Bool) -> Unit] = Some(fn(_w : World, ok : Bool) -> Unit {
-                  slack_stop_send_ack(ack, ok)
-                })
-                let route = maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done)
-                match route {
-                  Handled | ForwardFailed => slack_stop_settle_forward_route(route, ack)
-                  Local => {
-                    let hws = home_workspace(w, data).unwrap_or("")
-                    let ok = apply_slack_stop_in_db(db, owner, ev, hws, fn(sk : String) -> Bool {
-                      stop_session(w, db, owner, sk, remoting.jobs).is_ok()
-                    })
-                    slack_stop_send_ack(ack, ok)
-                  }
-                }
-              }
+              // (a connect moved here whose chats are still on their way: kept for them, in order: connects_awaiting_live.pion)
+              Some(ConnectInbound(ev)) if keep_for_awaited(data, ev) => ()
+              Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
                 if slack_pressed(w, db, data, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
