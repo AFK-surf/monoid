@@ -2,7 +2,7 @@
 // station holds: none walks every thread, entry, session or turn.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cloudConversation, cloudEvictInTx, cloudEvictedThreads, cloudReceipts, cloudRows, transcriptReferencedOutside } from "../src/store/cloud-archive.ts";
+import { cloudConversation, cloudEvictInTx, cloudEvictedThreads, cloudLastEvictAt, cloudReceipts, cloudRows, setCloudLastEvictAt, transcriptReferencedOutside } from "../src/store/cloud-archive.ts";
 import { Store } from "../src/store/store.ts";
 
 const BIG = new Set(["threads", "entries", "letters", "sessions", "turns", "thread_sessions", "runtime_sessions", "opened_chats", "cloud_archives", "deliveries", "pending_cards", "pending_system_cards"]);
@@ -57,6 +57,39 @@ test("a conversation's reads for its cloud archive seek, whatever else the stati
       }
     }
     assert.deepEqual(scans, [], "every read seeks");
+  } finally {
+    store.close();
+  }
+});
+
+test("when a round last let conversations go: one row, read and written by its key", () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    const asked: string[] = [];
+    const seen = new Proxy(db, {
+      get(target, property) {
+        if (property === "prepare") return (sql: string) => { asked.push(sql); return target.prepare(sql); };
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    assert.equal(cloudLastEvictAt(seen), null, "none yet");
+    setCloudLastEvictAt(seen, 5_000);
+    assert.equal(cloudLastEvictAt(seen), 5_000);
+    setCloudLastEvictAt(seen, 9_000);
+    assert.equal(cloudLastEvictAt(seen), 9_000, "written over");
+    assert.equal((db.prepare("SELECT COUNT(*) AS c FROM cloud_evict_cooldown").get() as { c: number }).c, 1, "one row");
+    // (what the reads asked, as they asked it: the schema's own lookup aside, each by the row's key)
+    const reads = [...new Set(asked)].filter((sql) => /^\s*SELECT/i.test(sql) && !sql.includes("sqlite_master"));
+    assert.deepEqual(reads, ["SELECT at FROM cloud_evict_cooldown WHERE id = 1"]);
+    for (const sql of reads) {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => String((r as { detail: string }).detail));
+      assert.ok(plan.length > 0 && plan.every((step) => /USING PRIMARY KEY/.test(step)), `by its key: ${plan.join("; ")}`);
+      assert.ok(plan.every((step) => !/^SCAN /.test(step) && !/TEMP B-TREE/.test(step)), `a seek, never a scan or a sort: ${plan.join("; ")}`);
+    }
+    db.exec("DROP TABLE cloud_evict_cooldown");
+    assert.equal(cloudLastEvictAt(seen), null, "no table: none");
   } finally {
     store.close();
   }

@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS cloud_archives (
 );
 CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);
 CREATE INDEX IF NOT EXISTS cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cloud_archive_objects (
   target_id TEXT NOT NULL,
   key TEXT NOT NULL,
@@ -368,6 +369,21 @@ const THREAD_SIDE_TABLES = ["thread_sessions", "reads", "hidden_chats", "shown_c
 const tableExists = (db: DatabaseSync, table: string): boolean =>
   one(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table) !== undefined;
 
+/// When a round of upkeep last let conversations go (null: none yet, or no table), so a station started again keeps
+/// the time between such rounds (replica/cloud-archive.ts `EVICT_EVERY_MS`): one row, written by the round alone (never
+/// `evictNow`, never undone by a conversation brought back). The Pion station reads and writes the same (station_store
+/// `cloud_archive.pion` `cloud_last_evict_at`, `set_cloud_last_evict_at`).
+export function cloudLastEvictAt(db: DatabaseSync): number | null {
+  if (!tableExists(db, "cloud_evict_cooldown")) return null;
+  const row = db.prepare("SELECT at FROM cloud_evict_cooldown WHERE id = 1").get() as { at: number | bigint } | undefined;
+  return row === undefined ? null : Number(row.at);
+}
+
+/// Inside a write transaction: a round of upkeep let conversations go at `at` (`cloudEvictInTx` `cooldownAt`).
+export function setCloudLastEvictAt(db: DatabaseSync, at: number): void {
+  db.prepare("INSERT INTO cloud_evict_cooldown (id, at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = excluded.at").run(at);
+}
+
 /// One line of the archive's chat package: a row of `t`.
 export type CloudRow = { t: string; r: Record<string, unknown> };
 
@@ -425,8 +441,10 @@ export function cmftBlocksEviction(db: DatabaseSync, anchor: string): boolean {
 /// Inside a write transaction: let conversation `plan` go from the store, after checking it is as it was. Each thread
 /// keeps its last entry and letter (where its log goes on: a message coming to a platform's thread meanwhile is numbered
 /// after them, never over an archived one; and its list shows it as before) and each session its latest turn; the rest
-/// of their entries, letters and turns go. False: it changed, nothing written.
-export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: number): boolean {
+/// of their entries, letters and turns go. A round of upkeep gives its time (`cooldownAt`), kept with the eviction in the
+/// same transaction (`setCloudLastEvictAt`: one kept without the other, a restart would let the next round go early or
+/// hold it back for none); `evictNow` gives none. False: it changed, nothing written.
+export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: number, cooldownAt?: number): boolean {
   const conv = cloudConversation(db, plan.anchor);
   if (conv.blocked !== null) return false;
   if (cmftBlocksEviction(db, plan.anchor)) return false;
@@ -454,6 +472,7 @@ export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: numb
   db.prepare("UPDATE sessions SET cloud_evicted_at = ?2 WHERE key IN (SELECT value FROM json_each(?1))").run(keys, now);
   db.prepare(`UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1
     AND target_id IN (SELECT value FROM json_each(?3))`).run(plan.anchor, now, JSON.stringify(plan.targets));
+  if (cooldownAt !== undefined) setCloudLastEvictAt(db, cooldownAt);
   return true;
 }
 

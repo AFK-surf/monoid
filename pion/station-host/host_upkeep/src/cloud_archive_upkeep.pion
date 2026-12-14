@@ -34,11 +34,12 @@ fn CloudArchive::evict_checked(
   conv : station_store::CloudConversation,
   receipt : station_store::CloudReceipt,
   target : station_replica::NormalizedS3Target,
+  cooldown_at : Option[Int64] = None,
 ) -> Result[Bool, String] {
   if cloud_is_deleting(anchor) { return Ok(false) }
   if catalog_sql(station_store::cmft_needs_local_evidence(db, anchor))? { return Ok(false) }
   self.active_anchor = anchor
-  let res = self.evict_checked_inner(db, anchor, conv, receipt, target)
+  let res = self.evict_checked_inner(db, anchor, conv, receipt, target, cooldown_at)
   self.active_anchor = ""
   res
 }
@@ -50,6 +51,7 @@ fn CloudArchive::evict_checked_inner(
   conv : station_store::CloudConversation,
   receipt : station_store::CloudReceipt,
   target : station_replica::NormalizedS3Target,
+  cooldown_at : Option[Int64],
 ) -> Result[Bool, String] {
   let snap_evicted_threads = match station_store::cloud_evicted_threads(db, conv.threads) { Ok(ts) => ts; Err(e) => return Err(e.message) }
   let snap_evicted_sessions : Array[String] = []
@@ -131,7 +133,7 @@ fn CloudArchive::evict_checked_inner(
     }
     if !still_same || cloud_is_deleting(anchor) { return Ok(false) }
     source.check_read()?
-    match station_store::cloud_evict(db, plan, (self.cfg.now)()) {
+    match station_store::cloud_evict(db, plan, (self.cfg.now)(), cooldown_at=cooldown_at) {
       Ok(v) => Ok(v)
       Err(e) => Err(e.message)
     }
@@ -173,7 +175,8 @@ fn CloudArchive::evict_if_due(self : CloudArchive, db : sql_db::Db, anchor : Str
     Some(at) if now - at < CLOUD_BACK_KEEP_MS => return Ok(false)
     _ => ()
   }
-  self.evict_checked(db, anchor, conv, r, t)
+  // (the round's time kept with the eviction: `upkeep` `last_evict_at`)
+  self.evict_checked(db, anchor, conv, r, t, cooldown_at=Some(now))
 }
 
 /// Restored station receipt discovery across `[origin, ...formerly]` with 10-minute cooldown per `(target, ws, origin)`.
@@ -686,6 +689,11 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   let mut checked = 0
   let mut more = true
   let through = now - CLOUD_SEAL_AFTER_MS
+  // (read once it is read: a read failing ends the round, and the next reads again)
+  if self.cfg.evict_every_ms > 0L && !self.last_evict_loaded {
+    if self.last_evict_at.is_none() { self.last_evict_at = catalog_sql(station_store::cloud_last_evict_at(db))? }
+    self.last_evict_loaded = true
+  }
   // (none let go this round: a round let some go within `evict_every_ms`; a clock set back holds back nothing,
   // cloud-archive.ts `evictHeld`)
   let evict_held = match self.last_evict_at {
@@ -744,6 +752,7 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     }
   }
   // (a round letting none go keeps the next free to)
+  // (the store kept it with each eviction: `evict_if_due`)
   if done.evicted > 0 { self.last_evict_at = Some(now) }
   Ok(done)
 }

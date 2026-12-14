@@ -26,7 +26,7 @@ import { ColdRooms } from "../src/sessions/cold.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { archive, archiveBy, expireArchived, transcriptCopy } from "../src/sessions/lifecycle.ts";
 import { AUTO } from "../src/store/store.ts";
-import { CLOUD_ROWS_PAGE } from "../src/store/cloud-archive.ts";
+import { CLOUD_ROWS_PAGE, setCloudLastEvictAt } from "../src/store/cloud-archive.ts";
 import { targetsMoved } from "../src/replica/backup-config.ts";
 import { takeTranscriptHints } from "../src/read/transcript.ts";
 import { transcriptPathsSoon } from "../src/read/transcript-soon.ts";
@@ -1011,6 +1011,155 @@ test("evictEveryMs 0: every round may let conversations go", async () => {
   await r.close();
 });
 
+/// A station whose store and rounds read one clock (as a station's do), two conversations archived, one let go by a
+/// first `CloudArchive` at `t`; `again` makes another over the same store, as the station started again makes.
+async function restarted(most: { evictEveryMs?: number } = {}) {
+  const timer = testClock();
+  await timer.adjust(1000);
+  const { r, cloudOf, at } = rig({}, timer.clock);
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const first = cloudOf({ most: { seal: 1, evict: 1 } });
+  r.hub.cloudArchive = first;
+  await timer.adjust(16 * DAY_MS);
+  const t = r.store.now();
+  at(t);
+  assert.deepEqual(await first.upkeep(t), { sealed: 1, evicted: 1 }, "the first round lets go at once");
+  assert.equal(r.store.cloudLastEvictAt(), t, "kept");
+  await first.stop();
+  const again = () => {
+    const next = cloudOf({ most: { seal: 1, evict: 1, ...most } });
+    r.hub.cloudArchive = next;
+    return next;
+  };
+  return { r, one, two, t, at, again, first };
+}
+
+test("a station started again keeps the time between rounds letting conversations go: sealing goes on, none let go until it passed", async () => {
+  const { r, one, two, t, at, again } = await restarted();
+  assert.equal(r.store.cloudEvictedSession(one.key), true);
+  const next = again();
+  at(t + 5 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 1, evicted: 0 }, "five minutes after: the other sealed, none let go");
+  assert.equal(receipts(r, two.key).length, 1, "sealed as before");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  at(t + EVICT_EVERY_MS - 1);
+  assert.equal((await next.upkeep(t + EVICT_EVERY_MS - 1)).evicted, 0, "not yet");
+  at(t + EVICT_EVERY_MS);
+  assert.equal((await next.upkeep(t + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("a station started again with its clock set back, or no time between rounds, holds back nothing", async () => {
+  {
+    const { r, two, t, at, again } = await restarted();
+    const next = again();
+    at(t - 1000);
+    assert.deepEqual(await next.upkeep(t - 1000), { sealed: 1, evicted: 1 }, "a clock set back: not held back");
+    assert.equal(r.store.cloudEvictedSession(two.key), true);
+    await r.close();
+  }
+  {
+    const { r, two, t, at, again } = await restarted({ evictEveryMs: 0 });
+    const next = again();
+    at(t + 5 * 60_000);
+    assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 1, evicted: 1 }, "evictEveryMs 0: not held back");
+    assert.equal(r.store.cloudEvictedSession(two.key), true);
+    await r.close();
+  }
+});
+
+test("a station started again keeps the time between rounds though the one let go came back whole since", async () => {
+  const { r, one, two, t, at, again, first } = await restarted();
+  at(t + 60_000);
+  await first.chats([one.thread]);
+  await first.transcripts([one.key]);
+  assert.equal(r.store.cloudEvictedSession(one.key), false, "back on the disk");
+  assert.equal((r.store.db.prepare("SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL").get() as { c: number }).c, 0, "no receipt says any was let go");
+  assert.equal(r.store.cloudLastEvictAt(), t, "the round's time kept");
+  const next = again();
+  at(t + 5 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 1, evicted: 0 }, "five minutes after: the other sealed, none let go");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  at(t + EVICT_EVERY_MS);
+  assert.equal((await next.upkeep(t + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("evictNow keeps no time between rounds: a station started again lets the rest go at once", async () => {
+  const timer = testClock();
+  await timer.adjust(1000);
+  const { r, cloudOf, at } = rig({}, timer.clock);
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const first = cloudOf({ most: { evict: 0 } });
+  r.hub.cloudArchive = first;
+  await timer.adjust(16 * DAY_MS);
+  const t = r.store.now();
+  at(t);
+  assert.deepEqual(await first.upkeep(t), { sealed: 2, evicted: 0 }, "sealed, none let go by the round");
+  assert.equal(await first.evictNow(r.store.conversationOf(one.key)), true, "asked by hand");
+  assert.equal(r.store.cloudLastEvictAt(), null, "no round let any go");
+  await first.stop();
+  const next = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = next;
+  at(t + 5 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 0, evicted: 1 }, "not held back");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("a round's time is kept with its eviction, in one transaction: refused, the conversation stays; evictNow keeps none", async () => {
+  const timer = testClock();
+  await timer.adjust(1000);
+  const { r, cloudOf, at } = rig({}, timer.clock);
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const three = await archivedSession(r, "1700000004.000100");
+  const first = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = first;
+  await timer.adjust(16 * DAY_MS);
+  const t = r.store.now();
+  at(t);
+  r.store.db.exec(`CREATE TRIGGER no_cooldown_in BEFORE INSERT ON cloud_evict_cooldown BEGIN SELECT RAISE(ABORT, 'no cooldown'); END;
+    CREATE TRIGGER no_cooldown_up BEFORE UPDATE ON cloud_evict_cooldown BEGIN SELECT RAISE(ABORT, 'no cooldown'); END;`);
+  assert.deepEqual(await first.upkeep(t), { sealed: 3, evicted: 0 }, "its time refused: none let go");
+  for (const s of [one, two, three]) assert.equal(r.store.cloudEvictedSession(s.key), false, "each still on the disk");
+  assert.equal((r.store.db.prepare("SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL").get() as { c: number }).c, 0, "no receipt says any was let go");
+  assert.equal(await first.evictNow(r.store.conversationOf(one.key)), true, "by hand: no time written, so not refused");
+  assert.equal(r.store.cloudLastEvictAt(), null);
+  r.store.db.exec("DROP TRIGGER no_cooldown_in; DROP TRIGGER no_cooldown_up");
+  at(t + 60_000);
+  assert.deepEqual(await first.upkeep(t + 60_000), { sealed: 0, evicted: 1 }, "let go once it may be kept");
+  assert.equal(r.store.cloudLastEvictAt(), t + 60_000, "kept with it");
+  await first.stop();
+  const next = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = next;
+  at(t + 6 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 6 * 60_000), { sealed: 0, evicted: 0 }, "started again within the time: held");
+  assert.equal([two, three].filter((s) => r.store.cloudEvictedSession(s.key)).length, 1, "one still on the disk");
+  at(t + 60_000 + EVICT_EVERY_MS);
+  assert.equal((await next.upkeep(t + 60_000 + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  for (const s of [two, three]) assert.equal(r.store.cloudEvictedSession(s.key), true);
+  await r.close();
+});
+
+test("a station started again whose first read of the time between rounds fails reads it again in the next round", async () => {
+  const { r, two, t, at, again } = await restarted();
+  r.store.db.exec("DROP TABLE cloud_evict_cooldown; CREATE TABLE cloud_evict_cooldown (id INTEGER PRIMARY KEY)");
+  const next = again();
+  at(t + 5 * 60_000);
+  await assert.rejects(next.upkeep(t + 5 * 60_000), /no such column/, "the round ends");
+  r.store.db.exec("DROP TABLE cloud_evict_cooldown; CREATE TABLE cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID");
+  setCloudLastEvictAt(r.store.db, t);
+  at(t + 6 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 6 * 60_000), { sealed: 1, evicted: 0 }, "read again: none let go");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  await r.close();
+});
+
 test("a restored station with many conversations away and some archives nowhere: every one found in one search, a bucket not searched again soon", async () => {
   const { r, bucket, cloud, cloudOf, at } = rig();
   const one = await archivedSession(r, "1700000000.000100");
@@ -1624,8 +1773,9 @@ test("a station started again goes past conversations whose archive is done and 
   await cloud.chats([sealedOnly.thread]);
   await cloud.transcripts([sealedOnly.key]);
   const next = await archivedSession(r, "1700000004.000100");
-  // A new process: no cursor, one conversation a round to look at.
-  const restarted = cloudOf({ most: { check: 1 } });
+  // A new process: no cursor, one conversation a round to look at (no time between rounds letting conversations go: the
+  // one let go above was this very moment, which a station started again keeps, as the tests of restarted ones say).
+  const restarted = cloudOf({ most: { check: 1, evictEveryMs: 0 } });
   // (it is as old as the rest: sealed, then let go in the same round)
   assert.deepEqual(await restarted.upkeep(later), { sealed: 1, evicted: 1 }, "the conversation to seal, not one done already");
   assert.equal(receipts(r, next.key).length, 1);

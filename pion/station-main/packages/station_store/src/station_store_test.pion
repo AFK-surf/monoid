@@ -327,3 +327,9 @@ test "an attachment transfer uses the same local queue format as the Node statio
   expect(read_upload_transfers("[]").unwrap_or([transfer]).length() == 0, "old queue")
   expect(read_upload_transfers("[[2,\"/first/file\",\"/next/file\"]]").is_err(), "missing owner")
 }
+
+test "the time between rounds letting conversations go is one row, read and written by its key" {
+  expect(CLOUD_ARCHIVE_DDL.contains("CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;"), "made with the archive's tables")
+  expect(CLOUD_LAST_EVICT_AT_SQL == "SELECT at FROM cloud_evict_cooldown WHERE id = 1", "read by its key")
+  expect(CLOUD_SET_LAST_EVICT_AT_SQL.contains("VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = excluded.at"), "written over")
+}
