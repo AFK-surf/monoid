@@ -735,7 +735,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     /pionc run pion\/station-host\/host_devices\/tests\/integration /, /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
   }
-  // The host_mesh unit tests run in station-host-sessions after the mesh contract, on the CAS hub_rig and it filled;
+  // The host_mesh unit tests run in station-host-sessions after the mesh contract, on the CAS it filled;
   // the host_connects unit tests in station-host-upkeep after the host_connects tests built, on the CAS they filled
   // there: neither job compiles more than two things at once.
   const meshUnit = /pionc test --json --package host_mesh pion\/station-host/;
@@ -744,6 +744,15 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   assert.equal(count(sessions, connectsUnit), 0, "host_connects unit tests are not station-host-sessions'");
   const meshAt = sessions.search(/pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/);
   assert.ok(meshAt >= 0 && sessions.search(meshUnit) > meshAt, "host_mesh unit tests run after the mesh contract");
+  // The mesh contract and the host_mesh unit tests take hub_rig's lane once it no longer builds (written after hub_rig's
+  // build and before the host_upkeep contract's lane), not the tail of the vault..devices contracts one after another.
+  const hubRigBuilt = sessions.search(/pionc build pion\/station-host\/tests\/hub_rig /);
+  const upkeepBuilt = sessions.search(/pionc build pion\/station-host\/host_upkeep\/tests\/contract /);
+  for (const [name, at] of [["mesh contract", meshAt], ["host_mesh unit tests", sessions.search(meshUnit)]] as const) {
+    assert.ok(hubRigBuilt >= 0 && at > hubRigBuilt && at < upkeepBuilt, `${name} in hub_rig's lane`);
+  }
+  const devicesAt = sessions.search(/pionc run pion\/station-host\/host_devices\/tests\/integration /);
+  assert.ok(devicesAt > upkeepBuilt, "the vault..devices contracts stay in the host_upkeep contract's lane");
   const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
   assert.ok(hcBuilt >= 0 && upkeep.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
   assert.match(sessions, /archive-rs:linux-x64/);
