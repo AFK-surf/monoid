@@ -41,11 +41,12 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
       // `stations_listed`'s core order used by `place_route_first` and `place_reads`.
       let raw = stations_listed(src, w)
-      let here_st = collections::arr_filter(raw, fn(st) { settings::is_this_machine(Some(st)) })
+      let here_id = settings::this_machine_id()
+      let here_st = collections::arr_filter(raw, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
       let listed = if here_st.length() == 0 {
         raw
       } else {
-        collections::arr_concat(here_st, collections::arr_filter(raw, fn(st) { !settings::is_this_machine(Some(st)) }))
+        collections::arr_concat(here_st, collections::arr_filter(raw, fn(st) { !settings::is_this_machine_of(Some(st), here_id) }))
       }
       let rigs = settings::rigs_listed(core, here())
       if listed.length() > 0 || rigs.length() > 0 {
@@ -63,7 +64,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         _ => ()
       }
       for st in listed {
-        let prefix = if settings::is_this_machine(Some(st)) { "m/" } else { "s/" }
+        let prefix = if settings::is_this_machine_of(Some(st), here_id) { "m/" } else { "s/" }
         out.push(PlaceLine::{ key: prefix + settings::text(Some(st), "station"), data: Some(st) })
       }
       if rigs.length() > 0 {

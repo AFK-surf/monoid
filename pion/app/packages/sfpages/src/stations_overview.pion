@@ -123,8 +123,9 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   let stations_now : signals::Computed[Option[Array[codec::Json]]] = signals::computed(fn(_) {
     match topic().value {
       Some(codec::Json::Array(a)) => {
-        let local_st = collections::arr_filter(a, fn(st) { settings::is_this_machine(Some(st)) })
-        Some(if local_st.length() == 0 { a } else { collections::arr_concat(local_st, collections::arr_filter(a, fn(st) { !settings::is_this_machine(Some(st)) })) })
+        let here_id = settings::this_machine_id()
+        let local_st = collections::arr_filter(a, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
+        Some(if local_st.length() == 0 { a } else { collections::arr_concat(local_st, collections::arr_filter(a, fn(st) { !settings::is_this_machine_of(Some(st), here_id) })) })
       }
       _ => Option::None
     }

@@ -376,6 +376,9 @@ jobs:
             (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
             "$RUNNER_TEMP/station_home_test"
+            # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
+            "$RUNNER_TEMP/station_snap_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
             "$RUNNER_TEMP/station_with_app_test"
           ) &
@@ -3146,6 +3149,9 @@ jobs:
             "$RUNNER_TEMP/stillfail_reports_win_test.exe"
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
             "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            # what local_station says, kept and looked at on a thread of its own (Win32's threads and SRW lock)
+            clang -O2 -Wall -Wextra -Werror -Ipion/app/native pion/app/native/station_snap_test.c -o "$RUNNER_TEMP/station_snap_test.exe"
+            "$RUNNER_TEMP/station_snap_test.exe"
             # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
             clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native \
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"

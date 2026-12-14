@@ -4223,6 +4223,10 @@ let workspace_stations_known : collections::OrderedMap[String, Int] = collection
 // origin: model.mbt:806:5:39:58
 pub let machine_here : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
+// model.pion this_machine: the host's words last asked while none was known, and the station they said ("" none)
+// monoid-process-global: what the host says of this machine's station is the process's, the same in every window
+let machine_said : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
+
 // origin: notices.mbt:58:5:41:53
 pub let notice_host : signals::Ref[NoticeHost] = signals::ref_new(host_notices())
 
@@ -5489,6 +5493,9 @@ let init_app_frame : Unit = {
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
   ui::on_message("native:watch.state", fn(json, _) { live_watch_said(json) })
+  // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
+  // own and posts only a change): what it says now heard, so every page that shows it reads it anew
+  ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
 }
 
 // origin: source_owner.mbt:32:1:61:73
