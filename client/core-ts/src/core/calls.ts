@@ -505,6 +505,7 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "screens",
   "os_major",
   "low_power",
+  "thermal_status",
   "gpu_stage_frames",
   "gpu_stage_every",
   "gpu_main_ms",
