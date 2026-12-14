@@ -142,10 +142,14 @@ test "comma-usage: a build of one station's spending takes away its usage rows n
 test "comma-usage: this station's spending is said beside what moved, and again by the next telling when not taken" {
   debug_assert(comma_tells(us_json("{\"threads\":[],\"sessions\":[]}"), true), "spending alone is told")
   debug_assert(!comma_tells(us_json("{\"threads\":[],\"sessions\":[]}"), false), "nothing moved, nothing spent: not told")
-  debug_assert(notify_told_usage(true, false, 1, 0), "spent since the last")
-  debug_assert(notify_told_usage(false, true, 3, 1), "the last said it and was not taken: said again")
-  debug_assert(!notify_told_usage(false, true, 3, 2), "the last said it and every station took it")
-  debug_assert(!notify_told_usage(false, false, 3, 1), "nothing spent")
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  nt_is(nt_tell(tr, cur, [3], true, Some(["p1"]), []), ["p1=[3]+u"], "spent since the last: said beside what moved")
+  // (refused and taken over before its tries were spent: said again with the next)
+  notify_round(tr, ["ws"], nt_deltas([], true), cur, cur.fetch_add(1) + 1, [1L], fn(_ws : String) -> Option[Array[String]] { Some(["p1"]) }, notify_message,
+    fn(_t : Array[NotifyTarget]) -> Array[Bool] { let _ = cur.fetch_add(1); [false] }, fn(_ms : Int64) -> Bool { true })
+  nt_is(nt_tell(tr, cur, [4], false, Some(["p1"]), []), ["p1=[4]+u"], "the last said it and was not taken: said again")
+  nt_is(nt_tell(tr, cur, [5], false, Some(["p1"]), []), ["p1=[5]"], "the last said it and every station took it")
 }
 
 test "comma-usage: this station's spending does not begin again the whole build's tries spent on a station not answering" {
@@ -166,19 +170,15 @@ test "comma-usage: this station's spending does not begin again the whole build'
 }
 
 test "comma-usage: a telling of spending alone whose tries were spent is said again as spending, never any chat" {
-  let mk = fn(ts : Array[Int]) -> ChatsMoved {
-    let m = ChatsMoved::new()
-    for t in ts { m.threads.set(t.to_string(), base_codec::json_int(t)) }
-    m
-  }
-  let a = notify_told_keys(mk([5]), mk([]), 2, 0, 1)
-  debug_assert(!a.whole && a.threads.length() == 1 && a.threads.get("5") is Some(_), "what moved since alone")
-  debug_assert(notify_told_usage(false, true, 2, 0), "and its spending")
-  let b = notify_told_keys(mk([7]), mk([6]), 2, 0, 1)
-  debug_assert(b.whole, "one that said a chat: any chat")
-  let s = ChatsMoved::new()
-  s.sessions.set("k", true)
-  debug_assert(notify_told_keys(mk([7]), s, 2, 0, 1).whole, "one that said a session: any chat")
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  let _ = nt_tell(tr, cur, [], true, Some(["p1"]), ["p1"])
+  nt_is(nt_tell(tr, cur, [5], false, Some(["p1"]), []), ["p1=[5]+u"], "what moved since alone, and its spending")
+  let _ = nt_tell(tr, cur, [6], true, Some(["p1"]), ["p1"])
+  nt_is(nt_tell(tr, cur, [7], false, Some(["p1"]), []), ["p1=any+u"], "one that said a chat: any chat")
+  let s = nt_told([], false)
+  s.moved.sessions.set("k", true)
+  debug_assert(s.spent().moved.whole, "one that said a session: any chat")
 }
 
 test "comma pool: saturation restores scope without using a remote retry" {

@@ -168,10 +168,9 @@ struct IndexBuild {
   gate : Option[(Channel[Bool], Channel[Bool])]
 }
 
+// A telling to wake the `notices` worker for (what it tells is in the keeper's `NotifyMailbox`, comma_notify.pion).
 struct IndexNotice {
   gen : Int
-  here : String
-  told : ImmArray[(String, String)]
 }
 
 struct IndexKeeper {
@@ -187,17 +186,15 @@ struct IndexKeeper {
   stopping : AtomicInt
   // What each workspace's other stations are told of this station's reads (`Active`).
   active : Map[String, String]
-  // What moved here and is not told the other stations yet (`whole`: any chat); what the last telling said, and the
-  // telling all of whose stations took it (`notify_took`) or whose tries were spent (`notify_spent`, its generation).
+  // What moved here and is not told the other stations yet (`whole`: any chat); what a telling did not get taken is
+  // kept by the `notices` worker, for each station that did not take it (comma_notify.pion).
   mut notify_moved : ChatsMoved
-  mut notify_last : ChatsMoved
-  notify_took : AtomicInt
-  notify_spent : AtomicInt
   // This station's spending: told a minute after it changed (`notify_usage_at`), with what moved by then; whether the
-  // telling under way says it (`notify_usage`) and the last one did (`notify_last_usage`).
+  // next telling says it (`notify_usage`).
   mut notify_usage_at : Int64
   mut notify_usage : Bool
-  mut notify_last_usage : Bool
+  // What the keeper hands the `notices` worker.
+  mailbox : Mutex[NotifyMailbox]
   mut reads : Option[sql_db::Db]
   busy_ms : Int
   build_gate : Option[(Channel[Bool], Channel[Bool])]
@@ -831,171 +828,6 @@ fn IndexKeeper::due(self : IndexKeeper, now : Int64) -> Int64 {
   next
 }
 
-// Whether every station took it (false: its tries spent, or a newer telling stopped it).
-fn notify_peers_retry_loop(
-  current : AtomicInt,
-  gen : Int,
-  retry_ms : Array[Int64],
-  lookup_roster : () -> Option[Array[String]],
-  send_peer : (String) -> Bool,
-  sleep_delay : (Int64) -> Unit,
-) -> Bool {
-  // (None: the roster not read; told again with a backoff, its stations read again then: peer.ts `scheduleRetry`)
-  let mut targets : Option[Array[String]] = None
-  let mut attempt = 0
-  while current.load() == gen {
-    let asked : Option[Array[String]] = match targets {
-      Some(t) => Some(t)
-      None => lookup_roster()
-    }
-    let failed : Option[Array[String]] = match asked {
-      Some(ids) => {
-        let f : Array[String] = []
-        for id in ids { if current.load() == gen && !send_peer(id) { f.push(id) } }
-        if f.length() == 0 { return current.load() == gen }
-        Some(f)
-      }
-      None => None
-    }
-    if attempt >= retry_ms.length() { return false }
-    sleep_delay(retry_ms[attempt])
-    attempt = attempt + 1
-    targets = failed
-  }
-  false
-}
-
-// Whether a `comma.changed` of these keys (`comma_told_keys`'s) is told at all: something of the workspace moved, or
-// there are reads to tell (module.ts `changedFor`).
-fn comma_tells(keys : base_codec::Json, active : Bool) -> Bool {
-  let n = match (prop(keys, "threads"), prop(keys, "sessions")) { (Arr(a), Arr(b)) => a.length() + b.length(); _ => 1 }
-  n > 0 || active
-}
-
-// What a `comma.changed` to `ws`'s stations says moved here (peer.ts `peerChangeNotifier`, module.ts `keysOf`): the
-// chats and sessions of that workspace alone (one gone is said wherever it was); None: any chat (`whole`, or more
-// than MOVED_MOST).
-fn comma_told_keys(db : Option[sql_db::Db], ws : String, home : String, keys : ChatsMoved) -> Option[base_codec::Json] {
-  if keys.whole || keys.threads.length() + keys.sessions.length() > MOVED_MOST { return None }
-  let threads : Array[base_codec::Json] = []
-  for k in keys.threads.keys() { threads.push(base_codec::json_str(k)) }
-  let sessions : Array[base_codec::Json] = []
-  for k in keys.sessions.keys() { sessions.push(base_codec::json_str(k)) }
-  let d = match db { Some(d) => d; None => return None }
-  let t_out : Array[base_codec::Json] = []
-  let s_out : Array[base_codec::Json] = []
-  let t_ok = d.each_row(
-    "SELECT CAST(value AS INTEGER) FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = CAST(value AS INTEGER)) OR EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = CAST(value AS INTEGER) AND COALESCE(s.ws, ?2) = ?3) ORDER BY 1",
-    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads))), base_codec::json_str(home), base_codec::json_str(ws)],
-    fn(cur : sql_db::RowCursor) -> Unit { t_out.push(cur.json(0)) },
-  )
-  let s_ok = d.each_row(
-    "SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key = value) OR EXISTS (SELECT 1 FROM sessions s WHERE s.key = value AND COALESCE(s.ws, ?2) = ?3) ORDER BY 1",
-    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(sessions))), base_codec::json_str(home), base_codec::json_str(ws)],
-    fn(cur : sql_db::RowCursor) -> Unit { s_out.push(cur.json(0)) },
-  )
-  if t_ok is Err(_) || s_ok is Err(_) { return None }
-  Some(base_codec::json_obj([("threads", base_codec::json_arr(t_out)), ("sessions", base_codec::json_arr(s_out))]))
-}
-
-// A second after a chat here moved or was read: each workspace's other stations told (`peerChangeNotifier`), those that
-// did not take it told again with a backoff; a newer telling stops an older one.
-// What telling `gen` says: what moved since the last, and what that one said when not every station took it (still
-// in flight when this one took over, or failed); its tries spent, any chat when it said chats (peer.ts `trying`,
-// `scheduleRetry`).
-fn notify_told_keys(moved : ChatsMoved, last : ChatsMoved, gen : Int, took : Int, spent : Int) -> ChatsMoved {
-  if gen > 1 && took != gen - 1 {
-    moved.merge(last)
-    // (one that said only spending: its spending alone, never any chat)
-    if spent == gen - 1 && (last.whole || last.threads.length() > 0 || last.sessions.length() > 0) { moved.take_whole() }
-  }
-  moved
-}
-
-// Whether telling `gen` says this station's spending: it changed since the last telling, or the last said it and not
-// every station took it (peer.ts `trying`, `scheduleRetry`).
-fn notify_told_usage(usage : Bool, last : Bool, gen : Int, took : Int) -> Bool {
-  usage || (last && gen > 1 && took != gen - 1)
-}
-
-fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
-  if self.plane is None { return }
-  let gen = self.notify_gen.fetch_add(1) + 1
-  // What moved since the last telling, and what that one said when not every station took it (its tries spent: any
-  // chat, so those read this station whole).
-  let keys = notify_told_keys(self.notify_moved, self.notify_last, gen, self.notify_took.load(), self.notify_spent.load())
-  let usage = notify_told_usage(self.notify_usage, self.notify_last_usage, gen, self.notify_took.load())
-  self.notify_moved = ChatsMoved::new()
-  self.notify_last = keys
-  self.notify_usage = false
-  self.notify_last_usage = usage
-  let tells : Array[(String, String)] = []
-  let cloud = cloud_of(self.data)
-  let wss : Array[String] = []
-  match field(cloud, "workspace") { "" => (); h => wss.push(h) }
-  for ws in joined_workspaces(self.data) { if !wss.contains(ws) { wss.push(ws) } }
-  for ws in wss {
-    if !full_member(cloud, Some(ws)) { continue }
-    let fields = [("method", base_codec::json_str("comma.changed")), ("workspace", base_codec::json_str(ws))]
-    match self.active.get(ws) { Some(a) => match base_codec::json_parse(a) { Ok(j) => fields.push(("active", j)); Err(_) => () }; None => () }
-    if self.reads is None { self.reads = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => Some(d); Err(_) => None } }
-    match comma_told_keys(self.reads, ws, field(cloud, "workspace"), keys) {
-      Some(k) => {
-        // (none of what moved is this workspace's, nothing spent and no read to tell: its stations are told nothing)
-        if !comma_tells(k, usage || self.active.get(ws) is Some(_)) { continue }
-        fields.push(("threads", prop(k, "threads")))
-        fields.push(("sessions", prop(k, "sessions")))
-      }
-      None => ()
-    }
-    // (spending said beside keys, empty when none of its chats moved: a station from before `usage` reads nothing)
-    if usage { fields.push(("usage", base_codec::json_bool(true))) }
-    tells.push((ws, base_codec::json_stringify(base_codec::json_obj(fields))))
-  }
-  let here = field(cloud, "station")
-  let told = tells.to_imm()
-  // The new telling already includes the unacknowledged keys and usage.
-  match self.notices {
-    Some(pool) => { let _ = pool.submit(IndexNotice::{gen, here, told}, key=Some("notice")) }
-    None => ()
-  }
-}
-
-fn index_notice(w : World, p : host_mesh::PlaneInbox, notice : IndexNotice, current : AtomicInt, took : AtomicInt, spent : AtomicInt, stop : host_runtime::CancelToken) -> Unit {
-  let gen = notice.gen
-  if current.load() != gen || host_runtime::cancelled(stop) { return }
-  let here = notice.here
-  let told = notice.told
-  let mut all_took = true
-  for t in told {
-    let (ws, said) = t
-    let msg = match base_codec::json_parse(said) { Ok(j) => j; Err(_) => continue }
-    let ok = notify_peers_retry_loop(
-      current,
-      gen,
-      PEER_CHANGE_RETRY_MS,
-      fn() -> Option[Array[String]] {
-        let queue = host_mesh::ReplyQueue::new(1)
-        let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
-        match queue.recv_timeout(5000L) {
-          Ok(Some(r)) => match r.result {
-            Ok(a) => { let ids : Array[String] = []; match prop(a.json(), "stations") { Arr(sts) => { for st in sts { let id = field(st, "id"); if id != "" && id != here { ids.push(id) } } }; _ => () }; Some(ids) }
-            Err(_) => None
-          }
-          _ => None
-        }
-      },
-      fn(id : String) -> Bool { p.ask_cancel(stop, Some(ws), id, msg, None).is_ok() },
-      fn(delay : Int64) -> Unit {
-        let until = clock_now_ms(w) + delay // timer: retry failed peer comma change with backoff
-        while current.load() == gen && clock_now_ms(w) < until { sleep_ms(w, 100) }
-      },
-    )
-    if !ok { all_took = false }
-  }
-  if current.load() == gen { if all_took { took.store(gen) } else { spent.store(gen) } }
-}
-
 // What each workspace's other stations are told of this station's reads, as `by` says it now; when they are told next.
 fn take_active(active : Map[String, String], by : String, notify_at : Int64, now : Int64) -> Int64 {
   active.clear()
@@ -1007,8 +839,7 @@ fn take_active(active : Map[String, String], by : String, notify_at : Int64, now
 pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None) -> Unit {
   let stopping = AtomicInt::new(0)
   let current = AtomicInt::new(0)
-  let took = AtomicInt::new(0)
-  let spent = AtomicInt::new(-1)
+  let mailbox : Mutex[NotifyMailbox] = Mutex::new(NotifyMailbox::new())
   let readers : Array[host_runtime::WorkerPool[IndexPeerRead]] = []
   if plane.is_some() { for _ in 0..<2 { readers.push(index_peer_pool(s)) } }
   // Two builders, one running and one waiting build per builder. All further
@@ -1024,14 +855,16 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   let notices = match plane {
     Some(p) => Some(host_runtime::WorkerPool::start(s, 1, 1,
       fn(_i : Int) -> (IndexNotice, host_runtime::CancelToken) -> Unit {
+        // (the one worker's own: what each station did not take)
+        let tracker = PeerNotifyTracker::new()
         fn(job : IndexNotice, stop : host_runtime::CancelToken) -> Unit {
-          index_notice(w, p, job, current, took, spent, stop)
+          index_notice(w, p, job, current, mailbox, tracker, stop)
         }
       },
     ))
     None => None
   }
-  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_last: ChatsMoved::new(), notify_took: took, notify_spent: spent, notify_usage_at: 0L, notify_usage: false, notify_last_usage: false, reads: None, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
   // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
