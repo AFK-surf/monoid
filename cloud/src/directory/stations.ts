@@ -355,14 +355,21 @@ export class DirectoryStations {
     return this.#host.view(sub, workspace);
   }
 
-  /** Takes a station out of this workspace only; it stays in the others it is in. A rig: its person may too. */
-  async removeStation(sub: string, workspace: string, station: string): Promise<void> {
+  /**
+   * Takes a station out of this workspace only; it stays in the others it is in. A rig: its person may too. `gone`: a
+   * managed station whose sandbox its provider already deleted (directory/l4es.ts `deleted`), let go whatever the lock
+   * says (it can never come back to say otherwise).
+   */
+  async removeStation(sub: string, workspace: string, station: string, gone = false): Promise<void> {
     const mine = this.#db.role(sub, workspace);
     const row = this.#db.one("SELECT rig, enrolled_by FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
     if (!MANAGERS.includes(mine) && !(row?.rig === 1 && row.enrolled_by === sub)) fail(403, "forbidden");
     const was = this.#db.memberships(station);
     const home = was[0];
     if (!row) return;
+    // (a whole station a linear lock on holds is taken out of it first, by a manager's device there: else the cloud's
+    // list would part from the lock's; a rig is no station of the lock)
+    if (!gone && row.rig !== 1 && this.#host.lockStations(workspace)?.has(station)) fail(409, "lock_station_required");
     const shared = was.length > 1;
     this.#db.run("DELETE FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
     const now = this.#db.memberships(station);

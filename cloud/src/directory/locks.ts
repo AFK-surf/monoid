@@ -8,6 +8,9 @@ import { PUSH_COLUMNS, pushRegistration } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
 
+/** What the kept chain's fold says of its stations and members' roles (`#lockState`). */
+type LockFolded = { stations: Set<string>; members: Map<string, Role> };
+
 /** The kept chain's last entry (`lockAllowsStation`: its kind and hash in one read, by the primary key backwards). */
 export const LOCK_LAST_SQL = "SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1";
 
@@ -82,7 +85,7 @@ export class DirectoryLocks {
    * it: entries kept before the cloud checked them (until 2026-10-29), which every station refused, and every entry
    * after them with them (a workspace's new devices turned away for days). Its stations and members are told.
    */
-  #lockState(workspace: string): LockStations | null {
+  #lockState(workspace: string): LockFolded | null {
     let state: LockState | null = null;
     try {
       for (const r of this.#db.rows("SELECT seq, entry FROM lock_entries WHERE workspace = ? ORDER BY seq", workspace)) {
@@ -103,7 +106,7 @@ export class DirectoryLocks {
           break;
         }
       }
-      return state === null ? null : { stations: state.stations };
+      return state === null ? null : { stations: new Set(state.stations.keys()), members: new Map([...state.members].map(([sub, m]) => [sub, m.role as Role])) };
     } finally {
       if (state !== null) releaseLock(state);
     }
@@ -111,6 +114,7 @@ export class DirectoryLocks {
 
   #cutLock(workspace: string, seq: SqlStorageValue, error: Error): void {
     this.#db.run("DELETE FROM lock_entries WHERE workspace = ? AND seq >= ?", workspace, seq);
+    this.#lockFolded.delete(workspace);
     console.warn(`lock: ${workspace}'s kept lock cut back before entry ${String(seq)}, which no station takes: ${error.message}`);
     // Not from inside what is being told (a state frame reads the head).
     queueMicrotask(() => this.#host.changed(workspace, false, [], "lock"));
@@ -158,8 +162,31 @@ export class DirectoryLocks {
     return last !== undefined && (JSON.parse(last.entry as string) as LockEntry).kind !== "disable";
   }
 
-  /** The stations the kept chain holds, by the head it was read at (`lockAllowsStation`). */
-  #lockStations = new Map<string, { hash: string; stations: Set<string> }>();
+  /** The stations and members' roles the kept chain holds, by the head it was read at (`#linearFold`). */
+  #lockFolded = new Map<string, { hash: string } & LockFolded>();
+
+  /**
+   * What a linear lock on now holds (its stations, its members' roles as signed there, `pending:<email>` among them),
+   * by its head; null where none is on (none kept, turned off) or the chain moved to its people's logs, which the
+   * cloud does not read (`"moved"`). Folded once a head (`#lockFolded`).
+   */
+  #linearFold(workspace: string): LockFolded | "moved" | null {
+    // (`locked`, `moved` and `lockHead` each read the same last entry: read once, as each would)
+    this.#lockChecked(workspace);
+    const head = this.#db.one(LOCK_LAST_SQL, workspace);
+    if (!head) return null;
+    const kind = (JSON.parse(head.entry as string) as LockEntry).kind;
+    if (kind === "disable") return null;
+    if (kind === "moved") return "moved";
+    const hash = head.hash as string;
+    let kept = this.#lockFolded.get(workspace);
+    if (kept?.hash !== hash) {
+      const state = this.#lockState(workspace);
+      kept = { hash, stations: state?.stations ?? new Set(), members: state?.members ?? new Map() };
+      this.#lockFolded.set(workspace, kept);
+    }
+    return kept;
+  }
 
   /**
    * Whether the workspace's lock lets station `station` in, as a station of it takes the lock: any where none is on;
@@ -167,21 +194,27 @@ export class DirectoryLocks {
    * read (a station's membership token names no such workspace: grants.ts `membershipFrame`).
    */
   lockAllowsStation(workspace: string, station: string): boolean {
-    // (`locked`, `moved` and `lockHead` each read the same last entry: read once, as each would)
-    this.#lockChecked(workspace);
-    const head = this.#db.one(LOCK_LAST_SQL, workspace);
-    if (!head) return true;
-    const kind = (JSON.parse(head.entry as string) as LockEntry).kind;
-    if (kind === "disable") return true;
-    if (kind === "moved") return false;
-    const hash = head.hash as string;
-    let kept = this.#lockStations.get(workspace);
-    if (kept?.hash !== hash) {
-      const state = this.#lockState(workspace);
-      kept = { hash, stations: new Set(state === null ? [] : state.stations.keys()) };
-      this.#lockStations.set(workspace, kept);
-    }
-    return kept.stations.has(station);
+    const kept = this.#linearFold(workspace);
+    return kept === null || (kept !== "moved" && kept.stations.has(station));
+  }
+
+  /** `#linearFold` where it is a linear lock on now. */
+  #linear(workspace: string): LockFolded | null {
+    const kept = this.#linearFold(workspace);
+    return kept === "moved" ? null : kept;
+  }
+
+  /**
+   * The members' roles a linear lock on now signs (`pending:<email>` for one added who has not signed in), so the
+   * cloud's roster never parts from it (directory/members.ts): null where none is on or the chain moved.
+   */
+  lockMembers(workspace: string): Map<string, Role> | null {
+    return this.#linear(workspace)?.members ?? null;
+  }
+
+  /** The stations a linear lock on now holds (directory/stations.ts `removeStation`): null where none is on or moved. */
+  lockStations(workspace: string): Set<string> | null {
+    return this.#linear(workspace)?.stations ?? null;
   }
 
   /** Whether a workspace's chain moved to its people's logs (`moved {root}`, its last entry for good): whether it is on
@@ -233,6 +266,7 @@ export class DirectoryLocks {
           const genesisHash = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace)?.hash;
           if (typeof genesisHash === "string") this.#db.run("INSERT OR IGNORE INTO lock_turned_off (workspace, genesis, seq, entry) SELECT workspace, ?, seq, entry FROM lock_entries WHERE workspace = ?", genesisHash, workspace);
           this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+          this.#lockFolded.delete(workspace);
         }
         for (const { e, hash } of adding) {
           this.#db.run("INSERT INTO lock_entries (workspace, seq, hash, entry) VALUES (?, ?, ?, ?)", workspace, e.seq, hash, JSON.stringify(e));
@@ -430,6 +464,7 @@ export class DirectoryLocks {
         }
       }
       this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+      this.#lockFolded.delete(workspace);
     });
     if (mismatch) return conflict();
     // Tell lock-only: `appendLockInternal` updates no `told` row, so a full view diff sees `lock: null` against a stale

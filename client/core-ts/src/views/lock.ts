@@ -836,6 +836,7 @@ export function install(inner: Inner): void {
   hooks.enrolled = enrolled;
   hooks.roster = roster;
   hooks.added = added;
+  hooks.rosterGate = rosterGate;
   hooks.lockRefused = refused;
   hooks.lockWaiting = waiting;
   hooks.lockRequests = newcomersRead;
@@ -4947,7 +4948,8 @@ function signerRole(inner: Inner, sub: string, entries: Entry[]): string | null 
 
 /// The workspace's lock, read again for ASKED_MS at most (`within`, the call's) and what is held here taken past that,
 /// where this device signs it for an owner or an admin of it; null otherwise (a web page, one not let in, no lock or
-/// one turned off): the cloud's word is all there is there, as before.
+/// one turned off): the cloud's word alone then, only where the workspace is known out of safe mode
+/// (`rosterChangeRefused`), else the call is refused.
 function managed(inner: Inner, sub: string, ws: string, within: Asked): Effect.Effect<{ entries: Entry[]; role: string } | null> {
   return Effect.gen(function* () {
     if (inner.provider.kind !== "stillfail" || inner.workspaces.owner(ws) !== sub) return null;
@@ -4968,23 +4970,40 @@ function managed(inner: Inner, sub: string, ws: string, within: Asked): Effect.E
 /// the lock still says; an admin made a member there would still sign as an admin. A role given to someone the lock
 /// has not heard of yet (their first device not approved) puts them in it with that role: else the lock made them a
 /// member as their device was approved, whatever they had been given (2026-11-11: made an owner, they were one in the
-/// cloud alone). Where this device signs nothing there, the cloud's word is all there is, as before; once the lock is
-/// to say it, a failure here is the call's, and the cloud is not asked. One ASKED_MS on the stations alone, the lock's
+/// cloud alone). Where this device signs nothing there, the cloud alone only out of safe mode (`rosterChangeRefused`);
+/// in it, refused here (`lock_not_signer`), nothing sent, as the cloud refuses a roster parting from the lock's
+/// (cloud/src/directory/members.ts), but for a member leaving. Once the lock is to say it, a failure here is the call's,
+/// and the cloud is not asked. One ASKED_MS on the stations alone, the lock's
 /// cloud asked too past it (see `ASKED_MS`).
 export function roster(inner: Inner, sub: string, ws: string, what: Roster): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
+    // (a member leaving, or a rig taken out (its person's, never a station of the lock: cloud/src/directory/stations.ts
+    // holds a whole one to it), goes to the cloud as it is where this device signs nothing for them: nobody is held in a
+    // workspace for want of a trusted device, pion/client-core cc_calls_ops.pion `call_cloud_op`)
+    const leaving = "gone" in what && what.member === sub;
+    if ("station" in what && rigIn(inner, ws, what.station)) return null;
+    // Where the chain moved (held so before, or found so by the read `managed` makes): said in the person's own log.
+    const runMoved = (): Effect.Effect<unknown, CoreError> => Effect.suspend(() => {
+      const force = inForceOf(inner, ws);
+      if (force.said === "off") return !reopenedIn(inner, ws) || leaving ? Effect.succeed(null) : Effect.fail(notTrustedHere());
+      if (leaving && (!saysHere(inner, sub) || !MANAGES.has(force.f.members.get(sub)?.role ?? ""))) return Effect.succeed(null);
+      return rosterMoved(inner, sub, ws, what);
+    });
     if (movedHere(inner, ws)) {
-      if (inForceOf(inner, ws).said === "off") return null;
+      if (inForceOf(inner, ws).said === "off" && !reopenedIn(inner, ws)) return null;
       const within = asked(inner);
       if (lockToRead(inner, ws)) yield* within.wait(Effect.ignore(read(inner, ws), { log: "Unhandled", message: "lock read before a roster change" }));
-      if (movedHere(inner, ws)) {
-        if (inForceOf(inner, ws).said === "off") return null;
-        return yield* rosterMoved(inner, sub, ws, what);
-      }
+      if (movedHere(inner, ws)) return yield* runMoved();
     }
     const within = asked(inner);
     const m = yield* managed(inner, sub, ws, within);
-    if (m === null) return null;
+    if (m === null) {
+      // (a chain not held here before the read: moved, it is said as above)
+      if (movedHere(inner, ws)) return yield* runMoved();
+      // Where this device signs nothing there, the cloud alone only out of safe mode; else refused here, never sent
+      // bare (the cloud would refuse it too: cloud/src/directory/members.ts `lock_role_required`).
+      return leaving || !rosterChangeRefused(inner, sub, ws) ? null : yield* Effect.fail(notSigner());
+    }
     const f = fold(m.entries);
     const lock = new Lock(inner, ws, sub, null, { within, read: true });
     // (the person asked first, as where the chain moved, `rosterMoved`: an unlocked stolen phone changes no roster)
@@ -5007,6 +5026,57 @@ export function roster(inner: Inner, sub: string, ws: string, what: Roster): Eff
     if (email === null) return null;
     yield* askLinear(inner, ws, member !== undefined ? "setRole" : "addMember", "member", { sub: what.member, email }, roleText(what.role));
     return yield* lock.append("member", { sub: what.member, email, role: what.role });
+  });
+}
+
+const MANAGES = new Set(["owner", "admin"]);
+
+/// Whether `station` is one of the workspace's rigs as its view lists them (a tasks-only machine, its person's).
+const rigIn = (inner: Inner, ws: string, station: string): boolean => arr(get(view(inner, ws), "rigs")).some((r) => r?.id === station);
+const notSigner = (): CoreError => new CoreError("lock_not_signer", t("core-misc.lock.notSigner"), 403);
+
+/// Whether a roster change of `ws` as account `sub` cannot go to the cloud alone (pion/client-core cc_calls_ops.pion
+/// `roster_change_refused`, 1:1): unless it is the workspace's own account's and the workspace is known out of safe
+/// mode, failing closed. Out of safe mode: the lock held here (when one is) turned off, else none held and the
+/// cloud's whole view (`members` listed) not saying `locked`. A control plane that keeps no lock (Comma) refuses none.
+export function rosterChangeRefused(inner: Inner, sub: string, ws: string): boolean {
+  if (inner.provider.kind !== "stillfail") return false;
+  if (ws === "" || inner.workspaces.owner(ws) !== sub) return true;
+  const h = held(inner, ws);
+  if (h?.head) {
+    try {
+      return !fold(h.entries).disabled;
+    } catch {
+      return true;
+    }
+  }
+  // (a record kept that cannot be read, or entries kept with no head: never taken as none)
+  const raw = inner.data.record("lock", ws);
+  if ((h === null && raw !== undefined && raw !== null) || (h !== null && h.entries.length > 0)) return true;
+  const v = view(inner, ws);
+  return !Array.isArray(get(v, "members")) || (get(v, "locked") !== undefined && get(v, "locked") !== false);
+}
+
+/// Before people are added to `ws` or a station enrolled there (`workspace.addMembers`, `workspace.enroll`, a
+/// provisioning key; `execute.ts`), whether this device may: out of safe mode, anyone the cloud lets; a linear lock
+/// on, only where this device signs it for an owner or an admin (`added`, `enrolled` sign after the cloud's answer);
+/// where the chain moved, anyone but where it was turned back on and this device is not let in (`reopenedIn`). The
+/// lock read again for ASKED_MS where what is held says no. Refused here, nothing is sent (cc_lock_roster.pion
+/// `roster_managed_for` with `needs_moved_signer` false, 1:1).
+export function rosterGate(inner: Inner, sub: string, ws: string): Effect.Effect<void, CoreError> {
+  return Effect.gen(function* () {
+    const why = (): CoreError | null => {
+      if (!rosterChangeRefused(inner, sub, ws)) return null;
+      if (inner.workspaces.owner(ws) !== sub) return notSigner();
+      const h = held(inner, ws);
+      if (!h?.head) return notSigner();
+      if (movedHere(inner, ws)) return reopenedIn(inner, ws) ? notTrustedHere() : null;
+      return MANAGES.has(signerRole(inner, sub, h.entries) ?? "") ? null : notSigner();
+    };
+    if (why() === null) return;
+    if (lockToRead(inner, ws)) yield* asked(inner).wait(Effect.ignore(read(inner, ws), { log: "Unhandled", message: "lock read before a roster change" }));
+    const still = why();
+    if (still !== null) return yield* Effect.fail(still);
   });
 }
 
@@ -6442,7 +6512,9 @@ function rosterMoved(inner: Inner, sub: string, ws: string, what: Roster): Effec
       if (what.role !== "owner" || f.members.get(sub)?.role === "owner") note(inner, ws, sub, what.member, what.role);
       return Effect.succeed(null);
     }
-    if (lock === undefined) return Effect.fail(lockMoved());
+    // (one the list binds to no log of their own yet: their role is said with that log, so they set up a trusted device
+    // first; `lock_moved` still, as callers go by the code)
+    if (lock === undefined) return Effect.fail(new CoreError("lock_moved", t("core-misc.lock.memberNeedsTrustedDevice"), 409));
     const shown = { act: "setRole" as const, name: n, role: roleText(what.role) };
     return sayMoved(inner, sub, ws, [{ kind: "member.remove", sub: what.member }, { kind: "member", sub: what.member, email: m.email, lock, role: what.role }], shown, actText(shown));
   });

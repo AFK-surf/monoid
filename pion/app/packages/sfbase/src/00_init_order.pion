@@ -6270,7 +6270,10 @@ let words_keys : String =
 "android-settings.fonts.damaged\u{1e}" +
 "android-settings.machine.use\u{1e}" +
 "android-settings.members.manageTitle\u{1e}" +
+"android-settings.members.roleMismatchNote\u{1e}" +
+"android-settings.members.roleMismatchNoteReadOnly\u{1e}" +
 "android-settings.members.roleOwnerOnly\u{1e}" +
+"android-settings.members.roleValueUnsynced\u{1e}" +
 "android-settings.signIn.google\u{1e}" +
 "android-settings.signIn.many\u{1e}" +
 "android-settings.signIn.note\u{1e}" +
@@ -11326,7 +11329,10 @@ let en_packed : String =
 "The file is damaged\u{1e}" +
 "Use this account\u{1e}" +
 "Manage member\u{1e}" +
+"The cloud says {cloud}, while security mode has {lock}; the lower role applies. Choosing a role signs it again and syncs it to security mode.\u{1e}" +
+"The cloud says {cloud}, while security mode has {lock}; the lower role applies.\u{1e}" +
 "Only the owner can change an existing member's role. Ask the owner if it needs to change.\u{1e}" +
+"{role} (Out of sync)\u{1e}" +
 "Sign in or sign up\u{1e}" +
 "Sign in with several accounts and switch workspaces any time.\u{1e}" +
 "After sign-in, every station and chat in your workspaces shows up here.\u{1e}" +
@@ -16370,7 +16376,10 @@ let ja_packed : String =
 "ファイルが破損しています\u{1e}" +
 "このアカウントを使用\u{1e}" +
 "メンバーを管理\u{1e}" +
+"クラウドでは{cloud}、セキュリティモードでは{lock}となっており、低い方の権限が適用されます。ロールを選び直すと署名して同期します。\u{1e}" +
+"クラウドでは{cloud}、セキュリティモードでは{lock}となっており、低い方の権限が適用されます。\u{1e}" +
 "既存メンバーのロールを変更できるのは Owner だけです。変更が必要な場合は Owner に連絡してください。\u{1e}" +
+"{role}（未同期）\u{1e}" +
 "サインインまたは登録\u{1e}" +
 "複数のアカウントに同時サインインし、いつでもワークスペースを切り替えられます。\u{1e}" +
 "サインインすると、参加しているワークスペースのすべての station とチャットがここに表示されます。\u{1e}" +
@@ -21414,7 +21423,10 @@ let ko_packed : String =
 "파일이 손상되었습니다\u{1e}" +
 "이 계정 사용\u{1e}" +
 "멤버 관리\u{1e}" +
+"클라우드는 {cloud}, 보안 모드는 {lock}이며 더 낮은 권한이 적용됩니다. 역할을 다시 선택하면 서명하여 보안 모드에 동기화합니다.\u{1e}" +
+"클라우드는 {cloud}, 보안 모드는 {lock}이며 더 낮은 권한이 적용됩니다.\u{1e}" +
 "기존 멤버의 역할은 Owner만 변경할 수 있습니다. 변경이 필요하면 Owner에게 문의하세요.\u{1e}" +
+"{role} (동기화 대기)\u{1e}" +
 "로그인 또는 가입\u{1e}" +
 "여러 계정으로 동시에 로그인하고 언제든 워크스페이스를 전환할 수 있습니다.\u{1e}" +
 "로그인하면 속한 워크스페이스의 모든 station과 대화가 여기에 표시됩니다.\u{1e}" +
@@ -26458,7 +26470,10 @@ let zh_packed : String =
 "文件已损坏\u{1e}" +
 "使用此账号\u{1e}" +
 "管理成员\u{1e}" +
+"云端为{cloud}，安全模式中为{lock}，当前按较低权限生效。重新选择角色将签名并同步到安全模式。\u{1e}" +
+"云端为{cloud}，安全模式中为{lock}，当前按较低权限生效。\u{1e}" +
 "只有 Owner 可以更改已有成员的角色。需要调整时，请联系 Owner。\u{1e}" +
+"{role}（待同步）\u{1e}" +
 "登录或注册\u{1e}" +
 "可同时登录多个账号，随时切换 workspace。\u{1e}" +
 "登录后，你所在 workspace 的所有 station 和会话都会显示在这里。\u{1e}" +
@@ -31502,7 +31517,10 @@ let zh_tw_packed : String =
 "檔案已損毀\u{1e}" +
 "使用此帳號\u{1e}" +
 "管理成員\u{1e}" +
+"雲端為{cloud}，安全模式中為{lock}，目前依較低權限生效。重新選擇角色將簽署並同步到安全模式。\u{1e}" +
+"雲端為{cloud}，安全模式中為{lock}，目前依較低權限生效。\u{1e}" +
 "只有 Owner 可以變更現有成員的角色。需要調整時，請聯絡 Owner。\u{1e}" +
+"{role}（待同步）\u{1e}" +
 "登入或註冊\u{1e}" +
 "可同時登入多個帳號，隨時切換 workspace。\u{1e}" +
 "登入後，你所在 workspace 的所有 station 和對話都會顯示在這裡。\u{1e}" +
