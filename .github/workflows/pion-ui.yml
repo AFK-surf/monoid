@@ -2124,8 +2124,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
           restore-keys: |
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
@@ -2200,7 +2201,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

@@ -1461,6 +1461,113 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(got, set(), logs)
         self.assertIn("passed in run 80, skipped as planned in run 50", "\n".join(logs))
 
+    def test_main_reuses_ancestor_merge_group_tree_evidence(self) -> None:
+        import ci_plan_pion_ui as m
+
+        # 1. MQ multi-PR wave: base (shas[1]) -> C1 (shas[2], UI change, MG 81 green) -> HEAD (docs-only, MG 82 skipped UI).
+        c1_sha = self.shas[2]
+        c1_tree = self.git("rev-parse", f"{c1_sha}^{{tree}}")
+        head_sha = self.commit("docs/tail-pr.md")
+        head_tree = self.git("rev-parse", f"{head_sha}^{{tree}}")
+        mg_c1_sha = "1" * 40
+        mg_head_sha = "2" * 40
+        mg_c1 = self.base(mg_c1_sha, id=81, run_number=81, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        mg_head = self.base(mg_head_sha, id=82, run_number=82, event="merge_group", head_branch="gh-readonly-queue/main/pr-2")
+        mg_head_skipped = _history_jobs(*ALL_KEYS)
+
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn(f"passed in merge_group run 81 at ancestor {c1_sha[:8]}", "\n".join(logs))
+
+        # 2. Failed/cancelled merge_group runs are filtered out and do not match or crowd the window.
+        failed_mg = dict(mg_c1, conclusion="failure")
+        cancelled_mg = dict(mg_c1, id=83, run_number=83, conclusion="cancelled")
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_skipped, 83: _history_jobs()},
+            mg_runs=[mg_head, cancelled_mg, failed_mg],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+        )
+        self.assertEqual(got, self.planned("pion/ui/packages/sf/src/b.pion"), logs)
+
+        # 3. head_disqualified counter-example: HEAD's own MG failed `host` -> ancestor C1 NEVER overrides `host`!
+        mg_head_failed = _history_jobs(*ALL_KEYS)
+        for j in mg_head_failed:
+            if j["name"] == "pion-app-host-build":
+                j["conclusion"] = "failure"
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_failed},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+        )
+        self.assertEqual(got, {"host"}, logs)
+
+        # 4. Flake chain-breaking: base failed (`conclusion="failure"`), but C1 (at base) had a green MG and
+        # C1..HEAD changed no UI input -> safely skips instead of cascading reruns!
+        failed_base = self.base(c1_sha, id=50, run_number=50, conclusion="failure")
+        failed_base_jobs = _history_jobs()
+        for j in failed_base_jobs:
+            if j["name"] == "pion-app-host-build":
+                j["conclusion"] = "failure"
+        got, logs = self.run_main(
+            [failed_base],
+            jobs={50: failed_base_jobs, 81: _history_jobs(), 82: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn(f"passed in merge_group run 81 at ancestor {c1_sha[:8]}", "\n".join(logs))
+
+        # 5. Shallow history / git rev-list error: safe fail-open!
+        orig_git = m._git
+
+        def flaky_git(*args: str) -> bytes:
+            if args and args[0] == "rev-list":
+                raise subprocess.CalledProcessError(128, ["git", *args])
+            return orig_git(*args)
+
+        m._git = flaky_git
+        try:
+            got, logs = self.run_main(
+                [self.base(self.shas[1])],
+                jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_skipped},
+                mg_runs=[mg_head, mg_c1],
+                mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+            )
+        finally:
+            m._git = orig_git
+        self.assertEqual(got, self.planned("pion/ui/packages/sf/src/b.pion"), logs)
+
+        # 6. Correctness counter-example: C2 after C1 modifies UI without MG -> NEVER skips UI groups!
+        self.commit("pion/ui/packages/sf/src/c2.pion")
+        head2_sha = self.commit("docs/tail-pr-2.md")
+        head2_tree = self.git("rev-parse", f"{head2_sha}^{{tree}}")
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head2_tree},
+        )
+        self.assertEqual(got, self.planned("pion/ui/packages/sf/src/c2.pion"), logs)
+
+        # 7. Unmapped fail-open counter-example: C1..HEAD contains unmapped path in checkout -> NEVER skips!
+        self.commit(".github/unmapped_helper.sh")
+        head3_sha = self.git("rev-parse", "HEAD")
+        head3_tree = self.git("rev-parse", f"{head3_sha}^{{tree}}")
+        got, logs = self.run_main(
+            [self.base(self.shas[1])],
+            jobs={50: _history_jobs(), 81: _history_jobs(), 82: mg_head_skipped},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head3_tree},
+        )
+        self.assertEqual(got, set(ALL_KEYS), logs)
+
     def test_schedule_lazy_skip_and_warm(self) -> None:
         import ci_plan_pion_ui as m
         head = self.git("rev-parse", "HEAD")
