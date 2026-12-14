@@ -45,10 +45,10 @@ fn ClientCore::outline_elsewhere(
     return []
   }
   let heard_keys : Array[String] = []
+  let (details, listed) = self.elsewhere_details(st, member_keys, true)
   for k in member_keys {
     self.chat_page_reads.deps.read("said:" + tk(self.page_station(st), k))
-    let detail = store::session_detail(self.db, st, k)
-    if self.heard_elsewhere(st, k, detail) {
+    if self.heard_elsewhere(st, k, details.get(k), listed=listed) {
       heard_keys.push(k)
     }
   }
@@ -310,14 +310,22 @@ fn ClientCore::heard_elsewhere(
   st : String,
   key : String,
   detail : Option[base_codec::Json],
+  listed : Option[Map[String, base_codec::Json]] = None,
 ) -> Bool {
+  // (its listed summary as read with others' (`listed`), else read alone)
+  let listed_summary = fn() -> base_codec::Json {
+    match listed {
+      Some(m) => m.get(key).unwrap_or(base_codec::Json::Null)
+      None => store::session_listed_summary(self.db, st, key).unwrap_or(base_codec::Json::Null)
+    }
+  }
   let session = match detail {
     Some(d) =>
     match base_codec::json_get(d, "session") {
       Some(s) => s
-      None => store::session_listed_summary(self.db, st, key).unwrap_or(base_codec::Json::Null)
+      None => listed_summary()
     }
-    None => store::session_listed_summary(self.db, st, key).unwrap_or(base_codec::Json::Null)
+    None => listed_summary()
   }
   match present::hw_str(session, "connect") {
     Some(c) => if c != "" && !present::is_own_surface(c) { return true }
@@ -335,6 +343,29 @@ fn ClientCore::heard_elsewhere(
     }
     None => false
   }
+}
+
+/// The details of sessions `keys` of `st` (`store::session_detail`), and where `heard` the listed summaries of those
+/// whose detail says none (what `heard_elsewhere` reads of each), read together: a constant number of statements
+/// however many there are.
+fn ClientCore::elsewhere_details(
+  self : ClientCore,
+  st : String,
+  keys : Array[String],
+  heard : Bool,
+) -> (Map[String, base_codec::Json], Option[Map[String, base_codec::Json]]) {
+  let details = store::session_details_many(self.db, st, keys)
+  if !heard {
+    return (details, None)
+  }
+  let bare : Array[String] = []
+  for k in keys {
+    match details.get(k) {
+      Some(d) => if base_codec::json_get(d, "session").is_none() { bare.push(k) }
+      None => bare.push(k)
+    }
+  }
+  (details, Some(store::session_listed_summaries_many(self.db, st, bare)))
 }
 
 /// `slackNames`: the Slack people a station's agents were given messages from, by Slack id, for mentions.
@@ -667,16 +698,23 @@ pub fn ClientCore::sent_elsewhere_of(
   let agents : Array[present::ElsewhereAgent] = []
   let reads : Array[(String, String)] = []
   let all : Array[(String, String)] = []
+  // (every agent's detail, and where it says no summary its listed one, read together: a constant number of
+  // statements however many agents the chat has)
+  let keys : Array[String] = []
+  for a in shown {
+    match present::hw_str(present::hw_at(a, "session"), "key") { Some(k) => keys.push(k); None => () }
+  }
+  let (details, listed) = self.elsewhere_details(st, keys, own.is_some())
   for i in 0..<shown.length() {
     let a = shown[i]
     let session = present::hw_at(a, "session")
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
     all.push((st, key))
-    let detail = store::session_detail(self.db, st, key)
+    let detail = details.get(key)
     if detail.is_none() && self.transcripts.detail_refused.get(st + "\n" + key).is_none() && self.transcripts.detail_turns.get(tk(st, key)).is_none() {
       self.session_detail_read(st, key)
     }
-    if own.is_some() && !self.heard_elsewhere(st, key, detail) {
+    if own.is_some() && !self.heard_elsewhere(st, key, detail, listed=listed) {
       continue
     }
     if !reads.contains((st, key)) {

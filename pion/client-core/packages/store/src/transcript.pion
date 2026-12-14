@@ -424,6 +424,208 @@ pub fn session_detail(db : sql::Sql, st : String, key : String) -> Option[base_c
   Some(base_codec::json_obj(fields))
 }
 
+/// `session_detail` of many sessions of `st` at once, by key: the same detail each, in at most three statements
+/// whatever their number (their rows with their summaries, the threads they are members of, those threads), one
+/// alone as `session_detail` reads it. A key not kept, or whose detail is not an object, is not in it.
+pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let asked : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    asked.push(base_codec::json_str(k))
+  }
+  if asked.length() == 0 {
+    return out
+  }
+  if asked.length() == 1 {
+    match session_detail(db, st, keys[0]) {
+      Some(d) => out.set(keys[0], d)
+      None => ()
+    }
+    return out
+  }
+  let keys_param = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked)))
+  let q = if has_session_detail(db) {
+    "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value"
+  } else {
+    "SELECT s.key, s.detail, s.summary FROM json_each(?1) AS k CROSS JOIN session AS s WHERE s.station = ?2 AND s.key = k.value"
+  }
+  // (each kept detail's fields but its threads, its summary put as `session`, and the threads it names)
+  let made : Map[String, (Array[(String, base_codec::Json)], Array[Int])] = Map::new()
+  let order : Array[String] = []
+  let _ = db.query_each(q, [keys_param, sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    if made.contains(key) { return true }
+    let raw = match parsed_opt(r.col_opt_text(1)) {
+      Some(base_codec::Json::Obj(fs)) => fs
+      _ => return true
+    }
+    let summary = parsed_opt(r.col_opt_text(2))
+    let fields : Array[(String, base_codec::Json)] = []
+    let mut ids : Array[base_codec::Json] = []
+    let mut put_session = false
+    for f in raw {
+      if f.0 == "threadIds" {
+        match f.1 { base_codec::Json::Arr(xs) => ids = xs; _ => () }
+        continue
+      }
+      if f.0 == "session" {
+        match summary {
+          Some(s) => fields.push(("session", s))
+          None => fields.push(f)
+        }
+        put_session = true
+        continue
+      }
+      if f.0 == "threads" {
+        continue
+      }
+      fields.push(f)
+    }
+    if !put_session {
+      match summary {
+        Some(s) => fields.push(("session", s))
+        None => ()
+      }
+    }
+    let named : Array[Int] = []
+    for id in ids {
+      match id {
+        base_codec::Json::Num(n, _) => if n == n.floor() { named.push(n.to_int()) }
+        _ => ()
+      }
+    }
+    made.set(key, (fields, named))
+    order.push(key)
+    true
+  })
+  if order.length() == 0 {
+    return out
+  }
+  // (each session's threads, those it is a member of and those its detail named, each once)
+  let threads_of : Map[String, Map[Int, Bool]] = Map::new()
+  let all : Map[Int, Bool] = Map::new()
+  let all_ids : Array[base_codec::Json] = []
+  let take = fn(key : String, t : Int) -> Unit {
+    match threads_of.get(key) {
+      Some(m) => m.set(t, true)
+      None => {
+        let m : Map[Int, Bool] = Map::new()
+        m.set(t, true)
+        threads_of.set(key, m)
+      }
+    }
+    if !all.contains(t) {
+      all.set(t, true)
+      all_ids.push(base_codec::json_int(t))
+    }
+  }
+  let made_keys : Array[base_codec::Json] = []
+  for key in order { made_keys.push(base_codec::json_str(key)) }
+  let _ = db.query_each(
+    "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
+    fn(r : sql::SqlRow) -> Bool {
+      take(r.col_text(0), r.col_int(1))
+      true
+    },
+  )
+  for key in order {
+    match made.get(key) {
+      Some((_, named)) => { for t in named { take(key, t) } }
+      None => ()
+    }
+  }
+  // (the threads in the station's order, as `session_detail_threads` reads them: an order of them all, so each
+  // session's are in it as its own read would put them; put in place here as they come, few as one page's agents
+  // name, so the statement sorts none apart)
+  let threads : Array[(Int, base_codec::Json)] = []
+  let places : Array[(Int64, Int64, Int)] = []
+  if all_ids.length() > 0 {
+    let _ = db.query_each(
+      "SELECT t.id, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(all_ids))), sql::SqlParam::Text(st)],
+      fn(r : sql::SqlRow) -> Bool {
+        match base_codec::json_parse(r.col_text(1)) {
+          base_codec::JsonParseResult::Ok(v) => {
+            threads.push((r.col_int(0), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)])))
+            places.push((r.col_int64(5), r.col_int64(6), r.col_int(0)))
+            // (moved back past those it comes before: in place, one step at a time)
+            let mut at = threads.length() - 1
+            while at > 0 && thread_place_after(places[at - 1], places[at]) {
+              let t = threads[at - 1]
+              threads[at - 1] = threads[at]
+              threads[at] = t
+              let p = places[at - 1]
+              places[at - 1] = places[at]
+              places[at] = p
+              at -= 1
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+        true
+      },
+    )
+  }
+  for key in order {
+    let (fields, _) = match made.get(key) { Some(m) => m; None => continue }
+    let mine = threads_of.get(key)
+    let list : Array[base_codec::Json] = []
+    match mine {
+      Some(m) => { for t in threads { if m.contains(t.0) { list.push(t.1) } } }
+      None => ()
+    }
+    let whole = fields.copy()
+    whole.push(("threads", base_codec::json_arr(list)))
+    out.set(key, base_codec::json_obj(whole))
+  }
+  out
+}
+
+/// Whether a thread at `b` comes before one at `a` in the station's order (`sort_at DESC, created_at DESC, id DESC`).
+fn thread_place_after(a : (Int64, Int64, Int), b : (Int64, Int64, Int)) -> Bool {
+  if a.0 != b.0 { return b.0 > a.0 }
+  if a.1 != b.1 { return b.1 > a.1 }
+  b.2 > a.2
+}
+
+/// `session_listed_summary` of many sessions of `st` at once, by key, in one statement (one alone as that reads it).
+pub fn session_listed_summaries_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let asked : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    asked.push(base_codec::json_str(k))
+  }
+  if asked.length() == 0 {
+    return out
+  }
+  if asked.length() == 1 {
+    match session_listed_summary(db, st, keys[0]) {
+      Some(v) => out.set(keys[0], v)
+      None => ()
+    }
+    return out
+  }
+  let _ = db.query_each(
+    "SELECT s.key, s.summary FROM json_each(?1) AS k CROSS JOIN session AS s WHERE s.station = ?2 AND s.key = k.value AND s.listed = 1",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked))), sql::SqlParam::Text(st)],
+    fn(r : sql::SqlRow) -> Bool {
+      match parsed_opt(r.col_opt_text(1)) {
+        Some(v) => out.set(r.col_text(0), v)
+        None => ()
+      }
+      true
+    },
+  )
+  out
+}
+
 /// `setDetail`: a session's detail as its station answered it, its threads kept by their ids. Whether it changed.
 pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : base_codec::Json) -> Bool {
   let fields : Array[(String, base_codec::Json)] = []
