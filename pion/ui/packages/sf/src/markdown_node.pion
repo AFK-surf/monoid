@@ -1154,7 +1154,28 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
     view::WordsLook::{ size: size, weight: if weight > 0 { weight } else { 400 }, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
   }
   let set = fn(w : view::View) {
-    // (how they are set, all from the theme and their size: one binding for the three)
+    // (what a find marks of them, as what it found and where it is change: found_marks, the one it is at counted
+    // through all the words; a search's, every one; and a passage lit where these words have it: passage_marks)
+    let found = fn() {
+      match (md.found_at)() {
+        Some(at) =>
+        found_marks(runs(), (md.found)(), if at == found_all { at } else if at < 0 { -1 } else { let i = at - (md.before)(); if i < 0 { -1 } else { i } })
+        Option::None => []
+      }
+    }
+    // (no find and no passage lit, as nearly always: none, their words not read for it)
+    let marks = fn() {
+      let lit = (md.lit)()
+      let lits = (md.lits)()
+      if (md.found_at)() is Option::None && lit.0 == "" && lits.is_empty() {
+        []
+      } else {
+        let now = runs()
+        let kept = collections::arr_flatten(collections::arr_map(lits, fn(l) { passage_marks(now, (l.0, l.1), before?=l.2) }))
+        collections::arr_concat(collections::arr_concat(found(), kept), passage_marks(now, lit))
+      }
+    }
+    // (how they are set and marked, all from the theme, their size and a find: one binding for the four)
     w
     .words_runs(.By(runs), loc="src/controls/markdown_node.pion@ui")
     .sets_together(fn() {
@@ -1168,32 +1189,10 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
       } else {
         view::RunsLook::{ ..rl, code_scale: rl.code_scale * cs, cjk: tc, code_cjk: cc }
       }
-      (look(), rl, (md.ink)())
+      (look(), rl, (md.ink)(), marks())
     }, fn(s) {
-      w.words_look(.Is(s.0), loc="src/controls/markdown_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/markdown_node.pion@ui").ink(.Is(s.2), loc="src/controls/markdown_node.pion@ui") |> ignore
+      w.words_look(.Is(s.0), loc="src/controls/markdown_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/markdown_node.pion@ui").ink(.Is(s.2), loc="src/controls/markdown_node.pion@ui").runs_marks(.Is(s.3), loc="src/controls/markdown_node.pion@ui") |> ignore
     })
-    |> ignore
-    // (what a find marks of them, as what it found and where it is change: found_marks, the one it is at counted
-    // through all the words; a search's, every one; and a passage lit where these words have it: passage_marks)
-    let found = fn() {
-      match (md.found_at)() {
-        Some(at) =>
-        found_marks(runs(), (md.found)(), if at == found_all { at } else if at < 0 { -1 } else { let i = at - (md.before)(); if i < 0 { -1 } else { i } })
-        Option::None => []
-      }
-    }
-    // (no find and no passage lit, as nearly always: none, their words not read for it)
-    w.runs_marks(.By(fn() {
-      let lit = (md.lit)()
-      let lits = (md.lits)()
-      if (md.found_at)() is Option::None && lit.0 == "" && lits.is_empty() {
-        []
-      } else {
-        let now = runs()
-        let kept = collections::arr_flatten(collections::arr_map(lits, fn(l) { passage_marks(now, (l.0, l.1), before?=l.2) }))
-        collections::arr_concat(collections::arr_concat(found(), kept), passage_marks(now, lit))
-      }
-    }), loc="src/controls/markdown_node.pion@ui")
     |> ignore
     // (what a go-to brings before the eyes in them, where they have it: sought_part)
     w.sought(fn() { collections::opt_map(sought_part(runs(), found(), (md.lit)().0), fn(r) { ui::runs_piece(w, r.0, r.1) }) }) |> ignore
@@ -1703,20 +1702,21 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         max_lines: 0, diagonal_fractions: false, tabular: Option::None
       }
     }
-    // (each of its lines a line of its own, scrolled across or wrapped: code_block's `breaks`)
+    // (each of its lines a line of its own, scrolled across or wrapped: code_block's `breaks`; how they are set, inked
+    // and marked, all from the theme, its scale and a find: one binding for the four, as a paragraph's)
     w
     .words_runs(.By(runs), loc="src/controls/markdown_node.pion@ui")
-    .words_look(.By(look), loc="src/controls/markdown_node.pion@ui")
-    .runs_look(.By(fn() {
-      { let subject = (code_cjk()); match subject {
-        Option::Some(_) => { let cc = subject; view::RunsLook::{ ..view::runs_plain, code_cjk: cc } }
+    .sets_together(fn() {
+      let rl = match code_cjk() {
+        Some(cc) => view::RunsLook::{ ..view::runs_plain, code_cjk: Some(cc) }
         Option::None => view::runs_plain
-      } }
-    }), loc="src/controls/markdown_node.pion@ui")
-    .runs_marks(.By(marks), loc="src/controls/markdown_node.pion@ui")
+      }
+      (look(), rl, theme().p.text, marks())
+    }, fn(s) {
+      w.words_look(.Is(s.0), loc="src/controls/markdown_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/markdown_node.pion@ui").ink(.Is(s.2), loc="src/controls/markdown_node.pion@ui").runs_marks(.Is(s.3), loc="src/controls/markdown_node.pion@ui") |> ignore
+    })
     .sought(fn() { collections::opt_map(sought_part(runs(), marks(), ""), fn(r) { ui::runs_piece(w, r.0, r.1) }) })
     .words_breaks(.Is(true), loc="src/controls/markdown_node.pion@ui")
-    .ink(.By(fn() { theme().p.text }), loc="src/controls/markdown_node.pion@ui")
     |> ignore
     // (copied as the block of code it is: @ui.picked_html)
     ui::words_shaped(w, fn() { ui::WordsShape::Code(p.id()) }) |> ignore
