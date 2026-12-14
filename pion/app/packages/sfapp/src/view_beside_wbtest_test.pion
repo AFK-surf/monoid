@@ -2052,6 +2052,8 @@ test "standalone chat attachment presses stay in the physical window that was cl
       sfbase::open_chat(other)
       t.run_for(ui::move_most_ms)
       if notice {
+        enable_notice_window(src)
+        t.run_for(ui::move_most_ms)
         let seq = if name == "compare.png" { "5" } else { "12" }
         tap_chat_notice(t, "/o/ws1/st1/s-c1\n" + seq)
         t.run_for(ui::move_most_ms)

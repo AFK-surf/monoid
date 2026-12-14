@@ -932,23 +932,24 @@ test("prefs_are_kept_on_the_device_and_moved_in_once_without_writing_over", asyn
   await host.settle();
   apply(host, values);
   assert.equal(v(values, 1).groundTint, undefined);
-  // Separate notification windows and keeping them on top are independent, both on by default.
+  // Separate notification windows default to off (`on` enables them; `off` stays accepted for compatibility) and keeping them on top defaults to on.
   const notices = () => [v(values, 1).noticeWindow, v(values, 1).noticeWindowOnTop];
   assert.deepEqual(notices(), [undefined, undefined]);
   set(42, { noticeWindow: "off" });
   await host.settle();
   apply(host, values);
   assert.deepEqual(notices(), ["off", undefined]);
-  set(43, { noticeWindowOnTop: "off" });
+  set(43, { noticeWindow: "on", noticeWindowOnTop: "off" });
   await host.settle();
   apply(host, values);
-  assert.deepEqual(notices(), ["off", "off"]);
+  assert.deepEqual(notices(), ["on", "off"]);
   set(44, { noticeWindow: null, noticeWindowOnTop: "on" });
   set(45, { noticeWindowOnTop: null, noticeWindow: false });
+  set(46, { noticeWindow: "yes" });
   await host.settle();
-  for (const n of [44, 45]) assert.ok(host.emitted.some(([, m]) => "error" in m && m.id === n));
+  for (const n of [44, 45, 46]) assert.ok(host.emitted.some(([, m]) => "error" in m && m.id === n));
   apply(host, values);
-  assert.deepEqual(notices(), ["off", "off"]);
+  assert.deepEqual(notices(), ["on", "off"]);
   set(7,{ invite: "ABCD-EFGH" });
   await host.settle();
   apply(host, values);
@@ -972,7 +973,7 @@ test("prefs_are_kept_on_the_device_and_moved_in_once_without_writing_over", asyn
   assert.deepEqual([v(values2, 1).onlyMine, v(values2, 1).appearance, v(values2, 1).lastChat.w1], [true, "dark", "/w/w1/s/st/chats/k1"]);
   assert.equal(v(values2, 1).stationUpdatesDismissed["ws/st"], "stable:2");
   assert.equal(v(values2, 1).stationUpdatesDismissed["other/st"], undefined);
-  assert.deepEqual([v(values2, 1).noticeWindow, v(values2, 1).noticeWindowOnTop], ["off", "off"]);
+  assert.deepEqual([v(values2, 1).noticeWindow, v(values2, 1).noticeWindowOnTop], ["on", "off"]);
   call(again, ui2, 2, "prefs.set", { noticeWindow: null });
   await host.settle();
   apply(host, values2);

@@ -474,7 +474,7 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
   if ("accent" in prefs && !(ACCENTS.includes(prefs.accent as string) || customHue(prefs.accent) !== null)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "accent" }));
   if ("profileProviderGroups" in prefs && prefs.profileProviderGroups !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "profileProviderGroups" }));
   if ("groundTint" in prefs && prefs.groundTint !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "groundTint" }));
-  if ("noticeWindow" in prefs && prefs.noticeWindow !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "noticeWindow" }));
+  if ("noticeWindow" in prefs && prefs.noticeWindow !== "on" && prefs.noticeWindow !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "noticeWindow" }));
   if ("noticeWindowOnTop" in prefs && prefs.noticeWindowOnTop !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "noticeWindowOnTop" }));
   if ("haptics" in prefs && prefs.haptics !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "haptics" }));
   if ("swipeArchive" in prefs && prefs.swipeArchive !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "swipeArchive" }));

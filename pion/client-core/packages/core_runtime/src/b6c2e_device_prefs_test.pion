@@ -14,6 +14,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
     "{\"screenQuality\":\"qhd\"}",
     "{\"screenQuality\":\"uhd\"}",
     "{\"noticeWindow\":\"off\"}",
+    "{\"noticeWindow\":\"on\"}",
     "{\"noticeWindowOnTop\":\"off\"}",
   ]
   for i in 0..<patches.length() {
@@ -70,7 +71,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
     rat_must(items.length() == 1 && items[0] is base_codec::Json::Str("w2"), "fresh prefs subscription restores workspaceWindows")
     _ => panic("fresh prefs subscription is missing the workspaceWindows array")
   }
-  rat_must(opt_str_param(fresh, "noticeWindow") == Some("off") &&
+  rat_must(opt_str_param(fresh, "noticeWindow") == Some("on") &&
     opt_str_param(fresh, "noticeWindowOnTop") == Some("off"), "both preferences survived invalid patches and restart")
   let restored = emitted_text()
   for fragment in [
