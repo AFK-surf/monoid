@@ -738,6 +738,18 @@
       {
         "file": "pion/station-host/host_sessions/src/member_files_test.pion",
         "test": "member session files: cloud archive fallback reply headers (Whole + Part + 404 + 502)"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_stale_evicted_test.pion",
+        "test": "d265: partly back with a transcript its archive does not hold: marked stale, then brought back whole, sealed anew and let go once"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_stale_evicted_test.pion",
+        "test": "d265: partly back with a file sent in its chat its archive does not hold: marked stale, then sealed anew and let go once"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/cloud_archive_stale_evicted_test.pion",
+        "test": "d265: a piece of a let go conversation's archive gone from the bucket: its evicted receipt still counts; one not evicted is sealed again"
       }
     ],
     "bugs_fixed": [

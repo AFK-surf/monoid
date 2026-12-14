@@ -82,7 +82,7 @@ fn CloudArchive::evict_checked_inner(
       Some(want) if want == sha => going.push(f.1)
       _ => {
         (self.cfg.log_warn)("cloud-archive: transcript mismatch for " + anchor + " (" + rel + "); marking receipt stale")
-        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id)
+        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
         return Ok(false)
       }
     }
@@ -95,7 +95,7 @@ fn CloudArchive::evict_checked_inner(
       let (sha, _) = ca_file_sha256(file)?
       if !sent.contains(m.key + "\n" + ca_basename(file) + "\n" + sha) {
         (self.cfg.log_warn)("cloud-archive: upload mismatch for " + anchor + " (" + file + "); marking receipt stale")
-        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id)
+        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
         return Ok(false)
       }
       uploads.push(file)

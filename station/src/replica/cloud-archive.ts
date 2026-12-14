@@ -606,7 +606,7 @@ export class CloudArchive {
       const t = held.get(posix(relative(realData, f.real)));
       if (t === undefined || (await fileSha256(f.real)) !== t.sha256) {
         log.warn("copies", "a transcript is not in the conversation's cloud archive as it is: it stays on the disk, sealed again", { conversation: anchor, path: f.real });
-        this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
+        this.#d.store.cloudReceiptStale(anchor, receipt.targetId, true);
         return false;
       }
       going.push(f.real);
@@ -618,7 +618,7 @@ export class CloudArchive {
       for (const file of await uploadsOf(dataDir, m.key, m.workspace, realData)) {
         if (!sent.has(`${m.key}\n${basename(file)}\n${await fileSha256(file)}`)) {
           log.warn("copies", "a file sent in a conversation is not in its cloud archive: it stays on the disk, sealed again", { conversation: anchor, file });
-          this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
+          this.#d.store.cloudReceiptStale(anchor, receipt.targetId, true);
           return false;
         }
         uploads.push(file);
