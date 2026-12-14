@@ -968,6 +968,10 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/packages/sfapp/src/app.pion",
     "pion/ui/packages/sf_widgets/src/btn.pion",
     "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/client-core/packages/sql_native/pion.toml",
+    "pion/app/packages/sfapp/pion.toml",
+    "pion/ui/packages/sf_widgets/pion.toml",
+    "pion/base/packages/sql/pion.toml",
     "pion/base/packages/sql/src/db.pion",
     "pion/app/pion.toml",
     "pion/app/pion.lock",
@@ -1057,12 +1061,15 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/packages/sfbase/src/topic_policy_parity_test.pion",
     "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
     "pion/client-core/packages/passwords/src/vault.pion",
+    "pion/client-core/packages/passwords/pion.toml",
     "pion/client-core/packages/views/src/card_shown_parity_test.pion",
     "pion/client-core/packages/sync/src/plugins_parity_test.pion",
     "pion/client-core/packages/protocol/src/topic_policy_parity_test.pion",
     "pion/base/pion.toml",
     "pion/base/packages/base_codec/src/codec.pion",
+    "pion/base/packages/base_codec/pion.toml",
     "pion/base/packages/wire/src/wire.pion",
+    "pion/base/packages/wire/pion.toml",
     "pion/app/scripts/trace.mjs",
     "pion/station-main/packages/station_cli/src/release_keys.pion",
     "cloud/README.md",
@@ -1089,7 +1096,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(onAll.check_linux, "true");
   }
 
-  // 4. web-beta / mac_beta / win_beta exclude Pion unit tests, CI plan scripts, and READMEs, but keep toolchains.
+  // 4. web-beta / android_beta / mac_beta / win_beta exclude Pion unit tests, CI plan scripts, and READMEs, but keep toolchains and real sources/scripts.
   for (const p of [
     "pion/app/packages/sfapp/src/app_test.pion",
     "pion/ui/packages/sf_widgets/src/btn_test.pion",
@@ -1100,15 +1107,18 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   ]) {
     const out = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.ok(!out.parts!.split(" ").includes("web-beta"), `web-beta skipped for ${p}`);
+    assert.equal(out.android_beta, "false", `android_beta skipped for ${p}`);
     assert.equal(out.mac_beta, "false", `mac_beta skipped for ${p}`);
     assert.equal(out.win_beta, "false", `win_beta skipped for ${p}`);
   }
   for (const p of ["pion/app/packages/sfapp/src/app.pion", "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED"]) {
     const out = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.ok(out.parts!.split(" ").includes("web-beta"), `web-beta enabled for ${p}`);
+    assert.equal(out.android_beta, "true", `android_beta enabled for ${p}`);
     assert.equal(out.mac_beta, "true", `mac_beta enabled for ${p}`);
     assert.equal(out.win_beta, "true", `win_beta enabled for ${p}`);
   }
+  assert.equal(runPlan(["pion/app/scripts/android-pion.sh"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }).android_beta, "true");
   {
     const stationTc = runPlan(["pion/station/TOOLCHAIN"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.equal(stationTc.mac_beta, "true");
