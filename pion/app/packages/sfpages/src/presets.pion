@@ -154,6 +154,62 @@ fn preset_join_meta(a : String, b : String) -> String {
 }
 
 ///|
+/// Single source of truth for a preset's leading mark priority shared by the composer control
+/// (`new_preset_control_node`) and picker rows (`preset_picker_mark_node`): folder tile first,
+/// then bound model's maker/runtime mark, then `sparks` fallback.
+#derive(Eq)
+enum PresetMarkKind {
+  Folder
+  Maker(String, String)
+  Sparks
+}
+
+///|
+fn preset_mark_kind(has_dir : Bool, maker_id : String, runtime : String) -> PresetMarkKind {
+  if has_dir {
+    PresetMarkKind::Folder
+  } else if maker_id != "" || runtime != "" {
+    PresetMarkKind::Maker(maker_id, runtime)
+  } else {
+    PresetMarkKind::Sparks
+  }
+}
+
+///|
+/// Resolve `(maker_id, runtime)` for the currently picked preset from the `newChat` view:
+/// own presets carry `maker` and `runtime` on `presets[]`; another member's preset that binds
+/// a model falls back to `pick` (`valueOption.maker.id`, `value.runtime`).
+fn preset_picked_maker(v : Option[codec::Json]) -> (String, String) {
+  let pid = settings::text(v, "preset")
+  if pid == "" {
+    return ("", "")
+  }
+  let pst = settings::text(v, "presetStation")
+  let mut by_id : Option[codec::Json] = Option::None
+  for p in settings::items(v, "presets") {
+    let po = Some(p)
+    if settings::text(po, "id") == pid {
+      if pst == "" || settings::text(po, "station") == pst {
+        return (settings::text(settings::field(po, "maker"), "id"), settings::text(po, "runtime"))
+      }
+      if by_id is Option::None {
+        by_id = po
+      }
+    }
+  }
+  match by_id {
+    Some(p) => (settings::text(settings::field(Some(p), "maker"), "id"), settings::text(Some(p), "runtime"))
+    Option::None =>
+    if settings::flag(v, "presetModel") {
+      let pick = settings::field(v, "pick")
+      (settings::text(settings::field(settings::field(pick, "valueOption"), "maker"), "id"), settings::text(settings::field(pick, "value"), "runtime"))
+    } else {
+      ("", "")
+    }
+  }
+}
+
+///|
 /// Leading 22x22 icon mark for a preset row, aligned to the first line's height.
 fn preset_picker_mark_node(parent : view::View, dir_name : () -> String, dir_repo : () -> String, maker_id : () -> String, runtime : () -> String, chosen : () -> Bool) -> Unit {
   parent.box(fn(box) {
@@ -166,16 +222,10 @@ fn preset_picker_mark_node(parent : view::View, dir_name : () -> String, dir_rep
     .lies_along(.Is(.Middle), loc="src/sfpages/presets.pion@stillfail")
     |> ignore
     box.pick(fn() {
-      if dir_name() != "" {
-        0
-      } else if maker_id() != "" || runtime() != "" {
-        1
-      } else {
-        2
-      }
+      preset_mark_kind(dir_name() != "", maker_id(), runtime())
     }, at_once=true, fn(slot, kind) {
       match kind {
-        0 => {
+        .Folder => {
           let key = fn() {
             let repo = dir_repo()
             if repo != "" { repo } else { dir_name() }
@@ -183,11 +233,8 @@ fn preset_picker_mark_node(parent : view::View, dir_name : () -> String, dir_rep
           let corner = if sf::in_small_panel_node(slot) { sf::small_corner } else { preset_tile_corner }
           sf::tile_avatar_node(slot, key, dir_name, fn() { "" }, 22.0, corner=corner, loc="src/sfpages/presets.pion@stillfail")
         }
-        1 =>
-        slot.pick(fn() { (maker_id(), runtime()) }, at_once=true, fn(m, pair) {
-          sf::maker_mark_node(m, pair.0, pair.1, 16.0, loc="src/sfpages/presets.pion@stillfail") |> ignore
-        }, loc="src/sfpages/presets.pion@stillfail")
-        _ =>
+        .Maker(mk, rt) => sf::maker_mark_node(slot, mk, rt, 16.0, loc="src/sfpages/presets.pion@stillfail") |> ignore
+        .Sparks =>
         sf::icon_node(slot, "sparks", 16.0, .By(fn() { if chosen() { sf::theme().p.accent_text } else { sf::theme().p.muted } }), loc="src/sfpages/presets.pion@stillfail")
         |> ignore
       }
@@ -2514,16 +2561,19 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
       bar.wraps(.Is(Some(8.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       preset_capsule_pill(bar, fn(l) {
         l.pick(fn() {
-          if !e.auto_station.get() && e.station.get() != "" {
+          if e.auto_station.get() {
+            (1, "", "", "")
+          } else if e.station.get() != "" {
             let st = pinned_station()
-            Some((e.station.get(), settings::text(st, "emoji"), settings::text(st, "icon")))
+            (2, e.station.get(), settings::text(st, "emoji"), settings::text(st, "icon"))
           } else {
-            None
+            (0, "", "", "")
           }
-        }, fn(m, pinned) {
-          match pinned {
-            Some((address, emoji, icon)) => preset_station_mark_node(m, address, emoji, icon, .Chip, fn() { sf::theme().p.text })
-            None =>
+        }, fn(m, kind) {
+          match kind {
+            (2, address, emoji, icon) => preset_station_mark_node(m, address, emoji, icon, .Chip, fn() { sf::theme().p.text })
+            (1, _, _, _) => sf::icon_node(m, "agent", 15.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/presets.pion@stillfail") |> ignore
+            _ =>
             sf::icon_node(m, "sliders", 15.0, .By(fn() { if has_station() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/presets.pion@stillfail")
             |> ignore
           }
@@ -2693,7 +2743,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
             } else {
               sf::t("web-main.preset.autoStation")
             }
-          }, "sparks", all_checked, auto_press)
+          }, "agent", all_checked, auto_press)
         })
       } else {
         sp_narrow_drawer_node(n, list, role, head=Some(fn(h) { modes(h, close) }))
