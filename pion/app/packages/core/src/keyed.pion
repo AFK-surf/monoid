@@ -36,8 +36,8 @@ fn KeyedField::take_whole(self : KeyedField, value : Option[codec::Json]) -> Uni
     }
     _ => []
   }
-  let keys : Array[String] = []
-  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let keys : Array[String] = Array::with_capacity(items.length())
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(items.length())
   for item in items {
     let k = self.item_key(item)
     if !collections::ordered_map_contains_mapkey(vals, k) {

@@ -40,7 +40,7 @@ fn PreviewReader::part(self : PreviewReader, path : String, value : codec::Json)
 
 fn PreviewReader::previews(self : PreviewReader, value : codec::Json) -> Option[codec::Json] {
   guard value is codec::Json::Object(map) else { return None }
-  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
   for field in map.to_array() {
     if self.part(field.0, field.1) is Some(text) { out.set(field.0, text) }
   }

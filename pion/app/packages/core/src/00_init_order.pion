@@ -111,6 +111,13 @@ let decode_fg_ms : signals::Ref[Double] = signals::ref_new(0.0)
 /// Foreground predicate for `decode_fg_ms` (default: always true until host wires visibility).
 let decode_fg_check : signals::Ref[Option[() -> Bool]] = signals::ref_new(Option::None)
 
+/// Cumulative monotonic ms spent reading the core bus's frames into the app's JSON (bus_frame_read), apart from
+/// decode_total_ms (JSON parsed alone).
+let bus_decode_total_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
+/// bus_decode_total_ms's while the app is foreground/visible.
+let bus_decode_fg_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 // origin: core.pion: parsed_in
 let parsed_in : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
