@@ -169,6 +169,8 @@ function updateOf(r) {
   if (r.chance(0.4)) u.progress = "下载 40%";
   if (r.chance(0.4)) u.percent = r.pick([-5, 0, 42.5, 100, 130]);
   if (r.chance(0.3)) u.message = "disk full";
+  // (conditions it waits on before it updates itself: none, empty, blank or one)
+  if (r.chance(0.3)) u.autoWhen = r.pick([[], [""], ["until 2026-12-14T08:20:00Z"], "until 2026-12-14T08:20:00Z"]);
   return u;
 }
 
@@ -186,6 +188,15 @@ for (const lang of LANGS) {
       assert.deepEqual(pion, sent(ts, ["dismissible"]), state);
       assert.equal(ts === null, state === "idle");
       assert.notEqual(ts?.canUpdate, true);
+    }
+    // (waiting on conditions of its own: no newer release offered, its progress and error still shown)
+    for (const state of ["idle", "updating", "failed"]) {
+      const overview = { updates: [{ id: "station", newer: true, updatable: true, auto: false, autoWhen: ["until 2026-12-14T08:20:00Z"], state, latest: "0.2.1" }] };
+      const chat = { link: { state: "online" } };
+      const ts = looks.stationUpdate(overview, chat, null, true, true, "Willow");
+      const pion = await rpc.call("looks.stationUpdate", { lang, overview, chat, open: true, manager: true, name: "Willow" });
+      assert.deepEqual(pion, sent(ts, ["dismissible"]), `autoWhen ${state}`);
+      assert.equal(ts === null, state === "idle");
     }
     const r = makeRng(0xc0ffee ^ lang.length);
     for (let i = 0; i < CASES; i++) {

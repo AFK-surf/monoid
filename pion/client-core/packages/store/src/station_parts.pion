@@ -56,7 +56,7 @@ fn part_of(column : String, j : String) -> String {
     "software" =>
     "(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',\n" +
     "      'newer', u.value -> '$.newer', 'channel', u.value -> '$.channel', 'auto', u.value -> '$.auto', 'updatable', u.value -> '$.updatable', 'state', u.value -> '$.state',\n" +
-    "      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'builtAt', " + j + " -> '$.builtAt')\n" +
+    "      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'autoWhen', u.value -> '$.autoWhen', 'builtAt', " + j + " -> '$.builtAt')\n" +
     "    FROM json_each(CASE json_type(" + j + ", '$.updates') WHEN 'array' THEN " + j + " ELSE '{\"updates\":[]}' END, '$.updates') AS u\n" +
     "    WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text' AND json_extract(u.value, '$.id') = 'station' LIMIT 1)"
     "connects" =>
@@ -583,7 +583,7 @@ fn station_update_of(value : base_codec::Json) -> base_codec::Json {
         match base_codec::json_get(u, "id") {
           Some(base_codec::Json::Str("station")) => {
             let out : Array[(String, base_codec::Json)] = []
-            for k in ["version", "latest", "newer", "channel", "auto", "updatable", "state", "percent", "progress", "message", "overridden"] {
+            for k in ["version", "latest", "newer", "channel", "auto", "updatable", "state", "percent", "progress", "message", "overridden", "autoWhen"] {
               out.push((k, base_codec::json_get(u, k).unwrap_or(base_codec::Json::Null)))
             }
             out.push(("builtAt", base_codec::json_get(value, "builtAt").unwrap_or(base_codec::Json::Null)))

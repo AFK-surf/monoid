@@ -484,6 +484,14 @@ export function canUpdateStation(software: unknown): boolean {
   return get(software, "updatable") === true && get(software, "overridden") !== true;
 }
 
+/// Whether a station's software waits on conditions of its own before it updates itself (its overview's `autoWhen`,
+/// e.g. `until <time>`: `software.update` with `wait`, which turns `auto` off and puts it back after): auto-update is
+/// the station's own then, not off, so neither its newer release nor `software.auto` is offered for it.
+export function hasAutoWhen(software: unknown): boolean {
+  const when = get(software, "autoWhen");
+  return Array.isArray(when) && when.some((w) => typeof w === "string" && w !== "");
+}
+
 /// Kept overview progress survives a handover's disconnected interval. No update is inferred from a disconnect.
 /// `name` is the station's as its workspace has it, so people can tell which one it is.
 export function stationUpdate(overview: J, chat: J, dismissed: string | null, open: boolean, manager: boolean, name = ""): J {
@@ -506,7 +514,7 @@ export function stationUpdate(overview: J, chat: J, dismissed: string | null, op
     const detail = typeof update.message === "string" ? update.message : t("core-logic.looks.update.retry");
     return { tone: "trouble", label: t("core-logic.looks.update.failed"), text: t("core-logic.looks.update.failed.text", { name: station }), detail, ...said, open, canUpdate: manager && !offline && canUpdateStation(update), dismissible: false };
   }
-  if (update.newer === true && canUpdateStation(update)) {
+  if (update.newer === true && canUpdateStation(update) && !hasAutoWhen(update)) {
     const version = typeof update.latest === "string" ? `${typeof update.channel === "string" ? update.channel : ""}:${update.latest}` : null;
     if (version !== null && version === dismissed) return null;
     const detail = update.auto === true && update.idleOnly === true ? t("core-logic.looks.update.idle") : manager ? t("core-logic.looks.update.now") : t("core-logic.looks.update.admin");
