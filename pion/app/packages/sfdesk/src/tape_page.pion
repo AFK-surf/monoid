@@ -343,9 +343,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::memories_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, bar_actions=acts)
     })
     .Setting(.McpServers) =>
-    made("mcp", fn(p, core, here, _stint, told, _acts) {
+    made("mcp", fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::mcp_servers_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+      sfpages::mcp_servers_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, bar_actions=acts)
     })
     .Setting(.Presets) =>
     made("presets", fn(p, core, here, _stint, told, _acts) {
