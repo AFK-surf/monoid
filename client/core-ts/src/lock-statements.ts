@@ -39,7 +39,8 @@ export function byHash(bodies: Iterable<unknown>): Map<string, J> {
 /// `prev` (`order=whole`): the `h` of the latest statement of `ws`'s tag on `log` (the chain the statement is signed
 /// after, its genesis first) whose body this device keeps and so every body along that one's own `prev` chain; null
 /// where there is none. One whose body or chain is not all here is passed over: a keeper counts a statement only where
-/// it keeps its whole chain, so naming it would hold this one up behind a body that may never come.
+/// it keeps its whole chain, so naming it would hold this one up behind a body that may never come. A `succeed` is
+/// passed over too: a leaf beside the statements, never another's `prev`.
 export function prevOf(ws: string, log: readonly Entry[], kept: ReadonlyMap<string, J>): string | null {
   if (log.length === 0) return null;
   const t = wsTag(ws, entryHash(log[0]!));
@@ -53,7 +54,8 @@ export function prevOf(ws: string, log: readonly Entry[], kept: ReadonlyMap<stri
   };
   for (let i = log.length - 1; i > 0; i--) {
     const b = log[i]!.body as J;
-    if (log[i]!.kind === "ws" && b?.t === t && typeof b.h === "string" && whole(b.h)) return b.h;
+    // (a succession is a leaf beside the statements, pion/rules roster.pion: never another's `prev`)
+    if (log[i]!.kind === "ws" && b?.t === t && typeof b.h === "string" && kept.get(b.h)?.kind !== "succeed" && whole(b.h)) return b.h;
   }
   return null;
 }

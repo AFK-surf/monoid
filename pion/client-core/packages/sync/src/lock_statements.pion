@@ -117,6 +117,14 @@ fn KeptBodies::copy(self : KeptBodies) -> KeptBodies {
 
 /// `prevOf` (`order=whole`): the `h` of the latest statement of `ws`'s tag on `log` whose body, and every body along
 /// its own `prev` chain, is kept here; None where there is none.
+/// Whether the body kept of hash `h` is a succession (`succeed`).
+fn st_succession(kept : KeptBodies, h : String) -> Bool {
+  match kept.by.get(h) {
+    Some(b) => st_text(b, "kind") == Some("succeed")
+    None => false
+  }
+}
+
 fn statement_prev_of(ws : String, log : Array[form::Json], kept : KeptBodies) -> Option[String] {
   if log.length() == 0 {
     return None
@@ -146,7 +154,8 @@ fn statement_prev_of(ws : String, log : Array[form::Json], kept : KeptBodies) ->
       match mv_fget(e, "body") {
         Some(b) =>
         match (st_text(b, "t"), st_text(b, "h")) {
-          (Some(bt), Some(bh)) => if bt == t && whole(bh) { return Some(bh) }
+          // (a succession is a leaf beside the statements, pion/rules roster.pion: never another's `prev`)
+          (Some(bt), Some(bh)) => if bt == t && !st_succession(kept, bh) && whole(bh) { return Some(bh) }
           _ => ()
         }
         None => ()

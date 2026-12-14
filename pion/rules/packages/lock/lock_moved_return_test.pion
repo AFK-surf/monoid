@@ -1,0 +1,284 @@
+///| `succeed` and `moved_return_ok`: a moved workspace goes back to a new linear chain only on a current owner's word.
+
+fn mr_h(e : form::Json, c : Crypto) -> String {
+  match entry_hash(e, c) {
+    Ok(h) => h
+    Err(_) => ""
+  }
+}
+
+fn mr_bh(b : form::Json, c : Crypto) -> String {
+  match body_hash(b, c) {
+    Ok(h) => h
+    Err(_) => ""
+  }
+}
+
+fn mr_pe(sub : String, seq : Int, prev : String, at : Int, kind : String, body : String, key : String) -> form::Json {
+  parse_j(
+    "{\"v\":1,\"ws\":\"person:" + sub + "\",\"seq\":" + seq.to_string() + ",\"prev\":\"" + prev + "\",\"at\":" + at.to_string() + ",\"kind\":\"" + kind + "\",\"body\":" + body + ",\"sig\":{\"key\":\"" + key + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}",
+  )
+}
+
+fn mr_commit(sub : String, seq : Int, prev : String, tag : String, h : String, key : String) -> form::Json {
+  mr_pe(sub, seq, prev, 1100 + seq, "ws", "{\"t\":\"" + tag + "\",\"h\":\"" + h + "\"}", key)
+}
+
+fn mr_succeed(ws : String, from : String, successor : String, prev : Option[String], salt : String) -> form::Json {
+  let p = match prev {
+    Some(x) => "\"" + x + "\""
+    None => "null"
+  }
+  parse_j(
+    "{\"ws\":\"" + ws + "\",\"kind\":\"succeed\",\"from\":\"" + from + "\",\"successor\":\"" + successor + "\",\"prev\":" + p + ",\"salt\":\"" + hex_of(salt, 32) + "\"}",
+  )
+}
+
+struct MrWorld {
+  ws : String
+  old_chain : Array[form::Json]
+  new_chain : Array[form::Json]
+  old_g : String
+  new_g : String
+  ag : Array[form::Json]
+  bg : Array[form::Json]
+  a_root : String
+  b_root : String
+  a_tag : String
+  b_tag : String
+  a_logk : String
+  a_logk2 : String
+  b_logk : String
+  bind_body : form::Json
+  bind_h : String
+}
+
+fn mr_new_chain(ws : String, at : Int, disabled : Bool, moved_to : Option[String], c : Crypto) -> Array[form::Json] {
+  let sk = "ed25519:" + hex_of("c", 64)
+  let id = hex_of("7", 64)
+  let g = parse_j(
+    "{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":0,\"prev\":null,\"at\":" + at.to_string() + ",\"kind\":\"genesis\",\"body\":{\"owner\":\"alice\",\"origins\":[\"https://x\"],\"rp_id\":\"x\",\"cloud_keys\":{},\"members\":[{\"sub\":\"alice\",\"email\":\"a@x\",\"role\":\"owner\"}],\"devices\":[{\"id\":\"" + id + "\",\"sub\":\"alice\",\"kind\":\"app\",\"label\":\"a\",\"sign_key\":\"" + sk + "\"}],\"passkeys\":[],\"stations\":[],\"gateways\":[]},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}",
+  )
+  let out = [g]
+  if disabled {
+    out.push(parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":1,\"prev\":\"" + mr_h(g, c) + "\",\"at\":" + (at + 1).to_string() + ",\"kind\":\"off\",\"body\":{},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}"))
+  }
+  match moved_to {
+    Some(r) => out.push(parse_j("{\"v\":1,\"ws\":\"" + ws + "\",\"seq\":1,\"prev\":\"" + mr_h(g, c) + "\",\"at\":" + (at + 1).to_string() + ",\"kind\":\"moved\",\"body\":{\"root\":\"" + r + "\"},\"sig\":{\"key\":\"" + sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}"))
+    None => ()
+  }
+  out
+}
+
+/// Alice (the root) and Bob (`bob_role` on the chain as it moved, bound by his own `bind`); Alice's log has a second
+/// device `a_logk2` so the first can be removed.
+fn mr_world(bob_role : String, c : Crypto) -> MrWorld {
+  let ws = "ws1"
+  let alice_id = hex_of("1", 64)
+  let alice_id2 = hex_of("5", 64)
+  let bob_id = hex_of("2", 64)
+  let alice_sk = "ed25519:" + hex_of("a", 64)
+  let alice_sk2 = "ed25519:" + hex_of("e", 64)
+  let bob_sk = "ed25519:" + hex_of("b", 64)
+  let a_logk = "ed25519:" + hex_of("3", 64)
+  let a_logk2 = "ed25519:" + hex_of("6", 64)
+  let b_logk = "ed25519:" + hex_of("4", 64)
+  let ag0 = parse_j(
+    "{\"v\":1,\"ws\":\"person:alice\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"alice\",\"device\":{\"key\":\"" + a_logk + "\",\"id\":\"" + alice_id + "\",\"label\":\"a\",\"sign_key\":\"" + alice_sk + "\"}},\"sig\":{\"key\":\"" + a_logk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}",
+  )
+  let a_root = mr_h(ag0, c)
+  let ag1 = mr_pe("alice", 1, a_root, 1001, "device", "{\"key\":\"" + a_logk2 + "\",\"id\":\"" + alice_id2 + "\",\"label\":\"a2\",\"sign_key\":\"" + alice_sk2 + "\"}", a_logk)
+  let bg0 = parse_j(
+    "{\"v\":1,\"ws\":\"person:bob\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"sub\":\"bob\",\"device\":{\"key\":\"" + b_logk + "\",\"id\":\"" + bob_id + "\",\"label\":\"b\",\"sign_key\":\"" + bob_sk + "\"}},\"sig\":{\"key\":\"" + b_logk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}",
+  )
+  let b_root = mr_h(bg0, c)
+  let wg0 = parse_j(
+    "{\"v\":1,\"ws\":\"ws1\",\"seq\":0,\"prev\":null,\"at\":1000,\"kind\":\"genesis\",\"body\":{\"owner\":\"alice\",\"origins\":[\"https://x\"],\"rp_id\":\"x\",\"cloud_keys\":{},\"members\":[{\"sub\":\"alice\",\"email\":\"a@x\",\"role\":\"owner\"},{\"sub\":\"bob\",\"email\":\"b@x\",\"role\":\"" + bob_role + "\"}],\"devices\":[{\"id\":\"" + alice_id + "\",\"sub\":\"alice\",\"kind\":\"app\",\"label\":\"a\",\"sign_key\":\"" + alice_sk + "\"},{\"id\":\"" + bob_id + "\",\"sub\":\"bob\",\"kind\":\"app\",\"label\":\"b\",\"sign_key\":\"" + bob_sk + "\"}],\"passkeys\":[],\"stations\":[],\"gateways\":[]},\"sig\":{\"key\":\"" + alice_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}",
+  )
+  let old_g = mr_h(wg0, c)
+  let wmoved = parse_j(
+    "{\"v\":1,\"ws\":\"ws1\",\"seq\":1,\"prev\":\"" + old_g + "\",\"at\":1001,\"kind\":\"moved\",\"body\":{\"root\":\"" + a_root + "\"},\"sig\":{\"key\":\"" + alice_sk + "\",\"alg\":\"Ed25519\",\"sig\":\"aa\"}}",
+  )
+  let bind_body = parse_j("{\"ws\":\"ws1\",\"kind\":\"bind\",\"key\":\"" + bob_sk + "\",\"sig\":\"" + hex_of("9", 128) + "\",\"prev\":null,\"salt\":\"" + hex_of("5", 32) + "\"}")
+  let bind_h = mr_bh(bind_body, c)
+  let b_tag = ws_tag(ws, b_root, c)
+  let bg1 = mr_commit("bob", 1, b_root, b_tag, bind_h, b_logk)
+  let new_chain = mr_new_chain(ws, 2000, false, None, c)
+  MrWorld::{
+    ws,
+    old_chain: [wg0, wmoved],
+    new_chain,
+    old_g,
+    new_g: mr_h(new_chain[0], c),
+    ag: [ag0, ag1],
+    bg: [bg0, bg1],
+    a_root,
+    b_root,
+    a_tag: ws_tag(ws, a_root, c),
+    b_tag,
+    a_logk,
+    a_logk2,
+    b_logk,
+    bind_body,
+    bind_h,
+  }
+}
+
+fn mr_ok(r : Result[LockState, LockError]) -> Bool {
+  match r {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+fn mr_with(xs : Array[form::Json], e : form::Json) -> Array[form::Json] {
+  let out : Array[form::Json] = []
+  let mut i = 0
+  while i < xs.length() {
+    out.push(xs[i])
+    i = i + 1
+  }
+  out.push(e)
+  out
+}
+
+test "succeed: a shape of two distinct genesis hashes and nothing more" {
+  let g1 = hex_of("1", 64)
+  let g2 = hex_of("2", 64)
+  lock_must(body_why(mr_succeed("w", g1, g2, None, "3")).is_none(), "a succession")
+  lock_must(body_why(mr_succeed("w", g1, g1, None, "3")).is_some(), "from == successor")
+  lock_must(body_why(mr_succeed("w", "x", g2, None, "3")).is_some(), "from not a hash")
+  let extra = parse_j("{\"ws\":\"w\",\"kind\":\"succeed\",\"from\":\"" + g1 + "\",\"successor\":\"" + g2 + "\",\"email\":\"a@x\",\"prev\":null,\"salt\":\"" + hex_of("3", 32) + "\"}")
+  lock_must(body_why(extra).is_some(), "nothing about a person")
+}
+
+test "moved_return_ok: the root owner's succeed takes the new linear chain" {
+  let c = mock_crypto()
+  let w = mr_world("owner", c)
+  let sb = mr_succeed(w.ws, w.old_g, w.new_g, None, "8")
+  let ag = mr_with(w.ag, mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(sb, c), w.a_logk))
+  let chains = [ag, w.bg]
+  let bodies = [w.bind_body, sb]
+  let s4 = state4_moved(w.ws, w.old_chain, chains, bodies, 1010.0, c)
+  lock_must(s4.successors.length() == 1 && s4.successors[0].0 == w.old_g && s4.successors[0].1 == w.new_g, "successors")
+  match moved_return_ok(w.ws, w.old_chain, w.new_chain, chains, bodies, 1010.0, c) {
+    Ok(st) => lock_must(st.genesis == w.new_g && st.moved.is_none(), "new state")
+    Err(e) => lock_must(false, "refused: " + error_msg(e))
+  }
+  let r = roster_moved(w.ws, w.old_chain, chains, bodies, [], c)
+  let mut seen = false
+  let mut i = 0
+  while i < r.statements.length() {
+    if r.statements[i].kind == "ws.succeed" && r.statements[i].label == "in" {
+      seen = true
+    }
+    i = i + 1
+  }
+  lock_must(seen, "said in")
+  // Without its body, or without the log that commits to it, nothing.
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, chains, [w.bind_body], 1010.0, c)), "no body")
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [w.ag, w.bg], bodies, 1010.0, c)), "no commitment")
+}
+
+test "moved_return_ok: wrong chain, workspace, from, successor, or a new chain that moved or is off" {
+  let c = mock_crypto()
+  let w = mr_world("owner", c)
+  let sb = mr_succeed(w.ws, w.old_g, w.new_g, None, "8")
+  let ag = mr_with(w.ag, mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(sb, c), w.a_logk))
+  let chains = [ag, w.bg]
+  let bodies = [w.bind_body, sb]
+  // Another linear chain than the one named.
+  let other = mr_new_chain(w.ws, 3000, false, None, c)
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, other, chains, bodies, 1010.0, c)), "another successor")
+  // The same genesis again.
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.old_chain, chains, bodies, 1010.0, c)), "the old chain itself")
+  // A new chain that is off, or that moved.
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, mr_new_chain(w.ws, 2000, true, None, c), chains, bodies, 1010.0, c)), "off")
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, mr_new_chain(w.ws, 2000, false, Some(w.a_root), c), chains, bodies, 1010.0, c)), "moved")
+  // Another workspace's chains.
+  let ws2_new = mr_new_chain("ws2", 2000, false, None, c)
+  lock_must(!mr_ok(moved_return_ok("ws2", w.old_chain, ws2_new, chains, bodies, 1010.0, c)), "another workspace")
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, ws2_new, chains, bodies, 1010.0, c)), "a successor of another workspace")
+  // A succession from another moved chain.
+  let sb2 = mr_succeed(w.ws, hex_of("d", 64), w.new_g, None, "8")
+  let ag2 = mr_with(w.ag, mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(sb2, c), w.a_logk))
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [ag2, w.bg], [w.bind_body, sb2], 1010.0, c)), "wrong from")
+  // A body naming another workspace, committed under this one's tag.
+  let sb3 = mr_succeed("ws2", w.old_g, w.new_g, None, "8")
+  let ag3 = mr_with(w.ag, mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(sb3, c), w.a_logk))
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [ag3, w.bg], [w.bind_body, sb3], 1010.0, c)), "wrong ws in body")
+  // A linear old chain.
+  lock_must(!mr_ok(moved_return_ok(w.ws, other, w.new_chain, chains, bodies, 1010.0, c)), "old not moved")
+}
+
+test "moved_return_ok: a removed device, a broken prev, an off workspace" {
+  let c = mock_crypto()
+  let w = mr_world("owner", c)
+  let sb = mr_succeed(w.ws, w.old_g, w.new_g, None, "8")
+  // Alice's second device removes the first, which then signs the succession: her log does not hold.
+  let ag2 = mr_pe("alice", 2, mr_h(w.ag[1], c), 1002, "device.remove", "{\"key\":\"" + w.a_logk + "\"}", w.a_logk2)
+  let ag = [w.ag[0], w.ag[1], ag2, mr_commit("alice", 3, mr_h(ag2, c), w.a_tag, mr_bh(sb, c), w.a_logk)]
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [ag, w.bg], [w.bind_body, sb], 1010.0, c)), "revoked device")
+  // The device still on the log says it: in force.
+  let ag_ok = [w.ag[0], w.ag[1], ag2, mr_commit("alice", 3, mr_h(ag2, c), w.a_tag, mr_bh(sb, c), w.a_logk2)]
+  lock_must(mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [ag_ok, w.bg], [w.bind_body, sb], 1010.0, c)), "live device")
+  // A prev whose body is not kept.
+  let sbp = mr_succeed(w.ws, w.old_g, w.new_g, Some(hex_of("f", 64)), "8")
+  let agp = mr_with(w.ag, mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(sbp, c), w.a_logk))
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [agp, w.bg], [w.bind_body, sbp], 1010.0, c)), "broken prev")
+  // Off after the succession: nothing reopens it.
+  // (a succession is no statement's `prev`: the off names the statement before it, none here)
+  let off = parse_j("{\"ws\":\"ws1\",\"kind\":\"off\",\"prev\":null,\"salt\":\"" + hex_of("4", 32) + "\"}")
+  let a2 = mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(sb, c), w.a_logk)
+  let ago = [w.ag[0], w.ag[1], a2, mr_commit("alice", 3, mr_h(a2, c), w.a_tag, mr_bh(off, c), w.a_logk)]
+  let s4 = state4_moved(w.ws, w.old_chain, [ago, w.bg], [w.bind_body, sb, off], 1010.0, c)
+  lock_must(s4.on == "off" && s4.successors.length() == 0, "off empties successors")
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [ago, w.bg], [w.bind_body, sb, off], 1010.0, c)), "off")
+}
+
+test "moved_return_ok: only an owner now; two owners' successions both stand" {
+  let c = mock_crypto()
+  // An admin's succession says nothing.
+  let wa = mr_world("admin", c)
+  let sba = mr_succeed(wa.ws, wa.old_g, wa.new_g, Some(wa.bind_h), "8")
+  let bga = mr_with(wa.bg, mr_commit("bob", 2, mr_h(wa.bg[1], c), wa.b_tag, mr_bh(sba, c), wa.b_logk))
+  lock_must(!mr_ok(moved_return_ok(wa.ws, wa.old_chain, wa.new_chain, [wa.ag, bga], [wa.bind_body, sba], 1010.0, c)), "admin")
+  // Two owners, two successors: both kept, each verifies.
+  let w = mr_world("owner", c)
+  let other = mr_new_chain(w.ws, 3000, false, None, c)
+  let other_g = mr_h(other[0], c)
+  let sa = mr_succeed(w.ws, w.old_g, w.new_g, None, "8")
+  let sbb = mr_succeed(w.ws, w.old_g, other_g, Some(w.bind_h), "9")
+  let ag = mr_with(w.ag, mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(sa, c), w.a_logk))
+  let bg = mr_with(w.bg, mr_commit("bob", 2, mr_h(w.bg[1], c), w.b_tag, mr_bh(sbb, c), w.b_logk))
+  let chains = [ag, bg]
+  let bodies = [w.bind_body, sa, sbb]
+  let s4 = state4_moved(w.ws, w.old_chain, chains, bodies, 1010.0, c)
+  lock_must(s4.successors.length() == 2, "two successors")
+  lock_must(mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, chains, bodies, 1010.0, c)), "alice's")
+  lock_must(mr_ok(moved_return_ok(w.ws, w.old_chain, other, chains, bodies, 1010.0, c)), "bob's")
+  // D7: Bob removes the root; Alice's succession is no longer an owner's, Bob's still is.
+  let rm = parse_j("{\"ws\":\"ws1\",\"kind\":\"member.remove\",\"sub\":\"alice\",\"cancels\":[\"" + w.a_root + "\"],\"prev\":\"" + w.bind_h + "\",\"salt\":\"" + hex_of("6", 32) + "\"}")
+  let bg3 = mr_with(bg, mr_commit("bob", 3, mr_h(bg[2], c), w.b_tag, mr_bh(rm, c), w.b_logk))
+  let bodies3 = [w.bind_body, sa, sbb, rm]
+  let s43 = state4_moved(w.ws, w.old_chain, [ag, bg3], bodies3, 1010.0, c)
+  lock_must(!s43.root_in, "root out")
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [ag, bg3], bodies3, 1010.0, c)), "root out: alice's")
+  lock_must(mr_ok(moved_return_ok(w.ws, w.old_chain, other, [ag, bg3], bodies3, 1010.0, c)), "root out: bob's")
+}
+
+test "moved_return_ok: a removed owner's succession says nothing" {
+  let c = mock_crypto()
+  let w = mr_world("owner", c)
+  let sbb = mr_succeed(w.ws, w.old_g, w.new_g, Some(w.bind_h), "9")
+  let bg = mr_with(w.bg, mr_commit("bob", 2, mr_h(w.bg[1], c), w.b_tag, mr_bh(sbb, c), w.b_logk))
+  lock_must(mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [w.ag, bg], [w.bind_body, sbb], 1010.0, c)), "bob's before")
+  // Alice (root) removes Bob, naming the chain as it moved: his carried admit is cancelled.
+  let wmoved_h = mr_h(w.old_chain[1], c)
+  let rm = parse_j("{\"ws\":\"ws1\",\"kind\":\"member.remove\",\"sub\":\"bob\",\"cancels\":[\"" + wmoved_h + "\"],\"prev\":null,\"salt\":\"" + hex_of("6", 32) + "\"}")
+  let ag = mr_with(w.ag, mr_commit("alice", 2, mr_h(w.ag[1], c), w.a_tag, mr_bh(rm, c), w.a_logk))
+  let bodies = [w.bind_body, sbb, rm]
+  let s4 = state4_moved(w.ws, w.old_chain, [ag, bg], bodies, 1010.0, c)
+  lock_must(!s4.lock.members.contains("bob"), "bob out")
+  lock_must(!mr_ok(moved_return_ok(w.ws, w.old_chain, w.new_chain, [ag, bg], bodies, 1010.0, c)), "removed owner")
+}

@@ -744,6 +744,19 @@ pub fn state4_carried(
   lock::state4_carried(ws, m, chains, bodies, now, lock_crypto_with(verify_fn))
 }
 
+/// The linear chain `new_chain` follows the moved chain `old_chain` as an owner said (`lock::moved_return_ok`).
+pub fn moved_return_ok(
+  ws : String,
+  old_chain : Array[form::Json],
+  new_chain : Array[form::Json],
+  chains : Array[Array[form::Json]],
+  bodies : Array[form::Json],
+  now : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Result[lock::LockState, lock::LockError] {
+  lock::moved_return_ok(ws, old_chain, new_chain, chains, bodies, now, lock_crypto_with(verify_fn))
+}
+
 /// A chain that did not move read with its members' own logs (`lock::resolve_linear_persons`).
 pub fn resolve_linear_persons(
   s : lock::LockState,

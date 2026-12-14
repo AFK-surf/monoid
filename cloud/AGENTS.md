@@ -107,9 +107,9 @@
   from before receipts still clear by genesis and head), acts as defense-in-depth against stale/buggy clients: it
   requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
-  and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Plaintext moved-workspace
-  statement bodies never enter `cloud/` (they stay workspace-only per `pion/rules/AGENTS.md`), so Cloud cannot derive the
-  moved station roster; full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
+  and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Moved statement bodies stay
+  out of `cloud/`, so it cannot derive the moved roster (but an owner's `replaceMoved` `succeed`
+  and log, kept in `lock_moved_returns`, said as `movedReturn`, checked by stations and cores); full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
   `inForce.f.stations` member, post-DELETE re-check) and per-station fail-closed pinning are enforced by Client Core
   and stations. A linear lock on keeps the roster: a role (`setRole`), another member or added email out, a whole
   station it holds out are refused 409 (`lock_role_required`, `lock_member_required`, `lock_station_required`) until
