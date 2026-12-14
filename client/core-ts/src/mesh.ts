@@ -1212,6 +1212,9 @@ export type MeshEnv = {
   /// Program-owned admission to additional transports, on the same endpoint.
   prepare?(address: string, endpoint: IrohEndpoint, trace?: PrepareTrace): Effect.Effect<string | undefined, CoreError>;
   linked?(address: string, link: Link, endpoint: IrohEndpoint, hold?: Effect.Effect<void, never, Scope.Scope>): Effect.Effect<void, CoreError>;
+  /// Told as a wake of every station takes the network for changed (another network, a retry, a sleep of at least
+  /// `LONG_SLEEP_RECONNECT_RELAYS_MS`), before the endpoint is: links from before it may be half-open and silent.
+  onNetworkWake?(): void;
   wakes: Wakes;
   /// The protocol its links are dialled on (what the peer's endpoint takes).
   alpn: Uint8Array;
@@ -5558,6 +5561,7 @@ export class Mesh {
           wake.retry ||
           wake.away >= LONG_SLEEP_RECONNECT_RELAYS_MS ||
           (this.#stuck !== null && this.#stuck.endpoint === this.#endpoint && !this.#anyOpen());
+        if (target === null && (wake.network || wake.retry || wake.away >= LONG_SLEEP_RECONNECT_RELAYS_MS)) this.#env.onNetworkWake?.();
         const pinnedTold = this.#notifyNetworkChange(reconnectRelays, target);
         const openMainCount = this.#openMainLinks().length;
         const openTotalCount = this.#openLinks().length;

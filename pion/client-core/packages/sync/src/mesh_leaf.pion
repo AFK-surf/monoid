@@ -26,7 +26,9 @@ fn leaf_error(message : String, cause : String = "") -> effect::EffectError {
   mesh::MeshError::new("mesh", message, cause).to_effect_error()
 }
 
-/// A link owning a workspace's ingress (`State`).
+/// A link owning a workspace's ingress (`State`). `net_gen`: the network generation (`note_network_change`) it is known
+/// alive in: its link's as it took over, the current one once it answers a config or a POST after a wake; an owner
+/// behind it is suspected dead.
 struct LeafState {
   link : mesh::Link
   endpoint : base_codec::Json
@@ -37,6 +39,7 @@ struct LeafState {
   mut stalled : Bool
   started_at : Int64
   gen : Int
+  mut net_gen : Int
 }
 
 /// What a POST of a target came to: its scope attached, or to be asked again (`"retry"`).
@@ -93,6 +96,10 @@ struct LeafSlot {
   attachments : Map[String, base_codec::Json]
   pending_detach : Map[String, PendingDetach]
   mut handover_policy : Option[HandoverPolicy]
+  // links of a network generation below this are proven dead after a wake (an owner of theirs failed since): they leave
+  mut dead_gen : Int
+  // each waiting turn's link generation, by the turn
+  waiter_gens : Map[Int, Int]
 }
 
 /// The leaf links of the session's mesh, by endpoint and workspace.
@@ -102,10 +109,23 @@ pub struct LeafLinks {
   /// The build every request says (`BUILD_HEADER`, `ownBuild()` else `0.1.0`).
   mut build : String
   mut uids : Int
+  /// The network generation: moved on by a wake that takes the connections for gone (another network, a retry, a long
+  /// sleep). Links from before it may be half-open and silent, so they are suspected until they answer.
+  mut net_gen : Int
 }
 
 pub fn LeafLinks::new(sh : shell::Shell) -> LeafLinks {
-  LeafLinks::{ sh, slots: Map::new(), build: "", uids: 0 }
+  LeafLinks::{ sh, slots: Map::new(), build: "", uids: 0, net_gen: 0 }
+}
+
+/// A wake that reconnects every relay (`noteNetworkChange`, `StationMesh::wake`): links from before it are suspected dead.
+pub fn LeafLinks::note_network_change(self : LeafLinks) -> Unit {
+  self.net_gen += 1
+}
+
+/// The network generation (tests).
+pub fn LeafLinks::net_gen(self : LeafLinks) -> Int {
+  self.net_gen
 }
 
 pub fn LeafLinks::set_build(self : LeafLinks, build : String) -> Unit {
@@ -180,6 +200,8 @@ fn LeafLinks::slot_of(self : LeafLinks, endpoint : base_codec::Json, workspace :
         attachments: Map::new(),
         pending_detach: Map::new(),
         handover_policy: None,
+        dead_gen: 0,
+        waiter_gens: Map::new(),
       }
       by_ws.set(workspace, s)
       Some(s)
@@ -416,6 +438,17 @@ fn abort_state(state : LeafState) -> Unit {
   }
   state.aborted = true
   let _ = state.abort.succeed(())
+}
+
+/// Whether a turn of a link come after `gen` waits (`hasNewerWaiter`).
+fn has_newer_waiter(slot : LeafSlot, gen : Int) -> Bool {
+  for turn in slot.waiter_gens.keys() {
+    match slot.waiter_gens.get(turn) {
+      Some(g) => if g > gen { return true }
+      None => ()
+    }
+  }
+  false
 }
 
 fn notify_slot(slot : LeafSlot) -> Unit {

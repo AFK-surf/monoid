@@ -150,6 +150,26 @@ function wireOf(s: Sim, mesh: Mesh) {
 
 const network = (host: FakeHost) => new Wake(host.nowMs(), 0, true, false);
 
+sim("a wake that takes the network for changed tells the program once (onNetworkWake); a check, a short sleep or one station's wake does not", async (s) => {
+  let told = 0;
+  const mesh = await s.run(Mesh.make({ ...env(s), onNetworkWake: () => { told++; } }, []));
+  try {
+    const wake = async (w: Wake) => { s.wakes.wake(w); await s.time.pass(10); };
+    await wake(network(s.host));
+    assert.equal(told, 1, "another network");
+    await wake(new Wake(s.time.now(), LONG_SLEEP_RECONNECT_RELAYS_MS, false, false));
+    assert.equal(told, 2, "a sleep of LONG_SLEEP_RECONNECT_RELAYS_MS");
+    await wake(new Wake(s.time.now(), 0, false, true));
+    assert.equal(told, 3, "a retry");
+    await wake(new Wake(s.time.now(), 120_000, false, false));
+    await wake(new Wake(s.time.now(), 10_000, false, false));
+    await wake(new Wake(s.time.now(), 0, true, false, "ws/" + "ab".repeat(32)));
+    assert.equal(told, 3, "a short sleep, a check of the links or one station's wake leaves the links from before it alone");
+  } finally {
+    await s.run(mesh.close());
+  }
+});
+
 sim("an on-demand link holds a bulk body through EOF and reopens a released link", async (s) => {
   const relay = s.relay("https://192.0.2.1/");
   const station = await s.stationOn(relay, []);

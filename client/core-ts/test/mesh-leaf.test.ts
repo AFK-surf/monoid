@@ -1802,3 +1802,194 @@ test("a dial at the very moment the ingress retires crosses one or two stalled s
     }
   }
 });
+
+// After a wake that takes the network for changed, the links from before it may be half-open: they answer nothing and
+// close only as QUIC gives up on them. A link of the ingress is told by its id; its policy stream says `config` or
+// never answers, its POSTs are answered after `postMs` or never (null).
+type WakeLink={id:string;link:Link;opens:number;posts:number;postMs:number|null;events:Queue.Queue<Uint8Array|null>;reading:Queue.Queue<void>};
+const wakeTarget2="18".repeat(32);
+const wakeConfig=(ids:string[]):IrohMeshScope=>({scope,transit:false,relayUrls:[],peers:[
+  issuer,...ids.map(id=>({binding:binding(parseInt(id.slice(0,2),16),true),address:{id,addrs:[]}})),
+  destination,{binding:binding(0x18,true),address:{id:wakeTarget2,addrs:[]}},
+]});
+async function wakeLink(runner:Runner,id:string,answersEvents:boolean,postMs:number|null):Promise<WakeLink>{
+  const w:WakeLink={id,link:null as unknown as Link,opens:0,posts:0,postMs,events:await runner.run(Queue.unbounded<Uint8Array|null>()),reading:await runner.run(Queue.unbounded<void>())};
+  w.link={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>id},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+    if(h.method==="GET"){
+      w.opens++;
+      if(!answersEvents)return yield* Effect.never;
+      return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(w.reading,undefined);return Queue.take(w.events);})},cancel:()=>{}} as unknown as Reply;
+    }
+    w.posts++;
+    if(w.postMs===null)return yield* Effect.never;
+    yield* Effect.sleep(w.postMs);
+    const asked=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+    const iss=binding(parseInt(id.slice(0,2),16),true);
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:iss,leaf:leaf.binding,target:bytes(parseInt(asked.slice(0,2),16)),id:bytes(w.posts),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  return w;
+}
+async function wakeSay(runner:Runner,w:WakeLink,config:IrohMeshScope){
+  await runner.run(Queue.take(w.reading));
+  Queue.offerUnsafe(w.events,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+  await runner.run(Queue.take(w.reading));
+}
+function wakeEndpoint(count:{removed:number}){
+  return {
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{count.removed++;}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+}
+function timedPrepare(runner:Runner,time:SimTime,manager:LeafLinks,endpoint:IrohEndpoint,t:string,doneAt:number[]){
+  return runner.fork(Effect.tap(manager.prepare(`workspace/${t}`,endpoint),()=>Effect.sync(()=>{doneAt.push(time.now());})));
+}
+
+test("a wake's false alarm: an owner from before it that answers a POST is taken for alive, its later slow POSTs given the whole attach budget",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const count={removed:0};
+  const endpoint=wakeEndpoint(count);
+  const a=await wakeLink(runner,ingress,true,50);
+  const manager=new LeafLinks();
+  const fa=runner.fork(manager.linked(`workspace/${ingress}`,a.link,endpoint));
+  try {
+    await wakeSay(runner,a,wakeConfig([]));
+    manager.noteNetworkChange();
+    const doneAt:number[]=[];
+    const t0=time.now();
+    const p1=timedPrepare(runner,time,manager,endpoint,target,doneAt);
+    await time.pass(100);
+    assert.equal(await runner.run(Fiber.join(p1)),scope,"the owner from before the wake answers its POST at once");
+    assert.equal(doneAt[0]-t0,50);
+    // Alive since the wake: a 1200ms POST (past FOLLOW_INIT_TIMEOUT_MS) is waited for, as any healthy owner's.
+    a.postMs=1200;
+    const t1=time.now();
+    const p2=timedPrepare(runner,time,manager,endpoint,wakeTarget2,doneAt);
+    await time.pass(1300);
+    assert.equal(await runner.run(Fiber.join(p2)),scope,"a slow POST of an owner alive since the wake is not cut at FOLLOW_INIT_TIMEOUT_MS");
+    assert.equal(doneAt[1]-t1,1200);
+    assert.equal(a.posts,2);
+    assert.equal(a.opens,1,"the owner kept its stream");
+    assert.equal(count.removed,0);
+  } finally {await runner.run(Fiber.interrupt(fa));}
+});
+
+test("after a wake a link come since takes over at once from a dead owner and passes the dead links waiting, within one attach budget",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const count={removed:0};
+  const endpoint=wakeEndpoint(count);
+  const deadIds=["24".repeat(32),"25".repeat(32),"26".repeat(32)],freshId="27".repeat(32);
+  const config=wakeConfig([...deadIds,freshId]);
+  const a=await wakeLink(runner,ingress,true,null);
+  const dead=await Promise.all(deadIds.map(id=>wakeLink(runner,id,false,null)));
+  const manager=new LeafLinks();
+  const fa=runner.fork(manager.linked(`workspace/${ingress}`,a.link,endpoint));
+  const fd=dead.map(w=>runner.fork(manager.linked(`workspace/${w.id}`,w.link,endpoint)));
+  let fn:Fiber.Fiber<void,CoreError>|null=null;
+  try {
+    await wakeSay(runner,a,config);
+    await time.pass(0);
+    // The network changes: the owner's POSTs and the waiting links' streams answer nothing from now on.
+    manager.noteNetworkChange();
+    const doneAt:number[]=[];
+    const t0=time.now();
+    const p1=timedPrepare(runner,time,manager,endpoint,target,doneAt);
+    const p2=timedPrepare(runner,time,manager,endpoint,wakeTarget2,doneAt);
+    await time.pass(300);
+    const fresh=await wakeLink(runner,freshId,true,50);
+    fn=runner.fork(manager.linked(`workspace/${freshId}`,fresh.link,endpoint));
+    await time.pass(0);
+    if(await runner.run(Queue.size(fresh.reading))>0)await wakeSay(runner,fresh,config);
+    await time.pass(ATTACH_TIMEOUT_MS);
+    assert.equal(await runner.run(Fiber.join(p1)),scope,"the dial started at the wake attaches through the link come since");
+    assert.equal(await runner.run(Fiber.join(p2)),scope,"so does the one beside it");
+    assert.ok(Math.max(...doneAt)-t0<ATTACH_TIMEOUT_MS,`both within one attach budget (${doneAt.map(t=>t-t0).join(", ")}ms)`);
+    assert.equal(fresh.posts,2,"both asked of the link come since");
+    assert.deepEqual(dead.map(w=>w.opens),[0,0,0],"no dead link waiting ever took the ingress");
+    assert.equal(count.removed,0,"the scope is kept across the handover");
+  } finally {
+    await runner.run(Fiber.interrupt(fa));
+    for(const f of fd)await runner.run(Fiber.interrupt(f));
+    if(fn)await runner.run(Fiber.interrupt(fn));
+  }
+});
+
+test("after a wake with only dead links, the slot is let go within 1000ms, no dead link tried again, and the next link serves at once",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const count={removed:0};
+  const endpoint=wakeEndpoint(count);
+  const deadIds=["24".repeat(32),"25".repeat(32)],freshId="27".repeat(32);
+  const config=wakeConfig([...deadIds,freshId]);
+  const a=await wakeLink(runner,ingress,true,null);
+  const dead=await Promise.all(deadIds.map(id=>wakeLink(runner,id,false,null)));
+  const manager=new LeafLinks();
+  const fa=runner.fork(manager.linked(`workspace/${ingress}`,a.link,endpoint));
+  const fd=dead.map(w=>runner.fork(manager.linked(`workspace/${w.id}`,w.link,endpoint)));
+  let fn:Fiber.Fiber<void,CoreError>|null=null;
+  try {
+    await wakeSay(runner,a,config);
+    await time.pass(0);
+    manager.noteNetworkChange();
+    const p=runner.fork(manager.prepare(`workspace/${target}`,endpoint));
+    await time.pass(1000);
+    assert.equal(count.removed,1,"the dead slot is let go within 1000ms of the dial");
+    assert.ok(fa.pollUnsafe()!==undefined && fd.every(f=>f.pollUnsafe()!==undefined),"every link from before the wake left");
+    assert.deepEqual(dead.map(w=>w.opens),[0,0],"no dead link waiting took the ingress");
+    await assert.rejects(()=>runner.run(Fiber.join(p)),/leaf ingress unavailable/,"the dial fails to be retried, never downgraded");
+    const trace:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint,trace)),undefined);
+    assert.equal(trace.stage,"skip:no-state","the next dial goes as before at once");
+    await time.pass(5_000);
+    assert.equal(a.opens,1,"the dead owner is not tried again after LEAF_RETRY_MS");
+    const fresh=await wakeLink(runner,freshId,true,50);
+    fn=runner.fork(manager.linked(`workspace/${freshId}`,fresh.link,endpoint));
+    await wakeSay(runner,fresh,config);
+    const pNext=runner.fork(manager.prepare(`workspace/${target}`,endpoint));
+    await time.pass(100);
+    assert.equal(await runner.run(Fiber.join(pNext)),scope,"a link come since serves the next dial at once");
+  } finally {
+    await runner.run(Fiber.interrupt(fa));
+    for(const f of fd)await runner.run(Fiber.interrupt(f));
+    if(fn)await runner.run(Fiber.interrupt(fn));
+  }
+});
+
+test("after a wake's false alarm, an owner from before it that ends as stations do hands over to a standby of its generation, never taken for dead",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const count={removed:0};
+  const endpoint=wakeEndpoint(count);
+  const standbyId="24".repeat(32);
+  const config=wakeConfig([standbyId]);
+  const a=await wakeLink(runner,ingress,true,50);
+  const standby=await wakeLink(runner,standbyId,true,50);
+  const manager=new LeafLinks();
+  const fa=runner.fork(manager.linked(`workspace/${ingress}`,a.link,endpoint));
+  const fs=runner.fork(manager.linked(`workspace/${standbyId}`,standby.link,endpoint));
+  try {
+    await wakeSay(runner,a,config);
+    await time.pass(0);
+    manager.noteNetworkChange();
+    // Nothing is asked of the owner after the wake; long after, its station restarts and its stream ends.
+    await time.pass(60_000);
+    Queue.offerUnsafe(a.events,null);
+    await time.pass(0);
+    if(await runner.run(Queue.size(standby.reading))>0)await wakeSay(runner,standby,config);
+    const p=runner.fork(manager.prepare(`workspace/${target}`,endpoint));
+    await time.pass(100);
+    assert.equal(await runner.run(Fiber.join(p)),scope,"the standby from before the wake serves the next dial");
+    assert.equal(standby.posts,1,"asked of the standby");
+    assert.equal(fs.pollUnsafe(),undefined,"the standby keeps following");
+    assert.equal(count.removed,0,"the scope is kept across the handover");
+  } finally {
+    await runner.run(Fiber.interrupt(fa));
+    await runner.run(Fiber.interrupt(fs));
+  }
+});
