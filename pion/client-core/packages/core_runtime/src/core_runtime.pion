@@ -339,6 +339,12 @@ fn maint_wake(sess : RuntimeSession) -> (Option[Int64], String) {
     // (named by the task it took a step of, where it took one: what held the thread is said by what it ran)
     let name = s.core.maint_last_step_name()
     if name.length() > 0 {
+      // (a step that began to back off holds no other account's register behind it: the next wake comes at once and
+      // takes those first, this slot having stepped last)
+      match stepped {
+        Some(d) if d > 0L && order.length() > 1 => return (Some(0L), name)
+        _ => ()
+      }
       return (stepped, name)
     }
     match stepped {
