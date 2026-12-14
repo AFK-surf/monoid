@@ -199,7 +199,7 @@ fn marks_chat_eq(a : Option[(String, String)], b : Option[(String, String)]) -> 
 }
 
 /// Bottom-up iterative stable merge sort: urgency ascending, then `at` descending (`O(N log N)`).
-fn sort_marks_items(items : Array[(Int, Int64, base_codec::Json)]) -> Unit {
+pub fn sort_marks_items(items : Array[(Int, Int64, base_codec::Json)]) -> Unit {
   let n = items.length()
   if n <= 1 { return }
   let buf : Array[(Int, Int64, base_codec::Json)] = items.copy()
@@ -590,7 +590,7 @@ fn build_workspace_mark_json(
   push_opt_str(mf, "workspaceEmoji", built.ws_emoji)
   push_opt_str(mf, "workspaceIcon", built.ws_icon)
   if summary {
-    mf.push(("items", base_codec::json_arr([])))
+    mf.push(("items", if built.has_items { built.items } else { base_codec::json_arr([]) }))
     mf.push(("itemCount", base_codec::json_int(built.item_count)))
     if built.item_count > 0 {
       match built.item_tone {
@@ -628,6 +628,7 @@ fn build_workspace_mark_json(
 /// Project `workspaceMarks` topic across all workspaces in `db`.
 /// Uses the `chat_marks` SQLite partial index (`archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)`) — 1:1 with `client/core-ts/src/db/schema.ts` and `chat-reads.ts`,
 /// emitting canonical `WorkspaceMarksView` JSON with per-station slice memoization and zero N+1 `outbox` queries.
+/// In a summary, the workspaces `summary_need_items` names are made with their items (the inbox's overlay takes from them).
 pub fn project_workspace_marks(
   db : sql::Sql,
   viewer_email : String,
@@ -640,6 +641,7 @@ pub fn project_workspace_marks(
   login_at : (String, String) -> (String, Option[Int64]) = fn(_ : String, _ : String) -> (String, Option[Int64]) { ("", None) },
   summary : Bool = false,
   muted : Array[String] = [],
+  summary_need_items : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let ws_rows = match store::list_workspaces(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -680,6 +682,16 @@ pub fn project_workspace_marks(
     match allow_workspace {
       Some(pred) => if !pred(ws_id) { continue }
       None => ()
+    }
+    // (a workspace whose items the caller still reads in a summary, as `marks.ts` `needDetails` says: made whole, the
+    // same kept as its full mark's, and said in the summary's shape with its items)
+    let ws_summary = if !summary {
+      false
+    } else {
+      match summary_need_items {
+        Some(need) => !need(ws_id)
+        None => true
+      }
     }
     let ws_name = match j_opt_str(wj, "name") {
       Some(nm) => nm
@@ -759,14 +771,14 @@ pub fn project_workspace_marks(
       if unsent_chats.1 != 0 {
         inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(unsent_chats.1)]))
       }
-      match kept.of_station_state(db, st, me_json, lang, !summary) {
+      match kept.of_station_state(db, st, me_json, lang, !ws_summary) {
         sql::SqlResult::Ok(st_state) => {
           st_states.push(st_state)
           station_revs.push(st_state.rev)
           let st_logins : Array[(String, String, Option[Int64])] = []
           // Login metadata only populates `MarkItem.what`/`loginEnds`: summary mode skips it completely,
           // and full mode iterates only the sparse `login_counts` keys (0 iterations when no login cards exist).
-          if !summary && st_state.login_counts.length() > 0 {
+          if !ws_summary && st_state.login_counts.length() > 0 {
             let login_ids = st_state.login_counts.keys()
             login_ids.sort()
             for id in login_ids {
@@ -786,7 +798,7 @@ pub fn project_workspace_marks(
     }
     let inputs_json = base_codec::json_arr(inputs)
     active.set(ws_id, true)
-    let ws_key = if summary { ws_id + "\u{1}s" } else { ws_id }
+    let ws_key = if ws_summary { ws_id + "\u{1}s" } else { ws_id }
     match kept.workspaces.get(ws_key) {
       Some(was) if marks_same_revs(was.station_revs, station_revs) && base_codec::json_eq(was.inputs, inputs_json) => {
         if !ws_muted { total_badge += was.badge }
@@ -828,15 +840,15 @@ pub fn project_workspace_marks(
       for fk in fg_keys {
         if fk.starts_with(prefix) { st_fg.push(fk) }
       }
-      let slice_key = ws_id + "\u{0}" + st_addr + (if summary { "\u{0}s" } else { "" })
+      let slice_key = ws_id + "\u{0}" + st_addr + (if ws_summary { "\u{0}s" } else { "" })
       let slice = match kept.slices.get(slice_key) {
         Some(prev) if prev.station_rev == st_state.rev && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
         prev.outbox_rev == st_ob_rev &&
-        (summary || marks_logins_eq(prev.logins, st_logins)) &&
+        (ws_summary || marks_logins_eq(prev.logins, st_logins)) &&
         prev.changing_rev == st_changing.rev && prev.unsent_rev == unsent_rev => prev
         _ => {
-          let built_slice = if summary {
+          let built_slice = if ws_summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
             build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev)
@@ -861,12 +873,12 @@ pub fn project_workspace_marks(
         Some(t) => item_tone = marks_merge_item_tone(item_tone, t)
         None => ()
       }
-      if !summary {
+      if !ws_summary {
         for it in slice.marked_items { items_list.push(it) }
         for it in slice.unsent_items { unsent_tail.push(it) }
       }
     }
-    let items_json = if summary {
+    let items_json = if ws_summary {
       base_codec::json_arr([])
     } else {
       for it in unsent_tail { items_list.push(it) }
@@ -921,7 +933,7 @@ pub fn project_workspace_marks(
       item_count,
       item_tone,
       muted: ws_muted,
-      has_items: !summary,
+      has_items: !ws_summary,
       items: items_json,
       cached_out: None,
       cached_summary_out: None,
@@ -1014,13 +1026,24 @@ pub fn merge_workspace_marks(parts : Array[(String, base_codec::Json)], badge_ki
       None => ()
     }
     if muted { mf.push(("muted", base_codec::json_bool(true))) }
-    ws_entries.push((ws_id, base_codec::json_obj(mf)))
+    // (one that comes out as it went in is handed on as it is, so a page's change walk stops at it)
+    ws_entries.push((ws_id, if marks_fields_same(fs, mf) { m } else { base_codec::json_obj(mf) }))
   }
   base_codec::json_obj([
     ("workspaces", base_codec::json_obj(ws_entries)),
     ("badge", base_codec::json_int(total_badge)),
     ("badgeKinds", badge_kinds),
   ])
+}
+
+// Whether `made` holds the fields of `was`, in order, the same: by reference, or by value for the words made again.
+fn marks_fields_same(was : Array[(String, base_codec::Json)], made : Array[(String, base_codec::Json)]) -> Bool {
+  if was.length() != made.length() { return false }
+  for i in 0..<was.length() {
+    if was[i].0 != made[i].0 { return false }
+    if !physical_equal(was[i].1, made[i].1) && !base_codec::json_eq(was[i].1, made[i].1) { return false }
+  }
+  true
 }
 
 fn marks_badge_kinds_json(bk : MarksBadgeKinds) -> base_codec::Json {

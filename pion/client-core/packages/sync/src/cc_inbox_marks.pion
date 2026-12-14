@@ -84,14 +84,15 @@ fn inbox_active_snooze(state : InboxState, key : String, now : Int64, seq : Opti
 
 fn inbox_item_with_fields(item : base_codec::Json, extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
-  let skip : Map[String, Bool] = Map::new()
-  for kv in extra {
-    skip.set(kv.0, true)
-  }
   match item {
     base_codec::Json::Obj(fs) => {
       for kv in fs {
-        if !skip.contains(kv.0) {
+        // (a field or two put after: looked for among them, never a map made an item)
+        let mut put_after = false
+        for e in extra {
+          if e.0 == kv.0 { put_after = true }
+        }
+        if !put_after {
           out.push(kv)
         }
       }
@@ -101,6 +102,23 @@ fn inbox_item_with_fields(item : base_codec::Json, extra : Array[(String, base_c
   for kv in extra {
     out.push(kv)
   }
+  base_codec::json_obj(out)
+}
+
+/// `{ ...item, dismissKey }` for an item that says none (or an empty one): its fields once, `dismissKey` last.
+fn inbox_item_with_dismiss_key(item : base_codec::Json, dk : String) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match item {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        if kv.0 != "dismissKey" {
+          out.push(kv)
+        }
+      }
+    }
+    _ => ()
+  }
+  out.push(("dismissKey", base_codec::json_str(dk)))
   base_codec::json_obj(out)
 }
 
@@ -135,14 +153,9 @@ fn ClientCore::inbox_feature_enabled(self : ClientCore) -> Bool {
   inbox_feature_on(prefs_opt)
 }
 
-fn ClientCore::any_inbox_state_nonempty(self : ClientCore) -> Bool {
-  for w in self.progress_workspaces() {
-    let st = self.inbox_state_shown(w)
-    if st.dismissed.length() > 0 || st.snoozed.length() > 0 {
-      return true
-    }
-  }
-  false
+/// Whether `ws` keeps anything dismissed or snoozed: its items are then needed even for a summary.
+fn ClientCore::inbox_state_nonempty_of(self : ClientCore, ws : String) -> Bool {
+  inbox_state_nonempty(self.inbox_state_shown(ws))
 }
 
 fn inbox_badge_counts_kind(bk : Option[base_codec::Json], kind : String) -> Bool {
@@ -202,27 +215,19 @@ fn inbox_urgency_of(item : base_codec::Json) -> Int {
   if kind == "alert" { 0 } else if kind == "wait" { 1 } else if kind == "done" { 2 } else { -1 }
 }
 
+/// `kept.sort((a, b) => urgencyOf(a) - urgencyOf(b) || b.at - a.at)`: each item's urgency and time read once, then
+/// `views::sort_marks_items`' stable merge sort (`O(N log N)`).
 fn inbox_sort_items(items : Array[base_codec::Json]) -> Unit {
   let n = items.length()
-  let mut i = 1
-  while i < n {
-    let cur = items[i]
-    let cur_u = inbox_urgency_of(cur)
-    let cur_at = match base_codec::json_get(cur, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-    let mut j = i
-    while j > 0 {
-      let prev = items[j - 1]
-      let prev_u = inbox_urgency_of(prev)
-      let prev_at = match base_codec::json_get(prev, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-      if cur_u < prev_u || (cur_u == prev_u && cur_at > prev_at) {
-        items[j] = prev
-        j -= 1
-      } else {
-        break
-      }
-    }
-    items[j] = cur
-    i += 1
+  if n <= 1 { return }
+  let keyed : Array[(Int, Int64, base_codec::Json)] = []
+  for it in items {
+    let at = match base_codec::json_get(it, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+    keyed.push((inbox_urgency_of(it), at, it))
+  }
+  views::sort_marks_items(keyed)
+  for i in 0..<n {
+    items[i] = keyed[i].2
   }
 }
 
@@ -369,13 +374,14 @@ fn ClientCore::inbox_system_items(
   out
 }
 
-/// Post-projection Phase 2 overlay on `WorkspaceMarksView`: zero allocations when `inbox=OFF` and `inboxState` is empty.
+/// Post-projection Phase 2 overlay on `WorkspaceMarksView` (`marks.ts` `applyInboxPhase2Mark` of each workspace): a
+/// workspace with nothing dismissed or snoozed, no system item and no items to take out of a summary goes as it came;
+/// one whose mark, state and inputs are as they were goes as it went (`cc_inbox_memo.pion`), and so does the whole.
 fn ClientCore::apply_inbox_phase2_marks(
   self : ClientCore,
   view_json : base_codec::Json,
   prefs_opt : Option[base_codec::Json],
   summary : Bool,
-  stripped_summary : Bool = false,
 ) -> base_codec::Json {
   let inbox_on = inbox_feature_on(prefs_opt)
   let bk = base_codec::json_get(view_json, "badgeKinds")
@@ -386,157 +392,222 @@ fn ClientCore::apply_inbox_phase2_marks(
   let now = self.choose_now()
   let joined : Map[String, Bool] = Map::new()
   let mut primary_ws = ""
-  let mut first_ws = ""
-  for kv in ws_obj {
-    let (wid, m) = kv
-    joined.set(wid, true)
-    if first_ws.length() == 0 { first_ws = wid }
-    let is_muted = match base_codec::json_get(m, "muted") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    if !is_muted && primary_ws.length() == 0 {
-      primary_ws = wid
+  if inbox_on {
+    let mut first_ws = ""
+    for kv in ws_obj {
+      let (wid, m) = kv
+      joined.set(wid, true)
+      if first_ws.length() == 0 { first_ws = wid }
+      let is_muted = match base_codec::json_get(m, "muted") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+      if !is_muted && primary_ws.length() == 0 {
+        primary_ws = wid
+      }
     }
+    if primary_ws.length() == 0 { primary_ws = first_ws }
   }
-  if primary_ws.length() == 0 { primary_ws = first_ws }
+  let mode = if summary { "\u{1}s" } else { "\u{1}f" }
   let mut any_changed = false
   let next_ws : Array[(String, base_codec::Json)] = []
   let mut total_badge = 0
   for kv in ws_obj {
     let (ws, mark) = kv
     let state = self.inbox_state_shown(ws)
-    let has_state = state.dismissed.length() > 0 || state.snoozed.length() > 0
+    let has_state = inbox_state_nonempty(state)
     let sys_items = if inbox_on { self.inbox_system_items(ws, now, joined, ws == primary_ws) } else { [] }
-    if !has_state && sys_items.length() == 0 && !stripped_summary {
+    // (a summary's items, made only for this overlay to take from: `summary_need_items`)
+    let items_to_drop = if !summary {
+      false
+    } else {
+      match base_codec::json_get(mark, "items") {
+        Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+        _ => false
+      }
+    }
+    let muted = match base_codec::json_get(mark, "muted") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+    if !has_state && sys_items.length() == 0 && !items_to_drop {
+      self.inbox_memo.marks.remove(ws + mode)
       next_ws.push((ws, mark))
-      let muted = match base_codec::json_get(mark, "muted") { Some(base_codec::Json::Bool(true)) => true; _ => false }
       if !muted {
         match base_codec::json_get(mark, "badge") { Some(base_codec::Json::Num(b, _)) => total_badge += b.to_int(); _ => () }
       }
       continue
     }
     any_changed = true
-    let base_items = present::cj_arr(mark, "items")
-    let kept : Array[base_codec::Json] = []
-    let snoozed : Array[base_codec::Json] = []
-    let mut d_alert = 0
-    let mut d_wait = 0
-    let mut d_unread = 0
-    let mut d_badge = 0
-    for it in base_items {
-      let dk = inbox_chat_dismiss_key(it)
-      let leg = im_str(it, "failure")
-      let seq = match base_codec::json_get(it, "seq") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()); _ => None }
-      let kind = im_str(it, "kind")
-      if inbox_is_dismissed(state, dk, leg) {
-        if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
-        if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
+    match self.inbox_memo.marks.get(ws + mode) {
+      Some(h) if physical_equal(h.in_mark, mark) && physical_equal(h.state, state) && h.lang == self.lang &&
+      now >= h.made_at && (match h.next_until { Some(u) => now < u; None => true }) &&
+      inbox_opt_json_eq(h.bk, bk) && inbox_jsons_eq(h.sys, sys_items) => {
+        next_ws.push((ws, h.out))
+        if !h.muted { total_badge += h.badge }
         continue
       }
-      match inbox_active_snooze(state, dk, now, seq) {
-        Some(until) => {
-          if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
-          if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
-          snoozed.push(inbox_item_with_fields(it, [("dismissKey", base_codec::json_str(dk)), ("snoozedUntil", base_codec::json_int64(until))]))
-          continue
-        }
-        None => ()
-      }
-      if !summary {
-        kept.push(if im_str(it, "dismissKey").length() == 0 { inbox_item_with_fields(it, [("dismissKey", base_codec::json_str(dk))]) } else { it })
-      }
+      _ => ()
     }
-    for sys in sys_items {
-      let dk = im_str(sys, "dismissKey")
-      if dk.length() > 0 && inbox_is_dismissed(state, dk, "") {
-        continue
-      }
-      match if dk.length() > 0 { inbox_active_snooze(state, dk, now, None) } else { None } {
-        Some(until) => {
-          snoozed.push(inbox_item_with_fields(sys, [("snoozedUntil", base_codec::json_int64(until))]))
-          continue
-        }
-        None => ()
-      }
-      let kind = im_str(sys, "kind")
-      if kind == "alert" { d_alert += 1 } else if kind == "wait" { d_wait += 1 } else { d_unread += 1 }
-      if inbox_badge_counts_kind(bk, kind) { d_badge += 1 }
-      if !summary { kept.push(sys) }
-    }
-    if !summary && sys_items.length() > 0 && kept.length() > 1 {
-      inbox_sort_items(kept)
-    }
-    let old_alert = match base_codec::json_get(mark, "alert") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
-    let old_wait = match base_codec::json_get(mark, "wait") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
-    let old_unread = match base_codec::json_get(mark, "unread") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
-    let old_badge = match base_codec::json_get(mark, "badge") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
-    let alert = if old_alert + d_alert > 0 { old_alert + d_alert } else { 0 }
-    let wait = if old_wait + d_wait > 0 { old_wait + d_wait } else { 0 }
-    let unread = if old_unread + d_unread > 0 { old_unread + d_unread } else { 0 }
-    let tone = if alert > 0 { "alert" } else if wait > 0 { "wait" } else if unread > 0 { "done" } else { "" }
-    let badge = if old_badge + d_badge > 0 { old_badge + d_badge } else { 0 }
-    let muted = match base_codec::json_get(mark, "muted") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+    let (out, badge) = self.inbox_overlay_mark(mark, state, sys_items, bk, now, summary)
     if !muted {
       total_badge += badge
     }
-    let fields : Array[(String, base_codec::Json)] = []
-    match mark {
+    self.inbox_memo.marks.set(ws + mode, InboxMarkHeld::{
+      in_mark: mark, state, bk, lang: self.lang, sys: sys_items, made_at: now, next_until: out.1, out: out.0, badge, muted,
+    })
+    next_ws.push((ws, out.0))
+  }
+  // (what is held of workspaces no longer here goes)
+  let gone : Array[String] = []
+  for k in self.inbox_memo.marks.keys() {
+    if k.ends_with(mode) && !joined_has(ws_obj, k.slice(0, k.length() - mode.length())) { gone.push(k) }
+  }
+  for k in gone { self.inbox_memo.marks.remove(k) }
+  self.inbox_root_held(mode, view_json, next_ws, total_badge, fn() -> base_codec::Json {
+    if !any_changed {
+      return view_json
+    }
+    let out_fields : Array[(String, base_codec::Json)] = []
+    match view_json {
       base_codec::Json::Obj(fs) => {
         for f in fs {
-          let k = f.0
-          if k == "alert" || k == "wait" || k == "unread" || k == "items" || k == "badge" || k == "tone" || k == "label" || k == "itemCount" || k == "itemTone" || k == "actionCount" || k == "snoozedCount" || k == "snoozedItems" {
-            continue
+          if f.0 == "workspaces" {
+            out_fields.push(("workspaces", base_codec::json_obj(next_ws)))
+          } else if f.0 == "badge" {
+            out_fields.push(("badge", base_codec::json_int(total_badge)))
+          } else {
+            out_fields.push(f)
           }
-          fields.push(f)
         }
       }
       _ => ()
     }
-    fields.push(("alert", base_codec::json_int(alert)))
-    fields.push(("unread", base_codec::json_int(unread)))
-    if wait > 0 { fields.push(("wait", base_codec::json_int(wait))) }
-    fields.push(("badge", base_codec::json_int(badge)))
-    fields.push(("items", base_codec::json_arr(if summary { [] } else { kept })))
-    if tone.length() > 0 {
-      fields.push(("tone", base_codec::json_str(tone)))
-      let parts : Array[String] = []
-      if alert > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.alert", args=[("n", alert.to_string())])) }
-      if wait > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.wait", args=[("n", wait.to_string())])) }
-      if unread > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.unread", args=[("n", unread.to_string())])) }
-      fields.push(("label", base_codec::json_str(parts.join(" · "))))
-    }
-    if summary {
-      let old_ic = match base_codec::json_get(mark, "itemCount") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => base_items.length() }
-      let ic = if old_ic + d_alert + d_wait + d_unread > 0 { old_ic + d_alert + d_wait + d_unread } else { 0 }
-      fields.push(("itemCount", base_codec::json_int(ic)))
-      fields.push(("actionCount", base_codec::json_int(alert + wait)))
-      if ic > 0 && tone.length() > 0 {
-        fields.push(("itemTone", base_codec::json_str(tone)))
-      }
-    }
-    if snoozed.length() > 0 {
-      fields.push(("snoozedCount", base_codec::json_int(snoozed.length())))
-      if !summary {
-        fields.push(("snoozedItems", base_codec::json_arr(snoozed)))
-      }
-    }
-    next_ws.push((ws, base_codec::json_obj(fields)))
+    base_codec::json_obj(out_fields)
+  })
+}
+
+fn joined_has(ws_obj : Array[(String, base_codec::Json)], ws : String) -> Bool {
+  for kv in ws_obj {
+    if kv.0 == ws { return true }
   }
-  if !any_changed {
-    return view_json
+  false
+}
+
+/// One workspace's mark with its dismissed and snoozed items taken out and its system items put in: the mark made,
+/// the soonest end of a snooze it counted as running (it is made again from then), and its badge.
+fn ClientCore::inbox_overlay_mark(
+  self : ClientCore,
+  mark : base_codec::Json,
+  state : InboxState,
+  sys_items : Array[base_codec::Json],
+  bk : Option[base_codec::Json],
+  now : Int64,
+  summary : Bool,
+) -> ((base_codec::Json, Option[Int64]), Int) {
+  let base_items = present::cj_arr(mark, "items")
+  let kept : Array[base_codec::Json] = []
+  let snoozed : Array[base_codec::Json] = []
+  let mut next_until : Option[Int64] = None
+  let mut d_alert = 0
+  let mut d_wait = 0
+  let mut d_unread = 0
+  let mut d_badge = 0
+  for it in base_items {
+    let dk = inbox_chat_dismiss_key(it)
+    let leg = im_str(it, "failure")
+    let seq = match base_codec::json_get(it, "seq") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()); _ => None }
+    let kind = im_str(it, "kind")
+    if inbox_is_dismissed(state, dk, leg) {
+      if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
+      if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
+      continue
+    }
+    match inbox_active_snooze(state, dk, now, seq) {
+      Some(until) => {
+        next_until = inbox_sooner(next_until, until)
+        if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
+        if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
+        snoozed.push(inbox_item_with_fields(it, [("dismissKey", base_codec::json_str(dk)), ("snoozedUntil", base_codec::json_int64(until))]))
+        continue
+      }
+      None => ()
+    }
+    if !summary {
+      kept.push(if im_str(it, "dismissKey").length() == 0 { inbox_item_with_dismiss_key(it, dk) } else { it })
+    }
   }
-  let out_fields : Array[(String, base_codec::Json)] = []
-  match view_json {
+  for sys in sys_items {
+    let dk = im_str(sys, "dismissKey")
+    if dk.length() > 0 && inbox_is_dismissed(state, dk, "") {
+      continue
+    }
+    match if dk.length() > 0 { inbox_active_snooze(state, dk, now, None) } else { None } {
+      Some(until) => {
+        next_until = inbox_sooner(next_until, until)
+        snoozed.push(inbox_item_with_fields(sys, [("snoozedUntil", base_codec::json_int64(until))]))
+        continue
+      }
+      None => ()
+    }
+    let kind = im_str(sys, "kind")
+    if kind == "alert" { d_alert += 1 } else if kind == "wait" { d_wait += 1 } else { d_unread += 1 }
+    if inbox_badge_counts_kind(bk, kind) { d_badge += 1 }
+    if !summary { kept.push(sys) }
+  }
+  if !summary && sys_items.length() > 0 && kept.length() > 1 {
+    inbox_sort_items(kept)
+  }
+  let old_alert = match base_codec::json_get(mark, "alert") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
+  let old_wait = match base_codec::json_get(mark, "wait") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
+  let old_unread = match base_codec::json_get(mark, "unread") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
+  let old_badge = match base_codec::json_get(mark, "badge") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
+  let alert = if old_alert + d_alert > 0 { old_alert + d_alert } else { 0 }
+  let wait = if old_wait + d_wait > 0 { old_wait + d_wait } else { 0 }
+  let unread = if old_unread + d_unread > 0 { old_unread + d_unread } else { 0 }
+  let tone = if alert > 0 { "alert" } else if wait > 0 { "wait" } else if unread > 0 { "done" } else { "" }
+  let badge = if old_badge + d_badge > 0 { old_badge + d_badge } else { 0 }
+  let fields : Array[(String, base_codec::Json)] = []
+  match mark {
     base_codec::Json::Obj(fs) => {
       for f in fs {
-        if f.0 == "workspaces" {
-          out_fields.push(("workspaces", base_codec::json_obj(next_ws)))
-        } else if f.0 == "badge" {
-          out_fields.push(("badge", base_codec::json_int(total_badge)))
-        } else {
-          out_fields.push(f)
+        let k = f.0
+        if k == "alert" || k == "wait" || k == "unread" || k == "items" || k == "badge" || k == "tone" || k == "label" || k == "itemCount" || k == "itemTone" || k == "actionCount" || k == "snoozedCount" || k == "snoozedItems" {
+          continue
         }
+        fields.push(f)
       }
     }
-    _ => return view_json
+    _ => ()
   }
-  base_codec::json_obj(out_fields)
+  fields.push(("alert", base_codec::json_int(alert)))
+  fields.push(("unread", base_codec::json_int(unread)))
+  if wait > 0 { fields.push(("wait", base_codec::json_int(wait))) }
+  fields.push(("badge", base_codec::json_int(badge)))
+  fields.push(("items", base_codec::json_arr(if summary { [] } else { kept })))
+  if tone.length() > 0 {
+    fields.push(("tone", base_codec::json_str(tone)))
+    let parts : Array[String] = []
+    if alert > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.alert", args=[("n", alert.to_string())])) }
+    if wait > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.wait", args=[("n", wait.to_string())])) }
+    if unread > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.unread", args=[("n", unread.to_string())])) }
+    fields.push(("label", base_codec::json_str(parts.join(" · "))))
+  }
+  if summary {
+    let old_ic = match base_codec::json_get(mark, "itemCount") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => base_items.length() }
+    let ic = if old_ic + d_alert + d_wait + d_unread > 0 { old_ic + d_alert + d_wait + d_unread } else { 0 }
+    fields.push(("itemCount", base_codec::json_int(ic)))
+    fields.push(("actionCount", base_codec::json_int(alert + wait)))
+    if ic > 0 && tone.length() > 0 {
+      fields.push(("itemTone", base_codec::json_str(tone)))
+    }
+  }
+  if snoozed.length() > 0 {
+    fields.push(("snoozedCount", base_codec::json_int(snoozed.length())))
+    if !summary {
+      fields.push(("snoozedItems", base_codec::json_arr(snoozed)))
+    }
+  }
+  ((base_codec::json_obj(fields), next_until), badge)
+}
+
+fn inbox_sooner(cur : Option[Int64], until : Int64) -> Option[Int64] {
+  match cur {
+    Some(c) if c <= until => Some(c)
+    _ => Some(until)
+  }
 }
