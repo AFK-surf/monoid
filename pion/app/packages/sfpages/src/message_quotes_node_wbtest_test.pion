@@ -285,8 +285,9 @@ test "a quote's own picture and video: the card's room narrower sizes them again
 ///|
 /// A message's row drawn as nodes in Comma's look (`comma`) or the default, `w` wide on `platform`, its quote's
 /// picture answered as `answer` says; the Tester once it has come in.
-fn qt_look_tester(m : sfbase::Message, answer : Option[Result[(codec::Json, Option[Bytes]), codec::Json]], w : Double, comma : Bool, platform? : Int) -> ui::Tester {
+fn qt_look_tester(m : sfbase::Message, answer : Option[Result[(codec::Json, Option[Bytes]), codec::Json]], w : Double, comma : Bool, platform? : Int, still? : Bool) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 0 }
+  let still = match still { Some(v) => v, None => true }
   let asks = []
   let a = match collections::arr_get(m.attachments, 0) {
     Some(a) => a
@@ -296,7 +297,7 @@ fn qt_look_tester(m : sfbase::Message, answer : Option[Result[(codec::Json, Opti
   sf::set_words(sfbase::fill)
   sfbase::absolute_times.set(false)
   let view = said_view()
-  let pictures = [("mem:cmp/" + a.name, a.width.to_int(), a.height.to_int()), ("cmp/still.png", 1280, 720)]
+  let pictures = if still { [("mem:cmp/" + a.name, a.width.to_int(), a.height.to_int()), ("cmp/still.png", 1280, 720)] } else { [("mem:cmp/" + a.name, a.width.to_int(), a.height.to_int())] }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -319,13 +320,17 @@ fn qt_look_tester(m : sfbase::Message, answer : Option[Result[(codec::Json, Opti
       let side = fn() { row_side(w) }
       if m.mine {
         mine_said_node(f, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, fn() { m }) |> ignore
+      } else if m.author_kind == "agent" {
+        agent_said_node(f, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, fn() { m }) |> ignore
       } else {
         person_said_node(f, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, fn() { m }) |> ignore
       }
     }, loc="src/sfpages/message_quotes_node_wbtest.pion@stillfail")
     |> ignore
   }, w=w, h=520.0, platform=platform, images=pictures, loc="src/sfpages/message_quotes_node_wbtest.pion@stillfail")
-  t.decode_after("cmp/still.png", cmp_decode)
+  if still {
+    t.decode_after("cmp/still.png", cmp_decode)
+  }
   t.draw()
   for ask in asks {
     ask()
@@ -334,6 +339,14 @@ fn qt_look_tester(m : sfbase::Message, answer : Option[Result[(codec::Json, Opti
   t.run_for(sf::reveal_ms + cmp_at)
   t.draw()
   t
+}
+
+///|
+fn qt_drawn_named(name : String) -> Bool {
+  match ui::view_tree() {
+    Some(tree) => collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == name })
+    Option::None => false
+  }
 }
 
 ///|
@@ -477,4 +490,43 @@ test "comma_lifted_quote_comment: one quote, a word said of it, no words of its 
   let none_said = comma_lifted_quote_comment(sfbase::Message::{ ..qt_msg("mine", [qt_quote()], []), text: "" }) == ""
   sf::set_comma_look(false)
   if !(ok && own_words && two && none_said) { panic("lifted \{ok} own \{own_words} two \{two} none \{none_said}") }
+}
+
+///|
+test "comma look: a quoted video's square says its coming in its middle till its still comes, its play mark only then, never both" {
+  let clip = cmp_picture("clip.mp4", 1280.0, 720.0)
+  for still in [false, true] {
+    let m = qt_msg("mine", [qt_quote(file="clip.mp4")], [clip])
+    let t = qt_look_tester(m, Option::None, 760.0, true, still=still)
+    let play = qt_drawn_named("/icon/play-mark/")
+    // (coming: its spinner, or where it could not be had its retry)
+    let coming = t.all(.ProgressBar).length() > 0 || qt_drawn_named("/icon/retry/")
+    let faults = qt_unknown(t.audit())
+    sf::set_comma_look(false)
+    if still && !(play && !coming) { panic("still come: play \{play}, coming \{coming}") }
+    if !still && !(!play && coming) { panic("still not come: play \{play}, coming \{coming}") }
+    if faults.length() > 0 { panic("still \{still}: audit: " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "comma look: someone else's short quote a tile as wide as it needs at the column's start, never stretched across it" {
+  for kind in ["person", "agent"] {
+    let m = qt_msg(kind, [qt_quote(text="好")], [])
+    let t = qt_look_tester(m, Option::None, 760.0, true)
+    let raised = sf::theme().p.raised
+    let word = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "好" }) {
+      Some(w) => w
+      None => {
+        sf::set_comma_look(false)
+        panic("\{kind}: quote not drawn")
+      }
+    }
+    let tile = collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == raised && word.1 >= r.0 && word.1 <= r.0 + r.2 && word.2 >= r.1 && word.2 <= r.1 + r.3 })
+    sf::set_comma_look(false)
+    match tile {
+      Some(r) => if !(r.2 < 200.0) { panic("\{kind}: tile stretched to \{r.2}") }
+      None => panic("\{kind}: no raised tile round its quote")
+    }
+  }
 }

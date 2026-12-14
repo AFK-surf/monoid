@@ -5405,6 +5405,11 @@ fn quote_card_row_end() -> ui::Style {
   css_kept("w=Full align=AEnd")
 }
 
+/// Anyone else's quote's row in Comma's look: across the column, its tile at its start, as wide as it needs.
+fn quote_card_row_start() -> ui::Style {
+  css_kept("w=Full align=AStart")
+}
+
 /// A quote's own file in Comma's tile (quote_picture_node): a picture's or a video's square side, the column holding
 /// it as wide as it is, and how wide another file's card is at most beside the tile's words.
 let comma_quote_thumb : Double = 64.0

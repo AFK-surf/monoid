@@ -43,8 +43,15 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     }
     cards.each(keys, fn(k) { k }, fn(slot, k) {
       // (its row as wide as the cards' column, as the old card is, w=Full in it: quote_box)
-      // (Comma's look: the viewer's tiles each at the column's end, whatever its width, over its bubble)
-      sf::style_node(slot, fn() { if mine && sf::comma_look() { quote_card_row_end() } else { quote_card_row() } }, loc="src/sfpages/message_quotes_node.pion@stillfail")
+      // (Comma's look: each tile as wide as it needs, the viewer's at the column's end over its bubble, anyone else's
+      // at its start)
+      sf::style_node(slot, fn() {
+        if sf::comma_look() {
+          if mine { quote_card_row_end() } else { quote_card_row_start() }
+        } else {
+          quote_card_row()
+        }
+      }, loc="src/sfpages/message_quotes_node.pion@stillfail")
       // (sent from here a moment ago: the id its card in the composer was shared by, taken once as it is made)
       let made_i = signals::untracked(fn() { collections::arr_search(keys(), k.get()).unwrap_or(0) })
       let shared_id = collections::arr_get(shared_ids, made_i).unwrap_or("")

@@ -239,6 +239,10 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       o.show(at_once=true, waiting, fn(room) {
         room.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
         sf::style_node(room, fn() {
+          // (a bare square's in its middle, where its play mark is till its still comes: no corner of it to hold it)
+          if bare {
+            return ui::style(w=.Full, h=.Full, align=.ACenter, justify=.JCenter)
+          }
           let side = if picture.get().0 == "!" { sf::button_height() } else { coming_pill_h }
           ui::style(w=.Full, h=.Full, align=.AEnd, p=sf::capsule_fit_room(corner, side, coming_alone_in))
         }, loc="src/sfpages/message_video_node.pion@stillfail")
@@ -271,8 +275,8 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       // (its length as its data says it now: one sent from here told it as the core's row takes it over)
       if bare {
         // (too small a square for its capsule in its corner, which its corner could not hold concentric: its mark alone
-        // in its middle)
-        o.box(fn(k) {
+        // in its middle, once its still has come: till then what is said of its coming in its place)
+        o.show(at_once=true, fn() { !waiting() }, fn(k) {
           k.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
           sf::style_node(k, fn() { ui::style(w=.Full, h=.Full, align=.ACenter, justify=.JCenter) }, loc="src/sfpages/message_video_node.pion@stillfail")
           k.box(fn(mark) {
@@ -281,7 +285,6 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           }, loc="src/sfpages/message_video_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/message_video_node.pion@stillfail")
-        |> ignore
       } else {
         o.pick(at_once=true, fn() { a().duration }, fn(k, duration) {
           k.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
