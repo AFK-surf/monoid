@@ -5,6 +5,7 @@ import { createHash, createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { zstdDecompressSync } from "node:zlib";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2911,6 +2912,8 @@ async function d76Exporter(mode: "ts" | "mb", s: { db: string; data: string }, r
     e.setPlaces({ home: HOME, workspaces });
     return {
       pass: async (told: ReturnType<typeof nothingTold>) => e.pass(told) as { more: boolean },
+      /// (the TS reference makes no chunk again: its chunks are never let go of)
+      sources: undefined as ((hashes: string[]) => Promise<Map<string, string>>) | undefined,
       newGenerations: async (after: number) => e.newGenerations(after),
       close: async () => e.close(),
     };
@@ -2924,6 +2927,8 @@ async function d76Exporter(mode: "ts" | "mb", s: { db: string; data: string }, r
   await mb.places(clock.now, workspaces);
   return {
     pass: async (told: ReturnType<typeof nothingTold>) => (await mb.pass(told, clock.now)) as { more: boolean },
+    /// Where each chunk is, made again from its transcript where gone from `chunks/` (the Pion export's cache).
+    sources: async (hashes: string[]) => new Map(Object.entries(await mb.sources(hashes, clock.now))),
     newGenerations: async (after: number) => {
       await mb.newGenerations(after, clock.now);
     },
@@ -3674,4 +3679,169 @@ test("noTranscripts: an export no place wants transcripts of lets go of every on
     }
   }
   if (byMode.mb !== undefined) assert.deepEqual(byMode.mb, byMode.ts, "MoonBit and the TS reference pass for pass");
+});
+
+// ── W27: a chunk found written charges a pass's transcript budget an eighth of its bytes (rounded up, its file in
+// `chunks/` or not); a brain's files are stat'ed with their directory's listing (Pion `Files::listing_with_stats`); the
+// TS reference and the Pion export pass for pass the same, and what they keep makes every transcript again ──
+
+/// `ws`'s transcript rows as kept: path, size, mtime, mode and chunks.
+function w27Rows(replica: string, ws: string): { path: string; size: number; mtime: number; mode: number; chunks_json: string }[] {
+  const state = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
+  try {
+    return state.prepare("SELECT path, size, mtime, mode, chunks_json FROM transcript_files WHERE ws = ? ORDER BY path").all(ws).map((r) => ({ ...r })) as never;
+  } finally {
+    state.close();
+  }
+}
+
+/// The transcript records of `ws`'s batches not in `seen` (which they are added to), as written.
+function w27Records(replica: string, ws: string, seen: Set<string>): Record<string, unknown>[] {
+  const state = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
+  let gen: string;
+  try {
+    gen = String((state.prepare("SELECT v FROM meta WHERE k = ?").get(`gen:${ws}`) as { v: string }).v);
+  } finally {
+    state.close();
+  }
+  const log = join(replica, "own", ws, gen, "log");
+  const out: Record<string, unknown>[] = [];
+  for (const b of readdirSync(log).filter((b) => !b.endsWith(".writing")).sort()) {
+    if (seen.has(`${gen}/${b}`)) continue;
+    seen.add(`${gen}/${b}`);
+    for (const l of decodeBatch(readFileSync(join(log, b))).lines) {
+      const r = JSON.parse(l) as Record<string, unknown>;
+      if (typeof r.tr === "string" || typeof r.tr_del === "string") out.push(r);
+    }
+  }
+  return out;
+}
+
+/// Every transcript `replica` keeps made again under `into` from its chunks alone: how many, each checked byte for byte
+/// against the file it was exported from.
+function w27Restore(replica: string, data: string, into: string): number {
+  let n = 0;
+  for (const r of w27Rows(replica, HOME)) {
+    const whole = Buffer.concat((JSON.parse(r.chunks_json) as string[]).map((h) => zstdDecompressSync(readFileSync(join(replica, "chunks", h)))));
+    const out = join(into, r.path.slice(data.length));
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, whole);
+    assert.equal(whole.length, r.size, `${r.path}: its size`);
+    assert.ok(readFileSync(out).equals(readFileSync(r.path)), `${r.path}: made again byte for byte`);
+    n++;
+  }
+  return n;
+}
+
+/// The W27 sweeps of `modes` on one station, each export's passes (as both write them) and rows.
+async function w27Sweeps(modes: ("ts" | "mb")[]) {
+  const s = makeAgyBrainStation();
+  closing.push(async () => s.store.close());
+  const workspaces = [{ workspace: HOME, name: "src" }];
+  const messages = join(s.brain, ".system_generated", "messages");
+  for (let i = 0; i < 300; i++) writeFileSync(join(messages, `w27-${String(i).padStart(3, "0")}.json`), `message ${i} ${"m".repeat(i % 37)}`);
+  /// Four chunks of 4 KiB, each unlike any other.
+  const body = (tag: string, chunks = 4) => Array.from({ length: chunks }, (_, k) => { const head = `${tag}-${k}:`; return head + "x".repeat(4096 - head.length); }).join("");
+  const big = (i: number) => join(s.brain, `big-${i}.md`);
+  const write = (p: string, b: string, at: number) => {
+    writeFileSync(p, b);
+    utimesSync(p, at, at);
+  };
+  /// A pass as both write it: more, the transcript records of its batches (chunk hashes and all), and its head's
+  /// transcripts and extent (the generation's name, its runs and batch names are made at random, each run its own).
+  type Pass = { more: boolean; records: Record<string, unknown>[]; head: unknown };
+  const byMode: Record<string, { passes: Pass[][]; rows: unknown[] }> = {};
+  for (const mode of modes) {
+    const replica = join(s.data, `replica-w27-${mode}`);
+    const clock = { now: 1_700_000_000_000 };
+    for (const name of readdirSync(s.brain)) if (/^(big|tail|edge)-/.test(name)) rmSync(join(s.brain, name), { force: true });
+    const passes: Pass[][] = [];
+    const seen = new Set<string>();
+    const passOf = (p: { more: boolean; heads: Record<string, Record<string, unknown>> }): Pass => {
+      const h = p.heads[HOME]!;
+      return {
+        more: p.more,
+        records: w27Records(replica, HOME, seen),
+        head: { to: h.to, batches: (h.batches as unknown[]).length, transcriptFiles: h.transcriptFiles, partial: h.partial, chats: h.chats, messages: h.messages },
+      };
+    };
+    /// Passes of a whole sweep until one says no more: each pass as both write it.
+    const sweep = async (e: Awaited<ReturnType<typeof d76Exporter>>) => {
+      const these: Pass[] = [];
+      clock.now += 10_000;
+      let p = passOf((await e.pass({ ...nothingTold(), transcripts: true })) as never);
+      these.push(p);
+      while (p.more) {
+        assert.ok(these.length < 100, `${mode}: the sweep ends`);
+        clock.now += 1_000;
+        p = passOf((await e.pass(nothingTold())) as never);
+        these.push(p);
+      }
+      passes.push(these);
+      return these.length;
+    };
+    const e = await d76Exporter(mode, s, replica, clock, workspaces, { bytes: 16384 });
+    try {
+      await sweep(e);
+      for (let i = 0; i < 4; i++) write(big(i), body(`big-${i}`), 1_700_000_100);
+      assert.equal(await sweep(e), 4, `${mode}: written, 16 KiB a file: a pass each`);
+      for (let i = 0; i < 4; i++) write(big(i), body(`big-${i}`), 1_700_000_200);
+      assert.equal(await sweep(e), 1, `${mode}: found written, 2 KiB a file: one pass`);
+      for (let i = 4; i < 40; i++) write(big(i), body(`big-${i}`), 1_700_000_300);
+      await sweep(e);
+      for (let i = 0; i < 40; i++) write(big(i), body(`big-${i}`), 1_700_000_400);
+      assert.equal(await sweep(e), 5, `${mode}: 40 files found written: 5 passes of 8`);
+      // A file far over the budget goes whole in one pass.
+      write(join(s.brain, "edge-large.md"), body("edge-large", 20), 1_700_000_500);
+      assert.equal(await sweep(e), 1, `${mode}: 80 KiB whole in one pass`);
+      // Every transcript made again from what is kept, into an empty directory.
+      assert.ok(w27Restore(replica, s.data, join(s.data, `restored-w27-${mode}`)) > 340, `${mode}: every transcript made again`);
+      // Chunks gone from `chunks/` (the cache let them go): found written still, an eighth each.
+      for (const h of readdirSync(join(replica, "chunks"))) rmSync(join(replica, "chunks", h));
+      for (let i = 0; i < 4; i++) write(big(i), body(`big-${i}`), 1_700_000_600);
+      assert.equal(await sweep(e), 1, `${mode}: their files gone, the chunks named before charge an eighth: one pass`);
+      // The Pion export makes them again from their transcripts (`sources`): every transcript made again from them.
+      if (e.sources !== undefined) {
+        const named = [...new Set(w27Rows(replica, HOME).flatMap((r) => JSON.parse(r.chunks_json) as string[]))];
+        assert.equal(readdirSync(join(replica, "chunks")).length, 0, `${mode}: no chunk left`);
+        const found = await e.sources(named);
+        assert.deepEqual(named.filter((h) => !found.has(h)), [], `${mode}: every chunk named made again`);
+        assert.ok(w27Restore(replica, s.data, join(s.data, `restored-w27-${mode}-again`)) > 340, `${mode}: every transcript made again from the chunks made again`);
+      }
+    } finally {
+      await e.close();
+    }
+    // Small files at a budget of 4 bytes: 3 bytes written charge 3 (two a pass), found written (3 + 7) / 8 = 1, never 0
+    // (four a pass); empty files charge nothing (one pass).
+    const tiny = await d76Exporter(mode, s, replica, clock, workspaces, { bytes: 4 });
+    try {
+      await sweep(tiny);
+      for (let i = 0; i < 10; i++) write(join(s.brain, `edge-tiny${i}.md`), `t${i}!`, 1_700_000_700);
+      assert.equal(await sweep(tiny), 5, `${mode}: 3 bytes written a file, two a pass`);
+      for (let i = 0; i < 10; i++) write(join(s.brain, `edge-tiny${i}.md`), `t${i}!`, 1_700_000_800);
+      assert.equal(await sweep(tiny), 3, `${mode}: found written, 1 byte a file, four a pass`);
+      for (let i = 0; i < 10; i++) write(join(s.brain, `edge-empty${i}.md`), "", 1_700_000_900);
+      assert.equal(await sweep(tiny), 1, `${mode}: empty files, one pass`);
+    } finally {
+      await tiny.close();
+    }
+    const rows = w27Rows(replica, HOME);
+    const paths = rows.map((r) => r.path);
+    for (let i = 0; i < 300; i++) assert.ok(paths.includes(join(messages, `w27-${String(i).padStart(3, "0")}.json`)), `${mode}: message ${i} exported`);
+    for (let i = 0; i < 10; i++) assert.equal(rows.find((r) => r.path === join(s.brain, `edge-empty${i}.md`))?.chunks_json, "[]", `${mode}: an empty file kept with no chunk`);
+    assert.equal(rows.find((r) => r.path === big(0))!.mtime, 1_700_000_600_000, `${mode}: the new mtime kept`);
+    byMode[mode] = { passes, rows };
+  }
+  return byMode;
+}
+
+test("W27: chunks found written charge an eighth of their bytes, a sweep of them one pass and still bounded (TS reference)", async () => {
+  await w27Sweeps(["ts"]);
+});
+
+test("W27: chunks found written charge an eighth of their bytes, pass for pass 0-diff (TS + Pion), chunks gone made again", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  const byMode = await w27Sweeps(["ts", "mb"]);
+  assert.deepEqual(byMode.mb!.passes.map((ps) => ps.map((p) => p.more)), byMode.ts!.passes.map((ps) => ps.map((p) => p.more)), "Pion and the TS reference: the same passes, more for more");
+  assert.deepEqual(byMode.mb!.rows, byMode.ts!.rows, "row for row, chunk for chunk");
+  assert.deepEqual(byMode.mb!.passes, byMode.ts!.passes, "record for record, head for head, pass for pass");
 });

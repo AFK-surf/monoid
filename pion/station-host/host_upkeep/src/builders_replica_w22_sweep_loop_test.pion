@@ -320,7 +320,9 @@ test "w22 builders-replica: a look at the sessions told, cut short, goes on with
   debug_assert(m1, "cut short")
   rw20_write(brains[2] + "/f0.md", "chat:b2 told mid-look", 1700000200.0)
   let (m2, looked2) = rw22_step(sliced, rw20_only([keys[2]]))
-  debug_assert(m2 && looked2 > 80, "told anew: found again, from the first path: " + looked2.to_string())
+  // (found again: its brains listed with their files' stats, none looked at by itself; going on where it was cut would
+  // look at each of the pass's 50 files)
+  debug_assert(m2 && looked2 > 0 && looked2 < 50, "told anew: found again, from the first path: " + looked2.to_string())
   let _ = rw3_drain(sliced, rw3_nothing_told())
   let _ = rw3_drain(one, rw20_only([keys[0], keys[2]]))
   debug_assert(rw20_row_size(data + "/replica", brains[2] + "/f0.md") == "chat:b2 told mid-look".length(), "the session told mid-look exported")

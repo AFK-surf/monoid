@@ -214,13 +214,13 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
 }
 
 /// A chunk `ch` of the transcript at `path`: its plain bytes from `offset`, `length` of them.
-fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int, length : Int) -> Unit {
+fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int) -> Unit {
   match self.chunk_origins {
     Some(m) => {
       let at = match m.get(ch) {
         Some(a) => a
         None => {
-          let a : Array[(String, Int, Int)] = []
+          let a : Array[(String, Int64, Int)] = []
           m.set(ch, a)
           a
         }
@@ -244,14 +244,14 @@ fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : 
 /// Where each chunk the rows of `transcript_files` name is, read the first time a chunk gone from `chunks/` is asked
 /// for and kept as rows are packed (`pack_transcript`) until the refs are read again (`forget_refs`). Where a row says
 /// no longer is, the hash check finds.
-fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(String, Int, Int)]], String] {
+fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(String, Int64, Int)]], String] {
   match self.chunk_origins {
     Some(m) => return Ok(m)
     None => ()
   }
-  let m : Map[String, Array[(String, Int, Int)]] = Map::new()
+  let m : Map[String, Array[(String, Int64, Int)]] = Map::new()
   self.chunk_origins = Some(m)
-  let step = self.chunk_bytes
+  let step = self.chunk_bytes.to_int64()
   let rows : Array[(String, String, Double)] = []
   match self.state.each_row("SELECT path, chunks_json, size FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
     rows.push((c.str(0), c.str(1), cursor_num(c, 2)))
@@ -265,11 +265,11 @@ fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(Str
   for ri in 0..<rows.length() {
     let (path, raw, size) = rows[ri]
     let chs = chunks_of_json(raw)
-    let total = size.to_int()
+    let total = size.to_int64()
     for ci in 0..<chs.length() {
-      let offset = ci * step
+      let offset = ci.to_int64() * step
       let left = total - offset
-      self.chunk_origin(chs[ci], path, offset, if left < step { left } else { step })
+      self.chunk_origin(chs[ci], path, offset, (if left < step { left } else { step }).to_int())
     }
   }
   Ok(m)
@@ -285,7 +285,7 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     Ok(m) => m
     Err(e) => return Err(e)
   }
-  let kept : Array[(String, Int, Int)] = []
+  let kept : Array[(String, Int64, Int)] = []
   match origins.get(h) {
     Some(a) => {
       for i in 0..<a.length() {
@@ -295,7 +295,7 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     None => ()
   }
   let now = (self.now)()
-  let retired : Array[(String, Int, Int)] = []
+  let retired : Array[(String, Int64, Int)] = []
   for i in 0..<self.retired.length() {
     let (ch, path, offset, length, when) = self.retired[i]
     if ch == h && now - when <= self.chunk_gc_grace_ms {
@@ -312,7 +312,7 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   let real_data = self.files.real(self.data_dir)
   let tried : Map[String, Bool] = Map::new()
   let dead : Map[String, Bool] = Map::new()
-  let attempt = fn(at : (String, Int, Int)) -> Result[Int, String] {
+  let attempt = fn(at : (String, Int64, Int)) -> Result[Int, String] {
     let (path, offset, length) = at
     let key = path + "\n" + offset.to_string()
     if tried.contains(key) {
@@ -337,7 +337,7 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   }
   // (those kept that failed let go of: a row naming it found below takes their place)
   if dead.length() > 0 {
-    let live : Array[(String, Int, Int)] = []
+    let live : Array[(String, Int64, Int)] = []
     for i in 0..<kept.length() {
       let (p, o, _) = kept[i]
       if !dead.contains(p + "\n" + o.to_string()) {
@@ -378,8 +378,8 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
 }
 
 /// Where every row of `transcript_files` names `h`: by path, offset and length.
-fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(String, Int, Int)], String] {
-  let out : Array[(String, Int, Int)] = []
+fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(String, Int64, Int)], String] {
+  let out : Array[(String, Int64, Int)] = []
   let rows : Array[(String, String, Double)] = []
   match self.state.each_row("SELECT path, chunks_json, size FROM transcript_files WHERE instr(chunks_json, ?) > 0", [base_codec::json_str(h)], fn(c : sql_db::RowCursor) -> Unit {
     rows.push((c.str(0), c.str(1), cursor_num(c, 2)))
@@ -387,16 +387,16 @@ fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(Str
     Ok(()) => ()
     Err(e) => return Err(e.message)
   }
-  let step = self.chunk_bytes
+  let step = self.chunk_bytes.to_int64()
   for ri in 0..<rows.length() {
     let (path, raw, size) = rows[ri]
     let chs = chunks_of_json(raw)
-    let total = size.to_int()
+    let total = size.to_int64()
     for ci in 0..<chs.length() {
       if chs[ci] == h {
-        let offset = ci * step
+        let offset = ci.to_int64() * step
         let left = total - offset
-        out.push((path, offset, if left < step { left } else { step }))
+        out.push((path, offset, (if left < step { left } else { step }).to_int()))
       }
     }
   }
@@ -405,7 +405,7 @@ fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(Str
 
 /// `h` made again from `length` plain bytes of `path` from `offset`: 1 when it was (written to `chunks/`), 0 when they
 /// are not `h`'s, 2 when they are what `h` was made of yet store to other bytes now (let go of, `chunk_drifted`).
-fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int, length : Int, real_data : Option[String],
+fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int64, length : Int, real_data : Option[String],
   keep : Array[String]) -> Result[Int, String] {
   if length <= 0 || !self.files.is_transcript_path(self.data_dir, path) || !self.plain_file_in_data(path, real_data) {
     return Ok(0)
@@ -515,17 +515,17 @@ fn Exporter::chunk_retired(self : Exporter, ws : String, path : String, now_chun
   if rows.length() == 0 {
     return Ok(())
   }
-  let total = field_num(rows[0], "size").to_int()
+  let total = field_num(rows[0], "size").to_int64()
   let was = chunks_of_json(field_text(rows[0], "chunks_json"))
   let now = (self.now)()
-  let step = self.chunk_bytes
+  let step = self.chunk_bytes.to_int64()
   for ci in 0..<was.length() {
     if ci < now_chunks.length() && now_chunks[ci] == was[ci] {
       continue
     }
-    let offset = ci * step
+    let offset = ci.to_int64() * step
     let left = total - offset
-    self.retired.push((was[ci], path, offset, if left < step { left } else { step }, now))
+    self.retired.push((was[ci], path, offset, (if left < step { left } else { step }).to_int(), now))
   }
   // (past the grace, or past the most kept, the oldest go)
   let mut from = 0
@@ -533,7 +533,7 @@ fn Exporter::chunk_retired(self : Exporter, ws : String, path : String, now_chun
     from = from + 1
   }
   if from > 0 {
-    let rest : Array[(String, String, Int, Int, Double)] = []
+    let rest : Array[(String, String, Int64, Int, Double)] = []
     for i in from..<self.retired.length() {
       rest.push(self.retired[i])
     }

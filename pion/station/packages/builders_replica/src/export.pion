@@ -23,7 +23,12 @@ let RUNS_KEPT : Int = 512
 
 pub let CHUNK_PLAIN_BYTES : Int = 4194304
 pub let TRANSCRIPT_PASS_FILES : Int = 512
-pub let TRANSCRIPT_PASS_BYTES : Int = 33554432
+// What a pass's transcripts are budgeted (`pack_transcript`'s weighted bytes): a chunk written charges its plain bytes, a
+// chunk found written an eighth of them rounded up (read and hashed only). A bound at files' ends: a pass starts no
+// file once what it packed charged this, and packs a file it started whole, whatever it charges (one larger than this
+// goes in a pass of its own). Where every chunk is found written a pass reads about eight times this, past that by at
+// most its last file (replica-export.ts TRANSCRIPT_PASS_BYTES).
+pub let TRANSCRIPT_PASS_BYTES : Int = 67108864
 pub let TRANSCRIPT_PASS_DELETES : Int = 2000
 pub let CHUNK_GC_GRACE_MS : Double = 600000.0
 /// How many bytes of chunk files `chunks/` keeps (`chunk_cache.pion`): a staging cache, each chunk made again from its
@@ -319,9 +324,9 @@ pub struct Exporter {
   mut chunk_cache : Option[ChunkCache]
   // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
   // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
-  mut chunk_origins : Option[Map[String, Array[(String, Int, Int)]]]
+  mut chunk_origins : Option[Map[String, Array[(String, Int64, Int)]]]
   // Chunks of rows packed again, by where they were and when (`chunk_retired`): a head made before may name them.
-  retired : Array[(String, String, Int, Int, Double)]
+  retired : Array[(String, String, Int64, Int, Double)]
   // `export.db`'s `PRAGMA data_version` as this connection last saw it: another changes when another exporter of this
   // replica committed (a station handing over), and then the refs are read again.
   mut data_version : Option[Double]
@@ -359,6 +364,8 @@ pub struct Exporter {
   mut manifest_superseded_at : Map[String, Double]
   mut manifest_superseded_keys : Array[String]
   mut test_faults : Option[TestFaults]
+  // Tests only: told a transcript's path once it was found, before it is opened to pack (`set_before_open`).
+  mut before_open : Option[(String) -> Unit]
   run : String
   mut read : Int
   // Files and directories looked at for transcripts in this run (each lstat, listing and finder's ask): `looks`.
@@ -490,6 +497,7 @@ pub fn Exporter::new(
     manifest_superseded_at: Map::new(),
     manifest_superseded_keys: [],
     test_faults: test_faults,
+    before_open: None,
     run: run_id,
     read: 0,
     looks: 0,
@@ -528,6 +536,12 @@ pub fn Exporter::new(
     None => ()
   }
   Ok(e)
+}
+
+/// Tests only: `hook` told each transcript's path after it was found and before it is opened to pack, so a test changes
+/// it in between.
+pub fn Exporter::set_before_open(self : Exporter, hook : Option[(String) -> Unit]) -> Unit {
+  self.before_open = hook
 }
 
 pub fn Exporter::set_test_faults(self : Exporter, faults : Option[TestFaults]) -> Unit {
@@ -4352,14 +4366,33 @@ fn Exporter::listing_checked(self : Exporter, dir : String) -> Result[Option[Arr
   }
 }
 
+/// `listing_checked` with each regular file's lstat put in `stats` by its path, where this process lists itself with no
+/// faults injected (`Files::listing_with_stats`: one native call for a directory instead of an lstat a file); elsewhere
+/// `listing_checked` alone, each file looked at by the scan.
+fn Exporter::listing_with_stats_checked(
+  self : Exporter,
+  dir : String,
+  stats : Map[String, (String, Double, Int, Double)],
+) -> Result[Option[Array[(String, String)]], Option[String]] {
+  if self.test_faults.is_some() || self.files.looked.is_some() || !self.files.client.is_local() {
+    return self.listing_checked(dir)
+  }
+  self.looks = self.looks + 1
+  match self.files.listing_with_stats(dir, stats) {
+    Some(entries) => Ok(Some(entries))
+    None => if c_dir_missing(dir) { Ok(None) } else { Err(None) }
+  }
+}
+
 fn Exporter::walk_transcript_dir(
   self : Exporter,
   dir : String,
   add : (String) -> Unit,
   on_error : (String) -> Unit,
   on_unreadable_path : (String) -> Unit,
+  stats : Map[String, (String, Double, Int, Double)],
 ) -> Result[Unit, String] {
-  let entries = match self.listing_checked(dir) {
+  let entries = match self.listing_with_stats_checked(dir, stats) {
     Ok(Some(es)) => es
     Ok(None) => return Ok(())
     Err(Some(bug)) => return Err(bug)
@@ -4372,7 +4405,7 @@ fn Exporter::walk_transcript_dir(
     let (name, kind) = entries[i]
     let path = self.files.join([dir, name])
     if kind == "dir" {
-      match self.walk_transcript_dir(path, add, on_error, on_unreadable_path) {
+      match self.walk_transcript_dir(path, add, on_error, on_unreadable_path, stats) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -4384,7 +4417,7 @@ fn Exporter::walk_transcript_dir(
           if k == "file" {
             add(path)
           } else if k == "dir" {
-            match self.walk_transcript_dir(path, add, on_error, on_unreadable_path) {
+            match self.walk_transcript_dir(path, add, on_error, on_unreadable_path, stats) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -4408,8 +4441,9 @@ fn Exporter::walk_brain_dir(
   add : (String) -> Unit,
   on_error : (String) -> Unit,
   on_unreadable_path : (String) -> Unit,
+  stats : Map[String, (String, Double, Int, Double)],
 ) -> Result[Unit, String] {
-  let entries = match self.listing_checked(dir) {
+  let entries = match self.listing_with_stats_checked(dir, stats) {
     Ok(Some(es)) => es
     Ok(None) => return Ok(())
     Err(Some(bug)) => return Err(bug)
@@ -4421,7 +4455,7 @@ fn Exporter::walk_brain_dir(
   let descend = fn(path : String, name : String) -> Result[Unit, String] {
     rel_parts.push(name)
     let res = if !is_pruned_brain_rel(rel_parts) {
-      self.walk_brain_dir(path, rel_parts, add, on_error, on_unreadable_path)
+      self.walk_brain_dir(path, rel_parts, add, on_error, on_unreadable_path, stats)
     } else {
       Ok(())
     }
@@ -4673,7 +4707,7 @@ fn Exporter::export_transcript_sessions(
   let agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]] = Map::new()
   let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
   let mut done_files = 0
-  let mut done_bytes = 0
+  let mut done_bytes = 0L
   let mut truncated = false
   // The workspaces finished by the look a pass before cut short, those after it gone on with where it stopped.
   let done_ws : Map[String, Bool] = match resume {
@@ -4791,7 +4825,7 @@ fn Exporter::export_transcript_sessions(
         active.set(path, true)
         continue
       }
-      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes) {
+      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
         truncated = true
         self.tr_sessions_resume = Some(TrSessionsResume::{ done_ws, ws, ws_st, agy, cursor: path })
         break
@@ -4975,7 +5009,7 @@ fn Exporter::find_session_transcripts(
         let sub = self.files.join([self.files.dir_of(path), id])
         match self.lstat_checked(sub) {
           Ok(Some(("dir", _, _, _))) => {
-            match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path) {
+            match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path, discovered_lstat) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -5006,7 +5040,7 @@ fn Exporter::find_session_transcripts(
       let listed = match agy_dir_cache.get(dir) {
         Some(l) => l
         None => {
-          let l = match self.listing_checked(dir) {
+          let l = match self.listing_with_stats_checked(dir, discovered_lstat) {
             Ok(Some(entries)) => {
               let names : Map[String, Bool] = Map::new()
               for ei in 0..<entries.length() {
@@ -5050,7 +5084,7 @@ fn Exporter::find_session_transcripts(
     match self.lstat_checked(brain) {
       Ok(Some(("dir", _, _, _))) => {
         if self.files.is_transcript_path(self.data_dir, brain) {
-          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path) {
+          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path, discovered_lstat) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
@@ -5178,7 +5212,7 @@ fn Exporter::export_transcripts(
   }
 
   let mut done_files = 0
-  let mut done_bytes = 0
+  let mut done_bytes = 0L
   let mut done_deletes = 0
   let mut truncated = false
   let parent_unreadable_cache : Map[String, Bool] = Map::new()
@@ -5312,7 +5346,7 @@ fn Exporter::export_transcripts(
         active.set(path, true)
         continue
       }
-      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes) {
+      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
         truncated = true
         ws_truncated = true
         self.transcript_cursor.set(ws, path)
@@ -5547,34 +5581,29 @@ fn Exporter::export_transcripts(
   Ok(truncated)
 }
 
-/// `ws`'s file at `path` packed: its chunks written (or found written), its row put in `pending_tf`, said. `had_row`:
-/// a row of it was there as the workspace was read. Its bytes, or None where it could not be read whole.
-fn Exporter::pack_transcript(
-  self : Exporter,
-  ws : String,
-  path : String,
-  room : Option[String],
-  size : Double,
-  m : Int,
-  mtime_ms : Double,
-  had_row : Bool,
-  pending_tf : Array[Array[base_codec::Json]],
-  say : (String, js_json::JValue) -> Unit,
-) -> Result[Option[Int], String] {
+/// `path`'s `total` bytes stored as chunks (written, or found written): read from `reg` where it was opened here (the one
+/// regular file found, whatever takes its name meanwhile), else as `read_chunk` reads. Its chunks, how many bytes were
+/// read, what they charge the pass's budget (a chunk written its plain bytes, one found written an eighth of them,
+/// rounded up), and whether a read failed before its end.
+fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Option[RegularFile]) -> Result[(Array[String], Int64, Int64, Bool), String] {
   let chunks : Array[String] = []
-  let total = size.to_int()
-  let mut offset = 0
+  let step = self.chunk_bytes.to_int64()
+  let mut offset = 0L
+  let mut budget_bytes = 0L
   let mut read_failed = false
   while offset < total {
-    let want = if total - offset < self.chunk_bytes { total - offset } else { self.chunk_bytes }
+    let want = (if total - offset < step { total - offset } else { step }).to_int()
     let injected_short = match self.test_faults {
-      Some(f) => map_has(f.read_short, path) || (offset > 0 && map_has(f.read_short_after_first, path))
+      Some(f) => map_has(f.read_short, path) || (offset > 0L && map_has(f.read_short_after_first, path))
       None => false
     }
     let plain_opt = if injected_short {
       None
     } else {
-      self.read_chunk(path, offset, want)
+      match reg {
+        Some(f) => f.read_at(offset, want)
+        None => self.read_chunk(path, offset, want)
+      }
     }
     let plain = match plain_opt {
       Some(p) => {
@@ -5599,8 +5628,12 @@ fn Exporter::pack_transcript(
       Err(e) => return Err(e.message)
     }
     let ch = match cached_ch {
-      Some(c) => c
+      Some(c) => {
+        budget_bytes = budget_bytes + ((plain.length() + 7) / 8).to_int64()
+        c
+      }
       None => {
+        budget_bytes = budget_bytes + plain.length().to_int64()
         let stored = match self.stored_chunk(plain, already_zst) {
           Ok(b) => b
           Err(e) => return Err(e)
@@ -5628,8 +5661,57 @@ fn Exporter::pack_transcript(
     }
     self.chunk_origin(ch, path, offset, plain.length())
     chunks.push(ch)
-    offset = offset + plain.length()
+    offset = offset + plain.length().to_int64()
   }
+  Ok((chunks, offset, budget_bytes, read_failed))
+}
+
+/// `ws`'s file at `path` packed: its chunks written (or found written), its row put in `pending_tf`, said. `had_row`:
+/// a row of it was there as the workspace was read. What it charges the pass's budget (each chunk written its plain
+/// bytes, each found written an eighth of them, rounded up: replica-export.ts `#packTranscript`), or None where it could
+/// not be read whole.
+fn Exporter::pack_transcript(
+  self : Exporter,
+  ws : String,
+  path : String,
+  room : Option[String],
+  size : Double,
+  m : Int,
+  mtime_ms : Double,
+  had_row : Bool,
+  pending_tf : Array[Array[base_codec::Json]],
+  say : (String, js_json::JValue) -> Unit,
+) -> Result[Option[Int64], String] {
+  match self.before_open {
+    Some(hook) => hook(path)
+    None => ()
+  }
+  let reg : Option[RegularFile] = if self.test_faults.is_none() {
+    match self.files.open_regular(path) {
+      // (the file opened is the one found: else it changed since, read again by the next pass as it is then)
+      Opened::File(f) => if f.size != size || floor_double(f.mtime) != mtime_ms || (f.mode & 511) != m {
+        f.close()
+        return Ok(None)
+      } else {
+        Some(f)
+      }
+      // (a link or anything else at its name now: nothing read through it, as a file that could not be read)
+      Opened::NotRegular => return Ok(None)
+      Opened::Elsewhere => None
+    }
+  } else {
+    None
+  }
+  let packed = self.pack_chunks(path, size.to_int64(), reg)
+  match reg {
+    Some(f) => f.close()
+    None => ()
+  }
+  let (chunks, offset, budget_bytes, read_failed) = match packed {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  let total = size.to_int64()
   if read_failed || offset != total {
     // Chunks written for it that no row names go at the next GC.
     for ci in 0..<chunks.length() {
@@ -5679,7 +5761,7 @@ fn Exporter::pack_transcript(
     tr_fields.push(("raw", jval_bool(true)))
   }
   say(ws, jval_obj(tr_fields))
-  Ok(Some(offset))
+  Ok(Some(budget_bytes))
 }
 
 /// The bytes a chunk of `plain` is stored as: zstd at level 3 with a 2^20 window, or as they are from a `.zst`.
@@ -5697,15 +5779,15 @@ fn Exporter::stored_chunk(self : Exporter, plain : Bytes, already_zst : Bool) ->
 
 /// `want` bytes of `path` from `offset`: read here straight from the file when the shell is this process's own and no
 /// faults are injected (the shell's `fs.bytes` sends them as hex in JSON), else through the shell.
-fn Exporter::read_chunk(self : Exporter, path : String, offset : Int, want : Int) -> Option[Bytes] {
+fn Exporter::read_chunk(self : Exporter, path : String, offset : Int64, want : Int) -> Option[Bytes] {
   if self.files.client.is_local() && self.test_faults.is_none() {
-    match host_shim::read_file_slice(path, offset.to_int64(), Some(want.to_int64())) {
+    match host_shim::read_file_slice(path, offset, Some(want.to_int64())) {
       host_shim::FileSlice::Ok(b) => return Some(b)
       host_shim::FileSlice::Missing => return None
       host_shim::FileSlice::Fallback => ()
     }
   }
-  match self.files.client.read_bytes_range(path, from=offset, length=want) {
+  match self.files.client.read_bytes_at(path, offset, want) {
     Ok(v) => v
     Err(_) => None
   }

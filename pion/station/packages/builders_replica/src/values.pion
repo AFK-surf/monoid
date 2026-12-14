@@ -27,6 +27,9 @@ extern "C" fn sfc_file_stamp(path : Ptr, out_buf : Ptr, cap : Int) -> Int
 extern "C" fn sfc_file_fnv64(path : Ptr, out_hash : Ptr) -> Int
 extern "C" fn sfc_lstat(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_listing(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sfc_listing_stat(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sfc_open_read_reg(path : Ptr, out : Ptr) -> Int
+extern "C" fn sfc_pread(fd : Int, buf : Ptr, len : Int64, offset : Int64) -> Int64
 extern "C" fn sfc_free(p : Ptr) -> Unit
 
 pub fn c_open(path : String, append : Bool) -> Int {
@@ -1590,6 +1593,150 @@ fn Files::listing_here(self : Files, dir : String) -> Option[Option[Array[(Strin
   }
   sort_pairs_utf16(out)
   Some(Some(out))
+}
+
+/// A transcript opened to read as the regular file it is (`Files::open_regular`): its descriptor, size, mode and mtime as
+/// `Files::lstat` says them.
+pub struct RegularFile {
+  fd : Int
+  pub size : Double
+  pub mode : Int
+  pub mtime : Double
+}
+
+/// What `Files::open_regular` found at a path.
+pub enum Opened {
+  // A regular file, opened: read it with `read_at`, then `close`.
+  File(RegularFile)
+  // No regular file there to read (a link at it, a directory, a FIFO, nothing, unreadable): nothing read through it.
+  NotRegular
+  // Not opened here (the shell reads it: not this process's own, or Windows).
+  Elsewhere
+}
+
+/// `p` opened to read where this process looks itself, a link at it never followed and only a regular file taken
+/// (`sfc_open_read_reg`): every read of it after reads that very file, whatever takes its name meanwhile.
+pub fn Files::open_regular(self : Files, p : String) -> Opened {
+  if self.looked.is_some() || !self.client.is_local() {
+    return Opened::Elsewhere
+  }
+  let out = Bytes::new(24)
+  let fd = sfc_open_read_reg(p.as_cstr(), bytes_data_ptr(out))
+  let _ = p.length()
+  if fd == -2 {
+    return Opened::Elsewhere
+  }
+  if fd < 0 {
+    return Opened::NotRegular
+  }
+  Opened::File(RegularFile::{ fd: fd, size: f64_at(out, 0), mode: f64_at(out, 8).to_int(), mtime: f64_at(out, 16) })
+}
+
+/// Up to `want` bytes of the file from `offset`: fewer only at its end, None where it cannot be read.
+pub fn RegularFile::read_at(self : RegularFile, offset : Int64, want : Int) -> Option[Bytes] {
+  if want <= 0 {
+    return Some(Bytes::new(0))
+  }
+  let buf = Bytes::new(want)
+  let n = sfc_pread(self.fd, bytes_data_ptr(buf), want.to_int64(), offset)
+  if n < 0L {
+    return None
+  }
+  if n == want.to_int64() { Some(buf) } else { Some(buf.slice(0, n.to_int())) }
+}
+
+pub fn RegularFile::close(self : RegularFile) -> Unit {
+  let _ = sfc_close(self.fd)
+}
+
+/// `Files::listing` with each regular file's `Files::lstat` where one native call says them (`sfc_listing_stat`), put in
+/// `stats` by its joined path as `lstat` says it. Only where this process lists itself; a listing it cannot read that
+/// way (Windows, a name not UTF-8, a listing past INT32_MAX bytes, records that do not fit) is `Files::listing`'s, with no
+/// stat put.
+pub fn Files::listing_with_stats(
+  self : Files,
+  dir : String,
+  stats : Map[String, (String, Double, Int, Double)],
+) -> Option[Array[(String, String)]] {
+  if self.looked.is_none() && self.client.is_local() {
+    let cell = ptr_alloc(8.to_int64())
+    ptr_write_i64(cell, 0.to_int64(), 0.to_int64())
+    let p = sfc_listing_stat(dir.as_cstr(), cell)
+    let _ = dir.length()
+    let n64 = ptr_read_i64(cell, 0.to_int64())
+    sfc_free(cell)
+    if ptr_is_null(p) {
+      if n64 == -1L {
+        return None
+      }
+    } else if n64 < 0L || n64 > 2147483647L {
+      sfc_free(p)
+    } else {
+      let n = n64.to_int()
+      let raw = if n > 0 { bytes_from_ptr(p, n) } else { Bytes::new(0) }
+      sfc_free(p)
+      match listing_stat_records(raw, n) {
+        Some(records) => {
+          let out : Array[(String, String)] = []
+          for ri in 0..<records.length() {
+            let (name, kind, st) = records[ri]
+            out.push((name, kind))
+            match st {
+              Some((size, mode, mtime)) => stats.set(self.join([dir, name]), ("file", size, mode, mtime))
+              None => ()
+            }
+          }
+          sort_pairs_utf16(out)
+          return Some(out)
+        }
+        None => ()
+      }
+    }
+  }
+  self.listing(dir)
+}
+
+/// `sfc_listing_stat`'s `n` bytes read: each entry's name, kind and, for a regular file said, its size, whole mode and
+/// mtime; None where a record does not fit, says no name, or says a stat of no regular file.
+pub fn listing_stat_records(raw : Bytes, n : Int) -> Option[Array[(String, String, Option[(Double, Int, Double)])]] {
+  let out : Array[(String, String, Option[(Double, Int, Double)])] = []
+  if n < 0 || n > raw.length() {
+    return None
+  }
+  let mut i = 0
+  while i < n {
+    // (each bound by what is left, never by a sum that could pass INT32_MAX)
+    if n - i < 2 {
+      return None
+    }
+    let k = raw[i].to_int() & 0xFF
+    let has = raw[i + 1].to_int() & 0xFF
+    let kind = if k == 102 { "file" } else if k == 100 { "dir" } else if k == 108 { "link" } else { "other" }
+    let mut at = i + 2
+    let st : Option[(Double, Int, Double)] = if has == 1 {
+      if k != 102 || n - at < 28 {
+        return None
+      }
+      let said = Some((f64_at(raw, at), f64_at(raw, at + 8).to_int(), f64_at(raw, at + 16)))
+      at = at + 24
+      said
+    } else if has == 0 {
+      None
+    } else {
+      return None
+    }
+    if n - at < 4 {
+      return None
+    }
+    let len = (raw[at].to_int() & 0xFF) | ((raw[at + 1].to_int() & 0xFF) << 8) | ((raw[at + 2].to_int() & 0xFF) << 16) | ((raw[at + 3].to_int() & 0x7F) << 24)
+    at = at + 4
+    if (raw[at - 1].to_int() & 0x80) != 0 || len <= 0 || len > n - at {
+      return None
+    }
+    out.push((raw.slice(at, at + len).to_string(), kind, st))
+    i = at + len
+  }
+  Some(out)
 }
 
 pub fn Files::listing(self : Files, dir : String) -> Option[Array[(String, String)]] {
