@@ -372,8 +372,9 @@ test "⌘K's scrolling results reach its curved foot and fade towards it" {
     let inset = list.x - px
     // (cut at the panel's own edge: its line takes no room and is drawn over what it holds)
     let r = panels[0].radius
-    // Its colour fades per pixel to the foot; the panel and its border stay whole.
-    if !((row[54] - foot).abs() < 0.5 && (row[55] - inset).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:348: \{dmath::format_double_shortest(width)}: fade \{dmath::format_double_shortest(row[54])}, \{dmath::format_double_shortest(row[55])}") }
+    // Its colour fades per pixel to the foot, eased (a negative length: View::fades' smooth); the panel and its border
+    // stay whole.
+    if !((row[54] - foot).abs() < 0.5 && row[55] < 0.0 && (row[55].abs() - inset).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:348: \{dmath::format_double_shortest(width)}: fade \{dmath::format_double_shortest(row[54])}, \{dmath::format_double_shortest(row[55])}") }
     let cover = fn(d : Double) { sf::dmax(0.0, sf::dmin(1.0, 0.5 - d * 2.0)) }
     for x0 in [list.x, list.x + list.w - 22.0] {
       for i in 0..<44 {

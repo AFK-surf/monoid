@@ -3364,6 +3364,10 @@ fn top_share_body() -> ui::Style {
 // origin: panel_list_node.mbt:10:1:32:32
 let panel_list_fade : Double = 24.0
 
+/// How far a strip of pictures fades at most towards an end it goes on past (scroll_fades_across): a picture's edge
+/// needs more room to go soft than a line of words.
+pub let media_strip_fade : Double = 44.0
+
 // origin: panel_node.mbt:13:1:49:68
 let presented_popovers : ui::WindowSlot[collections::OrderedMap[Int, view::View]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 

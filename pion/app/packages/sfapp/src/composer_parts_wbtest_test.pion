@@ -1452,3 +1452,56 @@ test "a phone can restore an archived chat from its page while the station is of
     panic("the restore must unarchive the chat on its original station")
   }
 }
+
+///|
+/// The prefs as the core says them with Comma's look turned on (实验性功能's `commaLook`).
+fn comma_prefs(name : String, tp : sfbase::Topic) -> sfbase::Topic {
+  match (name, tp.value) {
+    ("prefs", Some(.Object(m))) => {
+      let v = m.copy()
+      let features = match m.get("features") {
+        Some(.Object(f)) => f.copy()
+        _ => collections::ordered_map_new()
+      }
+      features.set("commaLook", codec::Json::True)
+      v.set("features", codec::Json::Object(features))
+      sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+    }
+    _ => tp
+  }
+}
+
+///|
+test "what waits in the composer is concentric with its corner where it stands, its ✕ on that curve: Comma's 20 round box 8 in, 12; the app's own, its standing corner's" {
+  for comma in [true, false] {
+    for platform in [2, 0] {
+      let calls : Array[Made] = []
+      let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      // (Comma's look breaks the app's corner ladder elsewhere on this page, its choices' card and its composer's own 20:
+      // what waits in the composer is held to its corner by where it is drawn, below)
+      let t = fake_core(calls, made=made, platform=platform, over=fn(name, tp) { if comma { comma_prefs(name, tp) } else { tp } }, corners_held=!comma)
+      let src = collections::opt_unwrap(made.v)
+      let w = sfbase::writing(src, "ws1/st1:s-c1")
+      sfbase::writing_add(src, w, "ws1/st1", "照片.png", png_head())
+      sfbase::writing_add(src, w, "ws1/st1", "build.log", utf16::encode_utf8("夜里的构建日志"))
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      if !(sf::comma_look_now() == comma) { panic("assertion failed: Comma's look \{comma} not on as asked (platform \{platform})") }
+      // (the corner it stands in: Comma's composer's own 20, the app's the corner of its place; 8 in from it)
+      let want = if comma { paint::concentric(sf::comma_composer_corner, sf::composer_pad) } else { sf::dmin(paint::concentric(sf::card_corner, sf::composer_pad), sf::row_corner) }
+      let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
+        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+      })
+      if !(tiles.length() == 1) { panic("assert_eq failed: one picture waiting (comma \{comma}, platform \{platform})") }
+      let (fx, fy, fw, _, corner) = tiles[0]
+      if !((corner - want).abs() < 0.01) { panic("assertion failed: the picture \{dmath::format_double_shortest(corner)} round, not \{dmath::format_double_shortest(want)} (comma \{comma}, platform \{platform})") }
+      let m = paint::smooth_middle(want)
+      let (x, y, bw, bh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.file.remove", args=[("name", "照片.png")]))).rect
+      if !((x + bw / 2.0 - (fx + fw - m)).abs() < 0.01 && (y + bh / 2.0 - (fy + m)).abs() < 0.01) { panic("assertion failed: the ✕ off the picture's curve (comma \{comma}, platform \{platform})") }
+      // (the app's own look held to the corner rule whole; Comma's look is not yet: above)
+      let faults = if comma { [] } else { t.corner_faults() }
+      if !(faults == []) { panic("assertion failed: corner faults (comma \{comma}, platform \{platform}): \{faults.join("; ")}") }
+    }
+  }
+  sf::set_comma_look(false)
+}

@@ -1621,7 +1621,8 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
         0.0
       }
     }
-    p.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
+    let across = view::Scroll::across()
+    p.scrolls(across, slop=ui::touch_slop(), fn(row) {
       row.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.pion@stillfail").padding(.By(fn() { (inset(), over, 8.0 + inset(), 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       let by_id = row.keyed_by(files, fn(f) { f.id })
       row.each(fn() { by_id.keys() }, fn(id) { id }, fn(slot, id) {
@@ -1641,6 +1642,7 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
             _ => "!"
           }
         }
+        // (out of the composer, in a card: as round as what waits in it, in the look's own ladder: Comma's 8 in its 16 card)
         sf::waiting_tile_node(slot, fn(p) {
           p.pick(fn() { picture() != "" && picture() != "!" }, at_once=true, fn(v, has_picture) {
             if has_picture {
@@ -1675,10 +1677,13 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
               sf::icon_node(v, "file", 22.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
             }
           }, loc="src/sfpages/board_node.pion@stillfail")
-        }, fn() { false }, fn() { Option::None }, fn() { false }, fn() { }, fn() { "" }, video=fn() { is_video() && picture() != "" && picture() != "!" }, loc="src/sfpages/board_node.pion@stillfail")
+        }, fn() { false }, fn() { Option::None }, fn() { false }, fn() { }, fn() { "" }, video=fn() { is_video() && picture() != "" && picture() != "!" }, corner=fn() { sf::look_corner(sf::composer_inner()) }, loc="src/sfpages/board_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/board_node.pion@stillfail")
     }) |> ignore
+    // (faded towards an end it goes on past once a file is cut there, past the room at its ends, as far as a picture's
+    // strip fades: scroll_fades_across)
+    sf::scroll_fades_across(p, across, length=sf::media_strip_fade, start_in=inset, end_in=fn() { 8.0 + inset() }, loc="src/sfpages/board_node.pion@stillfail")
   }
   parent.show(fn() { !files().is_empty() }, at_once=true, fn(p) { strip(p) }, loc="src/sfpages/board_node.pion@stillfail")
 }

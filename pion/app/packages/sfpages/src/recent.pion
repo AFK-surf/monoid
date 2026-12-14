@@ -466,6 +466,9 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
         }, loc="src/sfpages/recent.pion@stillfail")
       })
       |> ignore
+      // (faded towards an end it goes on past once a tile is cut there, past the room at its sides, longer than a list
+      // fades: a picture's edge needs the room to go soft, scroll_fades_across)
+      sf::scroll_fades_across(strip, scroll, length=sf::media_strip_fade, start_in=fn() { side }, end_in=fn() { side }, loc="src/sfpages/recent.pion@stillfail")
     }, loc="src/sfpages/recent.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/recent.pion@stillfail")
@@ -612,6 +615,9 @@ fn recent_floating_strip_node(v : view::View, tapped : (Int) -> Unit, off : () -
         }, loc="src/sfpages/recent.pion@stillfail")
       })
       |> ignore
+      // (faded towards an end it goes on past once a tile is cut there, past the room at its sides, longer than a list
+      // fades: a picture's edge needs the room to go soft, scroll_fades_across)
+      sf::scroll_fades_across(strip, scroll, length=sf::media_strip_fade, start_in=fn() { side + off() }, end_in=fn() { side }, loc="src/sfpages/recent.pion@stillfail")
     }, loc="src/sfpages/recent.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/recent.pion@stillfail")
