@@ -107,7 +107,7 @@ test "stream churn: a stream come back with `missed` reads the station afresh" {
   let _ = rt.run_ready()
   rt.advance(60000)
   let _ = rt.run_ready()
-  for path in ["GET /chats?shared=1", "GET /chats?marks=1&own=1", "GET /threads?archived=0", "GET /sessions"] {
+  for path in ["GET /chats?shared=1", "GET /chats?marks=1&own=1", "GET /threads?archived=0&page=", "GET /sessions"] {
     let mut before = 0
     for s in first { if s == path { before += 1 } }
     churn_must(rs_count(st, path) == before + 1, path + " read afresh: " + st.seen.join(" | "))

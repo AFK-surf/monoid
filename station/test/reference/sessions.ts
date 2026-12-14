@@ -302,6 +302,39 @@ export function threads(s: Store, viewer: Viewer, session: string | null, lang: 
   return threadViews(s, viewer, session, includeArchived);
 }
 
+/// The most threads a page holds, and the bytes of its rows' JSON it stops at (readops_views `THREAD_PAGE_*`).
+export const THREAD_PAGE_MAX_ROWS = 200;
+export const THREAD_PAGE_TARGET_BYTES = 512 * 1024;
+
+/// GET /threads?page=&archived=0 (no `session`): the threads below the cursor (a positive integer, the last id a page
+/// gave; anything else, the empty first page's too, from the newest), by their id, at most `THREAD_PAGE_MAX_ROWS` and
+/// cut before the one that would pass `THREAD_PAGE_TARGET_BYTES` (one at least); `next`, the last id given while any
+/// is left.
+export function threadsPage(s: Store, viewer: Viewer, page: string, includeArchived = true): { rows: Json[]; next: string | null } {
+  const before = /^[0-9]{1,19}$/.test(page) && BigInt(page) > 0n && BigInt(page) <= 9223372036854775807n ? Number(page) : null;
+  const read = store.listThreads(s, viewer.email, null, null, "count", viewer, undefined, includeArchived)
+    .filter((t) => before === null || t.thread.id < before)
+    .sort((a, b) => b.thread.id - a.thread.id);
+  const more = read.length > THREAD_PAGE_MAX_ROWS;
+  const visible = read.slice(0, THREAD_PAGE_MAX_ROWS);
+  if (visible.length === 0) return { rows: [], next: null };
+  store.requireCcSessions(s, visible.flatMap((t) => t.thread.surface === store.STILLFAIL_SURFACE
+    ? t.sessions.map((m) => m.session) : []));
+  const shares = store.chatShares(s, visible.map((t) => t.thread.home ?? t.sessions[0]?.session ?? ""));
+  const openerKeys = [...new Set(visible.flatMap(threadKeys))];
+  const openers = openerKeys.length > 0 ? store.openers(s, openerKeys) : new Map();
+  const rows: Json[] = [];
+  let bytes = 0, cut = more;
+  for (const t of visible) {
+    const view = threadView(s, t, shares, openers);
+    const size = Buffer.byteLength(JSON.stringify(view));
+    if (rows.length > 0 && bytes + size > THREAD_PAGE_TARGET_BYTES) { cut = true; break; }
+    bytes += size;
+    rows.push(view);
+  }
+  return { rows, next: cut ? String(visible[rows.length - 1]!.thread.id) : null };
+}
+
 /// GET /threads/:id (admin/mod.rs): the id an i64, the thread there.
 export function thread(s: Store, viewer: Viewer, id: string, lang: Lang): Json {
   const n = parseI64(id);

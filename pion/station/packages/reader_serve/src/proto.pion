@@ -548,6 +548,12 @@ pub fn route_read(
     if param_is(pairs, "archived", "0") {
       fields.push(("archived", base_codec::json_bool(false)))
     }
+    // `page` (an empty one too: the first page): the list a page at a time, `{ rows, next }` (readops_views
+    // `thread_list_of`); a station from before answers the list whole.
+    match find_param(pairs, "page") {
+      Some(p) => fields.push(("page", base_codec::json_str(p)))
+      None => ()
+    }
     Route::Read("threads", base_codec::json_obj(fields))
   } else if n == 5 && parts[3] == "threads" {
     Route::Read(
@@ -671,7 +677,12 @@ pub fn changed_read(
       ("threads", base_codec::json_null()),
     ])
   } else {
-    match route_read("/admin/api/" + list, pairs, viewer, lang) {
+    // (a changed list is the whole list's: never a page of it)
+    let unpaged : Array[(String, String)] = []
+    for i in 0..<pairs.length() {
+      if pairs[i].0 != "page" { unpaged.push(pairs[i]) }
+    }
+    match route_read("/admin/api/" + list, unpaged, viewer, lang) {
       Route::Read(_, a) => a
       _ => return Route::Not
     }
