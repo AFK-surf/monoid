@@ -343,8 +343,9 @@ export class Updates {
   marVersion: string | null = null;
   private checkedAt: number | null = null;
   private checking: Promise<void> | null = null;
-  /// The reading asked for while one went on, after it (`check`).
+  /// The reading asked for while one went on, after it (`check`), and whether it reads the runtimes too.
   private again: Promise<void> | null = null;
+  private againRuntimes = false;
   /// Version refusals from several conversations join one update of the machine's Codex.
   private codexRecovery: Promise<void> | null = null;
   private codexUpdateSerial = 0;
@@ -563,14 +564,16 @@ export class Updates {
     this.tick = null;
     try {
       const every = this.timing.every;
-      // A reading under way (asked from a page) is waited for, not looked at again and again. Until the station's release
-      // was read (the first reading, or one that failed), it is read too; those after, the runtimes'.
+      // A reading under way (asked from a page) is waited for, not looked at again and again. Until the runtimes were
+      // read (the first reading, or one that failed), all of it; the station's release not read since, it alone; those
+      // after, the runtimes'.
       if (this.checking) await this.checking;
-      else if (this.lastCheck === null || this.items.station.channel === null) await this.check();
+      else if (this.lastCheck === null || this.checkedAt === null) await this.check();
+      else if (this.items.station.channel === null) await this.check(true, false);
       else if (this.fibers.now() - this.lastCheck >= every) await this.check(false);
       // An observation window just over with no newer release known: the feed read again now, as what was read before
       // it ended may be hours old.
-      if ((await this.reconcileOverrideWait()) && !this.checking && this.toUpdateTo() === null) await this.check();
+      if ((await this.reconcileOverrideWait()) && !this.checking && this.toUpdateTo() === null) await this.check(true, false);
       this.autoUpdate("a newer release read");
     } catch (e) {
       // Not read: tried again when the next reading is due (within a minute while none was), not at once.
@@ -706,20 +709,27 @@ export class Updates {
 
   /// Reads every version and what is out, now (once at a time); a newer release of the station's channel is installed
   /// when it updates itself. `station`: its own release read too (at the start, asked from a page, a release said to
-  /// be out, an update ended), else the runtimes' only. Asked while a reading goes on: the runtimes' alone is that
+  /// be out, an update ended); `runtimes`: the runtimes' versions too (at the start, asked from a page, when due). A
+  /// release said to be out, a setting changed or an update ended reads the station's feed alone: the runtimes' versions
+  /// (their commands, npm's registry) did not change with it. Asked while a reading goes on: the runtimes' alone is that
   /// reading; with the station's, one more after it (that reading took the station's release as it began, maybe before
-  /// what this is asked for, and goes on while the runtimes' versions come), every such ask meanwhile the same one.
-  check(station = true): Promise<void> {
+  /// what this is asked for, and goes on while the runtimes' versions come), every such ask meanwhile the same one, the
+  /// runtimes read in it if any of them asked for them.
+  check(station = true, runtimes = true): Promise<void> {
+    if (!station && !runtimes) return Promise.resolve();
     if (this.checking) {
       if (!station) return Promise.resolve();
+      this.againRuntimes ||= runtimes;
       this.again ??= this.checking.catch(() => {}).then(() => {
+        const withRuntimes = this.againRuntimes;
+        this.againRuntimes = false;
         this.again = null;
-        return this.check();
+        return this.check(true, withRuntimes);
       });
       return this.again;
     }
-    forgetShellPaths();
-    this.checking = this.read(station).finally(() => (this.checking = null));
+    if (runtimes) forgetShellPaths();
+    this.checking = this.read(station, runtimes).finally(() => (this.checking = null));
     return this.checking;
   }
 
@@ -732,7 +742,7 @@ export class Updates {
     }
   }
 
-  private async read(withStation: boolean) {
+  private async read(withStation: boolean, withRuntimes: boolean) {
     // The station's release is taken as soon as it is read, and updated to where it updates itself: a runtime whose
     // version is slow to come (a command that hangs) holds back neither it nor the pages.
     const station = withStation
@@ -746,10 +756,15 @@ export class Updates {
           this.autoUpdate("a newer release out");
         })()
       : Promise.resolve();
-    const [, , ...runtimes] = await Promise.all([station, this.readMar(), ...this.kinds.map((kind) => this.safeReadRuntime(kind))]);
-    for (const [i, kind] of this.kinds.entries()) this.applyRead(kind, runtimes[i]!);
-    this.checkedAt = this.fibers.now();
-    this.lastCheck = this.fibers.now();
+    const kinds = withRuntimes ? this.kinds : [];
+    const [, , ...runtimes] = await Promise.all([station, withRuntimes ? this.readMar() : undefined, ...kinds.map((kind) => this.safeReadRuntime(kind))]);
+    for (const [i, kind] of kinds.entries()) this.applyRead(kind, runtimes[i]!);
+    // Only a reading of the runtimes (or of a station with none) is the one `every` counts from: the station's feed
+    // read alone, as often as releases come out, would put the runtimes' next reading off for good.
+    if (withRuntimes || this.kinds.length === 0) {
+      this.checkedAt = this.fibers.now();
+      this.lastCheck = this.fibers.now();
+    }
     this.changed();
     await this.resumeAuto();
     this.autoUpdate("a newer release out");
@@ -958,7 +973,7 @@ export class Updates {
       log.info("updates", "the station's updating by itself set", { on });
       this.changed();
     }
-    if (on) await this.check();
+    if (on) await this.check(true, false);
     this.schedule();
   }
 
@@ -966,7 +981,7 @@ export class Updates {
   async setWait(wait: WaitCondition[] | null, lang: Lang = stationLang()) {
     this.refuseStationNote(lang);
     const checkAfter = await this.keepWait(wait);
-    if (checkAfter) await this.check();
+    if (checkAfter) await this.check(true, false);
     this.schedule();
   }
 
@@ -1008,7 +1023,7 @@ export class Updates {
   async setChannel(channel: Channel, lang: Lang = stationLang()) {
     this.refuseStationNote(lang);
     await this.keepChannel(channel);
-    await this.check();
+    await this.check(true, false);
   }
 
   /// Keeps `channel` in the config, when it is another one than now.
@@ -1030,11 +1045,11 @@ export class Updates {
     const answered = this.answering.then(async () => {
       await answerChannelAsk(runDir, async (channel) => {
         await this.keepChannel(channel);
-        this.spawn(() => this.check());
+        this.spawn(() => this.check(true, false));
       });
       await answerWaitAsk(runDir, async (wait) => {
         const checkAfter = await this.keepWait(wait);
-        if (checkAfter) this.spawn(() => this.check());
+        if (checkAfter) this.spawn(() => this.check(true, false));
       });
     });
     this.answering = answered.catch(() => {});
@@ -1162,7 +1177,7 @@ export class Updates {
           // A runtime-only reading may already be in flight; wait for it, then read the station's feed too.
           if (this.checking) await this.checking.catch(() => {});
           if (over()) return true;
-          await this.check();
+          await this.check(true, false);
           if (!over()) this.autoUpdate("retrying a failed update");
         } catch (e) {
           log.warn("updates", "the failed update's release not read", { error: (e as Error).message });
@@ -2014,7 +2029,7 @@ export class Updates {
         this.retryDue = null;
         this.retryStation(this.tried);
       }
-      this.spawn(() => this.check());
+      this.spawn(() => this.check(true, false));
       if (done !== null) {
         const shown = done;
         // Unless another update has said something since.

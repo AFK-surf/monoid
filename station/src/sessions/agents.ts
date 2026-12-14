@@ -767,7 +767,7 @@ export const AgentsLive = (control: Control) =>
       updates.start();
       // Its agents' hand on its release: updated, or put back to an earlier one (tools/version.ts).
       parts.tools(versionTools(updates));
-      plane.told("release", () => void updates.check().catch((error) => log.warn("updates", "the release not read", { error: String(error) })));
+      plane.told("release", () => void updates.check(true, false).catch((error) => log.warn("updates", "the release not read", { error: String(error) })));
       // `stillfail update --beta|--stable` asks a running station by SIGHUP (run/channel-ask).
       control.on("hup", () => void updates.answerChannelAsk());
 
