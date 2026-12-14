@@ -349,7 +349,7 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
       assert.deepEqual(await deniedRes.json(), { error: "forbidden" }, `plain member ${method} ${path}`);
     }
 
-    // 4. Promoted to workspace admin -> allowed; demoted back -> issued sfpk_ stops working via #provisionKey
+    // 4. Promoted to workspace admin -> allowed; demoted back -> workspace-level sfpk_ keeps working until revoked
     assert.equal((await bob("PATCH", `/v1/workspaces/${otherWs}/members/${aliceTokens.subject}`, { role: "admin" })).status, 200);
     const adminIssuedRes = await call("POST", otherPath, { name: "Admin Managed" });
     assert.equal(adminIssuedRes.status, 200);
@@ -357,6 +357,8 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
     assert.equal(adminIssued.expires_at, null);
     assert.equal((await withProvisionKey(adminIssued.key, "GET", "/v1/provision/verify")).status, 200);
     assert.equal((await bob("PATCH", `/v1/workspaces/${otherWs}/members/${aliceTokens.subject}`, { role: "member" })).status, 200);
+    assert.equal((await withProvisionKey(adminIssued.key, "GET", "/v1/provision/verify")).status, 200);
+    assert.equal((await bob("DELETE", `/v1/workspaces/${otherWs}/provision-keys/${adminIssued.id}`)).status, 200);
     assert.equal((await withProvisionKey(adminIssued.key, "GET", "/v1/provision/verify")).status, 401);
 
     // 5. Non-existent workspace -> 404

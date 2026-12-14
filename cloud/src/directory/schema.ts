@@ -180,6 +180,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // The first whole membership is the station's home. The index breaks enrollment ties by rowid.
   db.run("CREATE INDEX IF NOT EXISTS station_members_whole_by_station ON station_members (station, enrolled_at) WHERE rig IS NULL");
   migrateReferralHistory(db);
+  migrateProvisionKeysWorkspaceLevel(db);
   // The cloud's list of relays (relay-registry.ts), and the tokens made for relays to put themselves on it. (What a
   // deploy's config said before was taken as the list once, 2026-11-17: the `relays-listed` migration.)
   db.ctx.storage.sql.exec(RELAY_TABLES);
@@ -319,4 +320,25 @@ export function migrateReferralHistory(db: DirectoryDb): void {
   db.run(`UPDATE users SET first_station_at = (SELECT MIN(enrolled_at) FROM station_members s WHERE s.enrolled_by = users.sub AND s.rig IS NULL)
     WHERE first_station_at IS NULL AND sub IN (SELECT enrolled_by FROM station_members WHERE rig IS NULL)`);
   db.run("INSERT INTO migrations (name, at) VALUES ('referral-history', ?)", nowSeconds());
+}
+
+/**
+ * Provisioning keys are now workspace-scoped rather than bound to their creator's live role. Before lifting the
+ * runtime creator-role check, revoke any existing unrevoked key whose creator is no longer an unblocked owner/admin
+ * of that workspace so previously inactive keys never silently revive.
+ */
+export function migrateProvisionKeysWorkspaceLevel(db: DirectoryDb): void {
+  if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'provision_keys_workspace_level'")) return;
+  const now = nowSeconds();
+  // (each step may be run again: one cut short is finished by the next start)
+  db.run(
+    `UPDATE provision_keys SET revoked_at = ?
+     WHERE revoked_at IS NULL AND NOT EXISTS (
+       SELECT 1 FROM members m JOIN users u ON u.sub = m.sub
+       WHERE m.workspace = provision_keys.workspace AND m.sub = provision_keys.created_by
+         AND m.role IN ('owner', 'admin') AND u.blocked IS NULL
+     )`,
+    now,
+  );
+  db.run("INSERT INTO migrations (name, at) VALUES ('provision_keys_workspace_level', ?)", now);
 }

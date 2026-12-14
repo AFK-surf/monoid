@@ -116,7 +116,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectL4es" |
     "workspace.create" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteL4es" | "workspace.deleteServerless" |
     "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
-    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.setRelays" |
+    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
     "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
     "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.put" |
