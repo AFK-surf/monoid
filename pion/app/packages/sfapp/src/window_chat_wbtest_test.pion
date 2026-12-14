@@ -250,6 +250,8 @@ test "大屏: the chat's window opened under one account shows nothing of it onc
   if cw_finds(t, wid, "做完了：") { panic("the old account's chat still shown") }
   if !cw_finds(t, wid, sf::t("web-pages.chatWindow.denied")) { panic("not said: \{cw_listed(cw_words(t, wid))}") }
   if sfbase::chat_window_of(cw_chat.station, cw_chat.session) is Some(_) { panic("found the previous account's window") }
+  enable_notice_window(src)
+  t.run_for(ui::move_most_ms)
   tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
   guard sfbase::window_showing(.Chat(cw_chat)) is Some(now) && now != wid else { panic("notification reused the previous account's window") }
   if t.window_ids_fronted() != [now] { panic("wrong account fronted") }
@@ -500,7 +502,7 @@ test "composer window handoff follows the single-window flight with either windo
     let single : Array[(Double, (Double, Double, Double, Double))] = []
     for mode in ["single", "notice first", "main first"] {
       new_run()
-      let t = wsw_tester(sffixture::fixture("home"), fps, platform=3)
+      let t = wsw_tester(notice_window_on(sffixture::fixture("home")), fps, platform=3)
       let chat = sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2"))
       let open = fn() {
         sfbase::open_page(chat)
@@ -560,7 +562,7 @@ test "composer window handoff follows the single-window flight with either windo
 test "composer window handoff forgets closed notices and a new run reusing the same window ids" {
   for settings in [false, true] {
     new_run()
-    let t = wsw_tester(sffixture::fixture("home"), 60.0, platform=3)
+    let t = wsw_tester(notice_window_on(sffixture::fixture("home")), 60.0, platform=3)
     if settings {
       sfbase::open_page(.Settings)
       t.run_for(ui::move_most_ms)

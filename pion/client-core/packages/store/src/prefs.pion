@@ -886,7 +886,8 @@ pub fn apply_prefs_patch(
     None => ()
   }
   match prefs.get("noticeWindow") {
-    Some(base_codec::Json::Str("off")) => ()
+    Some(base_codec::Json::Str(s)) =>
+    if s != "on" && s != "off" { return Err("invalid:noticeWindow") }
     Some(_) => return Err("invalid:noticeWindow")
     None => ()
   }

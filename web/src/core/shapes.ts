@@ -2218,7 +2218,7 @@ export interface PrefsView {
 	 * grounds in the colour theme's hue.
 	 */
 	groundTint?: string;
-	/** On this device, open a new chat window when a desktop chat notification is clicked unless set to `off`. */
+	/** On this device, open a new chat window when a desktop chat notification is clicked when set to `on` (off by default; `off` is also accepted). */
 	noticeWindow?: string;
 	/** On this device, keep new chat windows opened from desktop notifications on top by default unless set to `off`. */
 	noticeWindowOnTop?: string;

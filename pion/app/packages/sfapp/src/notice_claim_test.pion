@@ -17,7 +17,7 @@ fn notice_between_frames(opens : String) -> Unit {
 
 fn notice_delayed_parse(outcome : String, pinned : Bool, close_shell : Bool) -> Unit {
   new_run()
-  let base = sffixture::fixture("home-workspaces")
+  let base = notice_window_on(sffixture::fixture("home-workspaces"))
   let pending : Array[() -> Unit] = []
   let tabs : Array[String] = []
   let src = sfbase::shell_answers(sfbase::Source::{ ..base, call: fn(name, params, done) {

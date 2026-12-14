@@ -6,7 +6,7 @@ import "ui"
 
 fn notice_in_chat_window(delayed : Bool) -> Unit {
   new_run()
-  let base = sffixture::fixture("home-workspaces")
+  let base = notice_window_on(sffixture::fixture("home-workspaces"))
   let replies : Array[() -> Unit] = []
   let src = sfbase::shell_answers(sfbase::Source::{ ..base, call: fn(name, params, done) {
     if name == "link.parse" {

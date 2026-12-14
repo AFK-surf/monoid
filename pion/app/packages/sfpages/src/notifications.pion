@@ -379,8 +379,8 @@ fn notify_devices_card_node(sec : view::View, core : settings::Core, notify : ()
       settings::act(core, sf::t("web-pages.notifications.devices.active"), "notify.set", settings::obj([("suppressWhenActive", (if now { codec::Json::True } else { codec::Json::False }))]))
     }, note=fn() { sf::t("web-pages.notifications.devices.activeNote") }, disabled=fn() { !on() }, in_words=true, loc="src/sfpages/notifications.pion@stillfail")
     if sfbase::notice_windows_here() {
-      sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.open") }, fn() { settings::pref(core, "noticeWindow") != "off" }, fn(enabled) {
-        settings::set_pref(core, "noticeWindow", if enabled { "" } else { "off" })
+      sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.open") }, fn() { settings::pref(core, "noticeWindow") == "on" }, fn(enabled) {
+        settings::set_pref(core, "noticeWindow", if enabled { "on" } else { "" })
       }, note=fn() { sf::t("web-pages.notifications.window.reuse") }, in_words=true, loc="src/sfpages/notifications.pion@stillfail")
       if ui::window_level_supported() {
         sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.window.onTop") }, fn() { settings::pref(core, "noticeWindowOnTop") != "off" }, fn(enabled) {

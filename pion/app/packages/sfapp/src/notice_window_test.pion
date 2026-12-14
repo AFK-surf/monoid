@@ -15,6 +15,20 @@ fn tap_chat_notice(t : ui::Tester, opens : String) -> Unit {
   if !t.tap_notice("有新回复") { panic("the system did not deliver the notification") }
 }
 
+fn notice_window_on(src : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..src, topic_read: fn(name, params) {
+    let kept = (src.topic_read)(name, params)
+    if name != "prefs" { return kept }
+    let fields = match kept.value { Some(.Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+    fields.set("noticeWindow", codec::Json::String("on"))
+    sfbase::Topic::{ ..kept, value: Some(codec::Json::Object(fields)) }
+  } }
+}
+
+fn enable_notice_window(src : sfbase::Source) -> Unit {
+  (src.call)("prefs.set", settings::obj([("noticeWindow", codec::Json::String("on"))]), fn(_) { })
+}
+
 fn check_chat_spec(t : ui::Tester, role : String, w : Double, h : Double) -> Int {
   guard t.windows_beside().length() == 1 else { panic("expected one chat window") }
   let (wid, what) = t.windows_beside()[0]
@@ -30,6 +44,7 @@ fn check_chat_spec(t : ui::Tester, role : String, w : Double, h : Double) -> Int
 test "desktop notice window leaves the current stack, panel, scroll position and draft intact" {
   let calls : Array[Made] = []
   let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
   sfdesk::side_change(src, cw_chat, "open", Some("files"))
   t.run_for(ui::move_most_ms)
   t.tap_text("发消息")
@@ -72,7 +87,7 @@ test "desktop notice window leaves the current stack, panel, scroll position and
 }
 
 test "desktop notice window opens at the explicit sequence on cold start and reuses the window from the background" {
-  let src = sffixture::fixture("home")
+  let src = notice_window_on(sffixture::fixture("home"))
   // The fixture seeds the owner cache. Clear it to exercise the first workspaces snapshot.
   new_run()
   let sys = fake_system()
@@ -95,7 +110,7 @@ test "desktop notice window opens at the explicit sequence on cold start and reu
 test "desktop notice window uses the regular route if the host refuses the window or ownership is unknown" {
   for known in [true, false] {
     new_run()
-    let src = sffixture::fixture("home")
+    let src = notice_window_on(sffixture::fixture("home"))
     let t = wsw_tester(src, 60.0)
     let host = hostapi::host()
     let attempts = signals::ref_new(0)
@@ -166,7 +181,7 @@ test "web notice in a tab: a cached tap goes straight to the message" {
 test "desktop notice window builds its own toolbar when the chat arrives in the first window" {
   for platform in [3, 0, 5] {
     new_run()
-    let base = sffixture::fixture("home")
+    let base = notice_window_on(sffixture::fixture("home"))
     let other = sfbase::chat_ref("ws1/st1", "s-c2")
     let ready = signals::signal(false)
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -212,7 +227,7 @@ test "desktop notice window builds its own toolbar when the chat arrives in the 
 
 test "desktop notice window delivers the first chat without taking its toolbar" {
   new_run()
-  let base = sffixture::fixture("home")
+  let base = notice_window_on(sffixture::fixture("home"))
   let ready = signals::signal(false)
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == cw_chat.session && !ready.get() {
@@ -243,7 +258,7 @@ test "desktop notice window keeps the title and actions inside its own column" {
   let faults : Array[String] = []
   for mode in ["parked", "active", "delayed"] {
     new_run()
-    let base = sffixture::fixture("home")
+    let base = notice_window_on(sffixture::fixture("home"))
     let ready = signals::signal(mode != "delayed")
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == cw_chat.session && !ready.get() {
@@ -303,7 +318,7 @@ test "desktop notice window keeps the title and actions inside its own column" {
 test "desktop notice window on macOS, Windows and Linux: a second notice keeps the resized window until docked" {
   for platform in [0, 3, 5] {
     new_run()
-    let src = sffixture::fixture("home")
+    let src = notice_window_on(sffixture::fixture("home"))
     let t = wsw_tester(src, 60.0, platform=platform)
     t.set_window_level_supported(false)
     tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
@@ -348,6 +363,7 @@ test "desktop notice window: archive the notified chat without opening a neighbo
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
   let t = wide_tester(calls, windows_beside=true, before=fn(src) {
     made.v = Some(src)
+    enable_notice_window(src)
     sfbase::open_chat(first)
   })
   t.run_for(ui::move_most_ms)
@@ -369,7 +385,7 @@ test "desktop notice window: archive the notified chat without opening a neighbo
 
 fn notice_archive_without_workspace(shortcut : Bool) -> Unit {
   new_run()
-  let base = sffixture::fixture("home")
+  let base = notice_window_on(sffixture::fixture("home"))
   let ready = signals::signal(true)
   let archived : Array[codec::Json] = []
   let src = sfbase::Source::{
@@ -438,7 +454,7 @@ test "desktop notice window: the selected board card gives its reader to the win
 test "desktop notice window answers the notified card and leaves the first chat open" {
   let calls : Array[Made] = []
   let first = sfbase::chat_ref("ws1/st1", "s-c2")
-  let t = wide_tester(calls, windows_beside=true, before=fn(_) { sfbase::open_chat(first) })
+  let t = wide_tester(calls, windows_beside=true, before=fn(src) { enable_notice_window(src); sfbase::open_chat(first) })
   t.run_for(ui::move_most_ms)
   tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
   t.run_for(ui::move_most_ms)
@@ -455,6 +471,7 @@ test "desktop notice window answers the notified card and leaves the first chat 
 test "desktop notice window reuses a manual window and reopens a stale one before it records the jump" {
   let calls : Array[Made] = []
   let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
   if !sfbase::chat_window_open(src, cw_chat) { panic("manual open failed") }
   let wid = check_chat_spec(t, "chat", 960.0, 780.0)
   t.run_for(ui::move_most_ms)
@@ -487,7 +504,7 @@ test "desktop notice window leaves ordinary links, in-app items, services and hi
   for scenario in cases {
     let (target, outside, notice, tab) = scenario
     new_run()
-    let base = sffixture::fixture("home")
+    let base = notice_window_on(sffixture::fixture("home"))
     let opened : Array[String] = []
     let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
       if name == "chat.tabs.open" {
@@ -506,7 +523,7 @@ test "desktop notice window leaves ordinary links, in-app items, services and hi
 
 fn notice_return_to_workspace(ws : String, here : Bool) -> Unit {
   new_run()
-  let src = sffixture::fixture("home-workspaces")
+  let src = notice_window_on(sffixture::fixture("home-workspaces"))
   let t = wsw_tester(src, 60.0)
   if ws_seen(t, src, 0).0 != "ws1" || sfbase::workspace_explicit_owner_of(ws) is None { panic("setup: missing workspace") }
   sfbase::open_chat(cw_chat)
@@ -567,7 +584,7 @@ test "desktop notice window return: dock into the first window for a third works
 
 fn notice_board_window(left : Array[String]) -> (ui::Tester, sfbase::Source, sfbase::ChatRef, Int) {
   new_run()
-  let base = sffixture::fixture("board")
+  let base = notice_window_on(sffixture::fixture("board"))
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
     if name == "client.focus" && settings::field(Some(params), "left") is Some(chat) {
       left.push(settings::text(Some(chat), "session"))
@@ -671,7 +688,7 @@ test "desktop notice window return: docking the selected board card opens it as 
 
 test "desktop notice window isolation: a cross-workspace chat holds the rows of its own stations" {
   new_run()
-  let base = sffixture::fixture("home")
+  let base = notice_window_on(sffixture::fixture("home"))
   let rows : Array[String] = []
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "stations" { rows.push(settings::text(Some(codec::Json::Object(params)), "scope")) }
@@ -698,7 +715,7 @@ test "desktop notice window isolation: chat settings use the station workspace e
 
 test "desktop notice window isolation: each window keeps its own find until it switches chats" {
   new_run()
-  let base = sffixture::fixture("chat")
+  let base = notice_window_on(sffixture::fixture("chat"))
   let pending : Array[() -> Unit] = []
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
     if name == "chat.find" && settings::text(Some(params), "query") == "处理" {
@@ -752,7 +769,7 @@ test "desktop notice window cancels only its own notifications on focus and refo
   new_run()
   let sys = fake_system()
   use_system(sys)
-  let src = sffixture::fixture("home")
+  let src = notice_window_on(sffixture::fixture("home"))
   let t = wsw_tester(src, 60.0)
   sfbase::open_chat(cw_chat)
   t.run_for(ui::move_most_ms)
@@ -791,7 +808,7 @@ test "desktop notice window cancels only its own notifications on focus and refo
 
 fn notice_while_accounts_load(outcome : String) -> Unit {
   // The stock fixture seeds its owners. Start with just the accounts below.
-  let base = sffixture::fixture("home")
+  let base = notice_window_on(sffixture::fixture("home"))
   new_run()
   let accounts = fn(second : String, third : Bool) {
     let first = "{\"account\":{\"sub\":\"account1\"},\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\"}]}"
@@ -926,7 +943,7 @@ test "desktop notice window owner: a missing workspace or failed read takes the 
 
 test "desktop notice window Escape closes find before the chat and leaves both drafts and the first search" {
   new_run()
-  let src = sffixture::fixture("chat")
+  let src = notice_window_on(sffixture::fixture("chat"))
   sfbase::open_chat(cw_chat)
   let t = wsw_tester(src, 60.0)
   t.tap_text("发消息")
@@ -968,7 +985,7 @@ test "desktop notice window Escape closes find before the chat and leaves both d
 
 test "desktop notice window Escape respects menus, modifiers and the first window" {
   new_run()
-  let src = sffixture::fixture("chat")
+  let src = notice_window_on(sffixture::fixture("chat"))
   sfbase::open_chat(cw_chat)
   let t = wsw_tester(src, 60.0, platform=3)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
@@ -1000,7 +1017,7 @@ test "desktop notice window Escape respects menus, modifiers and the first windo
 
 test "desktop notice window Escape leaves the composer alone while composing" {
   new_run()
-  let src = sffixture::fixture("chat")
+  let src = notice_window_on(sffixture::fixture("chat"))
   sfbase::open_chat(cw_chat)
   let t = wsw_tester(src, 60.0)
   let other = sfbase::chat_ref("ws1/st1", "s-c2")
@@ -1033,7 +1050,7 @@ test "desktop notice window Escape leaves the composer alone while composing" {
 
 test "desktop notice window Escape keeps the focused find field while composing" {
   new_run()
-  let src = sffixture::fixture("chat")
+  let src = notice_window_on(sffixture::fixture("chat"))
   sfbase::open_chat(cw_chat)
   let t = wsw_tester(src, 60.0)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
@@ -1054,67 +1071,69 @@ test "desktop notice window Escape keeps the focused find field while composing"
   })
 }
 
-test "desktop notice window disabled on this device routes parsed and cached taps in the first window" {
-  for cached in [false, true] {
-    new_run()
-    let base = sffixture::fixture("home")
-    let shown = nj_notice_json("ws1", "st1", "s-c1", 3.0, "通知", "待处理回复")
-    let parses = signals::ref_new(0)
-    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
-      if name == "prefs" {
-        let kept = (base.topic_read)(name, params)
-        let fields = match kept.value { Some(.Object(m)) => m.copy(); _ => collections::ordered_map_new() }
-        fields.set("noticeWindow", codec::Json::String("off"))
-        return sfbase::Topic::{ ..kept, value: Some(codec::Json::Object(fields)) }
-      }
-      if cached && name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
-        return sfbase::Topic::{ value: Some(settings::obj([("show", codec::Json::Array([shown]))])), error: None, version: 1 }
-      }
-      (base.topic_read)(name, params)
-    }, call: fn(name, params, done) {
-      if cached && name == "notice.claim" {
-        done(Ok(settings::obj([("show", codec::Json::True)])))
+test "desktop notice window disabled by default or off on this device routes parsed and cached taps in the first window" {
+  for pref in ["", "off"] {
+    for cached in [false, true] {
+      new_run()
+      let base = sffixture::fixture("home")
+      let shown = nj_notice_json("ws1", "st1", "s-c1", 3.0, "通知", "待处理回复")
+      let parses = signals::ref_new(0)
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "prefs" {
+          let kept = (base.topic_read)(name, params)
+          let fields = match kept.value { Some(.Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+          if pref != "" { fields.set("noticeWindow", codec::Json::String(pref)) }
+          return sfbase::Topic::{ ..kept, value: Some(codec::Json::Object(fields)) }
+        }
+        if cached && name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
+          return sfbase::Topic::{ value: Some(settings::obj([("show", codec::Json::Array([shown]))])), error: None, version: 1 }
+        }
+        (base.topic_read)(name, params)
+      }, call: fn(name, params, done) {
+        if cached && name == "notice.claim" {
+          done(Ok(settings::obj([("show", codec::Json::True)])))
+        } else {
+          if name == "link.parse" { parses.v += 1 }
+          (base.call)(name, params, done)
+        }
+      } }
+      let t = wsw_tester(src, 60.0, platform=3)
+      t.set_window_level_supported(true)
+      let host = hostapi::host()
+      let claims = signals::ref_new(0)
+      let attempts = signals::ref_new(0)
+      let fronts : Array[Int] = []
+      hostapi::set_host(hostapi::Host::{ ..host, nt_state: fn(what) {
+        if what != 5 { return (host.nt_state)(what) }
+        claims.v += 1
+        1
+      }, window_front_id: fn(id) {
+        fronts.push(id)
+        (host.window_front_id)(id)
+      }, window_open_id: fn(spec) {
+        attempts.v += 1
+        (host.window_open_id)(spec)
+      } })
+      if cached {
+        if !hostapi::drive(6, "待处理回复") { panic("missing live notification") }
+        ui::view_outside_event(24, 0, 0)
       } else {
-        if name == "link.parse" { parses.v += 1 }
-        (base.call)(name, params, done)
+        notice_between_frames("/o/ws1/st1/s-c1\n3")
       }
-    } }
-    let t = wsw_tester(src, 60.0, platform=3)
-    t.set_window_level_supported(true)
-    let host = hostapi::host()
-    let claims = signals::ref_new(0)
-    let attempts = signals::ref_new(0)
-    let fronts : Array[Int] = []
-    hostapi::set_host(hostapi::Host::{ ..host, nt_state: fn(what) {
-      if what != 5 { return (host.nt_state)(what) }
-      claims.v += 1
-      1
-    }, window_front_id: fn(id) {
-      fronts.push(id)
-      (host.window_front_id)(id)
-    }, window_open_id: fn(spec) {
-      attempts.v += 1
-      (host.window_open_id)(spec)
-    } })
-    if cached {
-      if !hostapi::drive(6, "待处理回复") { panic("missing live notification") }
-      ui::view_outside_event(24, 0, 0)
-    } else {
-      notice_between_frames("/o/ws1/st1/s-c1\n3")
+      t.run_for(ui::move_most_ms)
+      hostapi::set_host(host)
+      if parses.v != (if cached { 0 } else { 1 }) { panic("wrong parse path") }
+      check_chat_levels(t, [])
+      if fronts != (if cached { [] } else { [0] }) { panic("only a claimed tap should restore the first window once") }
+      if claims.v != (if cached { 0 } else { 1 }) || attempts.v != 0 || t.windows_beside() != [] { panic("incorrect claim count or tried to open a disabled notice window") }
+      if sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic("notice lost its chat") }
+      if !cw_finds(t, 0, "帮我把聊天页的列表做成虚拟列表") { panic("notice lost its message") }
     }
-    t.run_for(ui::move_most_ms)
-    hostapi::set_host(host)
-    if parses.v != (if cached { 0 } else { 1 }) { panic("wrong parse path") }
-    check_chat_levels(t, [])
-    if fronts != (if cached { [] } else { [0] }) { panic("only a claimed tap should restore the first window once") }
-    if claims.v != (if cached { 0 } else { 1 }) || attempts.v != 0 || t.windows_beside() != [] { panic("incorrect claim count or tried to open a disabled notice window") }
-    if sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic("notice lost its chat") }
-    if !cw_finds(t, 0, "帮我把聊天页的列表做成虚拟列表") { panic("notice lost its message") }
   }
 }
 
 test "desktop notice window waits for device preferences before acting on a cold tap" {
-  for mode in ["default", "disabled", "error"] {
+  for mode in ["enabled", "default", "disabled", "error"] {
     new_run()
     let sys = fake_system()
     use_system(sys)
@@ -1131,12 +1150,13 @@ test "desktop notice window waits for device preferences before acting on a cold
     check_chat_levels(t, [])
     let value = match mode {
       "error" => None
+      "enabled" => Some(settings::obj([("noticeWindow", codec::Json::String("on"))]))
       "disabled" => Some(settings::obj([("noticeWindow", codec::Json::String("off"))]))
       _ => Some(settings::obj([]))
     }
     prefs.set(sfbase::Topic::{ value, error: if mode == "error" { Some(codec::Json::String("unavailable")) } else { None }, version: 1 })
     t.run_for(ui::move_most_ms)
-    let wid = if mode == "default" {
+    let wid = if mode == "enabled" {
       check_chat_spec(t, "chat-notice", 560.0, 640.0)
     } else {
       if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic(mode + ": wrong fallback") }
@@ -1144,10 +1164,10 @@ test "desktop notice window waits for device preferences before acting on a cold
     }
     if !cw_finds(t, wid, "帮我把聊天页的列表做成虚拟列表") { panic(mode + ": lost sequence") }
     let fronts = t.window_ids_fronted().copy()
-    prefs.set(sfbase::Topic::{ value: Some(settings::obj([])), error: None, version: 2 })
+    prefs.set(sfbase::Topic::{ value: Some(settings::obj([("noticeWindow", codec::Json::String("on"))])), error: None, version: 2 })
     t.run_for(ui::move_most_ms)
     if t.window_ids_fronted() != fronts { panic("device preferences replayed a completed tap") }
-    check_chat_levels(t, if mode == "default" { ["window_level:\{wid}:1"] } else { [] })
+    check_chat_levels(t, if mode == "enabled" { ["window_level:\{wid}:1"] } else { [] })
   }
 }
 
@@ -1173,7 +1193,7 @@ fn check_chat_pin(t : ui::Tester, wid : Int, on : Option[Bool]) -> Unit {
 test "desktop notice window level belongs to its own instance even when the first window supplies the chat" {
   for platform in [0, 3, 5] {
     new_run()
-    let base = sffixture::fixture("home")
+    let base = notice_window_on(sffixture::fixture("home"))
     let ready = signals::signal(false)
     let top = signals::signal(true)
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -1181,7 +1201,7 @@ test "desktop notice window level belongs to its own instance even when the firs
         return sfbase::Topic::{ value: None, error: None, version: 0 }
       }
       if name == "prefs" && !top.get() {
-        return sfbase::Topic::{ value: Some(settings::obj([("noticeWindowOnTop", codec::Json::String("off"))])), error: None, version: 2 }
+        return sfbase::Topic::{ value: Some(settings::obj([("noticeWindow", codec::Json::String("on")), ("noticeWindowOnTop", codec::Json::String("off"))])), error: None, version: 2 }
       }
       (base.topic_read)(name, params)
     } }
@@ -1257,7 +1277,7 @@ test "desktop notice window level belongs to its own instance even when the firs
 
 test "desktop notice window pins address only the chat whose button was pressed" {
   new_run()
-  let src = sffixture::fixture("home")
+  let src = notice_window_on(sffixture::fixture("home"))
   let t = wsw_tester(src, 60.0, platform=3)
   t.set_window_level_supported(true)
   tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
@@ -1280,7 +1300,7 @@ test "desktop notice window pins address only the chat whose button was pressed"
 
 test "desktop notice window Escape closes an unfocused search before closing a focused draft" {
   new_run()
-  let src = sffixture::fixture("chat")
+  let src = notice_window_on(sffixture::fixture("chat"))
   sfbase::open_chat(cw_chat)
   let t = wsw_tester(src, 60.0)
   let other = sfbase::chat_ref("ws1/st1", "s-c2")
@@ -1327,7 +1347,7 @@ test "desktop notice window: a notice of the system's (a bill, a login over, a d
   ]
   for tap in taps {
     let (kind, opens) = tap
-    let src = sffixture::fixture("home")
+    let src = notice_window_on(sffixture::fixture("home"))
     new_run()
     let sys = fake_system()
     use_system(sys)

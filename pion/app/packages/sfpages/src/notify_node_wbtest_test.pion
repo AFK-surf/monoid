@@ -427,32 +427,34 @@ test "notification window switches are independent device preferences and a fail
     t.draw()
     if switch_said(t, open) != Some(a) || switch_said(t, top) != Some(b) { panic("wrong notice preferences") }
   }
-  expect(.On, .On)
-  for step in [(open, "noticeWindow", false), (top, "noticeWindowOnTop", false), (open, "noticeWindow", true), (top, "noticeWindowOnTop", true)] {
+  expect(.Off, .On)
+  for step in [(open, "noticeWindow", true, codec::Json::String("on")), (top, "noticeWindowOnTop", false, codec::Json::String("off")), (open, "noticeWindow", false, codec::Json::Null), (top, "noticeWindowOnTop", true, codec::Json::Null)] {
     let before = calls.length()
     t.click(.Switch, label=step.0)
     t.draw()
     if calls.length() != before + 1 { panic("expected a single prefs.set") }
-    let value = if step.2 { codec::Json::Null } else { codec::Json::String("off") }
+    let value = step.3
     if calls[before].1 != settings::obj([(step.1, value)]) { panic("wrong preference payload") }
     if switch_said(t, step.0) != Some(if step.2 { view::Check::On } else { .Off }) { panic("switch did not change immediately") }
     (calls[before].2)(Ok(codec::Json::Null))
     prefs.set(notify_with(prefs.get(), [(step.1, value)]))
     t.draw()
     match before {
-      0 => expect(.Off, .On)
-      1 => expect(.Off, .Off)
-      2 => expect(.On, .Off)
-      _ => expect(.On, .On)
+      0 => expect(.On, .On)
+      1 => expect(.On, .Off)
+      2 => expect(.Off, .Off)
+      _ => expect(.Off, .On)
     }
   }
   t.click(.Switch, label=top)
-  expect(.On, .Off)
+  expect(.Off, .Off)
   (calls[4].2)(Err(settings::obj([("message", codec::Json::String("rejected"))])))
-  expect(.On, .On)
+  expect(.Off, .On)
   if !sfbase::app.toast.get().words.contains(sf::t("web-pages.settings.nav.notifications")) { panic("wrong settings error") }
   prefs.set(notify_with(prefs.get(), [("noticeWindow", codec::Json::String("off"))]))
   expect(.Off, .On)
+  prefs.set(notify_with(prefs.get(), [("noticeWindow", codec::Json::String("on"))]))
+  expect(.On, .On)
 }
 
 test "notification window switches have separate tracks and press targets" {
@@ -504,15 +506,15 @@ test "notification window switches have separate tracks and press targets" {
           if gap <= 0.0 || first.0 != second.0 { panic("notification switch gap=\{gap} at \{w} \{lang}") }
           check_row(top, note, second.1 + second.3 / 2.0)
           t.tap(x, bottom + gap / 2.0)
-          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.On) { panic("the gap changed a preference") }
+          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.On) { panic("the gap changed a preference") }
           t.tap(x, bottom - 1.0)
-          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.On) { panic("the first track changed the wrong preference") }
+          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.On) { panic("the first track changed the wrong preference") }
           t.tap(x, second.1 + 1.0)
-          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.Off) { panic("the second track changed the wrong preference") }
+          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.Off) { panic("the second track changed the wrong preference") }
         } else {
           if t.query(.Switch, label=top) is Some(_) || t.find(note) is Some(_) { panic("unavailable level setting") }
           t.tap(x, first.1 + first.3 / 2.0)
-          if switch_said(t, open) != Some(.Off) { panic("the single switch did not turn off") }
+          if switch_said(t, open) != Some(.On) { panic("the single switch did not turn on") }
         }
         sf::set_language(None)
       }
