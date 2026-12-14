@@ -1,4 +1,4 @@
-// Unit tests for `sfbench`: verifies the canonical scenarios (S1–S5 and S2 in the dark) and B4-b's, JSON schema
+// Unit tests for `sfbench`: verifies the canonical scenarios (S1–S5, S1 grouped by project and S2 in the dark) and B4-b's, JSON schema
 // validity, non-zero rendering, S4 3-phase breakdown, MBFB1 write/load roundtrip, recordings with no group header
 // left, and that another chat finishing lays out nothing of the long chat being flung.
 
@@ -47,8 +47,8 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
     }
   }
   ignore(remove_dir(dir))
-  if results.length() != 6 {
-    panic("sfbench test: expected 6 scenarios, got \{results.length()}")
+  if results.length() != 7 {
+    panic("sfbench test: expected 7 scenarios, got \{results.length()}")
   }
   let js = format_scenarios_json("fake", results, [], 1024L)
   match codec::parse_json(js) {
@@ -58,8 +58,8 @@ test "sfbench: S1-S5 deterministic fake mode runs, renders non-zero instances, a
         _ => panic("sfbench test: unexpected schema field in JSON")
       }
       match root.get("scenarios") {
-        Some(codec::Json::Array(arr)) if arr.length() == 6 => ()
-        _ => panic("sfbench test: expected 6 scenarios in JSON array")
+        Some(codec::Json::Array(arr)) if arr.length() == 7 => ()
+        _ => panic("sfbench test: expected 7 scenarios in JSON array")
       }
     }
     _ => panic("sfbench test: invalid JSON output:\n" + js)

@@ -118,6 +118,18 @@ pub fn main(world : World) -> Int {
       Option::None => ()
     }
   }
+  // (a scenario run by name alone, none of every run's: S1's grouped Home on a wider phone, or with a project collapsed)
+  if results.is_empty() && filter != "" {
+    match run_any_scenario(filter, opts) {
+      Some((r, parts)) => {
+        results.push(r)
+        for x in parts {
+          results.push(x)
+        }
+      }
+      Option::None => ()
+    }
+  }
 
   if mode == "gpu" && effective_dump != "" {
     let replayed = replay_mbfb_dir(effective_dump, filter, runs)

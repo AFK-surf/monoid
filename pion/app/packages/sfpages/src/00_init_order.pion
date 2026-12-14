@@ -16784,6 +16784,12 @@ let proj_group_heading_style : ui::TextStyle = ui::text_style(size=.Meta, weight
 // origin: sidebar_node.mbt:1923:1:42:42
 let proj_sub_day_style : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
 
+// sidebar_node.pion: what is over and under a day under a project (list_group_day_sub_heading_node, sidebar_est)
+let sub_heading_pad : ui::Style = ui::style(pt=.S1_5, pb=.S0_5)
+
+// sidebar_node.pion: how many days under a project a chats' list keeps measured (SidebarEstKept)
+let sub_tall_most : Int = 128
+
 // origin: sidebar_node.mbt:1940:1:30:30
 let group_chevron : Double = 12.0
 
