@@ -413,8 +413,27 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   // (the minute clock started where it stopped, as `store.ts` `subscribe` does: `#tick`)
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
-  if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
+  if topic.name == "profilePace" {
     self.profile_pace_shown(topic)
+  } else if topic.name == "profilesOverview" || topic.name == "modelCache" {
+    // (every station of it read after the page's answer, in a turn of its own, where the page still shows it: never
+    // before the answer it waits on)
+    let key = protocol::topic_key(topic)
+    let epoch = self.run_epoch
+    let _ = self.rt.fork_quiet_named("pace shown", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (a core stopped meanwhile reads nothing: its topics are not let go of as it stops)
+      if self.run_epoch != epoch {
+        done(effect::Exit::Succeeded(()))
+        return
+      }
+      for t in self.all_active_topics() {
+        if protocol::topic_key(t) == key {
+          self.profile_pace_shown(topic)
+          break
+        }
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
