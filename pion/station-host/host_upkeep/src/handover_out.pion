@@ -118,7 +118,7 @@ fn accounts_of(data : String, here : String, db : sql_db::Db, keys : Array[Strin
   for pid in used {
     let p = profile_in(profiles,pid)
     match resolve_account_of(profiles,known,here,pid) {
-      Some(a) => { out.push((pid,a)); if p is None { nowhere.push(pid) } }
+      Some(a) => { out.push((pid,a)); if p is None || left.contains(pid) { nowhere.push(pid) } }
       None => match p {
         Some(p) => {
           out.push((pid,base_codec::json_null()))

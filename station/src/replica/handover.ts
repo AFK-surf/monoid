@@ -1034,14 +1034,21 @@ export class Handover {
     return out;
   }
 
-  /// Of `accounts` (`accountsOf(keys)`), the logins sessions `keys` only ran on before or list, none of them runs on now,
-  /// that cannot go: this machine's own (null). No need of the chat's: it goes on the login it runs on, what was that
-  /// login's staying here, and there it is as one whose account is missing for it (the owner, 2026-11-16: 「只是以前用过、
-  /// 又迁不走的登录不再卡住聊天，聊天带着现在的登录过去，那个旧登录下的旧会话记录留在 VM-1」). The login one runs on now
-  /// stays its need, refused as before where it cannot go; one that can go (shared, lent, moved whole) stays one too.
+  /// Of `accounts` (`accountsOf(keys)`), the logins none of `keys` runs on now that are not active dependencies:
+  /// this machine's own logins (`a === null`, whether from `runtime_sessions` or `row.profiles`), and any login only
+  /// seen in historical `runtime_sessions` (neither in any member's `row.profile` nor in any member's `row.profiles`).
+  /// No need of the chat's: it goes on the login it runs on, what was that login's staying here, and moving that
+  /// historical login away never stops this chat.
   pastLeft(accounts: Map<string, AccountOf | null>, keys: string[], reads: SessionReads = this.#reads): string[] {
-    const now = new Set(keys.map((k) => reads.session(k)?.profile).filter((p): p is string => typeof p === "string"));
-    return [...accounts].filter(([pid, a]) => a === null && !now.has(pid)).map(([pid]) => pid);
+    const now = new Set<string>();
+    const listed = new Set<string>();
+    for (const k of keys) {
+      const row = reads.session(k);
+      if (row === null) continue;
+      if (typeof row.profile === "string" && row.profile !== "") now.add(row.profile);
+      for (const p of row.profiles ?? []) if (typeof p === "string" && p !== "") listed.add(p);
+    }
+    return [...accounts].filter(([pid, a]) => !now.has(pid) && (a === null || !listed.has(pid))).map(([pid]) => pid);
   }
 
   /// Hands chat `key` (and those sharing its home chat) to `to`: checked, held, sent, switched; what happened said back.

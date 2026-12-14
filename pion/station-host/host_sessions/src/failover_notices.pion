@@ -343,7 +343,41 @@ fn after_session_configured_with(
     told_session(owner, key)
   }
   match on_compact { Some(f) => f(key); None => () }
-  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) || moving_here(owner, key) {
+  // If this chat (or its `handover_together` group) was move-stopped waiting on an account it no longer needs
+  // after configure, clear stopped.log + release every group member's stopped hold immediately, delivering queued
+  // pending messages once (or notifying the session if none are pending; lifecycle.ts `configure`).
+  let mut released_delivered_self = false
+  let group_keys = host_upkeep::handover_together(db, key)
+  let mut any_held = owner.rooms.held(key)
+  if !any_held {
+    for gk in group_keys {
+      if owner.rooms.held(gk) { any_held = true; break }
+    }
+  }
+  if any_held {
+    let home = failover_home_ws(w_opt, owner.data).unwrap_or("")
+    match host_upkeep::take_stopped_if_unneeded(owner.data, db, "", home, key) {
+      Ok(released) => {
+        for rk in released {
+          let rel_keys = host_upkeep::handover_together(db, rk)
+          if !rel_keys.contains(rk) { rel_keys.push(rk) }
+          for gk in rel_keys {
+            owner.rooms.end_stopped(gk)
+            if !owner.rooms.held(gk) {
+              if has_pending_delivery(db, gk, notices=Some(owner.notices)) {
+                if gk == key { released_delivered_self = true }
+                match on_deliver { Some(f) => f(gk); None => () }
+              } else {
+                told_session(owner, gk)
+              }
+            }
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  if released_delivered_self || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) || moving_here(owner, key) {
     return
   }
   let srow = match db.first(
