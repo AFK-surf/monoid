@@ -1005,8 +1005,9 @@ pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
 }
 
 /// Update the warm page caches in place after a known overview upsert so
-/// subsequent `workspaceMarks`/`chats` evaluations avoid re-parsing every station's full overview JSON.
-pub fn station_brief_committed(db : sql::Sql, address : String, value : base_codec::Json, before_gen : Int64) -> Unit {
+/// subsequent `workspaceMarks`/`chats` evaluations avoid re-parsing every station's full overview JSON. `confirmed`: what
+/// the write set its `confirmed` to, `None` where it kept the one it had.
+pub fn station_brief_committed(db : sql::Sql, address : String, value : base_codec::Json, before_gen : Int64, confirmed : Option[Int64] = None) -> Unit {
   if db.is_read_only() {
     return
   }
@@ -1028,11 +1029,14 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
             map.remove(address)
           }
         } else {
-          let confirmed = match map.get(address) {
-            Some((c, _)) => c
-            None => None
+          let was = match confirmed {
+            Some(_) => confirmed
+            None => match map.get(address) {
+              Some((c, _)) => c
+              None => None
+            }
           }
-          map.set(address, (confirmed, station_page_json_of(value, key)))
+          map.set(address, (was, station_page_json_of(value, key)))
         }
         db.row_caches.set(key, (db.table_generation("station"), map))
       }
