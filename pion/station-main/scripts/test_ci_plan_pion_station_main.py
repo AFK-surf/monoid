@@ -868,6 +868,27 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("if [ \"$RES_PLAN\" != \"success\" ]", gate)
         self.assertNotIn("actions/checkout", gate)
 
+    def test_pr_plan_compat_with_unrebased_pr_head_scripts(self) -> None:
+        wf = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn(
+            "host_rows_parity: ${{ steps.plan.outputs.host_rows_parity || steps.plan.outputs.host_unit }}",
+            wf,
+        )
+        m = re.search(
+            r'if \[ "\$GITHUB_EVENT_NAME" = pull_request \]; then\n([\s\S]*?)\n\s*fi',
+            wf,
+        )
+        self.assertIsNotNone(m, "missing pull_request plan_args block in pion-station-main.yml")
+        pr_block = m.group(1)
+        self.assertIn("ci_plan_pion_station_main.py --help", pr_block)
+        self.assertIn("*--pr*) plan_args+=(--pr)", pr_block)
+        self.assertNotIn("| grep", pr_block)
+        help_out = subprocess.check_output(
+            [sys.executable, str(REPO_ROOT / "pion/station-main/scripts/ci_plan_pion_station_main.py"), "--help"],
+            text=True,
+        )
+        self.assertIn("--pr", help_out)
+
 
 def _station_api_jobs(*skipped: str) -> list[dict]:
     jobs: list[dict] = []
