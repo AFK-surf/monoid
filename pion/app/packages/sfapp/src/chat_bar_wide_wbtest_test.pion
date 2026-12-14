@@ -183,9 +183,17 @@ fn wide_bar_jobs(alarm : String) -> (String, sfbase::Topic) -> sfbase::Topic {
 }
 
 ///|
+/// Whether `label` is what an agent's half of the composer-top capsule is said (its name, and its speed where it has
+/// one): the fixture's agent (Claude) or one wide_bar_agents added (Agent 1, Agent 2).
+fn wide_bar_agent_named(label : String) -> Bool {
+  label == "Claude" || label.starts_with("Claude · ") || label.starts_with("Agent ")
+}
+
+///|
 /// The pointer moved onto the middle of what is said `label` in the bar (the topmost), or onto `words` drawn in it.
-fn wide_bar_point(t : ui::Tester, label? : String, suffix? : String, words? : String, right? : Double) -> Unit {
+fn wide_bar_point(t : ui::Tester, label? : String, suffix? : String, words? : String, right? : Double, agent? : Bool) -> Unit {
   let label = match label { Some(v) => v, None => "" }
+  let agent = match agent { Some(v) => v, None => false }
   let suffix = match suffix { Some(v) => v, None => "" }
   let words = match words { Some(v) => v, None => "" }
   let right = match right { Some(v) => v, None => 0.0 }
@@ -196,7 +204,7 @@ fn wide_bar_point(t : ui::Tester, label? : String, suffix? : String, words? : St
       _ => None
     }
   } else {
-    match collections::arr_filter(t.all(.Button), fn(b) { (label != "" && b.label == label) || (suffix != "" && b.label.ends_with(suffix)) }) {
+    match collections::arr_filter(t.all(.Button), fn(b) { (label != "" && b.label == label) || (suffix != "" && b.label.ends_with(suffix)) || (agent && wide_bar_agent_named(b.label) && b.rect.1 > 400.0) }) {
       xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => {
         let (x, y, w, h) = b.rect
         Some((if right > 0.0 { x + w + right } else { x + w / 2.0 }, y + h / 2.0))
@@ -210,7 +218,7 @@ fn wide_bar_point(t : ui::Tester, label? : String, suffix? : String, words? : St
       t.frame()
       t.frame()
     }
-    None => halt::saying("nothing in the bar said \{label}\{suffix}\{words}", loc="src/sfapp/chat_bar_wide_wbtest.mbt:204:13-204:78@stillfail")
+    None => halt::saying("nothing in the bar said \{label}\{suffix}\{words}\{if agent { "(an agent)" } else { "" }}", loc="src/sfapp/chat_bar_wide_wbtest.mbt:204:13-204:78@stillfail")
   }
 }
 
@@ -233,7 +241,7 @@ fn wide_bar_large(calls : Array[Made]) -> Array[(String, () -> ui::Tester)] {
     t
   }), ("HOVER-AGENT", fn() {
     let t = wide_bar_at(calls)
-    wide_bar_point(t, suffix="的执行历史")
+    wide_bar_point(t, agent=true)
     t
   }), ("HOVER-PART", fn() {
     let t = wide_bar_at(calls)
@@ -282,7 +290,7 @@ fn wide_bar_medium(calls : Array[Made]) -> Array[(String, () -> ui::Tester)] {
     t
   }), ("M-HOVER-AGENT", fn() {
     let t = wide_bar_at(calls, w=720.0)
-    wide_bar_point(t, suffix="的执行历史")
+    wide_bar_point(t, agent=true)
     t
   }), ("M-TIP-ARCHIVE", fn() {
     let t = wide_bar_at(calls, w=720.0, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }))
@@ -325,7 +333,7 @@ fn wide_bar_held(states : Array[(String, () -> ui::Tester)]) -> Array[String] {
       sf::t("web-pages.chat.openPanel"),
     ]
     let bar = collections::arr_filter(t
-      .all(.Button), fn(b) { b.rect.1 < 90.0 && b.rect.3 < 90.0 && (own.contains(b.label) || b.label.ends_with("的执行历史")) })
+      .all(.Button), fn(b) { b.rect.1 < 90.0 && b.rect.3 < 90.0 && (own.contains(b.label) || wide_bar_agent_named(b.label)) })
 
     // (in the bar's middle, each: its buttons and its agents' marks alike)
     let mids = collections::arr_map(bar, fn(b) { b.rect.1 + b.rect.3 / 2.0 })
@@ -455,10 +463,15 @@ test "大屏, 中屏: the bar's \"…\" opens the chat's menu beside it; its sid
             let opened = fn() { collections::arr_filter(calls, fn(c) { c.name == "chat.tabs.open" && settings::text(Some(c.params), "tab") == "s-c1" }).length() }
             if !(opened() == 1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:541: \{win.0}: its history beside the chat: \{repr_array(collections::arr_map(collections::arr_map(calls, fn(c) { c.name }), fn(x) { utf16::debug_quote(x) }))}") }
             let t = wide_bar_at(calls, w=win.1)
-            let tile = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 })
+            let tile = collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 })
             if !(tile.length() == 1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:544: " + win.0) }
             wide_bar_tap(t, tile[0].rect)
-            if !(opened() == 2) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:546: \{win.0}: the agent's history from its mark: \{repr_array(collections::arr_map(collections::arr_map(calls, fn(c) { c.name }), fn(x) { utf16::debug_quote(x) }))}") }
+            if opened() != 1 { panic("\{win.0}: the agent's mark pressed holds its card, no history by the press") }
+            match wide_bar_card_history(t, tile[0].rect) {
+              Some(h) => wide_bar_tap(t, h)
+              Option::None => panic("\{win.0}: no 执行历史 in the agent's card")
+            }
+            if !(opened() == 2) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:546: \{win.0}: the agent's history from its card: \{repr_array(collections::arr_map(collections::arr_map(calls, fn(c) { c.name }), fn(x) { utf16::debug_quote(x) }))}") }
             ignore(r)
           }
           _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:537: \{win.0}: no panel switch") } }
@@ -723,11 +736,21 @@ fn wide_bar_card_under(t : ui::Tester, r : (Double, Double, Double, Double)) -> 
 }
 
 ///|
-test "大屏, 中屏: the agent and station halves of the composer-top capsule light independently on hover, open their own cards, and pressing the agent opens its history" {
+/// The 执行历史 row of the agent's card held above `agent` (its half of the composer-top capsule), where it is shown.
+fn wide_bar_card_history(t : ui::Tester, agent : (Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)] {
+  let said = sf::t("android-chat.history.title")
+  match collections::arr_filter(t.all(.Button), fn(b) { b.label == said && b.rect.1 + b.rect.3 <= agent.1 + 1.0 && b.rect.1 > agent.1 - 600.0 }) {
+    xs if xs.length() >= 1 => Some(xs[0].rect)
+    _ => Option::None
+  }
+}
+
+///|
+test "大屏, 中屏: the agent and station halves of the composer-top capsule light independently on hover, open their own cards, and pressing the agent holds its card, its history opened from the card's own row" {
   for win in wide_bar_windows {
     let calls : Array[Made] = []
     let t = wide_bar_at(calls, w=win.1)
-    let agent = match collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 }) {
+    let agent = match collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 }) {
       xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => b.rect, _ => panic("unreachable") }
       _ => { panic("abort: fail at chat_bar_wide_wbtest.mbt:777: \{win.0}: no agent's half") }
     }
@@ -751,14 +774,54 @@ test "大屏, 中屏: the agent and station halves of the composer-top capsule l
     if !(wide_bar_lit(t, station)) { panic("assertion failed at chat_bar_wide_wbtest.mbt:796: \{win.0}: on the station's half, it lit") }
     if wide_bar_card_under(t, agent) { panic("assertion failed at chat_bar_wide_wbtest.mbt:797: \{win.0}: on the station's half, no agent's card") }
     if !(wide_bar_card_under(t, station)) { panic("assertion failed at chat_bar_wide_wbtest.mbt:798: \{win.0}: on the station's half, its card") }
-    // (pressed on the agent's half: its history's, as ever)
+    // (pressed on the agent's half: its card held, as the station's is, its history not opened by the press)
     t.move_to(on_agent, y)
-    t.run_for(ui::move_most_ms)
-    let n = collections::arr_filter(calls, fn(c) { c.name == "chat.tabs.open" }).length()
+    t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+    let opens = fn() { collections::arr_filter(calls, fn(c) { c.name == "chat.tabs.open" }).length() }
+    let n = opens()
     t.press_at(on_agent, y)
     t.release(on_agent, y)
     t.run_for(ui::move_most_ms)
-    if !(collections::arr_filter(calls, fn(c) { c.name == "chat.tabs.open" }).length() == (n + 1)) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:806: \{win.0}: pressed on the agent's half, its history") }
+    if opens() != n { panic("\{win.0}: pressed on the agent's half, no history opened by the press") }
+    if !(wide_bar_card_under(t, agent)) { panic("\{win.0}: pressed on the agent's half, its card") }
+    if sf::presenting() { panic("\{win.0}: pressed on the agent's half, no panel over its card") }
+    // (the pointer gone off it: the card held)
+    t.move_to(on_agent, 40.0)
+    t.run_for(sf::hover_card_close_ms + ui::move_most_ms)
+    if !(wide_bar_card_under(t, agent)) { panic("\{win.0}: pressed, the card held as the pointer left") }
+    // (its 执行历史 row: the card closed, the history beside the chat)
+    match wide_bar_card_history(t, agent) {
+      Some(h) => {
+        wide_bar_tap(t, h)
+        t.run_for(sf::hover_card_close_ms + ui::move_most_ms)
+        if opens() != n + 1 { panic("\{win.0}: 执行历史 in the card, its history beside the chat") }
+        if !(collections::arr_iter(calls).any(fn(c) { c.name == "chat.tabs.open" && settings::text(Some(c.params), "tab") == "s-c1" })) { panic("\{win.0}: 执行历史 opened s-c1") }
+        if wide_bar_card_under(t, agent) { panic("\{win.0}: 执行历史 in the card, the card closed") }
+      }
+      Option::None => panic("\{win.0}: no 执行历史 in the agent's card")
+    }
+  }
+}
+
+///|
+test "大屏, 中屏: a quick click on the agent's half with no hover first opens its card held at once, no history opened" {
+  for win in wide_bar_windows {
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, w=win.1)
+    let agent = match collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 }) {
+      xs if xs.length() >= 1 => xs[0].rect
+      _ => panic("\{win.0}: no agent's half")
+    }
+    let (x, y) = (agent.0 + agent.2 / 2.0, agent.1 + agent.3 / 2.0)
+    t.press_at(x, y)
+    t.release(x, y)
+    t.run_for(ui::move_most_ms)
+    if collections::arr_iter(calls).any(fn(c) { c.name == "chat.tabs.open" }) { panic("\{win.0}: a quick click opened no history") }
+    if !(wide_bar_card_under(t, agent)) { panic("\{win.0}: a quick click, its card at once") }
+    t.move_to(x, 40.0)
+    t.run_for(sf::hover_card_close_ms + ui::move_most_ms)
+    if !(wide_bar_card_under(t, agent)) { panic("\{win.0}: a quick click, the card held as the pointer left") }
+    if wide_bar_card_history(t, agent) is Option::None { panic("\{win.0}: a quick click, 执行历史 in its card") }
   }
 }
 
@@ -994,7 +1057,7 @@ test "大屏, the chat's page made as nodes: the side panel's switch pressed, th
 test "大屏: hovering Station half opens its card and 屏幕 submenu, moving into submenu keeps both open, and moving back to Agent half closes Station card + submenu so only Agent card is open" {
   let calls : Array[Made] = []
   let t = wide_bar_at(calls, mode="chat-station-screens")
-  let agent = match collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 }) {
+  let agent = match collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 }) {
     xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => b.rect, _ => panic("unreachable") }
     _ => { panic("abort: fail at chat_bar_wide_wbtest.mbt:1041: no agent's half") }
   }
@@ -1167,7 +1230,7 @@ test "大屏, 中屏: the station's name above the composer inked as the agent's
         if wide_bar_lit(t, cap) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1192: \{msg}: not lit") }
         if !(bar_words_inks(t, "Willow", cap) == [text]) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1193: \{msg}: the station's name") }
         if !alone {
-          let agent = match collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 }) {
+          let agent = match collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 }) {
             xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => b.rect, _ => panic("unreachable") }
             _ => { panic("abort: fail at chat_bar_wide_wbtest.mbt:1197: \{msg}: no agent's half") }
           }
@@ -1408,7 +1471,7 @@ test "大屏: the agent's card over the capsule, its context's menu open: a pres
   })
   let t = wide_bar_at(calls, over=wide_bar_both(clearable, card_said))
   let before = t.audit()
-  let agent = match collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 }) {
+  let agent = match collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 }) {
     xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => b.rect, _ => panic("unreachable") }
     _ => { panic("abort: fail at chat_bar_wide_wbtest.mbt:1463: no agent's half") }
   }
@@ -1508,7 +1571,7 @@ test "大屏, 中屏: 多模型按 station 分组合并成一颗胶囊，Station
       xs if xs.length() >= 1 && (match xs[0] { g => true, _ => false }) => match xs[0] { g => g.rect, _ => panic("unreachable") }
       _ => { panic("abort: fail at chat_bar_wide_wbtest.mbt:1539: \{win.0} single: no station") }
     }
-    let ag1 = match collections::arr_filter(t1.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 }) {
+    let ag1 = match collections::arr_filter(t1.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 }) {
       xs if xs.length() >= 1 && (match xs[0] { b => true, _ => false }) => match xs[0] { b => b.rect, _ => panic("unreachable") }
       _ => { panic("abort: fail at chat_bar_wide_wbtest.mbt:1543: \{win.0} single: no agent") }
     }
@@ -1520,7 +1583,7 @@ test "大屏, 中屏: 多模型按 station 分组合并成一颗胶囊，Station
     let sts = collections::arr_filter(t2.all(.Group), fn(g) { g.label == "Willow" && g.rect.1 > 400.0 })
     if !(sts.length() == 1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1551: \{win.0} 2-agents: one station group") }
     let st = sts[0].rect
-    let ags = collections::arr_filter(t2.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 })
+    let ags = collections::arr_filter(t2.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 })
     if !(ags.length() == 2) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1554: \{win.0} 2-agents: two agent segments") }
     let a0 = ags[0].rect
     let a1 = ags[1].rect
@@ -1548,9 +1611,18 @@ test "大屏, 中屏: 多模型按 station 分组合并成一颗胶囊，Station
     if wide_bar_lit(t2, a0) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1578: \{win.0}: a0 not lit when hovering a1") }
     if !(wide_bar_lit(t2, a1)) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1579: \{win.0}: a1 lit") }
     if !(wide_bar_card_under(t2, a1)) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1580: \{win.0}: a1 card") }
-    // Click Agent0 and Agent1 -> chat.tabs.open with respective keys
-    wide_bar_tap(t2, a0)
-    wide_bar_tap(t2, a1)
+    // Click Agent0 and Agent1 -> each holds its own card; its 执行历史 row -> chat.tabs.open with its key
+    for a in [a0, a1] {
+      let before = collections::arr_filter(calls2, fn(c) { c.name == "chat.tabs.open" }).length()
+      wide_bar_tap(t2, a)
+      if collections::arr_filter(calls2, fn(c) { c.name == "chat.tabs.open" }).length() != before { panic("\{win.0}: an agent's click opened no history") }
+      if !(wide_bar_card_under(t2, a)) { panic("\{win.0}: an agent's click holds its card") }
+      match wide_bar_card_history(t2, a) {
+        Some(h) => wide_bar_tap(t2, h)
+        Option::None => panic("\{win.0}: no 执行历史 in an agent's card")
+      }
+      t2.run_for(sf::hover_card_close_ms + ui::move_most_ms)
+    }
     let opened_tabs = collections::arr_map(collections::arr_filter(calls2, fn(c) { c.name == "chat.tabs.open" }), fn(c) { settings::text(Some(c.params), "tab") })
     if !(opened_tabs.contains("s-c1") && opened_tabs.contains("s-x1")) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1585: \{win.0}: opened both agents: \{repr_array(collections::arr_map(opened_tabs, fn(x) { utf16::debug_quote(x) }))}") }
     // Click Station -> holds its card, no panel of its own over it
@@ -1566,7 +1638,7 @@ test "大屏, 中屏: 多模型按 station 分组合并成一颗胶囊，Station
     let side_a1 = wide_bar_both(wide_bar_agents(2), wide_bar_chat_field("tabs", fn(_) { codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("s-x1")])), ("shown", codec::Json::String("s-x1"))])) }))
     let t3 = wide_bar_at(calls3, w=win.1, over=side_a1)
     let st3 = collections::arr_filter(t3.all(.Group), fn(g) { g.label == "Willow" && g.rect.1 > 400.0 })[0].rect
-    let ags3 = collections::arr_filter(t3.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 })
+    let ags3 = collections::arr_filter(t3.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 })
     if !(ags3.length() == 2) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1603: \{win.0} marked: two agents") }
     if wide_bar_lit(t3, st3) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1604: \{win.0} marked: station not lit") }
     if wide_bar_lit(t3, ags3[0].rect) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1605: \{win.0} marked: a0 not lit") }
@@ -1582,7 +1654,7 @@ test "大屏窄窗(860)与中屏窄窗(600): 3 模型 + 服务按钮 + 子会话
     let over = wide_bar_both(wide_bar_both(wide_bar_agents(3), wide_bar_jobs("")), bar_leads_one())
     let t = wide_bar_at(calls, w=win.1, over=over)
     let sts = collections::arr_filter(t.all(.Group), fn(g) { g.label == "Willow" && g.rect.1 > 400.0 })
-    let ags = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 })
+    let ags = collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 })
     let services = collections::arr_filter(t.all(.Button), fn(b) { b.label == sf::t("web-main.jobs.services") && b.rect.1 > 400.0 })
     if !(sts.length() == 1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1620: " + win.0) }
     if !(ags.length() == 3) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1621: " + win.0) }

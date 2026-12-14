@@ -710,8 +710,9 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 /// grouped-card or long-press forks:
 /// - Left segment (Station): pointer hover, pointer click / Enter, and touch tap all open the pure Station peek card
 ///   (`settings::station_peek_card_node`) cleanly above the capsule.
-/// - Right segment(s) (Agent): click / tap toggles execution history (`side_toggle`); pointer hover and touch hold
-///   open the pure Agent card (`sfpages::agent_card_node`).
+/// - Right segment(s) (Agent): pointer hover opens the pure Agent card (`sfpages::agent_card_node`); click / tap and
+///   touch hold open it held, as the Station's is. Its execution history opens beside the chat from the card's own row
+///   (`side_tab_open`), which closes the card first.
 fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let n = group.agents.length()
   guard n > 0 else { return }
@@ -757,14 +758,17 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
     if i > 0 {
       sf::segment_rule_node(t, segs, fn() { (i, i + 1) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
+    // (said by its name and its speed, as its half shows them; one the core names no way yet, by what it runs as)
     let said = fn() {
-      let history = sf::t("web-pages.chat.historyOf", args=[("agent", a.who)])
-      if a.fast_text == "" { history } else { history + " · " + a.fast_text }
+      let who = if a.who != "" { a.who } else if a.model_name != "" { a.model_name } else { sf::t("web-main.skillMenu.source.agent") }
+      if a.fast_text == "" { who } else { who + " · " + a.fast_text }
     }
     let badge = badge_of(i, a.key)
     let badge_said = fn() { settings::text(settings::field(sfbase::agent_json(sfbase::chat_head_json(src, r), a.key), "session"), "badgeText") }
-    let toggle = fn() { side_toggle(src, r, a.key) }
     let hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
+    let hold_card = fn() { if hand.v is Some(h) { (h.hold)() } }
+    let close_card = fn() { if hand.v is Some(h) { (h.close)() } }
+    let open_history = fn() { side_tab_open(src, r, a.key) }
     let held : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
     let card = fn() {
       match hand.v {
@@ -773,7 +777,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       }
     }
     let is_last = i == n - 1
-    sf::action_box_node(t, said, fn(_) { toggle() }, on_hold=fn() { if hand.v is Some(h) { (h.hold)() } }, fn(g) {
+    sf::action_box_node(t, said, fn(_) { hold_card() }, on_hold=hold_card, fn(g) {
       g
       .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -795,11 +799,11 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
         let marked = marked_of(a.key)
         g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::hover_ground_node(g, extra=marked)
-        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history=open_history) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said, marked=Some(marked))
       } else {
         sf::hover_ground_node(g)
-        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history=open_history) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said)
       }
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")

@@ -2440,8 +2440,17 @@ test "wide: what an agent runs as, pressed in its card, opens its model's panel 
   }
   t.move_to(last.1 - 20.0, last.2 + last.4 / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  let (x, y, w, h) = t.get(.Button, label="Claude · Opus 5.5").rect
-  t.click(.Button, label="Claude · Opus 5.5")
+  // (its card's head, not the agent's half of the capsule over the composer said the same: the topmost)
+  let (x, y, w, h) = match collections::arr_iter(collections::arr_filter(t.all(.Button), fn(b) { b.label == "Claude · Opus 5.5" })).fold(init=None, fn(acc : Option[(Double, Double, Double, Double)], b) {
+    match acc {
+      Some(a) if a.1 <= b.rect.1 => acc
+      _ => Some(b.rect)
+    }
+  }) {
+    Some(r) => r
+    None => panic("no Claude · Opus 5.5 in its card")
+  }
+  t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2478: its model's panel opened") }
   // (the page under the panel out of the semantics tree: pressed where it is)

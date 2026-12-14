@@ -21,9 +21,12 @@ import "view"
 /// is left of it), pressed how it runs, beside the card; where it stands and for how long, a stop for its turn alone
 /// while it works; its latest lines, each to its history; what it has going in the background; its figures (its
 /// context's to what can be done to it); a quiet line (work / tokens / compaction count); its jobs and what is wrong
-/// (an account that cannot run, to how it runs). `tips`: the window's tips; `from`: what is opened from it stands
-/// beside (its card while it is made). Whether what it opened is presented now (followed).
-pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer, from : () -> Option[view::View]) -> () -> Bool {
+/// (an account that cannot run, to how it runs); under a hairline, its run history (`open_history`, its page when not
+/// given) and the chat's working directory where it can be opened. `tips`: the window's tips; `from`: what is opened
+/// from it stands beside (its card while it is made); `close`: closes its card, called before what is pressed in it
+/// goes elsewhere. Whether what it opened is presented now (followed).
+pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer, from : () -> Option[view::View], close? : () -> Unit, open_history? : () -> Unit) -> () -> Bool {
+  let close = match close { Some(f) => f, None => fn() { } }
 
   let station = r.station
   let chat = src.topic("chat", sfbase::chat_params(r))
@@ -39,7 +42,12 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       Option::None => false
     }
   }
-  let history = fn(entry : Option[Int]) { sfbase::open_page(.History(r, key, entry)) }
+  // (what goes elsewhere closes the card first, so one held open by a press never stays over where it went)
+  let history = fn(entry : Option[Int]) {
+    close()
+    sfbase::open_page(.History(r, key, entry))
+  }
+  let open_history = match open_history { Some(f) => f, None => fn() { sfbase::open_page(.History(r, key, Option::None)) } }
   // (how it runs, its picker beside the card, their tops level: opened whole once what it lists is answered, asked as
   // the hand comes to it, as the control drawn of its face opens its (open_triple_whole); opened again, what was kept
   // of it shows at once, @core.Client::show_kept)
@@ -159,6 +167,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       sf::style_node(x, fn() { agent_card_notes() }, loc="src/sfpages/agent_card_node.pion@stillfail")
       x.show(fn() { settings::text(card(), "jobs") != "" }, fn(j) {
         agent_card_link_node(j, fn() { settings::text(card(), "jobs") }, fn() { agent_card_action }, fn() { agent_card_action }, fn() {
+          close()
           (sfbase::chat_jobs_open.v)(src, r, j.window_w())
         })
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -191,7 +200,6 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
-    // chat-level working directory action (zero height when unavailable)
     let ws_path = fn() { settings::text(s(), "workspace") }
     let can_open_ws = fn() {
       let ws = ws_path()
@@ -201,23 +209,33 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
         Option::None => false
       }
     }
-    b.show(can_open_ws, at_once=true, fn(act) {
-      act.box(fn(sep) {
+    // its run history beside the chat, and the chat's working directory when it can be opened, under a hairline (in
+    // one box: the card's gap not between the hairline and its rows)
+    b.box(fn(foot) {
+      foot.box(fn(sep) {
         sep.padding(.Is((0.0, 2.0, 0.0, 4.0)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
         sep.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfpages/agent_card_node.pion@stillfail") }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
       |> ignore
-      act.box(fn(rows) {
+      foot.box(fn(rows) {
         rows.margin(.Is((-agent_card_head_out, 0.0, -agent_card_head_out, -agent_card_head_out)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
-        sf::panel_row_node(rows, fn() { sf::t("web-main.skillMenu.source.session") }, fn() {
-          let ws = signals::untracked(ws_path)
-          if ws != "" {
-            sfbase::open_page(.Drive(sfbase::DriveAt::{ station: station, root: Some(ws), path: "" }))
-          }
-        }, icon=fn() { "folder" }, plain=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+        sf::panel_row_node(rows, fn() { sf::t("android-chat.history.title") }, fn() {
+          close()
+          open_history()
+        }, icon=fn() { "history" }, plain=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+        rows.show(can_open_ws, at_once=true, fn(w) {
+          sf::panel_row_node(w, fn() { sf::t("web-main.skillMenu.source.session") }, fn() {
+            let ws = signals::untracked(ws_path)
+            if ws != "" {
+              close()
+              sfbase::open_page(.Drive(sfbase::DriveAt::{ station: station, root: Some(ws), path: "" }))
+            }
+          }, icon=fn() { "folder" }, plain=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+        }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/agent_card_node.pion@stillfail")
   |> ignore
   held
