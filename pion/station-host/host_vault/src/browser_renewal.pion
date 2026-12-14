@@ -59,7 +59,8 @@ pub fn VaultDoor::keep_browser_renewal(self : VaultDoor, w : World, use : Browse
   let now = clock_now_ms(w)/1000L
   if now < until || !self.active(w,use.caller,use.home,use.use,at=until-1L,grant_ws=use.grant_ws) { return }
   if use.use.locked {
-    if let Some(lock) = workspace_lock(w,self.data,self.station,use.caller.workspace) {
+    // (sealed to the lock its vault goes by: security mode's, else its members' own)
+    if let Locked(lock) = self.access(w,use.caller.workspace) {
       let _ = self.actor.keep_sealed_browser_renewal(use,until,state,lock,now*1000L)
     }
     return
