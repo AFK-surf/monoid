@@ -415,7 +415,7 @@ test("one whose manifest names a point this core does not know is never approved
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, schema: 2 })) && !knowsEveryPoint(JSON.stringify({ ...base, schema: "1" })), "schema 1 alone");
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, abi: "monoid-plugin-v2" })) && !knowsEveryPoint(JSON.stringify({ ...base, future: 1 })), "its ABI and keys alone");
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, capabilities: { gpu: {} } })) && !knowsEveryPoint(JSON.stringify({ ...base, capabilities: { workspaceRead: ["vault"] } })), "capabilities it knows alone");
-  assert.ok(knowsEveryPoint(JSON.stringify({ ...base, capabilities: { kv: { scope: "workspace", maxBytes: 64 }, workspaceRead: ["chats.meta"], uiServices: [{ station: "winbox", jobName: "daily-board" }], uiFiles: [{ station: "winbox", root: "docs", path: "boards/today.html" }] } })), "ones it knows");
+  assert.ok(knowsEveryPoint(JSON.stringify({ ...base, contributes: { ...base.contributes, views: [{ slot: "main_page" }] }, capabilities: { kv: { scope: "workspace", maxBytes: 64 }, workspaceRead: ["chats.meta"], uiServices: [{ station: "winbox", jobName: "daily-board" }], uiFiles: [{ station: "winbox", root: "docs", path: "boards/today.html" }] } })), "ones it knows");
   for (const caps of [{ kv: { scope: "workspace", maxBytes: 64, futureMode: 1 } }, { kv: { scope: "region", maxBytes: 64 } }, { kv: { scope: "station", maxBytes: 0 } }, { http: { outbound: [], hosts: [] } }, { secrets: [{ key: "k", label: "K", mode: "sealed" }] }, { schedSignal: { prefix: "p" } }, { schedSignal: { taintPrefix: 7 } }, { identityClaim: "yes" }, { uiServices: [{ station: "winbox", jobName: "b", extra: 1 }] }, { uiServices: [{ station: "", jobName: "b" }] }, { uiFiles: [{ station: "winbox", root: "docs", path: "a.html", extra: 1 }] }, { uiFiles: [{ station: "winbox", root: "", path: "a.html" }] }]) {
     assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, capabilities: caps })), JSON.stringify(caps));
   }
@@ -431,4 +431,24 @@ test("one whose manifest names a point this core does not know is never approved
   const st2 = stationOf(registryOf([entryOf(1), known], 3), "reapprove", pkg);
   const row2 = askRowOf({ ok: true, workspace: WS, epoch: 3, asks: [st2.row] }, WS, ASK) as AskRow;
   assert.notEqual(typeof approvedRegistry(st2.reg, row2, mText, { grantedCaps: known.granted_caps, tier: null }, SUB), "string");
+});
+
+test("knowsEveryPoint mirrors uiServices and uiFiles validation rules", () => {
+  const pkg = packageOf(5000);
+  const base = JSON.parse(new TextDecoder().decode(pkg.manifest)) as Record<string, unknown>;
+  const withMain = { ...base, contributes: { views: [{ slot: "main_page", id: "b", title: "B" }] } };
+  const withSide = { ...base, contributes: { views: [{ slot: "sidebar_applet", id: "s", title: "S" }] } };
+  assert.ok(knowsEveryPoint(JSON.stringify({ ...withMain, capabilities: { uiServices: [{ station: "winbox", jobName: "daily" }], uiFiles: [{ station: "winbox", root: "docs", path: "boards/today.html" }] } })));
+  for (const bad of [
+    { ...withSide, capabilities: { uiServices: [{ station: "winbox", jobName: "daily" }] } },
+    { ...withSide, capabilities: { uiFiles: [{ station: "winbox", root: "docs", path: "a.html" }] } },
+    { ...withMain, capabilities: { uiServices: [{ station: "other-ws/winbox", jobName: "daily" }] } },
+    { ...withMain, capabilities: { uiFiles: [{ station: "other-ws/winbox", root: "docs", path: "a.html" }] } },
+    { ...withMain, capabilities: { uiFiles: [{ station: "winbox", root: "../etc", path: "a.html" }] } },
+    { ...withMain, capabilities: { uiFiles: [{ station: "winbox", root: "docs", path: "../secret.html" }] } },
+    { ...withMain, capabilities: { uiFiles: [{ station: "winbox", root: "docs", path: "a.txt" }] } },
+    { ...withMain, capabilities: { uiServices: [{ station: "winbox", jobName: "d" }, { station: "winbox", jobName: "d" }] } },
+  ]) {
+    assert.ok(!knowsEveryPoint(JSON.stringify(bad)), JSON.stringify(bad.capabilities));
+  }
 });

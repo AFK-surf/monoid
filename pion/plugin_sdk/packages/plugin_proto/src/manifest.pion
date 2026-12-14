@@ -1024,6 +1024,12 @@ fn parse_net(v : V, j : Json, key : String, scheme : String) -> NetCap {
   }
 }
 
+/// Whether `station` is a valid workspace-local station id for `capabilities.uiServices` / `uiFiles`
+/// (1..128 printable bytes, no `/` or `\` so manifests cannot address another workspace).
+pub fn is_valid_ui_station(station : String) -> Bool {
+  station.length() > 0 && is_printable_text(station, 128) && station.index_of("/") < 0 && station.index_of("\\") < 0
+}
+
 /// Whether `root` is a valid station drive root name for `capabilities.uiFiles` (1..64 printable bytes, no path separators or `..`).
 pub fn is_valid_ui_root(root : String) -> Bool {
   root.length() > 0 && is_printable_text(root, 64) && root.index_of("/") < 0 && root.index_of("\\") < 0 && root != "." &&
@@ -1210,8 +1216,8 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
         }
         let station = req_str(v, x, "station", p)
         let job_name = req_str(v, x, "jobName", p)
-        if station.length() > 0 && !is_printable_text(station, 128) {
-          v.add(p + ".station", "invalid", "1..128 bytes of printable text")
+        if station.length() > 0 && !is_valid_ui_station(station) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text without `/` or `\\`")
         }
         if job_name.length() > 0 && !is_printable_text(job_name, 128) {
           v.add(p + ".jobName", "invalid", "1..128 bytes of printable text")
@@ -1242,8 +1248,8 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
         let station = req_str(v, x, "station", p)
         let root = req_str(v, x, "root", p)
         let fpath = req_str(v, x, "path", p)
-        if station.length() > 0 && !is_printable_text(station, 128) {
-          v.add(p + ".station", "invalid", "1..128 bytes of printable text")
+        if station.length() > 0 && !is_valid_ui_station(station) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text without `/` or `\\`")
         }
         if root.length() > 0 && !is_valid_ui_root(root) {
           v.add(p + ".root", "invalid", "must be a plain drive root name (1..64 printable bytes, no path separators)")

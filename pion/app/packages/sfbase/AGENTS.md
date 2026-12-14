@@ -10,6 +10,11 @@
   redrawn otherwise while its API version is spoken; one added is added to the vocabulary in the same change. A node this app cannot draw as asked (`minApi`, `requires`, an unknown
   `type`) goes to its `fallback` or nothing, never failing the tree around it; a node asking none of these is drawn as
   before.
+- `views.main_page` views may emit `Effect::UiEmbed` (`service` or `file`), validated in `plugin_view_host.pion` against
+  the view's `effective_manifest` (`capabilities.uiServices` / `capabilities.uiFiles`) before storing `PluginViewEmbed`.
+  The host (`sfpages::plugin_embed_node`) resolves stations strictly within the current workspace (`<ws>/<stationId>`),
+  resolves `uiFiles.root` against the station's configured drive roots, and never exposes raw file bytes or network
+  handles back to the Wasm guest.
 - Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, or a
   workspace's speech-to-text plugin's own page): no microphone is offered before, and its settings live there alone, never
   in 通用. It is one at a time, heard as the prefs' `speechMode` says: the system's dictation

@@ -234,6 +234,7 @@ export function tierOfGrant(key: string, params: readonly string[]): string {
     case "provider":
     case "kv":
     case "workspace.read":
+    case "ui.file":
       return "Tier1PureWorkspace";
     case "tool":
     case "hooks.events":
@@ -242,6 +243,7 @@ export function tierOfGrant(key: string, params: readonly string[]): string {
     case "net.ws":
     case "secret.inject":
     case "connect":
+    case "ui.service":
       return "Tier2Networked";
     default:
       return "Tier3Privileged";

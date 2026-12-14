@@ -8939,6 +8939,10 @@ let words_keys : String =
 "web-pages.plugins.view.apiHostTooOld\u{1e}" +
 "web-pages.plugins.view.apiPluginTooOld\u{1e}" +
 "web-pages.plugins.view.away\u{1e}" +
+"web-pages.plugins.view.embedFileTooLarge\u{1e}" +
+"web-pages.plugins.view.embedInvalidMbui\u{1e}" +
+"web-pages.plugins.view.embedRootMissing\u{1e}" +
+"web-pages.plugins.view.embedStationMissing\u{1e}" +
 "web-pages.plugins.view.failed\u{1e}" +
 "web-pages.plugins.view.loading\u{1e}" +
 "web-pages.plugins.view.refused\u{1e}" +
@@ -14159,6 +14163,10 @@ let en_packed : String =
 "This view needs a newer version of the app. Update the app to show it.\u{1e}" +
 "This view was built for an older version of the app and can't be shown. Ask for an updated plugin.\u{1e}" +
 "This plugin can't be read right now, so its view has stopped. It loads again once the plugin can be read.\u{1e}" +
+"File exceeds the 1 MiB inline embed limit.\u{1e}" +
+"Invalid .mbui file.\u{1e}" +
+"Drive root \"{root}\" is not configured on station \"{station}\".\u{1e}" +
+"Station \"{station}\" was not found in this workspace.\u{1e}" +
 "The plugin view failed: {error}. Press it again to run it again.\u{1e}" +
 "Loading the plugin view…\u{1e}" +
 "The plugin module failed this device's checks and did not run: {why}\u{1e}" +
@@ -19367,6 +19375,10 @@ let ja_packed : String =
 "このビューを表示するには、新しいバージョンのアプリが必要です。アプリを更新してください。\u{1e}" +
 "このビューは古いバージョンのアプリ向けに作られているため表示できません。プラグインの更新を依頼してください。\u{1e}" +
 "このプラグインの状態を現在読み取れないため、ビューを停止しました。読み取れるようになると再度読み込みます。\u{1e}" +
+"ファイルサイズが 1 MiB の上限を超えているため埋め込み表示できません。\u{1e}" +
+"無効な .mbui ファイルです。\u{1e}" +
+"station「{station}」にドライブルート「{root}」が設定されていません。\u{1e}" +
+"このワークスペースに station「{station}」が見つかりません。\u{1e}" +
 "プラグインのビューでエラーが起きました：{error}。もう一度押すと再実行します。\u{1e}" +
 "プラグインのビューを読み込んでいます…\u{1e}" +
 "プラグインのモジュールがこの端末での検証に通らなかったため、実行していません：{why}\u{1e}" +
@@ -24575,6 +24587,10 @@ let ko_packed : String =
 "이 보기를 표시하려면 새 버전의 앱이 필요합니다. 앱을 업데이트하세요.\u{1e}" +
 "이 보기는 이전 버전의 앱용으로 만들어져 표시할 수 없습니다. 플러그인 업데이트를 요청하세요.\u{1e}" +
 "지금 이 플러그인의 상태를 읽을 수 없어 보기를 중지했습니다. 다시 읽을 수 있게 되면 불러옵니다.\u{1e}" +
+"파일이 1 MiB 인라인 임베드 제한을 초과합니다.\u{1e}" +
+"유효하지 않은 .mbui 파일입니다.\u{1e}" +
+"station \"{station}\"에 드라이브 루트 \"{root}\"이(가) 설정되어 있지 않습니다.\u{1e}" +
+"이 워크스페이스에서 station \"{station}\"을(를) 찾을 수 없습니다.\u{1e}" +
 "플러그인 보기에서 오류가 났습니다: {error}. 다시 누르면 다시 실행합니다.\u{1e}" +
 "플러그인 보기를 불러오는 중…\u{1e}" +
 "플러그인 모듈이 이 기기의 검사를 통과하지 못해 실행하지 않았습니다: {why}\u{1e}" +
@@ -29783,6 +29799,10 @@ let zh_packed : String =
 "这个视图需要更新版本的应用才能显示，请更新应用。\u{1e}" +
 "这个视图是为旧版应用做的，无法显示，请让作者更新插件。\u{1e}" +
 "暂时读不到这个插件的状态，视图已停止，恢复后会重新载入。\u{1e}" +
+"文件超过 1 MiB 上限，无法内嵌显示。\u{1e}" +
+"无效的 .mbui 文件。\u{1e}" +
+"station「{station}」未配置驱动器根目录「{root}」。\u{1e}" +
+"未在当前工作区找到 station「{station}」。\u{1e}" +
 "插件视图出错：{error}。再点一次会重新运行。\u{1e}" +
 "正在载入插件视图…\u{1e}" +
 "插件模块没有通过本机校验，没有运行：{why}\u{1e}" +
@@ -34991,6 +35011,10 @@ let zh_tw_packed : String =
 "這個視圖需要更新版本的應用程式才能顯示，請更新應用程式。\u{1e}" +
 "這個視圖是為舊版應用程式製作的，無法顯示，請讓作者更新外掛。\u{1e}" +
 "暫時讀不到這個外掛的狀態，視圖已停止，恢復後會重新載入。\u{1e}" +
+"檔案超過 1 MiB 上限，無法內嵌顯示。\u{1e}" +
+"無效的 .mbui 檔案。\u{1e}" +
+"station「{station}」未設定驅動器根目錄「{root}」。\u{1e}" +
+"未在目前工作區找到 station「{station}」。\u{1e}" +
 "外掛視圖出錯：{error}。再點一次會重新執行。\u{1e}" +
 "正在載入外掛視圖…\u{1e}" +
 "外掛模組沒有通過本機驗證，沒有執行：{why}\u{1e}" +

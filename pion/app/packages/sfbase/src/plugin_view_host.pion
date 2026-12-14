@@ -20,8 +20,9 @@ import "wasm_vm"
 // does not name or the workspace did not grant, an import it may not have, never begins. The `monoid` imports a view gets are `log`, `now_ms`, `crypto_sha256` and
 // `crypto_hmac_sha256` (each held to `import_allowed_in` its op class); `random_bytes` is refused (status 1: the app has
 // no secure source of its own to give), and so are `kv_*` (the app keeps no plugin store). Of the effects a step answers
-// only what `effect_allowed_in(Ui, …)` lets through is taken: `UiSetTree` and `UiPatchState`; `UiDraftFollowup` is
-// refused (kept in `refused`), and `UiStationRpc` answered `unsupported` (`OP_ASYNC_COMPLETE`, up to the manifest's
+// only what `effect_allowed_in(Ui, …)` lets through is taken: `UiSetTree`, `UiPatchState`, and (for `views.main_page`
+// with matching `capabilities.uiServices` / `capabilities.uiFiles` grants) `UiEmbed`; `UiDraftFollowup` is refused
+// (kept in `refused`), and `UiStationRpc` answered `unsupported` (`OP_ASYNC_COMPLETE`, up to the manifest's
 // `maxAsyncSteps`). Each call runs on the manifest's fuel and memory (at most viz_wasm_max_pages), all of one press (its
 // instance begun again, its continuations, what its host calls cost: pv_charge) on plugin_view_fuel_most together, as it
 // runs on the app's own thread. What a press sets is staged (PvStage) and shown only once all of it was taken: a trap,
@@ -287,6 +288,7 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
 /// (the view stopped), or why it did not open.
 pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, granted : String, bytes : Bytes) -> Result[Unit, String] {
   plugin_view_drop(v)
+  v.embed.set(PluginViewEmbed::None)
   match pv_check(v, sha, manifest_text, granted, bytes) {
     // (one plugin_view_follow keeps, so the same entry is not asked for again while it is the one named)
     Err(PvRefused::Api(code)) => {
