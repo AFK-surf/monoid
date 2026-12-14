@@ -1,3 +1,4 @@
+import "collections"
 import "glass"
 import "motion"
 import "signals"
@@ -548,4 +549,72 @@ test "comma look: solid popover enter and exit keep ground_first so words never 
   comma_look_must(late_in.alpha == 1.0 && late_in.words > 0.0 && late_in.words < 1.0, "comma_pop_in reaches opaque ground before words fade in")
   let early_out = comma_pop_out.at(0.3, 0.3)
   comma_look_must(early_out.words == 0.0 && early_out.alpha < 1.0, "comma_pop_out clears words before panel ground fades out")
+}
+
+test "comma look: floating_capsule_decorate matches glass_capsule_node 1pt border and keep_radius keeps full pill corner" {
+  ui::set_glass_solid(Some(true))
+  let t = ui::Tester::new(fn(_c) { }, w=420.0, h=200.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui").gap(.Is(8.0), loc="src/comma_look_test.pion@ui").ground(.By(fn() { theme().p.bg }), loc="src/comma_look_test.pion@ui") |> ignore
+    root.box(fn(pill) {
+      glass_capsule_node(pill, min_height=Some(30.0), radius=Some(999.0), keep_radius=true)
+      .row(.Is(true), loc="src/comma_look_test.pion@ui")
+      .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/comma_look_test.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/comma_look_test.pion@ui")
+      |> ignore
+      words_node(pill, fn() { "Capsule" }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=false) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+    root.box(fn(ctrl) {
+      glass_capsule_node(ctrl, min_height=Some(30.0), radius=Some(999.0))
+      .row(.Is(true), loc="src/comma_look_test.pion@ui")
+      .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/comma_look_test.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/comma_look_test.pion@ui")
+      |> ignore
+      words_node(ctrl, fn() { "Control" }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=false) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+    root.box(fn(comp) {
+      floating_capsule_decorate(comp, sharing=true, with_edge=true, with_shadow=true, clips=false)
+      .height(.Is(Some(44.0)), loc="src/comma_look_test.pion@ui")
+      .radius(.Is(22.0), loc="src/comma_look_test.pion@ui")
+      .padding(.Is((12.0, 0.0, 12.0, 0.0)), loc="src/comma_look_test.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/comma_look_test.pion@ui")
+      |> ignore
+      words_node(comp, fn() { "Composer" }, fn() { ui::text_style(size=.Ui, color=.Fg, wrap=false) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  // All three solid capsules draw a 1.0pt theme().p.line border in Comma look.
+  let line_c = theme().p.line
+  let edges = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 15 && a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.05 })
+  comma_look_must(edges.length() == 3, "expected 3 bordered capsules, got \{edges.length()}")
+  for e in edges {
+    comma_look_must((e[6] - 1.0).abs() < 0.01, "expected 1.0pt border in Comma look, got \{e[6]}")
+  }
+  // keep_radius=true stays full pill (radius >= 15pt for 30pt height); default stays 8pt comma_control_corner.
+  let mut found_pill = false
+  let mut found_ctrl = false
+  for rc in t.drawn_rect_corners() {
+    if (rc.3 - 30.0).abs() < 0.5 {
+      if rc.5.0 >= 15.0 {
+        found_pill = true
+      }
+      if (rc.5.0 - comma_control_corner).abs() < 0.5 {
+        found_ctrl = true
+      }
+    }
+  }
+  comma_look_must(found_pill, "keep_radius=true capsule keeps full pill corner (>= 15pt)")
+  comma_look_must(found_ctrl, "default glass_capsule_node keeps 8pt comma_control_corner")
+  // Switching Comma look off restores control_edge_w (0.5pt) on floating_capsule_decorate and glass_capsule_node.
+  set_comma_look(false)
+  t.draw()
+  let edges_off = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 15 && a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.05 })
+  comma_look_must(edges_off.length() == 3, "expected 3 bordered capsules with commaLook off, got \{edges_off.length()}")
+  for e in edges_off {
+    comma_look_must((e[6] - control_edge_w).abs() < 0.01, "expected control_edge_w border with commaLook off, got \{e[6]}")
+  }
+  ui::set_glass_solid(Option::None)
 }

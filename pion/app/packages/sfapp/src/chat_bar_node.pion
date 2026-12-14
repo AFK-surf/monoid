@@ -724,7 +724,7 @@ fn bar_end_node(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view 
 ///|
 /// Unified iOS 27 single-layer liquid glass floating capsule (30pt) for composer-top controls on Small screens.
 fn small_glass_capsule(b : view::View) -> Unit {
-  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(999.0), trigger=true)
+  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(999.0), trigger=true, keep_radius=true)
   .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
   .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
   .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
@@ -1160,16 +1160,14 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     // (the segments by their places: services 0, the driven screen 1, sub-chats 2, Colab GPUs 3; a line gone while one beside it is lit)
     let segs = sf::Segments::new()
     let seg_sep = fn(before : () -> Int, after : Int) {
-      fn(sep : view::View) { sf::segment_rule_node(sep, segs, fn() { (before(), after) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore }
+      fn(sep : view::View) {
+        sep.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        sf::segment_rule_node(sep, segs, fn() { (before(), after) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+      }
     }
     let seg = fn(k : view::View, pad : () -> (Double, Double, Double, Double)) {
-      k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail").gap(.Is(5.0), loc="src/sfapp/chat_bar_node.pion@stillfail").padding(.By(pad), loc="src/sfapp/chat_bar_node.pion@stillfail")
+      k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail").gap(.Is(5.0), loc="src/sfapp/chat_bar_node.pion@stillfail").padding(.By(pad), loc="src/sfapp/chat_bar_node.pion@stillfail").radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
       |> ignore
-      if sf::comma_look_now() {
-        sf::concentric_radius_node(k, fn() { 999.0 }, loc="src/sfapp/chat_bar_node.pion@stillfail")
-      } else {
-        k.radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-      }
     }
     right.box(fn(pill) {
       small_glass_capsule(pill)
@@ -1193,7 +1191,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         |> ignore
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")
       pill.show(driven, at_once=true, fn(s_slot) {
-        s_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        s_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         s_slot.show(has_jobs, at_once=true, seg_sep(fn() { 0 }, 1), loc="src/sfapp/chat_bar_node.pion@stillfail")
         sf::action_box_node(s_slot, fn() { sf::t("web-pages.chat.screen") }, fn(at) {
           match signals::untracked(view) {
@@ -1219,7 +1217,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")
       // Led sub-chats: their mark and count only (said as 子会话)
       pill.show(has_subchats, at_once=true, fn(sc_slot) {
-        sc_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        sc_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         sc_slot.show(fn() { has_jobs() || driven() }, at_once=true, seg_sep(fn() { if driven() { 1 } else { 0 } }, 2), loc="src/sfapp/chat_bar_node.pion@stillfail")
         let tone = fn() {
           match view() {
@@ -1239,7 +1237,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")
       // Active Google Colab GPUs: short GPU name solo on phone, collapsing to count when sharing the capsule or >= 2
       pill.show(has_gpus, at_once=true, fn(gpu_slot) {
-        gpu_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        gpu_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         gpu_slot.show(fn() { has_jobs() || driven() || has_subchats() }, at_once=true, seg_sep(fn() { if has_subchats() { 2 } else if driven() { 1 } else { 0 } }, 3), loc="src/sfapp/chat_bar_node.pion@stillfail")
         let gpu_label = fn() {
           let g = gpus.get()

@@ -694,7 +694,7 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
     made.v = Some(b)
     if floating {
       sf::style_node(b, fn() { if marked() { glass_chooser_marked_box() } else { glass_chooser_box() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
-      sf::glass_capsule_node(b, interactive=true, trigger=true) |> ignore
+      sf::glass_capsule_node(b, interactive=true, trigger=true, keep_radius=true) |> ignore
     } else {
       sf::style_node(b, fn() { if marked() { new_capsule_in_row_marked() } else { new_capsule_in_row() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       sf::hover_ground_node(b, lit=Some(fn() { state.hovered() || state.pressed() || state.focus_shown() }))
