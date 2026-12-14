@@ -718,7 +718,22 @@ struct ChatInput {
 ///|
 /// A distinct key for each pair, without relying on a separator being absent from a station or session.
 fn chat_inputs_key(r : ChatRef) -> String {
-  utf16::len(r.station).to_string() + ":" + r.station + r.session
+  chat_key_of(r.station, r.session)
+}
+
+///|
+/// The key of the chat of `station` and `session` (chat_inputs_key's): the station's length first, so no other pair of
+/// them makes it.
+fn chat_key_of(station : String, session : String) -> String {
+  utf16::len(station).to_string() + ":" + station + session
+}
+
+///|
+/// The key of the chat a `chat` topic's `params` (chat_params') ask for (chat_inputs_key's): what chat_seeds_put keeps
+/// what was read of it by.
+fn chat_params_key(params : collections::OrderedMap[String, codec::Json]) -> String {
+  let p = Some(codec::Json::Object(params))
+  chat_key_of(settings::text(p, "station"), settings::text(p, "session"))
 }
 
 ///|
@@ -786,9 +801,14 @@ pub fn chat_inputs_left_from(src : Source, r : ChatRef) -> Unit {
 // moved to 00_init_order.pion: chat_read_seeds
 
 ///|
-/// The read kept of the chat whose value `v` (its messages `message_json`) is (chat_read_seeds): one whose value is it,
-/// or of whose messages one is the same JSON, as the core's client keeps them (the newest first); none else.
-fn chat_read_seed(v : codec::Json, message_json : Array[codec::Json]) -> Option[ChatRead] {
+/// The read kept of the chat whose value `v` (its messages `message_json`) is (chat_read_seeds): the one kept by its
+/// key (`key`, chat_params_key's: a value come whole anew, none of its JSON the same), never another chat's, though it
+/// shares JSON with it; with no key, one whose value is it, or of whose messages one is the same JSON, as the core's
+/// client keeps them (the newest first); none else.
+fn chat_read_seed(key : String, v : codec::Json, message_json : Array[codec::Json]) -> Option[ChatRead] {
+  if key != "" {
+    return seeds_peek(chat_read_seeds, key)
+  }
   let m = message_json.length()
   let mut i = chat_read_seeds.length() - 1
   while i >= 0 {
@@ -862,8 +882,10 @@ fn same_chat_messages(jsons : Array[codec::Json], read : Array[(codec::Json, Mes
 fn chat_entries_same(a : ChatView, b : ChatView) -> Bool {
   physical_equal(a.messages, b.messages) &&
   a.more == b.more &&
+  (!a.more || (a.older == b.older && a.older_failed == b.older_failed)) &&
   a.newer == b.newer &&
   a.unread_line == b.unread_line &&
+  chat_away(a) == chat_away(b) &&
   a.state == b.state &&
   a.cache_cold == b.cache_cold &&
   a.moving == b.moving &&

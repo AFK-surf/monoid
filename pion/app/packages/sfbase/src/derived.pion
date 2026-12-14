@@ -423,6 +423,7 @@ pub struct Derived[T] {
   priv work : (codec::Json, Option[T]) -> T
   priv kept : SourceKept[Option[T]]
   priv same : (Option[T], Option[T]) -> Bool
+  priv seed : (collections::OrderedMap[String, codec::Json], codec::Json) -> Option[T]
 }
 
 ///|
@@ -453,7 +454,16 @@ pub fn Derived::new_by[T](name : String, work : (codec::Json, Option[T]) -> T, s
         _ => false
       }
     },
+    seed: fn(_, _) { Option::None },
   }
+}
+
+///|
+/// This, what `work` makes from nothing (a source's first of the topic with these params, or one that had no value)
+/// made from what `seed` finds for its params and value instead: what was made of the same topic's value before and
+/// kept apart from any source (a chat's read as its page was left: chat_seeds_put), as from the one made before.
+fn Derived::seeded[T](self : Derived[T], seed : (collections::OrderedMap[String, codec::Json], codec::Json) -> Option[T]) -> Derived[T] {
+  Derived::{ ..self, kept: SourceKept::{ kept: collections::ordered_map_new(), listed: false }, seed: seed }
 }
 
 ///|
@@ -492,8 +502,8 @@ fn Derived::made[T](self : Derived[T], src : Source, params : collections::Order
     match src.topic_said(self.name, params, said).get().value {
       Some(v) =>
       Some((self.work)(v, match was {
-        Some(w) => w
-        None => Option::None
+        Some(Some(w)) => Some(w)
+        _ => (self.seed)(params, v)
       }),)
       Option::None => Option::None
     }

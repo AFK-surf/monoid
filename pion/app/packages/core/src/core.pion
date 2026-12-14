@@ -572,12 +572,12 @@ fn bus_billed(t0 : Double) -> Unit {
 ///|
 /// Parses inbound core wire JSON and records its monotonic parse time once (dropping single-parse sleep/clock-jump
 /// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
-fn parse_wire_json(text : String) -> Option[codec::Json] {
+fn parse_wire_json(text : String, topic : String = "") -> Option[codec::Json] {
   let t0 = decode_now_ms()
   let res = codec::parse_json(text)
   let fg = decode_in_front()
   if fg {
-    parsed_count(text, t0, match res { Ok(m) => Some(m), Err(_) => Option::None })
+    parsed_count(text, t0, match res { Ok(m) => Some(m), Err(_) => Option::None }, topic=topic)
   }
   if t0 >= 0.0 {
     let dt = decode_now_ms() - t0
@@ -662,34 +662,35 @@ fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
 /// clock, `msg` what it parsed to), counted: how many and their length, and apart those parsed while a finger drags
 /// (set_wire_moving said so within wire_moving_ms), since parsed_said last said them; those by what they were too
 /// (parsed_moved_note), till parsed_moved_top says them.
-fn parsed_count(text : String, now : Double, msg : Option[codec::Json]) -> Unit {
-  parsed_count_of(wire_byte_len(text), now, msg)
+fn parsed_count(text : String, now : Double, msg : Option[codec::Json], topic : String = "") -> Unit {
+  parsed_count_of(wire_byte_len(text), now, msg, topic=topic)
 }
 
 ///|
 /// A frame of the core's bus read on the frame's thread while the app is in front (`msg`, `n` the length its JSON
 /// text would have had: bus_frame_sized), counted as parsed_count counts a message parsed: never timed as a parse
 /// (decode_ms_total says JSON parsed alone). Each frame once, where it is read off the bus or out of what waited.
-fn bus_counted(msg : codec::Json, n : Int) -> Unit {
+fn bus_counted(msg : codec::Json, n : Int, topic : String = "") -> Unit {
   let fg = match decode_fg_check.v {
     Some(check) => check()
     Option::None => true
   }
   if fg {
-    parsed_count_of(n, decode_now_ms(), Some(msg))
+    parsed_count_of(n, decode_now_ms(), Some(msg), topic=topic)
   }
 }
 
 ///|
-/// parsed_count's of a message `n` long.
-fn parsed_count_of(n : Int, now : Double, msg : Option[codec::Json]) -> Unit {
+/// parsed_count's of a message `n` long. `topic`: the name of the topic it came for where what read it knows it (what
+/// waited for a subscription let go of, its id no more held: Later::now), what it is said as where its id says nothing.
+fn parsed_count_of(n : Int, now : Double, msg : Option[codec::Json], topic : String = "") -> Unit {
   let (k, b) = parsed_in.v
   parsed_in.v = (k + 1, b + n)
   if wire_moving_at.v >= 0.0 && now >= wire_moving_at.v && now - wire_moving_at.v <= wire_moving_ms {
     let (mk, mb) = parsed_moved.v
     parsed_moved.v = (mk + 1, mb + n)
     let what = match msg {
-      Some(m) => client.perf_name_seen(m)
+      Some(m) => client.perf_name_seen_of(m, topic)
       Option::None => "?"
     }
     parsed_moved_note(parsed_moved_label(what), n)
