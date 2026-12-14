@@ -350,6 +350,12 @@ fn qt_drawn_named(name : String) -> Bool {
 }
 
 ///|
+fn qt_no_tile(t : ui::Tester) -> Bool {
+  // (Comma's tile: a ground of its own with a half point edge, the float corner round it)
+  !collections::arr_iter(t.drawn_instances()).any(fn(a) { a[5] == 0.0 && (a[6] - 0.5).abs() < 0.01 && (a[36] - sf::comma_float_corner).abs() < 0.01 })
+}
+
+///|
 fn qt_has_open_mark() -> Bool {
   match ui::view_tree() {
     Some(tree) => collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == "/icon/quote-open/" })
@@ -372,8 +378,8 @@ test "comma look: every quote of every message a tile, never the old card, wide 
   for s in qt_states() {
     for w in [760.0, 390.0] {
       let t = qt_look_tester(s.m, s.answer, w, true)
-      if qt_has_open_mark() {
-        differ.push("\{s.name} at \{dmath::format_double_shortest(w)}: the old card's mark")
+      if qt_no_tile(t) {
+        differ.push("\{s.name} at \{dmath::format_double_shortest(w)}: no Comma tile")
       }
       let faults = qt_unknown(t.audit())
       if faults.length() > 0 {
@@ -394,9 +400,9 @@ test "comma look: a picture quoted with only a word said of it, that word its bu
   for wp in [(760.0, 0), (390.0, 2)] {
     let (w, platform) = wp
     let t = qt_look_tester(qt_lifted_msg(waiting=true), Some(cmp_here_bytes(800, 600)), w, true, platform=platform)
-    if qt_has_open_mark() {
+    if qt_no_tile(t) {
       sf::set_comma_look(false)
-      panic("\{w}: the old card's mark")
+      panic("\{w}: no Comma tile")
     }
     let pics = t.drawn_images()
     let pic = match collections::arr_iter(pics).find_first(fn(p) { p[2] >= 160.0 }) {
@@ -434,8 +440,8 @@ test "comma look: a picture quoted with only a word said of it, that word its bu
       }
     }
     // (whose it is and its name over its picture, the tile 6 round the picture at its sides and foot)
-    let head_over = match comma_side_words(t, "Ana") {
-      Some((_, y, _, h, _)) => y + h <= pic[1] + 0.5
+    let head_over = match collections::arr_iter(t.words()).find_first(fn(x) { x.0.contains("Ana") }) {
+      Some(x) => x.2 + x.4 <= pic[1] + 0.5
       None => false
     }
     let raised = sf::theme().p.raised
@@ -462,8 +468,8 @@ test "comma look: a picture quoted with words of its own, or a pin's, keeps its 
   ]
   for c in cases {
     let t = qt_look_tester(c.1, Some(cmp_here_bytes(800, 600)), 760.0, true)
-    let over = match (comma_side_words(t, c.2), collections::arr_iter(t.drawn_images()).find_first(fn(p) { p[2] >= 160.0 })) {
-      (Some((_, y, _, h, _)), Some(p)) => y + h <= p[1] + 0.5
+    let over = match (collections::arr_iter(t.words()).find_first(fn(x) { x.0.contains(c.2) }), collections::arr_iter(t.drawn_images()).find_first(fn(p) { p[2] >= 160.0 })) {
+      (Some(x), Some(p)) => x.2 + x.4 <= p[1] + 0.5
       _ => false
     }
     sf::set_comma_look(false)
@@ -480,9 +486,9 @@ test "comma look: what is said of a quote stays in its tile where the message ha
   ]
   for c in cases {
     let t = qt_look_tester(c.1, Option::None, 760.0, true)
-    if qt_has_open_mark() {
+    if qt_no_tile(t) {
       sf::set_comma_look(false)
-      panic("\{c.0}: the old card's mark")
+      panic("\{c.0}: no Comma tile")
     }
     let said = comma_side_words(t, "这句再看看")
     let primary = sf::theme().p.primary
@@ -528,7 +534,7 @@ test "comma look: someone else's short quote a tile as wide as it needs at the c
     let m = qt_msg(kind, [qt_quote(text="好")], [])
     let t = qt_look_tester(m, Option::None, 760.0, true)
     let raised = sf::theme().p.raised
-    let word = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "好" }) {
+    let word = match collections::arr_iter(t.words()).find_first(fn(w) { w.0.ends_with("好") }) {
       Some(w) => w
       None => {
         sf::set_comma_look(false)
