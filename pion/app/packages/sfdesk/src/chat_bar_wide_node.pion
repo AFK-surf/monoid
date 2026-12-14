@@ -606,7 +606,7 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
 ///|
 /// Unified iOS 27 single-layer liquid glass floating capsule (30pt) for composer-top controls on Medium/Large screens.
 fn wide_glass_capsule(b : view::View) -> Unit {
-  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(999.0), trigger=true)
+  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(999.0), trigger=true, keep_radius=true)
   .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -721,7 +721,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   // (the segments by their places: the station 0, each agent 1..n; a hairline hides while an adjacent segment is lit)
   let segs = sf::Segments::new()
   t.show(at_once=true, fn() { station_now() is Some(_) }, fn(p) {
-    p.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+    p.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     p.box(fn(sp) {
       sp
       .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -755,7 +755,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   for i, a in group.agents {
     if i > 0 {
-      sf::segment_rule_node(t, segs, fn() { (i, i + 1) }, tall=10.0, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      sf::segment_rule_node(t, segs, fn() { (i, i + 1) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     let said = fn() {
       let history = sf::t("web-pages.chat.historyOf", args=[("agent", a.who)])
@@ -793,11 +793,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       }
       if n > 1 {
         let marked = marked_of(a.key)
-        if sf::comma_look_now() {
-          sf::concentric_radius_node(g, fn() { 999.0 }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        } else {
-          g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-        }
+        g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::hover_ground_node(g, extra=marked)
         hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said, marked=Some(marked))
@@ -1200,14 +1196,13 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     // lit)
     let segs = sf::Segments::new()
     let seg_sep = fn(before : () -> Int, after : Int) {
-      fn(sep : view::View) { sf::segment_rule_node(sep, segs, fn() { (before(), after) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore }
+      fn(sep : view::View) {
+        sep.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        sf::segment_rule_node(sep, segs, fn() { (before(), after) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      }
     }
     let seg_round = fn(btn : view::View) {
-      if sf::comma_look_now() {
-        sf::concentric_radius_node(btn, fn() { 999.0 }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-      } else {
-        btn.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      }
+      btn.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     right.box(fn(pill) {
       wide_glass_capsule(pill)
@@ -1245,7 +1240,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       // Driven Screen segment
       pill.show(show_driven, at_once=true, fn(b) {
-        b.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        b.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         b.show(show_services, at_once=true, seg_sep(fn() { 0 }, 1), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         sf::action_box_node(b, fn() { sf::t("web-pages.chat.screen") }, fn(at) {
           match signals::untracked(view) {
@@ -1281,7 +1276,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       // Led Sub-chats segment: its mark and count only (said as 子会话)
       pill.show(has_subchats, at_once=true, fn(b) {
-        b.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        b.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         b.show(fn() { show_services() || show_driven() }, at_once=true, seg_sep(fn() { if show_driven() { 1 } else { 0 } }, 2), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         let label = fn() { sf::t("web-pages.chat.subchats") }
         let button = sf::action_box_node(b, label, fn(_) { toggle_subchats_pop() }, fn(btn) {
@@ -1313,7 +1308,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       // Active Google Colab GPUs segment
       pill.show(has_gpus, at_once=true, fn(b) {
-        b.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        b.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         b.show(fn() { show_services() || show_driven() || has_subchats() }, at_once=true, seg_sep(fn() { if has_subchats() { 2 } else if show_driven() { 1 } else { 0 } }, 3), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         let label = fn() { sf::t("web-pages.chat.colabGpu") }
         let gpu_text = fn() {
