@@ -284,7 +284,16 @@ fn ClientCore::revision_page(
       if rows.length() > 0 { ev.revisions.moved(th) }
       if changed.length() > 0 {
         if !letters {
-          (ev.on_entries_committed)(before, ev.db.table_generation("entry"), [th])
+          // Each entry written again in place is one known upsert of a number already held: spans and suffixes keep,
+          // and a page read of it goes as any write (`on_entries_committed`), never taken for one appended.
+          let pairs : Array[(Int, Int)] = []
+          for n in changed { pairs.push((th, n)) }
+          let now = ev.db.table_generation("entry")
+          if !ev.db.is_read_only() {
+            self.history.entry_suffix_committed(ev.db.id, st, before, now, pairs)
+            self.history.entry_span_committed_pairs(ev.db, st, before, now, pairs)
+          }
+          (ev.on_entries_committed)(before, now, [th])
           for n in changed { (ev.on_entry_written)(th, n) }
         }
         self.page_thread_changed(st, th)

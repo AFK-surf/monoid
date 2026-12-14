@@ -526,7 +526,7 @@ pub fn StationEvents::apply_thread_entries(
       if entries.length() > 0 {
         let numbers : Array[(Int, Int)] = []
         for e in entries { numbers.push((expected_thread, j_int(e, "n"))) }
-        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers)
+        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers, [])
         (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), [expected_thread])
       }
       self.commit_thread_entries_side_effects(expected_thread, entries, before, self.db.write_generation(), quiet, added_entries)
@@ -800,7 +800,7 @@ pub fn StationEvents::apply_snapshot(
           threads.push(e.0)
           numbers.push((e.0, e.1.n))
         }
-        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers)
+        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers, [])
         (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), threads)
       }
       self.burst_committed()

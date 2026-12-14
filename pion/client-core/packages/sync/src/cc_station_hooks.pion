@@ -56,11 +56,14 @@ fn ClientCore::wire_station_hooks(
   let history = self.history
   sync.set_etag_cache(self.etag_cache)
   events.woke.parts = self.stream_parts
-  events.on_entry_numbers = fn(before, after, numbers) -> Unit {
+  events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
     if db.is_read_only() { return }
-    history.entry_suffix_committed(db.id, station, before, after, numbers)
-    history.entry_span_committed_pairs(db, station, before, after, numbers)
+    // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
+    if removed.length() == 0 { history.entry_suffix_committed(db.id, station, before, after, numbers) }
+    history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed)
     if reads.entry_runs.length() == 0 || after <= before { return }
+    // A thread deleted whole holds no run, whatever was put of it in the same burst.
+    for th in removed { reads.entry_runs.remove(station + "\u{1}" + th.to_string()) }
     // Only a complete, ordered run can carry this prefix across the commit. The
     // following on_entries_committed also handles deletes and unnumbered writes.
     for pair in numbers {
