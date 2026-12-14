@@ -84,7 +84,7 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   p.ground(.By(ground_of), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
-  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, top_fade=side_chat_top_fade, composer=fn(n) {
+  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, top_fade=side_chat_top_fade, foot_clear_extra?=if over_it is Some(_) { over_tall } else { Option::None }, composer=fn(n) {
     n
     .box(fn(at) {
       // (what stands over it read by the side chat's own source, let go with it)
