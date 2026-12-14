@@ -2805,6 +2805,11 @@ pub fn rail_ground_radius(corner : paint::CornerOf, ground_in : Double, alone? :
   let roots = match roots { Some(v) => v, None => ui::corner_roots() }
   let alone = match alone { Some(v) => v, None => small_corner }
 
+  // (in Comma's look its icon keys' corner, radius-sm, where no corner it stands in makes it rounder (the corner
+  // rule's, concentric with the window's or the bar's there); never a circle: Comma's rail keys are not round)
+  if comma_look_set.untracked() {
+    return .Linked(.Follow(corner, ground_in, comma_menu_row_corner))
+  }
   let link : paint::CornerOf = .Follow(corner, ground_in, alone)
   // (as round as its half or rounder there, a circle: a corner round enough for one)
   if link.radius(roots) >= rail_ground_side / 2.0 - 0.5 {

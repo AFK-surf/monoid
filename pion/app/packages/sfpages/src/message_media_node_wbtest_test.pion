@@ -406,10 +406,11 @@ test "comma look: sent image border follows the flying image on every mid-flight
         sf::set_comma_look(false)
         panic("sent image border misaligned mid-flight (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) border=(\{brd[0]},\{brd[1]},\{brd[2]},\{brd[3]})")
       }
-      if (brd[6] - img[2] / media_test_w).abs() > 0.02 {
+      // (a sent picture's line is a surface's, half a point: sf::comma_surface_edge_w, scaled with it)
+      if (brd[6] - sf::comma_surface_edge_w * img[2] / media_test_w).abs() > 0.02 {
         sf::set_dark(Option::None)
         sf::set_comma_look(false)
-        panic("sent image border not scaled with the image mid-flight (dark=\{dark}): edge=\{brd[6]} scale=\{img[2] / media_test_w}")
+        panic("sent image border not scaled with the image mid-flight (dark=\{dark}): edge=\{brd[6]} scale=\{sf::comma_surface_edge_w * img[2] / media_test_w}")
       }
       if (img[1] - 0.0).abs() > 20.0 && (img[2] - media_test_w).abs() > 10.0 {
         saw_mid_flight = true
@@ -435,10 +436,10 @@ test "comma look: sent image border follows the flying image on every mid-flight
       sf::set_comma_look(false)
       panic("sent image border misaligned at rest (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) border=(\{brd[0]},\{brd[1]},\{brd[2]},\{brd[3]})")
     }
-    if (brd[6] - 1.0).abs() > 0.01 {
+    if (brd[6] - sf::comma_surface_edge_w).abs() > 0.01 {
       sf::set_dark(Option::None)
       sf::set_comma_look(false)
-      panic("sent image border not 1 pt at rest (dark=\{dark}): edge=\{brd[6]}")
+      panic("sent image border not a surface's half point at rest (dark=\{dark}): edge=\{brd[6]}")
     }
     if !(t.audit() == []) {
       sf::set_dark(Option::None)

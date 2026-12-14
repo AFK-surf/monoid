@@ -1116,8 +1116,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       |> ignore
       if comma_made {
         card
-        .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-        .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+        .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
       corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
@@ -2205,7 +2204,7 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
         k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui") |> ignore
         if comma_made {
           k
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+          .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
           .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
           |> ignore
         }

@@ -83,14 +83,18 @@ pub fn toggle_group_node[K](parent : view::View, label : () -> String, items : A
       }
     }
     // (the track's corner, and its buttons' concentric with it toggle_group_in in)
+    // (in Comma's look its segmented track's, radius-lg, whatever shape is asked: Comma has no capsule track)
+    let comma = comma_look_set.untracked()
     let outer = fn() {
       match shape {
+        _ if comma => comma_group_corner
         .Rounded => small_corner
         ToggleGroupShape::Pill => h_now() / 2.0 + toggle_group_in
       }
     }
     let inner = fn() {
       match shape {
+        _ if comma => paint::concentric(comma_group_corner, toggle_group_in)
         .Rounded => paint::concentric(small_corner, toggle_group_in)
         ToggleGroupShape::Pill => h_now() / 2.0
       }

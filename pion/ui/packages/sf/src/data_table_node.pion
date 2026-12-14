@@ -380,7 +380,7 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
       outer.radius(.Is(look_corner(corner)), loc="src/controls/data_table_node.pion@ui").ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/data_table_node.pion@ui").clips(.Is(true), loc="src/controls/data_table_node.pion@ui") |> ignore
       if comma_made {
         outer
-        .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/data_table_node.pion@ui")
+        .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/data_table_node.pion@ui")
         .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/data_table_node.pion@ui")
         |> ignore
       }

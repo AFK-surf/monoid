@@ -36,6 +36,11 @@ fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
 /// Attaches theme-adaptive hover + press highlight and outer liquid glass pill press feedback (`bind_pill_press`)
 /// to a custom `action_box_node` inside `bar_pill_group_node` (such as the home workspace switcher capsule).
 pub fn bar_pill_key_press_node(v : view::View) -> Unit {
+  // (in Comma's look its group is a box round by its controls' corner (comma_group_round): the key's ground under the
+  // hand or a press concentric with it there, not the capsule it is in still.fail's look)
+  if comma_look_set.untracked() {
+    concentric_radius_node(v, fn() { comma_control_corner }, loc="src/controls/bar_pill_group_node.pion@ui")
+  }
   hover_ground_node(v, color=fn() {
     if v.press_shown() {
       bar_pill_press_ink(solid=v.glass_solid())
@@ -122,7 +127,7 @@ fn bar_pill_group_with(parent : view::View, body : (view::View) -> Unit, height?
 
   let comma_made = comma_look_set.untracked()
   let eff_solid = if comma_made { fn() { if comma_look() { theme().p.raised } else { solid() } } } else { solid }
-  let eff_edge = if comma_made { fn() { if comma_look() { (1.0, theme().p.line) } else { solid_edge() } } } else { solid_edge }
+  let eff_edge = if comma_made { fn() { if comma_look() { (comma_control_edge_w, theme().p.line) } else { solid_edge() } } } else { solid_edge }
   let eff_shadow = if comma_made { fn() { if comma_look() { comma_shadow_xs() } else { glass_control_shadow() } } } else { glass_control_shadow }
   glass::liquid_pill_group_node(loc=loc, parent, fn(g) {
     comma_group_round(g, height, pad)
