@@ -2,7 +2,7 @@ name: mq-cancel-stale
 
 on:
   workflow_run:
-    workflows: [pipeline, pion-station-main, pion-ui]
+    workflows: [pipeline, pion-station, pion-station-main, pion-ui]
     types: [completed]
   push:
     branches: [main]

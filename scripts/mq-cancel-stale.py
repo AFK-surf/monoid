@@ -10,7 +10,7 @@ Safety invariants (fail-safe):
   `mq-cancel-stale.yml` itself.
 - Only cancel a `merge_group` run when:
   (A) its `head_sha` matches a failed/timed-out triggering `merge_group` run
-      whose required gate job (`gate`, `pion-ui-gate`, or
+      whose required gate job (`gate`, `pion-ui-gate`, `pion-station-gate`, or
       `pion-station-main-gate`) itself completed with `failure`, `cancelled`,
       or `timed_out` (preventing non-gate jobs like `check-side-core` from
       cancelling healthy siblings), or
@@ -36,12 +36,14 @@ import urllib.request
 
 TARGET_WORKFLOWS = (
     "pipeline.yml",
+    "pion-station.yml",
     "pion-station-main.yml",
     "pion-ui.yml",
 )
 GATE_JOB_BY_WORKFLOW = {
     ".github/workflows/pipeline.yml": "gate",
     ".github/workflows/pion-ui.yml": "pion-ui-gate",
+    ".github/workflows/pion-station.yml": "pion-station-gate",
     ".github/workflows/pion-station-main.yml": "pion-station-main-gate",
 }
 SELF_WORKFLOW_PATH = ".github/workflows/mq-cancel-stale.yml"
