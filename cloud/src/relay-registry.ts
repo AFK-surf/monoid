@@ -12,7 +12,7 @@
 // measure each relay and pass over one that does not answer (client/core-ts mesh.ts), and the console shows one whose
 // counters stopped coming. Who may carry packets through a relay is not asked: they are end to end encrypted, and a
 // relay that asked the cloud would stop carrying them while the cloud is down.
-import type { ProbeLine } from "./probes";
+import type { HttpProbeLine, ProbeLine } from "./probes";
 import type { Listed, Relays } from "./relays";
 import { allRelayUrls, relayUrl, sameUrl } from "./relays";
 
@@ -48,10 +48,12 @@ export type RelayListed = Listed & { added_at: number; added_by: string; enrolle
 export type RelayTokenInput = { name?: unknown; url?: unknown; target?: unknown; move_to?: unknown };
 /** Per-relay row fields needed by quarantine reconciliation. */
 export type RelayQuarantineRow = { url: string; target: string | null; added_at: number; quarantined_at: number | null };
-/** Snapshot of load-sample freshness and latest reachability probes from RelayLoad. */
+/** Snapshot of load-sample freshness and latest reachability probes from RelayLoad. `httpProbes`: the latest `GET /ping`
+ * probes of relays that were silent or quarantined as they were probed (absent from a RelayLoad from before them). */
 export type RelayHealthSnapshot = {
   lastSampled: Record<string, number | null>;
   probes: Record<string, { at: number; lines: ProbeLine[] }>;
+  httpProbes?: Record<string, { at: number; lines: HttpProbeLine[] }>;
 };
 /** A quarantine state transition to apply to `relays`. */
 export type QuarantineChange = { url: string; quarantined_at: number | null };
@@ -60,12 +62,46 @@ export type QuarantineChange = { url: string; quarantined_at: number | null };
 export const isProbeReachable = (line: ProbeLine): boolean =>
   line.status === "finished" && line.rtt_avg !== undefined && (line.loss === undefined || line.loss < 100);
 
+/** Whether a probe's `GET /ping` got an answer that says the relay serves. A TCP or TLS timeout is no answer. */
+export const isHttpProbeReachable = (line: HttpProbeLine): boolean =>
+  line.status === "finished" && line.status_code !== undefined && line.status_code >= 200 && line.status_code < 400;
+
+/** Whether a probe's `GET /ping` failed for the relay's own sake: an answer other than 2xx/3xx, or a failure that is not
+ * the probe's (`internal`) or its DNS's (`resolver`). An offline probe, one still at it, or one finished without a
+ * status says nothing of the relay. */
+export const isHttpProbeFailed = (line: HttpProbeLine): boolean =>
+  (line.status === "finished" && line.status_code !== undefined && (line.status_code < 200 || line.status_code >= 400)) ||
+  (line.status === "failed" && line.failure_source !== "internal" && line.failure_source !== "resolver");
+
+/**
+ * The relays whose `/ping` the next probe round asks for (index.ts probeAndSay): those the policy below may quarantine
+ * or keep quarantined, i.e. quarantined ones and, past the grace period, ones whose counters stopped coming. A relay
+ * that reports costs no HTTP probe.
+ */
+export function relaysToProbeHttp(own: string, rows: RelayQuarantineRow[], lastSampled: Record<string, number | null>, now: number): string[] {
+  const ownNorm = sameUrl(own);
+  return rows
+    .filter((r) => r.target === null && sameUrl(r.url) !== ownNorm)
+    .filter((r) => {
+      if (r.quarantined_at !== null) return true;
+      const sampled = lastSampled[r.url] ?? null;
+      const sampleFresh = sampled !== null && now - sampled < QUARANTINE_SILENT_SEC;
+      return now - r.added_at >= QUARANTINE_GRACE_SEC && !sampleFresh;
+    })
+    .map((r) => r.url);
+}
+
 /**
  * Pure quarantine policy for official listed relays:
  * - Only long-term disconnected relays are quarantined: BOTH silent on load reporting (>= QUARANTINE_SILENT_SEC, after
- *   QUARANTINE_GRACE_SEC from added_at) AND 100% unreachable across all fresh probe lines.
+ *   QUARANTINE_GRACE_SEC from added_at) AND unreachable by probes.
+ * - Reachable by probes: a fresh `GET /ping` probe (httpProbes, newer than the relay's last load sample) that settles it
+ *   decides alone: any probe answered 2xx/3xx is reachable, every probe failed for the relay's sake (isHttpProbeFailed)
+ *   is dead, anything else leaves it to TCP. A TCP handshake does not, as a SYN proxy answers some of them for a
+ *   relay that serves nothing (so TCP alone would quarantine it one round and lift it the next). Without one, any TCP
+ *   probe line that got a handshake through.
  * - Relays with regional packet loss or active traffic elsewhere (fresh load samples OR any reachable probe line) are NEVER quarantined.
- * - A quarantined relay recovers immediately on fresh load samples OR any reachable probe line.
+ * - A quarantined relay recovers immediately on fresh load samples OR on being reachable by probes.
  * - Fail-open safety floor: never quarantine every non-own listed relay simultaneously.
  */
 export function evaluateRelayQuarantine(
@@ -86,12 +122,21 @@ export function evaluateRelayQuarantine(
     const probeFresh = probe !== undefined && now - probe.at <= QUARANTINE_PROBE_MAX_AGE_SEC && probe.lines.length > 0;
     const probeAnyReachable = probeFresh && probe.lines.some(isProbeReachable);
     const probeAllDead = probeFresh && !probeAnyReachable;
+    // (one from before the relay's last sample is not what it is now: it reported since)
+    const httpProbe = health.httpProbes?.[r.url];
+    const httpProbeFresh =
+      httpProbe !== undefined && now - httpProbe.at <= QUARANTINE_PROBE_MAX_AGE_SEC && httpProbe.lines.length > 0 && (sampled === null || httpProbe.at >= sampled);
+    const httpAnyReachable = httpProbeFresh && httpProbe.lines.some(isHttpProbeReachable);
+    const httpAllFailed = httpProbeFresh && !httpAnyReachable && httpProbe.lines.every(isHttpProbeFailed);
+    const httpConclusive = httpAnyReachable || httpAllFailed;
+    const reachable = httpConclusive ? httpAnyReachable : probeAnyReachable;
+    const dead = httpConclusive ? httpAllFailed : probeAllDead;
 
     if (r.quarantined_at !== null) {
-      want.set(r.url, !(sampleFresh || probeAnyReachable));
+      want.set(r.url, !(sampleFresh || reachable));
     } else {
       const pastGrace = now - r.added_at >= QUARANTINE_GRACE_SEC;
-      want.set(r.url, pastGrace && !sampleFresh && probeAllDead);
+      want.set(r.url, pastGrace && !sampleFresh && dead);
     }
   }
 
