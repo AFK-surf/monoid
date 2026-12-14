@@ -193,6 +193,33 @@ let comma_tail_vh : Double = 14.0
 let comma_tail_d : String = "M21.8078 0C20.0078 1 19.7594 6.40089 23.4997 12.4998C24.2565 13.7338 23.6023 13.9471 21.4402 13.7338C13.9997 12.9998 9.00268 3.99981 0 3.99981C0.00810194 3.99979 13.0078 0.499757 13.0078 0.499757C15.5075 1.01693 21.8078 0 21.8078 0Z"
 
 ///|
+/// The tail's outline (comma_tail_d, scaled into its comma_tail_w × comma_tail_h box) at `pixel_scale`: worked out once a
+/// scale, never again each time its shapes are drawn (one static path, the same at every frame of a flight).
+// moved to 00_init_order.pion: comma_tail_kept
+fn comma_tail_outlines_for(pixel_scale : Double) -> Array[(Array[Double], Bool)] {
+  let (at, kept) = comma_tail_kept.v
+  if at == pixel_scale && kept.length() > 0 {
+    return kept
+  }
+  let sx = comma_tail_w / comma_tail_vw
+  let sy = comma_tail_h / comma_tail_vh
+  let outlines : Array[(Array[Double], Bool)] = []
+  for sub in pixels::svg_path(comma_tail_d, sy * pixel_scale) {
+    let (pts, closed) = sub
+    let out : Array[Double] = []
+    let mut j = 0
+    while j + 1 < pts.length() {
+      out.push(pts[j] * sx)
+      out.push(pts[j + 1] * sy)
+      j += 2
+    }
+    outlines.push((out, closed))
+  }
+  comma_tail_kept.v = (pixel_scale, outlines)
+  outlines
+}
+
+///|
 /// Comma's outgoing chat bubble tail (`comma_ui::bubble_tail_node`, `chat_message_tail`): sits 8 pt in from the
 /// bubble's right edge and hangs 7 pt under its bottom corner, painted in the bubble's live fill colour.
 fn comma_bubble_tail_node(bubble : view::View, shown : () -> Bool, ground : () -> Int64, curve? : () -> (Double, Double), scale? : () -> Double) -> Unit {
@@ -215,21 +242,7 @@ fn comma_bubble_tail_node(bubble : view::View, shown : () -> Bool, ground : () -
       if !shown() {
         return []
       }
-      let sx = comma_tail_w / comma_tail_vw
-      let sy = comma_tail_h / comma_tail_vh
-      let outlines : Array[(Array[Double], Bool)] = []
-      for sub in pixels::svg_path(comma_tail_d, sy * t.pixel_scale()) {
-        let (pts, closed) = sub
-        let out : Array[Double] = []
-        let mut j = 0
-        while j + 1 < pts.length() {
-          out.push(pts[j] * sx)
-          out.push(pts[j + 1] * sy)
-          j += 2
-        }
-        outlines.push((out, closed))
-      }
-      [paint::shape_of(outlines, fill=ground())]
+      [paint::shape_of(comma_tail_outlines_for(t.pixel_scale()), fill=ground())]
     }), loc="src/sfpages/message_words_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -320,6 +333,13 @@ let comma_send_color_swap_ms : Double = 120.0
 let comma_send_pos_delay_ms : Double = 20.0
 let comma_send_y_lag_ms : Double = 55.0
 let comma_send_arc_bow : Double = 0.24
+
+///|
+/// What is said beside one's own bubble in Comma UI (its time, 正在发送, 等待智能体接收): how far left of the bubble it
+/// ends, and the room the column must leave at the left of its widest bubble for it to be said there (the longest of
+/// them, an English "Waiting for agent…" with its spinner, and that gap).
+let comma_side_time_gap : Double = 8.0
+let comma_side_time_room : Double = 160.0
 
 fn comma_send_width_at(t_ms : Double, distance : Double) -> Double {
   comma_channel_at(0.32, 0.88, 2.8, 0.0, comma_send_w_end_ms, 0.0, distance, t_ms)
@@ -499,9 +519,14 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     let comma_bubble_max_w = fn() { Some(sf::dmin(500.0, mine_most_of((here.width)()))) }
     // (Comma outgoing bubble flight: damped spring morph from the composer shell — width, curved J-path position,
     // height, staged shrink-then-expand scale around right-bottom, 0..150 ms material crossfade, 120 ms text color
-    // swap, and right-bottom anchored shape & radius morph. Allocated ONLY when a plain-text Comma bubble launches.)
+    // swap, and right-bottom anchored shape & radius morph. All of it drawn (the bubble's own ground drawn off where it
+    // is laid out, View::ground_drawn; its words' and tail's offset and scale), none of it laid out: laid out once at
+    // its rest, what a frame of the flight changes is never measured or laid out again (the user, 2026-12-14: 「comma
+    // 风格 ui 发消息动效会卡顿」, each frame laying the chat out again). Allocated ONLY when a plain-text Comma bubble
+    // launches.)
     let comma_fly_geom : signals::Signal[Option[CommaBubbleFlyGeom]] = signals::signal_ref(Option::None)
     let comma_fly_active = comma_bubble && !embedded_at_start && flies_from is Some(_)
+    let comma_fly_start_at = b.cause_at() + flies_delay
     let comma_fly_t_ms = fn() -> Double {
       if !b.flying_now() {
         comma_send_duration_ms
@@ -515,18 +540,25 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         }
       }
     }
+    // (how far the crossfade from the composer's material to the bubble's has come, 0 to 1: the clock followed for
+    // its first comma_send_material_ms alone, so what reads it (its ground's colour, its edge, its tail's colour) is
+    // worked out again only then, not for the rest of the flight)
+    let comma_fly_material_u = fn() -> Double {
+      if !b.flying_now() {
+        return 1.0
+      }
+      match comma_fly_geom.get() {
+        Some(g) => {
+          let now = b.drawn_while(fn(t) { t < g.start_at + comma_send_material_ms })
+          sf::dclamp((now - g.start_at) / comma_send_material_ms, 0.0, 1.0)
+        }
+        Option::None => 0.0
+      }
+    }
     let comma_fly_bg = fn() -> Int64 {
       let target = comma_bubble_ground()
-      if !b.flying_now() {
-        target
-      } else {
-        let u = sf::dclamp(comma_fly_t_ms() / comma_send_material_ms, 0.0, 1.0)
-        if u >= 1.0 {
-          target
-        } else {
-          sf::mix(target, u, sf::theme().p.raised)
-        }
-      }
+      let u = comma_fly_material_u()
+      if u >= 1.0 { target } else { sf::mix(target, u, sf::theme().p.raised) }
     }
     // (its curved way and its staged scale about its bottom-right, drawn by what it holds: a flying node's own offset
     // and scale are not drawn, View::flies_in draws it where its flight has it)
@@ -540,13 +572,45 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       }
     }
     let comma_fly_scale = fn() -> Double { if !b.flying_now() { 1.0 } else { comma_send_bubble_scale_at(comma_fly_t_ms()) } }
-    let comma_fly_text_on_primary = fn() -> Bool {
+    // (its ground as the flight draws it: the composer's shell at its start, anchored at the bubble's bottom-right,
+    // grown to the bubble on the width and height springs, rounded from the shell's corner to its own, scaled about
+    // that corner and carried on the curve; worked out of the size it is laid out at now, so it comes to rest exactly
+    // as laid out even where that changed on the way (ground_as_laid at its end))
+    let comma_fly_ground_drawn = fn() -> view::GroundShape {
       if !b.flying_now() {
-        true
-      } else {
-        comma_fly_t_ms() >= comma_send_color_swap_ms
+        return view::ground_as_laid
+      }
+      match comma_fly_geom.get() {
+        Some(g) => {
+          let t = comma_fly_t_ms()
+          if t >= comma_send_duration_ms {
+            return view::ground_as_laid
+          }
+          let (_, _, lw, lh) = b.placed_now()
+          let live_w = if lw > 0.0 { lw } else { g.tw }
+          let live_h = if lh > 0.0 { lh } else { g.th }
+          let wp = comma_send_width_at(t, g.tw - g.sw)
+          let hp = comma_send_height_at(t, g.fly_dx, g.fly_dy)
+          let pw = sf::dmax(1.0, live_w + (g.sw - g.tw) * (1.0 - wp))
+          let ph = sf::dmax(1.0, live_h + (g.sh - g.th) * (1.0 - hp))
+          let sc = comma_fly_scale()
+          let (cx, cy) = comma_fly_curve()
+          let dw = pw * sc - live_w
+          let dh = ph * sc - live_h
+          let rp = sf::dclamp(sf::dmin(wp, hp), 0.0, 1.0)
+          let r = sf::dmin(g.sr + (20.0 - g.sr) * rp, sf::dmin(pw / 2.0, ph / 2.0)) * sc
+          view::GroundShape::{ dx: -dw + cx, dy: -dh + cy, dw, dh, corners: Some((r, r, r, r)) }
+        }
+        Option::None => view::ground_as_laid
       }
     }
+    // (its words' ink turned to the bubble's once, comma_send_color_swap_ms into the flight: a moment of the timeline,
+    // never the frame clock, so its words are set again once, not at every frame of the flight)
+    let comma_text_swapped = signals::signal(false)
+    if comma_fly_active {
+      b.at_moment(comma_fly_start_at + comma_send_color_swap_ms, fn() { comma_text_swapped.set(true) }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+    }
+    let comma_fly_text_on_primary = fn() -> Bool { !b.flying_now() || comma_text_swapped.get() }
     if !embedded_at_start {
       if comma_bubble {
         b
@@ -556,80 +620,21 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         .radius(.Is(20.0), loc="src/sfpages/message_words_node.pion@stillfail")
         |> ignore
         if comma_fly_active {
+          // (its own ground none while it flies: a flying node's look is the flight's to draw, set out from where it
+          // set out and coming to its own on the way (View::flies_in), not this crossfade's; drawn instead by a box
+          // over all of it, laid out once with it, its ground drawn as the flight has it (ground_drawn), nothing of it
+          // drawn once it has landed, where its own ground is)
           b.ground(.By(fn() { if b.flying_now() { 0L } else { comma_bubble_ground() } }), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
           b.box(fn(bg) {
             bg
             .over(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail")
             .points(.Is(false))
-            .hides(.By(fn() { !b.flying_now() }), loc="src/sfpages/message_words_node.pion@stillfail")
-            .width(.By(fn() {
-              if !b.flying_now() {
-                return Option::None
-              }
-              match comma_fly_geom.get() {
-                Some(g) => {
-                  let wp = comma_send_width_at(comma_fly_t_ms(), g.tw - g.sw)
-                  Some(sf::dmax(1.0, g.sw + (g.tw - g.sw) * wp))
-                }
-                Option::None => Option::None
-              }
-            }), loc="src/sfpages/message_words_node.pion@stillfail")
-            .height(.By(fn() {
-              if !b.flying_now() {
-                return Option::None
-              }
-              match comma_fly_geom.get() {
-                Some(g) => {
-                  let hp = comma_send_height_at(comma_fly_t_ms(), g.fly_dx, g.fly_dy)
-                  Some(sf::dmax(1.0, g.sh + (g.th - g.sh) * hp))
-                }
-                Option::None => Option::None
-              }
-            }), loc="src/sfpages/message_words_node.pion@stillfail")
-            .offset(.By(fn() {
-              if !b.flying_now() {
-                return (0.0, 0.0)
-              }
-              match comma_fly_geom.get() {
-                Some(g) => {
-                  let t = comma_fly_t_ms()
-                  let wp = comma_send_width_at(t, g.tw - g.sw)
-                  let hp = comma_send_height_at(t, g.fly_dx, g.fly_dy)
-                  let pw = sf::dmax(1.0, g.sw + (g.tw - g.sw) * wp)
-                  let ph = sf::dmax(1.0, g.sh + (g.th - g.sh) * hp)
-                  let (cx, cy) = comma_fly_curve()
-                  (g.tw - pw + cx, g.th - ph + cy)
-                }
-                Option::None => (0.0, 0.0)
-              }
-            }), loc="src/sfpages/message_words_node.pion@stillfail")
-            .scale(.By(comma_fly_scale), about=.At(1.0, 1.0), loc="src/sfpages/message_words_node.pion@stillfail")
-            .radius(.By(fn() {
-              if !b.flying_now() {
-                return 20.0
-              }
-              match comma_fly_geom.get() {
-                Some(g) => {
-                  let t = comma_fly_t_ms()
-                  let wp = comma_send_width_at(t, g.tw - g.sw)
-                  let hp = comma_send_height_at(t, g.fly_dx, g.fly_dy)
-                  let pw = sf::dmax(1.0, g.sw + (g.tw - g.sw) * wp)
-                  let ph = sf::dmax(1.0, g.sh + (g.th - g.sh) * hp)
-                  let rp = sf::dclamp(sf::dmin(wp, hp), 0.0, 1.0)
-                  sf::dmin(g.sr + (20.0 - g.sr) * rp, sf::dmin(pw / 2.0, ph / 2.0))
-                }
-                Option::None => 20.0
-              }
-            }), loc="src/sfpages/message_words_node.pion@stillfail")
-            .ground(.By(comma_fly_bg), loc="src/sfpages/message_words_node.pion@stillfail")
+            .ground(.By(fn() { if b.flying_now() { comma_fly_bg() } else { 0L } }), loc="src/sfpages/message_words_node.pion@stillfail")
             .edge(.By(fn() {
-              if !b.flying_now() {
-                (0.0, 0L)
-              } else {
-                let u = sf::dclamp(comma_fly_t_ms() / comma_send_material_ms, 0.0, 1.0)
-                if u >= 1.0 { (0.0, 0L) } else { (1.0, sf::alpha(sf::theme().p.line, 1.0 - u)) }
-              }
+              let u = comma_fly_material_u()
+              if u >= 1.0 { (0.0, 0L) } else { (1.0, sf::alpha(sf::theme().p.line, 1.0 - u)) }
             }), loc="src/sfpages/message_words_node.pion@stillfail")
+            .ground_drawn(.By(comma_fly_ground_drawn), loc="src/sfpages/message_words_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/message_words_node.pion@stillfail")
           |> ignore
@@ -646,7 +651,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       match flies_from {
         Some((x, y)) => {
           if comma_bubble {
-            let start_at = b.cause_at() + flies_delay
+            let start_at = comma_fly_start_at
             let end_at = start_at + comma_send_duration_ms
             fly.flies_in(b, sent_words_part, fn(to) {
               let (sx, raw_sy, sw, raw_sh) = match flies_box {
@@ -684,7 +689,10 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               // the rise every part shares)
               fly.stack_note(sent_words_part, to.1, fn(t) { (to.3 - 10.0) * (1.0 - comma_send_bubble_scale_at(t)) })
               Some((to.0 + dx, to.1 + dy, to.2, to.3))
-            }, up_late=0.0, bare_from=false, particle=false)
+              // (bare as it sets out, the composer's shell drawn by the crossfade's box: the look a flight sets out
+              // with is the bubble's own otherwise, faded out on the way under the crossfade's, a second bubble round
+              // its words)
+            }, up_late=0.0, bare_from=true, particle=false)
           } else {
             let cut_from = fn(to : (Double, Double, Double, Double)) {
               match words_room {
@@ -1155,7 +1163,22 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       let has_comma_side_time = sf::comma_look_now()
-      let comma_side_time = fn() { has_comma_side_time && sf::comma_look() && m().text != "" }
+      // (whether the column leaves room at the left of its widest bubble for what is said beside it (等待智能体接收 with
+      // its spinner, 正在发送, its time): a wide one's does, by the widest bubble the column takes, not this one's, so a
+      // bubble growing never moves it from one place to the other; a phone's does not, and there all of it is said
+      // under the bubble as the default look says it, never drawn off the screen's left or over the bubble)
+      let comma_side_fits = fn() {
+        let pane = (here.width)()
+        pane - 2.0 * row_side(pane) - sf::dmin(500.0, mine_most_of(pane)) >= comma_side_time_room
+      }
+      let comma_side_time = fn() { has_comma_side_time && sf::comma_look() && m().text != "" && comma_side_fits() }
+      // (on its way and nothing more to say of it than 正在发送: no hold, no wait of its own, no upload going)
+      let plain_sending = fn() {
+        match out() {
+          Some(o) => !o.held && o.waits == "" && o.progress is Option::None
+          Option::None => false
+        }
+      }
       col.show(fn() { m().text != "" }, fn(b) {
         let make_bubble = fn(into : view::View) {
           // (what is read in it starts here, its bubble's words: View::read_from)
@@ -1167,62 +1190,80 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           mine_bubble_node(into, src, here, m, fn() { if said() { found() } else { [] } }, fn() { if said() { found_at() } else { Option::None } }, lit=fn() { if said() { lit() } else { ("", 0L) } }, cards=(here.tips, fn(l) { if said() { cards(l) } else { Option::None } }), tail=fn() { !is_followed() }, embed_quote=embed_quote, embed_file=embed_file, embed_upload=embed_upload, out=out, files_place=files_place, file_by=file_by, file_at=fn() { at() + "/f" }, quote_shared_id=collections::arr_get(quote_ids, 0).unwrap_or(""), flies_of=flies_of, lead_view=lead_view, flies_from=if into.cause_at() == made_at { flies_from } else { Option::None }, flies_box=if into.cause_at() == made_at { flies_box } else { Option::None }, flies_delay=flies_delay, words_room=if into.cause_at() == made_at { words_room } else { Option::None }, fly=fly, has_parts=has_parts)
         }
         if has_comma_side_time {
-          // (Comma UI: user message timestamp sits on the left of the bubble and appears only on bubble hover)
-          b.row(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/message_words_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+          // (Comma UI: user message timestamp sits on the left of the bubble and appears only on bubble hover. Laid over
+          // the row, at the left of a point of no size before the bubble, never in its flow: what it says (刚刚, 正在发送,
+          // 1 分钟前) changing never takes room from the bubble, which would narrow it, move it and set its words on
+          // another line, the whole list moving with it (the user, 2026-12-14: 「到位置后会闪」「有时候是宽度闪有时候是位置
+          // 闪」「有时候全屏闪」))
+          b.row(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
           let bubble_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
           let time_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-          b.box(fn(t_wrap) {
-            time_box_ref.v = Some(t_wrap)
-            t_wrap
+          b.box(fn(anchor) {
+            anchor
+            .width(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+            .height(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfpages/message_words_node.pion@stillfail")
-            .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-            .alpha(.By(fn() {
-              if !sf::comma_look() {
-                return 0.0
-              }
-              let u = under()
-              let side_sending = u == MineSending && (match out() {
-                Some(o) => !o.held && o.waits == "" && o.progress is Option::None
-                Option::None => false
-              })
-              if u != MineTime && !side_sending {
-                return 0.0
-              }
-              let flying_now = match lead_view.get() {
-                Some(lv) => lv.flying_now()
-                Option::None => false
-              }
-              if flying_now {
-                return 0.0
-              }
-              if side_sending {
-                return if late() { 1.0 } else { 0.0 }
-              }
-              if sf::more_held() {
-                return 1.0
-              }
-              let on_bubble = match bubble_box_ref.v {
-                Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
-                _ => false
-              }
-              let on_time = match time_box_ref.v {
-                Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
-                _ => false
-              }
-              if on_bubble || on_time { 1.0 } else { 0.0 }
-            }), loc="src/sfpages/message_words_node.pion@stillfail")
             |> ignore
-            t_wrap.pick(at_once=true, fn() { under() == MineSending }, fn(p, is_sending) {
-              if is_sending {
-                sf::words_node(p, fn() { sf::t("web-main.chat.sending") }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-              } else {
-                message_time_node(p, here.tips, fn() {
-                  match out() {
-                    Some(o) => o.time
-                    Option::None => m().time
+            anchor.box(fn(t_wrap) {
+              time_box_ref.v = Some(t_wrap)
+              t_wrap
+              .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+              .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+              .alpha(.By(fn() {
+                if !comma_side_time() {
+                  return 0.0
+                }
+                let flying_now = match lead_view.get() {
+                  Some(lv) => lv.flying_now()
+                  Option::None => false
+                }
+                if flying_now {
+                  return 0.0
+                }
+                match under() {
+                  // (its agents yet to take it: said all the while, as it is under it in the default look)
+                  MineWaiting => 1.0
+                  MineSending => if plain_sending() && late() { 1.0 } else { 0.0 }
+                  MineTime => {
+                    if sf::more_held() {
+                      return 1.0
+                    }
+                    let on_bubble = match bubble_box_ref.v {
+                      Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
+                      _ => false
+                    }
+                    let on_time = match time_box_ref.v {
+                      Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
+                      _ => false
+                    }
+                    if on_bubble || on_time { 1.0 } else { 0.0 }
                   }
-                })
-              }
+                  _ => 0.0
+                }
+              }), loc="src/sfpages/message_words_node.pion@stillfail")
+              |> ignore
+              // (one of the three at a time: its agents yet to take it, on its way, its time)
+              t_wrap.pick(at_once=true, fn() {
+                match under() {
+                  MineWaiting => 1
+                  MineSending => 2
+                  _ => 0
+                }
+              }, fn(p, said_now) {
+                if said_now == 1 {
+                  agent_waiting_node(p) |> ignore
+                } else if said_now == 2 {
+                  sf::words_node(p, fn() { sf::t("web-main.chat.sending") }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+                } else {
+                  message_time_node(p, here.tips, fn() {
+                    match out() {
+                      Some(o) => o.time
+                      Option::None => m().time
+                    }
+                  })
+                }
+              }, loc="src/sfpages/message_words_node.pion@stillfail")
+              |> ignore
             }, loc="src/sfpages/message_words_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -1243,19 +1284,13 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // leaves: what it showed fading where it is, what it shows now seen once its place holds it whole, its place
       // making its way between, no words of either cut by it (msg_part_leave_ms))
       let lone = fn() {
+        // (said beside its bubble where the column has the room: its time, its agents yet to take it, 正在发送 with
+        // nothing more to say; what more there is to say of it (a hold, a wait, an upload, what did not go) under it)
         if comma_side_time() {
-          let u = under()
-          if u == MineTime {
-            return false
-          }
-          if u == MineSending {
-            let needs_under = match out() {
-              Some(o) => o.held || o.waits != "" || o.progress is Some(_)
-              Option::None => false
-            }
-            if !needs_under {
-              return false
-            }
+          match under() {
+            MineTime | MineWaiting => return false
+            MineSending if plain_sending() => return false
+            _ => ()
           }
         }
         match out() {
@@ -1615,7 +1650,7 @@ fn sent_lead(words : Bool, parts : Array[String], quotes : Array[Bool]) -> Strin
 fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], up_late? : Double, bare_from? : Bool, in_list? : Bool, cut_from? : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], container? : Bool, particle? : Bool) -> Unit {
   let comma_on = sf::comma_look_now()
   let up_late = if comma_on { 0.0 } else { match up_late { Some(x) => x, None => sent_up_late } }
-  let bare_from = if comma_on { false } else { match bare_from { Some(x) => x, None => false } }
+  let bare_from = match bare_from { Some(x) => x, None => false }
   let in_list = match in_list { Some(x) => x, None => false }
   let container = match container { Some(x) => x, None => false }
   let particle = if comma_on { false } else { match particle { Some(x) => x, None => false } }

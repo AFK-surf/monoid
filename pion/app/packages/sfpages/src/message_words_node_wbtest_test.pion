@@ -1041,7 +1041,8 @@ test "comma look: under-bubble status row clears the hanging tail only when the 
     }
   }
   let measure_waiting = fn(comma : Bool) -> Double {
-    let t = said_new(760.0, fn(v, src, here) {
+    // (a phone's column: no room beside the bubble, its agents yet to take it said under it)
+    let t = said_new(390.0, platform=2, fn(v, src, here) {
       sf::set_comma_look(comma)
       mine_said_node(v, src, here, fn() { "m:wait" }, fn() { 0.0 }, fn() { 0.0 }, fn() { said_msg(mine=true, waiting=true) })
       |> ignore
@@ -1163,5 +1164,113 @@ test "comma look: a sent part's curved way never dips back past where it set out
     }
     last = risen
     t = t + 1000.0 / 120.0
+  }
+}
+
+///|
+/// The Comma bubble drawn in `t` (its primary ground).
+fn comma_side_bubble(t : ui::Tester) -> (Double, Double, Double, Double) {
+  let primary = sf::theme().p.primary
+  match collections::arr_search_by(t.drawn_rects(), fn(r) { r.4 == primary }) {
+    Some(i) => {
+      let r = t.drawn_rects()[i]
+      (r.0, r.1, r.2, r.3)
+    }
+    Option::None => {
+      sf::set_comma_look(false)
+      panic("expected primary Comma bubble rect")
+    }
+  }
+}
+
+///|
+/// Where `words` are drawn and how opaque, if they are.
+fn comma_side_words(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double, Double)] {
+  // (the most opaque of them: one said beside the bubble is still made, unseen, where it is said under it)
+  let mut best : Option[(Double, Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0 == words {
+      match best {
+        Some(b) if b.4 >= w.5 => ()
+        _ => best = Some((w.1, w.2, w.3, w.4, w.5))
+      }
+    }
+  }
+  best
+}
+
+///|
+test "comma look: its agents yet to take it said beside a wide column's bubble, under a phone's, never narrowing it" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  for long in [false, true] {
+    // (a wide column: beside the bubble, at its left, as tall as it goes, the bubble as wide as with its time alone)
+    let state = signals::signal(true)
+    let t = said_new(760.0, fn(v, src, here) {
+      sf::set_comma_look(true)
+      mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true, long=long, waiting=state.get()) })
+      |> ignore
+    })
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    match comma_side_words(t, waiting) {
+      Some((x, y, w, h, a)) =>
+      if !(a > 0.99 && x + w <= b.0 + 0.5 && x >= 0.0 && y < b.1 + b.3 && y + h > b.1) {
+        sf::set_comma_look(false)
+        panic("long \{long}: waiting not beside the bubble: \{x},\{y} \{w}x\{h} a=\{a}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+      }
+      Option::None => {
+        sf::set_comma_look(false)
+        panic("long \{long}: waiting not drawn")
+      }
+    }
+    // (the long one's words are white on Comma's primary, under the audit's 4.5:1 whatever is beside them: its
+    // short one's held)
+    let faults = if long { [] } else { said_audit(t, 0) }
+    if !faults.is_empty() {
+      sf::set_comma_look(false)
+      panic("long \{long}: " + faults.join(" | "))
+    }
+    // (taken: its time in its place, shown under a pointer alone; the bubble neither wider nor narrower)
+    state.set(false)
+    t.run_for(ui::move_most_ms)
+    let b2 = comma_side_bubble(t)
+    let still = match comma_side_words(t, waiting) {
+      Some(w) => w.4 > 0.01
+      Option::None => false
+    }
+    let time_seen = match comma_side_words(t, "2 分钟前") {
+      Some(w) => w.4 > 0.01
+      Option::None => false
+    }
+    if still || time_seen || b2.2 != b.2 || b2.0 != b.0 || b2.3 != b.3 {
+      sf::set_comma_look(false)
+      panic("long \{long}: taken, the bubble went \{b.0},\{b.2}x\{b.3} to \{b2.0},\{b2.2}x\{b2.3}, waiting still \{still}, time seen \{time_seen}")
+    }
+    sf::set_comma_look(false)
+  }
+  // (a phone's column, 390 and 320 wide: under the bubble, on the screen, its time too)
+  for w in [390.0, 320.0] {
+    for long in [false, true] {
+      let t = said_new(w, platform=2, fn(v, src, here) {
+        sf::set_comma_look(true)
+        mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true, long=long, waiting=true) })
+        |> ignore
+      })
+      t.run_for(ui::move_most_ms)
+      let b = comma_side_bubble(t)
+      match comma_side_words(t, waiting) {
+        Some((x, y, _, _, a)) =>
+        if !(a > 0.99 && x >= 0.0 && y >= b.1 + b.3) {
+          sf::set_comma_look(false)
+          panic("\{w} wide, long \{long}: waiting not under the bubble: \{x},\{y} a=\{a}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+        Option::None => {
+          sf::set_comma_look(false)
+          panic("\{w} wide, long \{long}: waiting not drawn")
+        }
+      }
+      sf::set_comma_look(false)
+    }
   }
 }
