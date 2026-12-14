@@ -269,10 +269,18 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
               }
             }
             let lit = fn() { !is_front() && (on_item() || on_shut()) }
+            // (another tab dragged over this one: it takes no hand, its slot nor its ×, as its item takes none; the
+            // list's rows' way (ListReorder's))
+            let other_dragged = fn() {
+              match drag_tab.get() {
+                Some(k) => k != key
+                Option::None => false
+              }
+            }
             let show_x = fn() {
               if is_front() {
                 true
-              } else if more_held() {
+              } else if more_held() || other_dragged() {
                 false
               } else {
                 slot_w_rest() >= tab_strip_narrow_x_w &&
@@ -282,7 +290,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
 
             // Leaving slot releases hits on frame 1 so rapid × clicks never get swallowed
             slot
-            .presses(.By(fn() { !slot.leaving() }))
+            .presses(.By(fn() { !slot.leaving() && !other_dragged() }))
             .shrink(.Is(0.0), loc="src/controls/tab_strip_node.pion@ui")
             .width(.By(fn() { Some(slot_w_at(slot)) }), loc="src/controls/tab_strip_node.pion@ui")
             .offset(.By(fn() {
@@ -485,7 +493,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
                   s.close()
                 }
               }, size=tab_strip_close_side, icon_size=tab_strip_close_icon, loc="src/controls/tab_strip_node.pion@ui")
-              x.focusable(.Is(false)).shrink(.Is(0.0), loc="src/controls/tab_strip_node.pion@ui") |> ignore
+              x.focusable(.Is(false)).shrink(.Is(0.0), loc="src/controls/tab_strip_node.pion@ui").presses(.By(fn() { !other_dragged() })) |> ignore
               shut.v = Some(x)
               x.owns(fn() { shut.v = Option::None }) |> ignore
             }, loc="src/controls/tab_strip_node.pion@ui")

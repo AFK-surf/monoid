@@ -1121,7 +1121,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       let inset = if flush { 0.0 } else { pad }
       card
       .padding(.Is((inset, inset, inset, inset)), loc="src/controls/page_node.pion@ui")
-      .radius(.Is(look_corner(corner)), loc="src/controls/page_node.pion@ui")
+      .radius(.Is(page_list_corner(card, corner)), loc="src/controls/page_node.pion@ui")
       .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui")
       .clips(.Is(true), loc="src/controls/page_node.pion@ui")
       .lends(on_card_lent, true)
@@ -1132,7 +1132,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
         .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
-      corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
+      corner_card_node(card, fn() { page_list_corner(card, corner) }, inset=fn() { pad })
       settings_rows_rule_node(card, inset)
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
@@ -1372,9 +1372,9 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let corner = if list_row_flush(parent) {
     0.0
   } else if in_panel is Option::None {
-    if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { look_concentric(group_corner, list_pad) }
+    if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { paint::concentric(page_list_corner(parent, group_corner), list_pad) }
   } else if at.small {
-    small_panel_inner(r_menu)
+    menu_item_corner()
   } else {
     panel_row_corner(at, out)
   }

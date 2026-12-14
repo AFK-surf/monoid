@@ -240,8 +240,10 @@ pub fn card_select_node(parent : view::View, title : () -> String, value : () ->
 ///|
 /// A hairline between two rows of a narrow group's card (rule_w, rule_color), as far in as the rows' words.
 pub fn card_rule_node(parent : view::View, loc~ : String = "") -> Unit {
-  // (none on a card that draws one between each two of its rows itself: settings_rows_rule_node's, in Comma's look)
-  if parent.lent(rows_ruled_lent) is Some(true) {
+  // (none on a card that draws one between each two of its rows itself: settings_rows_rule_node's, or a grouped list's
+  // card drawn as Comma's whose pieces and rows draw their own (card_piece_node's flush card, list_row_rule_node), in
+  // Comma's look)
+  if parent.lent(rows_ruled_lent) is Some(true) || list_row_flush(parent) {
     return
   }
   parent.box(made_for=loc, fn(l) {

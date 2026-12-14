@@ -83,7 +83,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       let corner = if list_row_flush(parent) {
         0.0
       } else if at.small {
-        small_panel_inner(r_menu)
+        menu_item_corner()
       } else if narrow {
         // (a page's row across it square; in a panel, round where it stands in from its sides: panel_row_corner)
         // (on a card, concentric with the card's corner as it is drawn: look_concentric, in Comma's look the step of its

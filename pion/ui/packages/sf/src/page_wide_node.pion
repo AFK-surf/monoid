@@ -629,9 +629,9 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         k
         .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/controls/page_wide_node.pion@ui")
         .gap(.Is(page_card_gap), loc="src/controls/page_wide_node.pion@ui")
-        .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/page_wide_node.pion@ui")
+        .radius(.By(page_card_corner), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
-        corner_card_node(k, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
+        corner_card_node(k, page_card_corner, inset=fn() { card_pad })
       } else if flush {
         // (in Comma's look its settings card: its rows across all of it, one against the next, a hairline between each
         // and the next (list_row_rule_node), the card's corners cutting the first and the last, a hairline round it and
@@ -639,7 +639,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         let (_, corner) = list_card_in(k)
         k
         .gap(.Is(0.0), loc="src/controls/page_wide_node.pion@ui")
-        .radius(.Is(look_corner(corner)), loc="src/controls/page_wide_node.pion@ui")
+        .radius(.Is(page_list_corner(k, corner)), loc="src/controls/page_wide_node.pion@ui")
         .clips(.Is(true), loc="src/controls/page_wide_node.pion@ui")
         .edge(.By(fn() { (comma_surface_edge_w, theme().p.line) }), loc="src/controls/page_wide_node.pion@ui")
         .lends(flush_list_lent, true)
@@ -649,9 +649,9 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         let (pad, corner) = list_card_in(k)
         // (in a panel's card its words 24 in from its edges, over and under too: desk_list_pane)
         let ends = if in_pane_node(k) { card_pad - wide_row_over } else { pad }
-        k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(look_corner(corner)), loc="src/controls/page_wide_node.pion@ui")
+        k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(page_list_corner(k, corner)), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
-        corner_card_node(k, fn() { look_corner(corner) }, inset=fn() { pad })
+        corner_card_node(k, fn() { page_list_corner(k, corner) }, inset=fn() { pad })
       }
       let comma_made = comma_look_set.untracked()
       k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_wide_node.pion@ui").lends(part_at, PartAt::{ ..at, list: !card, card: card }) |> ignore
@@ -748,7 +748,7 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
       .padding(.Is((side, wide_row_over, side, wide_row_over)), loc="src/controls/page_wide_node.pion@ui")
       .radius(.By(fn() {
         if pin.small {
-          small_panel_inner(r_menu)
+          menu_item_corner()
         } else if at.list {
           if (in_pane_node(r) && !goes) || reach { 0.0 } else { list_row_corner(r) }
         } else {
@@ -1022,7 +1022,7 @@ fn list_row_corner(v : view::View) -> Double {
     return 0.0
   }
   let (pad, corner) = list_card_in(v)
-  paint::concentric(corner, pad)
+  paint::concentric(page_list_corner(v, corner), pad)
 }
 
 ///|
@@ -1034,15 +1034,24 @@ pub fn list_row_flush(v : view::View) -> Bool {
 }
 
 ///|
-/// A corner of a row of a list's own making (`own`, as round as it is elsewhere): none where it is on a card drawn as
-/// Comma's (list_row_flush), the card's corners cutting it.
+/// A corner of a row of a list's own making (`own`, as round as it is elsewhere, still.fail's): none where it is on a
+/// card drawn as Comma's (list_row_flush), the card's corners cutting it; on a page's card in Comma's look (a narrow
+/// group's, list_pad in) concentric with that card's corner (page_list_corner); else the look's step for it
+/// (look_corner). One value for the row's ground and its press's ripple (rippled_node) alike, so the two are cut the
+/// same.
 pub fn list_row_corner_own(row : view::View, own : Double) -> Double {
-  if list_row_flush(row) { return 0.0 }
-  if comma_look_set.untracked() && on_card_node(row) {
-    if in_pane_node(row) { return look_concentric(card_corner, corner_inset) }
-    return look_concentric(list_card_corner, list_pad)
+  if list_row_flush(row) {
+    return 0.0
   }
-  own
+  if comma_look_set.untracked() && on_card_node(row) {
+    if in_pane_node(row) {
+      return look_concentric(card_corner, corner_inset)
+    }
+    if !(row.lent(panel_in_lent) is Some(_)) {
+      return paint::concentric(page_list_corner(row, list_card_corner), list_pad)
+    }
+  }
+  look_corner(own)
 }
 
 ///|

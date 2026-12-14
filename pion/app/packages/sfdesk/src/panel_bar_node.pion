@@ -118,8 +118,12 @@ fn side_bar_look_node(on_tape : Bool) -> ui::Style {
     side_bar_tape_in(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under), roots)
   } else {
     let over = sf::window_keys_bar_over_now()
-    let bar_h = ui::Space::px(.S11) + over
-    side_bar_look().then(ui::style(h=.Fixed(bar_h), pt=sf::room_of(over), pr=sf::room_of(sf::window_end_in(side_bar_end, roots=ui::tree_corner_roots_now()))))
+    // (in Comma's look as high as a page's bar beside it, its line under it within that height as the page's is, so its
+    // keys stand on the page's keys' line and as far in from the window's side as from its top: sf::bar_keys_top)
+    let comma = sf::comma_look_now()
+    let bar_h = (if comma { sf::wide_bar_h() } else { ui::Space::px(.S11) }) + over
+    let under = if comma { sf::hairline_h } else { 0.0 }
+    side_bar_look().then(ui::style(h=.Fixed(bar_h), pt=sf::room_of(over), pb=sf::room_of(under), pr=sf::room_of(sf::window_end_in(side_bar_end, roots=ui::tree_corner_roots_now(), bare=true))))
   }
 }
 
@@ -181,7 +185,7 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
           }
           None => ()
         }
-      }, tips=tips, linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
+      }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     let window_page = fn() {
@@ -212,21 +216,25 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
           Some(p) => if sfbase::open_window(p) { side_change(src, r, "close", Some(tab)) }
           Option::None => tab_window_open(src, r, tab) |> ignore
         }
-      }, tips=tips, linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
+      }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     // the panel's switch stays in its top right corner, open or closed; in the short column, the column's
     // (histories_ticked)
     bar.show(at_once=true, fn() { !column_short.get() }, fn(e) {
       e.row(.Is(true), loc="src/sfdesk/panel_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/panel_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+      // (in Comma's look its two keys gap-xs apart, as RightSidebar's actions: their grounds never meet)
+      if sf::comma_look_now() {
+        e.gap(.Is(sf::keys_apart()), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+      }
       let plus_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       plus_ref.v = Some(sf::icon_button_node(e, "plus", fn() { sf::t("web-pages.chat.openPanelTab") }, fn() {
         match plus_ref.v {
           Some(at) => side_mode_menu_open(src, r, view, at.placed_window_now(), .End)
           Option::None => ()
         }
-      }, tips=tips, linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail"),)
-      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(src, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/panel_bar_node.pion@stillfail")
+      }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail"),)
+      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(src, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, size=sf::bar_key_side(), linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
   }, loc="src/sfdesk/panel_bar_node.pion@stillfail")

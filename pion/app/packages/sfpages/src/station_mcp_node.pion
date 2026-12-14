@@ -552,7 +552,7 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> codec::Json, no
       rp.box(fn(row) {
         row.transitions_only() |> ignore
         sf::style_node(row, fn() { sf::list_row_style_own(row, cn_row_multi()) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-        row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+        row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
         if editable {
           lit.bind_top(key, row)
           sf::hover_ground_node(row)

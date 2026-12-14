@@ -68,6 +68,13 @@ pub fn window_keys_bar_below() -> Double {
 // moved to 00_init_order.pion: window_keys_gap
 
 ///|
+/// The room between the window's own keys as the look has them: still.fail's pill's 2; in Comma's look its window
+/// bar's (WindowBar's window buttons, gap-xs), so two keys' grounds never meet.
+fn window_keys_gap_now() -> Double {
+  if comma_look_now() { comma_keys_gap } else { window_keys_gap }
+}
+
+///|
 /// Theme-accented tint for the window controls liquid glass pill, distinguishing OS window chrome from adjacent
 /// neutral app bar pills while keeping alpha <= 0.41 (full 0.30 liquid translucency), Light luma >= 0.35 (ios27Light),
 /// Dark luma < 0.35 (ios27Dark), and colChroma > 0.08 so the kind == 6 shader applies chromatic tinting.
@@ -110,7 +117,7 @@ pub fn window_keys_w() -> Double {
   let n = if window_keys_docked.v.get() { 4.0 } else { 3.0 }
   // (in Comma's look the hairline down before them and its room each side too: window_keys_node)
   let rule = if comma_look_now() { window_keys_rule_w + 2.0 * window_keys_rule_room } else { 0.0 }
-  rule + 2.0 * window_keys_pill_pad + n * bar_key_side() + (n - 1.0) * window_keys_gap
+  rule + 2.0 * window_keys_pill_pad + n * bar_key_side() + (n - 1.0) * window_keys_gap_now()
 }
 
 ///|

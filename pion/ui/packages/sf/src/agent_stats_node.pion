@@ -90,15 +90,29 @@ pub fn quiet_row_node(parent : view::View, label : () -> String, body : (view::V
   let look = match look { Some(v) => v, None => quiet_row_middle }
 
   parent.box(made_for=loc, fn(b) {
-    let corner = if in_small_panel_node(b) { small_panel_inner(r_menu) } else { quiet_row_corner }
+    let corner = quiet_row_corner_of(b)
     style_node(b, fn() { look }, loc="src/controls/agent_stats_node.pion@ui")
-    b.radius(.Is(look_corner(corner)), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+    b.radius(.Is(corner), loc="src/controls/agent_stats_node.pion@ui") |> ignore
     match press {
       Some(f) => rippled_node(loc=loc, b, f, corner, label)
       Option::None => ()
     }
     body(b)
   }, loc="src/controls/agent_stats_node.pion@ui")
+}
+
+///|
+/// The corner of a quiet row (quiet_row_node's, a chat's info's rows) made in `b`: in a small panel a menu row's
+/// (menu_item_corner: concentric with it), elsewhere the ladder's (quiet_row_corner) in the look's step for it; in
+/// Comma's look its popover rows' (PanelRow's menu row chrome, rounded-sm: comma_menu_row_corner) wherever it is.
+pub fn quiet_row_corner_of(b : view::View) -> Double {
+  if comma_look_set.untracked() {
+    comma_menu_row_corner
+  } else if in_small_panel_node(b) {
+    menu_item_corner()
+  } else {
+    quiet_row_corner
+  }
 }
 
 ///|

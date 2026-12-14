@@ -99,7 +99,7 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
         // (the maximize button is second from the right: past the pill's pad, close and the gap between them;
         // `hostapi::window_snap` targets the host's currently active window, so skip when evaluated cross-window to
         // avoid overwriting another window's snap rect)
-        let x = right - window_keys_pill_pad - bar_key_side() - window_keys_gap - bar_key_side()
+        let x = right - window_keys_pill_pad - bar_key_side() - window_keys_gap_now() - bar_key_side()
         if ui::current_window_id() == wid {
           ui::window_snap(x, top + window_keys_pill_pad, bar_key_side(), bar_key_side())
         }
@@ -176,7 +176,7 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
           .row(.Is(true), loc="src/controls/window_keys_node.pion@ui")
           .height(.Is(Some(window_keys_pill_h())), loc="src/controls/window_keys_node.pion@ui")
           .padding(.Is((window_keys_pill_pad, window_keys_pill_pad, window_keys_pill_pad, window_keys_pill_pad)), loc="src/controls/window_keys_node.pion@ui")
-          .gap(.Is(window_keys_gap), loc="src/controls/window_keys_node.pion@ui")
+          .gap(.Is(comma_keys_gap), loc="src/controls/window_keys_node.pion@ui")
           |> ignore
           keys(r)
         }, loc="src/controls/window_keys_node.pion@ui")

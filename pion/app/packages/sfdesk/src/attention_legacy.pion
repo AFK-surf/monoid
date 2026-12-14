@@ -11,7 +11,7 @@ import "view"
 // Restored verbatim from pre-inbox origin/main; delete this file when `inbox` graduates.
 
 fn att_item_legacy() -> ui::Style {
-  ui::style(w=.Full, px=.S4, py=.S1_5, radius=sf::panel_in)
+  ui::style(w=.Full, px=.S4, py=.S1_5, radius=sf::menu_item_radius())
 }
 
 fn att_item_on_legacy() -> ui::Style {
