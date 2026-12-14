@@ -394,6 +394,13 @@ fn ClientCore::search_cached_hits(
     Some(found) => return found
     None => ()
   }
+  if words.length() == 0 {
+    let leave_out = if picker { store::CHAT_FIND_PENDING + store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN } else { store::CHAT_FIND_PENDING }
+    match self.chat_find_recent(briefs, leave_out, limit, exclude=exclude, opened=opened, fallback_if_incomplete=true) {
+      Some(found) => return found
+      None => ()
+    }
+  }
   let stations : Array[String] = []
   for brief in briefs {
     stations.push(brief.address)
