@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_shim"
 import "host_http"
 import "host_runtime"
 import "host_sessions"
@@ -140,7 +141,7 @@ fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version
   let sample = TrendSample::{
     ts_ms: clock_now_ms(w), pid: getpid(), boot_ms, version, commit, rss: host_rss_bytes(), vm_data, rss_anon, threads,
     open_fds: host_open_fds(), alloc: os::allocator_stats(w), pressure, sqlite_used: sq.used,
-    sqlite_highwater: sq.highwater, sqlite_conns: sq.conns,
+    sqlite_highwater: sq.highwater, sqlite_conns: sq.conns, c_heap: host_shim::malloc_stats(),
   }
   match log.append(trend_line(sample), fn(path : String, text : String) -> Bool { fs_append(w, path, text).is_ok() }) {
     Err(e) => io_eprintln(w, e)

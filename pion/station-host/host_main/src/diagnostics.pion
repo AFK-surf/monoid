@@ -1,3 +1,4 @@
+import "host_shim"
 import "json"
 import "os"
 import "sqlite_ffi"
@@ -56,6 +57,7 @@ fn heap_request_at(
   sample_allocator : () -> os::AllocatorStats = zero_allocator_stats,
   memory_trend : () -> String = fn() -> String { "null" },
   sample_sqlite : () -> SqliteMemory = zero_sqlite_memory,
+  sample_c_heap : () -> host_shim::MallocStats = zero_malloc_stats,
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
@@ -65,6 +67,7 @@ fn heap_request_at(
   let (rss_bytes, open_fds) = sample_metrics()
   let alloc = sample_allocator()
   let sq = sample_sqlite()
+  let ch = sample_c_heap()
   let started = now_ms()
   let file_name = "heap-" + started.to_string() + ".pion-heap.json"
   let path = dir + "/" + file_name
@@ -108,6 +111,17 @@ fn heap_request_at(
   + ",\"statementsMost\":"
   + sq.stmts_most.to_string()
   + "}"
+  + ",\"cHeap\":{\"available\":"
+  + (if ch.ok { "true" } else { "false" })
+  + ",\"arenaBytes\":"
+  + ch.arena.to_string()
+  + ",\"usedBytes\":"
+  + ch.used.to_string()
+  + ",\"freeBytes\":"
+  + ch.free.to_string()
+  + ",\"mmapBytes\":"
+  + ch.mmap.to_string()
+  + "}"
   + ",\"memoryTrend\":"
   + memory_trend()
   + "}"
@@ -148,6 +162,7 @@ fn heap_request(w : World, dir : String) -> Unit {
     sample_allocator=fn() -> os::AllocatorStats { os::allocator_stats(w) },
     memory_trend=fn() -> String { memory_trend_summary_text(dir, getpid()) },
     sample_sqlite=sqlite_memory_now,
+    sample_c_heap=host_shim::malloc_stats,
   )
 }
 

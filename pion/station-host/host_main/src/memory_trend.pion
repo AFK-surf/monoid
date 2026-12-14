@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_shim"
 import "os"
 import "sqlite_ffi"
 import "station_sys"
@@ -9,12 +10,12 @@ import "station_sys"
 // `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
 
 let TREND_FILE : String = "memory-trend.jsonl"
-// 24 h at 30 s, or 1 MiB: past either, the newest 12 h are kept (at most 832 KiB of them, so a cut always leaves
-// room before the next).
+// 24 h at 30 s, or 1.25 MiB: past either, the newest 12 h are kept (at most 1 MiB of them, lines of up to 728 bytes,
+// so a cut always leaves room before the next).
 let TREND_MOST_LINES : Int = 2880
-let TREND_MOST_BYTES : Int64 = 1048576L
+let TREND_MOST_BYTES : Int64 = 1310720L
 let TREND_KEEP_LINES : Int = 1440
-let TREND_KEEP_BYTES : Int64 = 851968L
+let TREND_KEEP_BYTES : Int64 = 1048576L
 let TREND_WARMUP_MS : Int64 = 900000L
 let TREND_MIB : Double = 1048576.0
 let TREND_HOUR_MS : Double = 3600000.0
@@ -65,6 +66,11 @@ fn zero_sqlite_memory() -> SqliteMemory {
   SqliteMemory::{ used: 0L, highwater: 0L, conns: 0L, conns_most: 0L, stmts: 0L, stmts_most: 0L }
 }
 
+/// None of the C heap said (no glibc `mallinfo2` here, or nothing sampled).
+fn zero_malloc_stats() -> host_shim::MallocStats {
+  host_shim::MallocStats::{ ok: false, arena: 0L, used: 0L, free: 0L, mmap: 0L }
+}
+
 /// One sample as its line holds it.
 struct TrendSample {
   ts_ms : Int64
@@ -83,6 +89,9 @@ struct TrendSample {
   sqlite_used : Int64
   sqlite_highwater : Int64
   sqlite_conns : Int64
+  // The C heap as glibc counts it (`host_shim::malloc_stats`): its arenas, in use, free in them, mmap'd; zeros where
+  // it says none. What of `vm_data` is C's rather than Pion's slabs, and how much of it is freed but kept.
+  c_heap : host_shim::MallocStats
 }
 
 fn trend_line(s : TrendSample) -> String {
@@ -98,6 +107,8 @@ fn trend_line(s : TrendSample) -> String {
     ("medCachedBytes", i(s.alloc.med_cached_bytes)), ("tlsThreadCount", i(s.alloc.tls_thread_count)),
     ("trimEpoch", i(s.alloc.trim_epoch)), ("pressure", base_codec::json_str(s.pressure)),
     ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
+    ("cHeapArenaBytes", i(s.c_heap.arena)), ("cHeapUsedBytes", i(s.c_heap.used)), ("cHeapFreeBytes", i(s.c_heap.free)),
+    ("cHeapMmapBytes", i(s.c_heap.mmap)),
   ]))
 }
 
