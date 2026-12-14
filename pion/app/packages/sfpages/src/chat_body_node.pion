@@ -954,7 +954,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // came meanwhile simply there, nothing of it held or made its way in, the list put where it was left)
   let reopening = signals::ref_new(false)
   let on_reopened : signals::Ref[(Bool) -> Unit] = signals::ref_new(fn(_) { })
-  let reopen_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+  // (woken from the stack's kept left, its first answer since not placed yet: what the reopening watch reads the
+  // chat's topic and keys for, and only then, so nothing follows the keys for it once it is placed)
+  let reopen_waiting : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  // (whether the list follows its foot, as the watch on the newest last read it: what the keys read as they are worked
+  // out, never the list's laid out rows, which the keys' own change may have made due, read in the middle of it)
+  let following_foot = signals::ref_new(true)
   // (an agent's message come by data while its agent's line shows and the list is at its foot: how it comes out of
   // that line's picture, worked out as its key comes, by the message's key (its first piece's), read by its row as it
   // is made; taken by that row, so a row made again later is simply there; what its pieces after the first read, their
@@ -1291,7 +1296,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::Some(pos) => match pos.entry { entry => {
             let pol = chat_entry_policy(entry)
             let follows = can_stage &&
-            signals::untracked(fn() { chat_follows_foot(scroll) }) &&
+            (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) &&
             !ui::reduced_motion()
             let starts_barrier_until = match entry {
               // (held as long as what was sent flies: Comma's flight is longer than the desktop's, and what comes
@@ -1628,6 +1633,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     for l in sfbase::sending_of(here.station + "\u{1}" + here.session) {
       drop_sent_from("o:" + l.row.id)
     }
+    reopen_waiting.set(false)
     if v.alive() {
       reopening.v = true
       if park is Some(_) {
@@ -2097,7 +2103,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // (whether the list is at its foot read with the newest, by this watch, as the same change gives both: read untracked
   // as it was told, the list's at-foot was worked out with nothing following it, and so held what it read, the
   // chat's subscription with it, past the page)
-  v.reacts(fn() { (newest(), chat_follows_foot(scroll)) }, fn(now_at) {
+  v.reacts(fn() {
+    let n = newest()
+    let f = chat_follows_foot(scroll)
+    following_foot.v = f
+    (n, f)
+  }, fn(now_at) {
     let (now, at_foot) = now_at
     let was = newest_was.v
     newest_was.v = collections::opt_map(now, fn(n) { n.0 })
@@ -2130,7 +2141,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let follow = was_at_end.v
     was_at_end.v = false
     if from_left.v {
-      reopen_gen.set(reopen_gen.untracked() + 1)
+      reopen_waiting.set(true)
       return
     }
     // The reader stayed in this chat. Keep the scroll position, including a scroll away from an old unread line.
@@ -2149,7 +2160,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // first made (chat_open_place: where it was left, its unread line), or at its end; what came meanwhile is simply
   // there, the list as it was left where nothing did)
   v.reacts(fn() {
-    let g = reopen_gen.get()
+    guard reopen_waiting.get() else { return false }
     let answered = match to {
       Some(r) => {
         let t = src.topic("chat", sfbase::chat_params(r)).get()
@@ -2157,14 +2168,16 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
       Option::None => true
     }
-    if g > 0 && answered {
+    if answered {
       keys.get() |> ignore
-      (g, true)
+      true
     } else {
-      (g, false)
+      false
     }
   }, at_start=false, fn(st) {
-    guard st.1 && reopening.v && from_left.v else { return }
+    guard st else { return }
+    reopen_waiting.set(false)
+    guard reopening.v && from_left.v else { return }
     lined.v = signals::untracked(fn() { list.has("line") })
     sent_then.v = signals::untracked(fn() { sfbase::sent_here_count(chat) })
     newest_was.v = collections::opt_map(signals::untracked(newest), fn(n) { n.0 })
