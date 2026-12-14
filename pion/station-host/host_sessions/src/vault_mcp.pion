@@ -201,7 +201,12 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       }
       answer(rid, out, done)
     }
-    Cancel(caller,home,request_id,rid,done) => answer(rid, self.door.cancel_request(caller, home, request_id), done)
+    Cancel(caller,home,request_id,rid,done) => {
+      // (secrets.ts `cancel`'s `#settle`: its card closed on the devices following the chat; nothing told the agent)
+      let res = self.door.cancel_request(caller, home, request_id)
+      if res.is_ok() { self.told_decided(w, caller.workspace, request_id.trim()) }
+      answer(rid, res, done)
+    }
     Browse(caller,home,args,rid,done) => answer(rid, self.browse(w, caller, home, match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }), done)
     Reask(caller,home,request_id,rid,done) => answer(rid, self.reask(w, caller, home, request_id), done)
     Member(ask,rest,query,browser) => {

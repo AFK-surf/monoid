@@ -2348,9 +2348,9 @@
       "status": "partial",
       "test_names": [
         "blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & locked decision routes enforce RBAC, validation & lock gating",
-        "blackbox HTTP: a request withdrawn by the agent that asked: gone from its owner's waiting requests, refused again, nothing left to approve",
-        "blackbox HTTP: a secret is kept for the person the agent names who wrote in the chat, else its starter; decided by them alone, in their library alone",
-        "blackbox HTTP: a secret to keep without security mode: waits unsealed, kept in its owner's plain library once approved (its about too), the chat holding its grant; a restart forgets one still waiting"
+        "blackbox HTTP: a request withdrawn by the agent that asked: gone from its owner's waiting requests, its card closed, refused again, nothing left to approve",
+        "blackbox HTTP: a secret is kept for the person the agent names who wrote in the chat, else its starter; decided by them alone, in their vault alone",
+        "blackbox HTTP: a secret to keep without security mode before the vault is on: waits sealed to nothing, sealed to the device as its certificate comes, kept by its app (its about too); one sealed waits through a restart"
       ],
       "missing_assertions": [
         "everything under safe mode: sealed saves, reboxing, certificates, handover carry (~35 cases); re-asks; type-in/file/sign-in/Slack account kinds; vault rename/delete by members; Feishu cards"
