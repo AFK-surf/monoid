@@ -272,6 +272,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("test_harness", "host_unit")),
     (("station/test/w10-0-station-pion-guards.test.ts", "scripts/ci-timeouts.py"),
      ("test_harness",)),
+    ((".github/workflows/",),
+     ("test_harness",)),
+    (("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"),
+     ("host_portable_x64", "host_token")),
     (("pion/app/scripts/check-hygiene.sh",),
      ("host_unit", "test_harness")),
     (("pion/app/native/",),
@@ -691,22 +695,38 @@ def choose_baseline(runs: list[dict], jobs_of, repo: str, run_id: int,
 
 
 # Non-station directories ignored on `push: main` only after MAIN_INPUTS and plan_paths() miss:
-# 9 directories have zero references in pion-station-main.yml, while `pion/app/` has its real
-# compile/run dependencies (`pion/app/scripts/check-hygiene.sh`, `pion/app/native/`) matched first
-# via MAIN_INPUTS and all other `pion/app/` subpaths safely ignored.
-# Intentionally excludes `client/core-ts/` and `cloud/`, which are referenced by portable/token jobs.
+# real compile/run dependencies under these prefixes (`pion/app/scripts/check-hygiene.sh`, `pion/app/native/`,
+# `pion/client-core/test/fixtures/hub-open.json`, `STATION_I18N_EXACT`, and `cloud/test/{dev,harness,bundles}.ts`)
+# are matched first via MAIN_INPUTS or plan_paths(), and all remaining subpaths are safely ignored.
+# Intentionally excludes `client/core-ts/`, `cloud/`, and `client/i18n/` as whole roots so `client/core-ts/src/`,
+# `cloud/src/`, `client/i18n/brand.ts`, and unknown top-level files are never silently ignored.
 MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "pion/ui/",
     "pion/app/",
     "pion/updater/",
     "pion/tui/",
     "pion/wasm_vm/",
+    "pion/client-core/test/",
+    "pion/client-core/scripts/",
+    "pion/fullstack/",
+    "client/core-ts/test/",
+    "client/i18n/catalog/",
+    "cloud/test/",
+    "client/web/",
     "apps/",
     "web/",
     "website/",
     "design/",
     "libs/ui/",
 )
+
+
+def _is_known_main_noop(path: str) -> bool:
+    """Test sources under CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES) or HOST_ONLY_SHARED_PREFIXES
+    are intentionally mapped to zero jobs by plan_paths() and must not fail open on push: main."""
+    if not is_test_source(path) or path.startswith(SHARED_STATION_PREFIXES):
+        return False
+    return path.startswith(CORE_E2E_PREFIXES) or path.startswith(HOST_ONLY_SHARED_PREFIXES)
 
 
 def _input_changes(paths: list[str]) -> dict[str, str]:
@@ -735,7 +755,7 @@ def _input_changes(paths: list[str]) -> dict[str, str]:
                 matched = True
                 why.setdefault(k, f"changed {ascii(p)}")
         if not matched:
-            if p.startswith(MAIN_IGNORED_PREFIXES):
+            if _is_known_main_noop(p) or p.startswith(MAIN_IGNORED_PREFIXES):
                 continue
             # Fail open on main for any non-doc path not explicitly mapped by branch rules or MAIN_INPUTS.
             for k in ALL_WORK_KEYS:

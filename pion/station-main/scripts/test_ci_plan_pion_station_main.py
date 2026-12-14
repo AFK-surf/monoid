@@ -101,8 +101,72 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "pion/app/packages/sfapp/src/x.pion",
                 "pion/ui/src/y.pion",
                 "web/src/z.ts",
+                "client/core-ts/test/core.test.ts",
+                "pion/client-core/test/foo.test.mjs",
+                "pion/client-core/scripts/check.mjs",
+                "pion/fullstack/packages/sffullstack/src/main.pion",
+                "client/i18n/catalog/en/web-main.json",
+                "cloud/test/foo.test.ts",
+                "client/web/src/app.ts",
             ]),
             {},
+        )
+
+        # Known zero-job test sources under CORE_E2E_PREFIXES / HOST_ONLY_SHARED_PREFIXES do not fail open.
+        self.assertEqual(
+            planner._input_changes([
+                "pion/client-core/packages/sync/src/chat_find_recent_test.pion",
+                "pion/client-core/packages/sync/src/profile_foreground_test.pion",
+                "pion/base/packages/wire/src/wire_test.pion",
+                "pion/plugin_registry/packages/plugin_registry/src/sync_test.pion",
+            ]),
+            {},
+        )
+        # Non-test source in the same directory still maps precisely to host_token.
+        self.assertEqual(
+            set(planner._input_changes(["pion/client-core/packages/sync/src/row_cache.pion"])),
+            {"host_token"},
+        )
+        # SHARED_STATION_PREFIXES test source still maps to main_unit.
+        self.assertEqual(
+            set(planner._input_changes(["pion/sched/packages/sched_core/sched_test.pion"])),
+            {"main_unit"},
+        )
+
+        # Other workflows map precisely to test_harness (ci-timeouts.py); pion-station-main.yml stays workflow-wide + c_shims.
+        self.assertEqual(
+            set(planner._input_changes([".github/workflows/pion-ui.yml"])),
+            {"test_harness"},
+        )
+        self.assertEqual(
+            set(planner._input_changes([".github/workflows/pion-station-main.yml"])),
+            set(planner.ALL_WORK_KEYS) | {"c_shims"},
+        )
+
+        # Positive anti-regression checks for matched files inside ignored prefixes and unknown roots.
+        self.assertEqual(
+            set(planner._input_changes(["pion/client-core/test/fixtures/hub-open.json"])),
+            {"host_e2e"},
+        )
+        for i18n_path in ("client/i18n/catalog/en/station.json", "client/i18n/brand.ts"):
+            self.assertEqual(
+                set(planner._input_changes([i18n_path])),
+                set(planner.ALL_WORK_KEYS),
+                i18n_path,
+            )
+        self.assertEqual(
+            set(planner._input_changes(["client/core-ts/src/prefs.ts"])),
+            {"host_portable_x64", "host_token"},
+        )
+        for cloud_dep in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"):
+            self.assertEqual(
+                set(planner._input_changes([cloud_dep])),
+                {"host_portable_x64", "host_token"},
+                cloud_dep,
+            )
+        self.assertEqual(
+            set(planner._input_changes(["unknown_dir/foo.txt"])),
+            set(planner.ALL_WORK_KEYS),
         )
 
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
