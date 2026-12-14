@@ -793,3 +793,75 @@ test "大屏 in Comma's look: a narrow chat window's panel a drawer in the look'
     Option::None => panic("no close")
   }
 }
+
+///|
+/// The window's own keys in window `wid` (移回主窗口, −, □, ×): their rects.
+fn cw_window_keys(t : ui::Tester, wid : Int) -> Array[(Double, Double, Double, Double)] {
+  let out : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  t.in_window(wid, fn() {
+    for label in [sf::t("web-pages.window.backToMain"), sf::t("desktop.menu.minimize"), sf::t("desktop.menu.zoom"), "最大化", sf::t("desktop.menu.close")] {
+      for b in t.all(.Button, label=label) {
+        out.v.push(b.rect)
+      }
+    }
+  })
+  out.v
+}
+
+///|
+test "大屏 on a Mac and on Windows, narrow and wide: a chat window's panel's close clear of the window's own keys; Escape closes the panel first, the window kept, then the window; its close closes the panel alone" {
+  for item in [(0, 520.0, 740.0), (0, 960.0, 780.0), (3, 520.0, 740.0), (3, 960.0, 780.0)] {
+    let (platform, ww, wh) = item
+    let at = "platform \{platform} \{ww}×\{wh}"
+    let calls : Array[Made] = []
+    let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, platform=platform, window_inset=true, window_corner=if platform == 3 { 8.0 } else { 0.0 }, before=fn(s) { made.v = Some(s) }, windows_beside=true)
+    t.set_window_beside_size(1, ww, wh)
+    t.run_for(ui::move_most_ms)
+    let src = collections::opt_unwrap(made.v)
+    sfbase::chat_window_open(src, cw_chat) |> ignore
+    t.run_for(ui::move_most_ms)
+    let wid = t.windows_beside()[0].0
+    t.set_window_inset_of(wid, true)
+    t.run_for(ui::move_most_ms)
+    let close_label = sf::t("web-pages.chat.closePanel")
+    let open_panel = fn() {
+      match cw_button_at(t, wid, "Claude：") {
+        Some((x, y, w, h)) => t.in_window(wid, fn() { t.tap(x + w / 2.0, y + h / 2.0) })
+        Option::None => panic("\{at}: no 请求中 row")
+      }
+      t.run_for(ui::move_most_ms)
+      if cw_button_at(t, wid, close_label) is Option::None { panic("\{at}: no panel") }
+    }
+    let window_whole = fn(what : String) {
+      if t.windows_beside().length() != 1 { panic("\{at} \{what}: the chat's window closed") }
+      if !cw_finds(t, wid, "做完了：") { panic("\{at} \{what}: the chat's messages gone") }
+    }
+    // (its close and the window's keys apart)
+    open_panel()
+    let close = collections::opt_unwrap(cw_button_at(t, wid, close_label))
+    let keys = cw_window_keys(t, wid)
+    if platform == 3 && keys.length() < 4 { panic("\{at}: the window's own keys not found (\{keys.length()})") }
+    for k in keys {
+      let apart = close.0 + close.2 <= k.0 || k.0 + k.2 <= close.0 || close.1 + close.3 <= k.1 || k.1 + k.3 <= close.1
+      if !apart { panic("\{at}: the panel's close at \{close.0},\{close.1} \{close.2}×\{close.3} over a window key at \{k.0},\{k.1} \{k.2}×\{k.3}") }
+    }
+    let faults : signals::Ref[Array[String]] = signals::ref_new([])
+    t.in_window(wid, fn() { faults.v = t.window_keys_faults() })
+    if !faults.v.is_empty() { panic("\{at}: window keys \{cw_listed(faults.v)}") }
+    // (its close: the panel alone)
+    if !cw_press(t, wid, close_label) { panic("\{at}: close not pressed") }
+    t.run_for(ui::move_most_ms)
+    if cw_button_at(t, wid, close_label) is Some(_) { panic("\{at}: the panel not closed by its close") }
+    window_whole("its close")
+    // (Escape: the panel first, then the window)
+    open_panel()
+    t.in_window(wid, fn() { t.key_named("esc") |> ignore })
+    t.run_for(ui::move_most_ms)
+    if cw_button_at(t, wid, close_label) is Some(_) { panic("\{at}: the panel not closed by Escape") }
+    window_whole("Escape")
+    t.in_window(wid, fn() { t.key_named("esc") |> ignore })
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 0 { panic("\{at}: the window not closed by a second Escape") }
+  }
+}

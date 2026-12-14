@@ -107,6 +107,19 @@ fn window_side_open_in(src : sfbase::Source, r : sfbase::ChatRef, side : signals
 }
 
 ///|
+/// Window `wid`'s panel closed, where it has one open (the window's Escape: the panel before the window). Whether it
+/// had one.
+pub fn window_side_close(wid : Int) -> Bool {
+  match collections::ordered_map_get_mapkey(window_sides, wid) {
+    Some((_, side)) if side.untracked().0.length() > 0 => {
+      window_side_change(side, "clear", Option::None)
+      true
+    }
+    _ => false
+  }
+}
+
+///|
 /// Whether chat `r`'s detail asked now opens in its window of its own (sfapp's detail_where: there, whatever the first
 /// window's layout): asked in that window.
 pub fn chat_in_window_side(r : sfbase::ChatRef) -> Bool {
@@ -190,7 +203,10 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, w
         0.0
       }
     }
-    window_side_panel_node(d, src, r, side, tips, keys_clear, close, corner_room=drawer_key_room())
+    // (where the window's own keys stand at its top end (Windows, Linux), its bar keeps clear of them as the panel's
+    // does (side_bar_look's end), its close no longer in the drawer's corner: no room for it there)
+    let corner_room = if signals::untracked(ui::window_keys_own_now) { 0.0 } else { drawer_key_room() }
+    window_side_panel_node(d, src, r, side, tips, keys_clear, close, corner_room=corner_room)
   }, spec=spec, loc="src/sfdesk/window_side.pion@stillfail")
 }
 

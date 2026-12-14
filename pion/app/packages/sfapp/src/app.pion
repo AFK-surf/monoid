@@ -1628,7 +1628,8 @@ fn lone_chat_escape(root : view::View, wid : Int) -> Bool {
   if sfpages::find_chat() == sfpages::chat_key(r) {
     if sfpages::find_composing() { return false }
     sfpages::find_forget()
-  } else {
+  } else if !sfdesk::window_side_close(wid) {
+    // (its own panel open: that closed first, the window kept; none: the window)
     lone_closed(root)
   }
   true
