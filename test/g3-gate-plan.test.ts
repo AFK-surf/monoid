@@ -871,6 +871,11 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/AGENTS.md",
     "pion/app/packages/sfapp/src/app.pion",
     "pion/ui/packages/sf_widgets/src/btn.pion",
+    "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/app/tests/replay/sample.trace",
+    "pion/app/packages/stillfail_host/native/foo.c",
+    "pion/ui/packages/sf_widgets/native/bar.h",
+    "pion/app/packages/stillfail_host/native/baz.m",
     "pion/app/scripts/ci_plan_pion_ui.py",
     "pion/app/scripts/test_ci_plan_pion_ui.py",
     "docs/development.md",
@@ -879,6 +884,28 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     const out = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(out.check_base, "false", `check_base false for ${p}`);
     assert.equal(out.check_linux, "false", `check_linux false for ${p}`);
+  }
+  // Core-tests precision: non-closure station-main/station packages and test/doc files skip core_tests,
+  // while closure packages keep core_tests enabled.
+  for (const p of [
+    "pion/station-main/packages/station_cli/src/cli.pion",
+    "pion/station-main/packages/station_ops/src/ops_test.pion",
+    "pion/station-main/packages/station_ops/README.md",
+    "pion/station/packages/builders_core/src/mux.pion",
+    "pion/station/packages/host_shim/src/host_shim_test.pion",
+    "pion/rules/packages/usage_summary/src/rollup.pion",
+  ]) {
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).core_tests, "false", `core_tests false for ${p}`);
+  }
+  for (const p of [
+    "pion/station-main/packages/station_ops/src/config.pion",
+    "pion/station/packages/host_shim/src/host_shim.pion",
+    "pion/station/packages/sql_db/src/sql_db.pion",
+    "pion/station/packages/builders_replica/native/carry_fs.c",
+    "pion/rules/packages/lock/src/lock.pion",
+    "pion/base/packages/base_codec/src/codec.pion",
+  ]) {
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).core_tests, "true", `core_tests true for ${p}`);
   }
   {
     const hostTest = runPlan(["pion/station-host/host_sessions/src/foo_test.pion"], { GITHUB_EVENT_NAME: "pull_request" });
@@ -918,6 +945,10 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/packages/sfbase/src/topic_policy_gen.pion",
     "pion/app/packages/sfbase/src/topic_policy_parity_test.pion",
     "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
+    "pion/client-core/packages/passwords/src/vault.pion",
+    "pion/client-core/packages/views/src/card_shown_parity_test.pion",
+    "pion/client-core/packages/sync/src/plugins_parity_test.pion",
+    "pion/client-core/packages/protocol/src/topic_policy_parity_test.pion",
     "docs/releases/0.1.0.md",
     "pion/station-main/packages/station_cli/src/release_keys.pion",
     "cloud/README.md",

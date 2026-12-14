@@ -1586,12 +1586,12 @@ jobs:
             local changed_z="${3:-}"
             printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
             local guards="false"
-            if [ "$force_guards" = "true" ] || printf '%s\n' "$out" | grep -q '=true$'; then
+            if [ "$force_guards" = "true" ] || printf '%s\n' "$out" | grep -qx 'test_harness=true' || { [ -z "$changed_z" ] && printf '%s\n' "$out" | grep -q '=true$'; }; then
               guards="true"
             elif [ -n "$changed_z" ] && python3 - "$changed_z" <<'PY'
           import re, sys
           data = open(sys.argv[1], "rb").read()
-          pat = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py)|\.github/workflows/[^/]+\.yml)$")
+          pat = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|station/native/launcher/|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
           paths = [p.decode("utf-8", errors="surrogateescape") for p in data.split(b"\0") if p]
           sys.exit(0 if any(pat.match(p) for p in paths) else 1)
           PY

@@ -803,21 +803,63 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_rows_parity"])
 
     def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
-        # Regular station-host / station-main edits defer e2e/portable/rows-parity/c-shims on PR,
+        # Regular station-host / station-main edits defer e2e/portable/token/engines/rows-parity/c-shims on PR,
         # while merge_group (pr=False) runs the full set.
         for path in (
             "pion/station-host/host_sessions/src/app.pion",
+            "pion/station-host/host_main/src/main.pion",
             "pion/station-main/packages/station_ops/src/config.pion",
         ):
             full = planner.plan_paths([path], pr=False)
             pr_res = planner.plan_paths([path], pr=True)
             for k in planner.HOST_RUNTIME_KEYS:
                 self.assertTrue(full[k], f"merge_group must enable {k} for {path}")
-            for kept in ("host_unit", "host_upkeep", "host_token", "host_engines"):
+            for kept in ("host_unit", "host_upkeep"):
                 self.assertTrue(pr_res[kept], f"PR must keep {kept} for {path}")
-            for deferred in ("host_e2e", "host_portable_x64", "host_portable_arm64", "host_rows_parity", "c_shims"):
+            for deferred in (
+                "host_e2e",
+                "host_portable_x64",
+                "host_portable_arm64",
+                "host_token",
+                "host_engines",
+                "host_rows_parity",
+                "c_shims",
+            ):
                 self.assertFalse(pr_res[deferred], f"PR must defer {deferred} for {path}")
             self.assertEqual(planner.portable_targets_of(pr_res), [])
+
+        # Non-direct pion/client-core edits defer host_token on PR, while merge_group runs it.
+        core_path = "pion/client-core/packages/sync/src/row_cache.pion"
+        self.assertTrue(planner.plan_paths([core_path], pr=False)["host_token"])
+        self.assertFalse(planner.plan_paths([core_path], pr=True)["host_token"])
+
+        # Direct host_token edits stay enabled on PR.
+        for path in (
+            "station/side/claude-token-e2e.ts",
+            "pion/station-host/tests/e2e/overview-workspaces.test.ts",
+            "pion/station-host/tests/e2e/core-station.test.ts",
+            "pion/client-core/pion.toml",
+            "e2e/pion-core-driver.ts",
+            "station/native/launcher/src/run.rs",
+        ):
+            self.assertTrue(planner.plan_paths([path], pr=True)["host_token"], path)
+        for cloud_dep in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"):
+            self.assertTrue(planner.plan_paths([cloud_dep, core_path], pr=True)["host_token"], cloud_dep)
+
+        # Direct host_engines edits stay enabled on PR.
+        for path in (
+            "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
+            "pion/station-host/tests/e2e/cross-engine-move.test.ts",
+            "station/native/launcher/src/run.rs",
+            "pion/station-host/host_sessions/src/move.pion",
+            "pion/station-host/host_sessions/src/handover_file.pion",
+            "pion/station-host/host_upkeep/src/handover_in.pion",
+            "pion/station-host/host_upkeep/src/move_plan.pion",
+            "pion/station-main/packages/station_sessions_host/src/handover.pion",
+            "pion/station-main/packages/station_store/src/handover.pion",
+            "pion/station-main/packages/station_replica/src/move_kept.pion",
+        ):
+            self.assertTrue(planner.plan_paths([path], pr=True)["host_engines"], path)
 
         # Direct host_e2e edits stay enabled on PR.
         for path in (
