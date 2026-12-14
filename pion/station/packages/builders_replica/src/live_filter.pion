@@ -153,7 +153,7 @@ fn live_shared_uploads(folded : Folded, files : Files, from : String, data : Str
     // A page's replacement rows are written before the next page is read.
     folded.flush()?
     let rows = live_db(db.all(
-      "SELECT r.seq,r.line,r.thread FROM rows r WHERE r.seq>? AND r.seq<=? AND r.tbl IN (?,?) AND EXISTS (SELECT 1 FROM successors s WHERE s.thread=r.thread) "+
+      "SELECT r.seq,r.line,r.thread FROM rows r WHERE r.seq>? AND r.seq<=? AND +r.tbl IN (?,?) AND r.thread IN (SELECT thread FROM successors) "+
       "AND EXISTS (SELECT 1 FROM attached a WHERE a.tbl=r.tbl AND a.k=r.k) ORDER BY r.seq LIMIT 64",
       [base_codec::json_int64(cursor),end,tbl("entries"),tbl("letters")]))?
     for r in rows {
