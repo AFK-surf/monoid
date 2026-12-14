@@ -2184,8 +2184,9 @@ export class Events {
           }
         }
         // What was said is told (`thread`): a device puts it in its rows. Its sessions changing is not (nor what else
-        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows.
-        if (change.entries.length === 0) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
+        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows. A chat let go
+        // to the cloud archive (`quiet`) says what it said: told so, devices read it and brought it straight back.
+        if (change.entries.length === 0 && !change.quiet) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
         this.itemsChanged({ threads: [change.id] });
         break;
       }

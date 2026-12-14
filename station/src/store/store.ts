@@ -3196,7 +3196,7 @@ export class Store {
     return this.#with((changes) => {
       const done = this.#tx(() => cloudEvictInTx(this.db, plan, this.now()));
       if (done) {
-        for (const id of plan.threads) changes.push({ type: "thread", id, entries: [] });
+        for (const id of plan.threads) changes.push({ type: "thread", id, entries: [], quiet: true });
         for (const key of plan.members) changes.push({ type: "session", key });
       }
       return done;
