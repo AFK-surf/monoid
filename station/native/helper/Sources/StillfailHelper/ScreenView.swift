@@ -235,9 +235,14 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   /// The window shown alone moved or resized: the input and the pointer go by its new frame.
-  func moved(_ frame: CGRect, for id: CGWindowID? = nil) {
+  @discardableResult
+  func moved(_ frame: CGRect, for id: CGWindowID? = nil, on screens: [DesktopDisplay] = []) -> Bool {
     areaLock.withLock {
-      if windowID == id { windowFrame = frame }
+      guard windowID == id else { return false }
+      windowFrame = frame
+      guard let owner = DesktopDisplay.owner(of: frame, in: screens), owner != selectedDisplay else { return false }
+      selectedDisplay = owner
+      return true
     }
   }
 
@@ -269,9 +274,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   /// Change the input frame only once ScreenCaptureKit accepts the filter.
-  func select(_ display: CGDirectDisplayID, window: CGWindowID?, frame: CGRect?) {
+  func select(_ display: CGDirectDisplayID, window: CGWindowID?, frame: CGRect?, on screens: [DesktopDisplay] = []) {
+    // The window's display supplies its pixel scale, even when the previous view was on another screen.
+    let owner = frame.flatMap { DesktopDisplay.owner(of: $0, in: screens) }
     areaLock.withLock {
-      selectedDisplay = display
+      selectedDisplay = owner ?? display
       windowID = window
       windowFrame = frame
     }
@@ -518,9 +525,9 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   /// What the picture shows, in its pixels: the display's, or the window's shown alone (its points at the display's
   /// scale).
-  func displayPixels() -> (Int, Int) {
+  func displayPixels(info: (CGDirectDisplayID) -> [String: Any] = Status.display) -> (Int, Int) {
     let (id, frame) = areaLock.withLock { (selectedDisplay, windowFrame) }
-    let display = Status.display(id)
+    let display = info(id)
     let (dw, dh) = (display["width"] as! Int, display["height"] as! Int)
     guard let frame else { return (dw, dh) }
     let points = displayBounds(id)
@@ -568,8 +575,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
         // the window asked for alone (its size then), else the display
         let window = ScreenView.windows(content).first { $0.windowID == windowID }
         let filter = self.filter(content, shown, window)
-        select(shown.displayID, window: window?.windowID, frame: window?.frame)
         displays = await DesktopDisplay.available(content.displays)
+        select(shown.displayID, window: window?.windowID, frame: window?.frame, on: displays)
         windowsSaid = ScreenView.said(ScreenView.windows(content), on: displays)
         let (width, height) = captureSize()
         let configuration = SCStreamConfiguration()
@@ -1132,11 +1139,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       let now = window?.windowID
       queue.sync {
         guard !ended else { return }
-        select(target, window: now, frame: window?.frame)
+        select(target, window: now, frame: window?.frame, on: displays)
         forceKey = true
         region = nil
         bounds(maxWidth, maxHeight, region: nil)
-        channel.sendJSON(4, ["displays": displays.map(\.info), "displayId": Int(target),
+        channel.sendJSON(4, ["displays": displays.map(\.info), "displayId": Int(displayID),
                              "window": now.map { Int($0) as Any } ?? NSNull()])
       }
       if let pid = window?.owningApplication?.processID, Status.inputAllowed() {
@@ -1171,8 +1178,12 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       case .gone:
         if self.shownWindow().0 == shown { self.pick(.window(nil)) }
       case .moved(let now, let resized):
-        self.moved(now, for: shown)
-        if resized { self.bounds(self.maxWidth, self.maxHeight, region: self.region) }
+        self.queue.sync {
+          guard !self.ended else { return }
+          let crossed = self.moved(now, for: shown, on: self.displays)
+          if crossed { self.channel.sendJSON(4, ["displayId": Int(self.displayID)]) }
+          if resized || crossed { self.bounds(self.maxWidth, self.maxHeight, region: self.region) }
+        }
       case .same: break
       }
       guard look.ask else { return }

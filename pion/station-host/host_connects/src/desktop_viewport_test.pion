@@ -56,8 +56,20 @@ test "a display pick uses the current display list even with a window of the sam
   debug_assert(packets == [screen_packet(10,"{\"displayId\":42}")],"only known displays reach the helper")
 }
 
+test "opening and closing the picker leaves a legacy helper on its selected window" {
+  let view = DesktopViewport::new()
+  view.update_windows(base_codec::json_obj([("windows",base_codec::json_arr([base_codec::json_obj([input_int("id",101)])])),input_int("window",101)]))
+  let packets : Array[String] = []
+  let send = fn(data : String) -> Result[Unit,String] { packets.push(data); Ok(()) }
+  let _ = view.window_input("{\"t\":\"previews\",\"request\":7}",send)
+  let _ = view.window_input("{\"t\":\"previews\",\"request\":0}",send)
+  debug_assert(packets.is_empty(),"a helper without displays treats channel 10 as a window pick")
+}
+
 test "only the current picker gets a bounded batch of thumbnails outside the windows snapshot" {
   let view = DesktopViewport::new()
+  view.update_windows(base_codec::json_obj([("displays",base_codec::json_arr([base_codec::json_obj([input_int("id",1),input_word("name","Desk")])]))]))
+  let _ = view.take_windows()
   let packets : Array[String] = []
   let send = fn(data : String) -> Result[Unit,String] { packets.push(data); Ok(()) }
   let _ = view.window_input("{\"t\":\"previews\",\"request\":-1}",send)

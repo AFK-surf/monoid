@@ -117,6 +117,8 @@ fn DesktopViewport::update_windows(self : DesktopViewport, doc : base_codec::Jso
 fn DesktopViewport::window_input(self : DesktopViewport, raw : String, write : (String) -> Result[Unit,String]) -> Result[Bool,String] {
   let doc = match base_codec::json_parse(raw) { Ok(value) => value; Err(_) => return Ok(false) }
   if tab_string(doc,"t") == "previews" {
+    // A helper predating displays reads a channel 10 packet without a window id as a whole-screen pick.
+    if self.displays is None { return Ok(true) }
     if let Some(request) = station_common::json_strict_int64_field(doc,"request") {
       if request >= 0L && request < 2147483648L {
         self.preview_request = request

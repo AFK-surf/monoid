@@ -239,18 +239,26 @@ fn desktop_request(s : ScreenSess, request : Int) -> Unit {
   ])))
 }
 
+fn desktop_preview_box() -> ui::Style {
+  css_kept("bg=Neutral align=ACenter justify=JCenter clip=true")
+}
+
+fn desktop_preview_row_style() -> ui::Style {
+  css_kept("row w=Full px=S2 py=S2 gap=S2_5 align=ACenter")
+}
+
 fn desktop_preview_row(parent : view::View, batch : DesktopPreviews, source : () -> String, window : Bool, label : () -> String, current : () -> Bool, press : () -> Unit) -> Unit {
   let picture = fn() {
     batch.changed.get() |> ignore
     collections::ordered_map_get_mapkey(batch.pictures, source())
   }
   sf::panel_content_row_node(parent, label, fn(_) { press() }, fn(row) {
-    sf::style_node(row, fn() { css_kept("row w=Full px=S2 py=S2 gap=S2_5 align=ACenter") }, loc="src/sfpages/screen_browser.pion:row")
+    sf::style_node(row, desktop_preview_row_style, loc="src/sfpages/screen_browser.pion:row")
     let corner = if sf::in_small_panel_node(row) { 18.0 } else { 14.0 }
     row.radius(.Is(corner), loc="src/sfpages/screen_browser.pion:radius") |> ignore
     sf::focus_ring_node(row)
     row.box(fn(pic) {
-      sf::style_node(pic, fn() { css_kept("bg=Neutral align=ACenter justify=JCenter clip=true") }, in_row=true, loc="src/sfpages/screen_browser.pion:preview")
+      sf::style_node(pic, desktop_preview_box, in_row=true, loc="src/sfpages/screen_browser.pion:preview")
       pic.width(.Is(Some(80.0))).height(.Is(Some(50.0))).shrink(.Is(0.0)).radius(.Is(corner - 8.0))
       .image(.By(fn() { collections::opt_map(picture(), fn(k) { (k, "", 320) }) }), loc="src/sfpages/screen_browser.pion:image")
       .image_in(.By(fn() {

@@ -54,3 +54,26 @@ func pickerPreviewsFitTheBoxAndUseASeparateBoundedPacket() throws {
   #expect(packet.count <= 9 + 24 * 1024)
   #expect(Array(packet.prefix(11)) == [0, 0, 0, 7, 1, 0, 0, 1, 0, 255, 216])
 }
+
+@Test
+func windowCaptureUsesItsOwnDisplayScaleOnSelectionAndAfterCrossingScreens() throws {
+  let sink = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+  defer { try? sink.close() }
+  let view = ScreenView(channel: Channel(fd: sink.fileDescriptor), options: ["display": 1])
+  let screens = [
+    DesktopDisplay(id: 1, name: "Retina", bounds: CGRect(x: 0, y: 0, width: 1440, height: 900)),
+    DesktopDisplay(id: 2, name: "External", bounds: CGRect(x: -1920, y: 0, width: 1920, height: 1080)),
+  ]
+  view.displayBounds = { id in screens.first { $0.id == id }!.bounds }
+  let info: (CGDirectDisplayID) -> [String: Any] = { id in
+    id == 1 ? ["width": 2880, "height": 1800] : ["width": 1920, "height": 1080]
+  }
+  let window = CGRect(x: -800, y: 100, width: 600, height: 400)
+  view.select(1, window: 42, frame: window, on: screens)
+  #expect(view.displayID == 2)
+  #expect(view.displayPixels(info: info) == (600, 400))
+  #expect(!view.moved(window.offsetBy(dx: 10, dy: 0), for: 42, on: screens))
+  #expect(view.moved(window.offsetBy(dx: 900, dy: 0), for: 42, on: screens))
+  #expect(view.displayID == 1)
+  #expect(view.displayPixels(info: info) == (1200, 800))
+}

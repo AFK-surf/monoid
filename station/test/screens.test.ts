@@ -3967,6 +3967,10 @@ test("a desktop's windows: as the helper says them (its info, then as they chang
   const asked = written.filter((b) => b[0] === TO_HELPER.window).map((b) => JSON.parse(b.subarray(5).toString()));
   assert.deepEqual(asked, [{ window: 214 }, { window: null }]);
   say(4, { window: 214 });
+  const beforePicker = written.length;
+  view.previews(7, () => assert.fail("legacy helper sent a preview"));
+  view.previews(0, () => assert.fail("legacy helper sent a preview"));
+  assert.equal(written.length, beforePicker, "opening and closing the picker must not reset a legacy helper's window");
   say(4, { windows: [{ id: 214, app: "Chrome", title: "t" }] });
   say(4, { window: null });
   assert.deepEqual(late.slice(1), [

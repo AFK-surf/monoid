@@ -915,6 +915,8 @@ export class HelperView implements ScreenView {
   }
 
   previews(request: number, receive: (packet: Buffer) => void) {
+    // Older helpers interpret any channel 10 message without a window id as a return to the whole screen.
+    if (this.#windows?.displays === undefined) return;
     this.#preview = request === 0 ? undefined : { request, left: 36, receive };
     this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ previews: request })));
   }
