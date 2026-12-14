@@ -151,7 +151,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
     return
   }
   let path = hub_route_path(meta.path)
-  if !member_path_allowed(path) || path.starts_with("//") || station_mesh::hub_client_iroh_only_path(path) {
+  if !member_path_allowed(path) || path.starts_with("//") || station_mesh::hub_client_iroh_only_path(path, method=meta.method) {
     self.hub_reset(id, priority, station_mesh::HUB_UNSUPPORTED, "route requires direct iroh")
     return
   }

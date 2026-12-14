@@ -8152,10 +8152,14 @@ export class Vaults {
   /// brought to each as it is next read (`readStation`). None took it and one refused it by its rules or lock
   /// (`ruleRefused`, its lock not the one this device is on): that refusal, nothing kept, so this device is never shown
   /// set up by a certificate no station takes.
-  #publish(cert: BoxCert): Effect.Effect<string[], CoreError> {
+  /// `cap`: what the publishing was asked under, looked at before anything is kept here (a late answer once it moved
+  /// keeps nothing) and once the stations answered (`auth_stale`).
+  #publish(cert: BoxCert, cap?: VaultCapability): Effect.Effect<string[], CoreError> {
     const self = this;
     return Effect.gen(function* () {
       const inner = self.#inner;
+      const stale = () => cap !== undefined && !cap.isValid();
+      if (stale()) return yield* fail("auth_stale", t("core-misc.auth.stale"));
       const keepHere = () => change(inner, self.ws, (h) => {
         mergeBox(h, cert, fits(inner, self.ws));
       });
@@ -8181,12 +8185,14 @@ export class Vaults {
             ret.v === 1 && ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key
             && retAt > cert.at && ret.box === cert.box && sameRecovery && signedOk(ret as BoxCert, TAG.box);
           if (!exactEcho && !newerValid) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
+          if (stale()) return fail("auth_stale", t("core-misc.auth.stale"));
           // (kept as each takes it: one answering after the others were given up on keeps it here too)
           keepHere();
           kept(inner, self.ws, s.id);
           return Effect.succeed(s.id);
         }),
       )), tookOrRefused);
+      if (cap !== undefined) yield* cap.assertValid();
       const took = published.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
       if (took.length > 0) return took;
       const refused = published.flatMap((r) => (r._tag === "Failure" && ruleRefused(r.failure) ? [r.failure] : []));
@@ -9772,11 +9778,50 @@ export class Vaults {
           && !trusted(lock, v)
           && waitingAs(inner, self.ws, lock, v) === null;
         const hasReplaceTargets = vaultsNow.some((v) => isUntrustedReanchorTarget(v) && resolveVerifiedPrevLock(v) !== null);
-        if (!here && !hasReplaceTargets && !vaultsNow.some(isUntrustedReanchorTarget)) {
+        // One's own personal vault the lock already trusts (or one waiting to be keyed anew this device would be keyed
+        // into) that the words may open: this device keyed into it with a box certificate made once they did.
+        const isRecoverableOwnVault = (v: Vault): boolean =>
+          !v.deleted
+          && v.scope !== "workspace"
+          && v.owner === who.sub
+          && v.members.includes(who.sub)
+          && typeof v.recovery === "string"
+          && (trusted(lock, v) || waitingAs(inner, self.ws, lock, v) !== null);
+        if (!here && !hasReplaceTargets && !vaultsNow.some(isUntrustedReanchorTarget) && !vaultsNow.some(isRecoverableOwnVault)) {
           return yield* fail("vault_not_set_up", t("core-misc.vault.notSetUp"));
         }
         let recordedSuccession = false;
         let reanchorCert: BoxCert | null = here ? bare(here) : null;
+        // (made here only once the words opened a vault, so wrong words ask for no box key; published once a vault keys
+        // this device into it, as a replace recovery publishes its own)
+        let certNeedsPublish = false;
+        const ensureRecoverCert = (vCap: VaultCapability): Effect.Effect<BoxCert, CoreError> =>
+          Effect.gen(function* () {
+            if (reanchorCert !== null) return reanchorCert;
+            const pub = yield* ensureBoxKey(inner);
+            const boxAt = yield* nextBoxCertAt(inner, self.ws, lock, who.device);
+            // (the account or the lock changed while the box key was asked for: nothing made under the one before)
+            yield* vCap.assertValid();
+            const cert = sign(
+              { v: 1 as const, ws: self.ws, device: who.device, box: pub, recovery: recoveryPubNow, at: boxAt },
+              TAG.box,
+              signer,
+            );
+            reanchorCert = cert;
+            if (!here) certNeedsPublish = true;
+            return cert;
+          });
+        // (a refusal said, the certificate left to publish on the next try; one no station heard is kept here as #publish
+        // keeps it; what the recovery was asked under, and the vault's key here, looked at again once it is answered)
+        const publishRecoverCert = (vCap: VaultCapability, v: Vault, key: Uint8Array): Effect.Effect<void, CoreError> =>
+          Effect.gen(function* () {
+            const cert = reanchorCert;
+            if (!certNeedsPublish || cert === null) return;
+            yield* self.#publish(cert, vCap);
+            yield* vCap.assertValid();
+            if (mem(inner).keys.get(keyOf(self.ws, v))?.key !== key) return yield* fail("auth_stale", t("core-misc.auth.stale"));
+            certNeedsPublish = false;
+          });
         let reanchorAtBase = vaultsNow.reduce((m, x) => (x.owner === who.sub ? Math.max(m, x.at) : m), 0);
         let recovered = 0;
         let others = 0;
@@ -10124,15 +10169,7 @@ export class Vaults {
             // Force-read all items from the host station (and any other reachable stations holding `v`) BEFORE bumping
             // epoch so partially cached items are never stranded and network errors abort cleanly before mutating vault state.
             const readRes = yield* readAllVaultItems(v.id, true);
-            if (reanchorCert === null) {
-              const pub = yield* ensureBoxKey(inner);
-              const boxAt = yield* nextBoxCertAt(inner, self.ws, lock, who.device);
-              reanchorCert = sign(
-                { v: 1 as const, ws: self.ws, device: who.device, box: pub, recovery: recoveryPubNow, at: boxAt },
-                TAG.box,
-                signer,
-              );
-            }
+            if (reanchorCert === null) reanchorCert = yield* ensureRecoverCert(vCap);
             const nextEpoch = v.epoch + 1;
             const newKey = recoveryNextKey(entropy, key, self.ws, v.id, nextEpoch);
             const context = keyContext(self.ws, v.id, nextEpoch);
@@ -10236,7 +10273,13 @@ export class Vaults {
             const keptOld = self.#keep(v, key, vCap);
             const keptNew = self.#keep(committed, committedKey, vCap);
             if (!keptOld || !keptNew) return yield* fail("auth_stale", t("core-misc.auth.stale"));
-            yield* Effect.ignore(self.#publish(reanchorCert), { log: "Unhandled", message: "vault box published after replace recovery" });
+            if (certNeedsPublish) {
+              yield* publishRecoverCert(vCap, committed, committedKey);
+            } else {
+              yield* Effect.ignore(self.#publish(reanchorCert, vCap), { log: "Unhandled", message: "vault box published after replace recovery" });
+              yield* vCap.assertValid();
+              if (mem(inner).keys.get(keyOf(self.ws, committed))?.key !== committedKey) return yield* fail("auth_stale", t("core-misc.auth.stale"));
+            }
             inner.runner.fork(self.#flushPendingRecoveryCert(who.sub, recoveryPubNow, v.id));
             const extraOld = new Map<number, { vault: Vault; key: Uint8Array; itemLock: Checked }>([
               [v.epoch, { vault: v, key, itemLock: verifiedPrev!.itemLock }],
@@ -10252,10 +10295,30 @@ export class Vaults {
             recovered++;
             continue;
           }
-          const myCert = here ? bare(here) : reanchorCert;
-          if (!myCert) continue;
+          // (a key the words opened here, not one borrowed from what is kept, wiped where nothing keeps it)
+          const dropOpened = () => {
+            if (!rewrapRecovery) key.fill(0);
+          };
+          if (!here && reanchorCert === null && waits) {
+            // (keyed anew elsewhere before this device is: the key kept, and what it waits on said once the others are done)
+            if (!self.#keep(v, key, vCap)) {
+              dropOpened();
+              return yield* fail("auth_stale", t("core-misc.auth.stale"));
+            }
+            waited ??= v;
+            continue;
+          }
+          const made = here ? null : yield* Effect.result(ensureRecoverCert(vCap));
+          if (made !== null && made._tag === "Failure") {
+            dropOpened();
+            return yield* Effect.fail(made.failure);
+          }
+          const myCert = here ? bare(here) : made!.success;
           const kept = self.#keep(v, key, vCap);
-          if (!kept) return yield* fail("auth_stale", t("core-misc.auth.stale"));
+          if (!kept) {
+            dropOpened();
+            return yield* fail("auth_stale", t("core-misc.auth.stale"));
+          }
           const backfillLegacyRecoveryPub = () =>
             Effect.gen(function* () {
               if (
@@ -10280,6 +10343,7 @@ export class Vaults {
           const needsRecoveryHeal = rewrapRecovery || v.recoveryPub !== recoveryPubNow || v.recoveryEpoch !== v.epoch;
           const alreadyKeyed = v.keys.some((k) => k.cert.device === who.device && k.cert.box === myCert.box);
           if (alreadyKeyed && !needsRecoveryHeal) {
+            yield* publishRecoverCert(vCap, v, key);
             if (myCert.recovery !== recoveryPubNow) {
               // Even when the vault itself already carries `recoveryPubNow`, keep our device's `BoxCert` aligned
               // (fail-closed if durable pending-record persistence fails so a stale cert is never silently left behind).
@@ -10350,6 +10414,7 @@ export class Vaults {
             hostOf(inner, self.ws, v.id),
             vCap,
           );
+          yield* publishRecoverCert(vCap, v, key);
           if (needsRecoveryHeal) {
             // Schedule `#flushPendingRecoveryCert` (serialized via `#certifying()`) so even an already-landed
             // in-flight stale `BoxCert` on a station is superseded at `at > stale.at`.
