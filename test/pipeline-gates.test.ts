@@ -769,3 +769,41 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
   }
 });
+
+test("pion-station-main: every Linux station-host job and pipeline's host compiler restore the 2-file toolchain key first", () => {
+  // pipeline.yml's natives-linux saves the pinned compiler under TOOLCHAIN + the host's pion.lock, pion-main-unit under
+  // TOOLCHAIN alone: when cache-prune takes the one-file key, the jobs must still restore the 2-file one rather than
+  // bootstrap pionc from source (pionc0 -> 1 -> 2, +44 s).
+  const one = "pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}";
+  const two = "pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}";
+  const hostKeys = (block: string, name: string) => {
+    const step = block.split(/^(?=      - )/m).find((s) => s.includes("name: Restore pinned host compiler"));
+    assert.ok(step, `${name}: Restore pinned host compiler step`);
+    const keys = step.match(/restore-keys: \|\n((?: {12}\S.*\n?)+)/)?.[1]?.split("\n").map((l) => l.trim()).filter(Boolean);
+    assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
+  };
+  const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-e2e",
+    "station-host-token", "station-host-upkeep", "station-host-engines", "station-host-rows-parity"];
+  for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
+  // and none is missed: each job restoring the host compiler on Linux is one of them
+  const restoring = jobNames(stationMain).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(stationMain, j)));
+  assert.deepEqual(restoring.sort(), [...hostJobs].sort());
+  // pipeline.yml's jobs restoring the host compiler, by the runner they ask for: Linux ones restore the Linux
+  // toolchain's keys, macOS ones never do (a Linux pionc restored on a Mac is bootstrapped over again).
+  const restoringHost = jobNames(pipeline).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(pipeline, j)));
+  const runsOn = (j: string) => jobBlock(pipeline, j).match(/^    runs-on: (.+)$/m)?.[1] ?? "";
+  const pipelineLinux = restoringHost.filter((j) => /ubuntu-/.test(runsOn(j)) && !/macos/.test(runsOn(j)));
+  const pipelineMac = restoringHost.filter((j) => /macos/.test(runsOn(j)));
+  assert.ok(pipelineLinux.length > 0, "pipeline.yml restores the host compiler on Linux");
+  assert.deepEqual([...pipelineLinux, ...pipelineMac].sort(), [...restoringHost].sort(), "each is Linux or macOS");
+  for (const job of pipelineLinux) hostKeys(jobBlock(pipeline, job), `pipeline.yml ${job}`);
+  for (const job of pipelineMac) {
+    assert.ok(!jobBlock(pipeline, job).includes("pion-station-toolchain-linux-x64-v1-"), `pipeline.yml ${job}: no Linux toolchain key on macOS`);
+  }
+  // the one-file savers fall back to the 2-file key too
+  for (const job of ["pion-main-unit", "launcher-guards-and-harness"]) {
+    const step = jobBlock(stationMain, job).split(/^(?=      - )/m).find((s) => s.includes("name: Cache pinned Pion toolchain"));
+    assert.ok(step, `${job}: Cache pinned Pion toolchain step`);
+    assert.ok(step.includes(`key: ${one}\n`) && step.includes(`restore-keys: ${two}\n`), `${job}: restore-keys ${two}`);
+  }
+});

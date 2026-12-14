@@ -244,6 +244,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Acquire natives
@@ -461,6 +462,7 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Acquire natives
@@ -662,6 +664,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Restore shared Zig 0.16.0 toolchain
@@ -835,6 +838,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and move chats between two stations
@@ -858,43 +862,55 @@ jobs:
           fi
           NEED_CLI=false
           if [ "${MODE:-}" = "blackbox" ]; then NEED_CLI=true; fi
-          p_pnpm=""
-          trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
+          p_pnpm="" p_shell="" p_other=""
+          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} 2>/dev/null || true' EXIT
           env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
             pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           other_parts=(runner mesh)
-          [ "$NEED_RESCUE" = "true" ] && other_parts+=(rescue)
-          [ "$NEED_CLI" = "true" ] && other_parts+=(cli)
-          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" "${other_parts[@]}" > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          other_ensure_specs=(runner:linux-x64 mesh:linux-x64)
+          [ "$NEED_RESCUE" = "true" ] && other_parts+=(rescue) && other_ensure_specs+=(rescue:linux-x64)
+          [ "$NEED_CLI" = "true" ] && other_parts+=(cli) && other_ensure_specs+=(cli:linux-x64)
+          # The host links shell-station alone: runner, mesh, rescue and cli are the suites' (given as they start), so
+          # they are acquired and ensured from an inbox of their own beside the host's build, not before it (18-25 s
+          # where a change to TOOLCHAIN or cli builds cli here). native.ts locks each part's directory and its pruning.
+          # (PION_TOKEN stays: a cli not prebuilt for this tree is built here from Pion, whose pins it fetches.)
+          (
+            set -euo pipefail
+            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" "${other_parts[@]}" > "$RUNNER_TEMP/acq-other.log" 2>&1
+            mkdir -p "$RUNNER_TEMP/natives-other"
+            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
+              node scripts/native.ts ensure "${other_ensure_specs[@]}" > "$RUNNER_TEMP/natives-other.log" 2>&1
+          ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          # (the host's pion.lock checkouts alone get the git credentials: given to its build, never exported)
+          git_auth=()
           if [ -n "$PION_TOKEN" ]; then
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-            export GIT_CONFIG_VALUE_0
+            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)")
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
-          wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
-          wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
+          wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          p_shell=""
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
-            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
-          done
-          ensure_specs=(shell-station:linux-x64 runner:linux-x64 mesh:linux-x64)
-          [ "$NEED_RESCUE" = "true" ] && ensure_specs+=(rescue:linux-x64)
-          [ "$NEED_CLI" = "true" ] && ensure_specs+=(cli:linux-x64)
-          node scripts/native.ts ensure "${ensure_specs[@]}" > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          at "natives ready"
+          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
+          at "shell ready"
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           export LIBRARY_PATH="$SHELL_DIR"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
-          pionc build pion/station-host/host_main -o "$host_bin"
+          env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$host_bin"
+          git_auth=()
           at "host built"
-          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
+          p_other=""
+          at "natives ready"
+          # The suites never see the private packages' token or git credentials.
+          unset PION_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           p_pnpm=""
           rc=0
           if [ "${MODE:-}" = "blackbox" ]; then
@@ -1006,6 +1022,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and sign a Claude subscription in by a token on two of them
@@ -1134,6 +1151,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: host_upkeep and host_connects unit tests and connects contract on Linux
@@ -1301,6 +1319,7 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and hand stations between the engines
@@ -1425,6 +1444,7 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and compare Node and Pion rows
@@ -1728,6 +1748,8 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
+          restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
 
       - id: pion-cas
         if: steps.plan.outputs.main_unit == 'true'
@@ -1955,6 +1977,8 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
+          restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
 
       - name: Restore shared Zig 0.16.0 toolchain
         if: env.RUN_HARNESS == 'true'

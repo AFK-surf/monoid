@@ -1356,7 +1356,19 @@ test("main-natives-linux.yml push paths cover every watched native input file", 
   assert.deepEqual(waitShellMainMatch[1]!.trim().split(/\s+/), expectedTargets);
   assert.match(
     mainPion,
-    /other_parts=\(runner mesh\)\n\s+\[ "\$NEED_RESCUE" = "true" \] && other_parts\+=\(rescue\)(?:\n\s+\[ "\$[A-Z0-9_]+" = "true" \] && other_parts\+=\([a-z0-9-]+\))*\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" "\$\{other_parts\[@\]\}"/,
+    new RegExp([
+      String.raw`other_parts=\(runner mesh\)\n`,
+      String.raw`\s+other_ensure_specs=\(runner:linux-x64 mesh:linux-x64\)\n`,
+      String.raw`\s+\[ "\$NEED_RESCUE" = "true" \] && other_parts\+=\(rescue\) && other_ensure_specs\+=\(rescue:linux-x64\)\n`,
+      String.raw`\s+\[ "\$NEED_CLI" = "true" \] && other_parts\+=\(cli\) && other_ensure_specs\+=\(cli:linux-x64\)\n`,
+      String.raw`(?:\s+#.*\n)*`,
+      String.raw`\s+\(\n\s+set -euo pipefail\n`,
+      String.raw`\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" "\$\{other_parts\[@\]\}" > "\$RUNNER_TEMP\/acq-other\.log" 2>&1\n`,
+      String.raw`\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n`,
+      String.raw`\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n`,
+      String.raw`\s+node scripts\/native\.ts ensure "\$\{other_ensure_specs\[@\]\}" > "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n`,
+      String.raw`\s+\) & p_other=\$!`,
+    ].join("")),
   );
 });
 
