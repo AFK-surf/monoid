@@ -61,6 +61,12 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
 /// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an
 /// interrupted read).
 pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Array[Array[base_codec::Json]]] {
+  if self.use_native {
+    return match self.native_all(self.as_built(sql), params_of_json(params), Some(b)) {
+      SqlResult::Err(e) => within_of(e)
+      SqlResult::Ok(rows) => Within::Done(rows)
+    }
+  }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
     ("sql", base_codec::json_str(self.as_built(sql))),
@@ -85,13 +91,17 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
   self.generation += 1L
   self.note_write(sql, false)
   self.occupied = None
-  let args = base_codec::json_obj([
-    ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(sql)),
-    ("params", base_codec::json_arr(params)),
-    ("budget", b.json()),
-  ])
-  match self.shell.ask("sql.run", args) {
+  let asked = if self.use_native {
+    self.native_run(sql, params_of_json(params), Some(b))
+  } else {
+    self.shell.ask("sql.run", base_codec::json_obj([
+      ("id", base_codec::json_int(self.id)),
+      ("sql", base_codec::json_str(sql)),
+      ("params", base_codec::json_arr(params)),
+      ("budget", b.json()),
+    ]))
+  }
+  match asked {
     shell::AskResult::Err(e) => {
       let w : Within[Int] = within_of(e)
       match w { Within::Out(_) => self.rolled_back(); _ => () }
@@ -115,7 +125,8 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   }
   let id = base_codec::json_int(self.id)
   // (the step's opening and its end are no statements the caller asked: not counted, `sql::statements`)
-  match self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) {
+  let begun = if self.use_native { self.native_begin(b) } else { self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) }
+  match begun {
     shell::AskResult::Err(e) => return within_of(e)
     shell::AskResult::Ok(_) => ()
   }
@@ -125,7 +136,8 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   self.begin_watched_step()
   let body = f(self)
   let commit = match body { SqlResult::Ok(_) => true; SqlResult::Err(_) => false }
-  match self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) {
+  let ended = if self.use_native { self.native_end(commit) } else { self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) }
+  match ended {
     shell::AskResult::Err(e) => {
       self.rolled_back()
       Within::Failed(e)
@@ -151,6 +163,16 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
 /// What the statements on this shell's databases cost since last taken, by fingerprint (`take` starts again): the
 /// shell's `sql.meter` table.
 pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Json] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.meter
+      return match f(take) {
+        Ok(j) => SqlResult::Ok(j)
+        Err(e) => SqlResult::Err(e)
+      }
+    }
+    None => ()
+  }
   match sh.ask("sql.meter", base_codec::json_obj([("take", base_codec::json_bool(take))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(j) => SqlResult::Ok(j)
@@ -169,6 +191,13 @@ pub fn statements(sh : shell::Shell) -> shell::AskTally {
 /// Every statement this shell's databases ran so far and the µs they took, only ever growing (`sql.total`): `(calls,
 /// us)`.
 pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.total
+      return SqlResult::Ok(f())
+    }
+    None => ()
+  }
   match sh.ask("sql.total", base_codec::json_obj([])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(j) => {
@@ -186,6 +215,13 @@ pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
 /// The statements of the most steps among those that ended in the last `ms` (a turn that held the core long, asked
 /// as it ends): `{top: [{fp, text, steps, us}], lost}`.
 pub fn turn_top(sh : shell::Shell, ms : Int64) -> SqlResult[base_codec::Json] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.turn_top
+      return SqlResult::Ok(f(ms))
+    }
+    None => ()
+  }
   match sh.ask("sql.turn", base_codec::json_obj([("ms", base_codec::json_int64(ms))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(j) => SqlResult::Ok(j)

@@ -3,7 +3,7 @@
 Pure-Pion client core workspace (`pion.toml`) on top of `pion/base` and official `AFK-surf/pion-packages` Git tags, built for two goals at once:
 
 1. Strongly typed, immutable internal domain structures, zero-write cold chat open, and zero-serialization `FrameOutbox[T]` ready to feed the Invar render thread directly.
-2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing all 6 functions of `packages/core_abi/native/core_api.h`, so an app built on that header mounts it in the TypeScript core's place without changing a line.
+2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing `packages/core_abi/native/core_api.h`, every app's one core header.
 
 Rules only: what each source does, and the `client/core-ts` functions it is 1:1 with, is in its head comment (`grep` the package).
 
@@ -18,6 +18,7 @@ Rules only: what each source does, and the `client/core-ts` functions it is 1:1 
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`); the accounts kept apart and the writes shown at once: `packages/sync/AGENTS.md`.
 - `core_runtime` (standalone, outside the default workspace tests): the real `core_api.h` engine, its natives and the device's storage.
 - `core_abi`: Pion-side bridge types and `packages/core_abi/native/core_pion.c`.
+- `sql_native`: an app's own SQLite (`sql`'s driver on `sqlite_ffi`), installed by each app host. Hot reads take columns where they stand (`Sql::query_each`).
 - `vault` (package `vault_core`, `packages/vault/AGENTS.md`) and `passwords` (package `passwords_core`, `packages/passwords/AGENTS.md`): the vault's and a third-party password manager's cryptography as pure steps. No IO in either; every secret and derived key in hand is wiped.
 - `parity_cli`, `live_shell_smoke`, `alloc_gate`: test drivers only (`alloc_gate` is only ever built `--profile=alloc,rc`).
 
@@ -41,7 +42,7 @@ Rules only: what each source does, and the `client/core-ts` functions it is 1:1 
 - `secure.delete` leaves `<data>/secure/<hex>[.user].deleted`, so Electron's sealed file never brings a key back. A migration's write-back, a set and a delete run one at a time under `cs_keep_lock`, never held while the person is asked.
 - Opening a chat writes nothing before its first view is built (`open_chat` performs 0 SQL writes, preloads `md_kept` in 1 statement, and keeps its statement count constant as the account's chats grow 5×). Pending `log_use` / `md_kept` writes flush afterward in one `Burst` transaction via `MdStore::flush_turn`.
 - Never scan `chat` whole; bound list reads by an index (`chat_recent`, `chat_thread`, `chat_session`, PK, filter) and word search by `chat_find`.
-- Each data directory `<dir>` is owned by one `core_runtime` at a time (`pion_core_dir_owner_lock_acquire`: `<dir>/.core.lock` by a non-blocking exclusive `flock` on POSIX, `LockFileEx` on Windows). A second instance fails fast (`data_dir_locked`) without touching any database or blocking the worker thread. `<dir>/accounts` is the provider's sole persisted account source, written only by the atomic temp + `fsync` + `rename` + directory `fsync` path (`pion_core_accounts_write_atomic`) or removed by `pion_core_accounts_remove_atomic`, behind a startup `pion_core_accounts_sync_dir` fence, serialized by `AccountRefreshCoordinator`. Where the filesystem refuses every write, the live process closes the read gate at once and the cloud stays the authority on a cold restart (as `client/core-ts/src/accounts.ts`); no second lease or marker file is layered on.
+- Each data directory `<dir>` is owned by one `core_runtime` at a time (`pion_core_dir_owner_lock_acquire`: a non-blocking `flock` / `LockFileEx` of `<dir>/.core.lock`). A second instance fails fast (`data_dir_locked`) without touching any database or blocking the worker thread. `<dir>/accounts` is the provider's sole persisted account source, written only by the atomic temp + `fsync` + `rename` + directory `fsync` path (`pion_core_accounts_write_atomic`) or removed by `pion_core_accounts_remove_atomic`, behind a startup `pion_core_accounts_sync_dir` fence, serialized by `AccountRefreshCoordinator`. Where the filesystem refuses every write, the live process closes the read gate at once and the cloud stays the authority on a cold restart (as `client/core-ts/src/accounts.ts`); no second lease or marker file is layered on.
 
 ### What a call acts under
 
@@ -61,7 +62,7 @@ Rules only: what each source does, and the `client/core-ts` functions it is 1:1 
 ### Pion
 
 - A production source (`packages/*/src/*.pion`, not `*_test.pion`) is at most 1,500 lines: a new topic or call is a function of its own in its domain's file (`cc_topics_*.pion`, `cc_calls_*.pion`), and a domain that outgrows its file is split into files of the same package. `scripts/check-structure.mjs` (run in `pion-ui.yml`'s `pion-ui-check`) fails a file over it unless listed in its `OVER` with the most lines it may have, which may only fall.
-- Pion counts references and collects no cycles: a loop of steps (retries, parts, pages, a stream opened again) is a call of its own each, over a small private struct of what it carries, or handed its next step (`loop_int`, `loop_unit` in `sync`), never a closure kept in a cell it reads itself back from (`step[0] = fn(…) { … (step[0])(…) }`, `let mut f = fn(…) { … f(…) }`), which keeps it and all it captured until the process ends (`scripts/check-structure.mjs` refuses both in every `.pion` file under `packages/`). What a call holds while it runs is let go of as it ends.
+- Pion counts references and collects no cycles: a loop of steps is a call of its own each, over a small private struct of what it carries, or handed its next step (`loop_int`, `loop_unit` in `sync`), never a closure kept in a cell it reads itself back from (`step[0] = fn(…) { … (step[0])(…) }`, `let mut f = fn(…) { … f(…) }`), which keeps it and all it captured until the process ends (`scripts/check-structure.mjs` refuses both in every `.pion` file under `packages/`). What a call holds while it runs is let go of as it ends.
 - No package here or in `pion/rules` calls `debug_assert`, which `pionc test --release` leaves out (`scripts/check-structure.mjs` refuses it): tests check with a `panic` of their own, and `pion-ui.yml`'s `pion-client-core-test` runs this workspace's and `pion/rules`' tests as `--release` builds alone.
 - A test needing real SQLite (triggers, constraints, an older core's rows) runs the core on `sqlite_shell`
   (`[dev-dependencies]` alone); `SimAccountDb` knows only the statements it was written for.

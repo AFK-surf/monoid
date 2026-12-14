@@ -39,6 +39,18 @@ fn reversed_page[T](page : Array[T]) -> Array[T] {
   out
 }
 
+/// The window's rows as `(n, json text)`, each read where it stands.
+fn entry_rows(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Int, String)]] {
+  let out : Array[(Int, String)] = []
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push((r.col_int(0), r.col_text(1)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
 fn chat_window(
   store : MdStore,
   thread : Int,
@@ -48,14 +60,14 @@ fn chat_window(
   limit : Int = 150,
   weighted : Bool = true,
 ) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)], Bool)] {
-  let station = base_codec::json_str(store.station)
-  let id = base_codec::json_int(thread)
+  let station = sql::SqlParam::Text(store.station)
+  let id = sql::SqlParam::Int(thread)
   let entries : Array[Entry] = []
   let mut has_edits = false
   let raw_entries : Array[(Int, base_codec::Json)] = []
-  let append = fn(r : Array[base_codec::Json]) -> Entry {
-    let n = sql::col_int(r, 0)
-    let parsed = match base_codec::json_parse(sql::col_text(r, 1)) {
+  let append = fn(r : (Int, String)) -> Entry {
+    let n = r.0
+    let parsed = match base_codec::json_parse(r.1) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
     }
@@ -66,7 +78,7 @@ fn chat_window(
   }
   match at {
     Some(a) => {
-      match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(a - rows), base_codec::json_int(a + rows - 1)]) {
+      match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(a - rows), sql::SqlParam::Int(a + rows - 1)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rs) => {
           for r in rs { if append(r).kind == "edit" { has_edits = true } }
@@ -78,22 +90,22 @@ fn chat_window(
       // require another chunk. A hole terminates the contiguous window.
       let chunk = if rows < limit { rows } else { limit }
       let mut page = match before {
-        Some(n) => match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(n - chunk), base_codec::json_int(n - 1)]) {
+        Some(n) => match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(n - chunk), sql::SqlParam::Int(n - 1)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => reversed_page(rs)
         }
-        None => match store.db.all(sql_window_end(), params=[station, id, base_codec::json_int(chunk)]) {
+        None => match entry_rows(store.db, sql_window_end(), [station, id, sql::SqlParam::Int(chunk)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => rs
         }
       }
       let mut shown = 0
       let mut weight = 0
-      let mut expected = match before { Some(n) => n - 1; None => if page.length() > 0 { sql::col_int(page[0], 0) } else { 0 } }
+      let mut expected = match before { Some(n) => n - 1; None => if page.length() > 0 { page[0].0 } else { 0 } }
       while page.length() > 0 {
         let mut done = false
         for r in page {
-          if sql::col_int(r, 0) != expected {
+          if r.0 != expected {
             done = true
             break
           }
@@ -112,7 +124,7 @@ fn chat_window(
         if done || expected < 1 || page.length() < chunk || entries.length() >= limit || !weighted { break }
         let next = if chunk < limit - entries.length() { chunk } else { limit - entries.length() }
         let first = if expected < next { 1 } else { expected - next + 1 }
-        page = match store.db.all(sql_window_at(), params=[station, id, base_codec::json_int(first), base_codec::json_int(expected)]) {
+        page = match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(first), sql::SqlParam::Int(expected)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => reversed_page(rs)
         }

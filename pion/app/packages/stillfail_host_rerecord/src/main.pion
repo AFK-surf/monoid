@@ -5,6 +5,7 @@ import "core_runtime"
 import "host"
 import "sf_assets_native"
 import "sfapp_assets_native"
+import "sql_native"
 import "stillfail"
 import "ui"
 
@@ -16,6 +17,8 @@ fn main() -> Unit {
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any)
+  sql_native::install()
   pion_stillfail_host_attach()
   stillfail::set_core_kind("pion")
   ui::enable_drive()

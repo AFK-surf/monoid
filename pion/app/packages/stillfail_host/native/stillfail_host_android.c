@@ -415,6 +415,9 @@ extern void pion_enter_mt(void);
  * names it after the package and, in a workspace's build, a hash of where it is (`pion_pkg_0L25_core_uruntime_u_u<8
  * hex>_init_consts`): the link names it this (`link-stillfail.sh android`'s `--defsym`, found in the library). */
 extern void stillfail_core_runtime_init_consts(void);
+/* `sql_native`'s (`pion/client-core/packages/sql_native`): the core's SQLite answered in the process, set before any
+ * core thread starts, its own package constants set as it is first called. */
+extern void pion_sql_native_install(void);
 /* `core_runtime_bridge.c`: binds `core_pion.c`'s driver to the Pion core. */
 extern void mb_core_attach_pion_runtime(void);
 /* pionc's entry of this program (`--entry-symbol stillfail_pion_main`). */
@@ -431,13 +434,16 @@ extern void mb_core_stop(void);
 static pthread_mutex_t g_host_pion_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_host_pion_ready = 0;
 
-/* The core's package constants set and its driver bound, once, whichever thread comes first. */
+/* The core's package constants set, its SQLite installed and its driver bound, once, whichever thread comes first. */
 static void host_android_pion_core_ready(void) {
   pthread_mutex_lock(&g_host_pion_lock);
   if (!g_host_pion_ready) {
     /* (before any object is made: a core thread and the app's share them) */
     pion_enter_mt();
     stillfail_core_runtime_init_consts();
+    /* (a push's process starts its core with no `main`: its databases go to the same SQLite as the app's, and `main`'s
+     * own `sql_native::install()` after it changes nothing a running core reads) */
+    pion_sql_native_install();
     mb_core_attach_pion_runtime();
     g_host_pion_ready = 1;
   }

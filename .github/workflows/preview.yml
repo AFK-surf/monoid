@@ -20,6 +20,8 @@ on:
       - "pion/updater/**"
       - "pion/base/**"
       - "pion/client-core/**"
+      # (`sql_native` links its C into every app)
+      - "pion/station/packages/sqlite_ffi/**"
       - "pion/rules/**"
       - "pion/sched/**"
       - "pion/station/TOOLCHAIN"

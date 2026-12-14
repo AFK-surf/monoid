@@ -56,6 +56,20 @@ pub struct Sql {
   /// online cache reads/writes may proceed, but durable user-authored writes (outbox) must refuse instead of
   /// promising persistence that will vanish on restart.
   mut non_durable : Bool
+  /// Opened on the host's own SQLite (driver.pion), every statement of it answered there till it is closed.
+  pub use_native : Bool
+}
+
+fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native }
+}
+
+/// A handle on the host's own SQLite, as the driver opened it.
+fn made_by(r : Result[Int, shell::ShellError], sh : shell::Shell, temporary : Bool) -> SqlResult[Sql] {
+  match r {
+    Ok(id) => SqlResult::Ok(Sql::made(sh, id, temporary, true))
+    Err(e) => SqlResult::Err(e)
+  }
 }
 
 fn handle_of(op : String, answer : base_codec::Json) -> SqlResult[Int] {
@@ -66,12 +80,19 @@ fn handle_of(op : String, answer : base_codec::Json) -> SqlResult[Int] {
 }
 
 pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
+  match native_for(sh) {
+    Some((d, dir)) => {
+      let f = d.open
+      return made_by(f(dir, name), sh, name == ":memory:")
+    }
+    None => ()
+  }
   match sh.ask("sql.open", base_codec::json_obj([("name", base_codec::json_str(name))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::made(sh, id, name == ":memory:", false))
     }
   }
 }
@@ -82,6 +103,13 @@ pub fn Sql::attach(
   create : Bool = true,
   wait_ms : Int = 5000,
 ) -> SqlResult[Sql] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.attach
+      return made_by(f(path, create, wait_ms), sh, false)
+    }
+    None => ()
+  }
   let args = base_codec::json_obj([
     ("path", base_codec::json_str(path)),
     ("create", base_codec::json_bool(create)),
@@ -92,7 +120,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::made(sh, id, false, false))
     }
   }
 }
@@ -352,8 +380,12 @@ pub fn Sql::confirmed_autocommit(self : Sql) -> Bool {
 
 // Preserve the old in_transaction fallback without treating an unknown reply as evidence.
 fn Sql::transaction_state(self : Sql) -> SqlResult[Option[Bool]] {
-  let args = base_codec::json_obj([("id", base_codec::json_int(self.id))])
-  match self.shell.ask("sql.inTransaction", args) {
+  let asked = if self.use_native {
+    self.native_in_transaction()
+  } else {
+    self.shell.ask("sql.inTransaction", base_codec::json_obj([("id", base_codec::json_int(self.id))]))
+  }
+  match asked {
     shell::AskResult::Err(e) => self.failed(e)
     shell::AskResult::Ok(ans) =>
     match ans {
@@ -403,8 +435,12 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
   if self.page_bytes > 0L && sql != "BEGIN IMMEDIATE" && sql != "COMMIT" && sql != "ROLLBACK" && !sql.starts_with("SAVEPOINT ") && !sql.starts_with("RELEASE SAVEPOINT ") && !sql.starts_with("ROLLBACK TO SAVEPOINT ") {
     self.page_bytes = 0L
   }
-  let args = base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str(sql))])
-  match self.shell.ask("sql.exec", args) {
+  let asked = if self.use_native {
+    self.native_exec(sql)
+  } else {
+    self.shell.ask("sql.exec", base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str(sql))]))
+  }
+  match asked {
     shell::AskResult::Err(e) => {
       if trimming { self.any_table_gen += 1L }
       // A budget interruption is settled by sql.end and end_preempted_step.
@@ -436,6 +472,15 @@ pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = [])
 }
 
 fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> SqlResult[Int] {
+  if self.use_native {
+    self.run_ask(sql, [], Some(params_of_json(params)))
+  } else {
+    self.run_ask(sql, params, None)
+  }
+}
+
+/// A write, its parameters as JSON for the shell, or (`typed`) as the host's own SQLite binds them.
+fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], typed : Option[Array[SqlParam]]) -> SqlResult[Int] {
   if self.read_only {
     return SqlResult::Ok(0)
   }
@@ -443,12 +488,18 @@ fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> S
   self.note_write(sql, false)
   match self.on_write { Some(f) => f(sql); None => () }
   self.occupied = None
-  let args = base_codec::json_obj([
-    ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(sql)),
-    ("params", base_codec::json_arr(params)),
-  ])
-  match self.shell.ask("sql.run", args) {
+  let asked = match typed {
+    Some(p) => self.native_run(sql, p, None)
+    None => {
+      let args = base_codec::json_obj([
+        ("id", base_codec::json_int(self.id)),
+        ("sql", base_codec::json_str(sql)),
+        ("params", base_codec::json_arr(params)),
+      ])
+      self.shell.ask("sql.run", args)
+    }
+  }
+  match asked {
     shell::AskResult::Err(e) => self.failed(e)
     shell::AskResult::Ok(ans) =>
     match ans {
@@ -507,6 +558,12 @@ pub fn Sql::as_built(self : Sql, sql : String) -> String {
 
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   match self.trace_reads { Some(trace) => trace(sql); None => () }
+  if self.use_native {
+    return match self.native_all(self.as_built(sql), params_of_json(params), None) {
+      SqlResult::Err(e) => self.failed(e)
+      SqlResult::Ok(rows) => SqlResult::Ok(rows)
+    }
+  }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
     ("sql", base_codec::json_str(self.as_built(sql))),
@@ -583,10 +640,25 @@ pub fn Sql::close(self : Sql) -> Unit {
   self.watches.clear()
   self.row_caches.clear()
   self.list_caches.clear()
+  if self.use_native {
+    let f = the_driver().close
+    f(self.id)
+    return
+  }
   let _ = self.shell.ask("sql.close", base_codec::json_obj([("id", base_codec::json_int(self.id))]))
 }
 
 pub fn delete_db(sh : shell::Shell, name : String) -> SqlResult[Unit] {
+  match native_for(sh) {
+    Some((d, dir)) => {
+      let f = d.delete_db
+      return match f(dir, name) {
+        Ok(_) => SqlResult::Ok(())
+        Err(e) => SqlResult::Err(e)
+      }
+    }
+    None => ()
+  }
   match sh.ask("sql.delete", base_codec::json_obj([("name", base_codec::json_str(name))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(_) => SqlResult::Ok(())

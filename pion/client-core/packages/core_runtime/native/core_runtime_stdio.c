@@ -11,6 +11,10 @@
 // it single-threaded; a flag says over the environment, the last flag over the ones before. The mode the runtime is
 // in once started is said on stderr (`core_runtime_stdio: runtime MT|ST`, read from the runtime's own flag), so a
 // caller can check it got the one it asked for.
+//
+// `PION_DIRECT_SQLITE=1` answers the core's SQLite in the process, as the apps do (`sql_native`'s
+// `pion_sql_native_install`, where the program was built with it and compiled `-DPION_SQL_NATIVE_LINKED`:
+// `core-perf-bench.mjs`; elsewhere the program refuses it); unset or `0` asks the Rust shell for every statement. Which one runs is said on stderr too (`core_runtime_stdio: sqlite direct|shell`).
 
 #include <pthread.h>
 #include <stdint.h>
@@ -23,6 +27,9 @@
 extern void mb_core_attach_pion_runtime(void);
 extern void pion_enter_mt(void);
 extern uint32_t pion_mt_flag;
+#ifdef PION_SQL_NATIVE_LINKED
+extern void pion_sql_native_install(void);
+#endif
 
 static pthread_mutex_t g_out_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -67,6 +74,16 @@ int main(int argc, char **argv) {
         pion_enter_mt();
     }
     fprintf(stderr, "core_runtime_stdio: runtime %s\n", pion_mt_flag ? "MT" : "ST");
+    const char *direct_env = getenv("PION_DIRECT_SQLITE");
+    if (direct_env != NULL && strcmp(direct_env, "1") == 0) {
+#ifdef PION_SQL_NATIVE_LINKED
+        pion_sql_native_install();
+#else
+        fprintf(stderr, "%s: PION_DIRECT_SQLITE=1, but this program was built without sql_native\n", argv[0]);
+        return 2;
+#endif
+    }
+    fprintf(stderr, "core_runtime_stdio: sqlite %s\n", direct_env != NULL && strcmp(direct_env, "1") == 0 ? "direct" : "shell");
     mb_core_attach_pion_runtime();
     int beta = 1;
     const char *beta_env = getenv("STILLFAIL_E2E_BETA");
