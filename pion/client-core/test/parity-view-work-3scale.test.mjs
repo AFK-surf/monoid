@@ -250,7 +250,9 @@ test("chat list counts follow committed runs inside and outside both windows", a
   const scale = JSON.parse(fixture("corpus.json.br")).scales[0];
   const station = scale.chatStation;
   const run = { ...scale.runs[0], long: true, initialEntries: { entries: [] },
-    asked: scale.runs[0].asked.filter(a => ["chats", "chats grouped"].includes(a.name)) };
+    asked: scale.runs[0].asked
+      .filter(a => ["chats", "chats grouped"].includes(a.name))
+      .map(a => a.name === "chats grouped" ? { ...a, windowRows: (a.windowRows ?? 26) + 8 } : a) };
   const seed = fixture(scale.dbFile);
   const scans = [];
   for (const factor of [1, 3, 10]) {
