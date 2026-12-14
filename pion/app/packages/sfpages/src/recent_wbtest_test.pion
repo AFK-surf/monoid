@@ -553,3 +553,27 @@ test "recent photos: silent prewarm populates photos before ＋ opens and skips 
   }
   recent_reset()
 }
+
+///|
+/// What the strip's instances say of their fades across in the last frame: (from its start, from its end), each
+/// negative where eased (View::fades' `smooth`), 0 none that way.
+fn strip_fades_across(t : ui::Tester) -> Array[(Double, Double)] {
+  collections::arr_filter_map(t.drawn_instances(), fn(i) { if i[57] != 0.0 || i[59] != 0.0 { Some((i[57], i[59])) } else { Option::None } })
+}
+
+///|
+test "recent photos: the strip fades eased towards an end a tile is cut at, none where its first stands whole" {
+  sf::set_words(sfbase::fill)
+  let tapped = []
+  let t = strip_tester(8, tapped, w=380.0, access=.Chosen)
+  // at its start: its end faded alone, eased
+  let rest = strip_fades_across(t)
+  if rest.is_empty() { panic("assertion failed: nothing faded towards its end at rest") }
+  if !(collections::arr_iter(rest).all(fn(f) { f.0 == 0.0 && f.1 < 0.0 })) { panic("assertion failed: at rest a fade at its start, or a linear one at its end") }
+  // dragged on to between its ends: both ends faded, each eased
+  strip_dragged(t, 300.0, 100.0)
+  let mid = strip_fades_across(t)
+  if !(collections::arr_iter(mid).any(fn(f) { f.0 < 0.0 })) { panic("assertion failed: its start not faded eased once a tile is cut there") }
+  if !(collections::arr_iter(mid).all(fn(f) { f.0 <= 0.0 && f.1 <= 0.0 })) { panic("assertion failed: a linear fade between its ends") }
+  recent_reset()
+}

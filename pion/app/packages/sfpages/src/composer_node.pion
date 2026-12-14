@@ -2671,10 +2671,10 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                       Some(k) => k
                       None => ""
                     }
-                  }, fn() { collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) }, retries=fn() { settings::flag(settings::field(v(), "own"), "retryable") })
+                  }, fn() { collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) }, retries=fn() { settings::flag(settings::field(v(), "own"), "retryable") }, corner=inner)
                   // (its square, for what is sent to fly from: composer_sent_parts)
                   composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id + "\u{1}picture", tile)
-                }, whole=fn(h) {
+                }, corner=inner, whole=fn(h) {
                   let made = signals::untracked(fn() { draft_sent_into(w.key) })
                   h.shared(.By(fn() { composer_quote_shared(w.key, card_key, made) }), sent_part_flight, container=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
                 }, loc="src/sfpages/composer_node.pion@stillfail")
@@ -2807,8 +2807,9 @@ fn tile_start_crop(key : String) -> Option[(Double, Double)] {
 ///|
 /// A picture or a video's still waiting in the composer in `parent` (the library's waiting_tile_node): picture `key()`
 /// covering it (a video's still on the words' ink; none yet, the neutral ground), decoded for as many of the device's
-/// pixels as it is drawn at; going up, failed and a video's mark as the library's tile draws them. The tile's node.
-fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit, retries? : () -> Bool) -> view::View {
+/// pixels as it is drawn at; going up, failed and a video's mark as the library's tile draws them; as round as
+/// `corner()` (the composer's inner corner where it stands; the library's where none is given). The tile's node.
+fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, going : () -> Bool, part : () -> Option[Double], failed : () -> Bool, again : () -> Unit, retries? : () -> Bool, corner? : () -> Double) -> view::View {
   let retries = match retries { Some(v) => v, None => fn() { true } }
 
   sf::waiting_tile_node(parent, fn(p) {
@@ -2842,7 +2843,7 @@ fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, 
     .image_for(.Is((sf::waiting_tile_side, sf::waiting_tile_side)), loc="src/sfpages/composer_node.pion@stillfail")
     .image_covers(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
-  }, going, part, failed, again, fn() { sf::t("web-main.composer.retryUpload") }, video=video, retries=retries, loc="src/sfpages/composer_node.pion@stillfail")
+  }, going, part, failed, again, fn() { sf::t("web-main.composer.retryUpload") }, video=video, retries=retries, corner?=corner, loc="src/sfpages/composer_node.pion@stillfail")
 }
 
 ///|
@@ -2929,7 +2930,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
   }
   item.pick(fn() { picture_told() is Some(_) }, at_once=true, fn(p, pictured) {
     if pictured {
-      sf::with_corner_remove_node(p, fn() { sf::t("web-main.file.remove", args=[("name", name())]) }, signals::untracked(inner), fn(at) {
+      sf::with_corner_remove_node(p, fn() { sf::t("web-main.file.remove", args=[("name", name())]) }, signals::untracked(inner), corner_by=inner, fn(at) {
         // (a video's that the host has no picture of: its first frame, made from its bytes)
         let still = sfbase::writing_still_node(at, id)
         // (what its tile shows, what flies from it and what the viewer opens on: the picture picked, else the still
@@ -2941,7 +2942,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             Option::None => ""
           }
         }
-        let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) }, retries=fn() { settings::flag(v(), "retryable") })
+        let tile = waiting_tile_of(at, picture, fn() { file_kind(name()) == "video" }, fn() { going_now(v()) }, fn() { gone_up(v()) }, fn() { settings::text(v(), "error") != "" }, fn() { sfbase::writing_retry(src, w, id) }, retries=fn() { settings::flag(v(), "retryable") }, corner=inner)
         sf::tip_node(tips, tile, fn() { if settings::text(v(), "error") != "" { settings::text(v(), "error") } else { name() } }) |> ignore
         composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id, tile)
         // (the end of the preview's flight that stays, by the viewer's id of what it opens: drawn nowhere while the
@@ -2966,7 +2967,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
       }, remove, loc="src/sfpages/composer_node.pion@stillfail")
       |> ignore
     } else {
-      sf::with_corner_remove_node(p, fn() { remove_label(v(), name()) }, signals::untracked(inner), fn(at) {
+      sf::with_corner_remove_node(p, fn() { remove_label(v(), name()) }, signals::untracked(inner), corner_by=inner, fn(at) {
         // (as wide as a file's card, or the composer where it is narrower)
         at.width(.By(fn() { Some(sf::dmin(sf::file_card_w, stand.at(stand.composer_w))) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
         let card : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

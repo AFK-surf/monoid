@@ -295,13 +295,13 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
         } else if now >= from {
           // (made again on its way in: on from where it is then)
           let k = (now - from) / coming_in_ms
-          fade.go_from(parent, k, 1.0, motion::tween(coming_in_ms * (1.0 - k), ease=.Linear), loc="src/sfpages/message_media_node.pion@stillfail")
+          fade.go_from(parent, ui::Ease::InOut.at(k), 1.0, motion::tween(coming_in_ms * (1.0 - k), ease=.InOut), loc="src/sfpages/message_media_node.pion@stillfail")
           shown.set(true)
         } else {
           fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
           shown.set(false)
           due.v = parent.at_moment_active(from, fn() {
-            fade.go_ms(parent, 1.0, coming_in_ms, ease=.Linear, loc="src/sfpages/message_media_node.pion@stillfail")
+            fade.go_ms(parent, 1.0, coming_in_ms, ease=.InOut, loc="src/sfpages/message_media_node.pion@stillfail")
             shown.set(true)
           }, loc="src/sfpages/message_media_node.pion@stillfail")
         }
