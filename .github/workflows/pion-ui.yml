@@ -2339,7 +2339,7 @@ jobs:
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
           if [ "$rem" -ge 35 ]; then
-            rm -rf ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
