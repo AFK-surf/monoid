@@ -9,6 +9,11 @@ import "sql"
 let ROW_CACHE_MAX : Int = 1024
 let CACHE_CHANGING_EMPTY : String = "changing_empty"
 let CACHE_ACCOUNT_DOC : String = "account_doc_row"
+// (`account_doc` rows as `put_account_doc` last wrote them, `confirmed` with them: what a write the same finds, so
+// nothing is written again; never a read's, which takes no `confirmed`)
+let CACHE_ACCOUNT_DOC_EXACT : String = "account_doc_exact"
+// (the deferred batch each row of `CACHE_ACCOUNT_DOC_EXACT` was written in: `row_cache_batch_tag`)
+let CACHE_ACCOUNT_DOC_EXACT_BATCH : String = "account_doc_exact_batch"
 let CACHE_WORKSPACE_ALL : String = "workspace_all"
 let CACHE_WORKSPACE_LIST : String = "workspace_list"
 let CACHE_WORKSPACE_ONE : String = "workspace_one"
@@ -17,6 +22,20 @@ let CACHE_WORKSPACE_PREF : String = "workspace_pref_row"
 
 pub fn row_cache_trusted(db : sql::Sql) -> Bool {
   db.verified_tables.contains("station_fit") && !db.is_read_only()
+}
+
+// What a present row is kept with (`row_caches`' `Some(tag)`): the deferred batch open as it was read or written
+// (`Sql::soon_batch`, from 1), or 0 where none was, the row then committed or in a transaction whose rollback moves
+// every table's generation. A row of the batch still open is not yet on disk: a write of the same outside any step
+// of that batch is written, so it commits the batch as it always did (`row_cache_skips_same`).
+fn row_cache_batch_tag(db : sql::Sql) -> Int64 {
+  if db.has_soon_open() { db.soon_batch() } else { 0L }
+}
+
+// Whether a write of what a row kept with `tag` holds may be left unwritten: anywhere but where it would commit the
+// deferred batch that row is still only in.
+fn row_cache_skips_same(db : sql::Sql, tag : Int64) -> Bool {
+  !(db.has_soon_open() && !db.in_savepoint() && tag == db.soon_batch())
 }
 
 fn row_cache_pref_key(workspace : String, key : String) -> String {
@@ -71,11 +90,40 @@ fn row_cache_put_opt_str_read(
     _ => Map::new()
   }
   let encoded = match doc {
-    Some(j) => (Some(1L), j)
+    Some(j) => (Some(row_cache_batch_tag(db)), j)
     None => (None, "")
   }
   row_cache_bounded_set(map, entry_key, encoded)
   db.row_caches.set(cache_key, (read_gen, map))
+}
+
+// What a write that began at `before_gen` puts in `cache_key`'s map, kept across it, only where this write alone
+// moved the table (`before_gen + 1`): another write of it meanwhile (a deferred batch's held positions written as the
+// write commits it) leaves the map to lapse. Where no map of `before_gen` is kept, one is begun of this row alone.
+fn row_cache_on_write(
+  db : sql::Sql,
+  cache_key : String,
+  table : String,
+  before_gen : Int64,
+  entry_key : String,
+  value : Option[(Option[Int64], String)],
+) -> Unit {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return
+  }
+  let after_gen = db.table_generation(table)
+  if after_gen != before_gen + 1L {
+    return
+  }
+  let map = match db.row_caches.get(cache_key) {
+    Some((cached_gen, m)) if cached_gen == before_gen => m
+    _ => Map::new()
+  }
+  match value {
+    Some(v) => row_cache_bounded_set(map, entry_key, v)
+    None => map.remove(entry_key)
+  }
+  db.row_caches.set(cache_key, (after_gen, map))
 }
 
 fn row_cache_on_opt_str_write(
@@ -86,20 +134,11 @@ fn row_cache_on_opt_str_write(
   entry_key : String,
   doc : Option[String],
 ) -> Unit {
-  if !row_cache_trusted(db) {
-    return
+  let encoded = match doc {
+    Some(j) => (Some(row_cache_batch_tag(db)), j)
+    None => (None, "")
   }
-  match db.row_caches.get(cache_key) {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      let encoded = match doc {
-        Some(j) => (Some(1L), j)
-        None => (None, "")
-      }
-      row_cache_bounded_set(map, entry_key, encoded)
-      db.row_caches.set(cache_key, (db.table_generation(table), map))
-    }
-    _ => ()
-  }
+  row_cache_on_write(db, cache_key, table, before_gen, entry_key, Some(encoded))
 }
 
 // --- `account_doc` ---
@@ -114,6 +153,38 @@ fn row_cache_put_account_doc_read(db : sql::Sql, read_gen : Int64, name : String
 
 fn row_cache_on_account_doc_write(db : sql::Sql, before_gen : Int64, name : String, doc : Option[String]) -> Unit {
   row_cache_on_opt_str_write(db, CACHE_ACCOUNT_DOC, "account_doc", before_gen, name, doc)
+}
+
+// The row `put_account_doc` last wrote of `name`, `confirmed` and `json`, where nothing has written the table since
+// and a write of the same may be left unwritten (`row_cache_skips_same`).
+fn row_cache_get_account_doc_exact(db : sql::Sql, name : String) -> Option[(Option[Int64], String)] {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return None
+  }
+  match db.row_caches.get(CACHE_ACCOUNT_DOC_EXACT) {
+    Some((cached_gen, map)) if cached_gen == db.table_generation("account_doc") =>
+    match (map.get(name), db.row_caches.get(CACHE_ACCOUNT_DOC_EXACT_BATCH)) {
+      (Some(row), Some((batch_gen, batches))) if batch_gen == cached_gen =>
+      match batches.get(name) {
+        Some((Some(tag), _)) if row_cache_skips_same(db, tag) => Some(row)
+        _ => None
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+// `put_account_doc`'s row kept as written (`Some`), or let go of as it is deleted (`None`).
+fn row_cache_on_account_doc_exact_write(
+  db : sql::Sql,
+  before_gen : Int64,
+  name : String,
+  row : Option[(Option[Int64], String)],
+) -> Unit {
+  row_cache_on_write(db, CACHE_ACCOUNT_DOC_EXACT, "account_doc", before_gen, name, row)
+  let batch = match row { Some(_) => Some((Some(row_cache_batch_tag(db)), "")); None => None }
+  row_cache_on_write(db, CACHE_ACCOUNT_DOC_EXACT_BATCH, "account_doc", before_gen, name, batch)
 }
 
 // --- `workspace` ---
@@ -266,6 +337,21 @@ fn row_cache_get_workspace_pref(db : sql::Sql, workspace : String, key : String)
   row_cache_get_opt_str(db, CACHE_WORKSPACE_PREF, "workspace_pref", row_cache_pref_key(workspace, key))
 }
 
+// A present preference row with the batch it is kept with, where kept.
+fn row_cache_get_workspace_pref_tagged(db : sql::Sql, workspace : String, key : String) -> Option[(Int64, String)] {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return None
+  }
+  match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((cached_gen, map)) if cached_gen == db.table_generation("workspace_pref") =>
+    match map.get(row_cache_pref_key(workspace, key)) {
+      Some((Some(tag), json)) => Some((tag, json))
+      _ => None
+    }
+    _ => None
+  }
+}
+
 fn row_cache_put_workspace_pref_read(
   db : sql::Sql,
   read_gen : Int64,
@@ -296,7 +382,7 @@ fn row_cache_on_workspace_pref_writes(db : sql::Sql, before_gen : Int64, rows : 
     Some((cached_gen, map)) if cached_gen == before_gen => {
       for row in rows {
         let (ws, key, raw) = row
-        row_cache_bounded_set(map, row_cache_pref_key(ws, key), (Some(1L), raw))
+        row_cache_bounded_set(map, row_cache_pref_key(ws, key), (Some(row_cache_batch_tag(db)), raw))
       }
       db.row_caches.set(CACHE_WORKSPACE_PREF, (db.table_generation("workspace_pref"), map))
     }

@@ -395,8 +395,17 @@ pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
 }
 
 /// Persist one workspace preference key in `workspace_pref`.
+/// A row kept as it is to be written, as the row cache knows it (nothing has written the table since it was read or
+/// written, and no position held for the batch says otherwise), is not written again: no statement, no commit, the
+/// table's generation unmoved; but one only in the deferred batch still open is written where that commits the batch.
 pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json : String) -> sql::SqlResult[Unit] {
-  heard_pending_forget(db, workspace, key)
+  let had_pending = heard_pending_forget(db, workspace, key)
+  if !had_pending && !db.is_closed() {
+    match row_cache_get_workspace_pref_tagged(db, workspace, key) {
+      Some((tag, prev)) if prev == json && row_cache_skips_same(db, tag) => return sql::SqlResult::Ok(())
+      _ => ()
+    }
+  }
   let before_gen = db.table_generation("workspace_pref")
   match db.run_typed(sql_pref_put(), [
     sql::SqlParam::Text(workspace),
@@ -419,7 +428,7 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
 
 /// Delete one workspace preference key from `workspace_pref`.
 pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Unit] {
-  heard_pending_forget(db, workspace, key)
+  let _ = heard_pending_forget(db, workspace, key)
   let before_gen = db.table_generation("workspace_pref")
   match db.run_typed(sql_pref_delete(), [
     sql::SqlParam::Text(workspace),
