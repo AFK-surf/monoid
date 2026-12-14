@@ -26,6 +26,9 @@ pub let TRANSCRIPT_PASS_FILES : Int = 512
 pub let TRANSCRIPT_PASS_BYTES : Int = 33554432
 pub let TRANSCRIPT_PASS_DELETES : Int = 2000
 pub let CHUNK_GC_GRACE_MS : Double = 600000.0
+/// How many bytes of chunk files `chunks/` keeps (`chunk_cache.pion`): a staging cache, each chunk made again from its
+/// transcript when asked for after it went (`Exporter::sources`).
+pub let CHUNK_CACHE_MAX_BYTES : Double = 67108864.0
 /// How long a connection to `export.db` waits for its lock. Longer than the process before can hold it at a handover:
 /// its last pass gets `copies.ts` `#close`'s 10 s budget and the runner's 2 s close grace (`runner.ts` `closeGraceMs`).
 pub let EXPORT_STATE_WAIT_MS : Int = 15000
@@ -290,6 +293,7 @@ pub struct Exporter {
   transcript_pass_bytes : Int
   transcript_pass_deletes : Int
   chunk_gc_grace_ms : Double
+  chunk_cache_bytes : Double
   fold : Bool
   compact_heads : Bool
   // `--ipc-reuse-files`: a head whose `files` are the very value the last pass answered for its workspace says
@@ -310,6 +314,14 @@ pub struct Exporter {
   // Chunks no row names any more since the last chunk GC; with `gc_whole` the next GC looks at every chunk instead.
   mut gc_gone : Array[String]
   mut gc_whole : Bool
+  // The chunk files in `chunks/` by name: size and when last written or asked for (`chunk_cache.pion`); None until
+  // `chunks/` is first listed.
+  mut chunk_cache : Option[ChunkCache]
+  // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
+  // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
+  mut chunk_origins : Option[Map[String, Array[(String, Int, Int)]]]
+  // Chunks of rows packed again, by where they were and when (`chunk_retired`): a head made before may name them.
+  retired : Array[(String, String, Int, Int, Double)]
   // `export.db`'s `PRAGMA data_version` as this connection last saw it: another changes when another exporter of this
   // replica committed (a station handing over), and then the refs are read again.
   mut data_version : Option[Double]
@@ -367,6 +379,7 @@ pub fn Exporter::new(
   transcript_pass_bytes : Int = TRANSCRIPT_PASS_BYTES,
   transcript_pass_deletes : Int = TRANSCRIPT_PASS_DELETES,
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
+  chunk_cache_bytes : Double = CHUNK_CACHE_MAX_BYTES,
   fold : Bool = true,
   compact_heads : Bool = false,
   ipc_reuse_files : Bool = false,
@@ -435,6 +448,7 @@ pub fn Exporter::new(
     transcript_pass_bytes: if transcript_pass_bytes > 0 { transcript_pass_bytes } else { TRANSCRIPT_PASS_BYTES },
     transcript_pass_deletes: if transcript_pass_deletes > 0 { transcript_pass_deletes } else { TRANSCRIPT_PASS_DELETES },
     chunk_gc_grace_ms: if chunk_gc_grace_ms >= 0.0 { chunk_gc_grace_ms } else { CHUNK_GC_GRACE_MS },
+    chunk_cache_bytes: if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES },
     fold: fold,
     compact_heads: compact_heads,
     ipc_reuse_files: ipc_reuse_files,
@@ -448,6 +462,9 @@ pub fn Exporter::new(
     refs: None,
     gc_gone: [],
     gc_whole: true,
+    chunk_cache: None,
+    chunk_origins: None,
+    retired: [],
     data_version: None,
     transcript_cursor: Map::new(),
     transcript_cursor_keys: [],
@@ -615,6 +632,7 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
 /// The chunk references are read again from `transcript_files` and the next chunk GC looks at every chunk.
 fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.refs = None
+  self.chunk_origins = None
   // Made of the refs at their versions, which start again.
   self.tf_cache = Map::new()
   self.gc_gone = []
@@ -4202,6 +4220,8 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
   }
   let out : Array[(String, js_json::JValue)] = []
   let seen : Map[String, Bool] = Map::new()
+  // (before a chunk is made again: rows another exporter of this replica committed are read again)
+  let mut noted = false
   for hi in 0..<hashes.length() {
     let h = hashes[hi]
     if map_has(seen, h) {
@@ -4239,7 +4259,22 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
     if !found {
       let chunk = self.files.join([self.replica, "chunks", h])
       if self.files.is_regular_file(chunk) {
+        self.chunk_used(h)
         out.push((h, jval_str(chunk)))
+      } else {
+        // (gone from `chunks/`, the cache: made again, those asked for together kept)
+        if !noted {
+          noted = true
+          match self.note_data_version() {
+            Ok(()) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        match self.chunk_remade(h, hashes) {
+          Ok(true) => out.push((h, jval_str(chunk)))
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
       }
     }
   }
@@ -5525,36 +5560,18 @@ fn Exporter::pack_transcript(
     let already_zst = path.ends_with(".zst")
     let plain_hash = host_shim::sha256_hex(plain)
     let cache_key = if already_zst { "raw:" + plain_hash } else { plain_hash }
+    // (a chunk is its plain bytes' function: one made before is named, its file in `chunks/` or not: `sources` makes
+    // it again from the transcript)
     let cached_ch = match self.state.all("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?", [base_codec::json_str(cache_key)]) {
-      Ok(rows) => {
-        if rows.length() > 0 {
-          let ch = field_text(rows[0], "chunk_hash")
-          if opt_str_is(self.files.kind(self.files.join([self.replica, "chunks", ch])), "file") {
-            Some(ch)
-          } else {
-            None
-          }
-        } else {
-          None
-        }
-      }
+      Ok(rows) => if rows.length() > 0 { Some(field_text(rows[0], "chunk_hash")) } else { None }
       Err(e) => return Err(e.message)
     }
     let ch = match cached_ch {
       Some(c) => c
       None => {
-        let stored = if already_zst {
-          plain
-        } else {
-          let zst_args = base_codec::json_obj([
-            ("level", base_codec::json_int(3)),
-            ("window", base_codec::json_int(20)),
-          ])
-          match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
-            Ok((_, Some(b))) => b
-            Ok((_, None)) => return Err("zstd.compress returned no bytes")
-            Err(e) => return Err(e.message)
-          }
+        let stored = match self.stored_chunk(plain, already_zst) {
+          Ok(b) => b
+          Err(e) => return Err(e)
         }
         let h = if already_zst { plain_hash } else { host_shim::sha256_hex(stored) }
         let comp_size = stored.length().to_double()
@@ -5565,6 +5582,7 @@ fn Exporter::pack_transcript(
             Err(e) => return Err(e.message)
           }
         }
+        self.chunk_cached(h, comp_size, [h])
         match self.state.run(
           "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",
           [base_codec::json_str(cache_key), base_codec::json_str(h), sql_db::double_to_json(comp_size)],
@@ -5576,6 +5594,7 @@ fn Exporter::pack_transcript(
         h
       }
     }
+    self.chunk_origin(ch, path, offset, plain.length())
     chunks.push(ch)
     offset = offset + plain.length()
   }
@@ -5590,6 +5609,12 @@ fn Exporter::pack_transcript(
   let room_param = match room {
     Some(r) => base_codec::json_str(r)
     None => base_codec::json_null()
+  }
+  if had_row {
+    match self.chunk_retired(ws, path, chunks) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
   }
   // (a path with no row as the workspace was read names no chunk)
   let old_chunks : Array[String] = if had_row {
@@ -5623,6 +5648,19 @@ fn Exporter::pack_transcript(
   }
   say(ws, jval_obj(tr_fields))
   Ok(Some(offset))
+}
+
+/// The bytes a chunk of `plain` is stored as: zstd at level 3 with a 2^20 window, or as they are from a `.zst`.
+fn Exporter::stored_chunk(self : Exporter, plain : Bytes, already_zst : Bool) -> Result[Bytes, String] {
+  if already_zst {
+    return Ok(plain)
+  }
+  let zst_args = base_codec::json_obj([("level", base_codec::json_int(3)), ("window", base_codec::json_int(20))])
+  match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
+    Ok((_, Some(b))) => Ok(b)
+    Ok((_, None)) => Err("zstd.compress returned no bytes")
+    Err(e) => Err(e.message)
+  }
 }
 
 /// `want` bytes of `path` from `offset`: read here straight from the file when the shell is this process's own and no
@@ -6268,6 +6306,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
   // Chunks to look at again at the next GC: their file could not be removed.
   let again : Array[String] = []
   let mut listed = true
+  let mut cache_complete = true
   if whole {
     match self.files.names(chunks_dir) {
       Some(names) => {
@@ -6275,8 +6314,15 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
           on_disk.set(names[i], true)
           look(names[i])
         }
+        cache_complete = self.chunk_cache_list(names).1
       }
-      None => listed = c_dir_missing(chunks_dir)
+      None => {
+        listed = c_dir_missing(chunks_dir)
+        // (no `chunks/`: none to take in, and a first write lists nothing again)
+        if listed && self.chunk_cache.is_none() {
+          self.chunk_cache = Some(ChunkCache::new())
+        }
+      }
     }
   } else {
     for i in 0..<self.gc_gone.length() {
@@ -6305,7 +6351,10 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
     }
     let there = if whole && listed { Some(map_has(on_disk, ch)) } else { self.files.there(self.files.join([chunks_dir, ch])) }
     let kept = match chunk_fate(there, self.chunk_gc_grace_ms, pending.get(ch), now) {
-      ChunkFate::Drop => false
+      ChunkFate::Drop => {
+        self.chunk_gone(ch)
+        false
+      }
       ChunkFate::Again => {
         again.push(ch)
         true
@@ -6323,6 +6372,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
       ChunkFate::Hold => true
       ChunkFate::Remove => {
         if self.removed(self.files.join([chunks_dir, ch])) {
+          self.chunk_gone(ch)
           false
         } else {
           again.push(ch)
@@ -6367,8 +6417,11 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
     }
   }
   self.gc_gone = again
-  // A chunks directory that could not be listed is listed again at the next GC.
-  self.gc_whole = !listed
+  // (the oldest files of `chunks/` past its budget go; their rows stay)
+  self.chunk_cache_trim([])
+  // A chunks directory that could not be listed, or whose files could not all be looked at, is listed again at the
+  // next GC.
+  self.gc_whole = !listed || !cache_complete
   Ok(())
 }
 

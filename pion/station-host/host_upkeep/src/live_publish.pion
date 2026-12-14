@@ -170,9 +170,34 @@ fn live_raw_meta(hash : String, size : Int64) -> station_replica::FileMeta {
   station_replica::FileMeta::{orig_sha256:hash,orig_size:size,stored_sha256:hash,stored_size:size,codec:"raw"}
 }
 
+// Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
+// so a first upload of every chunk never makes them all again on disk at once.
+let CHUNK_SOURCE_BATCH : Int = 8
+
+// A transcript chunk's file is a cache entry the exporter can evict before the bundle reads it:
+// `resolve` asks the exporter to make the chunk again from its transcript.
+fn live_chunk_loader(path : String, hash : String, size : Int,
+  resolve : () -> Result[Option[String],String]) -> () -> Result[Bytes,String] {
+  fn() -> Result[Bytes,String] {
+    let read = fn(p : String) -> Result[Option[Bytes],String] {
+      match s3_file_bytes(p,hash) {
+        Ok(Some(b)) if b.length() == size => Ok(Some(b))
+        Ok(_) => Ok(None)
+        Err(e) => Err(e.why)
+      }
+    }
+    match read(path)? { Some(b) => return Ok(b); None => () }
+    match resolve()? {
+      Some(again) => match read(again)? { Some(b) => Ok(b); None => Err("Missing local transcript chunk") }
+      None => Err("Missing local transcript chunk")
+    }
+  }
+}
+
 fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash : String,
   bytes : Bytes, attachment : Bool, pack_chunks : Bool = false,
-  written : Option[Map[String,Bool]] = None) -> Result[station_replica::FileMeta,String] {
+  written : Option[Map[String,Bool]] = None,
+  resolve : Option[() -> Result[Option[String],String]] = None) -> Result[station_replica::FileMeta,String] {
   let cat = self.cat
   let (meta,body) = if attachment { cas_pack(bytes) } else { (live_raw_meta(hash,bytes.length().to_int64()),bytes) }
   if meta.orig_sha256 != hash { return Err("Live attachment changed") }
@@ -199,7 +224,27 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
   }
   // Use the original attachment length or the stored transcript length. Raw chunks use no attachment budget.
   if (attachment || pack_chunks) && station_replica::bundle_eligible(bytes.length()) {
-    cat.stage_small(stored,bytes.length(),"",cat.attachment_loader(path,meta,body))?
+    let load = match resolve {
+      Some(again) if !attachment => live_chunk_loader(path,stored,bytes.length(),again)
+      Some(again) => {
+        // (an attachment that is also a chunk: read from the chunk cache, made again once evicted)
+        let first = cat.attachment_loader(path,meta,body)
+        fn() -> Result[Bytes,String] {
+          match first() {
+            Ok(b) => Ok(b)
+            Err(_) => match again()? {
+              Some(p) => match cas_attachment_load(p,meta,None,fn() { Ok(()) })() {
+                Ok(b) => Ok(b)
+                Err(_) => Err("Missing local transcript chunk")
+              }
+              None => Err("Missing local transcript chunk")
+            }
+          }
+        }
+      }
+      None => cat.attachment_loader(path,meta,body)
+    }
+    cat.stage_small(stored,bytes.length(),"",load)?
   } else {
     let key = cat.allocate("cas")
     cat.upload(key,station_replica::sfb1_seal(cat.key,cat.ctx("cas/"+stored),body,ca_nonce()?)?)?
@@ -378,6 +423,10 @@ fn live_publish(
   let gen = head.gen
   let ws = head.workspace
   let tf = if level.client.target.include_transcripts { own_transcripts(data,head)?.unwrap_or(Map::new()) } else { Map::new() }
+  // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
+  for hash in head.files.keys() {
+    if tf.contains(hash) && tf[hash] != head.files[hash] { return Err("Missing local transcript chunk") }
+  }
   for pass in 0..<2 {
     let cat = open_catalog()?
     let view = LiveView::new(level.client,ws,head.origin,cat)?
@@ -439,8 +488,19 @@ fn live_publish(
     for hash in tf.keys() { if !head.files.contains(hash) && !inv.present.contains(hash) { pending.push(hash) } }
     let partial = pass == 0 && pending.length() > 0 && current.is_none()
     let attachments = need.length()
+    // An attachment that is also a transcript chunk can come from the chunk cache: asked for like the chunks.
+    let local : Array[String] = []
+    let shared : Array[String] = []
+    for hash in need { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
+    let paths : Map[String,String] = if local.length() == 0 { Map::new() } else { sources(local)? }
+    let ask = fn(batch : Array[String]) -> Result[Unit,String] {
+      if batch.length() == 0 { return Ok(()) }
+      let found = sources(batch)?
+      for h in batch { match found.get(h) { Some(p) => paths.set(h,p); None => () } }
+      Ok(())
+    }
+    let mut shared_at = 0
     if !partial { for hash in pending { need.push(hash) } }
-    let paths = if need.length() == 0 { Map::new() } else { sources(need)? }
     let hot = base.is_some()
     if hot && attachments > 0 { cat.unpublished = Some([]) }
     let mut missing = 0
@@ -458,12 +518,39 @@ fn live_publish(
       }
       let hash = need[i]
       let attachment = i < attachments
+      let chunk = tf.contains(hash)
+      if attachment && chunk {
+        if shared_at % CHUNK_SOURCE_BATCH == 0 {
+          let end = if shared_at + CHUNK_SOURCE_BATCH < shared.length() { shared_at + CHUNK_SOURCE_BATCH } else { shared.length() }
+          let batch : Array[String] = []
+          for j in shared_at..<end { batch.push(shared[j]) }
+          ask(batch)?
+        }
+        shared_at += 1
+      }
+      if !attachment && (i - attachments) % CHUNK_SOURCE_BATCH == 0 {
+        let batch : Array[String] = []
+        for j in i..<(if i + CHUNK_SOURCE_BATCH < need.length() { i + CHUNK_SOURCE_BATCH } else { need.length() }) {
+          if !inv.present.contains(need[j]) { batch.push(need[j]) }
+        }
+        ask(batch)?
+      }
       if !attachment && inv.present.contains(hash) { continue }
       let path = paths.get(hash).unwrap_or("")
-      let found = if path == "" { None } else { match s3_file_bytes(path,hash) { Ok(v) => v; Err(e) => return Err(e.why) } }
+      let mut found = if path == "" { None } else { match s3_file_bytes(path,hash) { Ok(v) => v; Err(e) => return Err(e.why) } }
+      // (a chunk file evicted since it was asked for is asked for again: the exporter makes it again)
+      if found is None && chunk && path != "" {
+        match sources([hash])?.get(hash) {
+          Some(again) => found = match s3_file_bytes(again,hash) { Ok(v) => v; Err(e) => return Err(e.why) }
+          None => ()
+        }
+      }
       match found {
+        // (a chunk is the length the head says, or it is not that chunk)
+        Some(b) if chunk && b.length().to_int64() != tf[hash] => return Err("Missing local transcript chunk")
         Some(b) => {
-          let m = view.send_file(inv,path,hash,b,attachment,pack_chunks=small >= 2,written=written)?
+          let again = fn() -> Result[Option[String],String] { Ok(sources([hash])?.get(hash)) }
+          let m = view.send_file(inv,path,hash,b,attachment,pack_chunks=small >= 2,written=written,resolve=if chunk { Some(again) } else { None })?
           if attachment { meta.set(hash,m) }
         }
         None if tf.contains(hash) => return Err("Missing local transcript chunk")
