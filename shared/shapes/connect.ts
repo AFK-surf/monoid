@@ -295,6 +295,8 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["canTakeover", opt("bool"), { skipNone: true, doc: "The viewer is an owner or admin and a full station is up to take it over." }],
     ["targets", opt(vec("ConnectTarget")), { skipNone: true, doc: "The full stations up it may be taken over to." }],
     ["runtimeChanges", "bool", { default: true, doc: "Its station lets its runtime change (one from before keeps it on the runtime it was made with)." }],
+    ["telegramPairing", opt("TelegramPairing"), { skipNone: true, doc: "A Telegram connect's pairing code the viewer holds, as its station's overview has it (only its starter sees it): absent where none stands, or on a page that is not its station's." }],
+    ["telegramPairingQr", opt("QrCode"), { skipNone: true, doc: "That code's link as a QR code." }],
     ["auto", opt("ConnectAuto"), { doc: "Its run chosen by how demanding a new conversation's first message is (station sessions/model-tiers.ts):\nabsent where its station takes none, or it has no decision model and none is on." }],
     ["defaultVisibility", opt("String"), { doc: "Whether its new conversations show in the lists (station sessions/visibility.ts): `show`, `hide` (kept\nin the hidden view) or `auto` (a decision model asked of each first message; offered where `auto` lists a model).\nA Comma connect's Workers' alone. Absent from a station before it, which offers no such setting." }],
     ["sessions", vec("Session"), { doc: "Its latest dozen." }],

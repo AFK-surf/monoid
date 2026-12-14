@@ -491,8 +491,8 @@ export class DocsStore {
     return this.#overviewColumn(station, "profiled");
   }
 
-  /// What the connects' list and a connect's page read of a station's overview (schema.ts overviewConnectsOf),
-  /// undefined while no overview is held: kept beside its part (`station_part.connects`).
+  /// What the connects' list and a connect's page read of a station's overview (schema.ts overviewConnectsOf: its
+  /// connects, directory, platforms and the pairing codes it holds for the viewer), undefined while no overview is held: kept beside its part (`station_part.connects`).
   overviewConnects(station: string): J {
     return this.#overviewColumn(station, "connects");
   }

@@ -690,7 +690,9 @@ test "A connect page's pairing dialog has New code beside Done, which takes the 
         // (the first code's time is gone already, the second's is not)
         let code = if asked.length() == 0 { "FIRST111" } else { "SECOND22" }
         asked.push(code)
-        done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(code)), ("link", settings::str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(if asked.length() == 1 { -1.0 } else { 600000.0 }, Option::None)), ("qr", tg_made_qr())])))
+        // (the station's overview, with its answer, gives the page the code, as the answer says it)
+        settings::fixture_telegram_pairing(code, if asked.length() == 1 { -1.0 } else { 600000.0 })
+        done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(code)), ("link", settings::str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(600000.0, Option::None)), ("qr", tg_made_qr())])))
       } else {
         (s.call)(name, params, done)
       }
@@ -735,6 +737,7 @@ test "A new code after one expired counts down from its own time and expires aga
         let code = "CODE" + asked.length().to_string()
         asked.push(code)
         let ends = if asked.length() == 1 { -1.0 } else { collections::opt_map(clock.v, fn(c) { c.time() }).unwrap_or(0.0) + 600000.0 }
+        settings::fixture_telegram_pairing(code, ends)
         done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(code)), ("link", settings::str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(ends, Option::None)), ("qr", tg_made_qr())])))
       } else {
         (s.call)(name, params, done)
@@ -760,6 +763,184 @@ test "A new code after one expired counts down from its own time and expires aga
     if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("a code whose own time went expires: round " + round.to_string()) }
     if t.find(sf::t("web-pages.connect.telegram.waiting")).is_some() { panic("an expired code is not waited for: round " + round.to_string()) }
   }
+}
+
+/// A connect page's pairing dialog open on code `AAAA1111` (the page's, from its station), with the questions the dialog
+/// asked the station counted in `asked`.
+fn tg_dialog_tester(asked : Array[String]) -> ui::Tester {
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-telegram", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "telegram.pair" {
+        asked.push("pair")
+        settings::fixture_telegram_pairing("AAAA1111", 600000.0)
+        done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str("AAAA1111")), ("link", settings::str("https://t.me/token_muncher_bot?start=AAAA1111")), ("expiresAt", codec::Json::Number(600000.0, Option::None)), ("qr", tg_made_qr())])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.tap_text(sf::t("web-pages.connect.telegram.pair"))
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "A pairing dialog follows its connect's page: a code made anew on another device takes the place of the one shown" {
+  let asked : Array[String] = []
+  let t = tg_dialog_tester(asked)
+  if t.find("AAAA").is_none() { panic("the page's code is drawn") }
+  if t.query(.Image, label=sf::t("web-pages.connect.telegram.qr")).is_none() { panic("its link is drawn as a QR code") }
+  // (the same member asks for another on another device: the station keeps one code a member, and tells this page)
+  settings::fixture_telegram_pairing("BBBB2222", 600000.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("BBBB").is_none() { panic("the new code is drawn") }
+  if t.find("AAAA").is_some() { panic("the old code, which no longer holds, is not drawn") }
+  if t.query(.Image, label=sf::t("web-pages.connect.telegram.qr")).is_none() { panic("the new code's link is drawn as a QR code") }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("a new code is not expired") }
+  if asked.length() != 1 { panic("the dialog asks for nothing as it changes") }
+}
+
+test "A pairing dialog follows its connect's page: a code used on another device says who paired and draws no code" {
+  let asked : Array[String] = []
+  let t = tg_dialog_tester(asked)
+  settings::fixture_telegram_pairing_gone(true)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.paired", args=[("name", "@alice")])).is_none() { panic("the dialog stays and says who paired: " + cw_words(t)) }
+  if t.query(.Image, label=sf::t("web-pages.connect.telegram.qr")).is_some() { panic("a used code is not drawn as a QR code") }
+  if t.find("AAAA").is_some() { panic("a used code is not drawn") }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("a used code did not expire") }
+  if t.find(sf::t("web-pages.connect.telegram.newCode")).is_none() { panic("New code stays, to pair another") }
+  if asked.length() != 1 { panic("the dialog asks for nothing as it changes") }
+}
+
+test "A pairing dialog follows its connect's page: a code let go of with no one paired says it expired, keeps New code and asks for none" {
+  let asked : Array[String] = []
+  let t = tg_dialog_tester(asked)
+  settings::fixture_telegram_pairing_gone(false)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("a code gone says it expired: " + cw_words(t)) }
+  if t.find("AAAA").is_some() { panic("a gone code is not drawn") }
+  if t.query(.Image, label=sf::t("web-pages.connect.telegram.qr")).is_some() { panic("a gone code is not drawn as a QR code") }
+  if t.find(sf::t("web-pages.connect.telegram.waiting")).is_some() { panic("a gone code is not waited for") }
+  if t.find(sf::t("web-pages.connect.telegram.paired", args=[("name", "@alice")])).is_some() { panic("no one paired") }
+  if t.find(sf::t("web-pages.connect.telegram.newCode")).is_none() { panic("New code stays") }
+  if asked.length() != 1 { panic("no code is asked for unasked: " + asked.length().to_string()) }
+  // (asked for, one comes and is drawn)
+  settings::fixture_telegram_pairing("CCCC3333", 600000.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("CCCC").is_none() { panic("a code that comes after is drawn") }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("and the dialog no longer says expired") }
+}
+
+/// The pairing dialog on a page that has not heard of the answer's code yet (the core says the answer, then tells the
+/// page): `calls` counts its asks, each answered with code `FALLBK` and its number, the page told only by the test.
+fn tg_late_tester(calls : Array[String]) -> ui::Tester {
+  setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-telegram", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "telegram.pair" {
+        calls.push("pair")
+        let code = "FALLBK" + calls.length().to_string()
+        done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(code)), ("link", settings::str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(600000.0, Option::None)), ("qr", tg_made_qr())])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+}
+
+test "A pairing dialog opened before its page heard of the code draws the answer's code and QR, then follows the page" {
+  let calls : Array[String] = []
+  let t = tg_late_tester(calls)
+  t.tap_text(sf::t("web-pages.connect.telegram.pair"))
+  t.run_for(ui::move_most_ms)
+  if t.find("FALLBK1").is_none() { panic("the answer's code is drawn before the page has it: " + cw_words(t)) }
+  if t.query(.Image, label=sf::t("web-pages.connect.telegram.qr")).is_none() { panic("and its QR code") }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("never as expired while the page has none") }
+  // (the page catches up with the answer's code, then another device makes another)
+  settings::fixture_telegram_pairing("FALLBK1", 600000.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("FALLBK1").is_none() { panic("the page's own code, the same, is drawn") }
+  settings::fixture_telegram_pairing("LATER222", 600000.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("LATER222").is_none() || t.find("FALLBK1").is_some() { panic("after catching up, the page alone says what is drawn") }
+  settings::fixture_telegram_pairing_gone(false)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("a code let go of after that says it expired") }
+}
+
+test "A pairing dialog closed and opened again begins from the new answer, not from what the one before left" {
+  let calls : Array[String] = []
+  let t = tg_late_tester(calls)
+  t.tap_text(sf::t("web-pages.connect.telegram.pair"))
+  t.run_for(ui::move_most_ms)
+  settings::fixture_telegram_pairing("FALLBK1", 600000.0)
+  t.run_for(ui::move_most_ms)
+  settings::fixture_telegram_pairing_gone(false)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("the first dialog ends on a code let go of") }
+  t.tap_text(sf::t("common.done"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.connect.telegram.pair"))
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 2 { panic("each opening asks once") }
+  if t.find("FALLBK2").is_none() { panic("the new answer's code is drawn at once: " + cw_words(t)) }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("nothing of the dialog before is left over") }
+}
+
+test "A pairing dialog asked for another code follows the page whether the page came first or went past the answer's code" {
+  let calls : Array[String] = []
+  // (what the page is told as each ask is answered: "" nothing before the answer, else the code it already shows)
+  let told : Array[String] = ["", "BBBB2222", "DDDD4444"]
+  let answered : Array[String] = ["AAAA1111", "BBBB2222", "EEEE5555"]
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-telegram", over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "telegram.pair" {
+        let n = calls.length()
+        calls.push("pair")
+        if told[n] != "" { settings::fixture_telegram_pairing(told[n], 600000.0) }
+        done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(answered[n])), ("link", settings::str("https://t.me/token_muncher_bot?start=" + answered[n])), ("expiresAt", codec::Json::Number(600000.0, Option::None)), ("qr", tg_made_qr())])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  let press_new = fn() {
+    let (bx, by, bw, bh) = match t.query(.Button, label=sf::t("web-pages.connect.telegram.newCode")) {
+      Some(b) => b.rect
+      Option::None => panic("New code is a button")
+    }
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.frame()
+    t.run_for(ui::move_most_ms)
+  }
+  t.tap_text(sf::t("web-pages.connect.telegram.pair"))
+  t.run_for(ui::move_most_ms)
+  if t.find("AAAA").is_none() { panic("the answer's code is drawn before the page has it") }
+  settings::fixture_telegram_pairing("AAAA1111", 600000.0)
+  t.run_for(ui::move_most_ms)
+  // (the page came first, with the answer's code)
+  press_new()
+  if t.find("BBBB").is_none() { panic("the second code is drawn") }
+  settings::fixture_telegram_pairing("CCCC3333", 600000.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("CCCC").is_none() || t.find("BBBB").is_some() { panic("another device's code is followed after it: not stuck on the answer's") }
+  // (the page went past the answer's code to another device's)
+  press_new()
+  if t.find("DDDD").is_none() || t.find("EEEE").is_some() { panic("the newer code of the page is drawn, not the answer's: " + cw_words(t)) }
+  settings::fixture_telegram_pairing_gone(false)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("a code let go of after that says it expired") }
+}
+
+test "A pairing dialog never brings back a code the station let go of when it goes away" {
+  let asked : Array[String] = []
+  let t = tg_dialog_tester(asked)
+  if t.find("AAAA").is_none() { panic("the code is drawn") }
+  settings::fixture_telegram_pairing_gone(false)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("the code let go of says it expired") }
+  settings::fixture_telegram_offline()
+  t.run_for(ui::move_most_ms)
+  if t.find("AAAA").is_some() { panic("a code let go of is not drawn again as the station goes away") }
 }
 
 test "Behind the Telegram pairing step the list has the Telegram connect, which that step is of" {

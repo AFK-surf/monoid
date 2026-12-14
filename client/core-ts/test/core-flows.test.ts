@@ -4238,6 +4238,71 @@ test("telegram_pair_leaves_qr_out_where_the_link_cannot_be_drawn", async () => {
   core.close();
 });
 
+test("a_telegram_connects_page_carries_the_pairing_code_its_viewer_holds_as_its_station_tells_it", async () => {
+  const { host, core } = await choosing();
+  const at = { topic: "overview", station: "ws/st" };
+  const withOverview = (extra: J) => core.inner.data.set(at, { ...(structuredClone(core.inner.store.get(at)) as J), ...extra });
+  const bot = (id: string, users: J[]) => ({ id, kind: "telegram", name: id, mode: "multi-session", requireMention: true, enabled: true, bind: { runtime: "claude" }, connection: { state: "connected" }, slack: { appToken: "", botToken: "" }, sessions: 0, telegram: { botId: "123456789", username: "my_bot", hasToken: true, link: "https://t.me/my_bot", users } });
+  const pairing = { connect: "mybot", code: "K7Q2M9XA", link: "https://t.me/my_bot?start=K7Q2M9XA", expiresAt: 1_790_000_600_000 };
+  withOverview({ telegram: true, connects: [bot("mybot", []), bot("otherbot", [])], telegramPairings: [pairing] });
+  const ui = core.connect();
+  const topic = { topic: "connect", scope: "ws", station: "ws/st", id: "mybot" };
+  subscribe(core, ui, 1, topic);
+  subscribe(core, ui, 2, { ...topic, id: "otherbot" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  // C1: its code and its link drawn
+  assert.equal(v(values, 1).telegramPairing.code, "K7Q2M9XA");
+  assert.deepEqual(v(values, 1).telegramPairingQr, qr(pairing.link));
+  // C4: another connect's page has none of it
+  assert.equal(v(values, 2).telegramPairing, undefined);
+  assert.equal(v(values, 2).telegramPairingQr, undefined);
+  // C5: as the shape says it
+  const shaped = present.decorate(topic as never, structuredClone(v(values, 1)), { now: 0, offsetMin: 0 });
+  assert.ok("ok" in conform("ConnectView", shaped), JSON.stringify(conform("ConnectView", shaped)));
+  // C2: made anew on another device: the page follows
+  withOverview({ telegramPairings: [{ ...pairing, code: "SECOND22", link: "https://t.me/my_bot?start=SECOND22" }] });
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).telegramPairing.code, "SECOND22");
+  assert.deepEqual(v(values, 1).telegramPairingQr, qr("https://t.me/my_bot?start=SECOND22"));
+  // C4: only another connect's code: none here
+  withOverview({ telegramPairings: [{ ...pairing, connect: "otherbot" }] });
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).telegramPairing, undefined);
+  assert.equal(v(values, 2).telegramPairing.code, "K7Q2M9XA");
+  // C3: used: the code is gone and the user is there
+  withOverview({ telegramPairings: [], connects: [bot("mybot", [{ id: "987", name: "@alice", by: "me@example.com" }]), bot("otherbot", [])] });
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).telegramPairing, undefined);
+  assert.equal(v(values, 1).telegramPairingQr, undefined);
+  assert.deepEqual(v(values, 1).connect.telegram.users.map((u: J) => u.name), ["@alice"]);
+  core.close();
+});
+
+test("telegram_pair_answers_with_an_overview_the_connects_page_already_follows", async () => {
+  const { host, core } = await choosing();
+  const at = { topic: "overview", station: "ws/st" };
+  const pairing = { connect: "mybot", code: "K7Q2M9XA", link: "https://t.me/my_bot?start=K7Q2M9XA", expiresAt: 1_790_000_600_000 };
+  core.inner.data.set(at, { ...(structuredClone(core.inner.store.get(at)) as J), telegram: true, telegramPairings: [pairing], connects: [{ id: "mybot", kind: "telegram", name: "mybot", mode: "multi-session", requireMention: true, enabled: true, bind: { runtime: "claude" }, connection: { state: "connected" }, slack: { appToken: "", botToken: "" }, sessions: 0, telegram: { botId: "1", username: "my_bot", hasToken: true, link: "https://t.me/my_bot", users: [] } }] });
+  const answer = { ...pairing, code: "NEWCODE22", link: "https://t.me/my_bot?start=NEWCODE22", overview: { ...(structuredClone(core.inner.store.get(at)) as J), telegramPairings: [{ ...pairing, code: "NEWCODE22", link: "https://t.me/my_bot?start=NEWCODE22" }] } };
+  stationReplies(host, (req) => (req.method === "POST" && req.url.endsWith("/telegram/connects/mybot/pairings") ? answer : undefined));
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "connect", scope: "ws", station: "ws/st", id: "mybot" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.equal(v(values, 1).telegramPairing.code, "K7Q2M9XA");
+  await ask(host, core, ui, 2, "telegram.pair", { station: "ws/st", id: "mybot" });
+  // C6: by the time the answer is back, the page is the new code's already
+  apply(host, values);
+  assert.equal(v(values, 1).telegramPairing.code, "NEWCODE22");
+  core.close();
+});
+
 test("connect_wizard_rechecks_a_finished_scan_when_the_model_becomes_available", async () => {
   const { core } = await choosing();
   withFeishu(core, []);

@@ -580,7 +580,7 @@ export const OVERVIEW_PROFILED = ["profiles", "sharing", "shareAllowAuto", "auto
 /// #connectOf), as SQL: its `connects` and `slackApps` (each `[]` where not a list), whether it has a profile
 /// (`profiled`: true where the overview is not an object, as nothing can be said of it) and whether its connects may
 /// change runtime (`connectRuntimeChange`), the workspace's connect directory as it knows it (`directory`, the
-/// overview's `connectDirectory`: where a station that is down shows its connects), and the platforms it offers a
+/// overview's `connectDirectory`: where a station that is down shows its connects), the pairing codes it holds for the viewer (`telegramPairings`, the Telegram connect's page), and the platforms it offers a
 /// connect on (`platforms`, forms.ts connectPlatforms, in its order). Kept in a column of its own (`station_part.connects`): the settings page
 /// read every station's whole overview for these, some 150 KB of a phone's each, as it first opened.
 export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
@@ -590,13 +590,14 @@ export const overviewConnectsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
       'profiled', json(CASE WHEN json_type(${j}, '$.profiles') = 'array' AND json_type(${j}, '$.profiles[0]') IS NOT NULL THEN 'true' ELSE 'false' END),
       'connectRuntimeChange', json(CASE json_type(${j}, '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),
       'directory', json(CASE json_type(${j}, '$.connectDirectory') WHEN 'array' THEN ${j} -> '$.connectDirectory' ELSE '[]' END),
+      'telegramPairings', json(CASE json_type(${j}, '$.telegramPairings') WHEN 'array' THEN ${j} -> '$.telegramPairings' ELSE '[]' END),
       'platforms', json('["slack"' ||
         CASE json_type(${j}, '$.feishuRegistrations') WHEN 'array' THEN ',"feishu"' ELSE '' END ||
         CASE WHEN json_type(${j}, '$.weixin') = 'true' OR json_type(${j}, '$.weixinRegistrations') = 'array' THEN ',"weixin"' ELSE '' END ||
         CASE json_type(${j}, '$.telegram') WHEN 'true' THEN ',"telegram"' ELSE '' END ||
         CASE json_type(${j}, '$.comma') WHEN 'true' THEN ',"comma"' ELSE '' END ||
         CASE json_type(${j}, '$.group') WHEN 'true' THEN ',"group"' ELSE '' END || ']'))
-    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('["slack"]')) END`;
+    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'telegramPairings', json('[]'), 'platforms', json('["slack"]')) END`;
 
 /// What the settings' automatic decisions and archiving read of a station's overview, the JSON `j` (views.ts
 /// `settings`, `stationPart` of these two; present.ts overview decorates them of themselves alone), as SQL: its

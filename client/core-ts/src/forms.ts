@@ -511,7 +511,7 @@ function telegramPairingOf(overview: J, tg: J): J {
   return telegramPairingIn(overview, tg) ?? (typeof get(tg, "connect") === "string" && tg.pairingSeen !== true ? tg.pairing ?? null : null);
 }
 /// The code the overview has for the connect.
-function telegramPairingIn(overview: J, tg: J): J {
+export function telegramPairingIn(overview: J, tg: J): J {
   if (typeof get(tg, "connect") !== "string") return null;
   return arr(get(overview, "telegramPairings")).find((p) => get(p, "connect") === tg.connect) ?? null;
 }

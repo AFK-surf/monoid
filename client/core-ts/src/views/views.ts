@@ -37,7 +37,7 @@ import { merge } from "../entries.ts";
 import { lowerBound } from "../ordered.ts";
 import { CoreError } from "../error.ts";
 import * as format from "../format.ts";
-import { ultraEntries } from "../forms.ts";
+import { telegramPairingIn, telegramPairingQr, ultraEntries } from "../forms.ts";
 import { current as lang, t } from "../i18n.ts";
 import * as jobs from "../jobs.ts";
 import * as looks from "../looks.ts";
@@ -7649,7 +7649,11 @@ export class Views implements Owner {
     const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
       ? { hubCanResume: true } : {};
     const auto = connectAuto(connect);
-    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...connectSessions(connect, sessions, threads, this.#clock().now) } };
+    // A Telegram connect's pairing code its viewer holds, and its link as a QR code: what a pairing dialog open on this
+    // device shows, so a code another device took, let go or made anew reaches it as the station tells it.
+    const pairing = get(connect, "kind") === "telegram" ? telegramPairingIn(v.ok, { connect: id }) : null;
+    const pairingQr = pairing !== null ? telegramPairingQr(pairing) : null;
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...(pairing !== null ? { telegramPairing: pairing } : {}), ...(pairingQr !== null ? { telegramPairingQr: pairingQr } : {}), ...connectSessions(connect, sessions, threads, this.#clock().now) } };
   }
 
   // ── a chat ──

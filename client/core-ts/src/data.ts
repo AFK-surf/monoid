@@ -3964,9 +3964,9 @@ export class Data {
     if (!this.#overlaid(station)) return this.of(station)?.overviewConnects(station);
     const shown = this.shown({ topic: "overview", station });
     if (shown === undefined) return undefined;
-    if (!isObject(shown)) return frozen({ connects: [], slackApps: [], profiled: true, connectRuntimeChange: false, directory: [], platforms: ["slack"] });
+    if (!isObject(shown)) return frozen({ connects: [], slackApps: [], profiled: true, connectRuntimeChange: false, directory: [], telegramPairings: [], platforms: ["slack"] });
     const list = (v: unknown) => (Array.isArray(v) ? v : []);
-    return frozen({ connects: list(shown.connects), slackApps: list(shown.slackApps), profiled: list(shown.profiles).length > 0, connectRuntimeChange: shown.connectRuntimeChange === true, directory: list(shown.connectDirectory), platforms: connectPlatforms(shown) });
+    return frozen({ connects: list(shown.connects), slackApps: list(shown.slackApps), profiled: list(shown.profiles).length > 0, connectRuntimeChange: shown.connectRuntimeChange === true, directory: list(shown.connectDirectory), telegramPairings: list(shown.telegramPairings), platforms: connectPlatforms(shown) });
   }
 
   /// What the settings' automatic decisions and archiving read of a station's overview (account.ts overviewSettings,

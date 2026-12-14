@@ -795,15 +795,22 @@ fn telegram_paired_name(users : Array[codec::Json], before : Array[String]) -> S
 /// for pairing, who paired, or that the code expired), and while it waits how to use it, the code (pressed: copied), how
 /// long it holds and the way to open Telegram with it. A used code is let go of by the station, so once an account
 /// pairs that was not paired as the code was drawn, no code, QR code or link is drawn. Once its time is gone the code and
-/// the way to open Telegram are not drawn either (a dead code is no code): New code is the page's footer button.
-fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], users : () -> Array[codec::Json]) -> Unit {
+/// the way to open Telegram are not drawn either (a dead code is no code): New code is the page's footer button. `lost`
+/// (a dialog open on a connect's page, whose code the station can let go of from another device): a code that was
+/// drawn and is gone with no account paired says it expired too, never a blank; the wizard, which waits for its first
+/// code, says nothing before it comes.
+fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], users : () -> Array[codec::Json], lost? : Bool) -> Unit {
+  let lost = lost.unwrap_or(false)
   let ends = fn() { settings::number(pairing(), "expiresAt") }
   let code = fn() { settings::text(pairing(), "code") }
   // (who was paired as the code now shown was first drawn: taken again with each new code, never as it goes)
   let before : signals::Signal[Array[String]] = signals::signal(telegram_user_ids(signals::untracked(users)))
+  // (whether a code was drawn: one gone after that is one the station let go of)
+  let shown : signals::Signal[Bool] = signals::signal(signals::untracked(fn() { code() != "" }))
   k.reacts(at_start=false, code, fn(now_code) {
     if now_code != "" {
       before.set(telegram_user_ids(signals::untracked(users)))
+      shown.set(true)
     }
   })
   let paired = fn() { telegram_paired_name(users(), before.get()) }
@@ -813,7 +820,7 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
     // (the time, said again as each minute of the code's time goes)
     let now = sf::countdown_now_node(k, core.now, ends)
     let live = fn() { code() != "" && ends() - now() > 0.0 && paired() == "" }
-    let expired = fn() { code() != "" && ends() - now() <= 0.0 && paired() == "" }
+    let expired = fn() { (code() != "" && ends() - now() <= 0.0 || lost && code() == "" && shown.get()) && paired() == "" }
     sf::figure_words_node(k, fn(g) {
       g.pick(fn() { live() && qr() is Some(codec::Json::Object(_)) }, fn(p, code) {
         if code {

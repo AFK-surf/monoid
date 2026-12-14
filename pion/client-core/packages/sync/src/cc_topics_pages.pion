@@ -224,6 +224,11 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   }
   // (as it went out while it is made the same, its sessions' words of the moment it was made in this minute:
   // `output.ts` `kept`, the store keeping a page made again equal as it was, `collections.ts` `share`)
+  // (a Telegram connect's pairing code its viewer holds, with its link as a QR code, as its station's overview says it)
+  let pairing = if cj_string(connect, "kind") == Some("telegram") {
+    present::fm_telegram_pairing_in(overview, base_codec::json_obj([("connect", base_codec::json_str(cid))]))
+  } else { base_codec::Json::Null }
+  let pairing_qr = if present::cj_none(pairing) { None } else { present::telegram_pairing_qr(pairing, present::qr_code) }
   let value = self.made_value(topic, self.station_clock(), fn(c : present::PresentClock) -> base_codec::Json {
     let fs : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(st)),
@@ -231,6 +236,8 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
       ("connect", match present::cv_connect_shown(connect, me, members, false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
       ("runtimeChanges", base_codec::json_bool(present::cj_true(overview, "connectRuntimeChange"))),
     ]
+    if !present::cj_none(pairing) { fs.push(("telegramPairing", pairing)) }
+    match pairing_qr { Some(q) => fs.push(("telegramPairingQr", q)); None => () }
     match present::connect_auto(connect) { Some(a) => fs.push(("auto", a)); None => () }
     match present::connect_visibility(connect) { Some(v) => fs.push(("defaultVisibility", base_codec::json_str(v))); None => () }
     for f in present::connect_sessions(connect, sessions, shown_of(c), chat_of, self.lang) {

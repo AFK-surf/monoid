@@ -25,7 +25,7 @@ const overview = (station = ST): Topic => ({ topic: "overview", station });
 const connectsOf = (o: J) => {
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
   const object = o !== null && typeof o === "object" && !Array.isArray(o);
-  return { connects: list(object ? o.connects : undefined), slackApps: list(object ? o.slackApps : undefined), profiled: !object || list(o.profiles).length > 0, connectRuntimeChange: object && o.connectRuntimeChange === true, directory: list(object ? o.connectDirectory : undefined), platforms: object ? connectPlatforms(o) : ["slack"] };
+  return { connects: list(object ? o.connects : undefined), slackApps: list(object ? o.slackApps : undefined), profiled: !object || list(o.profiles).length > 0, connectRuntimeChange: object && o.connectRuntimeChange === true, directory: list(object ? o.connectDirectory : undefined), telegramPairings: list(object ? o.telegramPairings : undefined), platforms: object ? connectPlatforms(o) : ["slack"] };
 };
 /// What the settings read of an overview: its automatic decisions and archiving, as it has them.
 const settingsOf = (o: J) => {
@@ -36,9 +36,9 @@ const settingsOf = (o: J) => {
 };
 
 const OVERVIEWS: [string, J][] = [
-  ["everything", { connects: [{ id: "c1", kind: "slack", name: "一" }], slackApps: [{ appId: "A1" }], profiles: [{ id: "p1", named: ["m"] }], connectRuntimeChange: true, connectDirectory: [{ id: "c2", origin: "st2", holder: "st2", epoch: 3 }], feishuRegistrations: [], weixin: true, comma: true, group: true, archiving: { mode: "reviewed", days: 7 }, automaticDecisions: { settings: { completion: { enabled: true } }, recent: [{ at: 5 }] }, processes: [{ pgid: 1 }] }],
+  ["everything", { connects: [{ id: "c1", kind: "slack", name: "一" }], slackApps: [{ appId: "A1" }], profiles: [{ id: "p1", named: ["m"] }], connectRuntimeChange: true, connectDirectory: [{ id: "c2", origin: "st2", holder: "st2", epoch: 3 }], telegramPairings: [{ connect: "c1", code: "K7Q2M9XA", link: "https://t.me/b?start=K7Q2M9XA", expiresAt: 5 }], feishuRegistrations: [], weixin: true, comma: true, group: true, archiving: { mode: "reviewed", days: 7 }, automaticDecisions: { settings: { completion: { enabled: true } }, recent: [{ at: 5 }] }, processes: [{ pgid: 1 }] }],
   ["none of them", { processes: [] }],
-  ["not lists", { connects: { no: 1 }, slackApps: "x", profiles: {}, connectRuntimeChange: "yes", connectDirectory: { no: 1 }, feishuRegistrations: { no: 1 }, weixin: "yes", comma: 1, group: "true", archiving: null, automaticDecisions: 3 }],
+  ["not lists", { connects: { no: 1 }, slackApps: "x", profiles: {}, connectRuntimeChange: "yes", connectDirectory: { no: 1 }, telegramPairings: { no: 1 }, feishuRegistrations: { no: 1 }, weixin: "yes", comma: 1, group: "true", archiving: null, automaticDecisions: 3 }],
   ["some platforms", { connects: [], weixinRegistrations: [], group: true }],
   ["no profile", { connects: [], profiles: [] }],
   ["not an object", [1, 2, 3]],
@@ -106,6 +106,50 @@ test("the_connects_and_settings_are_told_as_they_change_not_with_the_rest_of_the
   await flush();
   assert.deepEqual(told.filter((t) => t === "$overview-connects" || t === "$overview-settings"), ["$overview-settings"]);
   assert.deepEqual((data.overviewSettings(ST) as J).archiving, { mode: "off" });
+  runner.shutdown();
+});
+
+test("a_pairing_code_changed_alone_tells_the_connects_part_and_raises_its_revision", async () => {
+  const { host, runner, data, told, hear } = fresh();
+  await run(data.open(["s1"]));
+  const o: J = { connects: [{ id: "c1" }], telegram: true, telegramPairings: [{ connect: "c1", code: "AAAA1111", link: "https://t.me/b?start=AAAA1111", expiresAt: 5 }], archiving: { mode: "reviewed" } };
+  data.set(overview(), o);
+  await flush();
+  const sql = host.sqls.values().next().value as NodeSql;
+  const rev = () => sql.all("SELECT connects_rev, settings_rev FROM station_part WHERE address = ?", [ST])[0] as unknown[];
+  const [before, settingsBefore] = rev() as number[];
+  hear();
+  told.length = 0;
+  data.set(overview(), { ...o, telegramPairings: [{ connect: "c1", code: "BBBB2222", link: "https://t.me/b?start=BBBB2222", expiresAt: 9 }] });
+  await flush();
+  assert.deepEqual(told.filter((t) => t === "$overview-connects" || t === "$overview-settings"), ["$overview-connects"], "only the connects told");
+  assert.deepEqual(rev(), [before! + 1, settingsBefore], "its revision raised, the settings' not");
+  assert.equal((data.overviewConnects(ST) as J).telegramPairings[0].code, "BBBB2222");
+  data.set(overview(), { ...o, telegramPairings: [] });
+  await flush();
+  assert.deepEqual((data.overviewConnects(ST) as J).telegramPairings, [], "a code let go leaves it");
+  runner.shutdown();
+});
+
+test("a_database_kept_by_older_triggers_has_the_pairing_codes_made_of_its_overviews_as_it_opens", async () => {
+  const { host, runner, data } = fresh();
+  await run(data.open(["s1"]));
+  const o: J = { connects: [{ id: "c1" }], telegram: true, telegramPairings: [{ connect: "c1", code: "K7Q2M9XA", link: "https://t.me/b?start=K7Q2M9XA", expiresAt: 5 }] };
+  data.set(overview(), o);
+  await flush();
+  const sql = host.sqls.values().next().value as NodeSql;
+  // What the triggers before made of it: the same without `telegramPairings`.
+  const old = sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%telegramPairings%'").map((r) => [String(r[0]), String(r[1])]);
+  assert.ok(old.length > 0, "a trigger makes the connects column");
+  for (const [name, statement] of old) {
+    sql.exec(`DROP TRIGGER ${name}`);
+    sql.exec(statement.replace(/\n\s*'telegramPairings', json\(CASE[^\n]*/g, "").replace(/'directory', json\('\[\]'\), 'telegramPairings', json\('\[\]'\),/g, "'directory', json('[]'),"));
+  }
+  const dropped = JSON.stringify({ connects: o.connects, slackApps: [], profiled: true, connectRuntimeChange: false, directory: [], platforms: ["slack", "telegram"] });
+  sql.run("UPDATE station_part SET connects = ? WHERE address = ?", [dropped, ST]);
+  const reopened = new Data(host, runner, { owner: () => "s1" });
+  await run(reopened.open(["s1"]));
+  assert.deepEqual((reopened.overviewConnects(ST) as J).telegramPairings, o.telegramPairings, "made again of the overview");
   runner.shutdown();
 });
 

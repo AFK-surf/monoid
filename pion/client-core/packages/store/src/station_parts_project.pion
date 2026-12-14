@@ -9,7 +9,7 @@ fn part_inputs(column : String) -> Array[String] {
     "chat" => ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed", "cancelRefill"]
     "formerly" => ["copies"]
     "software" => ["updates", "builtAt"]
-    "connects" => ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory", "feishuRegistrations", "weixin", "weixinRegistrations", "comma", "group"]
+    "connects" => ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory", "telegramPairings", "feishuRegistrations", "weixin", "weixinRegistrations", "telegram", "comma", "group"]
     "settings" => ["automaticDecisions", "archiving"]
     "origin" => ["mesh"]
     "alerts" => ["connects", "profiles"]
@@ -59,6 +59,7 @@ fn part_connects(v : base_codec::Json) -> base_codec::Json {
   if part_get(v, "weixin") is base_codec::Json::Bool(true) || part_get(v, "weixinRegistrations") is base_codec::Json::Arr(_) {
     platforms.push(base_codec::json_str("weixin"))
   }
+  if part_get(v, "telegram") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("telegram")) }
   if part_get(v, "comma") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("comma")) }
   if part_get(v, "group") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("group")) }
   base_codec::json_obj([
@@ -67,6 +68,7 @@ fn part_connects(v : base_codec::Json) -> base_codec::Json {
     ("profiled", base_codec::json_bool(part_array(part_get(v, "profiles")).length() > 0)),
     ("connectRuntimeChange", base_codec::json_bool(part_get(v, "connectRuntimeChange") is base_codec::Json::Bool(true))),
     ("directory", base_codec::json_arr(part_array(part_get(v, "connectDirectory")))),
+    ("telegramPairings", base_codec::json_arr(part_array(part_get(v, "telegramPairings")))),
     ("platforms", base_codec::json_arr(platforms)),
   ])
 }

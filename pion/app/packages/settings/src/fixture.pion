@@ -579,6 +579,8 @@ fn fixture_reset() -> Unit {
   fixture_open.desk = ""
   fx_connect_step.v = "team"
   fx_telegram_paired.v = false
+  fx_telegram_pairing.v = Option::None
+  fx_telegram_offline.v = false
   fx_mcp_changes.v = []
   fx_group_typed.clear()
   fx_group_made.v = false
@@ -666,6 +668,83 @@ fn fx_mine_request(r : codec::Json) -> codec::Json {
 pub fn fixture_telegram_paired() -> Unit {
   fx_telegram_paired.v = true
   fx_changed()
+}
+
+///|
+/// Connect k1's page (settings-connect-telegram) with the pairing code its station holds for the viewer, `code` ending at
+/// `ends` (the viewer's clock), and its link as a QR code: made anew on another device, as the station tells it.
+pub fn fixture_telegram_pairing(code : String, ends : Double) -> Unit {
+  fx_telegram_pairing.v = Some(obj([("connect", str("k1")), ("code", str(code)), ("link", str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(ends, Option::None))]))
+  fx_changed()
+}
+
+///|
+/// Connect k1's page without a code (settings-connect-telegram): the station let it go (taken, cancelled or made anew
+/// somewhere), as it tells it. `paired`: who used it, as the connect's users say.
+pub fn fixture_telegram_pairing_gone(paired : Bool) -> Unit {
+  fx_telegram_pairing.v = Option::None
+  if paired {
+    fx_telegram_paired.v = true
+  }
+  fx_changed()
+}
+
+///|
+/// Connect k1's station gone away (settings-connect-telegram): its page says it is offline and holds no code.
+pub fn fixture_telegram_offline() -> Unit {
+  fx_telegram_offline.v = true
+  fx_changed()
+}
+
+///|
+/// `v`, the connects' rows, with connect k1's pairing code (fixture_telegram_pairing) and its QR code on its page, and its
+/// users as the used code left them (fixture_telegram_pairing_gone).
+fn fx_with_telegram_pairing(v : codec::Json) -> codec::Json {
+  match v {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, "items") {
+      Some(codec::Json::Array(a)) =>
+      m.set("items", codec::Json::Array(collections::arr_map(a, fn(x) {
+        match x {
+          codec::Json::Object(o) if text(field(Some(x), "connect"), "id") == "k1" && text(field(Some(x), "connect"), "kind") == "telegram" => {
+            let n = o.copy()
+            if fx_telegram_offline.v {
+              n.set("offline", codec::Json::True)
+            }
+            match fx_telegram_pairing.v {
+              Some(p) if !fx_telegram_offline.v => {
+                n.set("telegramPairing", p)
+                n.set("telegramPairingQr", fx_qr(25))
+              }
+              _ => ()
+            }
+            if fx_telegram_paired.v {
+              match field(Some(x), "connect") {
+                Some(codec::Json::Object(c)) => {
+                  let cm = c.copy()
+                  match field(Some(codec::Json::Object(cm)), "telegram") {
+                    Some(codec::Json::Object(t)) => {
+                      let tm = t.copy()
+                      tm.set("users", codec::Json::Array([obj([("id", str("100200300")), ("name", str("林")), ("by", str("lin@example.com"))]), obj([("id", str("100200400")), ("name", str("@alice")), ("by", str("lin@example.com"))])]))
+                      cm.set("telegram", codec::Json::Object(tm))
+                    }
+                    _ => ()
+                  }
+                  n.set("connect", codec::Json::Object(cm))
+                }
+                _ => ()
+              }
+            }
+            codec::Json::Object(n)
+          }
+          _ => x
+        }
+      })))
+      _ => ()
+    }
+    _ => ()
+  }
+  v
 }
 
 ///|
@@ -3952,7 +4031,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       None => None
     }
     "connects" =>
-    Some(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
+    Some(fx_with_telegram_pairing(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
       "settings-connect-comma" => fx_connect_as("comma")
       "settings-connect-feishu" => fx_connect_as("feishu")
       "settings-connect-group" => fx_connect_as("group")
@@ -3964,7 +4043,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       codec::Json::Array([])
     } else {
       codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天"))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前"))])])
-    }), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", fx_mode_changes())]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k2", "值班机器人", "error", "连接失败", "single-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))])])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k9", "发布助手", "online", "在线", "multi-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" }),)
+    }), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", fx_mode_changes())]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k2", "值班机器人", "error", "连接失败", "single-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))])])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k9", "发布助手", "online", "在线", "multi-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" })),)
     "lock" => {
       let mixed_mode = fx.lock_case == "mixed" || mode == "home-monoid-mixed"
       let d4_app = if mixed_mode { "monoid 桌面版" } else { "still.fail 桌面版" }
