@@ -32,7 +32,9 @@ let PRINTS_MOST : Int = 1024
 let DB_WAIT_MS : Int = 5000
 
 /// The PRAGMAs an account's database is opened with (sql.rs `sql.open`): one process at a time, another finds it busy.
-let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY;"
+/// `auto_vacuum` INCREMENTAL comes before the journal: a new file is made keeping its free pages at its end
+/// (`room_rewritten`), never needing `room.vacuum`'s first rewrite; one made before keeps what it was made with.
+let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY;"
 
 struct Print {
   print : sqlite_ffi::Print
