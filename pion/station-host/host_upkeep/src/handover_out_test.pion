@@ -77,7 +77,7 @@ test "a hand-over names every account its chat runs on, keeps to or ran on, one 
   let (accounts, nowhere, machines) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
   let names = match accounts { Obj(fs) => { let out : Array[String] = []; for kv in fs { let (k, _) = kv; out.push(k) }; out }; _ => [] }
   ho_check(names.length() == 4 && names.contains("green") && names.contains("teal") && names.contains("blue") && names.contains("mach"), "every account: " + base_codec::json_stringify(accounts))
-  ho_check(nowhere == ["mach"], "the machine's own login only run on before is nowhere: " + nowhere.join(","))
+  ho_check(nowhere.length() == 2 && nowhere.contains("blue") && nowhere.contains("mach"), "past-only runtime_sessions logins (historical blue and machine mach) are nowhere: " + nowhere.join(","))
   ho_check(jget(machines, "mach") is Null, "and in no machines: " + base_codec::json_stringify(machines))
   ho_check(base_codec::json_stringify(jget(accounts, "green")) == "{\"share\":\"S-B\",\"name\":\"Green\"}", "the one it runs on as before: " + base_codec::json_stringify(jget(accounts, "green")))
   // (the machine's own login it runs on now: said in machines, as before)

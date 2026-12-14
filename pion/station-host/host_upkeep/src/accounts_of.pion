@@ -1,5 +1,7 @@
 import "base_codec"
 import "crypto"
+import "station_common"
+import "station_drivers"
 
 // What a profile of config.json is known by across the workspace (move/station.ts `accountOf`, `accountHere`,
 // `machineHere`; accounts.ts `accountItemId`), one rule for the plan, the lending and the hand-over: the share it is or
@@ -75,6 +77,22 @@ fn primary(c : Int) -> Int {
   let p = PUNCTUATION.to_bytes()
   for i in 0..<p.length() { if p[i].to_int() == c { return 100 + i } }
   3000 + c
+}
+
+// Formats an account label for stop notices / `waitsFor.label` with its runtime display name
+// (e.g. `Cursor · lin@example.com`) when the label does not already name the runtime.
+pub fn account_wait_label(label : String, runtime : String) -> String {
+  if runtime == "" { return label }
+  let title = match station_drivers::runtime_kind_from_str(runtime) {
+    Some(rk) => station_drivers::runtime_label(rk)
+    None => ""
+  }
+  if title == "" { return label }
+  let lower = station_common::ascii_lower(label)
+  if lower.contains(station_common::ascii_lower(title)) || lower.contains(station_common::ascii_lower(runtime)) {
+    return label
+  }
+  title + " · " + label
 }
 
 // The item id of profile `pid` given its resolved `AccountOf` (accounts.ts `accountItemId`):

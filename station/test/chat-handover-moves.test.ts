@@ -361,7 +361,7 @@ test("an account that cannot be borrowed moved first: its chats here stop, namin
   await a.moves.start();
   const plan = await a.moves.scheduler.plan(WS, B);
   assert.equal(plan.items.find((x) => x.id === one.key)!.state, "stopped");
-  assert.deepEqual(plan.items.find((x) => x.id === one.key)!.waitsFor, { module: "accounts", id: `own:solo@${A}`, label: "solo", at: B }, "what it waits for, and the station that is on");
+  assert.deepEqual(plan.items.find((x) => x.id === one.key)!.waitsFor, { module: "accounts", id: `own:solo@${A}`, label: "Claude Code · solo", at: B }, "what it waits for, and the station that is on");
   assert.ok(plan.items.find((x) => x.id === one.key)!.needs.some((n) => n.id === `own:solo@${A}`), "named as it was known, not as this machine's own");
   // a message to one waits, and is delivered once, there
   say(a.rig.hub, one.thread, "p@x", "for one");
@@ -389,7 +389,7 @@ test("a chat stopped as its account moved away says once what it waits for, as a
   await w.quiet();
   assert.equal(a.rig.hub.chatHeld(key), `stopped: waits for accounts own:solo@${A}, moved away`);
   // (the catalog's words, the stations' names whatever they are: move/chats.ts `holdChat`'s notice)
-  const shapeOf = (k: string) => tr(stationLang(), k, { here: "\u0000", item: "solo", there: "\u0000" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\u0000", ".+");
+  const shapeOf = (k: string) => tr(stationLang(), k, { here: "\u0000", item: "Claude Code · solo", there: "\u0000" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\u0000", ".+");
   const shape = new RegExp(`^station:⚠️ (${shapeOf("station.move.stoppedChat")}|${shapeOf("station.move.stoppedChatHere")})$`);
   const said = () => entries(a, t.id).filter((e) => e.startsWith("station:"));
   assert.deepEqual(said(), [], "the stop itself says nothing");
@@ -398,7 +398,7 @@ test("a chat stopped as its account moved away says once what it waits for, as a
   assert.equal(said().length, 1, `said once as a person spoke: ${JSON.stringify(said())}`);
   assert.match(said()[0]!, shape, "what it waits for, in the station's words");
   const stopped = a.rig.store.entriesBefore(t.id, null, 5).find((e) => e.authorKind === "station")!;
-  assert.deepEqual(stopped.noticeCode, { key: "station.move.stoppedChat", args: { here: "A", item: "solo", there: "B" }, failed: true });
+  assert.deepEqual(stopped.noticeCode, { key: "station.move.stoppedChat", args: { here: "A", item: "Claude Code · solo", there: "B" }, failed: true });
   assert.deepEqual(codeProblems(stopped.noticeCode, stopped.text!), []);
   say(a.rig.hub, t.id, "p@x", "still there?");
   await w.quiet();

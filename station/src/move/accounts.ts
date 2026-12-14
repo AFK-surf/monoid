@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { log } from "../ops/log.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import type { AccountOf } from "../replica/handover.ts";
+import { runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import { shareRefusal } from "../share/index.ts";
 import { KeptSet, LentLog } from "./kept.ts";
 import { type Item, type ItemState, type Module, named, unanswered, notAnswered } from "./module.ts";
@@ -34,6 +35,18 @@ type Json = any;
 
 /// The item an account of profile `id` is (as handover.ts `accountsOf` knows it).
 export const accountItemId = (id: string, a: AccountOf | null) => (a?.share !== undefined ? `share:${a.share}` : a?.key !== undefined ? `key:${a.key}` : a?.own !== undefined ? `own:${a.own}` : `machine:${id}`);
+
+/// Formats an account label for `waitsFor.label` / stop notices with its runtime display name
+/// (e.g. `Cursor · lin@example.com`) when the label does not already name the runtime.
+export function accountWaitLabel(label: string, runtime?: string): string {
+  if (typeof runtime !== "string" || runtime === "") return label;
+  const kind = runtimeKind(runtime);
+  const title = kind !== undefined ? runtimeLabel(kind) : "";
+  if (title === "") return label;
+  const lower = label.toLowerCase();
+  if (lower.includes(title.toLowerCase()) || lower.includes(runtime.toLowerCase())) return label;
+  return `${title} · ${label}`;
+}
 
 /// A login not shared moved as a shared one, and that share undone once it is back (share/index.ts `moveProfile`'s
 /// `shareFirst`, `unshareMoved`).
@@ -320,6 +333,11 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
     },
     isHere(item) {
       return d.present?.(item.id) !== undefined;
+    },
+    waitLabel(item) {
+      const pid = local.get(item.id);
+      const runtime = pid === undefined ? undefined : d.profile?.(pid)?.runtime;
+      return accountWaitLabel(item.label, typeof runtime === "string" ? runtime : undefined);
     },
     usableHere(item) {
       const pid = local.get(item.id);
