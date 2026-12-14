@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "core_bus"
 import "hostapi"
+import "signals"
 
 // The core's frames that came as values on its bus (`core_bus`, the native apps' in-process core): what the app's
 // queue hands on in a frame's place is its marker (`"\u{1}<gen>:<seq>:<id>:<tag>"`), and the frame is taken off the
@@ -46,15 +47,23 @@ fn bus_take_frame(text : String) -> Option[core_bus::CoreBusFrame] {
 /// marker, as beside JSON): None where it is no marker or its frame is gone. Timed as a parse is (work_noted
 /// "decode"), never counted as one (decode_ms_total).
 fn bus_take(text : String) -> Option[codec::Json] {
+  collections::opt_map(bus_take_sized(text), fn(x) { x.0 })
+}
+
+///|
+/// bus_take's message with the length the core's JSON text of it would have had (bus_frame_sized), counted as a
+/// parse of that text is (bus_counted).
+fn bus_take_sized(text : String) -> Option[(codec::Json, Int)] {
   guard bus_take_frame(text) is Some(frame) else { return Option::None }
   let began = hostapi::work_began()
-  let out = bus_frame_to_wire(frame)
+  let (out, n) = bus_frame_sized(frame)
   core_bus::release(frame)
   let ms = work_long(began)
   if ms >= 0.0 {
     work_noted("decode", client.perf_name_seen(out), ms)
   }
-  Some(out)
+  bus_counted(out, n)
+  Some((out, n))
 }
 
 ///|
@@ -102,8 +111,9 @@ fn later_item_msg(item : LaterItem) -> Option[codec::Json] {
   match item {
     LaterItem::Raw(text) => parse_wire_json(text)
     LaterItem::Frame(frame) => {
-      let out = bus_frame_to_wire(frame)
+      let (out, n) = bus_frame_sized(frame)
       core_bus::release(frame)
+      bus_counted(out, n)
       Some(out)
     }
   }
@@ -169,26 +179,69 @@ fn bus_number_text(d : Double, text : String) -> codec::Json {
 /// A value that came on the bus as the app's JSON: what codec's parse of the core's text of it gives, its strings the
 /// very ones the core made (a key said twice keeps its first place and its last value, as the parse does).
 fn bus_json_to_codec(j : core_bus::BusJson) -> codec::Json {
+  bus_json_sized(j, signals::ref_new(0))
+}
+
+///|
+/// bus_json_to_codec's value, and the length the core's JSON text of it would have had added to `n` as it is read
+/// (its strings' lengths and their quotes, a number's digits, the brackets, colons and commas; no escape counted): what
+/// the counts of the core's messages say of it (bus_counted), nothing written out.
+fn bus_json_sized(j : core_bus::BusJson, n : signals::Ref[Int]) -> codec::Json {
   match j {
-    core_bus::BusJson::Null => codec::Json::Null
-    core_bus::BusJson::Bool(b) => if b { codec::Json::True } else { codec::Json::False }
-    core_bus::BusJson::Num(d, repr) => bus_number(d, repr)
-    core_bus::BusJson::Str(s) => codec::Json::String(s)
+    core_bus::BusJson::Null => {
+      n.v += 4
+      codec::Json::Null
+    }
+    core_bus::BusJson::Bool(b) => {
+      n.v += if b { 4 } else { 5 }
+      if b { codec::Json::True } else { codec::Json::False }
+    }
+    core_bus::BusJson::Num(d, repr) => {
+      n.v += if repr.length() > 0 { repr.length() } else { bus_num_len(d) }
+      bus_number(d, repr)
+    }
+    core_bus::BusJson::Str(s) => {
+      n.v += s.length() + 2
+      codec::Json::String(s)
+    }
     core_bus::BusJson::Arr(items) => {
+      n.v += if items.length() > 0 { items.length() + 1 } else { 2 }
       let out : Array[codec::Json] = Array::with_capacity(items.length())
       for x in items {
-        out.push(bus_json_to_codec(x))
+        out.push(bus_json_sized(x, n))
       }
       codec::Json::Array(out)
     }
     core_bus::BusJson::Obj(fields) => {
+      n.v += if fields.length() > 0 { fields.length() + 1 } else { 2 }
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
       for f in fields {
-        collections::ordered_map_set_mapkey(m, f.0, bus_json_to_codec(f.1))
+        n.v += f.0.length() + 3
+        collections::ordered_map_set_mapkey(m, f.0, bus_json_sized(f.1, n))
       }
       codec::Json::Object(m)
     }
   }
+}
+
+///|
+/// How long a number the core wrote without text of its own is written: an integer's digits (and its sign), any other
+/// a fraction's usual length.
+fn bus_num_len(d : Double) -> Int {
+  if d != d || d - d != 0.0 {
+    return 4
+  }
+  let a = if d < 0.0 { -d } else { d }
+  if a != a.floor() || a >= 9007199254740992.0 {
+    return 18
+  }
+  let mut k = 1
+  let mut x = a
+  while x >= 10.0 {
+    x = x / 10.0
+    k += 1
+  }
+  if d < 0.0 { k + 1 } else { k }
 }
 
 ///|
@@ -266,17 +319,25 @@ pub fn typed_of(head : codec::Json) -> Option[core_bus::TypedView] {
 /// / `encode_core_event`, then codec's parse: `{id, value | delta, from?, kept? | waiting | same | v | ok | error,
 /// conn?, authGen?, vaultGen?}`).
 fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> codec::Json {
+  bus_frame_sized(frame).0
+}
+
+///|
+/// bus_frame_to_wire's message and the length the core's JSON text of it would have had (bus_json_sized's, its
+/// fields' too): read in the one walk that makes it.
+fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
+  let n = signals::ref_new(0)
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
   match frame.kind {
     core_bus::CoreFrameKind::Value(id, v) => {
       m.set("id", bus_int64(id))
-      m.set("value", bus_json_to_codec(v))
+      m.set("value", bus_json_sized(v, n))
     }
     core_bus::CoreFrameKind::Delta(id, ops, from, kept) => {
       m.set("id", bus_int64(id))
       let out : Array[codec::Json] = Array::with_capacity(ops.length())
       for op in ops {
-        out.push(bus_json_to_codec(op))
+        out.push(bus_json_sized(op, n))
       }
       m.set("delta", codec::Json::Array(out))
       match from {
@@ -301,17 +362,17 @@ fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> codec::Json {
     }
     core_bus::CoreFrameKind::Ok(id, v) => {
       m.set("id", bus_int64(id))
-      m.set("ok", bus_json_to_codec(v))
+      m.set("ok", bus_json_sized(v, n))
     }
     core_bus::CoreFrameKind::Err(id, e) => {
       m.set("id", bus_int64(id))
-      m.set("error", bus_json_to_codec(e))
+      m.set("error", bus_json_sized(e, n))
     }
     // (a typed view: its value what it says beside its rows, the view found by it, typed_of)
     core_bus::CoreFrameKind::Typed(id, view) => {
       m.set("id", bus_int64(id))
       let head = match view {
-        core_bus::TypedView::Chats(snap) => bus_json_to_codec(snap.head)
+        core_bus::TypedView::Chats(snap) => bus_json_sized(snap.head, n)
       }
       typed_came(head, view)
       m.set("value", head)
@@ -331,5 +392,23 @@ fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> codec::Json {
     }
     Option::None => ()
   }
-  codec::Json::Object(m)
+  // (the message's own fields, written around what was read: its braces, each key with its quotes and colon, the
+  // commas, and each value not read above)
+  n.v += collections::ordered_map_size(m) + 1
+  for i in 0..<m.slot_len() {
+    if !m.slot_live(i) {
+      continue
+    }
+    let k = m.slot_key(i)
+    n.v += k.length() + 3
+    match (k, m.slot_val(i)) {
+      ("value", _) | ("ok", _) | ("error", _) => ()
+      ("delta", codec::Json::Array(ops)) => n.v += if ops.length() > 0 { ops.length() + 1 } else { 2 }
+      (_, codec::Json::Number(d, t)) => n.v += match t { Some(x) => x.length(); Option::None => bus_num_len(d) }
+      (_, codec::Json::String(x)) => n.v += x.length() + 2
+      (_, codec::Json::False) => n.v += 5
+      _ => n.v += 4
+    }
+  }
+  (codec::Json::Object(m), n.v)
 }

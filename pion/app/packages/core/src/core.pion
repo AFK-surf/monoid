@@ -369,7 +369,7 @@ pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
   // (one receive_said read and left here was offered to be let be and to wait there, unheld and drag_defer_try: read
   // already, it is taken as it was read; a frame of the core's bus it read is off the bus, so never kept unread again)
   let left = match parsed_left.v {
-    Some((t, _)) => physical_equal(t, text)
+    Some((t, _, _)) => physical_equal(t, text)
     Option::None => false
   }
   // (for an id nothing holds: let be, unread; for one let go of, kept unread)
@@ -575,34 +575,38 @@ fn parse_wire_json(text : String) -> Option[codec::Json] {
 /// Message `text` parsed (unless `receive_said` left it parsed) and taken (receive's), each timed (work_noted); its
 /// counts kept where `t0` (the record's clock as it came) is not below 0.
 fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
-  let msg = match parsed_left.v {
-    Some((t, m)) if physical_equal(t, text) => {
+  match parsed_left.v {
+    Some((t, m, n)) if physical_equal(t, text) => {
       parsed_left.v = Option::None
-      m
+      receive_msg(m, bytes, text, t0, size=n)
+      return
     }
-    // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
-    _ if is_bus_mark(text) =>
-    match bus_take(text) {
-      Some(m) => m
-      Option::None => return
-    }
-    _ => {
-      let began = hostapi::work_began()
-      let parsed = parse_wire_json(text)
-      let ms = work_long(began)
-      if ms >= 0.0 {
-        work_noted("decode", match parsed { Some(m) => client.perf_name_seen(m), Option::None => "?" }, ms)
-      }
-      match parsed { Some(x) => x, Option::None => return }
-    }
+    _ => ()
   }
-  receive_msg(msg, bytes, text, t0)
+  // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
+  if is_bus_mark(text) {
+    match bus_take_sized(text) {
+      Some((m, n)) => receive_msg(m, bytes, text, t0, size=n)
+      Option::None => ()
+    }
+    return
+  }
+  let began = hostapi::work_began()
+  let parsed = parse_wire_json(text)
+  let ms = work_long(began)
+  if ms >= 0.0 {
+    work_noted("decode", match parsed { Some(m) => client.perf_name_seen(m), Option::None => "?" }, ms)
+  }
+  match parsed {
+    Some(msg) => receive_msg(msg, bytes, text, t0)
+    Option::None => ()
+  }
 }
 
 ///|
 /// Message `msg` (read of `text`, "" for a frame of the core's bus kept unread) taken, timed (work_noted) and counted
 /// where `t0` is not below 0.
-fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double) -> Unit {
+fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double, size? : Int) -> Unit {
   let began = hostapi::work_began()
   let what = client.perf_name(msg)
   take(msg, bytes)
@@ -611,7 +615,8 @@ fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Dou
     work_noted("apply", what, ms)
   }
   if t0 >= 0.0 {
-    perf_in(what, text, bytes, ffi_now() - t0)
+    // (a frame of the core's bus: the length its JSON text would have had, bus_frame_sized's; else its text's)
+    perf_in(what, size.unwrap_or(wire_byte_len(text)), bytes, ffi_now() - t0)
   }
 }
 
@@ -620,14 +625,15 @@ fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Dou
 /// read, applied and timed.
 fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
   let began = hostapi::work_began()
-  let msg = bus_frame_to_wire(frame)
+  let (msg, n) = bus_frame_sized(frame)
   core_bus::release(frame)
   let ms = work_long(began)
   if ms >= 0.0 {
     work_noted("decode", client.perf_name_seen(msg), ms)
   }
+  bus_counted(msg, n)
   // (none waits with bytes beside it: drag_defer_try)
-  receive_msg(msg, Option::None, "", t0)
+  receive_msg(msg, Option::None, "", t0, size=n)
 }
 
 ///|
@@ -636,7 +642,26 @@ fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
 /// (set_wire_moving said so within wire_moving_ms), since parsed_said last said them; those by what they were too
 /// (parsed_moved_note), till parsed_moved_top says them.
 fn parsed_count(text : String, now : Double, msg : Option[codec::Json]) -> Unit {
-  let n = wire_byte_len(text)
+  parsed_count_of(wire_byte_len(text), now, msg)
+}
+
+///|
+/// A frame of the core's bus read on the frame's thread while the app is in front (`msg`, `n` the length its JSON
+/// text would have had: bus_frame_sized), counted as parsed_count counts a message parsed: never timed as a parse
+/// (decode_ms_total says JSON parsed alone). Each frame once, where it is read off the bus or out of what waited.
+fn bus_counted(msg : codec::Json, n : Int) -> Unit {
+  let fg = match decode_fg_check.v {
+    Some(check) => check()
+    Option::None => true
+  }
+  if fg {
+    parsed_count_of(n, decode_now_ms(), Some(msg))
+  }
+}
+
+///|
+/// parsed_count's of a message `n` long.
+fn parsed_count_of(n : Int, now : Double, msg : Option[codec::Json]) -> Unit {
   let (k, b) = parsed_in.v
   parsed_in.v = (k + 1, b + n)
   if wire_moving_at.v >= 0.0 && now >= wire_moving_at.v && now - wire_moving_at.v <= wire_moving_ms {
@@ -825,8 +850,8 @@ fn perf_counts() -> Bool {
 // moved to 00_init_order.pion: perf_outs
 
 ///|
-fn perf_in(what : String, text : String, bytes : Option[Bytes], ms : Double) -> Unit {
-  let n = wire_byte_len(text) +
+fn perf_in(what : String, len : Int, bytes : Option[Bytes], ms : Double) -> Unit {
+  let n = len +
   (match bytes {
     Some(b) => b.length()
     Option::None => 0
@@ -941,8 +966,8 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   let t0 = if counts { ffi_now() } else { -1.0 }
   // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
   if is_bus_mark(text) {
-    return match bus_take(text) {
-      Some(m) => receive_said_msg(text, m, bytes, t0)
+    return match bus_take_sized(text) {
+      Some((m, n)) => receive_said_msg(text, m, bytes, t0, size=n)
       Option::None => true
     }
   }
@@ -969,7 +994,8 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
 ///|
 /// receive_said's, of message `text` read as `msg` (`bytes` beside it): taken as it comes where it may be, else left
 /// for `receive`, read.
-fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double) -> Bool {
+fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double, size? : Int) -> Bool {
+  let len = size.unwrap_or(wire_byte_len(text))
   match msg {
     codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
@@ -980,13 +1006,13 @@ fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 
         work_noted("apply", what, ms)
       }
       if t0 >= 0.0 {
-        perf_in(what, text, bytes, ffi_now() - t0)
+        perf_in(what, len, bytes, ffi_now() - t0)
       }
       true
     }
     _ => {
-      // (left for `receive`, which reads it no second time)
-      parsed_left.v = Some((text, msg))
+      // (left for `receive`, which reads it no second time, with how long it is: a bus frame's marker is not)
+      parsed_left.v = Some((text, msg, len))
       false
     }
   }
