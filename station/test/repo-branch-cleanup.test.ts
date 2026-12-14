@@ -698,10 +698,14 @@ describe("shared clone packs", () => {
     }
     let clk = 500;
     const subVerbs: string[] = [];
+    const seenTimeouts: (number | undefined)[] = [];
     const timedGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
       if (args.includes("pack-objects")) {
         subVerbs.push("pack-objects");
-        const res = await runRepoGit(dir, args, timeoutMs, background, input);
+        seenTimeouts.push(timeoutMs);
+        // `timeoutMs` is the remaining budget on the fake clock `clk`, not wall time: the real git gets its
+        // default timeout, so a slow runner cannot kill it and turn "timed out" into "made no pack".
+        const res = await runRepoGit(dir, args, undefined, background, input);
         clk += 200; // exhaust 200ms budget before prune-packed
         return res;
       }
@@ -712,6 +716,7 @@ describe("shared clone packs", () => {
       return runRepoGit(dir, args, timeoutMs, background, input);
     };
     const res = await rollUpPacks(repo2, timedGit, 200, undefined, () => clk);
+    assert.deepEqual(seenTimeouts, [200], "pack-objects is given the whole fake-clock budget");
     assert.equal(res.ok, false, "must fail when deadline expires before prune-packed");
     assert.match(res.stderr ?? "", /timed out/);
     assert.deepEqual(subVerbs, ["pack-objects"], "prune-packed must not run once deadline is exhausted");
