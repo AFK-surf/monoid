@@ -94,7 +94,7 @@ test "prefs.set: notification windows and keeping them on top can be configured 
   ps_must(ps_field(both, "noticeWindow") == "\"on\"", "noticeWindow kept")
   ps_must(ps_field(both, "noticeWindowOnTop") == "\"off\"", "noticeWindowOnTop kept")
   let compat_off = ps_ok(both, "{\"noticeWindow\":\"off\"}")
-  ps_must(ps_field(compat_off, "noticeWindow") == "\"off\" && ps_field(compat_off, "noticeWindowOnTop") == "\"off\"", "legacy noticeWindow off accepted")
+  ps_must(ps_field(compat_off, "noticeWindow") == "\"off\"" && ps_field(compat_off, "noticeWindowOnTop") == "\"off\"", "legacy noticeWindow off accepted")
   let cleared_window = ps_ok(both, "{\"noticeWindow\":null}")
   ps_must(ps_field(cleared_window, "noticeWindow") == "absent" && ps_field(cleared_window, "noticeWindowOnTop") == "\"off\"", "noticeWindow alone cleared")
   let cleared_top = ps_ok(both, "{\"noticeWindowOnTop\":null}")
