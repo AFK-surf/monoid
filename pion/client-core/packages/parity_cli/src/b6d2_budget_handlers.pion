@@ -699,6 +699,28 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     return ok_resp(base_codec::json_bool(true))
   }
+  if op == "budget.flushKept" {
+    // (what `core_runtime` writes as a wake ends, after the app's messages, `flush_session_md_stores`: the Markdown
+    // read and the listed rows made, kept in `md_kept` and `chat_row`)
+    sess.core.flush_all_md_stores()
+    sess.core.rows_memo.flush_listed(sess.core.db)
+    sess.core.router.flush_md_stores(allow_evict=false)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.written" {
+    // (each table named written as a write of its rows is: what is read of it, and kept of what was read, read again)
+    for t in get_arr(args, "tables") {
+      match t {
+        base_codec::Json::Str(table) =>
+        match sess.db.run("DELETE FROM " + table + " WHERE 0") {
+          sql::SqlResult::Err(e) => return err_resp(e.to_string())
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    return ok_resp(base_codec::json_bool(true))
+  }
   if op == "budget.clearRowCaches" {
     sess.db.invalidate_caches()
     return ok_resp(base_codec::json_bool(true))

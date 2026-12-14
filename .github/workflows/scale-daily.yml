@@ -39,10 +39,13 @@ jobs:
         id: pion-ui
         uses: ./.github/actions/pion-ui
         with: { slot: scale-daily, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
-      - name: The packages (each part's lockfile alone)
+      - name: The packages (each part's lockfile alone; the Pion core's corpus and gate the root's)
         run: |
-          if [ "${{ matrix.part }}" = station ]; then pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
-          else cd client/core-ts && pnpm install --frozen-lockfile; fi
+          case "${{ matrix.part }}" in
+            station) pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile ;;
+            pion) pnpm install --frozen-lockfile --prefer-offline ;;
+            *) cd client/core-ts && pnpm install --frozen-lockfile ;;
+          esac
       - name: The scale gate at ten times (${{ matrix.part }})
         run: |
           t0=$(date +%s)
