@@ -1879,19 +1879,14 @@ pub let kept_call : signals::Ref[Option[(String, codec::Json, Option[Bytes]) -> 
 let markdown_asked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: markdown.mbt:124:1:44:63
-let parsed : collections::OrderedMap[String, Array[MdBlock]] = collections::ordered_map_new()
+/// What each message's words, read lately, read as (blocks_of's: ParsedEntry), by them; only blocks_of changes it.
+let parsed : collections::OrderedMap[String, ParsedEntry] = collections::ordered_map_new()
 
 // origin: markdown.mbt:128:1:36:36
 let parsed_order : Array[String] = []
 
-// origin: markdown.mbt:131:1:39:58
-let core_parsed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-
 // origin: markdown.mbt:134:1:25:25
 let parsed_most : Int = 4096
-
-// origin: markdown.mbt:137:1:38:57
-let parsed_cost : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: markdown.mbt:140:1:30:42
 let parsed_used : signals::Ref[Int] = signals::ref_new(0)
@@ -1907,8 +1902,8 @@ let parsed_prefix_most : Int = 8
 // origin-probes: mbt_val_set_probe=118:76,119:64
 let init_markdown : Unit = {
   ui::on_reset(fn() {
-    parsed.clear(); parsed_order.clear(); parsed_cost.clear(); parsed_used.v = 0; parsed_prefix.clear()
-    core_parsed.clear(); markdown_asked.clear(); markdown_read.v = Option::None
+    parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear()
+    markdown_asked.clear(); markdown_read.v = Option::None
   })
 }
 
