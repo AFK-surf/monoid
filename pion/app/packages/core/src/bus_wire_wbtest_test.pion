@@ -22,9 +22,9 @@ fn bw_frame(text : String) -> core_bus::CoreBusFrame {
   }
   let id = num("id").unwrap_or(-1L)
   let kind = match (base_codec::json_get(j, "value"), base_codec::json_get(j, "delta"), base_codec::json_get(j, "ok"), base_codec::json_get(j, "error")) {
-    (Some(v), _, _, _) => core_bus::CoreFrameKind::Value(id, core_bus::from_base(v), None)
+    (Some(v), _, _, _) => core_bus::CoreFrameKind::Value(id, core_bus::from_base(v))
     (_, Some(base_codec::Json::Arr(ops)), _, _) => core_bus::CoreFrameKind::Delta(id, core_bus::from_base_all(ops), num("from"), base_codec::json_get(j, "kept") is Some(base_codec::Json::Bool(true)))
-    (_, _, Some(v), _) => core_bus::CoreFrameKind::Ok(id, core_bus::from_base(v), None)
+    (_, _, Some(v), _) => core_bus::CoreFrameKind::Ok(id, core_bus::from_base(v))
     (_, _, _, Some(e)) => core_bus::CoreFrameKind::Err(id, core_bus::from_base(e))
     _ =>
     if base_codec::json_get(j, "waiting") is Some(_) {
@@ -129,7 +129,7 @@ test "a frame read off the bus is the JSON a parse of the core's text of it give
       for with_gen in [true, false] {
         let text = if with_gen { protocol::encode_sub_event_with_auth(ev, g).0 } else { protocol::encode_core_event(ev).0 }
         let want = match codec::parse_json(text) { Ok(j) => j; Err(e) => panic(e) }
-        let (got, _) = bus_frame_to_wire(bw_frame(text))
+        let got = bus_frame_to_wire(bw_frame(text))
         if !bw_same(got, want) {
           panic("read " + got.stringify() + " for " + text)
         }
@@ -146,18 +146,10 @@ test "a frame read off the bus is the JSON a parse of the core's text of it give
   ] {
     let text = protocol::encode_sub_event_with_auth(ev, gens[0]).0
     let want = match codec::parse_json(text) { Ok(j) => j; Err(e) => panic(e) }
-    let (got, _) = bus_frame_to_wire(bw_frame(text))
+    let got = bus_frame_to_wire(bw_frame(text))
     if !bw_same(got, want) {
       panic("read " + got.stringify() + " for " + text)
     }
-  }
-  // (the bytes beside a frame come with it, the app's own copy)
-  let b = Bytes::new(4)
-  b[3] = b'\x05'
-  let (_, got_b) = bus_frame_to_wire(core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Ok(1L, core_bus::BusJson::Null, Some(b.to_imm())), conn: None, auth_gen: None, vault_gen: None })
-  match got_b {
-    Some(x) => if x.length() != 4 || x[3] != b'\x05' { panic("bytes") }
-    Option::None => panic("bytes lost")
   }
   bw_off()
 }
@@ -213,18 +205,18 @@ test "frames on the bus taken as they come, left for the frame, let be for a lat
   if !receive_said(stray, Option::None) || core_bus::waiting() != 0 {
     panic("a frame for an id nothing holds kept on the bus")
   }
-  // (a call's answer left for the frame, with the bytes that came beside it on the bus)
+  // (a call's answer left for the frame, with the bytes that came beside its marker, as beside JSON)
   let got : Array[(codec::Json, Option[Bytes])] = []
   let id = client.call_bytes("x.read", on_done=fn(r) { match r { Ok(v) => got.push(v); Err(_) => () } })
   let b = Bytes::new(2)
   b[1] = b'\x07'
-  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Ok(id.to_int64(), core_bus::from_base(base_codec::json_str("done")), Some(b.to_imm())), conn: None, auth_gen: None, vault_gen: None })
-  if receive_said(mark, Option::None) { panic("an answer someone reads is left for the frame") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Ok(id.to_int64(), core_bus::from_base(base_codec::json_str("done"))), conn: None, auth_gen: None, vault_gen: None })
+  if receive_said(mark, Some(b)) { panic("an answer someone reads is left for the frame") }
   match parsed_left.v {
-    Some((t, _, Some(_))) => if !physical_equal(t, mark) { panic("left another") }
-    _ => panic("left without its bytes")
+    Some((t, _)) => if !physical_equal(t, mark) { panic("left another") }
+    _ => panic("nothing left")
   }
-  receive(mark, Option::None)
+  receive(mark, Some(b))
   if got.length() != 1 || got[0].0.stringify() != "\"done\"" {
     panic("answer not taken")
   }
@@ -361,7 +353,7 @@ test "a frame receive_said read and left for the frame is taken as read, even on
   let v = bw_mark("{\"id\":\{s.id},\"value\":{\"n\":5}" + tail)
   if receive_said(v, Option::None) { panic("a value an edit's draft waits on was taken as it came") }
   match parsed_left.v {
-    Some((t, _, _)) => if !physical_equal(t, v) { panic("left another") }
+    Some((t, _)) => if !physical_equal(t, v) { panic("left another") }
     Option::None => panic("nothing left")
   }
   // (let go of, kept, before the frame takes what was left)
@@ -405,4 +397,27 @@ test "numbers kept with no text of their own read as the core's text of them par
     }
   }
   bw_off()
+}
+
+///|
+test "bytes beside a marker reach a call's answer taken as it comes and one taken by Client::receive_json" {
+  serve(fn(_) { }) |> ignore
+  bw_on()
+  let got : Array[Option[Bytes]] = []
+  client.unread("x.blob")
+  let id = client.call_bytes("x.blob", on_done=fn(r) { match r { Ok((_, b)) => got.push(b); Err(_) => () } })
+  let b = Bytes::new(3)
+  b[2] = b'\x0b'
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Ok(id.to_int64(), core_bus::from_base(base_codec::json_str("blob"))), conn: None, auth_gen: None, vault_gen: None })
+  // (with bytes beside it, never let be or kept unread for later: taken, read off the bus, its bytes as the host gave them)
+  if !receive_said(mark, Some(b)) { receive(mark, Some(b)) }
+  if got.length() != 1 { panic("answer not taken") }
+  match got[0] {
+    Some(x) => if !physical_equal(x, b) { panic("not the host's bytes") }
+    Option::None => panic("bytes lost")
+  }
+  if core_bus::waiting() != 0 { panic("frame left") }
+  bw_off()
+  serve_end()
+  client.reset()
 }

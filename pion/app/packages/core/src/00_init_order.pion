@@ -73,7 +73,7 @@ let served_count : signals::Ref[Int] = signals::ref_new(0)
 let serving : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: core.mbt:351:1:42:76
-let parsed_left : signals::Ref[Option[(String, codec::Json, Option[Bytes])]] = signals::ref_new(Option::None)
+let parsed_left : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
 /// The generation of the core's bus this app's core says its frames on (`core_bus::enable`), 0 while none: what a
 /// marker of another (a core stopped since) says is never taken (bus_wire.pion).

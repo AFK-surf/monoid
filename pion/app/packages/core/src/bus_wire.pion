@@ -41,16 +41,17 @@ fn bus_take_frame(text : String) -> Option[core_bus::CoreBusFrame] {
 }
 
 ///|
-/// The message marker `text` stands for, read as the core's JSON of it reads, and the bytes beside it: None where it is
-/// no marker or its frame is gone. Timed as a parse is (work_noted "decode"), never counted as one (decode_ms_total).
-fn bus_take(text : String) -> Option[(codec::Json, Option[Bytes])] {
+/// The message marker `text` stands for, read as the core's JSON of it reads (the bytes beside it came beside the
+/// marker, as beside JSON): None where it is no marker or its frame is gone. Timed as a parse is (work_noted
+/// "decode"), never counted as one (decode_ms_total).
+fn bus_take(text : String) -> Option[codec::Json] {
   guard bus_take_frame(text) is Some(frame) else { return Option::None }
   let began = hostapi::work_began()
   let out = bus_frame_to_wire(frame)
   core_bus::release(frame)
   let ms = work_long(began)
   if ms >= 0.0 {
-    work_noted("decode", client.perf_name_seen(out.0), ms)
+    work_noted("decode", client.perf_name_seen(out), ms)
   }
   Some(out)
 }
@@ -96,9 +97,9 @@ fn is_bus_mark(text : String) -> Bool {
 
 ///|
 /// A message kept unread, read: its JSON parsed, or its frame read (None: neither reads).
-fn later_item_msg(item : LaterItem) -> Option[(codec::Json, Option[Bytes])] {
+fn later_item_msg(item : LaterItem) -> Option[codec::Json] {
   match item {
-    LaterItem::Raw(text) => collections::opt_map(parse_wire_json(text), fn(m) { (m, Option::None) })
+    LaterItem::Raw(text) => parse_wire_json(text)
     LaterItem::Frame(frame) => {
       let out = bus_frame_to_wire(frame)
       core_bus::release(frame)
@@ -202,14 +203,13 @@ fn bus_int64(n : Int64) -> codec::Json {
 ///|
 /// A frame that came on the bus as the message the core used to write of it reads (`protocol::encode_sub_event_with_auth`
 /// / `encode_core_event`, then codec's parse: `{id, value | delta, from?, kept? | waiting | same | v | ok | error,
-/// conn?, authGen?, vaultGen?}`), and the bytes beside it.
-fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> (codec::Json, Option[Bytes]) {
+/// conn?, authGen?, vaultGen?}`).
+fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> codec::Json {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
-  let bytes = match frame.kind {
-    core_bus::CoreFrameKind::Value(id, v, b) => {
+  match frame.kind {
+    core_bus::CoreFrameKind::Value(id, v) => {
       m.set("id", bus_int64(id))
       m.set("value", bus_json_to_codec(v))
-      bus_bytes(b)
     }
     core_bus::CoreFrameKind::Delta(id, ops, from, kept) => {
       m.set("id", bus_int64(id))
@@ -225,32 +225,26 @@ fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> (codec::Json, Option[Byt
       if kept {
         m.set("kept", codec::Json::True)
       }
-      Option::None
     }
     core_bus::CoreFrameKind::Waiting(id) => {
       m.set("id", bus_int64(id))
       m.set("waiting", codec::Json::True)
-      Option::None
     }
     core_bus::CoreFrameKind::Same(id) => {
       m.set("id", bus_int64(id))
       m.set("same", codec::Json::True)
-      Option::None
     }
     core_bus::CoreFrameKind::Unsubscribed(id, token) => {
       m.set("id", bus_int64(id))
       m.set("v", match token { Some(t) => codec::Json::String(t); Option::None => codec::Json::Null })
-      Option::None
     }
-    core_bus::CoreFrameKind::Ok(id, v, b) => {
+    core_bus::CoreFrameKind::Ok(id, v) => {
       m.set("id", bus_int64(id))
       m.set("ok", bus_json_to_codec(v))
-      bus_bytes(b)
     }
     core_bus::CoreFrameKind::Err(id, e) => {
       m.set("id", bus_int64(id))
       m.set("error", bus_json_to_codec(e))
-      Option::None
     }
   }
   match frame.conn {
@@ -267,14 +261,5 @@ fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> (codec::Json, Option[Byt
     }
     Option::None => ()
   }
-  (codec::Json::Object(m), bytes)
-}
-
-///|
-/// The bytes beside a frame, as the app takes them (its own copy: `Bytes` it may hand on to what writes into it).
-fn bus_bytes(b : Option[ImmBytes]) -> Option[Bytes] {
-  match b {
-    Some(x) => Some(x.to_bytes())
-    Option::None => Option::None
-  }
+  codec::Json::Object(m)
 }

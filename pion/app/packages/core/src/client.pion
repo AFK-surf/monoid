@@ -236,7 +236,7 @@ struct Later {
 fn Later::now(self : Later, chat : Bool = false) -> Option[codec::Json] {
   let mut v = self.base
   for i, item in self.items {
-    let msg = match later_item_msg(item) { Some(x) => x.0, Option::None => {
+    let msg = match later_item_msg(item) { Some(x) => x, Option::None => {
       self.base = Option::None
       later_items_clear(self.items, from=i + 1)
       self.whole = false
@@ -2645,8 +2645,8 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
     return true
   }
   if is_bus_mark(text) {
-    guard bus_take(text) is Some((msg, bytes)) else { return false }
-    self.receive_json(msg, bytes=bytes)
+    guard bus_take(text) is Some(msg) else { return false }
+    self.receive_json(msg)
     return true
   }
   let msg = match parse_wire_json(text) { Some(v) => v, Option::None => return false }

@@ -24,12 +24,12 @@ fn bus_said(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
     return false
   }
   let kind = match ev {
-    protocol::CoreEvent::Value(id, v, b) => if bus_id(id) { Some(core_bus::CoreFrameKind::Value(id, core_bus::from_base(v), imm_of(b))) } else { None }
+    protocol::CoreEvent::Value(id, v, _) => if bus_id(id) { Some(core_bus::CoreFrameKind::Value(id, core_bus::from_base(v))) } else { None }
     protocol::CoreEvent::Delta(id, ops, from, kept) => if bus_id(id) { Some(core_bus::CoreFrameKind::Delta(id, core_bus::from_base_all(ops), from, kept)) } else { None }
     protocol::CoreEvent::Waiting(id) => if bus_id(id) { Some(core_bus::CoreFrameKind::Waiting(id)) } else { None }
     protocol::CoreEvent::Same(id) => if bus_id(id) { Some(core_bus::CoreFrameKind::Same(id)) } else { None }
     protocol::CoreEvent::Unsubscribed(id, token) => if bus_id(id) { Some(core_bus::CoreFrameKind::Unsubscribed(id, token)) } else { None }
-    protocol::CoreEvent::Ok(id, v, b) => if bus_id(id) { Some(core_bus::CoreFrameKind::Ok(id, core_bus::from_base(v), imm_of(b))) } else { None }
+    protocol::CoreEvent::Ok(id, v, _) => if bus_id(id) { Some(core_bus::CoreFrameKind::Ok(id, core_bus::from_base(v))) } else { None }
     protocol::CoreEvent::Err(id, err) => if bus_id(id) { Some(core_bus::CoreFrameKind::Err(id, core_bus::from_base(protocol::core_error_json(err)))) } else { None }
     protocol::CoreEvent::CodedErr(id, err, code, token) =>
     if bus_id(id) {
@@ -52,24 +52,30 @@ fn bus_said(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
     Some(g) => core_bus::CoreBusFrame::{ kind: k, conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen }
     None => core_bus::CoreBusFrame::{ kind: k, conn: None, auth_gen: None, vault_gen: None }
   }
+  // (the bytes beside it go beside its marker, as they went beside its JSON: never on the bus)
+  let payload = match ev {
+    protocol::CoreEvent::Value(_, _, b) | protocol::CoreEvent::Ok(_, _, b) => b
+    _ => None
+  }
   let mark = core_bus::send(bus, frame).to_bytes()
-  let empty = Bytes::new(0)
-  let _ = mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(empty), 0.to_int64())
+  match payload {
+    Some(pb) => {
+      let _ = mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(pb), pb.length().to_int64())
+      let _ = pb.length()
+    }
+    None => {
+      let empty = Bytes::new(0)
+      let _ = mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(empty), 0.to_int64())
+      let _ = empty.length()
+    }
+  }
   let _ = mark.length()
-  let _ = empty.length()
   true
 }
 
 /// Whether frames for `id` may go on the bus (`bus_said`).
 fn bus_id(id : Int64) -> Bool {
   id >= 0L && id < HOST_JAVA_IDS
-}
-
-fn imm_of(b : Option[Bytes]) -> Option[ImmBytes] {
-  match b {
-    Some(x) => Some(x.to_imm())
-    None => None
-  }
 }
 
 /// Subscription frame `ev` of `topic`, said by `core`: on the bus, else as JSON (`encode_sub_event`, a chat's previews

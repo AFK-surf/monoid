@@ -5,10 +5,11 @@
 // so the frame keeps its place among the frames still said as JSON); the UI thread takes the frame back by that marker
 // (`take`) as the marker comes to it, and reads it into its own JSON (`pion/app/packages/core`'s `bus_frame_to_wire`).
 //
-// A frame is a `Send` value: its JSON is `BusJson` (`ImmArray`s, `String`s shared as they are) and its bytes an
-// `ImmBytes`, made of the core's `base_codec::Json` by one walk (`from_base`), frozen as it goes in (the guarded queue
+// A frame is a `Send` value: its JSON is `BusJson` (`ImmArray`s, `String`s shared as they are), made of the core's
+// `base_codec::Json` by one walk (`from_base`), frozen as it goes in (the guarded queue
 // freezes what is pushed into it), so either thread lets go of it with an atomic count. A `base_codec::Json` cannot
-// cross itself: its `Array`s and `Bytes` are `!Send` (`E_NOT_SEND`, a `Mutex` of them a thread-owned global).
+// cross itself: its `Array`s are `!Send` (`E_NOT_SEND`, a `Mutex` of them a thread-owned global). The bytes beside a
+// frame never go on the bus: they go beside its marker through `mb_core_emit`, as they went beside its JSON.
 //
 // One queue, one producer (the core's worker) and one consumer (the UI thread). The bus is on only between `enable`
 // and `disable` (the app's `core::start` / stop): with it off (`active_gen() == 0`) the core says every frame as JSON
@@ -69,7 +70,7 @@ pub fn from_base_all(ops : Array[base_codec::Json]) -> ImmArray[BusJson] {
 /// for every host to see).
 pub enum CoreFrameKind {
   /// `{"id", "value"}`: a subscription's whole value, or a call's progress.
-  Value(Int64, BusJson, Option[ImmBytes])
+  Value(Int64, BusJson)
   /// `{"id", "delta", "from"?, "kept"?}`.
   Delta(Int64, ImmArray[BusJson], Option[Int64], Bool)
   /// `{"id", "waiting": true}`.
@@ -79,7 +80,7 @@ pub enum CoreFrameKind {
   /// `{"id", "v": token | null}`.
   Unsubscribed(Int64, Option[String])
   /// `{"id", "ok"}`.
-  Ok(Int64, BusJson, Option[ImmBytes])
+  Ok(Int64, BusJson)
   /// `{"id", "error"}`: the error object as `protocol::core_error_json` writes it (`code`, `message`, `status`?,
   /// `errorCode`?, `forceToken`?).
   Err(Int64, BusJson)
@@ -155,12 +156,12 @@ fn clear_queue() -> Unit {
 /// The marker's letter for each kind.
 fn tag_of(kind : CoreFrameKind) -> String {
   match kind {
-    CoreFrameKind::Value(_, _, _) => "v"
+    CoreFrameKind::Value(_, _) => "v"
     CoreFrameKind::Delta(_, _, _, _) => "d"
     CoreFrameKind::Waiting(_) => "w"
     CoreFrameKind::Same(_) => "s"
     CoreFrameKind::Unsubscribed(_, _) => "u"
-    CoreFrameKind::Ok(_, _, _) => "o"
+    CoreFrameKind::Ok(_, _) => "o"
     CoreFrameKind::Err(_, _) => "e"
   }
 }
@@ -168,12 +169,12 @@ fn tag_of(kind : CoreFrameKind) -> String {
 /// The id a frame is for.
 pub fn frame_id(frame : CoreBusFrame) -> Int64 {
   match frame.kind {
-    CoreFrameKind::Value(id, _, _) => id
+    CoreFrameKind::Value(id, _) => id
     CoreFrameKind::Delta(id, _, _, _) => id
     CoreFrameKind::Waiting(id) => id
     CoreFrameKind::Same(id) => id
     CoreFrameKind::Unsubscribed(id, _) => id
-    CoreFrameKind::Ok(id, _, _) => id
+    CoreFrameKind::Ok(id, _) => id
     CoreFrameKind::Err(id, _) => id
   }
 }

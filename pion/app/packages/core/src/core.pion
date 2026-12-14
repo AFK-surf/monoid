@@ -358,7 +358,7 @@ pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
   // (one receive_said read and left here was offered to be let be and to wait there, unheld and drag_defer_try: read
   // already, it is taken as it was read; a frame of the core's bus it read is off the bus, so never kept unread again)
   let left = match parsed_left.v {
-    Some((t, _, _)) => physical_equal(t, text)
+    Some((t, _)) => physical_equal(t, text)
     Option::None => false
   }
   // (for an id nothing holds: let be, unread; for one let go of, kept unread)
@@ -564,20 +564,15 @@ fn parse_wire_json(text : String) -> Option[codec::Json] {
 /// Message `text` parsed (unless `receive_said` left it parsed) and taken (receive's), each timed (work_noted); its
 /// counts kept where `t0` (the record's clock as it came) is not below 0.
 fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
-  let mut bytes = bytes
   let msg = match parsed_left.v {
-    Some((t, m, b)) if physical_equal(t, text) => {
+    Some((t, m)) if physical_equal(t, text) => {
       parsed_left.v = Option::None
-      bytes = b
       m
     }
-    // (a frame of the core's bus: read off it, never parsed)
+    // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
     _ if is_bus_mark(text) =>
     match bus_take(text) {
-      Some((m, b)) => {
-        bytes = b
-        m
-      }
+      Some(m) => m
       Option::None => return
     }
     _ => {
@@ -614,13 +609,14 @@ fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Dou
 /// read, applied and timed.
 fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
   let began = hostapi::work_began()
-  let (msg, bytes) = bus_frame_to_wire(frame)
+  let msg = bus_frame_to_wire(frame)
   core_bus::release(frame)
   let ms = work_long(began)
   if ms >= 0.0 {
     work_noted("decode", client.perf_name_seen(msg), ms)
   }
-  receive_msg(msg, bytes, "", t0)
+  // (none waits with bytes beside it: drag_defer_try)
+  receive_msg(msg, Option::None, "", t0)
 }
 
 ///|
@@ -932,10 +928,10 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   }
   let counts = perf_counts()
   let t0 = if counts { ffi_now() } else { -1.0 }
-  // (a frame of the core's bus: read off it, never parsed, the bytes that came with it beside it)
+  // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
   if is_bus_mark(text) {
     return match bus_take(text) {
-      Some((m, b)) => receive_said_msg(text, m, b, t0)
+      Some(m) => receive_said_msg(text, m, bytes, t0)
       Option::None => true
     }
   }
@@ -979,7 +975,7 @@ fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 
     }
     _ => {
       // (left for `receive`, which reads it no second time)
-      parsed_left.v = Some((text, msg, bytes))
+      parsed_left.v = Some((text, msg))
       false
     }
   }

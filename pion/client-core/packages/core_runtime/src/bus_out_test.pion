@@ -27,7 +27,7 @@ fn bo_base(j : core_bus::BusJson) -> base_codec::Json {
 /// (test-only) the frame as the message the core writes of it.
 fn bo_text(f : core_bus::CoreBusFrame) -> String {
   let ev = match f.kind {
-    core_bus::CoreFrameKind::Value(id, v, b) => protocol::CoreEvent::Value(id, bo_base(v), match b { Some(x) => Some(x.to_bytes()); None => None })
+    core_bus::CoreFrameKind::Value(id, v) => protocol::CoreEvent::Value(id, bo_base(v), None)
     core_bus::CoreFrameKind::Delta(id, ops, from, kept) => {
       let out : Array[base_codec::Json] = []
       for op in ops { out.push(bo_base(op)) }
@@ -36,7 +36,7 @@ fn bo_text(f : core_bus::CoreBusFrame) -> String {
     core_bus::CoreFrameKind::Waiting(id) => protocol::CoreEvent::Waiting(id)
     core_bus::CoreFrameKind::Same(id) => protocol::CoreEvent::Same(id)
     core_bus::CoreFrameKind::Unsubscribed(id, t) => protocol::CoreEvent::Unsubscribed(id, t)
-    core_bus::CoreFrameKind::Ok(id, v, b) => protocol::CoreEvent::Ok(id, bo_base(v), match b { Some(x) => Some(x.to_bytes()); None => None })
+    core_bus::CoreFrameKind::Ok(id, v) => protocol::CoreEvent::Ok(id, bo_base(v), None)
     core_bus::CoreFrameKind::Err(id, e) => {
       let text = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(id)), ("error", bo_base(e))]))
       return match f.conn {
@@ -61,8 +61,12 @@ fn bo_text(f : core_bus::CoreBusFrame) -> String {
 /// The frames on the bus said since the last clear, each by its marker, as the core's JSON of them writes.
 fn bo_said() -> Array[String] {
   let out : Array[String] = []
-  for line in emitted_text().split("\n") {
-    if line.length() > 0 && line.code_unit_at(0) == 1 {
+  for full in emitted_text().split("\n") {
+    if full.length() > 0 && full.code_unit_at(0) == 1 {
+      // (the bytes beside a marker, as `\tb=<hex>`, kept apart)
+      let tab = full.index_of("\t")
+      let cut = if tab >= 0 { tab } else { full.length() }
+      let line = full.slice(0, cut)
       match core_bus::parse_marker(line) {
         Some((g, s, _, _)) =>
         match core_bus::take(g, s) {
@@ -117,6 +121,8 @@ test "with the bus on every event goes on it as the very message the core writes
   }
   emit_with_gen(plain, None)
   bo_must(emitted("{\"id\"") == 0, "an event went as JSON with the bus on")
+  // (the bytes beside the value went beside its marker, through mb_core_emit, never on the bus)
+  bo_must(emitted(":v\tb=000009") == 1, "the bytes beside a marker")
   let said = bo_said()
   bo_must(said.length() == expect.length(), "frames said: " + said.length().to_string())
   for i in 0..<expect.length() {
