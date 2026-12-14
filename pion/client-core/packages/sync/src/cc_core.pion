@@ -513,6 +513,8 @@ pub struct ClientCore {
   overview_readings : OverviewReadings
   /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
   opened_kept : OpenedKeptState
+  /// The opened lists' records read of `chat` that `chat_opened_meta` did not keep, written after the view.
+  opened_meta : store::OpenedMetaPending
   /// The chats jobs named, kept while `chat` and `chat_agent` stand as read (`cc_job_chats.pion`).
   job_chats_memo : JobChatsMemo
   /// Cumulative per-part durations in µs (`spent.ts` `timed`, e.g. `"pick.make"`), read in ms (`spent_part_ms`).
@@ -916,6 +918,7 @@ pub fn ClientCore::new(
     overview_cache: OverviewCache::new(),
     overview_readings: OverviewReadings::new(),
     opened_kept: OpenedKeptState::new(),
+    opened_meta: store::OpenedMetaPending::new(),
     job_chats_memo: JobChatsMemo::new(),
     spent_us: Map::new(),
     spent_sql: Map::new(),

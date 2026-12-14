@@ -370,6 +370,16 @@ test "targeted chat UPDATE: batch chat_rows_known_in_burst (Window & TagWindow +
   let s_full = sqlite_shell::SqliteShell::new(rt)
   let c_fast = ctu_core(rt, s_fast, "ctu-batch-fast")
   let c_full = ctu_core(rt, s_full, "ctu-batch-full")
+  // (the two statements' own steps: `chat_opened_meta`'s triggers, a few steps a row on either, are held to their own
+  // bound in `chat_opened_meta_test.pion`)
+  for c in [c_fast, c_full] {
+    for t in ["chat_opened_meta_drop_ins", "chat_opened_meta_drop_upd", "chat_opened_meta_drop_key", "chat_opened_meta_drop_del"] {
+      match c.db.exec("DROP TRIGGER IF EXISTS " + t) {
+        sql::SqlResult::Err(e) => panic("drop " + t + ": " + e.message)
+        _ => ()
+      }
+    }
+  }
   let st = TS_ST
   // Seed one active row and one archived row in both DBs.
   let active_init = ctu_base_payload(preview="init-active")

@@ -278,6 +278,39 @@ pub fn sql_ensure_thread_digest() -> String {
   "END;"
 }
 
+/// DDL for the `chat_opened_meta` sidecar (this core's alone, derived from `chat.json`): each chat's record as a chat's
+/// opened list reads it (`chat_opened_slim_json`), dropped in the very statement of any write of its row's key or
+/// record by either core (its triggers; `ord` and `unread` alone leave it). Made with its triggers where any is missing,
+/// whatever it held then let go of: a row is only ever kept while its triggers stand.
+pub fn sql_ensure_chat_opened_meta() -> String {
+  "CREATE TABLE IF NOT EXISTS chat_opened_meta (\n" +
+  "  station TEXT NOT NULL,\n" +
+  "  archived INTEGER NOT NULL,\n" +
+  "  id TEXT NOT NULL,\n" +
+  "  json TEXT NOT NULL,\n" +
+  "  PRIMARY KEY (station, archived, id)\n" +
+  ") WITHOUT ROWID;\n" +
+  "DELETE FROM chat_opened_meta;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_ins AFTER INSERT ON chat\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_meta WHERE station = NEW.station AND archived = NEW.archived AND id = NEW.id;\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_upd AFTER UPDATE OF json ON chat\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_meta WHERE station = OLD.station AND archived = OLD.archived AND id = OLD.id;\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_key AFTER UPDATE OF station, archived, id ON chat\n" +
+  "  WHEN NEW.station IS NOT OLD.station OR NEW.archived IS NOT OLD.archived OR NEW.id IS NOT OLD.id\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_meta WHERE station = OLD.station AND archived = OLD.archived AND id = OLD.id;\n" +
+  "  DELETE FROM chat_opened_meta WHERE station = NEW.station AND archived = NEW.archived AND id = NEW.id;\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_meta_drop_del AFTER DELETE ON chat\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_meta WHERE station = OLD.station AND archived = OLD.archived AND id = OLD.id;\n" +
+  "END;"
+}
+
 /// DDL adding derived `chat` columns and covering partial `chat_recent` index (schema.ts `ensureChatColumns`).
 pub fn sql_ensure_chat_window_indexes() -> String {
   "DROP INDEX IF EXISTS chat_recent;\n" +
@@ -306,6 +339,17 @@ pub fn ensure_shared_sidecar(db : sql::Sql) -> sql::SqlResult[Unit] {
 
 pub fn ensure_thread_digest(db : sql::Sql) -> sql::SqlResult[Unit] {
   db.exec(sql_ensure_thread_digest())
+}
+
+/// Makes `chat_opened_meta` and its triggers, and holds it read (`verified_tables`) once they stand.
+pub fn ensure_chat_opened_meta(db : sql::Sql) -> sql::SqlResult[Unit] {
+  match db.exec(sql_ensure_chat_opened_meta()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set(CHAT_OPENED_META, true)
+      sql::SqlResult::Ok(())
+    }
+  }
 }
 
 /// DDL for `session_detail` split table (1:1 with `client/core-ts/src/db/schema.ts` `ensureSessionDetail`).

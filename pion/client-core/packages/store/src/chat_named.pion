@@ -3,6 +3,11 @@
 // archived, and by its session), in one statement for them all; each one's first as `named` orders them (listed before
 // archived, by its id before its session, by its place, by its id, `namedBefore`); and their records read together,
 // an archived one's not where `archived_records` is false (its title and thread of its columns alone).
+//
+// A chat's opened list (`opened_meta`) reads each record as `chat_opened_meta` keeps it (`chat_opened_slim_json`: what
+// `present`'s `opened_item` and the sub-chats' search read of it, nothing else), of `chat` where none is kept, those
+// held (`OpenedMetaPending`) to be written after the view (`OpenedMetaPending::flush`), never where `chat` was written
+// since they were read. This core's alone: what it reads is what the whole record would show.
 
 import "base_codec"
 import "sql"
@@ -34,6 +39,119 @@ pub fn sql_chat_records_many() -> String {
   "SELECT c.station, c.archived, c.id, c.json FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = json_extract(k.value, '$[1]') AND c.id = json_extract(k.value, '$[2]')"
 }
 
+/// `chat_opened_meta`'s table and its name in `verified_tables`.
+pub let CHAT_OPENED_META : String = "chat_opened_meta"
+
+/// The records of chats by their keys as a chat's opened list reads them, `?1` as `sql_chat_records_many`'s: each
+/// kept in `chat_opened_meta` (its fifth column 1), else its whole record of `chat` (0). The second arm's `NOT EXISTS`
+/// names `k` alone, so SQLite asks it before it reads `chat`: a key kept reads no row of `chat`.
+pub fn sql_chat_opened_meta_many() -> String {
+  "SELECT m.station, m.archived, m.id, m.json, 1 FROM json_each(?1) AS k CROSS JOIN chat_opened_meta AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.archived = json_extract(k.value, '$[1]') AND m.id = json_extract(k.value, '$[2]') UNION ALL SELECT c.station, c.archived, c.id, c.json, 0 FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE NOT EXISTS (SELECT 1 FROM chat_opened_meta AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.archived = json_extract(k.value, '$[1]') AND m.id = json_extract(k.value, '$[2]')) AND c.station = json_extract(k.value, '$[0]') AND c.archived = json_extract(k.value, '$[1]') AND c.id = json_extract(k.value, '$[2]')"
+}
+
+/// A record read of `chat` that `chat_opened_meta` did not keep, written after the view.
+pub fn sql_chat_opened_meta_put() -> String {
+  "INSERT OR REPLACE INTO chat_opened_meta (station, archived, id, json) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = ?2 AND id = ?3)"
+}
+
+/// What of a chat's record its leader's opened list reads (`present`'s `opened_item`, `opened_state`, `opened_since`;
+/// the sub-chats' `id`, `thread` and `last`). `state` and `unread` are read too, though each is put anew there. A field
+/// added here is in no row kept before: renaming the table (or emptying it as its triggers are made again) goes with it.
+let OPENED_META_KEYS : Array[String] = ["id", "title", "thread", "state", "unread", "agents", "card", "decision", "need", "last"]
+
+/// A chat's record (`chat.json`) with what its opened list reads alone, each field as the record is read (`json_parse`)
+/// and in its place; one that is not an object, or not JSON, as it came.
+pub fn chat_opened_slim_json(raw_json : String) -> String {
+  match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if OPENED_META_KEYS.contains(f.0) { kept.push(f) }
+      }
+      base_codec::json_stringify(base_codec::Json::Obj(kept))
+    }
+    _ => raw_json
+  }
+}
+
+/// The most records held to be written to `chat_opened_meta` at once: past it, those read wait for the next open.
+pub let OPENED_META_PENDING_MOST : Int = 512
+
+struct OpenedMetaFill {
+  db : sql::Sql
+  gen : Int64
+  station : String
+  archived : Int
+  id : String
+  json : String
+}
+
+/// Records read of `chat` for a chat's opened list that `chat_opened_meta` did not keep, each with its database and
+/// `chat`'s generation as it was read; and how many were read of either (`hits`, `misses`).
+pub struct OpenedMetaPending {
+  mut fills : Array[OpenedMetaFill]
+  // (each record held once till it is written: `station \u{1} archived \u{1} id`)
+  seen : Map[String, Bool]
+  pub mut hits : Int
+  pub mut misses : Int
+  pub mut written : Int
+  pub mut dropped : Int
+}
+
+pub fn OpenedMetaPending::new() -> OpenedMetaPending {
+  OpenedMetaPending::{ fills: [], seen: Map::new(), hits: 0, misses: 0, written: 0, dropped: 0 }
+}
+
+/// How many are held to be written.
+pub fn OpenedMetaPending::held(self : OpenedMetaPending) -> Int {
+  self.fills.length()
+}
+
+/// Let go of all held (a database let go of).
+pub fn OpenedMetaPending::clear(self : OpenedMetaPending) -> Unit {
+  self.fills = []
+  self.seen.clear()
+}
+
+/// Writes those held of `db` read while `chat` stands as it does now, in one transaction (a `Burst`), those read
+/// before a write of `chat` or its `ROLLBACK`, or of another database, let go of: never anything over a record written
+/// since it was read. A write that fails writes none of them; they are read again on the next open.
+pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql::SqlResult[Int] {
+  if self.fills.length() == 0 {
+    return sql::SqlResult::Ok(0)
+  }
+  let fills = self.fills
+  self.fills = []
+  self.seen.clear()
+  if db.is_read_only() || db.is_closed() || !db.verified_tables.contains(CHAT_OPENED_META) {
+    self.dropped += fills.length()
+    return sql::SqlResult::Ok(0)
+  }
+  let gen = db.table_generation("chat")
+  let now : Array[OpenedMetaFill] = []
+  for f in fills {
+    if physical_equal(f.db, db) && f.gen == gen { now.push(f) } else { self.dropped += 1 }
+  }
+  if now.length() == 0 {
+    return sql::SqlResult::Ok(0)
+  }
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let mut n = 0
+    for f in now {
+      match b.run_typed(sql_chat_opened_meta_put(), [sql::SqlParam::Text(f.station), sql::SqlParam::Int(f.archived), sql::SqlParam::Text(f.id), sql::SqlParam::Text(f.json)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(c) => n += c
+      }
+    }
+    sql::SqlResult::Ok(n)
+  })
+  match res {
+    sql::SqlResult::Ok(n) => self.written += n
+    sql::SqlResult::Err(_) => self.dropped += now.length()
+  }
+  res
+}
+
 struct NamedCandidate {
   marked : Bool
   station : String
@@ -59,26 +177,33 @@ fn named_before(a : NamedCandidate, b : NamedCandidate, asked : String) -> Bool 
   a.id < b.id
 }
 
-fn named_num(v : base_codec::Json) -> Option[Double] {
-  match v {
-    base_codec::Json::Num(n, _) => Some(n)
-    _ => None
+/// A column's thread: a whole number not below 0, none else (a number alone: `col_opt_int64` is none of text or null).
+fn named_thread(r : sql::SqlRow, i : Int) -> Option[Int] {
+  match r.col_opt_int64(i) {
+    Some(_) => {
+      let n = r.col_double(i)
+      if n >= 0.0 && n == n.floor() { Some(n.to_int()) } else { None }
+    }
+    None => None
   }
 }
 
 /// `chatNamedMany(targets, {archivedRecords})`: each target found, by `station + "\u{1}" + id`.
+/// `opened_meta`: read for a chat's opened list, each record as `chat_opened_slim_json` makes it, kept in
+/// `chat_opened_meta` where it stands, those not held in it to be written after the view.
 pub fn chat_named_many(
   db : sql::Sql,
   targets : Array[(String, String)],
   archived_records : Bool,
   columns_only : Bool = false,
+  opened_meta : Option[OpenedMetaPending] = None,
 ) -> sql::SqlResult[Map[String, ChatNamed]] {
-  read_named_many(db, targets, archived_records, columns_only, false)
+  read_named_many(db, targets, archived_records, columns_only, false, opened_meta)
 }
 
 /// All stations' jobs in one statement, with just the columns JOB_CHAT_READS.named projects.
 pub fn chat_job_many(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, ChatNamed]] {
-  read_named_many(db, targets, false, true, true)
+  read_named_many(db, targets, false, true, true, None)
 }
 
 fn read_named_many(
@@ -87,6 +212,7 @@ fn read_named_many(
   archived_records : Bool,
   columns_only : Bool,
   jobs : Bool,
+  opened_meta : Option[OpenedMetaPending],
 ) -> sql::SqlResult[Map[String, ChatNamed]] {
   let out : Map[String, ChatNamed] = Map::new()
   let pairs : Array[base_codec::Json] = []
@@ -103,35 +229,20 @@ fn read_named_many(
     return sql::SqlResult::Ok(out)
   }
   let stmt = if jobs { sql_chat_job_many() } else { sql_chat_named_many() }
-  let rows = match db.all(stmt, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))]) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
   let best : Map[String, NamedCandidate] = Map::new()
   let order : Array[String] = []
-  for r in rows {
+  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
     let c = NamedCandidate::{
-      marked: !jobs && sql::col_int(r, 7) != 0,
-      station: sql::col_text(r, 0),
-      archived: sql::col_int(r, 1) != 0,
-      id: sql::col_text(r, 2),
-      ord: match named_num(r[4]) {
-        Some(n) => n
-        None => 0.0
-      },
-      title: match r[5] {
-        base_codec::Json::Str(s) => Some(s)
-        _ => None
-      },
-      thread: if jobs { None } else {
-        match named_num(r[6]) {
-          Some(n) => if n >= 0.0 && n == n.floor() { Some(n.to_int()) } else { None }
-          None => None
-        }
-      },
-      mine: sql::col_int(r, if jobs { 6 } else { 8 }) != 0,
+      marked: !jobs && r.col_int(7) != 0,
+      station: r.col_text(0),
+      archived: r.col_int(1) != 0,
+      id: r.col_text(2),
+      ord: r.col_double(4),
+      title: r.col_opt_text(5),
+      thread: if jobs { None } else { named_thread(r, 6) },
+      mine: r.col_int(if jobs { 6 } else { 8 }) != 0,
     }
-    let req = sql::col_text(r, 3)
+    let req = r.col_text(3)
     let k = c.station + "\u{1}" + req
     match best.get(k) {
       Some(was) => if named_before(c, was, req) { best.set(k, c) }
@@ -140,6 +251,10 @@ fn read_named_many(
         order.push(k)
       }
     }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
   }
   let chosen : Array[(String, NamedCandidate)] = []
   for k in order {
@@ -164,13 +279,44 @@ fn read_named_many(
   }
   let records : Map[String, String] = Map::new()
   if keys.length() > 0 {
-    match db.all(sql_chat_records_many(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))]) {
-      sql::SqlResult::Ok(rs) => {
-        for r in rs {
-          records.set(sql::col_text(r, 0) + "\u{1}" + sql::col_int(r, 1).to_string() + "\u{1}" + sql::col_text(r, 2), sql::col_text(r, 3))
-        }
+    let keys_param = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))]
+    let read = match opened_meta {
+      Some(pending) if db.verified_tables.contains(CHAT_OPENED_META) => {
+        // (`chat`'s generation as these are read: a fill read before a write of it is never written)
+        let gen = db.table_generation("chat")
+        let fill = !db.is_read_only()
+        db.query_each(sql_chat_opened_meta_many(), keys_param, fn(r : sql::SqlRow) -> Bool {
+          let station = r.col_text(0)
+          let archived = r.col_int(1)
+          let id = r.col_text(2)
+          let rk = station + "\u{1}" + archived.to_string() + "\u{1}" + id
+          if r.col_int(4) != 0 {
+            pending.hits += 1
+            records.set(rk, r.col_text(3))
+          } else {
+            pending.misses += 1
+            let slim = chat_opened_slim_json(r.col_text(3))
+            records.set(rk, slim)
+            if fill && pending.fills.length() < OPENED_META_PENDING_MOST && !pending.seen.contains(rk) {
+              pending.seen.set(rk, true)
+              pending.fills.push(OpenedMetaFill::{ db, gen, station, archived, id, json: slim })
+            }
+          }
+          true
+        })
       }
+      Some(_) => db.query_each(sql_chat_records_many(), keys_param, fn(r : sql::SqlRow) -> Bool {
+        records.set(r.col_text(0) + "\u{1}" + r.col_int(1).to_string() + "\u{1}" + r.col_text(2), chat_opened_slim_json(r.col_text(3)))
+        true
+      })
+      None => db.query_each(sql_chat_records_many(), keys_param, fn(r : sql::SqlRow) -> Bool {
+        records.set(r.col_text(0) + "\u{1}" + r.col_int(1).to_string() + "\u{1}" + r.col_text(2), r.col_text(3))
+        true
+      })
+    }
+    match read {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
   }
   for kf in chosen {
@@ -213,37 +359,22 @@ pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)]) -> sql:
   if pairs.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let rows = match db.all(sql_chat_agent_many(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))]) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
   let places : Map[String, Double] = Map::new()
-  for r in rows {
-    let k = sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1)
-    let id = sql::col_text(r, 2)
-    let ord = match named_num(r[3]) {
-      Some(n) => n
-      None => 0.0
-    }
+  match db.query_each(sql_chat_agent_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    let k = r.col_text(0) + "\u{1}" + r.col_text(1)
+    let id = r.col_text(2)
+    let ord = r.col_double(3)
     let first = match (out.get(k), places.get(k)) {
       (Some(was), Some(was_ord)) => ord < was_ord || (ord == was_ord && id < was.id)
       _ => true
     }
     if first {
       places.set(k, ord)
-      out.set(k, ChatNamed::{
-        id,
-        marked: false,
-        json: None,
-        title: match r[4] {
-          base_codec::Json::Str(s) => Some(s)
-          _ => None
-        },
-        thread: None,
-        archived: false,
-        mine: sql::col_int(r, 5) != 0,
-      })
+      out.set(k, ChatNamed::{ id, marked: false, json: None, title: r.col_opt_text(4), thread: None, archived: false, mine: r.col_int(5) != 0 })
     }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
-  sql::SqlResult::Ok(out)
 }

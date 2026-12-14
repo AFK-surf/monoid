@@ -696,6 +696,15 @@ pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatLi
   sql::SqlResult::Ok(cut)
 }
 
+/// `json_array_param` as a typed parameter.
+fn json_array_typed(xs : Array[String]) -> sql::SqlParam {
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    out.push(base_codec::json_str(x))
+  }
+  sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(out)))
+}
+
 fn json_array_param(xs : Array[String]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for i in 0..<xs.length() {

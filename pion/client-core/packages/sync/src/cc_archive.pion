@@ -52,12 +52,7 @@ fn ClientCore::archive_names_station(self : ClientCore, topic : protocol::Topic,
         Some((at, th, sess)) => {
           if at == st { return true }
           match self.chat_opened_source(at, th, sess) {
-            Some(row) => {
-              for entry in self.chat_opened_entries(at, row, self.lang, false) {
-                if entry.1 == st { return true }
-              }
-              false
-            }
+            Some(row) => self.chat_opened_stations(at, row).contains(st)
             None => false
           }
         }
