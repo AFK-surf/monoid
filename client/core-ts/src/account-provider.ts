@@ -31,6 +31,8 @@ export interface AccountSessions {
   setTracer(tracer: Tracer): void;
   /// Refreshes under way.
   refreshing(): number;
+  /// A wake on a changed network or a person asking to try again: a refresh waiting out a failure asks at once.
+  noteWake(): void;
   /// Whether the persisted accounts table failed its initial storage read (distinct from an empty list).
   isUnloaded(): boolean;
   /// Persistent unique identifier of `sub`'s current login session ("" for legacy accounts without one).

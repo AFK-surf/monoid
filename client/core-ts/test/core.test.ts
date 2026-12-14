@@ -585,6 +585,45 @@ test("back_after_being_away_a_socket_waiting_to_retry_tries_at_once", async () =
   core.close();
 });
 
+/// A refresh waiting out a failure (`accounts.ts` `refreshBackoffMs`) asks again at once on a wake of the whole device
+/// with the network changed or a person asking to try again; a station's wake or a plain return leaves it waiting.
+test("a_wake_on_a_changed_network_or_asked_again_ends_a_refresh_wait", async () => {
+  const host = new FakeHost();
+  host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "stale", "r0", nowS(host) - 1)]);
+  host.onFetch(() => {
+    throw new HostError("offline");
+  });
+  const core = await Core.create(host, { clock: host.time.clock });
+  const ui = core.connect();
+  await host.time.pass(0);
+  const refreshes = () => host.requests.filter((r) => r.url.endsWith("/v1/auth/refresh")).length;
+  const ask = async () => {
+    await assert.rejects(run(core.inner.accounts.accessToken("s1")), (e: { code: string }) => e.code === "host");
+    await host.time.pass(0);
+  };
+  await ask();
+  const first = refreshes();
+  assert.ok(first >= 1);
+  await ask();
+  assert.equal(refreshes(), first, "waiting");
+  call(core, ui, 9, "client.wake", { away: 60_000 });
+  call(core, ui, 10, "client.wake", { away: 0, network: true, station: "st" });
+  call(core, ui, 11, "client.wake", { away: 0, retry: true, station: "st" });
+  await host.time.pass(0);
+  await ask();
+  assert.equal(refreshes(), first, "a return or a station's wake leaves the wait");
+  call(core, ui, 12, "client.wake", { away: 0, network: true });
+  await host.time.pass(0);
+  await ask();
+  const second = refreshes();
+  assert.equal(second, first + 1, "a changed network asks again at once");
+  call(core, ui, 13, "client.wake", { away: 0, retry: true });
+  await host.time.pass(0);
+  await ask();
+  assert.equal(refreshes(), second + 1, "trying again asks again at once");
+  core.close();
+});
+
 /// 2026-10-30: a phone's links all went at once every few minutes, taken for the app frozen off screen with nothing to
 /// say so. Every return is said, with how long it was away.
 test("back_on_screen_is_said_with_how_long_it_was_away", async () => {
