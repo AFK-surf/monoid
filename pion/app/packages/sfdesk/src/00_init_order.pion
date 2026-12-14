@@ -114,9 +114,10 @@ let att_meta_warn : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium
 
 let att_meta_alert : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Danger, leading=.L4, wrap=false)
 
-// origin: attention.pion (desktop hover quick action bar over top-right timestamp: 2pt uniform padding for concentric 12pt buttons in 14pt pill)
+// origin: attention.pion (desktop hover quick actions in the meta's place at the title line's end: round buttons as tall
+// as the line, 2 apart, no ground of their own)
 fn att_hover_bar() -> ui::Style {
-  css_kept("row gap=S1 align=ACenter radius=Full p=S0_5")
+  css_kept("row gap=S0_5 align=ACenter")
 }
 
 // origin: attention.pion (what a row offers at its end: its pills side by side, 2 apart)
@@ -1535,6 +1536,9 @@ let rail_icon_size : Double = 20.0
 
 // origin: rail.mbt:361:1:31:31
 let rail_item_side : Double = 38.0
+
+// The hairline under 待处理's bell over the rail's places while 收件箱 is on (rail_node's), centred in a place's width.
+let rail_global_rule_w : Double = 20.0
 
 // origin: rail.mbt:358:1:29:29
 fn rail_item() -> ui::Style {

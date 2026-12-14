@@ -1,8 +1,8 @@
-// A station's accounts in 待处理 (`station_part.alerts`, schema.ts overviewAlertsOf; inbox-marks.ts): only the accounts
-// the accounts page asks to sign in on that station, never another station's copy (a pool's too), one turned off, a
-// machine's or a key alone, so the same account lent to many stations is one row and not one a station. Its time is
-// when the station checked it (`check.checkedAt`), none where it never said, never now. A database an earlier core
-// kept alerts of every copy in has them made again as it opens.
+// A station's accounts to sign in again (`station_part.alerts`, schema.ts overviewAlertsOf): only the accounts the
+// accounts page asks to sign in on that station, never another station's copy (a pool's too), one turned off, a
+// machine's or a key alone. Its time is when the station checked it (`check.checkedAt`), none where it never said. A
+// database an earlier core kept alerts of every copy in has them made again as it opens. 待处理 (inbox-marks.ts) lists
+// none of them: an account leads to the accounts page, and 待处理 never leads away.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -70,43 +70,18 @@ test("only the accounts that sign in on their station come to its alerts, each w
   assert.equal(at.older, 1_600_000_000_000, "a check.at an older station wrote is still read");
 });
 
-test("a workspace's stations sharing one account bring it to 待处理 once, at its check's time, never now", () => {
+test("待处理 lists no account, connect or station down: each leads to a page of its own, kept on it", () => {
   const { sql } = opened();
-  const stations = ["host", "a", "b", "c"].map((n) => ({ id: n, address: `w1/${n}`, name: `station-${n}`, online: true }));
-  put(sql, "w1/host", [login("shared", { share: { role: "host" } })]);
-  for (const s of stations.slice(1)) put(sql, s.address, [login("shared", { share: { role: "user", origin: "pool" } })]);
-  const now = CHECKED + 3_600_000;
-  const items = collectSystemInboxItems({ workspace: "w1", now, isPrimaryWorkspace: true, joinedWorkspaces: new Set(["w1"]), stations, alertsOf: (a: string) => alertsOf(sql, a) });
-  const profiles = items.filter((x: J) => x.source === "profile");
-  assert.equal(profiles.length, 1);
-  assert.equal(profiles[0].station, "w1/host");
-  assert.equal(profiles[0].stationName, "station-host");
-  assert.equal(profiles[0].at, CHECKED);
-  assert.equal(profiles[0].dismissKey, `profile:w1/host:shared@${CHECKED}`);
-});
-
-test("a login with no check time and a station down since no known time are at 0, not now", () => {
-  const now = CHECKED;
+  put(sql, "w1/st1", PROFILES);
+  assert.ok(alertsOf(sql, "w1/st1").profiles.length > 0, "the station's alerts are still kept");
   const items = collectSystemInboxItems({
     workspace: "w1",
-    now,
+    now: CHECKED,
     isPrimaryWorkspace: true,
     joinedWorkspaces: new Set(["w1"]),
-    stations: [{ id: "st1", address: "w1/st1", name: "Willow", online: false, troubleReason: "Offline" }],
-    alertsOf: () => ({
-      connects: [],
-      profiles: [
-        { id: "p0", name: "Work", runtime: "agy", state: "login" },
-        { id: "p1", name: "Work", runtime: "agy", state: "login", at: 1_700_000_000 },
-        { id: "p2", name: "Ultra", runtime: "agy", state: "ok", reauthAt: now + 60_000 },
-      ],
-    }),
+    ...({ stations: [{ id: "st1", address: "w1/st1", name: "Willow", online: false, troubleReason: "Offline" }], alertsOf: (a: string) => alertsOf(sql, a) } as object),
   });
-  const by = Object.fromEntries(items.map((x: J) => [x.dismissKey, x]));
-  assert.equal(by["profile:w1/st1:p0@0"].at, 0);
-  assert.equal(by["profile:w1/st1:p1@1700000000000"].at, 1_700_000_000_000, "seconds are read as milliseconds");
-  assert.equal(by[`profile:w1/st1:p2@reauth:${now + 60_000}`].at, 0);
-  assert.equal(by["trouble:w1/st1@0"].at, 0);
+  assert.deepEqual(items, []);
 });
 
 test("a database whose alerts an earlier core made of every copy has them made again as it opens", () => {

@@ -751,7 +751,7 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   if (chat !== null) mark.chat = chat;
   if (inboxState !== undefined) {
     const inboxOn = views.inboxEnabled?.() === true;
-    const sysItems = inboxOn ? collectSystemInboxItems(views.systemInboxInputs(id, stations)) : [];
+    const sysItems = inboxOn ? collectSystemInboxItems(views.systemInboxInputs(id)) : [];
     return applyInboxPhase2Mark(mark, inboxState, sysItems, prefs, views.nowMs(), summary);
   }
   return mark;

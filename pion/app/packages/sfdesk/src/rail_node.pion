@@ -212,6 +212,27 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     |> ignore
+    // 待处理 every workspace's while 实验性功能's 收件箱 is on: the bell over the workspace's own places, never among them
+    // (nor moved, taken out or added there), a hairline between
+    r.show(at_once=true, fn() { sfbase::inbox_on(src) }, fn(g) {
+      g.gap(.Is(rail_gap), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      rail_global_attention_node(g, src, tips, at, under?=under, glass?=rail_glass)
+      g.box(fn(d) {
+        d
+        .width(.Is(Some(rail_item_side)), loc="src/sfdesk/rail_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_node.pion@stillfail")
+        |> ignore
+        d.box(fn(line) {
+          line
+          .width(.Is(Some(rail_global_rule_w)), loc="src/sfdesk/rail_node.pion@stillfail")
+          .height(.Is(Some(1.0)), loc="src/sfdesk/rail_node.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.line }), loc="src/sfdesk/rail_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/rail_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/rail_node.pion@stillfail")
     // the places, giving way and scrolling where the window is short (their marks reaching into the rail's margin)
     let places = view::Scroll::new()
     r.box(fn(cap) {
@@ -223,8 +244,8 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           // (its places put in another order by the hand, kept as the rail: rail_keep)
           let order = fn() {
             match ws() {
-              // (the plugins' applets stand after them, not moved)
-              Some(w) => rail_own(rail_items(src, w.id))
+              // (the plugins' applets stand after them, not moved; 待处理 over them all while 收件箱 is on)
+              Some(w) => rail_own_shown(src, rail_items(src, w.id))
               Option::None => []
             }
           }
@@ -232,8 +253,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           let scope_ = fn() { collections::opt_map(ws(), fn(w) { w.id }).unwrap_or("") }
           let moved = sfpages::ListReorder::new(col, cap, places, order, pitch=rail_pitch, side=rail_item_side, scope_=scope_, lifted_by=rail_lifted, save=fn(place, to, done) {
             guard signals::untracked(ws) is Some(w) else { return done(false) }
-            let next = collections::arr_filter(rail_own(rail_items(src, w.id)), fn(x) { x != place })
-            collections::arr_insert(next, to, place)
+            let next = rail_moved_kept(src, rail_own(rail_items(src, w.id)), place, to)
             rail_keep_told(src, w.id, next, fn(r) {
               sfbase::answer_unread(r)
               done(r is Ok(_))
@@ -280,6 +300,117 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     // settings
     rail_key_node(r, tips, at, fn() { lit_place() == "settings" }, fn() { sf::t("web-pages.settings.title") }, fn() { rail_gear(src) }, fn(k) {
       sf::icon_node(k.sq, "settings", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+    })
+    |> ignore
+  }, loc="src/sfdesk/rail_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The rail's own places as its list moves them (`order`): 待处理 left out while 收件箱 is on, the bell over them all.
+fn rail_own_shown(src : sfbase::Source, items : Array[String]) -> Array[String] {
+  let own = rail_own(items)
+  if sfbase::inbox_on(src) {
+    collections::arr_filter(own, fn(x) { x != "attention" })
+  } else {
+    own
+  }
+}
+
+///|
+/// The rail's own places `own` as kept with `place` moved to `to` of those shown (rail_own_shown): 待处理, left out of
+/// them while 收件箱 is on, kept where it stood, so turning 收件箱 off again puts the bell back where it was.
+fn rail_moved_kept(src : sfbase::Source, own : Array[String], place : String, to : Int) -> Array[String] {
+  let shown = rail_own_shown(src, own)
+  let next = collections::arr_filter(shown, fn(x) { x != place })
+  collections::arr_insert(next, to, place)
+  if shown.length() < own.length() {
+    match collections::arr_search_by(own, fn(x) { x == "attention" }) {
+      Some(i) => collections::arr_insert(next, if i < next.length() { i } else { next.length() }, "attention")
+      Option::None => ()
+    }
+  }
+  next
+}
+
+///|
+/// 待处理's bell over the rail's places while 实验性功能's 收件箱 is on (rail_node's), as rail_place_node draws a place but
+/// every workspace's: lit while 待处理 is shown, what waits hung on its corner (its count, red or amber, or a blue dot
+/// where only the unread are), its tip, pressed 待处理 (pressed again where it is lit, as a place is); never moved, taken
+/// out or outlined while the rail is changed, right clicked the rail's own menu.
+fn rail_global_attention_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> RailAt, under? : () -> Int64, glass? : () -> Double) -> Unit {
+  let ws = fn() { sfbase::workspace_in_view(src).0 }
+  parent.box(fn(item) {
+    rail_drawn.set("attention", item)
+    item.owns(fn() {
+      match collections::ordered_map_get_mapkey(rail_drawn, "attention") {
+        Some(v) if physical_equal(v, item) => rail_drawn.remove("attention")
+        _ => ()
+      }
+    })
+    |> ignore
+    let on = fn() {
+      match ws() {
+        Some(w) => rail_lit(src, w, "attention")
+        Option::None => false
+      }
+    }
+    let press = fn() {
+      guard ws() is Some(w) else { return }
+      if rail_lit(src, w, "attention") && rail_back_to_top(lit_place()) {
+        return
+      }
+      if rail_lit(src, w, "attention") && !place_bare_now(lit_place()) {
+        if wide.crowded {
+          wide.peeking.set(!wide.peeking.get())
+        } else {
+          sidebar_toggle()
+          wide.peeking.set(side_folded())
+        }
+      } else {
+        rail_go_told(src, w, "attention", fn(_, g) { g() })
+        wide.peek_next.set(!place_bare_now("attention"))
+      }
+    }
+    let tone_m = signals::computed(fn(_) {
+      match ws() {
+        Some(w) => bell_tone(src, w)
+        Option::None => ""
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/rail_node.pion@stillfail")
+    let count_m = signals::computed(fn(_) {
+      match tone_m.get() {
+        "alert" | "wait" => {
+          let n = bell_count(src)
+          if n < 1 { 1 } else { n }
+        }
+        _ => 0
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/rail_node.pion@stillfail")
+    item.owns(fn() {
+      count_m.dispose()
+      tone_m.dispose()
+    })
+    |> ignore
+    let key = rail_key_node(item, tips, at, on, fn() { rail_label(src, "attention") }, press, fn(k) {
+      sf::icon_node(k.sq, rail_icon("attention"), rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      k.sq.show(fn() { tone_m.get() == "done" }, fn(m) {
+        m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        rail_hung_node(m, at, fn() { 1.0 }, rail_blue_dot_node, under?=under, glass?=glass)
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+      k.sq.show(fn() {
+        let t = tone_m.get()
+        (t == "alert" || t == "wait") && count_m.get() > 0
+      }, fn(m) {
+        m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        rail_count_hung_node(m, at, fn() { tone_m.get() }, fn() { count_m.get() }, under?=under, glass?=glass)
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+    })
+    // right clicked, the rail's own menu (nothing of 待处理 to take out), beside its first place
+    key.on_menu(fn(_) {
+      if wide.rail_menu.untracked() is Option::None {
+        wide.rail_menu.set(Some(("", rail_menu_from("", src))))
+      }
     })
     |> ignore
   }, loc="src/sfdesk/rail_node.pion@stillfail")
