@@ -183,11 +183,22 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let h = CopiesHandle::{s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new()}
   let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
   let kept = kept_root(real_data(data))
-  spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) }) }; None => break } } })
+  spawn(s,fn() -> Unit {
+    let mut trimmed_idle = true
+    while true {
+      let got = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[host_mesh::PeerRequest] { h.peers.recv() }, fn(ms : Int64) -> Result[Option[host_mesh::PeerRequest], Unit] { h.peers.recv_timeout(ms) })
+      trimmed_idle = got.1
+      match got.0 { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) }) }; None => break }
+      host_runtime::trim_thread_if_due()
+    }
+  })
   spawn(s,fn() -> Unit { h.chats.serve(w,data) })
   spawn(s,fn() -> Unit {
+    let mut trimmed_idle = true
     while true {
-      match h.answers.recv() {
+      let got = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[host_mesh::PeerReply] { h.answers.recv() }, fn(ms : Int64) -> Result[Option[host_mesh::PeerReply], Unit] { h.answers.recv_timeout(ms) })
+      trimmed_idle = got.1
+      match got.0 {
         Some(r) => { h.replies.lock().push(r); h.replies.unlock(); h.ring() }
         None => break
       }
@@ -284,10 +295,20 @@ fn Copies::run(self : Copies, w : World) -> Unit {
   let mut telemetry_at = start_ms + telemetry_ms
   let _ = self.probe_disk(start_ms)
   self.places_changed(w)
+  let mut trimmed_idle = false
   while self.stop.load() != COPIES_STOPPED {
     let now = self.now_ms(w)
     let wait = if self.stop.load() == COPIES_DRAINING { -1L } else { self.delay(now, telemetry_at=telemetry_at) }
-    let got = if wait < 0L { match self.handle.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { self.handle.wake.recv_timeout(wait) }
+    let got = if wait < 0L {
+      let (next, idle) = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[Bool] { self.handle.wake.recv() }, fn(ms : Int64) -> Result[Option[Bool], Unit] { self.handle.wake.recv_timeout(ms) })
+      trimmed_idle = idle
+      match next { Some(_) => Ok(Some(true)); None => Ok(None) }
+    } else {
+      let r = self.handle.wake.recv_timeout(wait)
+      host_runtime::trim_thread_if_due()
+      trimmed_idle = false
+      r
+    }
     // (cleared only as its one message is taken: then the channel is empty, and the next sender's send never waits)
     match got { Ok(None) => break; Ok(Some(_)) => self.handle.woken.store(0); Err(_) => () }
     if self.stop.load() == 0 {
