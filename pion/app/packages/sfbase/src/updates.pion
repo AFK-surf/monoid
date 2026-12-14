@@ -456,6 +456,23 @@ fn update_go_timer_cancel() -> Unit {
     Option::None => ()
   }
   update_go_timer_stop.v = Option::None
+  match update_go_settle_stop.v {
+    Some(stop) => stop()
+    Option::None => ()
+  }
+  update_go_settle_stop.v = Option::None
+}
+
+///|
+/// Every key a person gives window `root` counted (keys_given) as it comes, before anything takes it, nothing taken:
+/// what update_go reads to tell whether they went on while still.fail cloud was asked (typing in the field the focus
+/// is in moves no focus).
+pub fn keys_given_heard(root : view::View) -> Unit {
+  root.on_key_first(fn(_) {
+    keys_given.v = keys_given.v + 1
+    false
+  })
+  |> ignore
 }
 
 fn update_go_clock_now() -> Double {
@@ -479,7 +496,12 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
   let started_at = update_go_clock_now()
   let start_stay = signals::untracked(fn() { app.nav.top_stay() })
   let start_shown = sf::last_presented()
-  let start_focus = update_go_focus()
+  // (where the press leaves the focus: what it does in its own change is the press's, not a move of the person's. A
+  // layer it closes (⌘K, a menu, a dialog) gives the focus back to what had it as the layer opened only as that change
+  // is committed, after this runs: so the focus is read again as the next frame comes, as the press left it)
+  let start_focus = signals::ref_new(update_go_focus())
+  let settled = signals::ref_new(false)
+  let start_keys = keys_given.v
   update.checking.set(true)
   update_check(src, true, done=fn(_) {
     let expired = update_go_active_gen.v != gen || update_go_clock_now() - started_at > update_go_deadline_ms
@@ -492,11 +514,17 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
       return
     }
     // (the focus let go is no move of the person's: the key pressed takes it and lets it go as checking disables it,
-    // so only a focus that went to something else says they went on)
+    // so only a focus that went to something else since the press left it, or a key given since, says they went on;
+    // answered before the press's change was drawn, the focus is where the press left it)
     let focus_now = update_go_focus()
+    if !settled.v {
+      settled.v = true
+      start_focus.v = focus_now
+    }
     let still_here = signals::untracked(fn() { app.nav.top_stay() }) == start_stay &&
     sf::last_presented() == start_shown &&
-    (focus_now is Option::None || focus_now == start_focus)
+    keys_given.v == start_keys &&
+    (focus_now is Option::None || focus_now == start_focus.v)
     match update_now() {
       .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
       .Ready(v, _) | .Allow(v) =>
@@ -509,6 +537,13 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
   if update_go_active_gen.v == gen {
     if ui::view_tree() is Some(tree) {
       update_go_timer_cancel()
+      update_go_settle_stop.v = Some(tree.root().at_moment(started_at, later=true, fn() { // det-ok(page-at-moment): the focus read again as the press's change is drawn
+        update_go_settle_stop.v = Option::None
+        if update_go_active_gen.v == gen && !settled.v {
+          settled.v = true
+          start_focus.v = update_go_focus()
+        }
+      }, loc="src/sfbase/updates.pion@stillfail"))
       update_go_timer_stop.v = Some(tree.root().at_moment(started_at + update_go_deadline_ms, later=true, fn() { // det-ok(page-at-moment): bounded deadline for interactive update_go cloud check
         update_go_timer_stop.v = Option::None
         if update_go_active_gen.v == gen {
