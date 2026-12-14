@@ -20,7 +20,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
 
 Modes:
   --all       Enable every key (workflow_dispatch or git diff fallback).
-  --pr        Pull-request fast tiering: defer heavy e2e/portable/rows-parity/c-shims to merge_group unless directly touched.
+  --pr        Pull-request fast tiering: defer heavy e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
   --schedule  Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
   --main      Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
   (default)   Scope all keys to the diff (used by merge_group and non-PR branch runs).
@@ -358,6 +358,46 @@ def _is_host_rows_parity_pr_direct(path: str) -> bool:
     )
 
 
+def _is_host_token_pr_direct(path: str) -> bool:
+    return (
+        path in HOST_TOKEN_TESTS_EXACT
+        or path in CORE_E2E_EXACT
+        or path in SIDE_CORE_EXACT
+        or path.startswith("station/native/launcher/")
+        or path in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts")
+    )
+
+
+HOST_ENGINES_DIRECT_PREFIXES = (
+    "station/native/launcher/",
+    "pion/station-host/host_sessions/src/move",
+    "pion/station-host/host_sessions/src/handover",
+    "pion/station-host/host_sessions/src/member_move",
+    "pion/station-host/host_sessions/src/hub_connect_handover",
+    "pion/station-host/host_sessions/src/hub_connect_move",
+    "pion/station-host/host_sessions/src/stall_reopen",
+    "pion/station-host/host_upkeep/src/handover",
+    "pion/station-host/host_upkeep/src/move",
+    "pion/station-host/host_upkeep/src/copies_handover",
+    "pion/station-host/host_upkeep/src/connects_move",
+    "pion/station-host/host_upkeep/src/share_move",
+    "pion/station-host/host_upkeep/move_page/",
+    "pion/station-host/host_upkeep/move_wire/",
+    "pion/station-host/host_main/src/admin_handover",
+    "pion/station-host/host_connects/src/chrome_handover",
+    "pion/station-host/host_passwords/src/handover",
+    "pion/station-host/host_vault/src/handover",
+    "pion/station-host/host_vault/src/move_vault",
+    "pion/station-main/packages/station_sessions_host/src/handover",
+    "pion/station-main/packages/station_store/src/handover",
+    "pion/station-main/packages/station_replica/src/move_",
+)
+
+
+def _is_host_engines_pr_direct(path: str) -> bool:
+    return path in HOST_ENGINES_TESTS_EXACT or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
+
+
 def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
     if force_all:
         return {k: True for k in ALL_BOOL_KEYS}
@@ -573,6 +613,10 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out["host_portable_arm64"] = False
             if out["host_rows_parity"] and not any(_is_host_rows_parity_pr_direct(p) for p in cleaned):
                 out["host_rows_parity"] = False
+            if out["host_token"] and not any(_is_host_token_pr_direct(p) for p in cleaned):
+                out["host_token"] = False
+            if out["host_engines"] and not any(_is_host_engines_pr_direct(p) for p in cleaned):
+                out["host_engines"] = False
             if out["c_shims"]:
                 out["c_shims"] = False
 

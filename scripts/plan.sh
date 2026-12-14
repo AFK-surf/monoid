@@ -22,6 +22,8 @@ _plan_station_paths_but=$(sed -n "s/^ *station_paths_but='\(.*\)'\$/\1/p" "$_pla
 [ -n "$_plan_station_paths_but" ] || { echo "scripts/plan.sh: no station_paths_but in scripts/check.sh" >&2; exit 1; }
 _plan_core_test_paths=$(sed -n "s/^ *core_test_paths='\(.*\)'\$/\1/p" "$_plan_check_sh")
 [ -n "$_plan_core_test_paths" ] || { echo "scripts/plan.sh: no core_test_paths in scripts/check.sh" >&2; exit 1; }
+_plan_core_test_paths_but=$(sed -n "s/^ *core_test_paths_but='\(.*\)'\$/\1/p" "$_plan_check_sh")
+[ -n "$_plan_core_test_paths_but" ] || { echo "scripts/plan.sh: no core_test_paths_but in scripts/check.sh" >&2; exit 1; }
 
 decide() {
   # The agents' rules (AGENTS.md, CLAUDE.md) are built into nothing, and kept true by small changes of their own: one
@@ -120,7 +122,8 @@ decide() {
   # they read, as check.sh says it (its core_test_paths, read from there), to the check itself, or to CI's own files.
   core_tests=false
   core_test_paths=$_plan_core_test_paths
-  if has "$core_test_paths" || has '^scripts/check\.sh$' || has_but '^\.github/' "$standalone_wf"; then core_tests=true; fi
+  core_test_paths_but=$_plan_core_test_paths_but
+  if has_but "$core_test_paths" "$core_test_paths_but" || has '^scripts/check\.sh$' || has_but '^\.github/' "$standalone_wf"; then core_tests=true; fi
   # The Pion core's scale gate (pipeline.yml's pion-scale-gate, a branch's alone: on main its corpus is made by
   # scale-corpus.yml): for a change to the Pion core or what it is built on, to the gate's own files and the rig its
   # corpus is made by, or to how it runs. A change to the TypeScript core alone does not run it: no Pion code changed
@@ -183,8 +186,8 @@ decide() {
       check_base=false
       check_linux=false
     else
-      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/app/scripts/(ci_plan_pion_ui|test_ci_plan_pion_ui)\.py$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
-      local pure_excl='^(pion/app/packages/settings/src/usage_real\.pion$|pion/app/packages/sfrealsize/src/|pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$|pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|docs/releases/)'
+      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/app/tests/replay/.*\.trace$|pion/(app|ui)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/(ci_plan_pion_ui|test_ci_plan_pion_ui)\.py$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
+      local pure_excl='^(pion/app/packages/settings/src/usage_real\.pion$|pion/app/packages/sfrealsize/src/|pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$|pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|pion/client-core/packages/passwords/|pion/client-core/packages/views/src/card_shown_parity|pion/client-core/packages/sync/src/plugins_|pion/client-core/packages/protocol/src/topic_policy|docs/releases/)'
       local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.pion$"
       local linux_safe="${pure_safe}|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$"
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys"
