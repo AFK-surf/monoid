@@ -2,7 +2,7 @@
 // `client/core-ts/test/maintenance.test.ts` holds the TypeScript core's: the logs counted a part of a station at a time
 // to what their rows hold; an index an open left to later made after it; a whole task waiting for a quiet, counting the
 // opens it is left at and forced after the first views at the third; `VACUUM` never run with no budget while a page is
-// shown.
+// shown; a whole task forced off the web giving way to the app's messages still, backed off after.
 
 import "base_codec"
 import "effect"
@@ -618,5 +618,205 @@ test "a task backed off holds none behind it: another goes at once, to its end, 
   core.rt.advance(MAINT_STUCK_BASE_MS.to_int())
   mt_must(mt_turn(core) == Some(maint_stuck_backoff_ms(2)) && core.maint_last_step_name() == "room.keep", "stepped as due, backed off longer")
   mt_waiting(s, false)
+  s.dispose()
+}
+
+// A whole task forced on a host whose budget gives way (`maint_budget_for_turn`): it gives way to the app's messages
+// all the same, rolled back, and waits out a backoff of its own before it is begun again; a page hidden long enough lets
+// it go at once. The web's worker, whose budget cannot give way, runs one forced with none.
+
+fn mt_task(core : ClientCore, name : String) -> MaintTask {
+  for p in core.maint.pending {
+    if p.name == name {
+      return p
+    }
+  }
+  panic("maint: " + name + " pending")
+}
+
+fn mt_set_kept(db : sql::Sql, name : String, tries : Int, opens : Int) -> Unit {
+  mt_run(db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(store::maint_kept_key(name)), base_codec::json_str(store::maint_kept_json(tries, opens))])
+}
+
+fn mt_ddl(db : sql::Sql, name : String) -> String {
+  let rows = mt_rows(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = '" + name + "'")
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+fn mt_spec(name : String) -> store::MaintSpec {
+  match store::maint_spec_of(name) {
+    Some(s) => s
+    None => panic("maint: no spec " + name)
+  }
+}
+
+/// The last told of `core` since last taken: its outcome and whether forced ("" none).
+fn mt_last_told(core : ClientCore) -> (String, Bool) {
+  let told = core.maint_take_told()
+  if told.length() == 0 { ("", false) } else { (told[told.length() - 1].outcome, told[told.length() - 1].forced) }
+}
+
+test "a whole task's budget forced gives way on a host whose budget does, and is none on the web's worker" {
+  match maint_budget_for_turn(false, true, true) {
+    Some(b) => mt_must(b.give_way && b.steps.is_none() && b.ms.is_none(), "gives way, no steps or time of its own")
+    None => mt_must(false, "forced natively: a budget that gives way")
+  }
+  mt_must(maint_budget_for_turn(true, true, true).is_none(), "forced on the web: none")
+  for web in [false, true] {
+    for force in [false, true] {
+      for whole in [false, true] {
+        if !web && force && whole {
+          continue
+        }
+        let ours = maint_budget_for_turn(web, force, whole)
+        let theirs = store::maint_budget_of(web, force, whole)
+        let same = match (ours, theirs) {
+          (Some(a), Some(b)) => a.give_way == b.give_way && a.steps.unwrap_or(-1L) == b.steps.unwrap_or(-1L) && a.ms.unwrap_or(-1L) == b.ms.unwrap_or(-1L)
+          (None, None) => true
+          _ => false
+        }
+        mt_must(same, "as the store's elsewhere")
+      }
+    }
+  }
+}
+
+test "a whole task forced after its interruptions gives way while a page is shown, backs off longer each time, and goes once hidden" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  // (an `entry_edit` of before, over rows enough that making it again is long)
+  mt_run(db, "INSERT INTO entry (station, thread, n, json) SELECT 'w/a', i % 40, i, json_object('kind', CASE i % 2 WHEN 0 THEN 'edit' ELSE 'said' END, 'target', 't' || i) FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3000) SELECT i FROM r)")
+  let _ = db.exec("DROP INDEX IF EXISTS entry_edit")
+  mt_run(db, "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'")
+  let old = mt_ddl(db, "entry_edit")
+  mt_must(!store::sql_entry_edit_current(old), "an index of before")
+  mt_set_kept(db, "index:entry_edit", store::MAINT_TRIES, 0)
+  core.maint_open()
+  core.maint.pending = []
+  core.maint_add_log_index("entry_edit")
+  core.maint_begin()
+  // (shown, quiet the short while that forces it after its interruptions)
+  let shown = fn() -> store::MaintQuiet { maint_quiet_of(core.rt.now() - store::MAINT_IDLE_HIDDEN_MS, false, false) }
+  mt_must(core.maint_turn(core.rt.now(), Some(shown()), false) == Some(0L), "the open counted first")
+  mt_must(store::maint_whole_may(mt_spec("index:entry_edit"), store::MAINT_TRIES, 1, Some(shown()), core.rt.now()) == 2, "forced")
+  mt_waiting(s, true)
+  let t0 = core.rt.now()
+  mt_must(core.maint_turn(t0, Some(shown()), false) == Some(0L), "given way: the app's messages first")
+  mt_must(mt_last_told(core) == ("preempted", true), "told interrupted, forced")
+  mt_must(mt_ddl(db, "entry_edit") == old, "rolled back: the index of before kept")
+  let t = mt_task(core, "index:entry_edit")
+  mt_must(t.stuck_outs == 1 && t.not_before >= t0 + store::MAINT_IDLE_HIDDEN_MS, "backed off: not before " + (t.not_before - t0).to_string())
+  // (each time it gives way again, twice as long, to a minute)
+  let mut outs = 1
+  while outs < 7 {
+    let due = mt_task(core, "index:entry_edit").not_before
+    mt_must(due - core.rt.now() == maint_whole_forced_backoff_ms(outs), "backoff " + outs.to_string() + ": " + (due - core.rt.now()).to_string())
+    // (a message asked meanwhile: a quiet of its own, still nothing begun before it is due)
+    core.rt.advance((due - core.rt.now() - 1L).to_int())
+    mt_must(core.maint_turn(core.rt.now(), Some(shown()), false) == Some(1L) && core.maint_last_step_name() == "", "waits out its backoff")
+    core.rt.advance(1)
+    mt_must(core.maint_turn(core.rt.now(), Some(shown()), false) == Some(0L) && core.maint_last_step_name() == "index:entry_edit", "begun as due")
+    mt_must(mt_last_told(core) == ("preempted", true) && mt_ddl(db, "entry_edit") == old, "gave way again")
+    outs += 1
+  }
+  mt_must(maint_whole_forced_backoff_ms(1) == store::MAINT_IDLE_HIDDEN_MS && maint_whole_forced_backoff_ms(outs) == MAINT_STUCK_MAX_MS, "from the short quiet to a minute")
+  let held = mt_task(core, "index:entry_edit")
+  mt_must(held.stuck_outs == outs && held.not_before - core.rt.now() == MAINT_STUCK_MAX_MS, "a minute at most")
+  // (the app just hidden: due as the hidden quiet lets it go, not at its backoff's end)
+  let hidden = maint_quiet_of(core.rt.now(), true, false)
+  let r = core.maint_turn(core.rt.now(), Some(hidden), false)
+  mt_must(r == Some(store::MAINT_IDLE_HIDDEN_MS) && core.maint_last_step_name() == "", "just hidden: due in the short quiet: " + r.unwrap_or(-1L).to_string())
+  // (hidden the short while, nothing asked: its backoff let go of, made to its end at once)
+  mt_waiting(s, false)
+  core.rt.advance(store::MAINT_IDLE_HIDDEN_MS.to_int())
+  mt_must(core.maint_turn(core.rt.now(), Some(hidden), false) == Some(0L) && core.maint_last_step_name() == "index:entry_edit", "hidden: at once")
+  mt_must(mt_last_told(core) == ("done", true), "told done, forced")
+  mt_must(store::sql_entry_edit_current(mt_ddl(db, "entry_edit")) && !core.maint_has("index:entry_edit"), "made as it is now")
+  mt_must(mt_kept(db, "index:entry_edit") == (0, 0), "nothing kept once done")
+  s.dispose()
+}
+
+test "a whole task forced at its third open gives way as the app asks and is not begun again at each message after" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_entry_core(rt, s)
+  mt_set_kept(core.db, "index:entry_n", 0, store::MAINT_OPENS - 1)
+  core.maint_begin()
+  // (asked just now: no quiet, forced by its opens alone)
+  let asked = fn() -> store::MaintQuiet { maint_quiet_of(core.rt.now(), false, false) }
+  mt_must(core.maint_turn(core.rt.now(), Some(asked()), false) == Some(0L), "the open counted first")
+  mt_must(mt_kept(core.db, "index:entry_n") == (0, store::MAINT_OPENS), "its third open")
+  mt_waiting(s, true)
+  let t0 = core.rt.now()
+  mt_must(core.maint_turn(t0, Some(asked()), false) == Some(0L) && mt_last_told(core) == ("preempted", true), "forced, given way")
+  mt_must(!mt_has_index(core.db, "entry_n"), "rolled back")
+  // (the person taps again and again: each a quiet of its own, none begins it before its backoff)
+  let mut taps = 0
+  while taps < 5 {
+    core.rt.advance(500)
+    let r = core.maint_turn(core.rt.now(), Some(asked()), false)
+    mt_must(core.maint_last_step_name() == "", "not begun again at a message's quiet")
+    mt_must(r == Some(t0 + store::MAINT_IDLE_HIDDEN_MS - core.rt.now()), "due as its backoff says: " + r.unwrap_or(-1L).to_string())
+    taps += 1
+  }
+  mt_must(core.maint_take_told().length() == 0, "nothing tried meanwhile")
+  // (its backoff out, nothing waiting: made, forced)
+  mt_waiting(s, false)
+  core.rt.advance((t0 + store::MAINT_IDLE_HIDDEN_MS - core.rt.now()).to_int())
+  mt_must(core.maint_turn(core.rt.now(), Some(asked()), false) == Some(0L) && core.maint_last_step_name() == "index:entry_n", "begun as due")
+  mt_must(mt_last_told(core) == ("done", true) && mt_has_index(core.db, "entry_n"), "made, forced")
+  s.dispose()
+}
+
+test "a forced rewrite of a hidden app gives way as it is shown again, is not tried again in that quiet, and goes hidden after" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  mt_run(db, "CREATE TABLE pad (x)")
+  mt_run(db, "INSERT INTO pad SELECT zeroblob(4096) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) SELECT i FROM n)")
+  mt_run(db, "DROP TABLE pad")
+  mt_must(store::vacuum_worth(db) && !store::room_rewritten(db), "worth a rewrite")
+  core.maint_open()
+  core.maint_only("room.vacuum")
+  core.maint_begin()
+  let since = core.rt.now()
+  core.rt.advance(store::MAINT_IDLE_HIDDEN_MS.to_int())
+  let q = maint_quiet_of(since, true, false)
+  mt_must(store::maint_whole_may(mt_spec("room.vacuum"), 0, 0, Some(q), core.rt.now()) == 2, "forced, hidden")
+  // (shown again as it begins: the app's messages wait)
+  mt_waiting(s, true)
+  mt_must(core.maint_turn(core.rt.now(), Some(q), false) == Some(0L), "given way")
+  mt_must(mt_last_told(core) == ("preempted", true) && !store::room_rewritten(db), "told interrupted, forced, nothing rewritten")
+  mt_waiting(s, false)
+  core.rt.advance(MAINT_STUCK_MAX_MS.to_int())
+  let mut n = 0
+  while n < 5 {
+    let _ = core.maint_turn(core.rt.now(), Some(q), false)
+    n += 1
+  }
+  mt_must(!store::room_rewritten(db) && core.maint_take_told().length() == 0, "not tried again in the quiet it was interrupted in")
+  // (hidden again, quiet the short while)
+  let q2 = maint_quiet_of(core.rt.now(), true, false)
+  core.rt.advance(store::MAINT_IDLE_HIDDEN_MS.to_int())
+  mt_must(core.maint_turn(core.rt.now(), Some(q2), false) == Some(0L) && core.maint_last_step_name() == "room.vacuum", "the next quiet hidden: at once")
+  mt_must(mt_last_told(core) == ("done", true) && store::room_rewritten(db), "rewritten, forced")
+  s.dispose()
+}
+
+test "a whole task forced on the web's worker runs with no budget, the app's messages waiting or not" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_entry_core(rt, s)
+  mt_set_kept(core.db, "index:entry_n", 0, store::MAINT_OPENS - 1)
+  core.maint_begin()
+  let q = maint_quiet_of(core.rt.now(), false, false)
+  mt_must(core.maint_turn(core.rt.now(), Some(q), true) == Some(0L), "the open counted first")
+  mt_waiting(s, true)
+  mt_must(core.maint_turn(core.rt.now(), Some(q), true) == Some(0L) && core.maint_last_step_name() == "index:entry_n", "stepped")
+  mt_waiting(s, false)
+  mt_must(mt_last_told(core) == ("done", true) && mt_has_index(core.db, "entry_n"), "made to its end, forced")
   s.dispose()
 }

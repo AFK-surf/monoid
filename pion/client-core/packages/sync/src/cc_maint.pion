@@ -3,7 +3,9 @@
 // (`store`'s maint.pion and `maint_gen.pion`), run by `maint_turn` a step a wake of the core's thread, after the app's
 // messages and the topics a frame says again (`core_runtime`'s `pion_core_runtime_on_wake`, every account's slot taking
 // its turn), each step's burst settled first (`flush_soon`) and under a budget (`store::maint_within`). A task here is
-// an enum, never a closure kept in the core it would keep.
+// an enum, never a closure kept in the core it would keep. Unlike the TypeScript core, whose one host is the web's
+// worker, a whole task forced on a host whose budget gives way still gives way (`maint_budget_for_turn`), and one that
+// gave way so waits out a backoff of its own (`maint_whole_forced_backoff_ms`).
 
 import "base_codec"
 import "present"
@@ -40,7 +42,8 @@ pub enum MaintJob {
 /// A task registered: its name (its spec's, or a family's `index:<name>`), what it is, and what it carries: the `rowid`
 /// the jobs let go of reached (`after`), the room's keeping (`keep`), the least free pages worth trimming (`least`),
 /// and not before when it may go again (`not_before`: the Markdown read again waits for the app's first pages; one stuck
-/// at its least waits out its backoff), and how often in a row it was out of its budget at its least (`stuck_outs`).
+/// at its least, or a whole one forced that gave way, waits out its backoff), and how often in a row it was out of its
+/// budget so (`stuck_outs`).
 pub struct MaintTask {
   name : String
   job : MaintJob
@@ -72,6 +75,31 @@ pub fn maint_stuck_backoff_ms(outs : Int) -> Int64 {
     i += 1
   }
   if ms > MAINT_STUCK_MAX_MS { MAINT_STUCK_MAX_MS } else { ms }
+}
+
+/// How long a whole task forced on a host whose budget gives way waits after it gave way `outs` times in a row
+/// (`MAINT_IDLE_HIDDEN_MS`, twice as long each time, at most `MAINT_STUCK_MAX_MS`): forced at its third open it needs no
+/// quiet (`maint_whole_may`), so each message the app sends would begin its statement again at once, only for the next to
+/// roll it back. A page hidden that long lets it go at once (`maint_backoff_released`).
+pub fn maint_whole_forced_backoff_ms(outs : Int) -> Int64 {
+  let mut ms = store::MAINT_IDLE_HIDDEN_MS
+  let mut i = 1
+  while i < outs && ms < MAINT_STUCK_MAX_MS {
+    ms = ms * 2L
+    i += 1
+  }
+  if ms > MAINT_STUCK_MAX_MS { MAINT_STUCK_MAX_MS } else { ms }
+}
+
+/// A step's budget (`store::maint_budget_of`), but a whole task forced on a host whose budget gives way keeps giving way
+/// to the app's messages, with no steps or time of its own: nobody asking, it runs to its end as with none, and a
+/// `CREATE INDEX` or `VACUUM` of many seconds never holds a message the person sent behind it. The web's worker, whose
+/// budget cannot give way, runs one forced with none.
+fn maint_budget_for_turn(web : Bool, force : Bool, whole : Bool) -> Option[sql::Budget] {
+  if !web && force && whole {
+    return Some(sql::budget(give_way=true))
+  }
+  store::maint_budget_of(web, force, whole)
 }
 
 /// The room kept a step at a time (`#keepWithin`'s `room.keep`): how far, what is left to let go of, those gone, the
@@ -415,6 +443,15 @@ fn ClientCore::maint_kept_of(self : ClientCore, t : MaintTask, spec : store::Mai
   }
 }
 
+/// Whether a whole task backed off after it gave way forced may go before its time: every page hidden
+/// `MAINT_IDLE_HIDDEN_MS`, outside the quiet it was interrupted in.
+fn ClientCore::maint_backoff_released(self : ClientCore, name : String, quiet : Option[store::MaintQuiet], now : Int64) -> Bool {
+  match quiet {
+    Some(q) => q.hidden && now - q.since >= store::MAINT_IDLE_HIDDEN_MS && !self.maint_cooling(name, quiet)
+    None => false
+  }
+}
+
 /// Whether a whole task waits out the quiet it was interrupted in (`#cooling`).
 fn ClientCore::maint_cooling(self : ClientCore, name : String, quiet : Option[store::MaintQuiet]) -> Bool {
   match (self.maint.cooled.get(name), quiet) {
@@ -542,8 +579,8 @@ pub fn ClientCore::maint_web(self : ClientCore) -> Bool {
 
 /// One step of the register (`Maint.run`'s loop body): `None` nothing to do now (nothing pending, or the first values
 /// not sent yet), `Some(0)` a step taken (or the next may go at once: after one interrupted, the host's queued messages
-/// go first, `core_pion.c`), `Some(ms)` the next not before then (a step stuck at its least backed off, and no other
-/// task may go now). `quiet` none: nothing asks.
+/// go first, `core_pion.c`), `Some(ms)` the next not before then (a step stuck at its least, or a whole task forced
+/// that gave way, backed off, and no other task may go now). `quiet` none: nothing asks.
 pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[store::MaintQuiet], web : Bool) -> Option[Int64] {
   self.maint.web = web
   self.maint.last_stepped_name = ""
@@ -575,9 +612,20 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
         continue
       }
     }
+    if t.not_before > now && spec.whole && self.maint_backoff_released(t.name, quiet, now) {
+      t.not_before = 0L
+    }
     if t.not_before > now {
       skip.set(t.name, true)
-      at = Some(match at { Some(a) => if a < t.not_before { a } else { t.not_before }; None => t.not_before })
+      // (a whole one backed off, every page just hidden: due as the hidden quiet lets it go, if that is sooner)
+      let due = match quiet {
+        Some(q) if spec.whole && q.hidden && !self.maint_cooling(t.name, quiet) => {
+          let wake = q.since + store::MAINT_IDLE_HIDDEN_MS
+          if wake < t.not_before { wake } else { t.not_before }
+        }
+        _ => t.not_before
+      }
+      at = Some(match at { Some(a) => if a < due { a } else { due }; None => due })
       continue
     }
     if !spec.whole {
@@ -586,7 +634,9 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
     }
     let k = self.maint_kept_of(t, spec)
     let may = store::maint_whole_may(spec, k.0, k.1, quiet, now)
-    if may == 2 || (may == 1 && !self.maint_cooling(t.name, quiet)) {
+    // (forced, it goes at once on the web, as the TypeScript core's; elsewhere, where a forced one gives way too, it
+    // waits out the quiet it was interrupted in as one under a budget does)
+    if (may == 2 && web) || (may != 0 && !self.maint_cooling(t.name, quiet)) {
       force = may == 2
       pick = Some(t)
       break
@@ -647,7 +697,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       s
     }
   }
-  let b = store::maint_budget_of(web, force, spec.whole)
+  let b = maint_budget_for_turn(web, force, spec.whole)
   self.maint.last_stepped_name = t.name
   // (the room's keeping halves its own part as it runs out, its size always its least: stuck only at one item a step)
   let keep_least = match t.job {
@@ -686,6 +736,11 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       match quiet {
         Some(q) => self.maint.cooled.set(t.name, (q.since, q.hidden))
         None => ()
+      }
+      // (forced, it gave way as the app asked: not begun again at the next message's quiet, longer each time)
+      if force && !web {
+        t.stuck_outs = t.stuck_outs + 1
+        t.not_before = self.maint.last + maint_whole_forced_backoff_ms(t.stuck_outs)
       }
       self.maint_told(t, force, "preempted")
     } else if size.ran_out() {
