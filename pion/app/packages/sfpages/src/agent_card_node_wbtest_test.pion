@@ -496,6 +496,82 @@ test "agent_card_node surfaces working directory on standalone card (opening Dri
 }
 
 ///|
+test "agent_card_node offers 执行历史 at its foot: pressed, its card closed first and its history opened (beside the chat where given, its page otherwise); with the working directory under it where it can be opened" {
+  sf::presenters_reset()
+  let opened_pages : Array[sfbase::Page] = []
+  let prev_shell = sfbase::shell.v
+  sfbase::shell.v = sfbase::Shell::{ ..prev_shell, open: fn(p) { opened_pages.push(p) } }
+  let history_said = sf::t("android-chat.history.title")
+  let ws_label = sf::t("web-main.skillMenu.source.session")
+  let src = sffixture::fixture("chat-agent-card")
+  let card_val = (src.topic_read)("agentCard", collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))])).value
+  // 1) no working directory: 执行历史 alone, under its hairline; given open_history, that and close, no page
+  let steps : Array[String] = []
+  let t = agent_new(src, fn(b, src, tips, card) {
+    agent_card_node(b, src, agent_ref(), agent_at, tips, card, close=fn() { steps.push("close") }, open_history=fn() { steps.push("history") })
+  })
+  if t.find(history_said) is Option::None { panic("no \{history_said} at the card's foot") }
+  if t.find(ws_label) is Some(_) { panic("\{ws_label} shown with no working directory") }
+  let (_, _, audit) = agent_line_starts_known(t.audit(), card_val)
+  let (_, rest) = agent_rooms_known(audit, card_val)
+  if rest != [] { panic("audit: " + rest.join("\n")) }
+  t.tap_text(history_said)
+  t.frame()
+  if steps != ["close", "history"] { panic("pressed \{history_said}: " + steps.join(",")) }
+  if opened_pages != [] { panic("pressed \{history_said} with open_history given, no page of its own") }
+  sf::presenters_reset()
+  // 2) no open_history given: its history's page
+  let t2 = agent_new(src, fn(b, src, tips, card) { agent_card_node(b, src, agent_ref(), agent_at, tips, card) })
+  t2.tap_text(history_said)
+  t2.frame()
+  let got_history = match collections::arr_last(opened_pages) {
+    Some(.History(r, k, e)) => r.session == agent_ref().session && k == agent_at && e is Option::None
+    _ => false
+  }
+  if !got_history { panic("pressed \{history_said} with no open_history, its History page") }
+  sf::presenters_reset()
+  // 3) a working directory that can be opened: under 执行历史, the two rows alike; pressed, the card closed first
+  let ws_src_base = agent_src(fn(j) { j }, fn(s) { agent_said_as(s, [("workspace", codec::Json::String("/Users/lin/repo"))]) }, fn(v) { v })
+  let ws_src = sfbase::Source::{ ..ws_src_base, topic_read: fn(topic, params) {
+    let got = (ws_src_base.topic_read)(topic, params)
+    match (topic, got.value) {
+      ("stations", Some(codec::Json::Array(arr))) => sfbase::Topic::{ ..got, value: Some(codec::Json::Array(collections::arr_map(arr, fn(item) {
+        match item {
+          codec::Json::Object(o) if settings::text(Some(item), "station") == "ws1/st1" => {
+            let copy = o.copy()
+            let ov = match copy.get("overview") { Some(codec::Json::Object(ov)) => ov.copy(), _ => collections::ordered_map_new() }
+            ov.set("drive", codec::Json::Object(collections::ordered_map_from_array([("anywhere", codec::Json::True), ("roots", codec::Json::Array([]))])))
+            copy.set("overview", codec::Json::Object(ov))
+            codec::Json::Object(copy)
+          }
+          _ => item
+        }
+      }))) }
+      _ => got
+    }
+  } }
+  let ws_steps : Array[String] = []
+  let t3 = agent_new(ws_src, fn(b, src, tips, card) { agent_card_node(b, src, agent_ref(), agent_at, tips, card, close=fn() { ws_steps.push("close") }) })
+  let h = match t3.rect_of(history_said) { Some(r) => r, Option::None => panic("no \{history_said} beside the working directory") }
+  let w = match t3.rect_of(ws_label) { Some(r) => r, Option::None => panic("no \{ws_label}") }
+  if !(w.1 >= h.1 + h.3 - 0.5) { panic("\{ws_label} under \{history_said}: \{h.1},\{h.3} \{w.1}") }
+  if (w.0 - h.0).abs() > 0.5 { panic("the two rows' words start alike: \{h.0} \{w.0}") }
+  let (_, _, ws_audit) = agent_line_starts_known(t3.audit(), card_val)
+  let (_, ws_rest) = agent_rooms_known(ws_audit, card_val)
+  if ws_rest != [] { panic("audit with the working directory: " + ws_rest.join("\n")) }
+  t3.tap_text(ws_label)
+  t3.frame()
+  if ws_steps != ["close"] { panic("pressed \{ws_label}: the card closed first: " + ws_steps.join(",")) }
+  let got_drive = match collections::arr_last(opened_pages) {
+    Some(.Drive(d)) => d.root == Some("/Users/lin/repo")
+    _ => false
+  }
+  if !got_drive { panic("pressed \{ws_label}: its Drive") }
+  sfbase::shell.v = prev_shell
+  sf::presenters_reset()
+}
+
+///|
 test "desktop agent hover card usage tiles stay compact 2-row and move compactionText into footer line with level coloring" {
   sf::presenters_reset()
   let same = fn(j : codec::Json) { j }
