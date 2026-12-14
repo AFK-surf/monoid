@@ -322,7 +322,12 @@ pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -
     db.indexes_later.remove(name)
     return MaintStepped::More(false)
   }
-  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec_index(stmt) }), fn(_ : Unit) -> Bool { false })
+  let s = maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+      replace_chat_index_with(d, fn(q : String) -> sql::SqlResult[Unit] { d.exec_index(q) }, name, stmt)
+    }),
+    fn(_ : Unit) -> Bool { false },
+  )
   match s {
     MaintStepped::More(_) => chat_index_built(db, name)
     _ => ()

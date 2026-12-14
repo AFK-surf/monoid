@@ -1445,3 +1445,52 @@ test "marks snapshot ignores missing thread reads while live SSE read preserves 
   core.stop()
   sh.dispose()
 }
+
+test "maint_chat_index rolls back legacy chat_session swap on budget Out and commits atomically with ample budget" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let db = core.db
+  // Seed enough chat rows so CREATE INDEX chat_session exceeds a tiny step budget.
+  let _ = pcb_ok(db.exec("BEGIN IMMEDIATE"))
+  for i in 0..<400 {
+    let id = "c-" + i.to_string()
+    let _ = pcb_ok(db.run(
+      "INSERT OR REPLACE INTO chat (station, archived, id, ord, thread, session, last_active, json) VALUES (?, 0, ?, ?, ?, ?, 100, '{}')",
+      params=[base_codec::json_str(DL_ST), base_codec::json_str(id), base_codec::json_int(i), base_codec::json_int(i + 1), base_codec::json_str(id)],
+    ))
+  }
+  let _ = pcb_ok(db.exec("DROP INDEX IF EXISTS chat_session"))
+  let _ = pcb_ok(db.exec("DROP INDEX IF EXISTS chat_session_order"))
+  let _ = pcb_ok(db.exec("CREATE INDEX chat_session ON chat (station, session, archived, id, title, thread, mine, archived_mark)"))
+  let _ = pcb_ok(db.exec("CREATE INDEX chat_session_order ON chat (station, session, archived, ord, id)"))
+  let _ = pcb_ok(db.exec("COMMIT"))
+  db.indexes_later.set("chat_session", true)
+
+  // Tight budget: Within::Out rolls back the atomic swap, keeping legacy chat_session + chat_session_order intact and pending.
+  let out_res = store::maint_chat_index(db, Some(sql::budget(steps=Some(200L))), "chat_session")
+  match out_res {
+    store::MaintStepped::Out => ()
+    _ => panic("expected MaintStepped::Out under tight budget")
+  }
+  hrb_must(db.confirmed_autocommit(), "autocommit restored after Out rollback")
+  hrb_must(db.indexes_later.contains("chat_session"), "chat_session stays in indexes_later after Out")
+  let ddl_after_out = sql::col_text(pcb_ok(db.all("SELECT sql FROM sqlite_master WHERE type='index' AND name='chat_session'"))[0], 0)
+  hrb_must(ddl_after_out.contains("(station, session, archived, id,"), "legacy chat_session preserved after Out rollback")
+  hrb_must(pcb_ok(db.all("SELECT 1 FROM sqlite_master WHERE type='index' AND name='chat_session_order'")).length() == 1, "chat_session_order preserved after Out rollback")
+
+  // Ample budget: atomic swap commits upgraded chat_session, clears indexes_later, and retires chat_session_order.
+  let ok_res = store::maint_chat_index(db, Some(sql::budget(steps=Some(1000000L))), "chat_session")
+  match ok_res {
+    store::MaintStepped::More(more) => hrb_must(!more, "chat_session swap completed")
+    _ => panic("expected MaintStepped::More(false) with ample budget")
+  }
+  hrb_must(!db.indexes_later.contains("chat_session"), "chat_session cleared from indexes_later after commit")
+  let ddl_after_ok = sql::col_text(pcb_ok(db.all("SELECT sql FROM sqlite_master WHERE type='index' AND name='chat_session'"))[0], 0)
+  hrb_must(ddl_after_ok.contains("(station, session, archived, ord, id,"), "chat_session upgraded to ord-ordered DDL")
+  hrb_must(pcb_ok(db.all("SELECT 1 FROM sqlite_master WHERE type='index' AND name='chat_session_order'")).length() == 0, "chat_session_order retired on commit")
+
+  core.stop()
+  sh.dispose()
+}

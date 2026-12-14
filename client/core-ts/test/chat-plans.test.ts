@@ -22,6 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Data, dbName } from "../src/data.ts";
 import { overlayRows, overlayLatest } from "../src/db/chat-counts.ts";
 import { CHAT_READS, JOB_CHAT_READS, type ChatRead } from "../src/db/chat-reads.ts";
+import { asBuilt, ensureChatColumns, ensureChatLater, migrate } from "../src/db/schema.ts";
 import type { SqlRow } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import { SqlMeter } from "../src/hosts/sql-meter.ts";
@@ -533,5 +534,106 @@ test("chat_counts seeks the selected stations, then only overlay rowids and the 
   } finally {
     runner.shutdown();
     sql.close();
+  }
+});
+
+test("deferred chat index upgrade keeps old indexes on populated DB until atomic swap and prevents chat_ord fallback", () => {
+  const derive = () => ({ state: null, watched: false, waiting: false });
+  const seed = (populate: boolean) => {
+    const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+    migrate(sql);
+    ensureChatColumns(sql, derive);
+    if (populate) {
+      sql.run(
+        "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, json) VALUES ('ws/maple', 'k-maple-1', 0, 1, 7, 'k-maple-1', 100, '{\"title\":\"t\"}')",
+      );
+      ensureChatColumns(sql, derive);
+    }
+    sql.exec(`
+      DROP INDEX IF EXISTS chat_session;
+      DROP INDEX IF EXISTS chat_session_order;
+      DROP INDEX IF EXISTS chat_listed;
+      DROP INDEX IF EXISTS chat_group;
+      DROP INDEX IF EXISTS chat_thread;
+      DROP INDEX IF EXISTS chat_recent;
+      DROP INDEX IF EXISTS chat_marks;
+      DROP INDEX IF EXISTS chat_marked;
+      CREATE INDEX chat_session ON chat (station, session, archived, id, title, thread, mine, archived_mark);
+      CREATE INDEX chat_session_order ON chat (station, session, archived, ord, id);
+      CREATE INDEX chat_listed ON chat (station, archived, state);
+      CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0;
+      CREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;
+      CREATE INDEX chat_recent ON chat (archived, last_active DESC, station, ord, id);
+      CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
+      CREATE INDEX chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
+    `);
+    return sql;
+  };
+
+  const sql = seed(true);
+  try {
+    const later: string[] = [];
+    ensureChatColumns(sql, derive, undefined, later);
+    const unbuilt = new Set(later);
+    for (const name of ["chat_recent", "chat_group", "chat_listed", "chat_marks", "chat_session", "chat_thread"]) {
+      assert.ok(unbuilt.has(name), `expected ${name} in later`);
+    }
+    const existing = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => String(r[0])));
+    for (const keep of ["chat_session", "chat_session_order", "chat_listed", "chat_group", "chat_thread", "chat_recent", "chat_marks", "chat_marked"]) {
+      assert.ok(existing.has(keep), `${keep} must stay on disk before idle maintenance`);
+    }
+
+    // Both namedMany and named must hit chat_session (never chat_ord or SCAN chat) during the deferred window.
+    for (const [label, read] of [["namedMany", CHAT_READS.namedMany], ["named", CHAT_READS.named]] as const) {
+      const q = asBuilt(read.sql, unbuilt);
+      const plan = sql.all("EXPLAIN QUERY PLAN " + q, read.params(ASKED as J)).map((r) => String(r[3])).join("\n");
+      assert.match(plan, /SEARCH (?:c|chat) USING (?:COVERING )?INDEX chat_session/, `${label}: must use chat_session during deferred window\n${plan}`);
+      assert.doesNotMatch(plan, /chat_ord|SCAN (?:c|chat)\b/, `${label}: must never scan chat_ord or chat\n${plan}`);
+    }
+
+    // Rollback inside a swap transaction wrapping real ensureChatLater leaves old chat_session + chat_session_order intact.
+    sql.exec("BEGIN IMMEDIATE");
+    try {
+      ensureChatLater(sql, "chat_session");
+      throw new Error("simulated step failure");
+    } catch {
+      sql.exec("ROLLBACK");
+    }
+    const afterRollback = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => String(r[0])));
+    assert.ok(afterRollback.has("chat_session"), "rollback keeps legacy chat_session intact");
+    assert.ok(afterRollback.has("chat_session_order"), "rollback keeps legacy chat_session_order intact");
+    assert.doesNotMatch(
+      String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'")[0]?.[0] ?? ""),
+      /\(station,\s*session,\s*archived,\s*ord,\s*id/,
+      "rolled-back chat_session stays at legacy definition",
+    );
+
+    // Atomic swap via ensureChatLater upgrades chat_session and retires chat_session_order + chat_marked.
+    for (const name of later) ensureChatLater(sql, name);
+    const after = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => String(r[0])));
+    assert.ok(!after.has("chat_session_order"));
+    assert.ok(!after.has("chat_marked"));
+    const sessionDdl = String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'")[0]?.[0] ?? "");
+    assert.match(sessionDdl, /\(station,\s*session,\s*archived,\s*ord,\s*id/);
+
+    // Second cold open has empty later.
+    const later2: string[] = [];
+    ensureChatColumns(sql, derive, undefined, later2);
+    assert.deepEqual(later2, []);
+  } finally {
+    sql.close();
+  }
+
+  // Empty table cold open upgrades immediately with empty later.
+  const emptySql = seed(false);
+  try {
+    const laterEmpty: string[] = [];
+    ensureChatColumns(emptySql, derive, undefined, laterEmpty);
+    assert.deepEqual(laterEmpty, []);
+    const names = new Set(emptySql.all("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => String(r[0])));
+    assert.ok(!names.has("chat_marked"));
+    assert.match(String(emptySql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'")[0]?.[0] ?? ""), /\(station,\s*session,\s*archived,\s*ord,\s*id/);
+  } finally {
+    emptySql.close();
   }
 });

@@ -118,6 +118,51 @@ test "spaced folds white space as schema.ts does" {
   chat_tag_must(spaced("") == "", "empty")
 }
 
+test "replace_chat_index_with skips DROP when missing and emits bare DROP INDEX when old + redundant exist" {
+  let db = FakeDb::new()
+  let s = match sql::Sql::open(db.shell, "acct") {
+    sql::SqlResult::Ok(s) => s
+    sql::SqlResult::Err(_) => return
+  }
+  let ran : Array[String] = []
+  let exec_ok = fn(q : String) -> sql::SqlResult[Unit] {
+    ran.push(q)
+    sql::SqlResult::Ok(())
+  }
+  // Branch 1: missing index runs CREATE only (no unnecessary DROP).
+  match replace_chat_index_with(s, exec_ok, "chat_recent", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived)") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => chat_tag_must(false, "chat_recent replace ok")
+  }
+  chat_tag_must(ran.length() == 1, "missing index runs CREATE only")
+  chat_tag_must(ran[0].starts_with("CREATE INDEX IF NOT EXISTS chat_recent"), "created chat_recent")
+
+  // Branch 2: existing old chat_session + redundant chat_session_order emits bare DROP INDEX (never IF EXISTS).
+  ran.clear()
+  db.present_indexes.set("chat_session", true)
+  db.present_indexes.set("chat_session_order", true)
+  match replace_chat_index_with(s, exec_ok, "chat_session", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id)") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => chat_tag_must(false, "chat_session replace ok")
+  }
+  chat_tag_must(ran.length() == 3, "chat_session runs bare DROP + CREATE + bare DROP chat_session_order")
+  chat_tag_must(ran[0] == "DROP INDEX chat_session", "bare DROP INDEX chat_session")
+  chat_tag_must(ran[1].starts_with("CREATE INDEX IF NOT EXISTS chat_session"), "creates new chat_session")
+  chat_tag_must(ran[2] == "DROP INDEX chat_session_order", "bare DROP INDEX chat_session_order")
+
+  // Branch 3: existing old chat_marks + redundant chat_marked emits bare DROP INDEX.
+  ran.clear()
+  db.present_indexes.set("chat_marks", true)
+  db.present_indexes.set("chat_marked", true)
+  match replace_chat_index_with(s, exec_ok, "chat_marks", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks)") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => chat_tag_must(false, "chat_marks replace ok")
+  }
+  chat_tag_must(ran.length() == 3, "chat_marks runs bare DROP + CREATE + bare DROP chat_marked")
+  chat_tag_must(ran[0] == "DROP INDEX chat_marks", "bare DROP INDEX chat_marks")
+  chat_tag_must(ran[2] == "DROP INDEX chat_marked", "bare DROP INDEX chat_marked")
+}
+
 /// A check kept in `--release` builds too.
 fn chat_tag_must(cond : Bool, msg : String) -> Unit {
   if !cond {

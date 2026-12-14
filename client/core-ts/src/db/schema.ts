@@ -1107,13 +1107,14 @@ export function ensureChatColumns(
     // and is searched by more terms than `chat_ord` (`chat_archived_at`'s `archived_mark`: else the device's SQLite
     // took `chat_ord`, and the table's rows).
     // (`chat_listed` from before `led`, `project` or `unread` was among its columns, or where `project` preceded `state`: made again with `state` prefix intact)
+    const outdated = new Set<string>();
     const listedWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_listed'");
     if (listedWas.length > 0 && (!/\bled\b/.test(String(listedWas[0]![0])) || !/\bproject\b/.test(String(listedWas[0]![0])) || !/\bunread\b/.test(String(listedWas[0]![0])) || /\(station,\s*archived,\s*project\b/.test(String(listedWas[0]![0])))) {
-      sql.exec("DROP INDEX chat_listed");
+      outdated.add("chat_listed");
     }
     const groupWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_group'");
     if (groupWas.length > 0 && (!/\bwaiting\b/.test(String(groupWas[0]![0])) || !/\bpinned_at\b/.test(String(groupWas[0]![0])))) {
-      sql.exec("DROP INDEX chat_group");
+      outdated.add("chat_group");
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
     let tagTableAltered = false;
@@ -1131,25 +1132,25 @@ export function ensureChatColumns(
         tagTableAltered = true;
       }
       const tagArchiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_tag_archive'");
-      if (tagArchiveWas.length > 0 && !/\barchived_mark\b/.test(String(tagArchiveWas[0]![0]))) sql.exec("DROP INDEX chat_tag_archive");
+      if (tagArchiveWas.length > 0 && !/\barchived_mark\b/.test(String(tagArchiveWas[0]![0]))) outdated.add("chat_tag_archive");
     }
     // (`chat_recent`, the window's walk, as the first schema made it: of every row, archived too, and no column the
     // window filters by, so each row it walked past (another station's, one an agent leads, not the viewer's) read the
     // table's page, its JSON inline, 168 ms of a list made on a phone, 2026-11-18. Made again partial and covering)
     const recentWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'");
-    if (recentWas.length > 0 && !/WHERE archived = 0/.test(String(recentWas[0]![0]))) sql.exec("DROP INDEX chat_recent");
+    if (recentWas.length > 0 && !/WHERE archived = 0/.test(String(recentWas[0]![0]))) outdated.add("chat_recent");
     // (`chat_archive`, the archive's walk, as it was made before: of its order alone, so each archived row it walked
     // (another station's, one read apart, a tie of its order) read the table's page, its JSON inline: 248 ms of the
     // archive's place on a phone, 2026-11-19. Made again partial and covering)
     const archiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_archive'");
-    if (archiveWas.length > 0 && !/\bstation\b/.test(String(archiveWas[0]![0]))) sql.exec("DROP INDEX chat_archive");
-    // (`chat_unmade`, a version-independent partial index `WHERE made IS NULL` (P3): 0 index writes on steady-state
-    // chat upserts that alternate `made` between CHAT_MADE and CHAT_MADE_ALT, and never rebuilt on future CHAT_MADE
-    // bumps. Upgrading from the legacy version-bound predicate drops the old index and rebuilds it in the N-tier
-    // index queue when `chat` is non-empty.)
+    if (archiveWas.length > 0 && !/\bstation\b/.test(String(archiveWas[0]![0]))) outdated.add("chat_archive");
+    // (`chat_unmade`, a version-independent partial index `WHERE made IS NULL` (P3): used solely for derive maintenance,
+    // never for interactive/view reads. Upgrading from the legacy version-bound predicate drops the old index and clears
+    // `chat_made` synchronously once so cold open uses the PK cursor without repeated cursor resets on subsequent opens;
+    // rebuilding the new index still defers to `later` on non-empty tables.)
     const unmadeWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_unmade'");
-    const unmadeDropped = unmadeWas.length > 0 && !spaced(String(unmadeWas[0]![0])).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
-    if (unmadeDropped) {
+    const unmadeOld = unmadeWas.length > 0 && !spaced(String(unmadeWas[0]![0])).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
+    if (unmadeOld) {
       sql.exec("DROP INDEX chat_unmade");
       sql.run("DELETE FROM meta WHERE key = ?", [CHAT_MADE_KEY]);
     }
@@ -1161,21 +1162,20 @@ export function ensureChatColumns(
     // `chat_thread` made again covering what reads by a thread name, so that they are not walked of `chat_named_id`)
     const sessionWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'");
     // (and as it was made before it kept them in their order, `id` before `ord`: made again so ordered)
-    if (sessionWas.length > 0 && (!covers(String(sessionWas[0]![0]), SESSION_COVERS) || !sessionOrdered(String(sessionWas[0]![0])))) sql.exec("DROP INDEX chat_session");
+    if (sessionWas.length > 0 && (!covers(String(sessionWas[0]![0]), SESSION_COVERS) || !sessionOrdered(String(sessionWas[0]![0])))) outdated.add("chat_session");
     const threadWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_thread'");
-    if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) sql.exec("DROP INDEX chat_thread");
+    if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) outdated.add("chat_thread");
     // (`chat_marks` from before `coalesce(led, 0) = 0` excluded agent-led sub-chats: made again partial without them)
     const marksWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_marks'");
-    if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
-    sql.exec("DROP INDEX IF EXISTS chat_marked; DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
+    if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) outdated.add("chat_marks");
+    sql.exec("DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
     sql.exec(CHAT_TABLES);
     const countsOld = snap.tables.has("chat_counts") && !/\bactive\b/.test(snap.tables.get("chat_counts") ?? "");
     if (countsOld) sql.exec("DROP TABLE chat_counts");
     sql.exec(countsTable);
-    // (each index missing made now where its table is empty or nothing is to wait (`later` not given); else named in
-    // `later`, made after the first views (`Data.#ensureLogNumbers`), its reads walking the table meanwhile (`unbuilt`);
-    // `chat_unmade` always now: this open's own check of rows to derive reads it, and it goes missing only as CHAT_MADE
-    // changes, when every row is derived again below anyway)
+    // (each index missing or outdated is replaced now where its table is empty or nothing is to wait (`later` not
+    // given); else kept on disk and named in `later` so queries never suffer a zero-index gap before maintenance swaps
+    // it atomically (`ensureChatLater` inside `ctx.within`), while `asBuilt` strips `INDEXED BY` until rebuilt.)
     const madeIndexes = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')").map((r) => String(r[0])));
     const emptyOf = new Map<string, boolean>();
     const isEmpty = (table: string): boolean => {
@@ -1184,10 +1184,15 @@ export function ensureChatColumns(
       return empty;
     };
     for (const [name, table, statement] of chatIndexes()) {
-      if (madeIndexes.has(name)) continue;
-      if (later === undefined || isEmpty(table)) sql.exec(statement);
-      else later.push(name);
+      if (madeIndexes.has(name) && !outdated.has(name)) continue;
+      if (later === undefined || isEmpty(table)) {
+        if (outdated.has(name)) sql.exec(`DROP INDEX ${name}`);
+        sql.exec(statement);
+      } else {
+        later.push(name);
+      }
     }
+    if (!later?.includes("chat_marks")) sql.exec("DROP INDEX IF EXISTS chat_marked");
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableAltered;
     let countsChanged = !snap.tables.has("chat_counts") || countsOld;
@@ -1204,7 +1209,7 @@ export function ensureChatColumns(
     }
     const out: ChatColumnsMade = { rows: 0, read: 0, bytes: 0 };
     const chatEmpty = isEmpty("chat");
-    const madeVal = unmadeDropped ? null : readChatMade();
+    const madeVal = unmadeOld ? null : readChatMade();
     if (chatEmpty) {
       if (madeVal !== String(CHAT_MADE)) sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_MADE_KEY, String(CHAT_MADE)]);
     } else if (later === undefined) {
@@ -1323,7 +1328,11 @@ function remakeChatTags(sql: Sql): void {
 /// (maintenance.ts: account.ts `#indexStep`).
 export function ensureChatLater(sql: Sql, name: string): void {
   const index = chatIndexes().find(([n]) => n === name);
-  if (index !== undefined) sql.exec(index[2]);
+  if (index === undefined) return;
+  sql.exec(`DROP INDEX IF EXISTS ${name}`);
+  sql.exec(index[2]);
+  if (name === "chat_session") sql.exec("DROP INDEX IF EXISTS chat_session_order");
+  else if (name === "chat_marks") sql.exec("DROP INDEX IF EXISTS chat_marked");
 }
 
 const CHAT_DERIVE_UPDATE = `UPDATE chat SET ${CHAT_COLUMNS.map(([c, of]) => `${c} = ${of("chat.json")}`).join(", ")}, state = ?, watched = ?, waiting = ?, made = ? WHERE rowid = ?`;
