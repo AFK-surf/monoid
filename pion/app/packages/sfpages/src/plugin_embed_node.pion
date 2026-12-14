@@ -37,13 +37,35 @@ fn plugin_resolve_station(src : sfbase::Source, ws : String, target : String) ->
 
 ///|
 /// Resolve a manifest `uiFiles.root` name against the station's configured drive roots.
+/// Fails closed (returns `None`) if no root matches or if multiple roots share the same name.
 fn plugin_resolve_root(st : sfbase::DvStation, root_name : String) -> Option[String] {
+  let mut found : Option[String] = Option::None
   for r in st.roots {
     if r.name == root_name && r.path != "" {
-      return Some(r.path)
+      if found is Some(_) {
+        return Option::None
+      }
+      found = Some(r.path)
     }
   }
-  Option::None
+  found
+}
+
+///|
+/// Whether another UI owner (desktop tab, secondary window, or mobile nav stack) currently holds `(st_addr, jid)`.
+fn plugin_service_elsewhere(st_addr : String, jid : String) -> Bool {
+  if (sfbase::service_tab_held_wire.v)(st_addr, jid) {
+    return true
+  }
+  if signals::untracked(fn() { sfbase::window_shows(.Service(st_addr, jid)) }) {
+    return true
+  }
+  for pg in signals::untracked(fn() { sfbase::app.nav.pages() }) {
+    if pg == .Service(st_addr, jid) {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -96,6 +118,11 @@ fn plugin_embed_service_node(parent : view::View, src : sfbase::Source, ws : Str
       sf::read_words_node(b, fn() { sfbase::svc("android-chat.preview.stopped", args=[("name", job_name)]) }, fn() { sf::caption }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
       return
     }
+    b.owns(fn() {
+      if !plugin_service_elsewhere(st_addr, jid) {
+        sfbase::service_left(src, st_addr, jid)
+      }
+    })
     service_view_node(b, src, st_addr, jid, fn() {
       let (_, _, _, j) = found_job()
       ServiceNow::{

@@ -136,3 +136,23 @@ test "ui_embed: effect_policy enforces exact manifest scope, valid paths, and Op
   ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("file", "winbox", "../secret.html", "workspace")) is Err(_), "traversal refused")
   ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("url", "winbox", "https://evil.com", "")) is Err(_), "unknown embedKind refused")
 }
+
+test "ui_embed: effect_policy and surface_capabilities enforce main_page slot even for hand-built manifests" {
+  let base = mf_parsed(
+    ui_embed_manifest(
+      "\"uiServices\":[{\"station\":\"winbox\",\"jobName\":\"daily-board\"}],\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"workspace\",\"path\":\"today.html\"}]",
+      MAIN_VIEW,
+    ),
+  )
+  let sidebar_only : Manifest = {
+    ..base,
+    contributes: {
+      ..base.contributes,
+      views: [{ ..base.contributes.views[0], id: "side", title: "Side", slot: "sidebar" }],
+    },
+  }
+  ck(check_effect(sidebar_only, OpClass::Ui, Effect::UiEmbed("service", "winbox", "daily-board", "")) is Err(_), "sidebar-only manifest cannot emit service embed")
+  ck(check_effect(sidebar_only, OpClass::Ui, Effect::UiEmbed("file", "winbox", "today.html", "workspace")) is Err(_), "sidebar-only manifest cannot emit file embed")
+  let surfs = surface_capabilities(sidebar_only, OpClass::Ui)
+  ck(!surfs.contains("ui.service") && !surfs.contains("ui.file"), "surface_capabilities omits ui.service/ui.file without main_page view")
+}
