@@ -307,59 +307,6 @@ test "an agent's card as nodes: in each state; its figures' row in three shares"
 }
 
 ///|
-/// What holds an agent's card in a tile with its station's part (the chat's bar's tile_card_agent): 10 in.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order_test.pion: agent_tile_room
-
-///|
-test "an agent's card with its station's part in one tile (a finger's hold on the bar's tile) as nodes: its station's part under it" {
-  let faults = []
-  for case in collections::arr_filter(agent_cases(), fn(c) { c.0 == "as the fixture" || c.0 == "a long account's name" }) {
-    let (name, src) = case
-    let t = agent_new(src, padded=false, fn(b, src, tips, card) {
-      let held = signals::ref_new(fn() { false })
-      b.box(fn(o) {
-        sf::style_node(o, fn() { agent_tile_room }, loc="src/sfpages/agent_card_node_wbtest.mbt:408:9-408:52@stillfail")
-        held.v = agent_card_node(o, src, agent_ref(), agent_at, tips, card, across=true)
-      }, loc="src/sfpages/agent_card_node_wbtest.mbt:407:7-410:9@stillfail")
-      |> ignore
-      settings::station_peek_part_node(b, "ws1/st1", fn() { 0 })
-      held.v
-    })
-    let new = peek_drawn(t)
-    let card = (src.topic_read)("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))]; collections::ordered_map_from_array(pairs) })).value
-    let (_, new_tiles) = agent_tiles_apart(new, card)
-    let bottom = match t.rect_of("Claude · Opus 5.5") {
-      Some((_, y, _, h)) => y + h
-      Option::None => 0.0
-    }
-    for said in ["Willow", "直连 38 ms", "CPU", "28%", "内存", "82%", "磁盘", "58%", "屏幕", "文件", "机器详情"] {
-      match collections::arr_filter(t.words(), fn(w) { w.0 == said && w.5 > 0.0 }) {
-        xs => if xs.length() >= 1 { let n = xs.length(); let el = xs[n - 1]; match (match el { w => Option::Some(if w.2 <= bottom {
-          faults.push("\{name}: \{said} at \{dmath::format_double_shortest(w.2)}, not under the agent's card (\{dmath::format_double_shortest(bottom)})")
-        }), _ => Option::None }) { Option::Some(x) => x, Option::None => match xs { arr if arr.length() == 0 => faults.push("\{name}: the station's \{said} not drawn")
-          _ => panic("unreachable") } } } else { match xs { arr if arr.length() == 0 => faults.push("\{name}: the station's \{said} not drawn")
-          _ => panic("unreachable") } }
-        _ => panic("unreachable")
-      }
-    }
-    let widths = agent_tile_widths(new_tiles)
-    if widths.length() != 3 || collections::arr_iter(widths).any(fn(w) { w != widths[0] }) {
-      faults.push("\{name}: its figures \{repr_array(collections::arr_map(widths, fn(e) { utf16::debug_quote(e) }))}, not three shares alike")
-    }
-    let (starts, starts_said, audit) = agent_line_starts_known(t.audit(), card)
-    if starts.length() != starts_said {
-      faults.push("\{name}: \{starts.length()} line starts known, \{starts_said} said: \{repr_array(collections::arr_map(starts, fn(e) { utf16::debug_quote(e) }))}")
-    }
-    let (known, rest) = agent_rooms_known(audit, card)
-    if known.length() != agent_rooms_expected(name) || rest.length() > 0 {
-      faults.push("\{name}: \{known.length()} rooms known, \{agent_rooms_expected(name)} said; audit: \{repr_array(collections::arr_map(rest, fn(e) { utf16::debug_quote(e) }))}")
-    }
-  }
-  if !(faults == []) { panic("assert_eq failed at agent_card_node_wbtest.mbt:444: " + faults.join("\n")) }
-}
-
-///|
 /// An agent's card's triggers as the chat's rows put them: in a row 300 by 44 at 40, 40 (20 in) that opens what it is of
 /// (`pressed` "行": an activity row), an avatar 18 across that says neither (hold alone); 60 after it a name 60 by 20 that
 /// says its press (`pressed` "名": a message's name, its card's words starting where the name's do). `platform` 0 a
@@ -544,16 +491,12 @@ test "agent_card_node surfaces working directory on standalone card (opening Dri
     _ => false
   }
   if !got_drive { panic("clicking \{ws_label} did not open expected DriveAt") }
-
-  // 2) Grouped card (across=true) keeps Agent section clean with no extra action row or divider
-  let t_grouped = agent_new(ws_src, fn(b, src, tips, card) { agent_card_node(b, src, agent_ref(), agent_at, tips, card, across=true) })
-  if t_grouped.find(ws_label) is Some(_) { panic("grouped agent_card_node(across=true) should not render \{ws_label}") }
-  if t_grouped.find(sf::t("web-pages.stations.move.menu")) is Some(_) { panic("agent_card_node should not render move action") }
+  if t_ws.find(sf::t("web-pages.stations.move.menu")) is Some(_) { panic("agent_card_node should not render move action") }
   sf::presenters_reset()
 }
 
 ///|
-test "desktop agent hover card usage tiles match height and bottom edge when context has compactionText (clickable and non-clickable)" {
+test "desktop agent hover card usage tiles stay compact 2-row and move compactionText into footer line with level coloring" {
   sf::presenters_reset()
   let same = fn(j : codec::Json) { j }
   let find_tile_rect = fn(t : ui::Tester, label : String) -> (Double, Double, Double, Double) {
@@ -563,7 +506,6 @@ test "desktop agent hover card usage tiles match height and bottom edge when con
     }
     let cx = lx + lw / 2.0
     let cy = ly + lh / 2.0
-    // Pick the smallest filled rect containing the tile label (the tile's own rounded background).
     let mut best : Option[(Double, Double, Double, Double)] = Option::None
     let mut best_area = 1.0e18
     for fill in t.drawn_rects() {
@@ -581,7 +523,8 @@ test "desktop agent hover card usage tiles match height and bottom edge when con
       Option::None => panic("no tile fill containing \{label}")
     }
   }
-  for can_compact in [true, false] {
+  for case in [(true, "压缩 2 次", "muted"), (false, "压缩 6 次", "amber"), (true, "压缩 12 次", "red")] {
+    let (can_compact, ct, clvl) = case
     let src = agent_src(
       same,
       fn(s) {
@@ -597,8 +540,8 @@ test "desktop agent hover card usage tiles match height and bottom edge when con
           ("percent", codec::Json::Number(33.0, Option::None)),
           ("text", codec::Json::String("33%")),
           ("level", codec::Json::String("ok")),
-          ("compactionText", codec::Json::String("压缩 2 次")),
-          ("compactionLevel", codec::Json::String("muted")),
+          ("compactionText", codec::Json::String(ct)),
+          ("compactionLevel", codec::Json::String(clvl)),
         ]))),
       ]),
     )
@@ -608,19 +551,30 @@ test "desktop agent hover card usage tiles match height and bottom edge when con
     let ctx_r = find_tile_rect(t, sf::t("web-main.chat.agentCard.context"))
     let eps = 0.5
     if (cost_r.3 - ctx_r.3).abs() >= eps || (cache_r.3 - ctx_r.3).abs() >= eps {
-      panic("canCompact=\{can_compact}: tile heights differ: cost=\{cost_r.3}, cache=\{cache_r.3}, ctx=\{ctx_r.3}")
+      panic("case=\{ct}: tile heights differ: cost=\{cost_r.3}, cache=\{cache_r.3}, ctx=\{ctx_r.3}")
+    }
+    if ctx_r.3 > 60.0 {
+      panic("case=\{ct}: expected compact 2-row tile height <= 60pt, got \{ctx_r.3}")
     }
     let cost_bot = cost_r.1 + cost_r.3
     let cache_bot = cache_r.1 + cache_r.3
     let ctx_bot = ctx_r.1 + ctx_r.3
     if (cost_bot - ctx_bot).abs() >= eps || (cache_bot - ctx_bot).abs() >= eps {
-      panic("canCompact=\{can_compact}: tile bottoms differ: cost=\{cost_bot}, cache=\{cache_bot}, ctx=\{ctx_bot}")
+      panic("case=\{ct}: tile bottoms differ: cost=\{cost_bot}, cache=\{cache_bot}, ctx=\{ctx_bot}")
+    }
+    // Compaction count must appear in the quiet footer line BELOW the tiles
+    let footer_rect = match t.rect_of(ct) {
+      Some(r) => r
+      Option::None => panic("case=\{ct}: missing compactionText in footer line")
+    }
+    if footer_rect.1 <= ctx_bot {
+      panic("case=\{ct}: compactionText at y=\{footer_rect.1} should sit below tile bottom \{ctx_bot}")
     }
     let card_val = (src.topic_read)("agentCard", collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))])).value
     let (_, _, audit) = agent_line_starts_known(t.audit(), card_val)
     let (_, rest) = agent_rooms_known(audit, card_val)
     if rest != [] {
-      panic("canCompact=\{can_compact}: audit faults: " + rest.join("\n"))
+      panic("case=\{ct}: audit faults: " + rest.join("\n"))
     }
   }
   sf::presenters_reset()

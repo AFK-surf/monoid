@@ -4338,11 +4338,6 @@ fn agent_card_box() -> ui::Style {
   style_kept("agent_card_box", fn() { ui::style(w=sf::agent_card_w, gap=.S2) })
 }
 
-// origin: hover.mbt:124:1:37:37
-fn agent_card_across() -> ui::Style {
-  style_kept("agent_card_across", fn() { ui::style(w=ui::Len::Full, min_w=sf::agent_card_w, gap=.S2) })
-}
-
 // origin: hover.mbt:138:1:36:36
 let agent_card_head_out : Double = hover_words_in
 

@@ -6,11 +6,11 @@ import "ui"
 import "utf16"
 import "view"
 
-// A station's card over where a chat names it, and its part under an agent's card, as nodes of the window's tree made
-// once in a hover card (@sf.hover_card_node, `padded` false): made of the station card's own parts
-// (station_peek_node's: the machine in brief, peek_figures_node; where to go on, its screens' and files' items). They read no more than they
-// show: the workspace's stations (its name), the station (what it says of itself, whether it is up), its screens, and
-// how this device reaches it (`stationNet`) only while it is up and its machine shows.
+// A station's card over where a chat names it, as nodes of the window's tree made once in a hover card
+// (@sf.hover_card_node, `padded` false): compact 3-row layout (head with running count, 3 used-% resource meters,
+// unified single-line network summary; or concise down reason), followed by a hairline divider and machine actions.
+// It reads no more than it shows: the workspace's stations (its name), the station (status, host meters, problems),
+// its screens, and how this device reaches it (`stationNet`) only while it is online.
 
 ///|
 /// The station card at `address` (`ws/station`) in `v`, with the frame's core as it is said
@@ -52,66 +52,6 @@ pub fn station_peek_card_node(
         |> ignore
         w.show(fn() { (st.s)() is Some(_) || offline_note() != "" }, fn(x) {
           // (online: optional alert + 3 used-% resource meters + unified network line; offline/updating: concise reason line)
-          sf::style_node(x, fn() { peek_card_said() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-          x.pick(online, fn(y, is_online) {
-            if is_online {
-              let net = peek_station_net(core, address, st.s)
-              peek_alert_node(y, st.s)
-              peek_meters_node(y, st.s)
-              peek_net_summary_node(y, st.s, net)
-            } else {
-              sf::words_node(y, fn() {
-                let note = offline_note()
-                if note != "" { note } else { peek_down((st.s)()) }
-              }, fn() { peek_said }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
-            }
-          }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-        }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-      }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-      |> ignore
-      peek_ways_node(card, core, address, st, online)
-    }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-    |> ignore
-  })
-}
-
-///|
-/// The station card's part under its agent's card in one in `v`: unified compact 3-row layout
-/// (`[● dot] [mark] Name` + optional running count, 3 used-% resource meters, unified single-line network summary;
-/// or when down/updating a concise reason line), followed by hairline divider and machine actions.
-pub fn station_peek_part_node(
-  v : view::View,
-  address : String,
-  stint : () -> Int,
-  offline_note? : () -> String,
-) -> Unit {
-  let offline_note = match offline_note { Some(v2) => v2, None => fn() { "" } }
-
-  peek_with_core(v, fn(b, core) {
-    let st = peek_station_topics(core, address)
-    let t = fn() { sf::theme() }
-    let online = fn() { flag((st.s)(), "online") && offline_note() == "" }
-    b.box(fn(card) {
-      sf::style_node(card, fn() { peek_card() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-      card.min_width(.Is(Some(308.0)), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
-      card.box(fn(w) {
-        sf::style_node(w, fn() { peek_card_words() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-        w.padding(.Is((10.0, 10.0, 10.0, 8.0)), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
-        w.box(fn(h) {
-          sf::style_node(h, fn() { peek_card_head() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-          sf::state_dot_node(h, fn() { station_peek_dot((st.s)(), offline_note()) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-          peek_mark_node(h, st, stint, fn() { t().p.muted })
-          sf::words_node(h, st.name, fn() { peek_card_name }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-          .grow(.Is(1.0), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-          |> ignore
-          h.show(online, at_once=true, fn(rb) {
-            peek_running_badge_node(rb, st.s)
-          }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-        }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-        |> ignore
-        w.show(fn() { (st.s)() is Some(_) || offline_note() != "" }, fn(x) {
           sf::style_node(x, fn() { peek_card_said() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
           x.pick(online, fn(y, is_online) {
             if is_online {
@@ -461,7 +401,7 @@ fn peek_action_rows_node(
       }
     }, icon=fn() { "refresh" }, plain=true, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
-  let abnormal_online = fn() { online() && (flag(s(), "reconnecting") || peek_online_problem(s()) is Some(_)) }
+  let abnormal_online = fn() { online() && (flag(s(), "reconnecting") || peek_has_silent_problem(s())) }
   p.show(abnormal_online, at_once=true, fn(ab) {
     let here_ws = Here::{ workspace: workspace_of(address), name: "", sub: "", email: "", person: "", picture: "" }
     let can_restart = fn() { manager_of(core, here_ws) == Some(true) }
@@ -515,11 +455,6 @@ fn peek_ways_node(
 /// What it says and its machine under it, as far apart as the card's words (peek_card_words' gap).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: peek_card_said
-
-///|
-/// What a station's part says: what its dot leaves of the row (peek_part_words' w=Full).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_card_said_room
 
 ///|
 /// The dot of a station's card (station_peek_card_node's), as `s` (its `stations` row) says how it is reached, with the

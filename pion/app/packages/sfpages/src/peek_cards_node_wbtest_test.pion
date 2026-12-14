@@ -238,36 +238,6 @@ test "a station's card as nodes: what it says in each state, each drawn otherwis
 }
 
 ///|
-/// What stands over a station's part in its card in the tests (its agent's card in the app): 40 high.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order_test.pion: peek_over_part
-
-///|
-test "a station's part as nodes (under its agent's, in one card): what it says in each state, each up or down drawn otherwise than the fixture's, no fault of the audit's but its faded machine's" {
-  let faults = []
-  let mut first : Array[String] = []
-  for case in peek_cases() {
-    let (name, change) = case
-    // (under something as its agent's card is, not in the card's corner: its square is round as a block within)
-    let t = peek_new(change, fn(b) {
-      b.box(fn(o) { sf::style_node(o, fn() { peek_over_part }, loc="src/sfpages/peek_cards_node_wbtest.mbt:260:21-260:63@stillfail") }, loc="src/sfpages/peek_cards_node_wbtest.mbt:260:7-260:66@stillfail") |> ignore
-      settings::station_peek_part_node(b, peek_at, fn() { 0 })
-    })
-    let new = peek_drawn(t)
-    if !(new.length() > 4) { panic("assertion failed at peek_cards_node_wbtest.mbt:264: \{name}: the part drawn: \{repr_array(collections::arr_map(new, fn(x) { utf16::debug_quote(x) }))}") }
-    // (its dot says only whether it is up, not how it is reached: by a relay or a way still chosen, as the fixture)
-    if first.length() == 0 {
-      first = new
-    } else if !["with screens", "by a relay", "a way chosen"].contains(name) && new == first {
-      faults.push("\{name}: drawn as the fixture is")
-    }
-    faults.extend(peek_state_faults(t, name, true))
-
-  }
-  if !(faults == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:273: " + faults.join("\n")) }
-}
-
-///|
 test "a station's card as nodes, its 屏幕 rested on: its menu beside it, with the fixture's screens, with one and with one and its browser" {
   let faults = []
   let with_browser = (
@@ -486,6 +456,25 @@ test "station_peek_card_node: idle hides running line and online silent problem 
   t.tap_text("重启 station")
   t.frame()
   if !collections::arr_any(rpc_calls, fn(c) { c.0 == "station.restart" }) { panic("restart did not call station.restart") }
+
+  // Incompatible problem shows alert text but does NOT offer restart station (Opus P2-1)
+  let t_incompat = peek_new(fn(topic, v) {
+    if topic == "station" {
+      peek_said_as(v, [
+        ("problems", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("incompatible")),
+            ("level", codec::Json::String("amber")),
+            ("text", codec::Json::String("需要升级 station")),
+          ])),
+        ])),
+      ])
+    } else {
+      v
+    }
+  }, fn(b) { settings::station_peek_card_node(b, peek_at, fn() { 0 }) })
+  if t_incompat.find("需要升级 station") is Option::None { panic("missing incompatible alert text") }
+  if t_incompat.find("重启 station") is Some(_) { panic("incompatible problem should not show restart station") }
 }
 
 ///|

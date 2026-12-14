@@ -19,6 +19,7 @@ pub fn open_station_peek(
   address : String,
   from~ : sf::Anchor,
   offline_note? : () -> String,
+  side? : view::Side,
 ) -> Unit {
   let offline_note = match offline_note { Some(x) => x, None => fn() { "" } }
 
@@ -31,44 +32,13 @@ pub fn open_station_peek(
         _ => ()
       }
     }, loc="src/sfapp/settings/station_peek.pion@stillfail")
-  }, from=from, live=fn() {
+  }, from=from, w=348.0, side?=side, live=fn() {
     match panels_core_now() {
       Some(core) => (peek_name(core, address), "", "")
       Option::None => ("", "", "")
     }
   })
 }
-
-///|
-/// Its head as an agent card's: its mark's square and its name, 10 apart, in their middle.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_part_head
-
-///|
-/// Its mark's square: 28, the neutral ground, its mark in its middle (an agent card's mark's: agent_mark's tile).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_part_square
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_part_name
-
-///|
-/// Where it stands, as an agent card's: a dot 6 across 6 down, 6 before its words, 2 in.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_part_status
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_part_dot_room
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_part_dot
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: peek_part_words
 
 ///|
 /// The hover card's: its words 10 in from its padding, 8 apart, its rows at its padding.

@@ -128,12 +128,26 @@ fn bar_info_x(t : ui::Tester) -> Option[Double] {
 
 ///|
 fn composer_agent_rect(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
+  let mut st : Option[(Double, Double, Double, Double)] = Option::None
   for s in t.semantics() {
     if s.role == view::Role::Button && s.label.contains("Willow") && s.rect.1 > 400.0 {
-      return Some(s.rect)
+      st = Some(s.rect)
+      break
     }
   }
-  Option::None
+  match st {
+    Some((sx, sy, sw, sh)) => {
+      for s in t.semantics() {
+        if s.role == view::Role::Button && !s.label.contains("Willow") && s.rect.1 > 400.0 && (s.rect.1 - sy).abs() < 2.0 && s.rect.0 >= sx + sw - 1.0 && s.rect.0 <= sx + sw + 4.0 {
+          let x1 = s.rect.0 + s.rect.2
+          let y1 = if s.rect.1 + s.rect.3 > sy + sh { s.rect.1 + s.rect.3 } else { sy + sh }
+          return Some((sx, sy, x1 - sx, y1 - sy))
+        }
+      }
+      Some((sx, sy, sw, sh))
+    }
+    Option::None => Option::None
+  }
 }
 
 ///|
@@ -465,7 +479,7 @@ test "小屏输入框上方胶囊：station 有图标（glyph、emoji，1.0x 与
         let msg = "\{icon}\{emoji} \{dmath::format_double_shortest(scale)}x\{if alone { " alone" } else { "" }}"
         // (with an agent: its capsule a button named with both; alone: the station's own, a group of its name)
         let found = if alone {
-          collections::arr_map(collections::arr_filter(t.all(.Group), fn(g) { g.label == "Willow" && g.rect.1 > 400.0 }), fn(g) { g.rect })
+          collections::arr_map(collections::arr_filter(t.all(.Button), fn(g) { g.label == "Willow" && g.rect.1 > 400.0 }), fn(g) { g.rect })
         } else {
           match composer_agent_rect(t) {
             Some(r) => [r]
@@ -537,7 +551,7 @@ test "小屏输入框上方胶囊：station 名字与 agent 名字同为 Fg 墨�
       t.run_for(ui::move_most_ms)
       let msg = "\{if dark { "dark" } else { "light" }}\{if alone { " alone" } else { "" }}"
       let found = if alone {
-        collections::arr_map(collections::arr_filter(t.all(.Group), fn(g) { g.label == "Willow" && g.rect.1 > 400.0 }), fn(g) { g.rect })
+        collections::arr_map(collections::arr_filter(t.all(.Button), fn(g) { g.label == "Willow" && g.rect.1 > 400.0 }), fn(g) { g.rect })
       } else {
         match composer_agent_rect(t) {
           Some(r) => [r]
@@ -765,21 +779,28 @@ test "小屏输入框上方合并胶囊：单模型与多模型（390 与 320 �
     o.set("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("runtime", codec::Json::String("agy")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("google")), ("name", codec::Json::String("Google"))]))), ("agentText", codec::Json::String("Gemini 4 Neon")), ("statusText", codec::Json::String("做完了")), ("tone", codec::Json::String("green"))]))), ("status", codec::Json::String("idle"))])), codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c2")), ("runtime", codec::Json::String("claude")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))), ("agentText", codec::Json::String("Opus 5.5")), ("statusText", codec::Json::String("空闲")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))]))]))
     sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
   }
-  // 1) 390 wide with 2 agents + jobs: single merged capsule, Office-Host-2 complete, tap opens station_agents sheet
+  // 1) 390 wide with 2 agents + jobs: one segmented capsule with independent Station (left) and Agent (right) hit zones
   let (t, _) = chat_bar_node_tester("整理发布清单", has_jobs=true, over=two_agents, w=390.0)
-  let caps = collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 && b.label.contains(station) })
-  if !(caps.length() == 1) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:747: 390 multi-agent: single merged capsule: \{repr_array(collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 }), fn(x) { invar_dbg_sem_node(x) }))}") }
-  if !(caps[0].label.contains("Gemini 4 Neon") && caps[0].label.contains("Opus 5.5")) { panic("assertion failed at chat_bar_node_wbtest.mbt:748: merged label: \{caps[0].label}") }
+  let st_caps = collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 && b.label == station })
+  let ag_caps = collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 && b.label.contains("Gemini 4 Neon") && b.label.contains("Opus 5.5") })
+  if !(st_caps.length() == 1 && ag_caps.length() == 1) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:747: 390 multi-agent: segmented station + agent buttons: \{repr_array(collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 }), fn(x) { invar_dbg_sem_node(x) }))}") }
+  let whole_r = (st_caps[0].rect.0, st_caps[0].rect.1, ag_caps[0].rect.0 + ag_caps[0].rect.2 - st_caps[0].rect.0, st_caps[0].rect.3)
+  if !(ag_caps[0].rect.0 >= st_caps[0].rect.0 + st_caps[0].rect.2 - 1.0 && ag_caps[0].rect.0 <= st_caps[0].rect.0 + st_caps[0].rect.2 + 4.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:748: segments adjacent inside single capsule") }
   if !(t.lines_of(station) == [station]) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:749: 390 multi-agent: station name complete without truncation") }
-  if !(caps[0].rect.2 >= 140.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:750: 390 multi-agent: merged capsule not crushed: \{{ let tup = caps[0].rect; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-  if !(bar_words_in(t, "Gemini 4 Neon", caps[0].rect) is Option::None && bar_words_in(t, "Opus 5.5", caps[0].rect) is Option::None) { panic("assertion failed at chat_bar_node_wbtest.mbt:751: 390 multi-agent: symmetric icon-only agent group without asymmetric partial agent names") }
+  if !(whole_r.2 >= 140.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:750: 390 multi-agent: segmented capsule not crushed") }
+  if !(bar_words_in(t, "Gemini 4 Neon", whole_r) is Option::None && bar_words_in(t, "Opus 5.5", whole_r) is Option::None) { panic("assertion failed at chat_bar_node_wbtest.mbt:751: 390 multi-agent: symmetric icon-only agent group without asymmetric partial agent names") }
   if !(collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_node") || f.contains("agent_badge_node") || f.contains("room") }) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:755: 390 multi-agent audit") }
-  // Tap merged capsule -> opens station_agents sheet with Station entry and both agent rows
+  // Tap left Station segment -> opens Station peek sheet directly; tap right Agent segment -> opens station_agents sheet
   sf::presenters_reset()
-  let (cx, cy, cw, ch) = caps[0].rect
+  let (sx, sy, sw, sh) = st_caps[0].rect
+  t.tap(sx + sw / 2.0, sy + sh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sf::presenting()) { panic("assertion failed: tapping left station segment opens station peek") }
+  sf::presenters_reset()
+  let (cx, cy, cw, ch) = ag_caps[0].rect
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(ui::move_most_ms)
-  if !(sf::presenting()) { panic("assertion failed at chat_bar_node_wbtest.mbt:761: tapping merged capsule opens sheet") }
+  if !(sf::presenting()) { panic("assertion failed at chat_bar_node_wbtest.mbt:761: tapping right agent segment opens sheet") }
   if !(t.find("Gemini 4 Neon") is Some(_)) { panic("assertion failed at chat_bar_node_wbtest.mbt:762: sheet lists first agent") }
   match t.find("Opus 5.5") {
     Some((ag2_x, ag2_y)) => {
@@ -794,12 +815,14 @@ test "小屏输入框上方合并胶囊：单模型与多模型（390 与 320 �
 
       // 1b) 320 wide: station name still complete and capsule keeps symmetric icon-only agents
       let (t_tight, _) = chat_bar_node_tester("整理发布清单", has_jobs=true, over=two_agents, w=320.0)
-      let caps_tight = collections::arr_filter(t_tight.all(.Button), fn(b) { b.rect.1 > 400.0 && b.label.contains(station) })
-      if !(caps_tight.length() == 1) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:775: 320 multi-agent: single merged capsule") }
+      let st_tight = collections::arr_filter(t_tight.all(.Button), fn(b) { b.rect.1 > 400.0 && b.label == station })
+      let ag_tight = collections::arr_filter(t_tight.all(.Button), fn(b) { b.rect.1 > 400.0 && b.label.contains("Gemini 4 Neon") && b.label.contains("Opus 5.5") })
+      if !(st_tight.length() == 1 && ag_tight.length() == 1) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:775: 320 multi-agent: segmented capsule") }
+      let whole_tight = (st_tight[0].rect.0, st_tight[0].rect.1, ag_tight[0].rect.0 + ag_tight[0].rect.2 - st_tight[0].rect.0, st_tight[0].rect.3)
       if !(t_tight.lines_of(station) == [station]) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:776: 320 multi-agent: station name still complete") }
-      if !(caps_tight[0].rect.2 >= 140.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:777: 320 multi-agent: capsule keeps station + both icons: \{{ let tup = caps_tight[0].rect; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-      if !(bar_words_in(t_tight, "Gemini 4 Neon", caps_tight[0].rect) is Option::None &&
-        bar_words_in(t_tight, "Opus 5.5", caps_tight[0].rect) is Option::None) { panic("assertion failed at chat_bar_node_wbtest.mbt:778: 320 multi-agent: symmetric icon-only agent group") }
+      if !(whole_tight.2 >= 140.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:777: 320 multi-agent: capsule keeps station + both icons") }
+      if !(bar_words_in(t_tight, "Gemini 4 Neon", whole_tight) is Option::None &&
+        bar_words_in(t_tight, "Opus 5.5", whole_tight) is Option::None) { panic("assertion failed at chat_bar_node_wbtest.mbt:778: 320 multi-agent: symmetric icon-only agent group") }
 
       // 2) 320 wide + 1.3x font scale + station without icon/via: zero audit/room faults
       let via_empty = signals::signal("")

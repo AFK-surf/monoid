@@ -1350,37 +1350,6 @@ let second_device_dismissed : signals::Signal[Array[String]] = signals::signal([
 
 let adb_host : AdbHost = AdbHost::{ phone: signals::signal(Option::None), asking: false, readers: 0 }
 
-// origin: station_peek.mbt:36:1:34:34
-fn peek_part_head() -> ui::Style {
-  css_kept("row w=Full gap=S2_5 align=ACenter")
-}
-
-// origin: station_peek.mbt:41:1:36:36
-fn peek_part_square() -> ui::Style {
-  css_kept("w=S7 h=S7 bg=Neutral align=ACenter justify=JCenter")
-}
-
-// origin: station_peek.mbt:45:1:38:38
-let peek_part_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
-
-// origin: station_peek.mbt:50:1:36:36
-fn peek_part_status() -> ui::Style {
-  css_kept("row w=Full gap=S1_5 align=AStart pl=S0_5")
-}
-
-// origin: station_peek.mbt:54:1:38:38
-fn peek_part_dot_room() -> ui::Style {
-  css_kept("pt=S1_5")
-}
-
-// origin: station_peek.mbt:58:1:33:33
-fn peek_part_dot() -> ui::Style {
-  css_kept("w=S1_5 h=S1_5 radius=Full")
-}
-
-// origin: station_peek.mbt:62:1:39:39
-let peek_part_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Full, max_lines=3)
-
 // origin: station_peek.mbt:67:1:29:29
 fn peek_card() -> ui::Style {
   css_kept("w=Full")
@@ -1447,11 +1416,6 @@ let peek_faded : Double = 0.45
 // origin: station_peek_cards_node.mbt:231:1:34:34
 fn peek_card_said() -> ui::Style {
   css_kept("w=Full gap=S2")
-}
-
-// origin: station_peek_cards_node.mbt:236:1:39:39
-fn peek_card_said_room() -> ui::Style {
-  css_kept("w=Full")
 }
 
 // origin: stations.mbt:45:5:55:55
