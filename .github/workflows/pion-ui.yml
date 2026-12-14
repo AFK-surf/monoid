@@ -42,7 +42,6 @@ on:
       # what the client core's sync links: a workspace's plugins' registry
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
-      - "client/hermes-host/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
@@ -264,7 +263,6 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
-            client/hermes-host
             client/shell/src
             client/core-ts/src/hosts
             # (check-structure.mjs's rule 7 reads the TypeScript core's calls: core/calls.ts and what it hands names to)
@@ -340,19 +338,16 @@ jobs:
           PID_STATIC_A=$!
           (
             set -euo pipefail
-            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c -
-            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
+            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c -
+            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
             # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
             "$RUNNER_TEMP/stillfail_reports_win_test"
-            # the cores' fixed-buffer fatal and the guard on their C entries (client/hermes-host/engine/fatal.h)
-            c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined client/hermes-host/engine/tests/fatal.cpp -o "$RUNNER_TEMP/engine_fatal_test"
-            "$RUNNER_TEMP/engine_fatal_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
             "$RUNNER_TEMP/stillfail_reports_android_test"
@@ -364,19 +359,10 @@ jobs:
           PID_STATIC_B=$!
           (
             set -euo pipefail
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native \
-              pion/app/native/core_mode_switch_test.c -lpthread -o "$RUNNER_TEMP/core_mode_switch_test"
-            "$RUNNER_TEMP/core_mode_switch_test"
-            # STILLFAIL_CORE=dual (iOS's): the one choice of core and every call to it over
-            # stand-in cores (stillfail_host_dual.c), and the glue and dispatch as Linux compiles them
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native \
-              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_dual_test"
-            "$RUNNER_TEMP/stillfail_host_dual_test"
-            for f in stillfail_host_glue stillfail_host_dual; do
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -Iclient/hermes-host \
-                -Ipion/app/native -Ipion/app/packages/core/native "pion/app/packages/stillfail_host/native/$f.c"
-            done
-            # the Pion core's place on Windows, the Hermes core's win_core.c's for every variant (pure logic)
+            # the glue as the app compiles it (PION_CORE_IN_PION_APP)
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -Ipion/client-core/packages/core_abi/native \
+              -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
             "$RUNNER_TEMP/stillfail_host_win_dir_test"
             # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
@@ -514,10 +500,10 @@ jobs:
           # (the three builds at once, each its own programs: plain, ASan + UBSan, TSan)
           sans() {
             T="$1"; SAN="$2"
-            cc -std=gnu11 -Wall -Wextra -Werror $SAN -Iclient/hermes-host pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
+            cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
               "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
             "$RUNNER_TEMP/core_app_calls_test_$T"
-            cc -std=gnu11 -Wall -Wextra -Werror $SAN -Iclient/hermes-host pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
+            cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
               -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
             "$RUNNER_TEMP/core_app_calls_open_test_$T"
             cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
@@ -2183,7 +2169,6 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            client/hermes-host
             pion/ui
             pion/app
             pion/client-core
@@ -2472,7 +2457,6 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            client/hermes-host
             pion/ui
             pion/app
             pion/client-core
@@ -2502,7 +2486,7 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+            | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -2793,7 +2777,6 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            client/hermes-host
             pion/ui
             pion/app
             pion/client-core
@@ -2823,7 +2806,7 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+            | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -2951,7 +2934,7 @@ jobs:
             "$RUNNER_TEMP/win_pthread_test.exe"
             # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
             # a delete), run against this runner's own DPAPI.
-            clang -O2 -Wall -Wextra -Werror -Iclient/hermes-host -Ipion/app/native -Ipion/base/packages/shell/native \
+            clang -O2 -Wall -Wextra -Werror -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/base/packages/shell/native \
               pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
               -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
             "$RUNNER_TEMP/core_secure_win_test.exe"
@@ -2962,22 +2945,8 @@ jobs:
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
             "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
             # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
-            clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
+            clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native \
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
-            # STILLFAIL_CORE=dual's shared C (iOS ships it) as Windows' compiler takes it: the switch's watchdog on
-            # Windows' own lock, condition and thread, the dual host's dispatch over stand-in cores, and its glue and
-            # dispatch at -Wall -Wextra -Werror
-            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
-              pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test.exe"
-            "$RUNNER_TEMP/core_mode_switch_test.exe"
-            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
-              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test.exe"
-            "$RUNNER_TEMP/stillfail_host_dual_test.exe"
-            for f in stillfail_host_glue stillfail_host_dual; do
-              clang -O2 -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS \
-                -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
-                -c "pion/app/packages/stillfail_host/native/$f.c" -o "$RUNNER_TEMP/${f}_dual.obj"
-            done
           ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
           PID_NATIVE_TESTS=$!
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
@@ -3731,7 +3700,6 @@ jobs:
             pion/sched
             pion/plugin_sdk/packages/plugin_proto
             pion/app/scripts
-            client/hermes-host
             cloud/src
             station/src/api
             station/src/agents/runtime.ts

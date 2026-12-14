@@ -8,6 +8,27 @@ extern "C" fn crash_begin(mask : Int, reporting : Int, detail : Int) -> Unit = "
 extern "C" fn crash_end() -> Int = "sf_test_crash_end"
 
 ///|
+/// Each `client.error` call said, as (source, message).
+fn client_errors(sent : Array[String]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for wire in sent {
+    guard codec::parse_json(wire) is Ok(codec::Json::Object(m)) else { continue }
+    guard collections::ordered_map_get_mapkey(m, "call") is Some(codec::Json::String("client.error")) else { continue }
+    guard collections::ordered_map_get_mapkey(m, "params") is Some(codec::Json::Object(p)) else { continue }
+    let source = match collections::ordered_map_get_mapkey(p, "source") {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
+    let message = match collections::ordered_map_get_mapkey(p, "message") {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
+    out.push((source, message))
+  }
+  out
+}
+
+///|
 fn check_crash_pending(platform : Int, mask : Int, reporting : Int, detail : Int, expected : Array[(String, String)]) -> Unit {
   let t = ui::Tester::new(fn(_) { () }, w=390.0, h=844.0, platform=platform)
   let sent : Array[String] = []
@@ -20,7 +41,7 @@ fn check_crash_pending(platform : Int, mask : Int, reporting : Int, detail : Int
   host_has_reports.v = had_reports
   core::serve_end()
   t.dispose()
-  if reads != reporting || sent.length() != expected.length() || fallback_errors(sent) != expected {
+  if reads != reporting || sent.length() != expected.length() || client_errors(sent) != expected {
     panic("platform=\{platform} mask=\{mask} reads=\{reads} got " + sent.join(" | "))
   }
   for wire in sent {

@@ -1760,8 +1760,6 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
     "settings-connect-hub-hosted" | "settings-connect-hub-codex" => "connect:hub#k1"
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
-    // (实验性功能 where the app carries both cores: sfapp's fixture_open says the host's switch)
-    "settings-experimental-core" | "settings-experimental-core-saved" | "settings-experimental-core-fallback" => "experimental"
     // (the jobs page with jobs waiting for room: their own group first)
     "settings-jobs-queued" => "jobs"
     _ =>

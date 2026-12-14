@@ -138,7 +138,7 @@ case "$PLATFORM" in
     mkdir -p "$WARN"
     SH="$APP_DIR/packages/stillfail_host/native"
     for src in "$SH/stillfail_host_android.c" "$SH/stillfail_host_glue.c"; do
-      "$NDK_CC" -std=c11 -O2 -fPIC -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -I"$REPO_ROOT/client/hermes-host" \
+      "$NDK_CC" -std=c11 -O2 -fPIC -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -I"$REPO_ROOT/pion/client-core/packages/core_abi/native" \
         -I"$APP_DIR/native" -I"$APP_DIR/packages/core/native" -c "$src" -o "$WARN/$(basename "$src" .c).o"
     done
     echo "OK: Android arm64 staticlib $(size_of "$LIB") B; JNI library linked with no undefined symbols:" \

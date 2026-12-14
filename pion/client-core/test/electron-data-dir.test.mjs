@@ -102,7 +102,7 @@ before(() => {
   const { lib: shellLib, extra } = findShellLib();
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
   execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
-  const inc = [`-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
+  const inc = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const cc = (src, out, flags = []) => execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", ...flags, ...inc, "-c", path.join(repoRoot, src), "-o", out], { cwd: repoRoot, stdio: "pipe" });
   const objs = [
     ["pion/base/packages/shell/native/shell_pion.c", []],

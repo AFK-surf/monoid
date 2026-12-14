@@ -106,7 +106,7 @@ Standard is unlocked with an invite code, or by referring 3 friends: each friend
 | Path | Contents |
 | --- | --- |
 | `station/` | Station daemon (agent runtimes, Slack/Feishu/Comma, jobs, files, screens, vault), native parts (`station/native/`), and Docker setup (`station/docker/`) |
-| `client/` | Shared client core (`core-ts/`), its Hermes host (`hermes-host/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
+| `client/` | The web's client core and the reference of the Pion one (`core-ts/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
 | `apps/extension/` | Chrome and Edge extension to send browser pages, links, and selections to a chat ([README](apps/extension/README.md)) |
 | `libs/` | `mesh-transport` (Rust mesh packet transport) |
 | `pion/` | Pion workspaces: the cross-platform app (`app`: Android, iOS, macOS, Windows, Linux, web) and its component library (`ui`), the terminal client (`tui`), the station's reader/builder (`station`), the pure-Pion station (`station-host`, `station-main`, `station-test-harness`), `client-core`, the station CLI (`cli`), the auto-updater (`updater`), scheduling (`sched`), plugins (`plugin_sdk`, `plugin_registry`) and their Wasm interpreter (`wasm_vm`), lock and vault rules (`rules`), `base`, and `tools` |

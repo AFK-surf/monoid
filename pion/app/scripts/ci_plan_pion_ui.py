@@ -196,7 +196,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 def _is_win_specific(p: str) -> bool:
     if p in (".github/win-warm.py", ".github/ensure-win-unzip.sh"):
         return True
-    if p.startswith(("pion/app/", "pion/ui/", "client/hermes-host/")) and "win" in p.lower():
+    if p.startswith(("pion/app/", "pion/ui/")) and "win" in p.lower():
         return True
     return False
 
@@ -298,11 +298,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
             # no UI, host or contract depends on them)
             out["client_core_test"] = True
-        elif p.startswith("client/hermes-host/"):
-            out["ui_check"] = True
-            out["host"] = True
-            out["host_win"] = True
-            out["client_core_contract"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
         elif p == ".github/win-warm.py":

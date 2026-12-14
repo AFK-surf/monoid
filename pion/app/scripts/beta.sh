@@ -83,7 +83,7 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   pion/client-core pion/base pion/rules pion/sched
   pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock
   pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto
-  client/shell client/i18n client/Cargo.toml client/Cargo.lock client/hermes-host/core_api.h client/hermes-host/apple_collate.h client/hermes-host/win_collate.h client/hermes-host/listen_api.h
+  client/shell client/i18n client/Cargo.toml client/Cargo.lock pion/client-core/packages/core_abi/native/core_api.h pion/client-core/packages/core_runtime/native/apple_collate.h pion/client-core/packages/core_runtime/native/win_collate.h pion/client-core/packages/core_abi/native/listen_api.h
   libs/mesh-transport media vendor
   pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
   shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts

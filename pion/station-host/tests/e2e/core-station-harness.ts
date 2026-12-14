@@ -42,7 +42,7 @@ export function buildCore(): string {
   const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { cwd: REPO, stdio: "pipe" });
   const staticLib = path.join(out, "libpion_core_runtime.a");
   run(PIONC, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"]);
-  const host = [`-I${path.join(REPO, "client/hermes-host")}`, `-I${path.join(REPO, "pion/app/native")}`];
+  const host = [`-I${path.join(REPO, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(REPO, "pion/app/native")}`];
   const strict = ["-Wall", "-Wextra", "-Werror"];
   const objs: string[] = [];
   const cc = (src: string, flags: string[]) => {

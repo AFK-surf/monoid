@@ -169,7 +169,7 @@ fn new_worker_root() -> WorkerRoot {
 fn worker_root_opt() -> Option[WorkerRoot] {
   if pion_core_worker_root_has() != 0 {
     // Seed the 1-slot local transfer array with a worker-owned placeholder rather than a top-level
-    // main-thread `let`: in `STILLFAIL_CORE=dual`, a non-immortal main-thread global would be
+    // main-thread `let`: a non-immortal main-thread global would be
     // cross-thread `pion_rc_inc`/`pion_rc_dec`'d by `pion_core_worker_root_read_into`, triggering
     // premature destruction and double-free on the worker thread's slab freelist.
     let slot : Array[WorkerRoot] = [new_worker_root()]

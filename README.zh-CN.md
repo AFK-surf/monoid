@@ -106,7 +106,7 @@ Standard 可用邀请码解锁，或推荐 3 位好友解锁：每位好友通�
 | 路径 | 内容 |
 | --- | --- |
 | `station/` | station 服务（agent runtime、Slack / 飞书 / Comma、任务、文件、屏幕、密钥库）、原生组件（`station/native/`）与 Docker 镜像配置（`station/docker/`） |
-| `client/` | 共享客户端 core（`core-ts/`）及其 Hermes 宿主（`hermes-host/`）、Rust 原生外壳（`shell/`）、浏览器端 iroh（`iroh-wasm/`）与多语言文案（`i18n/`） |
+| `client/` | 网页端客户端 core 及 Pion core 的对照实现（`core-ts/`）、Rust 原生外壳（`shell/`）、浏览器端 iroh（`iroh-wasm/`）与多语言文案（`i18n/`） |
 | `apps/extension/` | Chrome / Edge 浏览器扩展，可将网页、链接和选中文本发送到对话（[README](apps/extension/README.md)） |
 | `libs/` | `mesh-transport`（Rust 编写的 mesh 数据包传输层） |
 | `pion/` | Pion 工作区：跨平台客户端（`app`：Android、iOS、macOS、Windows、Linux、网页）及其组件库（`ui`）、终端客户端（`tui`）、station 读取与索引程序（`station`）、纯 Pion station（`station-host`、`station-main`、`station-test-harness`）、`client-core`、station 命令行（`cli`）、自动更新器（`updater`）、调度（`sched`）、插件（`plugin_sdk`、`plugin_registry`）及其 Wasm 解释器（`wasm_vm`）、安全锁与密钥库规则（`rules`）、`base` 与 `tools` |

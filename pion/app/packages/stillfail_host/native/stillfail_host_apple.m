@@ -6,7 +6,6 @@
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,11 +35,11 @@ const char *stillfail_host_apple_data_dir(void) {
                  inDomains:NSUserDomainMask]
                            .firstObject;
       // `client/core-ts`'s place, as `apps/mbui/src/sfcore/apple_engine.m` `core_data_dir` gave it, for every core
-      // (the Pion core alone, and iOS's `STILLFAIL_CORE_DUAL` both): still.fail's desktop app built as itself
+      // (the Pion core's, as the Hermes core's was): still.fail's desktop app built as itself
       // (Electron's ids) keeps its data where Electron and the Hermes core kept it, any other app under its bundle id,
       // so an installed app's data, sign-in and Keychain items stay where they were. The Pion core takes the Keychain
-      // items and Electron's sealed keys as `apple_core.mm` kept them (`core_secure_apple.m`, `electron_sealed.h`);
-      // an app carrying both cores keeps both cores' files here, its switch's too (`stillfail_host_dual.c`).
+      // items and Electron's sealed keys as the Hermes core's `apple_core.mm` kept them (`core_secure_apple.m`,
+      // `electron_sealed.h`); on iOS that is `<bundle id>/core`.
       NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"mbui";
       NSString *electron = @{@"fail.still.desktop" : @"still.fail", @"fail.still.desktop.beta" : @"youdid.wtf"}[app];
       path = [[support.path stringByAppendingPathComponent:electron ?: app]
@@ -91,54 +90,6 @@ void stillfail_host_apple_init_env(void) {
 #endif
   }
 }
-
-#ifdef STILLFAIL_CORE_DUAL
-// What an app carrying both cores says of itself to its switch (`stillfail_host_dual.c`): this build's number (its
-// CFBundleVersion, mac-app.sh's and ios.sh's MBUI_BUILD), malloc'd, NULL none; and whether the app is active, as the
-// main thread heard it (the watchdog's thread asks, never AppKit or UIKit).
-char *stillfail_host_apple_build(void) {
-  @autoreleasepool {
-    id v = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
-    return [v isKindOfClass:NSString.class] && [v length] > 0 ? strdup([v UTF8String]) : NULL;
-  }
-}
-
-static atomic_int g_apple_front = 0;
-
-int stillfail_host_apple_front(void) { return atomic_load_explicit(&g_apple_front, memory_order_acquire); }
-
-// (on the main thread, as the app attaches, before it is first active)
-void stillfail_host_apple_watch_front(void) {
-  static int watching = 0;
-  if (watching) return;
-  watching = 1;
-  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-#if TARGET_OS_IPHONE
-  NSArray<NSNotificationName> *on = @[ UIApplicationDidBecomeActiveNotification ];
-  NSArray<NSNotificationName> *off = @[ UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification ];
-  UIApplication *app = UIApplication.sharedApplication;
-  if (app != nil && app.applicationState == UIApplicationStateActive) {
-    atomic_store_explicit(&g_apple_front, 1, memory_order_release);
-  }
-#else
-  NSArray<NSNotificationName> *on = @[ NSApplicationDidBecomeActiveNotification ];
-  NSArray<NSNotificationName> *off = @[ NSApplicationDidResignActiveNotification ];
-  if (NSApp != nil && NSApp.isActive) atomic_store_explicit(&g_apple_front, 1, memory_order_release);
-#endif
-  for (NSNotificationName name in on) {
-    [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
-      (void)n;
-      atomic_store_explicit(&g_apple_front, 1, memory_order_release);
-    }];
-  }
-  for (NSNotificationName name in off) {
-    [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
-      (void)n;
-      atomic_store_explicit(&g_apple_front, 0, memory_order_release);
-    }];
-  }
-}
-#endif
 
 #if TARGET_OS_IPHONE
 @interface SFPionAuthAnchor : NSObject <ASWebAuthenticationPresentationContextProviding>

@@ -51,8 +51,8 @@ const PARTS: [RegExp, Part[]][] = [
   [/^shared\//, ["station"]],
   // The station: station/ (src/, assets/, and its native parts; not its tests), and mesh/ in the history before it (the Rust one).
   [/^station\/(src|native|assets)\/|^mesh\//, ["station"]],
-  // still.fail's app in pure Pion (pion/app on pion/ui, its core's host in client/hermes-host), every app's since
-  // apps/mbui went (the web's too). What one platform's own files alone build reaches that platform (iOS is no part
+  // still.fail's app in pure Pion (pion/app on pion/ui, its core's host in client/hermes-host before iOS took the Pion
+  // core alone and it was deleted: kept for the commits from before), every app's since apps/mbui went (the web's too). What one platform's own files alone build reaches that platform (iOS is no part
   // yet), the desktop's own pages (sfdesk) the desktop; the core's host the apps but the web's.
   [/^pion\/app\/ios\/|^client\/hermes-host\/(ios|apple_product)/, []],
   [/^(pion\/app\/android\/|client\/hermes-host\/android_)/, ["android"]],
