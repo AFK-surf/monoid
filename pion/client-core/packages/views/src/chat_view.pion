@@ -563,6 +563,8 @@ pub fn project_chat(
   page_entries : Option[Array[(Int, base_codec::Json)]] = None,
   message_memo : Option[ChatMessages] = None,
   settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
+  // (the sends its station refused whose record is not written yet, by the key the page names them by)
+  refused_keys : Option[Map[String, Bool]] = None,
   newer : Bool = false,
   at : Option[Int] = None,
   at_offset : Option[Double] = None,
@@ -991,12 +993,18 @@ pub fn project_chat(
       _ => ()
     }
 
-    if mine && raw_outbox_items.length() > 0 {
+    let delivered = match message_memo { Some(m) => m.delivered.get(n); None => None }
+    // (one an earlier draw settled whose write was lost, its row still kept: that same send settles again)
+    match delivered {
+      Some(owner) if mine && outbox_by_ck.get(owner).is_some() => confirmed_cks.set(owner, n)
+      _ => ()
+    }
+    // (an entry an earlier send already took, or naming a clientKey of its own, is no other send's by its words)
+    if mine && delivered.is_none() && j_opt_str(raw, "clientKey").is_none() && raw_outbox_items.length() > 0 {
       let key = files_named_key(raw, text)
       match written.get(key) { Some(seqs) => seqs.push(n); None => written.set(key, [n]) }
     }
     // Track confirmed outbox reconciliation by exact `clientKey`.
-    let delivered = match message_memo { Some(m) => m.delivered.get(n); None => None }
     let outgoing_ck : Option[String] = match j_opt_str(raw, "clientKey") {
       Some(ck) => {
         if mine { confirmed_cks.set(ck, n) }
@@ -1183,7 +1191,7 @@ pub fn project_chat(
 
   let outbox_out : Array[base_codec::Json] = []
   if raw_outbox_items.length() > 0 {
-    let settled = settle_outbox(raw_outbox_items, written, confirmed_cks, if raw_entries.length() > 0 { raw_entries[raw_entries.length()-1].0 } else { 0 })
+    let settled = settle_outbox(raw_outbox_items, written, confirmed_cks, if raw_entries.length() > 0 { raw_entries[raw_entries.length()-1].0 } else { 0 }, refused_keys~)
     if settled.changed {
       match settle { Some(f) => match f(station, thread, settled) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => () }
       let ids : Map[Int, String] = Map::new()
