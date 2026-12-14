@@ -552,8 +552,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
           Some(LocalSlackLive(job)) => job.run(w)
-          Some(TelegramShow(job)) => job.run(w)
-          Some(ConnectRefused(job)) => job.run(w)
+          Some(TelegramShow(job)) => job.run(w, stop_tok)
+          Some(ConnectRefused(job)) => job.run(w, stop_tok)
           Some(EmptyWorkspace(j)) => j.run(w)
           Some(JobLogRead(log_path, lines, rid, done)) => {
             let res = read_job_log_tail_ro(log_path, lines)

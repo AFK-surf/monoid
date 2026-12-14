@@ -1127,6 +1127,43 @@ describe("telegram posting", () => {
     });
   });
 
+  it("a stop ends the wait for Telegram's retry_after at once, and the send is never asked again", async () => {
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMessage = () => {
+        tries++;
+        return w.fake.fail(429, "Too Many Requests", { retry_after: 30 }) as unknown as Json;
+      };
+      const sending = w.surface().post(thread, "hi", []);
+      const refused = assert.rejects(() => sending, /Telegram connect stopped; cannot send/);
+      await w.time.begun(1);
+      await w.surface().stop();
+      await refused;
+      assert.equal(tries, 1);
+    });
+  });
+
+  it("an answer that comes after a stop is nothing: no second request, never undeliverable", async () => {
+    for (const late of [() => [400, "Bad Request: can't parse entities: Unexpected end tag"] as const, () => [403, "Forbidden: bot was blocked by the user"] as const, () => [400, "Bad Request: chat not found"] as const]) {
+      await withWorld({}, async (w) => {
+        let release: (v: Json) => void = () => {};
+        w.fake.handlers.sendMessage = () => new Promise<Json>((resolve) => (release = resolve));
+        const sending = w.surface().post(thread, "hi", []);
+        let error: unknown = null;
+        const settled = sending.catch((e) => (error = e));
+        await settle();
+        assert.equal(w.fake.of("sendMessage").length, 1);
+        await w.surface().stop();
+        const [status, description] = late();
+        release(w.fake.fail(status, description) as unknown as Json);
+        await settled;
+        assert.match((error as Error).message, /Telegram connect stopped; cannot send/);
+        assert.equal(w.surface().undeliverable(error), false);
+        assert.equal(w.fake.of("sendMessage").length, 1);
+      });
+    }
+  });
+
   it("downloads a file by its id, refuses one Telegram does not give", async () => {
     await withWorld({}, async (w) => {
       w.fake.files.set("docs/f9", new Uint8Array([7]));

@@ -502,9 +502,9 @@ test "telegram_peer_working: a connect with no token, or no words to say, asks T
   let data = cp_test_dir("telegram-working")
   let none = "{\"connects\":[{\"id\":\"a\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}},{\"id\":\"b\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"telegram\":{\"botToken\":\"1:x\",\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}"
   debug_assert(station_sys::write_file_atomic(data + "/config.json", none.to_bytes(), mode=384), "write config")
-  telegram_peer_working(data, "a", "tg_555", "tg_555", "Working")
-  telegram_peer_working(data, "missing", "tg_555", "tg_555", "Working")
-  telegram_peer_working(data, "b", "tg_555", "tg_555", "")
+  debug_assert(telegram_peer_working_token(data, "a", "tg_555", "tg_555", "Working") is None, "no token: nothing")
+  debug_assert(telegram_peer_working_token(data, "missing", "tg_555", "tg_555", "Working") is None, "no connect: nothing")
+  debug_assert(telegram_peer_working_token(data, "b", "tg_555", "tg_555", "") is None, "no words: nothing")
   debug_assert(telegram_config_of(data, "a").is_none() && telegram_config_of(data, "b").is_some(), "the token is what finds the connect")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

@@ -74,16 +74,16 @@ fn telegram_peer_working_token(data : String, connect_id : String, channel : Str
 }
 
 /// A peer's `working` of a Telegram connect: "typing" once (`host_connects::telegram_working`, best effort).
-fn telegram_peer_working(data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
+fn telegram_peer_working(w : World, stop : host_runtime::CancelToken, data : String, connect_id : String, channel : String, thread_ts : String, status : String) -> Unit {
   match telegram_peer_working_token(data, connect_id, channel, thread_ts, status) {
-    Some(token) => host_connects::telegram_working(token, channel, thread_ts, status)
+    Some(token) => host_connects::telegram_working(w, stop, token, channel, thread_ts, status)
     None => ()
   }
 }
 
 /// A peer's `cardEnded` of a Telegram connect: a question that stopped waiting other than by its buttons, changed to say
 /// why (a button's own answer is said by the live loop, never here). `by` is the person whose message ended it.
-fn telegram_peer_card_ended(w : World, data : String, connect_id : String, channel : String, thread_ts : String, ts : String, text : String, card : base_codec::Json, why : String, by : String, by_ts : String) -> Result[Unit, String] {
+fn telegram_peer_card_ended(w : World, stop : host_runtime::CancelToken, data : String, connect_id : String, channel : String, thread_ts : String, ts : String, text : String, card : base_codec::Json, why : String, by : String, by_ts : String) -> Result[Unit, String] {
   if why == "message" && by_ts.starts_with("cb-") { return Ok(()) }
   let cfg = match telegram_config_of(data, connect_id) {
     Some(c) => c
@@ -91,6 +91,6 @@ fn telegram_peer_card_ended(w : World, data : String, connect_id : String, chann
   }
   let words = host_upkeep::config_lang(w, data)
   let name = if why == "message" && by != "" { host_connects::telegram_known_person(data, connect_id, by).unwrap_or("") } else { "" }
-  host_connects::telegram_card_ended(words, data, connect_id, cfg.telegram_bot_token, channel, thread_ts, ts, text, card, slack_ended_words(sfield(card, "type"), why, name, words))
+  host_connects::telegram_card_ended(w, stop, words, data, connect_id, cfg.telegram_bot_token, channel, thread_ts, ts, text, card, slack_ended_words(sfield(card, "type"), why, name, words))
   Ok(())
 }

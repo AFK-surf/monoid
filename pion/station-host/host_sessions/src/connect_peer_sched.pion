@@ -265,7 +265,7 @@ fn PeerConnectRouteJob::place_among(
   let names : Array[String] = []
   for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
   let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
-  post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+  post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
   self.told(w, false, false)
   self.settle(None, self.drop_of(), None)
 }

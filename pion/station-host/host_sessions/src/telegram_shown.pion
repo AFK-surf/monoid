@@ -24,10 +24,10 @@ struct TelegramShowJob {
   by : String
 }
 
-fn TelegramShowJob::run(self : TelegramShowJob, w : World) -> Unit {
+fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop : host_runtime::CancelToken) -> Unit {
   let cfg = match telegram_config_of(self.data, self.connect_id) { Some(c) => c; None => return }
   if self.ended == "" {
-    host_connects::telegram_working(cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
+    host_connects::telegram_working(w, stop, cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
     return
   }
   let card = match base_codec::json_parse(self.card) { Ok(c) => c; Err(_) => return }
@@ -36,7 +36,7 @@ fn TelegramShowJob::run(self : TelegramShowJob, w : World) -> Unit {
     match host_connects::telegram_known_person(self.data, self.connect_id, self.by) { Some(n) => n; None => "" }
   } else { "" }
   let ended = slack_ended_words(sfield(card, "type"), self.ended, name, words)
-  host_connects::telegram_card_ended(words, self.data, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
+  host_connects::telegram_card_ended(w, stop, words, self.data, self.connect_id, cfg.telegram_bot_token, self.channel, self.thread_ts, self.ts, self.text, card, ended)
 }
 
 /// "typing" in a Telegram thread (best effort, nothing repeated), off the sessions actor.
