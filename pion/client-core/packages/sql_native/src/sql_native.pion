@@ -1,6 +1,6 @@
 // A native app's own SQLite beside the shell: `sql`'s driver (pion/base/packages/sql/src/driver.pion) answering every
-// `sql.*` statement in the process, on the `sqlite3_*` the app's `libstillfail_shell` already carries
-// (pion/station/packages/sqlite_ffi), instead of a JSON ask the Rust shell answers on rusqlite. 1:1 with
+// `sql.*` statement in the process, on the SQLite the app's `libstillfail_shell` already carries (its `sf_sqlite3_*`
+// through pion/station/packages/sqlite_ffi), instead of a JSON ask the Rust shell answers on rusqlite. 1:1 with
 // client/shell/src/sql.rs `Inner::sql` (the databases, their PRAGMAs and waits, `begin`/`end` and every budget, the
 // refusals, the test ceiling, what is counted and measured) and with pion/client-core's sqlite_shell where it answers
 // the same: the same database files, rows, errors and meter, whichever answers.

@@ -36,48 +36,48 @@ uint8_t sf_shell_screen_ack_wait(const void *s, uint64_t c, double t, uint32_t w
 uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t l) { (void)s; (void)c; (void)j; (void)l; return 0; }
 void sf_shell_set_waiting(const void *s, const int64_t *w) { (void)s; (void)w; }
 void sf_free(uint8_t *p, size_t l) { (void)p; (void)l; }
-/* (the bundled SQLite `libstillfail_shell` exports: `sql_native`'s `station_sqlite.c` calls these in the app) */
+/* (the bundled SQLite `libstillfail_shell` exports as `sf_sqlite3_*`: `sql_native`'s `station_sqlite.c` calls these in the app) */
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 typedef struct sqlite3_backup sqlite3_backup;
-int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) { (void)filename; (void)db; (void)flags; (void)vfs; return 1; }
-int sqlite3_close_v2(sqlite3 *db) { (void)db; return 1; }
-int sqlite3_busy_timeout(sqlite3 *db, int ms) { (void)db; (void)ms; return 1; }
-int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg) { (void)db; (void)sql; (void)callback; (void)arg; (void)errmsg; return 1; }
-const char *sqlite3_errmsg(sqlite3 *db) { (void)db; return NULL; }
-int sqlite3_errcode(sqlite3 *db) { (void)db; return 1; }
-const char *sqlite3_errstr(int rc) { (void)rc; return NULL; }
-int sqlite3_changes(sqlite3 *db) { (void)db; return 1; }
-int64_t sqlite3_total_changes64(sqlite3 *db) { (void)db; return 1; }
-int sqlite3_get_autocommit(sqlite3 *db) { (void)db; return 1; }
-int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLog, int *pnCkpt) { (void)db; (void)zDb; (void)eMode; (void)pnLog; (void)pnCkpt; return 1; }
-sqlite3_backup *sqlite3_backup_init(sqlite3 *dst, const char *dst_name, sqlite3 *src, const char *src_name) { (void)dst; (void)dst_name; (void)src; (void)src_name; return NULL; }
-int sqlite3_backup_step(sqlite3_backup *b, int pages) { (void)b; (void)pages; return 1; }
-int sqlite3_backup_finish(sqlite3_backup *b) { (void)b; return 1; }
-int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail) { (void)db; (void)sql; (void)bytes; (void)stmt; (void)tail; return 1; }
-int sqlite3_finalize(sqlite3_stmt *stmt) { (void)stmt; return 1; }
-int sqlite3_reset(sqlite3_stmt *stmt) { (void)stmt; return 1; }
-int sqlite3_clear_bindings(sqlite3_stmt *stmt) { (void)stmt; return 1; }
-int sqlite3_step(sqlite3_stmt *stmt) { (void)stmt; return 1; }
-int sqlite3_stmt_readonly(sqlite3_stmt *stmt) { (void)stmt; return 1; }
-int sqlite3_stmt_status(sqlite3_stmt *stmt, int op, int resetFlg) { (void)stmt; (void)op; (void)resetFlg; return 1; }
-void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) { (void)db; (void)n; (void)cb; (void)arg; }
-int sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg) { (void)db; (void)cb; (void)arg; return 1; }
-int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) { (void)db; (void)op; (void)cur; (void)hiwtr; (void)resetFlg; return 1; }
-int sqlite3_bind_parameter_count(sqlite3_stmt *stmt) { (void)stmt; return 1; }
-int sqlite3_bind_null(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
-int sqlite3_bind_int64(sqlite3_stmt *stmt, int i, int64_t v) { (void)stmt; (void)i; (void)v; return 1; }
-int sqlite3_bind_double(sqlite3_stmt *stmt, int i, double v) { (void)stmt; (void)i; (void)v; return 1; }
-int sqlite3_bind_text(sqlite3_stmt *stmt, int i, const char *v, int n, void (*destructor)(void *)) { (void)stmt; (void)i; (void)v; (void)n; (void)destructor; return 1; }
-int sqlite3_bind_blob(sqlite3_stmt *stmt, int i, const void *v, int n, void (*destructor)(void *)) { (void)stmt; (void)i; (void)v; (void)n; (void)destructor; return 1; }
-int sqlite3_column_count(sqlite3_stmt *stmt) { (void)stmt; return 1; }
-const char *sqlite3_column_name(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
-int sqlite3_column_type(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
-int64_t sqlite3_column_int64(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
-double sqlite3_column_double(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
-const unsigned char *sqlite3_column_text(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
-const void *sqlite3_column_blob(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
-int sqlite3_column_bytes(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
+int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) { (void)filename; (void)db; (void)flags; (void)vfs; return 1; }
+int sf_sqlite3_close_v2(sqlite3 *db) { (void)db; return 1; }
+int sf_sqlite3_busy_timeout(sqlite3 *db, int ms) { (void)db; (void)ms; return 1; }
+int sf_sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg) { (void)db; (void)sql; (void)callback; (void)arg; (void)errmsg; return 1; }
+const char *sf_sqlite3_errmsg(sqlite3 *db) { (void)db; return NULL; }
+int sf_sqlite3_errcode(sqlite3 *db) { (void)db; return 1; }
+const char *sf_sqlite3_errstr(int rc) { (void)rc; return NULL; }
+int sf_sqlite3_changes(sqlite3 *db) { (void)db; return 1; }
+int64_t sf_sqlite3_total_changes64(sqlite3 *db) { (void)db; return 1; }
+int sf_sqlite3_get_autocommit(sqlite3 *db) { (void)db; return 1; }
+int sf_sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLog, int *pnCkpt) { (void)db; (void)zDb; (void)eMode; (void)pnLog; (void)pnCkpt; return 1; }
+sqlite3_backup *sf_sqlite3_backup_init(sqlite3 *dst, const char *dst_name, sqlite3 *src, const char *src_name) { (void)dst; (void)dst_name; (void)src; (void)src_name; return NULL; }
+int sf_sqlite3_backup_step(sqlite3_backup *b, int pages) { (void)b; (void)pages; return 1; }
+int sf_sqlite3_backup_finish(sqlite3_backup *b) { (void)b; return 1; }
+int sf_sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail) { (void)db; (void)sql; (void)bytes; (void)stmt; (void)tail; return 1; }
+int sf_sqlite3_finalize(sqlite3_stmt *stmt) { (void)stmt; return 1; }
+int sf_sqlite3_reset(sqlite3_stmt *stmt) { (void)stmt; return 1; }
+int sf_sqlite3_clear_bindings(sqlite3_stmt *stmt) { (void)stmt; return 1; }
+int sf_sqlite3_step(sqlite3_stmt *stmt) { (void)stmt; return 1; }
+int sf_sqlite3_stmt_readonly(sqlite3_stmt *stmt) { (void)stmt; return 1; }
+int sf_sqlite3_stmt_status(sqlite3_stmt *stmt, int op, int resetFlg) { (void)stmt; (void)op; (void)resetFlg; return 1; }
+void sf_sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) { (void)db; (void)n; (void)cb; (void)arg; }
+int sf_sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg) { (void)db; (void)cb; (void)arg; return 1; }
+int sf_sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) { (void)db; (void)op; (void)cur; (void)hiwtr; (void)resetFlg; return 1; }
+int sf_sqlite3_bind_parameter_count(sqlite3_stmt *stmt) { (void)stmt; return 1; }
+int sf_sqlite3_bind_null(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
+int sf_sqlite3_bind_int64(sqlite3_stmt *stmt, int i, int64_t v) { (void)stmt; (void)i; (void)v; return 1; }
+int sf_sqlite3_bind_double(sqlite3_stmt *stmt, int i, double v) { (void)stmt; (void)i; (void)v; return 1; }
+int sf_sqlite3_bind_text(sqlite3_stmt *stmt, int i, const char *v, int n, void (*destructor)(void *)) { (void)stmt; (void)i; (void)v; (void)n; (void)destructor; return 1; }
+int sf_sqlite3_bind_blob(sqlite3_stmt *stmt, int i, const void *v, int n, void (*destructor)(void *)) { (void)stmt; (void)i; (void)v; (void)n; (void)destructor; return 1; }
+int sf_sqlite3_column_count(sqlite3_stmt *stmt) { (void)stmt; return 1; }
+const char *sf_sqlite3_column_name(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
+int sf_sqlite3_column_type(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
+int64_t sf_sqlite3_column_int64(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
+double sf_sqlite3_column_double(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
+const unsigned char *sf_sqlite3_column_text(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
+const void *sf_sqlite3_column_blob(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return NULL; }
+int sf_sqlite3_column_bytes(sqlite3_stmt *stmt, int i) { (void)stmt; (void)i; return 1; }
 STUB
 }
 
