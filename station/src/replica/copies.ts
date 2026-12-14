@@ -823,11 +823,15 @@ export class Copies {
   }
 
   /// The transcripts told of as gathered: the sessions changed alone, or a whole sweep where none was this run, it is
-  /// `FULL_TRANSCRIPT_SWEEP_MS` since the last, what places want changed, or no session says what to look at.
+  /// `FULL_TRANSCRIPT_SWEEP_MS` since the last, what places want changed, or no session says what to look at. While a
+  /// whole sweep goes on over passes only the sessions changed are told (the export looks at them once it ends): a whole
+  /// one told then would start the next sweep after it, whose own length tells another, for ever.
   #transcriptsDue(): void {
     this.#wantTranscripts = false;
     const now = this.#d.fibers.now();
-    if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt < 0 || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
+    if (this.#sweeping && !this.#wholeTranscripts) {
+      if (this.#transcriptSessions.size > 0) (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
+    } else if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt < 0 || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
       this.#told.transcripts = true;
     } else {
       (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
@@ -902,7 +906,8 @@ export class Copies {
         }
         if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
         this.#passed = passed;
-        if (told.transcripts === true) this.#sweeping = true;
+        // (the run's first pass sweeps whole unasked where the transcripts are wanted: a sweep too)
+        if (told.transcripts === true || (this.#fullTranscriptsAt < 0 && told.noTranscripts !== true)) this.#sweeping = true;
         if (!passed.more && this.#sweeping) {
           this.#sweeping = false;
           this.#fullTranscriptsAt = this.#d.fibers.now();

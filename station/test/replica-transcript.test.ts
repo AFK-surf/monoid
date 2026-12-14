@@ -1375,6 +1375,115 @@ test("Copies tells a whole transcript sweep first, the sessions changed alone af
   assert.equal(last().transcriptSessions, undefined);
 });
 
+/// Copies whose export answers each pass only as the test says (`answer`), more to come or not: what each pass was told.
+function heldCopies(tag: string, clock: ReturnType<typeof testClock>, s3: NormalizedS3Target[]) {
+  const fibers = new Fibers(`copies-${tag}`, clock);
+  closing.push(async () => fibers.close());
+  const told: Told[] = [];
+  const waiting: ((more: boolean) => void)[] = [];
+  const called: (() => void)[] = [];
+  const runner = {
+    places: async () => {},
+    pass: (t: Told) =>
+      new Promise<{ heads: {}; more: boolean; wrote: number; read: number; empty: boolean }>((resolve) => {
+        told.push(structuredClone(t));
+        waiting.push((more) => resolve({ heads: {}, more, wrote: 0, read: 0, empty: false }));
+        called.shift()?.();
+      }),
+    newGenerations: async () => {},
+    sources: async () => ({}),
+    close: async () => {},
+  };
+  const copies = new Copies({
+    data: dataDir(tag),
+    here: () => sid("a"),
+    places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+    roster: () => [{ id: sid("a"), name: "a" }],
+    ask: async () => { throw new Error("offline"); },
+    runner,
+    fibers,
+    changed: () => {},
+    restart: async () => null,
+    backup: () => ({ mode: "manual", stations: [], acceptOthers: true, s3 }),
+  });
+  closing.push(async () => {
+    while (waiting.length > 0) waiting.shift()!(false);
+    await copies.close();
+  });
+  /// The pass under way answered; resolves once the next one is asked (`next`) or at once.
+  const answer = async (more: boolean, next = more) => {
+    const asked = next ? new Promise<void>((r) => called.push(r)) : Promise.resolve();
+    waiting.shift()!(more);
+    await asked;
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  /// The first pass asked, once the clock reaches it.
+  const asked = async (ms: number) => {
+    const n = told.length;
+    await clock.move(ms);
+    assert.equal(told.length, n + 1, "a pass asked");
+  };
+  return { copies, told, answer, asked, last: () => told[told.length - 1]! };
+}
+
+test("Copies tell no whole sweep while one goes on over passes: the run's first, and every 30 minutes' (W22)", async () => {
+  const clock = testClock();
+  const target = new MockS3Server().target({ endpoint: "http://127.0.0.1:9" });
+  const { copies, told, answer, asked, last } = heldCopies("tr-w22", clock, [target]);
+  // The run's first pass: the export sweeps whole unasked, more to come.
+  copies.told({ type: "session", key: "chat:a" });
+  await asked(1_000);
+  assert.equal(last().transcripts, undefined);
+  assert.equal(last().noTranscripts, false);
+  await answer(true);
+  // 30 s into it the session changed is told alone, never a whole sweep after this one.
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(true);
+  assert.equal(last().transcripts, undefined, "30 s into the first sweep: no whole one");
+  assert.deepEqual(last().transcriptSessions, ["chat:a"]);
+  copies.told({ type: "session", key: "chat:b" });
+  await clock.move(TRANSCRIPT_GATHER_MS);
+  await answer(true);
+  assert.equal(last().transcripts, undefined, "a minute in: no whole one");
+  assert.deepEqual(last().transcriptSessions, ["chat:b"]);
+  // It ends: the sessions changed after it are told alone (its end kept).
+  await answer(false);
+  copies.told({ type: "session", key: "chat:c" });
+  await asked(1_000);
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(false, true);
+  assert.equal(last().transcripts, undefined);
+  assert.deepEqual(last().transcriptSessions, ["chat:c"]);
+  await answer(false);
+  assert.equal(told.filter((t) => t.transcripts === true).length, 0, "no whole sweep told");
+
+  // 30 minutes on: whole, over passes, the sessions changed meanwhile told alone every 30 s.
+  await clock.move(FULL_TRANSCRIPT_SWEEP_MS);
+  copies.told({ type: "session", key: "chat:d" });
+  await asked(1_000);
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(false, true);
+  assert.equal(last().transcripts, true, "every 30 minutes: whole");
+  await answer(true);
+  for (let i = 0; i < 4; i++) {
+    copies.told({ type: "session", key: `chat:s${i}` });
+    await clock.move(TRANSCRIPT_GATHER_MS);
+    await answer(true);
+    assert.equal(last().transcripts, undefined, `mid-sweep ${i}: no whole one`);
+    assert.deepEqual(last().transcriptSessions, [`chat:s${i}`]);
+  }
+  await answer(false);
+  assert.equal(told.filter((t) => t.transcripts === true).length, 1, "one whole sweep for its 30 minutes");
+  // Its end kept: a session changed after it is told alone.
+  copies.told({ type: "session", key: "chat:e" });
+  await asked(1_000);
+  await clock.move(TRANSCRIPT_GATHER_MS - 1_000);
+  await answer(false, true);
+  assert.equal(last().transcripts, undefined);
+  assert.deepEqual(last().transcriptSessions, ["chat:e"]);
+  await answer(false);
+});
+
 async function makeMbExportHelper(
   db: string,
   replica: string,

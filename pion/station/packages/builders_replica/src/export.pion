@@ -295,6 +295,11 @@ pub struct Exporter {
   // it is over (what they wrote may lie behind its cursor), never a second sweep.
   mut pending_tr : Array[String]
   mut pending_tr_set : Map[String, Bool]
+  // The workspace a sweep was cut short in (by its budget, or its `tr_del`s), with what its sessions were found to have:
+  // the passes going on with it begin at its cursor, without finding every session's transcripts again. One at most.
+  mut sweep_ws_cache : Option[(String, WsTrState)]
+  // Where a look at the sessions told (`export_transcript_sessions`) was cut short by its budget.
+  mut tr_sessions_resume : Option[TrSessionsResume]
   mut seen_head : Map[String, (String, Double)]
   mut seen_head_keys : Array[String]
   mut head_cache : Map[String, (String, Int64, Bool, js_json::JValue)]
@@ -412,6 +417,8 @@ pub fn Exporter::new(
     transcript_resweep: false,
     pending_tr: [],
     pending_tr_set: Map::new(),
+    sweep_ws_cache: None,
+    tr_sessions_resume: None,
     seen_head: Map::new(),
     seen_head_keys: [],
     head_cache: Map::new(),
@@ -463,6 +470,9 @@ pub fn Exporter::new(
 
 pub fn Exporter::set_test_faults(self : Exporter, faults : Option[TestFaults]) -> Unit {
   self.test_faults = faults
+  // (what was found under other faults is found again)
+  self.sweep_ws_cache = None
+  self.tr_sessions_resume = None
 }
 
 /// The busy timeout of the exporter's `export.db` connection, as SQLite says it.
@@ -560,6 +570,8 @@ fn Exporter::forget_sweep(self : Exporter) -> Unit {
 }
 
 fn Exporter::end_sweep(self : Exporter) -> Unit {
+  self.sweep_ws_cache = None
+  self.tr_sessions_resume = None
   self.transcript_cursor = Map::new()
   self.transcript_cursor_keys = []
   self.transcript_scan_done = Map::new()
@@ -1047,6 +1059,8 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
   let _ = self.transcript_cursor.remove(ws)
   let _ = self.transcript_scan_done.remove(ws)
   let _ = self.transcript_ws_done.remove(ws)
+  self.sweep_ws_cache = None
+  self.tr_sessions_resume = None
   if dropped > 0 {
     self.transcripts_pending = true
     self.forget_refs()
@@ -3040,16 +3054,13 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     if more {
       self.transcripts_pending = true
     } else {
-      if !loaded_transcript_sessions && !self.no_transcripts {
-        match self.transcript_sessions(sess_rows, run_rows) {
-          Ok(()) => ()
-          Err(e) => return Err(e)
-        }
-      }
+      // (read once a workspace not found before asks for them: a sweep going on in the one it was cut short in reads
+      // none of them)
+      let load_sessions = !loaded_transcript_sessions && !self.no_transcripts
       // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
       let tr_sess : Array[TrSession] = if self.no_transcripts { [] } else { sess_rows }
       let tr_runs : Map[String, Array[TrRun]] = if self.no_transcripts { Map::new() } else { run_rows }
-      let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, home, say, say_kept) {
+      let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, load_sessions, home, say, say_kept) {
         Ok(b) => b
         Err(e) => return Err(e)
       }
@@ -3070,9 +3081,14 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   }
   // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
   let told_tr = strings_of(jval_get(told, "transcriptSessions"))
+  if told_tr.length() > 0 {
+    // (a session told again may have written behind where a look cut short stopped, or in a workspace it finished)
+    self.tr_sessions_resume = None
+  }
   if self.no_transcripts {
     self.pending_tr = []
     self.pending_tr_set = Map::new()
+    self.tr_sessions_resume = None
   } else if scan_transcripts {
     if swept_before {
       self.add_pending_tr(told_tr)
@@ -4241,8 +4257,12 @@ fn Exporter::export_transcript_sessions(
   }
   if older {
     self.transcripts_pending = true
+    self.tr_sessions_resume = None
     return Ok(true)
   }
+  // (taken once: kept again only where this look is cut short too)
+  let resume = self.tr_sessions_resume
+  self.tr_sessions_resume = None
   sort_strings_utf16(rowids)
   let in_out : Map[String, Bool] = Map::new()
   for i in 0..<out_keys.length() {
@@ -4287,35 +4307,58 @@ fn Exporter::export_transcript_sessions(
   let mut done_files = 0
   let mut done_bytes = 0
   let mut truncated = false
+  // The workspaces finished by the look a pass before cut short, those after it gone on with where it stopped.
+  let done_ws : Map[String, Bool] = match resume {
+    Some(r) => r.done_ws
+    None => Map::new()
+  }
   for wi in 0..<ws_order.length() {
     if truncated {
       break
     }
     let ws = ws_order[wi]
+    if map_has(done_ws, ws) {
+      continue
+    }
     let ws_sessions = match sess_by_ws.get(ws) {
       Some(xs) => xs
       None => continue
     }
-    let ws_st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
-    let walked : Map[String, Bool] = Map::new()
-    let agy : Array[(String, String)] = []
-    for si in 0..<ws_sessions.length() {
-      match self.find_session_transcripts(ws_sessions[si], run_rows, finder, ws_st, walked, agy_dir_cache, discovered_lstat) {
-        Ok(xs) => {
-          for xi in 0..<xs.length() {
-            agy.push(xs[xi])
+    // As the look before found them where it stopped in this workspace, and from where it stopped: its sessions'
+    // directories (an AGY brain of thousands of files) are not walked again each pass.
+    let resumed : Option[TrSessionsResume] = match resume {
+      Some(r) => if r.ws == ws { Some(r) } else { None }
+      None => None
+    }
+    let (ws_st, agy, start) = match resumed {
+      Some(r) => (r.ws_st, r.agy, sorted_at(r.ws_st.found_keys, r.cursor))
+      None => {
+        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
+        let walked : Map[String, Bool] = Map::new()
+        let found_agy : Array[(String, String)] = []
+        for si in 0..<ws_sessions.length() {
+          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, agy_dir_cache, discovered_lstat) {
+            Ok(xs) => {
+              for xi in 0..<xs.length() {
+                found_agy.push(xs[xi])
+              }
+            }
+            Err(e) => return Err(e)
           }
         }
-        Err(e) => return Err(e)
+        sort_strings_utf16(st.found_keys)
+        (st, found_agy, 0)
       }
     }
     let paths = ws_st.found_keys
-    sort_strings_utf16(paths)
-    // The rows of those paths, and of the `.db-wal`s not found beside their databases, read by path.
-    let asked : Array[String] = paths.copy()
+    // The rows of those paths not looked at before, and of the `.db-wal`s (each found or not), read by path.
+    let asked : Array[String] = []
+    for pi in start..<paths.length() {
+      asked.push(paths[pi])
+    }
     for ai in 0..<agy.length() {
       let (_, wal) = agy[ai]
-      if !ws_st.found.contains(wal) {
+      if !ws_st.found.contains(wal) || sorted_at(paths, wal) < start {
         asked.push(wal)
       }
     }
@@ -4339,7 +4382,7 @@ fn Exporter::export_transcript_sessions(
     }
     let active : Map[String, Bool] = Map::new()
     let pending_tf : Array[Array[base_codec::Json]] = []
-    for pi in 0..<paths.length() {
+    for pi in start..<paths.length() {
       let path = paths[pi]
       let looked = match discovered_lstat.get(path) {
         Some(st) => {
@@ -4382,6 +4425,7 @@ fn Exporter::export_transcript_sessions(
       }
       if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes) {
         truncated = true
+        self.tr_sessions_resume = Some(TrSessionsResume::{ done_ws, ws, ws_st, agy, cursor: path })
         break
       }
       match self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say) {
@@ -4436,6 +4480,9 @@ fn Exporter::export_transcript_sessions(
     if deleted_in_ws {
       let _ = self.tf_cache.remove(ws)
       let _ = self.manifest_cache.remove(ws)
+    }
+    if !truncated {
+      done_ws.set(ws, true)
     }
   }
   self.looks = self.looks + finder.asked()
@@ -4658,11 +4705,26 @@ struct WsTrState {
   unreadable_paths : Map[String, Bool]
 }
 
+/// Where a look at the sessions told was cut short (`export_transcript_sessions`): the workspaces it finished, and the
+/// one it stopped in as then found (`found_keys` sorted), with its AGY databases and where it stopped.
+struct TrSessionsResume {
+  done_ws : Map[String, Bool]
+  ws : String
+  ws_st : WsTrState
+  agy : Array[(String, String)]
+  cursor : String
+}
+
+/// A whole sweep's pass: each workspace not done this sweep, its sessions' transcripts found (or, for the one a pass
+/// before was cut short in, taken as then found: `sweep_ws_cache`), scanned from its cursor within the pass's budget,
+/// the rows of files no longer there let go of once its scan is through. `load_sessions`: `sess_rows` and `run_rows`
+/// are read here, only once a workspace's sessions are needed. True when there is more.
 fn Exporter::export_transcripts(
   self : Exporter,
   out_keys : Array[String],
   sess_rows : Array[TrSession],
   run_rows : Map[String, Array[TrRun]],
+  load_sessions : Bool,
   home : String,
   say : (String, js_json::JValue) -> Unit,
   say_kept : (String, js_json::JValue) -> Unit,
@@ -4688,29 +4750,38 @@ fn Exporter::export_transcripts(
   let finder = locate::Finder::new(self.files.client, self.files.sep, cache_dirs=true)
   finder.enable_failed_dir_tracking(finder_readdir_err)
 
-  let by_ws : Map[String, WsTrState] = Map::new()
+  let in_out : Map[String, Bool] = Map::new()
   for i in 0..<out_keys.length() {
-    by_ws.set(
-      out_keys[i],
-      WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() },
-    )
+    in_out.set(out_keys[i], true)
   }
-
-  // The brains walked in each workspace: sessions of one workspace sharing a brain walk it once.
-  let walked_brains : Map[String, Map[String, Bool]] = Map::new()
   // Each workspace's sessions, in the order read: looked through only as the scan below comes to the workspace, so a
-  // pass its budget ends early walks no directory of the workspaces after.
+  // pass its budget ends early walks no directory of the workspaces after. Read (`load_sessions`) and grouped only as
+  // the first workspace not taken from `sweep_ws_cache` needs them.
   let sess_by_ws : Map[String, Array[TrSession]] = Map::new()
-  for si in 0..<sess_rows.length() {
-    let sess = sess_rows[si]
-    let ws = sess.ws.unwrap_or(home)
-    if !by_ws.contains(ws) || map_has(self.transcript_ws_done, ws) {
-      continue
+  let mut sessions_ready = false
+  let ready_sessions = fn() -> Result[Unit, String] {
+    if sessions_ready {
+      return Ok(())
     }
-    match sess_by_ws.get(ws) {
-      Some(xs) => xs.push(sess)
-      None => sess_by_ws.set(ws, [sess])
+    sessions_ready = true
+    if load_sessions {
+      match self.transcript_sessions(sess_rows, run_rows) {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
     }
+    for si in 0..<sess_rows.length() {
+      let sess = sess_rows[si]
+      let ws = sess.ws.unwrap_or(home)
+      if !map_has(in_out, ws) || map_has(self.transcript_ws_done, ws) {
+        continue
+      }
+      match sess_by_ws.get(ws) {
+        Some(xs) => xs.push(sess)
+        None => sess_by_ws.set(ws, [sess])
+      }
+    }
+    Ok(())
   }
   // Each AGY `conversations`/`annotations` directory's names, read once a pass (`Err`: it could not be read): a session's
   // database, its `.db-wal` and its annotation are found only where named, instead of looking for each by itself.
@@ -4760,41 +4831,54 @@ fn Exporter::export_transcripts(
     if map_has(self.transcript_ws_done, ws) {
       continue
     }
-    let ws_st = match by_ws.get(ws) {
+    // As a pass before found them, where it was cut short in this workspace: `found_keys` sorted then. Files made since
+    // are found by the next sweep, or sooner where their session is told (`transcriptSessions`, after this one).
+    let cached : Option[WsTrState] = match self.sweep_ws_cache {
+      Some((cws, cst)) => if cws == ws { Some(cst) } else { None }
+      None => None
+    }
+    let from_cache = cached.is_some()
+    let ws_st = match cached {
       Some(st) => st
-      None => continue
-    }
-    let ws_sessions = match sess_by_ws.get(ws) {
-      Some(xs) => xs
-      None => []
-    }
-    let walked = match walked_brains.get(ws) {
-      Some(w) => w
       None => {
-        let w : Map[String, Bool] = Map::new()
-        walked_brains.set(ws, w)
-        w
+        match ready_sessions() {
+          Ok(()) => ()
+          Err(e) => return Err(e)
+        }
+        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
+        let ws_sessions = match sess_by_ws.get(ws) {
+          Some(xs) => xs
+          None => []
+        }
+        // (sessions of one workspace sharing a brain walk it once)
+        let walked : Map[String, Bool] = Map::new()
+        for si in 0..<ws_sessions.length() {
+          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, agy_dir_cache, discovered_lstat) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        match finder_over() {
+          Ok(()) => ()
+          Err(e) => return Err(e)
+        }
+        sort_strings_utf16(st.found_keys)
+        st
       }
-    }
-    for si in 0..<ws_sessions.length() {
-      match self.find_session_transcripts(ws_sessions[si], run_rows, finder, ws_st, walked, agy_dir_cache, discovered_lstat) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    match finder_over() {
-      Ok(()) => ()
-      Err(e) => return Err(e)
     }
     let paths = ws_st.found_keys
-    sort_strings_utf16(paths)
-    // Batch-load `transcript_files` for this workspace once instead of querying per path.
+    // Batch-load `transcript_files` for this workspace once instead of querying per path; the pruned brain caches'
+    // apart, the only rows a pass cut short in it may let go of.
     let existing_by_path : Map[String, (Option[String], Double, Double)] = Map::new()
     let old_paths : Array[String] = []
+    let pruned_old : Array[String] = []
     match self.state.each_row("SELECT path, room, size, mtime FROM transcript_files WHERE ws = ?", [base_codec::json_str(ws)], fn(c : sql_db::RowCursor) -> Unit {
       let p = c.str(0)
       existing_by_path.set(p, (cursor_text(c, 1), cursor_num(c, 2), cursor_num(c, 3)))
       old_paths.push(p)
+      if self.files.is_pruned_brain_path(self.data_dir, p) {
+        pruned_old.push(p)
+      }
     }) {
       Ok(()) => ()
       Err(e) => return Err(e.message)
@@ -4802,26 +4886,26 @@ fn Exporter::export_transcripts(
     let active : Map[String, Bool] = Map::new()
     let mut ws_truncated = false
     let scan_done = map_has(self.transcript_scan_done, ws)
-    let cursor = self.transcript_cursor.get(ws)
-    // Paths scanned earlier in this sweep with a row: looked at after the loop, and only where it matters (below).
-    let deferred_behind : Array[String] = []
+    // Paths before `start` were scanned earlier in this sweep: kept as active without reading them again until the
+    // next sweep, if still files. Only a row's path can be among those to delete, so only it is looked at, and only
+    // after the loop where it matters (below).
+    let start = if scan_done {
+      paths.length()
+    } else {
+      match self.transcript_cursor.get(ws) {
+        Some(c) => sorted_at(paths, c)
+        None => 0
+      }
+    }
+    if !from_cache {
+      for pi in 0..<start {
+        let _ = discovered_lstat.remove(paths[pi])
+      }
+    }
     // The rows this workspace's scan writes, a statement a hundred, written as it ends (each path once: `paths` is a set).
     let pending_tf : Array[Array[base_codec::Json]] = []
-    for pi in 0..<paths.length() {
+    for pi in start..<paths.length() {
       let path = paths[pi]
-      // Already scanned earlier in this sweep: kept as active without reading it again until the next sweep, if it is
-      // still a file. Only a row's path can be among those to delete, so only it is looked at, and only after the loop.
-      let behind_cursor = match cursor {
-        Some(c) => utf16_compare(path, c) < 0
-        None => false
-      }
-      if scan_done || behind_cursor {
-        let _ = discovered_lstat.remove(path)
-        if existing_by_path.contains(path) {
-          deferred_behind.push(path)
-        }
-        continue
-      }
       let looked = match discovered_lstat.get(path) {
         Some(st) => {
           let _ = discovered_lstat.remove(path)
@@ -4890,61 +4974,84 @@ fn Exporter::export_transcripts(
       Ok(()) => ()
       Err(e) => return Err(e)
     }
-    // A row's path behind the cursor counts as seen while it is a file. A pass cut short in this workspace deletes only
-    // pruned brain caches, so it looks at those alone.
-    for di in 0..<deferred_behind.length() {
-      let path = deferred_behind[di]
-      if ws_truncated && !self.files.is_pruned_brain_path(self.data_dir, path) {
-        continue
-      }
+    // A row's path behind the cursor counts as seen while it is a file (what an earlier pass found unreadable, read
+    // now, is no longer). A pass cut short in this workspace deletes only pruned brain caches, so it looks at those
+    // alone, and at nothing where no row is one.
+    let behind = fn(path : String) -> Unit {
       match self.lstat_checked(path) {
-        Ok(Some(("file", _, _, _))) => active.set(path, true)
-        Ok(_) => ()
+        Ok(Some(("file", _, _, _))) => {
+          active.set(path, true)
+          if from_cache {
+            let _ = ws_st.unreadable_paths.remove(path)
+          }
+        }
+        Ok(_) => if from_cache {
+          let _ = ws_st.unreadable_paths.remove(path)
+        }
         Err(_) => ws_st.unreadable_paths.set(path, true)
       }
     }
-    // The rows of files not seen this pass, in order: the only ones looked at below.
-    let gone_paths : Array[String] = []
-    for ri in 0..<old_paths.length() {
-      if !map_has(active, old_paths[ri]) {
-        gone_paths.push(old_paths[ri])
-      }
-    }
-    sort_strings_utf16(gone_paths)
+    let mut deletes_cut = false
     if ws_truncated {
-      // Drain pruned brain derived caches even when the sweep is cut short by pass budget.
-      let mut deleted_in_ws = false
-      for ri in 0..<gone_paths.length() {
-        let old_path = gone_paths[ri]
-        if !self.files.is_pruned_brain_path(self.data_dir, old_path) {
-          continue
+      if pruned_old.length() > 0 {
+        for di in 0..<start {
+          let path = paths[di]
+          if existing_by_path.contains(path) && self.files.is_pruned_brain_path(self.data_dir, path) {
+            behind(path)
+          }
         }
-        if done_deletes >= self.transcript_pass_deletes {
-          break
+        // The rows of pruned brain caches not seen this pass, in order.
+        let gone_paths : Array[String] = []
+        for ri in 0..<pruned_old.length() {
+          if !map_has(active, pruned_old[ri]) {
+            gone_paths.push(pruned_old[ri])
+          }
         }
-        let gone_chunks = match self.row_chunks(ws, old_path) {
-          Ok(cs) => cs
-          Err(e) => return Err(e)
+        sort_strings_utf16(gone_paths)
+        // Drain pruned brain derived caches even when the sweep is cut short by pass budget.
+        let mut deleted_in_ws = false
+        for ri in 0..<gone_paths.length() {
+          let old_path = gone_paths[ri]
+          if done_deletes >= self.transcript_pass_deletes {
+            break
+          }
+          let gone_chunks = match self.row_chunks(ws, old_path) {
+            Ok(cs) => cs
+            Err(e) => return Err(e)
+          }
+          match self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(old_path)]) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          self.row_chunks_now(ws, gone_chunks, [])
+          deleted_in_ws = true
+          say(ws, jval_obj([("tr_del", jval_str(old_path))]))
+          done_deletes = done_deletes + 1
         }
-        match self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(old_path)]) {
-          Ok(_) => ()
-          Err(e) => return Err(e.message)
+        if deleted_in_ws {
+          let _ = self.tf_cache.remove(ws)
+          let _ = self.manifest_cache.remove(ws)
         }
-        self.row_chunks_now(ws, gone_chunks, [])
-        deleted_in_ws = true
-        say(ws, jval_obj([("tr_del", jval_str(old_path))]))
-        done_deletes = done_deletes + 1
-      }
-      if deleted_in_ws {
-        let _ = self.tf_cache.remove(ws)
-        let _ = self.manifest_cache.remove(ws)
       }
     } else {
+      for di in 0..<start {
+        let path = paths[di]
+        if existing_by_path.contains(path) {
+          behind(path)
+        }
+      }
+      // The rows of files not seen this pass, in order: the only ones looked at below.
+      let gone_paths : Array[String] = []
+      for ri in 0..<old_paths.length() {
+        if !map_has(active, old_paths[ri]) {
+          gone_paths.push(old_paths[ri])
+        }
+      }
+      sort_strings_utf16(gone_paths)
       let _ = self.transcript_cursor.remove(ws)
       self.transcript_scan_done.set(ws, true)
       self.transcript_scan_done_keys.push(ws)
       let mut deleted_in_ws = false
-      let mut deletes_cut = false
       for ri in 0..<gone_paths.length() {
         let old_path = gone_paths[ri]
         if map_has(ws_st.unreadable_paths, old_path) || path_under_any_dir(old_path, ws_st.unreadable_dirs, self.files.sep) {
@@ -5061,10 +5168,14 @@ fn Exporter::export_transcripts(
         let _ = self.tf_cache.remove(ws)
         let _ = self.manifest_cache.remove(ws)
       }
-      if !deletes_cut {
-        self.transcript_ws_done.set(ws, true)
-        self.transcript_ws_done_keys.push(ws)
-      }
+    }
+    if ws_truncated || deletes_cut {
+      // (the next pass goes on in this workspace from here)
+      self.sweep_ws_cache = Some((ws, ws_st))
+    } else {
+      self.sweep_ws_cache = None
+      self.transcript_ws_done.set(ws, true)
+      self.transcript_ws_done_keys.push(ws)
     }
   }
   match finder_over() {

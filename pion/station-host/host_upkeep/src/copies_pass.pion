@@ -14,8 +14,14 @@ fn Copies::gather_transcripts(self : Copies, now : Int64) -> Unit {
 }
 
 // The transcripts told of as gathered (copies.ts `#transcriptsDue`): the sessions changed alone, or a whole sweep where
-// none was this run, it is FULL_TRANSCRIPT_SWEEP_MS since the last, or no session says what to look at.
+// none was this run, it is FULL_TRANSCRIPT_SWEEP_MS since the last, or no session says what to look at. While a whole
+// sweep goes on over passes only the sessions changed are told (the export looks at them once it ends): a whole one
+// told then would start the next sweep after it, whose own length tells another, for ever.
 fn Copies::transcripts_due(self : Copies, now : Int64) -> Unit {
+  if self.sweeping {
+    if self.transcript_sessions.length() > 0 { self.transcript_sessions_due = true }
+    return
+  }
   if self.transcript_sessions.length() == 0 || self.full_transcripts_at < 0L || now - self.full_transcripts_at >= FULL_TRANSCRIPT_SWEEP_MS {
     self.want_transcripts = true
   } else {
@@ -211,7 +217,8 @@ fn Copies::pass_export_step(
       let wss : Array[String] = []
       let heads = jget(passed, "heads")
       let more = jtrue(passed, "more")
-      if jtrue(told, "transcripts") { self.sweeping = true }
+      // (the run's first pass sweeps whole unasked where the transcripts are wanted: a sweep too)
+      if jtrue(told, "transcripts") || (self.full_transcripts_at < 0L && !jtrue(told, "noTranscripts")) { self.sweeping = true }
       if !more && self.sweeping {
         self.sweeping = false
         self.full_transcripts_at = now_ms()
