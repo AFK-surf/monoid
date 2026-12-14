@@ -385,6 +385,15 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
               |> ignore
             }, loc="src/controls/tab_strip_node.pion@ui")
 
+            // (while another tab is dragged, this one takes no hand: no hover, tip or hand pointer as the dragged one
+            // passes over it; it takes it again as the drag ends)
+            item.presses(.By(fn() {
+              match drag_tab.get() {
+                Some(k) => k == key
+                Option::None => true
+              }
+            }))
+            |> ignore
             // Drag-to-reorder + tap-to-focus via View::gesture (never bare on_drag)
             let drag_start_wx = signals::ref_new(0.0)
             let drag_start_scroll = signals::ref_new(0.0)

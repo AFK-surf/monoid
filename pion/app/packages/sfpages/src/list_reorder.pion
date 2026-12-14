@@ -245,6 +245,19 @@ pub fn ListReorder::row(self : ListReorder, id : String, row : view::View, key :
   |> ignore
   row.offset(.By(fn() { (0.0, if self.held.get() == id { self.follow(row) } else { way.shown(row) }) }), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
   sf::lift_node(row, fn() { false }, fn() { self.held.get() == id }, reorder_lift_scale, loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  // (while another is held, none of it takes the hand: the rows the held one passes over light no hover, tip or hover's
+  // key under it, and the pointer stays the drag's, never a link's hand; each takes it again as the held one is let go)
+  row.presses(.By(fn() {
+    let h = self.held.get()
+    h == "" || h == id
+  }))
+  |> ignore
+  // (held, the hand's pointer the drag's, grabbing, over the row and its key alike, never a link's hand)
+  let grabbing = fn() { if self.held.get() == id && !self.finger { Some(view::Cursor::Grabbing) } else { Option::None } }
+  row.cursor(.By(grabbing), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  if !physical_equal(key, row) {
+    key.cursor(.By(grabbing), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  }
   // (drawn over the rest of its list, and whole where what scrolls it fades its ends, while held, or gliding to its
   // slot once let go)
   let lifted = fn() { self.held.get() == id || (self.dropped.get() == id && way.goes(row)) }
