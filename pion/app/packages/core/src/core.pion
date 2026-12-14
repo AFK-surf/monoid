@@ -544,15 +544,38 @@ fn decode_now_ms() -> Double {
 }
 
 ///|
+/// Whether a message read now is read in front (decode_fg_ms_total's): what set_decode_foreground said, else so.
+fn decode_in_front() -> Bool {
+  match decode_fg_check.v {
+    Some(check) => check()
+    Option::None => true
+  }
+}
+
+///|
+/// A read of a frame of the core's bus begun at `t0` (decode_now_ms's) and ended now, counted apart from JSON parsed
+/// (bus_decode_ms_total, and bus_decode_fg_ms_total in front), so a native app's reads, which parse nothing, are never
+/// said as none. A single read past decode_single_outlier_ms (a sleep, the clock jumping) is dropped, as a parse's is.
+fn bus_billed(t0 : Double) -> Unit {
+  if t0 < 0.0 {
+    return
+  }
+  let dt = decode_now_ms() - t0
+  if dt > 0.0 && dt <= decode_single_outlier_ms {
+    bus_decode_total_ms.v = bus_decode_total_ms.v + dt
+    if decode_in_front() {
+      bus_decode_fg_ms.v = bus_decode_fg_ms.v + dt
+    }
+  }
+}
+
+///|
 /// Parses inbound core wire JSON and records its monotonic parse time once (dropping single-parse sleep/clock-jump
 /// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
 fn parse_wire_json(text : String) -> Option[codec::Json] {
   let t0 = decode_now_ms()
   let res = codec::parse_json(text)
-  let fg = match decode_fg_check.v {
-    Some(check) => check()
-    Option::None => true
-  }
+  let fg = decode_in_front()
   if fg {
     parsed_count(text, t0, match res { Ok(m) => Some(m), Err(_) => Option::None })
   }
@@ -625,13 +648,11 @@ fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Dou
 /// read, applied and timed.
 fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
   let began = hostapi::work_began()
-  let (msg, n) = bus_frame_sized(frame)
-  core_bus::release(frame)
+  let (msg, n) = bus_frame_read(frame)
   let ms = work_long(began)
   if ms >= 0.0 {
     work_noted("decode", client.perf_name_seen(msg), ms)
   }
-  bus_counted(msg, n)
   // (none waits with bytes beside it: drag_defer_try)
   receive_msg(msg, Option::None, "", t0, size=n)
 }
@@ -814,6 +835,19 @@ pub fn decode_ms_total() -> Double {
 /// Cumulative monotonic milliseconds spent parsing inbound core wire JSON while the app is foreground/visible.
 pub fn decode_fg_ms_total() -> Double {
   decode_fg_ms.v
+}
+
+///|
+/// Cumulative monotonic milliseconds spent reading the core bus's frames into the app's JSON on the UI thread
+/// (bus_frame_to_wire's, kept frames too): apart from decode_ms_total, which says JSON parsed alone.
+pub fn bus_decode_ms_total() -> Double {
+  bus_decode_total_ms.v
+}
+
+///|
+/// bus_decode_ms_total's of the reads while the app is foreground/visible.
+pub fn bus_decode_fg_ms_total() -> Double {
+  bus_decode_fg_ms.v
 }
 
 ///|

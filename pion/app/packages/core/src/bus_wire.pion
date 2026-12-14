@@ -45,7 +45,7 @@ fn bus_take_frame(text : String) -> Option[core_bus::CoreBusFrame] {
 ///|
 /// The message marker `text` stands for, read as the core's JSON of it reads (the bytes beside it came beside the
 /// marker, as beside JSON): None where it is no marker or its frame is gone. Timed as a parse is (work_noted
-/// "decode"), never counted as one (decode_ms_total).
+/// "decode"), never counted as one (decode_ms_total: JSON parsed alone), its time said apart (bus_decode_ms_total).
 fn bus_take(text : String) -> Option[codec::Json] {
   collections::opt_map(bus_take_sized(text), fn(x) { x.0 })
 }
@@ -56,14 +56,25 @@ fn bus_take(text : String) -> Option[codec::Json] {
 fn bus_take_sized(text : String) -> Option[(codec::Json, Int)] {
   guard bus_take_frame(text) is Some(frame) else { return Option::None }
   let began = hostapi::work_began()
-  let (out, n) = bus_frame_sized(frame)
-  core_bus::release(frame)
+  let (out, n) = bus_frame_read(frame)
   let ms = work_long(began)
   if ms >= 0.0 {
     work_noted("decode", client.perf_name_seen(out), ms)
   }
-  bus_counted(out, n)
   Some((out, n))
+}
+
+///|
+/// Frame `frame` read as the core's JSON of it reads with the length its JSON text would have had (bus_frame_sized)
+/// and let go of on the core's thread: counted as a message read (bus_counted), its time said apart from JSON parsed
+/// (bus_billed: bus_decode_ms_total, never decode_ms_total). Each frame once, wherever it is read.
+fn bus_frame_read(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
+  let t0 = decode_now_ms()
+  let (out, n) = bus_frame_sized(frame)
+  bus_billed(t0)
+  core_bus::release(frame)
+  bus_counted(out, n)
+  (out, n)
 }
 
 ///|
@@ -110,12 +121,7 @@ fn is_bus_mark(text : String) -> Bool {
 fn later_item_msg(item : LaterItem) -> Option[codec::Json] {
   match item {
     LaterItem::Raw(text) => parse_wire_json(text)
-    LaterItem::Frame(frame) => {
-      let (out, n) = bus_frame_sized(frame)
-      core_bus::release(frame)
-      bus_counted(out, n)
-      Some(out)
-    }
+    LaterItem::Frame(frame) => Some(bus_frame_read(frame).0)
   }
 }
 
@@ -214,7 +220,8 @@ fn bus_json_sized(j : core_bus::BusJson, n : signals::Ref[Int]) -> codec::Json {
     }
     core_bus::BusJson::Obj(fields) => {
       n.v += if fields.length() > 0 { fields.length() + 1 } else { 2 }
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
+      // (sized for its fields at once: one of up to 8 kept as a short list never hashed, a longer one never grown)
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(fields.length())
       for f in fields {
         n.v += f.0.length() + 3
         collections::ordered_map_set_mapkey(m, f.0, bus_json_sized(f.1, n))
@@ -327,7 +334,7 @@ fn bus_frame_to_wire(frame : core_bus::CoreBusFrame) -> codec::Json {
 /// fields' too): read in the one walk that makes it.
 fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
   let n = signals::ref_new(0)
-  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new_str()
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(bus_frame_fields(frame))
   match frame.kind {
     core_bus::CoreFrameKind::Value(id, v) => {
       m.set("id", bus_int64(id))
@@ -411,4 +418,20 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
     }
   }
   (codec::Json::Object(m), n.v)
+}
+
+///|
+/// How many fields bus_frame_sized writes of `frame` (its map sized for them at once).
+fn bus_frame_fields(frame : core_bus::CoreBusFrame) -> Int {
+  let own = match frame.kind {
+    core_bus::CoreFrameKind::Delta(_, _, from, kept) => 2 + (if from is Some(_) { 1 } else { 0 }) + (if kept { 1 } else { 0 })
+    // (every other kind its id and one field: each named, so a new kind is counted where it is added)
+    core_bus::CoreFrameKind::Value(_, _) | core_bus::CoreFrameKind::Waiting(_) | core_bus::CoreFrameKind::Same(_) |
+    core_bus::CoreFrameKind::Unsubscribed(_, _) | core_bus::CoreFrameKind::Ok(_, _) | core_bus::CoreFrameKind::Err(_, _) |
+    core_bus::CoreFrameKind::Typed(_, _) => 2
+  }
+  match frame.conn {
+    Some(_) => own + 1 + (if frame.auth_gen is Some(_) { 1 } else { 0 }) + (if frame.vault_gen is Some(_) { 1 } else { 0 })
+    Option::None => own
+  }
 }
