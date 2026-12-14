@@ -108,7 +108,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const base = job("check-base");
   assert.match(base, /STILLFAIL_CHECK_PART: station core/);
   assert.match(base, /uses: \.\/\.github\/actions\/natives\n/);
-  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) && \(github\.ref != 'refs\/heads\/main' \|\| github\.event_name == 'workflow_dispatch'\) \}\}/);
+  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) && \(\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_base == 'true'\) \|\| github\.event_name == 'workflow_dispatch'\) \}\}/);
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
@@ -794,4 +794,171 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.equal(out.launcher_windows, "false");
   assert.equal(out.station_host_macos, "false");
   assert.equal(out.check_mac, "false");
+});
+
+test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with inline guards, and excludes Pion tests from beta releases", () => {
+  const runPlan = (paths: string[], extraEnv: Record<string, string> = {}) => {
+    const r = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `${paths.join("\n")}\n`,
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "merge_group", ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return Object.fromEntries(
+      r.stdout
+        .trim()
+        .split("\n")
+        .map((l) => {
+          const i = l.indexOf("=");
+          return [l.slice(0, i), l.slice(i + 1)] as [string, string];
+        }),
+    );
+  };
+
+  // 1. cold_start excludes Pion unit tests/docs and tiers non-direct paths to merge_group on pull_request.
+  for (const p of [
+    "pion/app/packages/sfapp/src/app_test.pion",
+    "pion/ui/packages/sf_widgets/src/btn_wbtest_test.pion",
+    "pion/client-core/packages/store/tests/foo.pion",
+    "pion/app/packages/sfapp/README.md",
+  ]) {
+    assert.equal(runPlan([p]).cold_start, "false", `merge_group cold_start false for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).cold_start, "false", `PR cold_start false for ${p}`);
+  }
+  for (const p of [
+    "pion/app/packages/sfapp/src/app.pion",
+    "pion/ui/packages/sf_widgets/src/btn.pion",
+    "client/i18n/catalog/en/ui.json",
+    "shared/plain.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+  ]) {
+    assert.equal(runPlan([p]).cold_start, "true", `merge_group cold_start true for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).cold_start, "false", `PR cold_start deferred for ${p}`);
+  }
+  for (const p of [
+    "web/src/core/worker.ts",
+    "pion/app/web/index.js",
+    "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/TOOLCHAIN",
+    "pion/client-core/packages/store/src/schema.pion",
+    "pion/client-core/pion.lock",
+    "scripts/plan.sh",
+    ".github/workflows/pipeline.yml",
+    ".github/actions/setup/action.yml",
+  ]) {
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).cold_start, "true", `PR cold_start kept for direct path ${p}`);
+  }
+
+  // 2. bundle skips pure Pion changes and defers non-cloud/deploy.sh changes to merge_group on pull_request.
+  for (const p of ["pion/app/packages/sfapp/src/app.pion", "pion/ui/packages/sf_widgets/src/btn.pion", "AGENTS.md"]) {
+    assert.equal(runPlan([p]).bundle, "false", `merge_group bundle false for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).bundle, "false", `PR bundle false for ${p}`);
+  }
+  for (const p of ["web/src/app.ts", "client/i18n/catalog/en/ui.json", "docs/releases/0.1.0.md", "website/index.html", "package.json"]) {
+    assert.equal(runPlan([p]).bundle, "true", `merge_group bundle true for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).bundle, "false", `PR bundle deferred for ${p}`);
+  }
+  for (const p of ["cloud/src/index.ts", "cloud/deploy.py", ".github/deploy.sh"]) {
+    assert.equal(runPlan([p]).bundle, "true", `merge_group bundle true for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).bundle, "true", `PR bundle kept for ${p}`);
+  }
+
+  // 3. check_base and check_linux skip only for proven-safe whitelisted paths, with conservative exclusions.
+  for (const p of [
+    "AGENTS.md",
+    "pion/app/AGENTS.md",
+    "pion/app/packages/sfapp/src/app.pion",
+    "pion/ui/packages/sf_widgets/src/btn.pion",
+    "pion/app/scripts/ci_plan_pion_ui.py",
+    "pion/app/scripts/test_ci_plan_pion_ui.py",
+    "docs/development.md",
+    "README.md",
+  ]) {
+    const out = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(out.check_base, "false", `check_base false for ${p}`);
+    assert.equal(out.check_linux, "false", `check_linux false for ${p}`);
+  }
+  {
+    const hostTest = runPlan(["pion/station-host/host_sessions/src/foo_test.pion"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(hostTest.check_base, "false");
+    assert.equal(hostTest.check_linux, "true");
+    const mainSrc = runPlan(["pion/station-main/packages/station_cli/src/cli.pion"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(mainSrc.check_base, "true");
+    assert.equal(mainSrc.check_linux, "false");
+    const mainPlan = runPlan(["pion/station-main/scripts/ci_plan_pion_station_main.py"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(mainPlan.check_base, "true");
+    assert.equal(mainPlan.check_linux, "false");
+  }
+  // Counterexamples that must keep check_base and/or check_linux enabled.
+  for (const p of [
+    "pion/app/packages/settings/src/usage_real.pion",
+    "pion/app/packages/sfrealsize/src/foo.pion",
+    "pion/app/packages/sfbase/src/topic_policy_gen.pion",
+    "pion/app/packages/sfbase/src/topic_policy_parity_test.pion",
+    "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
+    "docs/releases/0.1.0.md",
+    "pion/station-main/packages/station_cli/src/release_keys.pion",
+    "cloud/README.md",
+    "web/README.md",
+    "client/README.md",
+  ]) {
+    const out = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(out.check_base, "true", `check_base must stay true for ${p}`);
+    assert.equal(out.check_linux, "true", `check_linux must stay true for ${p}`);
+  }
+  // Mixed safe + unsafe paths, main push, workflow_dispatch, and range=all stay conservative.
+  {
+    const mixed = runPlan(["pion/app/packages/sfapp/src/app.pion", "station/src/cli.ts"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(mixed.check_base, "true");
+    assert.equal(mixed.check_linux, "true");
+    const onMain = runPlan(["pion/app/packages/sfapp/src/app.pion"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.equal(onMain.check_base, "true");
+    assert.equal(onMain.check_linux, "true");
+    const onDispatch = runPlan(["pion/app/packages/sfapp/src/app.pion"], { GITHUB_EVENT_NAME: "workflow_dispatch" });
+    assert.equal(onDispatch.check_base, "true");
+    assert.equal(onDispatch.check_linux, "true");
+    const onAll = runPlan(["pion/app/packages/sfapp/src/app.pion"], { range: "all", GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(onAll.check_base, "true");
+    assert.equal(onAll.check_linux, "true");
+  }
+
+  // 4. web-beta / mac_beta / win_beta exclude Pion unit tests, CI plan scripts, and READMEs, but keep toolchains.
+  for (const p of [
+    "pion/app/packages/sfapp/src/app_test.pion",
+    "pion/ui/packages/sf_widgets/src/btn_test.pion",
+    "pion/client-core/packages/store/src/store_test.c",
+    "pion/app/scripts/ci_plan_pion_ui.py",
+    "pion/app/scripts/test_ci_plan_pion_ui.py",
+    "pion/app/packages/sfapp/README.md",
+  ]) {
+    const out = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.ok(!out.parts!.split(" ").includes("web-beta"), `web-beta skipped for ${p}`);
+    assert.equal(out.mac_beta, "false", `mac_beta skipped for ${p}`);
+    assert.equal(out.win_beta, "false", `win_beta skipped for ${p}`);
+  }
+  for (const p of ["pion/app/packages/sfapp/src/app.pion", "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED"]) {
+    const out = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.ok(out.parts!.split(" ").includes("web-beta"), `web-beta enabled for ${p}`);
+    assert.equal(out.mac_beta, "true", `mac_beta enabled for ${p}`);
+    assert.equal(out.win_beta, "true", `win_beta enabled for ${p}`);
+  }
+  {
+    const stationTc = runPlan(["pion/station/TOOLCHAIN"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.equal(stationTc.mac_beta, "true");
+    assert.equal(stationTc.win_beta, "true");
+  }
+
+  // pipeline.yml wiring + STILLFAIL_NO_PREP=1 guard in scripts/check.sh.
+  assert.match(pipeline, /bundle: \$\{\{ steps\.plan\.outputs\.bundle \}\}/);
+  assert.match(pipeline, /check_base: \$\{\{ steps\.plan\.outputs\.check_base \}\}/);
+  assert.match(pipeline, /check_linux: \$\{\{ steps\.plan\.outputs\.check_linux \}\}/);
+  assert.match(pipeline, /needs\.plan\.outputs\.bundle == 'true'/);
+  assert.match(pipeline, /\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_linux == 'true'\) \|\| github\.event_name == 'workflow_dispatch'/);
+  assert.match(pipeline, /STILLFAIL_CHECK_PART: ts\n\s+STILLFAIL_NO_PREP: '1'/);
+  assert.match(pipeline, /sh scripts\/check\.sh full "\$\{\{ steps\.plan\.outputs\.range \}\}"/);
+  assert.match(pipeline, /sh scripts\/undone\.sh "\$base" HEAD/);
+  assert.match(check, /prep\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
+  assert.match(check, /wasm_pkg\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
 });

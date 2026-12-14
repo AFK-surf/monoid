@@ -36,6 +36,7 @@ decide() {
   fi
   # Part by part.
   static=()
+  local pion_beta_excl='(_test\.(pion|c)$|/test_[^/]+\.py$|/ci_plan_[^/]+\.py$|/README\.md$)'
   # A reviewed stable release gets a fresh, pinned web artifact even when only its notes changed.
   if has '^docs/releases/'; then static+=(web-beta); fi
   # (the app's page, each of the web app's pages: the pure-Pion app built into it, pion/app/scripts/web-app.sh; the
@@ -43,7 +44,7 @@ decide() {
   # JS in pion/app/web, the files it carries), the Wasm VM its mini-programs run on (pion-packages' wasm_vm, pinned
   # in pion/app's pion.toml and pion.lock, every app's too) and the pionc it is built with (pion/app/TOOLCHAIN) are
   # what it is made of)
-  if has '^(web/|client/|libs/mesh-transport/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|whitespace|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|pack-web\.ts|wrangler\.web-beta\.jsonc|src/(web|web-assets|compat)\.ts)$|pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/(client-core|base|rules|plugin_sdk|plugin_registry)/(packages/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$)' && [ ${#static[@]} = 0 ]; then static+=(web-beta); fi
+  if [ ${#static[@]} = 0 ] && { has '^(web/|client/|libs/mesh-transport/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|whitespace|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|pack-web\.ts|wrangler\.web-beta\.jsonc|src/(web|web-assets|compat)\.ts)$|pion/app/TOOLCHAIN(_SEED)?$)' || has_but '^(pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/(client-core|base|rules|plugin_sdk|plugin_registry)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl"; }; then static+=(web-beta); fi
   if has '^(web/|client/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|whitespace|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|admin-web)\.ts)$)'; then static+=(admin); fi
   if has '^cloud/(src/preview\.ts|build-static\.ts|wrangler\.preview\.jsonc)$'; then static+=(preview); fi
   # (the official site, website/, with the legal pages it serves from web/public)
@@ -55,6 +56,10 @@ decide() {
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
   if has '^(pion/rules/js/|shared/(lock|lock-form|log-keep|picture-relay|plain|release-keys|revocations|pq-sig|rules-runtime|whitespace)\.ts$|client/(i18n/|limits\.ts$))'; then api=true; fi
+  # deploy.py --dry-run (pipeline.yml's bundle) bundles neither pion/app nor pion/ui: skip it for pure-Pion changes,
+  # and defer non-cloud/deploy.sh changes to merge_group on pull_request.
+  bundle=false
+  if [ "$api" = true ] || has '^(docs/releases/|web/|client/|libs/mesh-transport/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|whitespace|hub-stream-(frame|routes|zstd))\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/|website/|\.github/deploy\.sh$)'; then bundle=true; fi
   relay=false
   if has '^(cloud/(src/(relay|relay-worker|limits|auth)\.ts|Dockerfile|relay-entrypoint\.sh|wrangler\.relay\.jsonc)|shared/(release-keys|pq-sig)\.ts)$'; then relay=true; fi
   station=false
@@ -84,7 +89,7 @@ decide() {
   # built with (pion/app/TOOLCHAIN, .github/actions/pion-ui) are what both are made of too, and, as Android's, the Pion
   # core both carry (STILLFAIL_CORE=pion: pion/client-core and the workspaces it is built on).
   mac_beta=false
-  if has '^(pion/app/(macos|native|assets)/|pion/app/mbui\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop(-both)?\.sh|mac_signing\.py)$|pion/station/TOOLCHAIN$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
+  if has '^(pion/app/(macos|native|assets)/|pion/app/mbui\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop(-both)?\.sh|mac_signing\.py)$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
   # Prebuild the macOS Pion updater in its own job only when its inputs or station toolchain changed (<1% of commits);
   # otherwise desktop-build restores mbui-mac-updater-v2-* inline from cache without spending a hosted macos-26 slot.
   mac_updater=false
@@ -93,7 +98,7 @@ decide() {
   # the Mac one, for a change to what its Windows app is made of (its code, its Windows host, its installer, the
   # client's, media's, vendor's, the Pion core it carries) or to how it is built and released.
   win_beta=false
-  if has '^(pion/app/(windows|native|assets)/|pion/app/mbui\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|win-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign)\.ts$|scripts/delta-fast\.c$|pion/station/TOOLCHAIN$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then win_beta=true; fi
+  if has '^(pion/app/(windows|native|assets)/|pion/app/mbui\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|win-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign)\.ts$|scripts/delta-fast\.c$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then win_beta=true; fi
   # The app's Windows shell, prebuilt: fetched and its tests run (windows-natives), for a change to what it is made of.
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi
@@ -166,7 +171,36 @@ decide() {
   # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start;
   # the core's core.wasm run by the web's worker host, web/src/core/)
   cold_start=false
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/i18n/|client/(base64|calendar|client-auth|collate|delta-apply|device-topics|format|host-sql|json|whitespace)\.ts$|shared/|web/src/core/|package\.json$|pnpm-lock\.yaml$|pion/app/(packages/|web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$)|pion/ui/(packages/|pion\.(toml|lock)$)|pion/client-core/(packages/|pion\.(toml|lock)$)|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then cold_start=true; fi
+  local cold_start_test_excl='(_test\.pion$|_wbtest_test\.pion$|/tests?/|/(README|AGENTS|CLAUDE)\.md$)'
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(client/i18n/|client/(base64|calendar|client-auth|collate|delta-apply|device-topics|format|host-sql|json|whitespace)\.ts$|shared/|web/src/core/|package\.json$|pnpm-lock\.yaml$|pion/app/(web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$)|pion/(ui|client-core)/pion\.(toml|lock)$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)' || has_but '^pion/(app|ui|client-core)/packages/' "$cold_start_test_excl"; }; then cold_start=true; fi
+  # Skip standalone check-base / check-linux runners when every changed path is proven a no-op for their heavy steps
+  # (inline lightweight guards run in plan instead, backed by STILLFAIL_NO_PREP=1 in scripts/check.sh).
+  check_base=true
+  check_linux=true
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ] && [ "${range:-}" != all ]; then
+    if [ -z "${changed//[[:space:]]/}" ]; then
+      check_base=false
+      check_linux=false
+    else
+      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/app/scripts/(ci_plan_pion_ui|test_ci_plan_pion_ui)\.py$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
+      local pure_excl='^(pion/app/packages/settings/src/usage_real\.pion$|pion/app/packages/sfrealsize/src/|pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$|pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|docs/releases/)'
+      local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.pion$"
+      local linux_safe="${pure_safe}|^pion/(station-main|station-host)/packages/.*\.pion$"
+      local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys"
+      if [ "$station_tests" = false ] && [ "$core_tests" = false ]; then
+        if [[ $changed != *$'\n'* ]]; then
+          if [[ $changed =~ $base_safe ]] && ! [[ $changed =~ $pure_excl ]]; then check_base=false; fi
+        elif ! printf '%s\n' "$changed" | grep . | grep -vE "$base_safe" | grep -q . && ! printf '%s\n' "$changed" | grep -qE "$pure_excl"; then
+          check_base=false
+        fi
+      fi
+      if [[ $changed != *$'\n'* ]]; then
+        if [[ $changed =~ $linux_safe ]] && ! [[ $changed =~ $linux_excl ]]; then check_linux=false; fi
+      elif ! printf '%s\n' "$changed" | grep . | grep -vE "$linux_safe" | grep -q . && ! printf '%s\n' "$changed" | grep -qE "$linux_excl"; then
+        check_linux=false
+      fi
+    fi
+  fi
   side_core=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/core-ts/src/(hosts/|core\.ts$|core/|auth-gen\.ts$|client-auth\.ts$|store\.ts$|protocol\.ts$|topic-policy\.ts$|station/(calls|link)\.ts$|sync/cloud\.ts$|views/(lock|vault)\.ts$|personal-lock\.ts$|adb\.ts$|lock-.*\.ts$)|station/src/(mesh/(lock-.*|person-chains|device-keys)\.ts$|cloud/(log-keep|presence|person-sync|vault-lock)\.ts$)|pion/station-main/packages/station_cloud/src/(presence|person_sync|vault_lock)\.pion$|client/core-ts/e2e/|station/test/move-db-fixture\.ts$|scripts/side\.sh$|scripts/e2e-local\.sh$)'; then side_core=true; fi
   # Keep mac-build on macOS when macOS-specific station startup or bundle layout inputs change.
@@ -187,6 +221,14 @@ decide() {
     launcher_windows=false
     station_windows_test=false
     win_installer_test=false
+    if [ "$cold_start" = true ]; then
+      if ! has '^(web/src/core/|pion/app/web/|pion/app/scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$|pion/app/TOOLCHAIN$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)' && ! has_but '^pion/client-core/(packages/|pion\.(toml|lock)$)' "$cold_start_test_excl"; then
+        cold_start=false
+      fi
+    fi
+    if ! has '^(cloud/|\.github/deploy\.sh$)'; then
+      bundle=false
+    fi
   elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
     station_host_macos=false
     station_host_sessions=false
@@ -199,6 +241,7 @@ print() {
     echo "parts=${static[*]-}"
     echo "static=$([ ${#static[@]} -gt 0 ] && echo true || echo false)"
     echo "api=$api"
+    echo "bundle=$bundle"
     echo "relay=$relay"
     echo "station=$station"
     echo "tui=$tui"
@@ -213,6 +256,8 @@ print() {
     echo "pion_scale=$pion_scale"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
+    echo "check_base=$check_base"
+    echo "check_linux=$check_linux"
     echo "check_rust=$check_rust"
     echo "check_rust_matrix=$check_rust_matrix"
     echo "win_installer_test=$win_installer_test"

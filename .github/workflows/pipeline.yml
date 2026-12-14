@@ -57,6 +57,7 @@ jobs:
       range: ${{ steps.plan.outputs.range }}
       parts: ${{ steps.plan.outputs.parts }}
       api: ${{ steps.plan.outputs.api }}
+      bundle: ${{ steps.plan.outputs.bundle }}
       static: ${{ steps.plan.outputs.static }}
       relay: ${{ steps.plan.outputs.relay }}
       station: ${{ steps.plan.outputs.station }}
@@ -94,6 +95,8 @@ jobs:
       pion_scale: ${{ steps.plan.outputs.pion_scale }}
       release_smoke: ${{ steps.plan.outputs.release_smoke }}
       check_mac: ${{ steps.plan.outputs.check_mac }}
+      check_base: ${{ steps.plan.outputs.check_base }}
+      check_linux: ${{ steps.plan.outputs.check_linux }}
       check_rust: ${{ steps.plan.outputs.check_rust }}
       check_rust_matrix: ${{ steps.plan.outputs.check_rust_matrix }}
       win_installer_test: ${{ steps.plan.outputs.win_installer_test }}
@@ -129,6 +132,22 @@ jobs:
           case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
           echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -v '^range=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
+      - name: Inline lightweight guards (when check-base or check-linux skipped)
+        if: github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' && (steps.plan.outputs.check_base == 'false' || steps.plan.outputs.check_linux == 'false')
+        env:
+          STILLFAIL_CHECK_PART: ts
+          STILLFAIL_NO_PREP: '1'
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
+            python3 -m unittest discover -s .github -p 'test_stable_plan.py'
+            base=$(git merge-base HEAD origin/main)
+            node scripts/changelog.ts --refuse "$base..HEAD"
+            sh scripts/undone.sh "$base" HEAD
+          fi
+          if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
+            sh scripts/check.sh full "${{ steps.plan.outputs.range }}"
+          fi
       # Whether the natives jobs have anything to do: a part this run uses that the release native-artifacts lacks (the
       # keys are the sources' hashes: scripts/native.ts). None, and they are skipped. A branch's Apple parts only where
       # a job of its uses them (check-mac, mac-build: station, desktop-build: release_smoke): a part main had not yet
@@ -1474,7 +1493,7 @@ jobs:
   # runners of their own (check-station), and the rest beside them on Linux (check-linux).
   check-base:
     needs: [plan, natives-build-linux, natives-readers-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && ((github.ref != 'refs/heads/main' && needs.plan.outputs.check_base == 'true') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     # Usually under 2 minutes, all of it with Rust built anew a few: a test that hangs (one waiting on what never comes,
     # up to its 10 minutes each) held one of macos-ci's four runners for most of an hour, and every run behind it waited
@@ -1762,7 +1781,7 @@ jobs:
   # engine); what passed before at the same inputs is kept in the Actions cache (scripts/check.sh, `remembered`).
   check-linux:
     needs: [plan, natives-build-linux, natives-readers-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && ((github.ref != 'refs/heads/main' && needs.plan.outputs.check_linux == 'true') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1949,7 +1968,7 @@ jobs:
   # nothing sent, no secrets.
   bundle:
     needs: [plan, natives-build-linux]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.api == 'true' || needs.plan.outputs.static == 'true') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.bundle == 'true' }}
     # On GitHub's runners, not macos-ci: a dry run of half a minute that queued there behind the builds (2026-10-16).
     runs-on: ubuntu-24.04
     timeout-minutes: 5

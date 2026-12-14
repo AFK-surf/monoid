@@ -19,6 +19,7 @@ const check = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf
 
 const jobs = [...pipeline.matchAll(/^  ([\w-]+):\n([\s\S]*?)(?=^  [\w-]+:\n|(?![\s\S]))/gm)].map((m) => ({ name: m[1]!, body: m[2]! }));
 const checking = jobs.filter((j) => /scripts\/check\.sh (all|full)/.test(j.body));
+const partRe = /^(?:      |          )STILLFAIL_CHECK_PART: (.+)$/m;
 
 // part() as check.sh has it: any part when none is named.
 const part = (parts: string, p: string) => parts.trim() === "" || ` ${parts} `.includes(` ${p} `);
@@ -27,11 +28,11 @@ const runsCloud = (parts: string) =>
 
 test("every job that runs check.sh names its parts", () => {
   assert.ok(checking.length >= 5, `found ${checking.map((j) => j.name)}`);
-  for (const j of checking) assert.match(j.body, /^      STILLFAIL_CHECK_PART: \S/m, `${j.name} names STILLFAIL_CHECK_PART`);
+  for (const j of checking) assert.match(j.body, partRe, `${j.name} names STILLFAIL_CHECK_PART`);
 });
 
 test("the cloud's tests run in exactly one of them", () => {
-  const cloud = checking.filter((j) => runsCloud(j.body.match(/^      STILLFAIL_CHECK_PART: (.+)$/m)![1]!));
+  const cloud = checking.filter((j) => runsCloud(j.body.match(partRe)![1]!));
   assert.deepEqual(cloud.map((j) => j.name), ["check-base"]);
 });
 
@@ -152,8 +153,13 @@ test("a change deleting a listed directory whole still selects the cloud's tests
 
 // Exercise the actual selection, with dependencies and commands recorded instead of launched.
 test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
-  const parts = checking.filter((j) => part(j.body.match(/^      STILLFAIL_CHECK_PART: (.+)$/m)![1]!, "ts"));
-  assert.deepEqual(parts.map((j) => j.name), ["check-linux"]);
+  const parts = checking.filter((j) => part(j.body.match(partRe)![1]!, "ts"));
+  assert.deepEqual(parts.map((j) => j.name), ["plan", "check-linux"]);
+  const planJob = checking.find((j) => j.name === "plan")!;
+  assert.match(planJob.body, /steps\.plan\.outputs\.check_linux.*false/);
+  assert.match(planJob.body, /STILLFAIL_NO_PREP:\s*'?1'?/);
+  const linuxJob = checking.find((j) => j.name === "check-linux")!;
+  assert.match(linuxJob.body, /needs\.plan\.outputs\.check_linux == 'true'/);
   const start = check.indexOf("if part ts; then");
   const end = check.indexOf("  # The clients' types", start);
   assert.ok(start >= 0 && end > start);
