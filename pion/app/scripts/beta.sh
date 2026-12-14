@@ -25,10 +25,11 @@
 #                                        with its icon and linux/install.sh, in still.fail-mbui/, into $RELEASE_DIR as
 #                                        linux/stillfail-mbui-<n>-<x64|arm64>-linux.tar.gz and its machine's feed: x64's
 #                                        linux/mbui/latest.json, arm64's linux-arm64/mbui/latest.json (its part, below)
-#   pion/app/scripts/beta.sh changed win|win-arm64|linux|linux-arm64
-#                                        yes when what the app is made of (APP_SRC: its code, not its tests, docs,
-#                                        scripts or CI) changed since the build that feed names now (or it has none),
-#                                        else no: main's push makes and puts a package only then
+#   pion/app/scripts/beta.sh changed win|win-arm64|linux|linux-arm64|ios [BEFORE_SHA]
+#                                        yes when what the app is made of (APP_SRC + APP_BUILD_SCRIPTS: its code and
+#                                        build scripts, not its tests, docs, CI planners or CI) changed since the build
+#                                        that feed names now (or BEFORE_SHA for ios), else no: main's push makes and
+#                                        puts a package only then
 #   pion/app/scripts/beta.sh publish win|win-arm64|linux|linux-arm64
 #                                        what `win` or `linux` made put (scripts/release-put.sh) with the deltas to it
 #                                        from the builds before (scripts/release-deltas.ts, STILLFAIL_DELTAS_SECONDS: 60 s
@@ -88,8 +89,31 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
   shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts
   shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json
-  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
+  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_wbtest.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
   ':(exclude,glob)**/*.md')
+# Build and packaging scripts under pion/app/scripts invoked by preview.yml and release builds
+# (excludes CI planners, test runners, and weight files).
+APP_BUILD_SCRIPTS=(
+  pion/app/scripts/beta.sh
+  pion/app/scripts/build-stillfail.sh
+  pion/app/scripts/link-stillfail.sh
+  pion/app/scripts/env.sh
+  pion/app/scripts/core.sh
+  pion/app/scripts/core-init-sym.sh
+  pion/app/scripts/win.sh
+  pion/app/scripts/win-compiler.sh
+  pion/app/scripts/linux.sh
+  pion/app/scripts/ios.sh
+  pion/app/scripts/ios-bundle.sh
+  pion/app/scripts/mac-app.sh
+  pion/app/scripts/mac-icon.swift
+  pion/app/scripts/android.sh
+  pion/app/scripts/android-pion.sh
+  pion/app/scripts/check-zero-hermes.sh
+  pion/app/scripts/pion_git_checkouts.sh
+  pion/app/scripts/waitfor.mjs
+  pion/app/scripts/platform
+)
 # the commit PART's feed names now (versionCode n is main's nth commit); nothing when it has none
 released() {
   local n
@@ -97,8 +121,20 @@ released() {
   [ -z "$n" ] || git -C "$REPO" rev-list --reverse HEAD | sed -n "${n}p"
 }
 changed() {
-  local prev src=("${APP_SRC[@]}" pion/app/scripts)
-  prev=$(released "$1")
+  local part=$1 before=${2:-} prev
+  if [ "$part" = ios ]; then
+    local ios_src=("${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}" .github/workflows/preview.yml .github/actions/pion-ui)
+    if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
+      && git -C "$REPO" cat-file -e "${before}^{commit}" 2>/dev/null \
+      && git -C "$REPO" diff --quiet --no-renames "$before" HEAD -- "${ios_src[@]}"; then
+      echo no
+    else
+      echo yes
+    fi
+    return
+  fi
+  local src=("${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}")
+  prev=$(released "$part")
   if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }
 
@@ -386,7 +422,7 @@ case "${1:-}" in
   mac) mac ;;
   win) win ;;
   linux) linux ;;
-  changed) changed "$2" ;;
+  changed) changed "$2" "${3:-}" ;;
   publish) publish "$2" ;;
   deltas-deadline) deltas_deadline "${2:-}" ;;
   *) sed -n '2,20p' "$0"; exit 1 ;;

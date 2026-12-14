@@ -37,6 +37,7 @@ const EXPECTED_EXPORTS = [
   "roster_js", "carried_js", "roster_carried_js", "roster_moved_js",
   "state4_js", "state4_carried_js", "state4_moved_js", "linear_js",
   "bind_digest_js", "ws_tag_js", "body_hash_js", "body_refusal_js",
+  "moved_return_ok_js",
 ];
 // Each export as the Wasm has it, its calls counted (the last test holds every one called).
 const counts = Object.fromEntries(EXPECTED_EXPORTS.map((name) => [name, 0]));
@@ -45,7 +46,7 @@ const paired = Object.fromEntries(EXPECTED_EXPORTS.map((name) => [name, (...args
   return wasm[name](...args);
 }]));
 
-test("export surface (all 38 functions) and Cloudflare Worker zero-RNG load", () => {
+test("export surface (all 39 functions) and Cloudflare Worker zero-RNG load", () => {
   const exported = Object.keys(wasm).filter((name) => /_of$|_js$|^lower_role$/.test(name) && typeof wasm[name] === "function").sort();
   assert.deepEqual(exported, [...EXPECTED_EXPORTS].sort());
   for (const name of EXPECTED_EXPORTS) assert.equal(typeof wasm[name], "function", `Pion missing ${name}`);
@@ -968,8 +969,121 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   assert.ok(canonical({ a: 1 }) === '{"a":1}');
 });
 
+test("moved_return_ok_js: a moved workspace goes back to a linear chain only on an owner's succeed as the list stands now", async () => {
+  const { world, handover, signed, ed, dev } = await import("../../../station/test/lock-moved-world.ts");
+  const { entryHash, sigValid, validKeyId, endpointProof, taggedSigValid, wsTag, bodyHash } = await import("../../../shared/lock.ts");
+  const crypto = { sha256Hex: (s) => createHash("sha256").update(s).digest("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
+  const linear = (w, at, tail) => {
+    const first = signed({ v: 1, ws: w.ws, seq: 0, prev: null, at, kind: "genesis", body: {
+      owner: "alice", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
+      members: [{ sub: "alice", email: "alice@x", role: "owner" }],
+      devices: [{ id: w.alice.app.base.hex, sub: "alice", kind: "app", label: "alice", sign_key: w.alice.app.signer.id }],
+      passkeys: [], stations: [], gateways: [],
+    } }, w.alice.app.signer);
+    const out = [first];
+    if (tail) out.push(signed({ v: 1, ws: w.ws, seq: 1, prev: entryHash(first), at: at + 1, kind: tail.kind, body: tail.body }, w.alice.app.signer));
+    return out;
+  };
+  const setUp = () => {
+    const w = world();
+    const said = handover(w);
+    const old = [w.first, w.moved];
+    const next = linear(w, 2000);
+    return { w, said, old, next, from: entryHash(w.first), to: entryHash(next[0]) };
+  };
+  const bodiesOf = (w) => [...w.alice.bodies.values(), ...w.bob.bodies.values(), ...w.carol.bodies.values()];
+  const chainsOf = (w) => [w.alice.entries, w.bob.entries, w.carol.entries];
+  const ok = (w, old, next, chains = chainsOf(w), bodies = bodiesOf(w)) => paired.moved_return_ok_js(w.ws, old, next, chains, bodies, 1500, crypto);
+  const refused = (res, why) => assert.ok("refusal" in res, `${why}: ${JSON.stringify(res).slice(0, 200)}`);
+
+  // The root's succeed: the new chain's own fold, and `successors` on the moved state.
+  {
+    const { w, old, next, from, to } = setUp();
+    assert.equal(paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto).successors, undefined);
+    const s = w.alice.say("succeed", { from, successor: to }, w.ws);
+    const s4 = paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto);
+    assert.deepEqual(s4.successors, [{ from, successor: to }]);
+    const res = ok(w, old, next);
+    assert.ok(!("refusal" in res), JSON.stringify(res).slice(0, 300));
+    assert.deepEqual(res.state, paired.fold_js(next, null, crypto).state);
+    assert.equal(res.state.genesis, to);
+    const roster = paired.roster_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), [], crypto);
+    assert.ok(roster.statements.some((x) => x.kind === "ws.succeed" && x.label === "in" && x.hash === entryHash(s.entry)));
+    // Its body missing, its log missing, another successor, the old chain again, a new chain off or moved.
+    refused(ok(w, old, next, chainsOf(w), bodiesOf(w).filter((b) => b.kind !== "succeed")), "no body");
+    refused(ok(w, old, next, [w.alice.entries.slice(0, -1), w.bob.entries, w.carol.entries]), "no commitment");
+    refused(ok(w, old, linear(w, 3000)), "another successor");
+    refused(ok(w, old, old), "the old chain");
+    refused(ok(w, old, linear(w, 2000, { kind: "off", body: {} })), "new chain off");
+    refused(ok(w, old, linear(w, 2000, { kind: "moved", body: { root: w.alice.genesis } })), "new chain moved");
+    refused(ok(w, next, next), "old chain linear");
+    refused(paired.moved_return_ok_js("01HOTHEROTHEROTHEROTHEROTH", old, next, chainsOf(w), bodiesOf(w), 1500, crypto), "another workspace");
+    // Off after it: nothing reopens the workspace.
+    w.alice.say("off", {}, w.ws);
+    assert.equal(paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto).successors, undefined);
+    refused(ok(w, old, next), "off");
+  }
+  // Wrong from, from == successor, another workspace's body, a prev not kept.
+  {
+    const { w, old, next, to } = setUp();
+    w.alice.say("succeed", { from: "d".repeat(64), successor: to }, w.ws);
+    refused(ok(w, old, next), "wrong from");
+  }
+  {
+    const { w, old, next, from } = setUp();
+    const s = w.alice.say("succeed", { from, successor: from }, w.ws);
+    assert.equal(bodyHash(s.body) !== null, true);
+    refused(ok(w, old, next), "from == successor");
+  }
+  {
+    const { w, old, next, from, to } = setUp();
+    const t = wsTag(w.ws, w.alice.genesis);
+    const body = { ws: "01HOTHEROTHEROTHEROTHEROTH", kind: "succeed", from, successor: to, prev: null, salt: "5".repeat(32) };
+    w.alice.add("ws", { t, h: bodyHash(body) });
+    refused(ok(w, old, next, chainsOf(w), [...bodiesOf(w), body]), "another workspace's body");
+    const broken = { ws: w.ws, kind: "succeed", from, successor: to, prev: "e".repeat(64), salt: "6".repeat(32) };
+    w.alice.add("ws", { t, h: bodyHash(broken) });
+    refused(ok(w, old, next, chainsOf(w), [...bodiesOf(w), broken]), "broken prev");
+  }
+  // A device removed from its person's log signs nothing after.
+  {
+    const { w, old, next, from, to } = setUp();
+    const d2 = dev();
+    w.alice.add("device", { key: d2.key.id, id: d2.base.hex, label: "alice 2", sign_key: d2.signer.id });
+    w.alice.add("device.remove", { key: w.alice.app.key.id }, d2.key);
+    w.alice.say("succeed", { from, successor: to }, w.ws);
+    refused(ok(w, old, next), "revoked device");
+  }
+  // An admin's succeed says nothing; once an owner, it does; two owners' both stand; D7 and a removal.
+  {
+    const { w, old, next, from, to } = setUp();
+    w.bob.say("succeed", { from, successor: to }, w.ws);
+    refused(ok(w, old, next), "admin");
+    const bobOwner = w.alice.say("member", { sub: "bob", email: "bob@x", lock: w.bob.genesis, role: "owner" }, w.ws);
+    assert.ok(!("refusal" in ok(w, old, next)), "bob, an owner now");
+    const other = linear(w, 3000);
+    w.alice.say("succeed", { from, successor: entryHash(other[0]) }, w.ws);
+    assert.equal(paired.state4_moved_js(w.ws, old, chainsOf(w), bodiesOf(w), 1500, crypto).successors.length, 2);
+    assert.ok(!("refusal" in ok(w, old, other)), "alice's other");
+    assert.ok(!("refusal" in ok(w, old, next)), "bob's still");
+    // D7: bob takes the root out; alice's says nothing, bob's still does.
+    w.bob.say("member.remove", { sub: "alice", cancels: [w.alice.genesis] }, w.ws);
+    refused(ok(w, old, other), "root out");
+    assert.ok(!("refusal" in ok(w, old, next)), "bob's after root out");
+    // A removed owner's says nothing.
+    const { w: w2, old: old2, next: next2, from: f2, to: t2 } = setUp();
+    const own = w2.alice.say("member", { sub: "bob", email: "bob@x", lock: w2.bob.genesis, role: "owner" }, w2.ws);
+    w2.bob.say("succeed", { from: f2, successor: t2 }, w2.ws);
+    assert.ok(!("refusal" in ok(w2, old2, next2)), "bob's before removal");
+    w2.alice.say("member.remove", { sub: "bob", cancels: [own.h] }, w2.ws);
+    refused(ok(w2, old2, next2), "removed owner");
+    void bobOwner;
+  }
+  void ed;
+});
+
 test("every rule was called", () => {
   console.log("Wasm calls by function", JSON.stringify(counts));
-  assert.equal(EXPECTED_EXPORTS.length, 38);
+  assert.equal(EXPECTED_EXPORTS.length, 39);
   for (const name of EXPECTED_EXPORTS) assert.ok(counts[name] > 0, `missing comparison for ${name}`);
 });

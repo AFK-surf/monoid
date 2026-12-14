@@ -137,7 +137,7 @@ fn landing_page_node(parent : view::View, src : sfbase::Source, entries : () -> 
     col.show(fn() { shown() == 0 }, fn(b) {
       landing_column(b)
       sf::way_in_title_node(b, fn() { sf::t("android-misc.invite.received") }, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
-      b.each(pending, fn(p) { settings::text(Some(p.1), "id") }, fn(row, p) { invitation_node(row, src, fn() { p.get() }) }, loc="src/sfpages/landing_node.pion@stillfail")
+      b.each(pending, fn(p) { settings::text(p.0, "sub") + ":" + settings::text(Some(p.1), "id") }, fn(row, p) { invitation_node(row, src, fn() { p.get() }) }, loc="src/sfpages/landing_node.pion@stillfail")
       landing_error_node(b, fn() { landing.accept_error.get() })
       b.show(fn() { landing.asked.get() }, fn(f) {
         landing_column(f)
@@ -271,7 +271,7 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[cod
         let (account, _) = signals::untracked(p)
         accept_invitation(src, account, signals::untracked(id))
       }
-    }, tone=.Primary, busy=fn() { landing.accepting.get() == id() }, loc="src/sfpages/landing_node.pion@stillfail")
+    }, tone=.Primary, busy=fn() { landing.accepting.get() == settings::text(p().0, "sub") + ":" + id() }, loc="src/sfpages/landing_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/landing_node.pion@stillfail")
   |> ignore

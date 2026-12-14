@@ -29,7 +29,7 @@ import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } fr
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
-import { DirectoryLocks, type LockRequestNotify } from "./directory/locks";
+import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
 import { DirectoryCompute, SEALED, type ManagedSize } from "./directory/l4es";
@@ -134,6 +134,7 @@ export class Directory extends DurableObject<Env> {
       lockRequestCount: (workspace, sub, role) => this.#locks.lockRequestCount(workspace, sub, role),
       lockTurnedOff: (workspace, genesis, after) => this.#locks.lockTurnedOff(workspace, genesis, after),
       lockAfter: (workspace, after) => this.#locks.lockAfter(workspace, after),
+      movedReturn: (workspace, genesis) => this.#locks.movedReturn(workspace, genesis),
       appendLockInternal: (workspace, raw) => this.#locks.appendLockInternal(workspace, raw),
       stationSeesSub: (station, sub, workspace) => this.#locks.stationSeesSub(station, sub, workspace),
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
@@ -386,7 +387,7 @@ export class Directory extends DurableObject<Env> {
 
   // ── workspace locks ─────────────────────────────────────────────────────
 
-  lock(sub: string, workspace: string, after: number): { head: LockHead | null; entries: unknown[] } {
+  lock(sub: string, workspace: string, after: number): { head: LockHead | null; entries: unknown[]; movedReturn?: MovedReturn } {
     return this.#locks.lock(sub, workspace, after);
   }
 
@@ -394,8 +395,9 @@ export class Directory extends DurableObject<Env> {
     sub: string,
     workspace: string,
     entries: unknown,
+    replaceMoved?: unknown,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
-    return this.#locks.appendLock(sub, workspace, entries);
+    return this.#locks.appendLock(sub, workspace, entries, replaceMoved);
   }
 
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {

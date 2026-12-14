@@ -959,7 +959,7 @@ fn ClientCore::pc_account_again(
   key : String,
   heads : Map[String, PcStationHead],
   group : store::PcMembers,
-  previous : Option[Array[base_codec::Json]],
+  previous : Option[store::PcAccountKept],
   written : Map[String, Array[String]],
   batch : Option[store::PcBatch] = None,
   misses : Option[Array[PcAccountMade]] = None,

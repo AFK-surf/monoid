@@ -62,6 +62,7 @@ struct ScrollCost {
   notified : Int
   notified_most : Int
   made : Int
+  made_most : Int
   laid : Int
   laid_most : Int
   frames : Int
@@ -533,17 +534,19 @@ fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen 
   let mut bindings = 0
   let mut bindings_most = 0
   let mut made = 0
+  let mut made_most = 0
   let mut laid = 0
   let mut laid_most = 0
   for fr in frames {
     bindings += fr.bindings
     made += fr.made
+    made_most = collections::cmp_maximum(made_most, fr.made)
     laid += fr.laid
     bindings_most = collections::cmp_maximum(bindings_most, fr.bindings)
     laid_most = collections::cmp_maximum(laid_most, fr.laid)
   }
   t.run_for(1000.0)
-  ScrollCost::{ screen: screen, scale: w.scale.name, stations: n, profiles: w.scale.profiles, chats: w.scale.chats, msgs: wire.msgs, bytes: wire.bytes, by_topic: wire.by_topic.copy(), held: held, bindings: bindings, bindings_most: bindings_most, notified: notified.v, notified_most: notified_most.v, made: made, laid: laid, laid_most: laid_most, frames: frames.length(), moved_px: moved_px }
+  ScrollCost::{ screen: screen, scale: w.scale.name, stations: n, profiles: w.scale.profiles, chats: w.scale.chats, msgs: wire.msgs, bytes: wire.bytes, by_topic: wire.by_topic.copy(), held: held, bindings: bindings, bindings_most: bindings_most, notified: notified.v, notified_most: notified_most.v, made: made, made_most: made_most, laid: laid, laid_most: laid_most, frames: frames.length(), moved_px: moved_px }
 }
 
 ///|
@@ -556,7 +559,7 @@ fn scroll_cost_line(c : ScrollCost) -> String {
       None => break
     }
   }
-  "SCROLLSCALE \{c.screen} \{c.scale} stations=\{c.stations} profiles=\{c.profiles} chats=\{c.chats} frames=\{c.frames} core_msgs=\{c.msgs} core_bytes=\{c.bytes} bindings=\{c.bindings} bindings_most=\{c.bindings_most} notified=\{c.notified} notified_most=\{c.notified_most} made=\{c.made} laid=\{c.laid} laid_most=\{c.laid_most} moved_px=\{dmath::format_double_shortest(dmath::round_half_up(c.moved_px))} |\{topics.to_string()} | held \{c.held.join(",")}"
+  "SCROLLSCALE \{c.screen} \{c.scale} stations=\{c.stations} profiles=\{c.profiles} chats=\{c.chats} frames=\{c.frames} core_msgs=\{c.msgs} core_bytes=\{c.bytes} bindings=\{c.bindings} bindings_most=\{c.bindings_most} notified=\{c.notified} notified_most=\{c.notified_most} made=\{c.made} made_most=\{c.made_most} laid=\{c.laid} laid_most=\{c.laid_most} moved_px=\{dmath::format_double_shortest(dmath::round_half_up(c.moved_px))} |\{topics.to_string()} | held \{c.held.join(",")}"
 }
 
 ///|
@@ -664,4 +667,61 @@ test "scroll scale: a second's scroll on Home, a chat, 账号, 设置 and 关于
     if scrolls && !(c.moved_px > 100.0) { panic("scroll scale: \{c.screen} \{c.scale} did not scroll: " + scroll_cost_line(c)) }
     if !scrolls && !(c.moved_px < 20.0) { panic("scroll scale: \{c.screen} \{c.scale} scrolled, its counts no longer a screen at rest: " + scroll_cost_line(c)) }
   }
+}
+
+///|
+/// 设置 › Station › 概览 on the phone at scale `s` (ScrollScale): what its opening's frames made and laid out at most
+/// (the page pushed, a second at rest after), then, its board's heading brought up, a second's wheel down the board (8 a frame),
+/// each station changing as at work meanwhile (scroll_second's).
+fn overview_costs(s : ScrollScale) -> (Int, Int, ScrollCost) {
+  let (t, w, wire) = scroll_phone(s)
+  t.tree_frames_from_now()
+  sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::StationsOverview))
+  t.run_for(ui::move_most_ms)
+  t.run_for(1000.0)
+  let mut made_most = 0
+  let mut laid_most = 0
+  for fr in t.tree_frames() {
+    made_most = collections::cmp_maximum(made_most, fr.made)
+    laid_most = collections::cmp_maximum(laid_most, fr.laid)
+  }
+  // (the board's heading brought up to the screen's lower half first, not counted: what is counted is the board
+  // coming into view, a finger's second of it)
+  for _ in 0..<40 {
+    match t.find("任务与资源大盘") {
+      Some((_, y)) if y < 640.0 => break
+      _ => {
+        t.wheel(195.0, 400.0, 160.0)
+        t.run_for(50.0)
+      }
+    }
+  }
+  t.run_for(1000.0)
+  let c = scroll_second(t, w, wire, "overview", 400.0, 8.0, wheel=true)
+  (made_most, laid_most, c)
+}
+
+///|
+test "scroll scale: 设置 › Station › 概览 opened and wheeled down its board at S1, S10 and S20: no frame grows with the machines" {
+  let scales = [scroll_scales()[0], scroll_scales()[1], ScrollScale::{ name: "S20", stations: 40, profiles: 80, chats: 400 }]
+  let all : Array[(Int, Int, ScrollCost)] = collections::arr_map(scales, overview_costs)
+  let line = fn(x : (Int, Int, ScrollCost)) { "open made_most=\{x.0} laid_most=\{x.1} " + scroll_cost_line(x.2) }
+  for x in all {
+    ui::log(line(x))
+  }
+  let (s1, s10, s20) = (all[0], all[1], all[2])
+  if !(s10.2.moved_px > 100.0 && s20.2.moved_px > 100.0) { panic("scroll scale: the overview did not scroll: " + line(s10)) }
+  // (its board a block a machine, made as it comes into view: opened, the screen's blocks alone, so twice the machines
+  // make and lay out no more in a frame (440 made and 372 laid out at most at S10, a tenth over that the bar); before,
+  // the board was one block of every machine up, made whole in the frame it came into view: 751 nodes made in one
+  // frame at S10 on a 351 wide phone, 1031 at 30 machines)
+  if !(s20.0 <= s10.0 + 8 && s20.1 <= s10.1 + 8) { panic("scroll scale: the overview's opening grew with the machines: " + line(s10) + " / " + line(s20)) }
+  if !(s10.0 <= 484 && s10.1 <= 410) { panic("scroll scale: the overview's opening made \{s10.0} and laid out \{s10.1} nodes in a frame: " + line(s10)) }
+  // (wheeled down: each frame makes the rows it brings into view (a machine's row given to the next as one goes), as
+  // many at S20 as at S10, and no more than a row's worth (38 made, 49 laid out at most, a tenth over that the bar):
+  // never the board's, 610 and 534 at S10 before)
+  for x in [s1, s10, s20] {
+    if !(x.2.made_most <= 42 && x.2.laid_most <= 54) { panic("scroll scale: a frame of the overview's scroll made \{x.2.made_most} and laid out \{x.2.laid_most} nodes: " + line(x)) }
+  }
+  if !(s20.2.made_most <= s10.2.made_most && s20.2.laid_most <= s10.2.laid_most && s20.2.bindings_most <= s10.2.bindings_most) { panic("scroll scale: the overview's scroll grew with the machines: " + line(s10) + " / " + line(s20)) }
 }

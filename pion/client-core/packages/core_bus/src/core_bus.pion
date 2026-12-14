@@ -18,6 +18,9 @@
 // (`seq`) is the order frames went in. A frame the app never takes (one it let be unread: superseded, for an id
 // nothing holds, said while no app took the core) is dropped as a later one is taken.
 //
+// Where the app asks for it (`enable(typed=true)`), a `chats` list goes typed instead (`Typed`, `typed_chats.pion`):
+// read on the core's thread into the fields the app's list draws, never JSON on either thread.
+//
 // Pure Pion and wasm32-clean: no `extern "C"`.
 
 import "base_codec"
@@ -33,14 +36,31 @@ pub enum BusJson {
   Obj(ImmArray[(String, BusJson)])
 }
 
+// (shared by every frame: the values that are the same whatever frame says them, made once and never written, so a
+// message's empty `attachments`, `quotes` and the like cross with nothing made for them)
+let BUS_NULL : BusJson = BusJson::Null
+
+let BUS_TRUE : BusJson = BusJson::Bool(true)
+
+let BUS_FALSE : BusJson = BusJson::Bool(false)
+
+let BUS_EMPTY_STR : BusJson = BusJson::Str("")
+
+let BUS_EMPTY_ARR : BusJson = BusJson::Arr([])
+
+let BUS_EMPTY_OBJ : BusJson = BusJson::Obj([])
+
 /// `j` as it crosses: one walk, its strings shared, never written out.
 pub fn from_base(j : base_codec::Json) -> BusJson {
   match j {
-    base_codec::Json::Null => BusJson::Null
-    base_codec::Json::Bool(b) => BusJson::Bool(b)
+    base_codec::Json::Null => BUS_NULL
+    base_codec::Json::Bool(b) => if b { BUS_TRUE } else { BUS_FALSE }
     base_codec::Json::Num(d, repr) => BusJson::Num(d, repr)
-    base_codec::Json::Str(s) => BusJson::Str(s)
+    base_codec::Json::Str(s) => if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }
     base_codec::Json::Arr(items) => {
+      if items.length() == 0 {
+        return BUS_EMPTY_ARR
+      }
       let out : Array[BusJson] = Array::with_capacity(items.length())
       for x in items {
         out.push(from_base(x))
@@ -48,6 +68,9 @@ pub fn from_base(j : base_codec::Json) -> BusJson {
       BusJson::Arr(out.take_imm())
     }
     base_codec::Json::Obj(fields) => {
+      if fields.length() == 0 {
+        return BUS_EMPTY_OBJ
+      }
       let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
       for f in fields {
         out.push((f.0, from_base(f.1)))
@@ -84,6 +107,9 @@ pub enum CoreFrameKind {
   /// `{"id", "error"}`: the error object as `protocol::core_error_json` writes it (`code`, `message`, `status`?,
   /// `errorCode`?, `forceToken`?).
   Err(Int64, BusJson)
+  /// `{"id", "value"}` of a subscription whose value goes typed (`typed_enabled`): a whole value as the app reads it,
+  /// never JSON (`typed_chats.pion`).
+  Typed(Int64, TypedView)
 }
 
 /// One frame: what it says, and the generations it was said under (`protocol::WireOutGen`, none where the frame went
@@ -113,6 +139,9 @@ struct BusQueue {
 /// The generation the core says frames under now: 0 while the bus is off.
 let G_ACTIVE_GEN : AtomicInt = AtomicInt::new(0)
 
+/// 1 while values that may go typed go so (`enable`'s `typed`), 0 else.
+let G_TYPED : AtomicInt = AtomicInt::new(0)
+
 /// The last generation given out (each `enable` takes the next).
 let G_NEXT_GEN : AtomicInt = AtomicInt::new(0)
 
@@ -125,10 +154,12 @@ let COMPACT_AT : Int = 256
 let MARK : Int = 1
 
 /// The bus on, under a generation of its own (returned): what was left of an earlier one dropped. Called on the UI
-/// thread before the core is started.
-pub fn enable() -> Int {
+/// thread before the core is started. `typed`: the app reads the values the core hands it typed as such (`Typed`),
+/// none of them as JSON (an app that keeps no tape of them nor prints them).
+pub fn enable(typed : Bool = false) -> Int {
   G_ACTIVE_GEN.store(0)
   clear_queue()
+  G_TYPED.store(if typed { 1 } else { 0 })
   let gen = G_NEXT_GEN.fetch_add(1) + 1
   G_ACTIVE_GEN.store(gen)
   gen
@@ -137,7 +168,13 @@ pub fn enable() -> Int {
 /// The bus off: the core says every frame as JSON again, and what was left is dropped.
 pub fn disable() -> Unit {
   G_ACTIVE_GEN.store(0)
+  G_TYPED.store(0)
   clear_queue()
+}
+
+/// Whether the values that may go typed go so (`enable`'s `typed`, and the bus on).
+pub fn typed_enabled() -> Bool {
+  G_TYPED.load() == 1 && G_ACTIVE_GEN.load() > 0
 }
 
 /// The generation frames go under now, 0 while the bus is off (read by the core's worker for every frame).
@@ -163,6 +200,7 @@ fn tag_of(kind : CoreFrameKind) -> String {
     CoreFrameKind::Unsubscribed(_, _) => "u"
     CoreFrameKind::Ok(_, _) => "o"
     CoreFrameKind::Err(_, _) => "e"
+    CoreFrameKind::Typed(_, _) => "t"
   }
 }
 
@@ -176,6 +214,7 @@ pub fn frame_id(frame : CoreBusFrame) -> Int64 {
     CoreFrameKind::Unsubscribed(id, _) => id
     CoreFrameKind::Ok(id, _) => id
     CoreFrameKind::Err(id, _) => id
+    CoreFrameKind::Typed(id, _) => id
   }
 }
 
@@ -183,12 +222,10 @@ pub fn frame_id(frame : CoreBusFrame) -> Int64 {
 pub fn send(gen : Int, frame : CoreBusFrame) -> String {
   let id = frame_id(frame)
   let tag = tag_of(frame.kind)
-  let seqs : Array[Int64] = []
   // (what the UI thread was done with, let go of here, on the core's thread, once out of the lock)
   let done : Array[CoreBusFrame] = []
-  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit {
+  let seq = G_QUEUE.with_lock(fn(q : BusQueue) -> Int64 {
     q.next_seq = q.next_seq + 1L
-    seqs.push(q.next_seq)
     // (the bus turned off or on again since the core read its generation: nothing would ever take it)
     if gen > 0 && gen == G_ACTIVE_GEN.load() {
       q.items.push(Entry::{ gen, seq: q.next_seq, frame })
@@ -197,18 +234,11 @@ pub fn send(gen : Int, frame : CoreBusFrame) -> String {
       done.extend(q.trash)
       q.trash.clear()
     }
+    q.next_seq
   })
   done.clear()
-  let sb = StringBuilder::with_capacity(32)
-  sb.write_char('\u{1}')
-  sb.write_string(gen.to_string())
-  sb.write_char(':')
-  sb.write_string(seqs[0].to_string())
-  sb.write_char(':')
-  sb.write_string(id.to_string())
-  sb.write_char(':')
-  sb.write_string(tag)
-  sb.to_string()
+  // (one string made of the parts, the numbers written into it in place)
+  "\u{1}" + gen.to_string() + ":" + seq.to_string() + ":" + id.to_string() + ":" + tag
 }
 
 /// A run of decimal digits of `text` from `at` up to the byte `stop`: its value and where `stop` is. At most 18 digits
@@ -238,7 +268,7 @@ fn digits_to(text : String, at : Int, stop : Int) -> Option[(Int64, Int)] {
 }
 
 /// `(gen, seq, id, tag)` of a marker `send` made, its tag the letter's code (`'v'`, `'d'`, `'w'`, `'s'`, `'u'`, `'o'`,
-/// `'e'`); None for any other text (every JSON text). Reads only the marker's own few bytes.
+/// `'e'`, `'t'`); None for any other text (every JSON text). Reads only the marker's own few bytes.
 pub fn parse_marker(text : String) -> Option[(Int, Int64, Int64, Int)] {
   let n = text.length()
   if n < 8 || n > 64 || text.code_unit_at(0) != MARK {
@@ -252,7 +282,7 @@ pub fn parse_marker(text : String) -> Option[(Int, Int64, Int64, Int)] {
   }
   let tag = text.code_unit_at(c + 1)
   match tag {
-    118 | 100 | 119 | 115 | 117 | 111 | 101 => Some((gen.to_int(), seq, id, tag))
+    118 | 100 | 119 | 115 | 117 | 111 | 101 | 116 => Some((gen.to_int(), seq, id, tag))
     _ => None
   }
 }
@@ -305,6 +335,12 @@ pub fn release(frame : CoreBusFrame) -> Unit {
     return
   }
   G_QUEUE.with_lock(fn(q : BusQueue) -> Unit { q.trash.push(frame) })
+}
+
+/// A typed view the UI thread is done with (one read over by a later, its subscription let go of): let go of on the
+/// core's thread as it next sends, never node by node on the UI's (as `release`).
+pub fn release_view(view : TypedView) -> Unit {
+  release(CoreBusFrame::{ kind: CoreFrameKind::Typed(0L, view), conn: None, auth_gen: None, vault_gen: None })
 }
 
 /// What the UI thread was done with let go of now (the core's thread, each wake and as it goes to sleep), so nothing

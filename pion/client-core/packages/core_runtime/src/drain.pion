@@ -276,7 +276,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   } else {
     wake_turn(dev, steps, wake_from, wake_yielded)
   }
-  let next_due = client_telemetry_turn(dev, shell_due)
+  let next_due = telemetry_turn_noted(dev, steps, shell_due, wake_spent(own, wake_from, wake_yielded))
   let mut drained = false
   let frame_from = pion_core_mono_us()
   for i in 0..<slots.length() {
@@ -302,7 +302,22 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   } else if !run_tasks_noted(dev, steps, wake_from) {
     return Some(dev.sh.rt.now())
   }
-  earlier_due(next_due, client_telemetry_turn(dev, dev.sh.rt.next_timer()))
+  earlier_due(next_due, telemetry_turn_noted(dev, steps, dev.sh.rt.next_timer(), wake_spent(own, wake_from, wake_yielded)))
+}
+
+/// Whether this turn has no room left for background work: an app's message being taken (`own`), or a wake that gave
+/// way or spent its slice (`WAKE_SLICE_US`).
+fn wake_spent(own : Int64, wake_from : Int64, wake_yielded : Array[Bool]) -> Bool {
+  own >= 0L || wake_yielded[0] || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US)
+}
+
+/// The client's traces' turn (`client_telemetry_turn`), a step of its own (`telemetry:export`): a batch due is made
+/// only by a wake with its slice left and no message of the app's waiting, never inside one being taken (`spent`).
+fn telemetry_turn_noted(dev : RuntimeSession, steps : CoreSteps, next : Option[Int64], spent : Bool) -> Option[Int64] {
+  let from = pion_core_mono_us()
+  let due = client_telemetry_turn(dev, next, later=spent || app_waits())
+  steps.note_part("telemetry", "export", from, pion_core_mono_us())
+  due
 }
 
 /// A wake's turn of the shell: its answers and `secure.*`'s (src/secure.pion), one a step, then the tasks and timers
@@ -344,7 +359,7 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yi
 fn tick_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Bool {
   let rt = dev.sh.rt
   let from : Array[Int64] = [pion_core_mono_us()]
-  if rt.tick_while(fn() -> Bool {
+  let ticked = rt.tick_while(fn() -> Bool {
     let now = pion_core_mono_us()
     // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
     // is kept, so a task under a millisecond costs a clock read and a field's look alone)
@@ -361,7 +376,16 @@ fn tick_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Boo
     }
     from[0] = now
     !app_waits() && now - wake_from < WAKE_SLICE_US
-  }) {
+  })
+  // (what ran after the last task's look: the timers of an instant that readied no task, `fire_timer_tid`'s callbacks,
+  // never followed by one; noted as the timers' step, not left to the turn's `rest`)
+  let tail_end = pion_core_mono_us()
+  if tail_end - from[0] >= 1000L {
+    steps.note_part("timer", "", from[0], tail_end)
+  } else {
+    steps.turn_note("timer", "<1ms", from[0], tail_end)
+  }
+  if ticked {
     return true
   }
   if !rt.idle() {

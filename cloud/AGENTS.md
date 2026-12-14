@@ -5,8 +5,7 @@
   roles, invitations, the list of a workspace's stations, each whole or one that only runs tasks (a rig, listed with
   the member whose it is; who may use it is that member's signature, checked by the machine, never the cloud's to say;
   listing it as the other kind changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
-  provisioning keys a workspace's managers give a console to enroll whole stations with (`src/directory/stations.ts`:
-  each works only while its maker manages the workspace and is not blocked, and opens `/v1/provision/*` alone),
+  provisioning keys (`src/directory/stations.ts`: workspace-scoped until revoked, expired, or workspace deleted; `/v1/provision/*` only, enrolls as `pk:<id>`),
   still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config, a relay putting itself on it only with a token the operator
   made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. An enrolled IPv4 relay whose row
   has an operator-configured `move_to` allowlist may move its own URL to an allowed target IPv4 (or IPv4:port) via
@@ -107,9 +106,9 @@
   from before receipts still clear by genesis and head), acts as defense-in-depth against stale/buggy clients: it
   requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)
-  and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Plaintext moved-workspace
-  statement bodies never enter `cloud/` (they stay workspace-only per `pion/rules/AGENTS.md`), so Cloud cannot derive the
-  moved station roster; full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
+  and atomically re-verifies head and station authorization inside SQLite `transactionSync`. Moved statement bodies stay
+  out of `cloud/`, so it cannot derive the moved roster (but an owner's `replaceMoved` `succeed`
+  and log, kept in `lock_moved_returns`, said as `movedReturn`, checked by stations and cores); full moved-roster completeness (`lackingOf === 0`, verified receipts from EVERY in-force
   `inForce.f.stations` member, post-DELETE re-check) and per-station fail-closed pinning are enforced by Client Core
   and stations. A linear lock on keeps the roster: a role (`setRole`), another member or added email out, a whole
   station it holds out are refused 409 (`lock_role_required`, `lock_member_required`, `lock_station_required`) until

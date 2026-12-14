@@ -73,10 +73,9 @@ pub fn StationEvents::apply_marks_to_db(
       for si in 0..<scoped_sessions.length() {
         let sess = scoped_sessions[si]
         if sess.length() > 0 {
-          match b.run(
+          match b.run_typed(
             "DELETE FROM shared_mark WHERE station = ? AND kind = 'pin' AND k = ?",
-            params=[base_codec::json_str(self.station), base_codec::json_str(sess)],
-          ) {
+            params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
@@ -86,17 +85,15 @@ pub fn StationEvents::apply_marks_to_db(
       for ti in 0..<scoped_threads.length() {
         let tid = scoped_threads[ti]
         let tk = tid.to_string()
-        match b.run(
+        match b.run_typed(
           "DELETE FROM shared_mark WHERE station = ? AND kind IN ('read', 'kept', 'hidden', 'muted') AND k = ?",
-          params=[base_codec::json_str(self.station), base_codec::json_str(tk)],
-        ) {
+          params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(tk)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        match b.run(
+        match b.run_typed(
           "DELETE FROM shared_mark WHERE station = ? AND kind = 'dismissed' AND k >= ? AND k < ?",
-          params=[base_codec::json_str(self.station), base_codec::json_str(tk + ":"), base_codec::json_str(tk + ";")],
-        ) {
+          params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(tk + ":"), sql::SqlParam::Text(tk + ";")]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -437,7 +434,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let burst_wrote = [false]
   let mirror_losses_before = self.mirror.soon_losses
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    let held_marks = HeldMarksCache::for_told(told)
+    let held_marks = self.hot_burst_begin(b, told)
     let mut applied = 0
     for i in 0..<told.length() {
       let item = match told[i] {

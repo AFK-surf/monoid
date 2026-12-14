@@ -520,10 +520,11 @@ function unwrapHeld(res) {
   const out = { state: res.state, rules: locks.wrap(res.handle) };
   if ("on" in res) out.on = res.on;
   if ("root_in" in res) out.root_in = res.root_in;
+  if ("successors" in res) out.successors = res.successors;
   return out;
 }
 
-// ── Exported API (38 synchronous rules) ────────────────────────────────────────────────────────
+// ── Exported API (39 synchronous rules) ────────────────────────────────────────────────────────
 
 export function canonical_of(v) {
   let enc;
@@ -873,6 +874,18 @@ export function state4_moved_js(ws, chain, chains, bodies, now, crypto) {
     return { error: invalidValue(e) };
   }
   return unwrapHeld(callJson("wasm_state4_moved", enc, crypto));
+}
+
+export function moved_return_ok_js(ws, oldChain, newChain, chains, bodies, now, crypto) {
+  let enc;
+  try {
+    enc = `{"ws":${JSON.stringify(ws)},"old":${encodeEntries(oldChain)},"new":${encodeEntries(newChain)},"chains":${encodeChains(chains)},"bodies":${encodeBodies(bodies)},"now":${encodeStrict(now)}}`;
+  } catch (e) {
+    return { refusal: invalidValue(e) };
+  }
+  const res = callJson("wasm_moved_return_ok", enc, crypto);
+  if ("refusal" in res || "error" in res) return res;
+  return unwrapHeld(res);
 }
 
 export function bind_digest_js(ws, sub, log, moved, crypto) {

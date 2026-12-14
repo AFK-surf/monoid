@@ -128,9 +128,8 @@ fn resolve_item_for_mutation(
     None => ()
   }
   if is_plain { return Err(Refused(404, "No secret named \"" + wanted + "\" found in your library.")) }
-  if owner_sub == "" {
-    return Err(Refused(403, "the chat starter is not a verified member of this workspace's security lock"))
-  }
+  // (outside security mode, one whose own lock is not heard here yet has none listed: secrets.ts `describe`)
+  if owner_sub == "" { return Err(Refused(404, "No secret named \"" + wanted + "\" is listed here: secret_list lists those that are.")) }
   Err(Refused(404, "No secret named \"" + wanted + "\" found in your encrypted vaults."))
 }
 
@@ -188,7 +187,10 @@ fn has_staged_value(kind : String, staged : base_codec::Json) -> Bool {
   }
 }
 
-fn require_security_lock_owner(
+// Whom a secret to keep is sealed for (secrets.ts `save`): in security mode a member it names, else refused; outside
+// it (members' own locks) also one whose own lock is not heard here yet (`sub` ""): their request waits unsealed,
+// sealed to as they turn their vault on (`boxed`).
+fn save_lock_owner(
   lock_opt : Option[lock::LockState],
   ws : String,
   owner_email : String,
@@ -198,18 +200,18 @@ fn require_security_lock_owner(
     _ => return Err(Refused(409, "the vault needs the workspace's security mode (its lock) pinned on this station"))
   }
   let lc = jscase::lower(owner_email.trim())
-  if lc == "" {
-    return Err(Refused(403, "the chat starter is not a verified member of this workspace's security lock"))
-  }
   let mut sub = ""
-  for s in st.members.keys() {
-    match st.members.get(s) {
-      Some(m) if jscase::lower(m.email) == lc => { sub = s; break }
-      _ => ()
+  if lc != "" {
+    for s in st.members.keys() {
+      match st.members.get(s) {
+        Some(m) if jscase::lower(m.email) == lc => { sub = s; break }
+        _ => ()
+      }
     }
   }
   if sub == "" {
-    return Err(Refused(403, "the chat starter is not a verified member of this workspace's security lock"))
+    if st.genesis == "" { return Ok((st, "", [])) }
+    return Err(Refused(403, lc + " is not in the workspace's security mode: there is no vault of theirs to keep it in."))
   }
   Ok((st, sub, locked_member_devices(st,sub)))
 }
@@ -260,9 +262,9 @@ fn resolve_encrypted_vault_id(
   choose_owner_vault(tx, lock_state, owner_sub, allowed_devices)
 }
 
-// Seals staged plaintext fields to all eligible & lock-verified device box certs for security-mode saves
-// (aligned with station/src/vault/secrets.ts `#certsOf` + `#sealTo` + `saveContext`).
-// Fails closed if lock/owner/certs are missing or fail `cert_ok_for_lock`.
+// Seals staged plaintext fields to all eligible & lock-verified device box certs of the owner
+// (secrets.ts `#certsOf` + `#sealTo` + `saveContext`). In security mode (`genesis` set) it fails closed with none;
+// outside it, none yet is none: the app turns their vault on and it is sealed as a certificate comes (`boxed_in_db`).
 fn seal_save_for_devices(
   tx : sql_db::Db,
   ws : String,
@@ -272,12 +274,17 @@ fn seal_save_for_devices(
   owner_sub : String,
   allowed_devices : Array[String],
 ) -> Result[Array[base_codec::Json], GrantError] {
+  let strict = lock_state.genesis != ""
   if allowed_devices.length() == 0 {
+    if !strict { return Ok([]) }
     return Err(Refused(409, "no app device is registered for this owner in the workspace lock"))
   }
   let rows = match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
     Ok(rs) => rs
-    Err(_) => return Err(Refused(409, "no device encryption key is set up for this workspace in security mode"))
+    Err(_) => {
+      if !strict { return Ok([]) }
+      return Err(Refused(409, "no device encryption key is set up for this workspace in security mode"))
+    }
   }
   let aad = "stillfail-vault-save/1\x00" + ws + "\x00" + req_id
   let plain = base_codec::json_stringify(staged_fields).to_bytes()
@@ -315,7 +322,7 @@ fn seal_save_for_devices(
       ("secret", text(ct)),
     ]))
   }
-  if sealed.length() == 0 {
+  if sealed.length() == 0 && strict {
     return Err(Refused(409, "no lock-verified device encryption key is registered for this owner in security mode; set up a device box key or call secret_save without a value so they can type it in"))
   }
   Ok(sealed)
@@ -414,12 +421,21 @@ pub fn request_save_in_db(
       let (vault_id, sealed_opt) = if is_plain {
         ("plain", None)
       } else {
-        let (st, owner_sub, owner_devs) = require_security_lock_owner(lock_state, caller.workspace, starter)?
-        let vid = resolve_encrypted_vault_id(tx, caller.workspace, field(args, "vault").trim(), owner_sub, st, owner_devs)?
-        let sealed = if !is_typed {
-          Some(seal_save_for_devices(tx, caller.workspace, req_id, staged_fields, st, owner_sub, owner_devs)?)
+        let (st, owner_sub, owner_devs) = save_lock_owner(lock_state, caller.workspace, starter)?
+        // (secrets.ts `save`: `vault` theirs keyed to a device of theirs, "" while they have none or are not heard
+        // here yet; `sealed` to each device of theirs set up, none yet the same: the app turns their vault on)
+        let wanted_vault = field(args, "vault").trim()
+        let vid = if owner_sub != "" {
+          resolve_encrypted_vault_id(tx, caller.workspace, wanted_vault, owner_sub, st, owner_devs)?
+        } else if wanted_vault == "plain" {
+          return Err(Refused(403, "secrets now go into the encrypted vault"))
+        } else if wanted_vault != "" {
+          return Err(Refused(404, "no such encrypted vault"))
         } else {
-          None
+          ""
+        }
+        let sealed = if is_typed { None } else if owner_sub == "" { Some([]) } else {
+          Some(seal_save_for_devices(tx, caller.workspace, req_id, staged_fields, st, owner_sub, owner_devs)?)
         }
         (vid, sealed)
       }
@@ -590,7 +606,7 @@ pub fn request_describe_in_db(
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
     let owner_sub = if is_plain { "" } else {
-      let (_, sub, _) = require_security_lock_owner(lock_state, caller.workspace, starter)?
+      let (_, sub, _) = save_lock_owner(lock_state, caller.workspace, starter)?
       sub
     }
     let (vault_id, iid, cname, cabout, cmode) = resolve_item_for_mutation(tx, caller.workspace, session, starter, owner_sub, wanted, is_plain)?
@@ -674,7 +690,7 @@ pub fn request_delete_in_db(
     let starter = listing_owner(tx, session, "")?
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
     let owner_sub = if is_plain { "" } else {
-      let (_, sub, _) = require_security_lock_owner(lock_state, caller.workspace, starter)?
+      let (_, sub, _) = save_lock_owner(lock_state, caller.workspace, starter)?
       sub
     }
     let (vault_id, iid, cname, _, cmode) = resolve_item_for_mutation(tx, caller.workspace, session, starter, owner_sub, wanted, is_plain)?
@@ -724,8 +740,7 @@ pub fn request_delete_in_db(
 }
 
 pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "") -> Result[MutationCard, String] {
-  let is_plain = plain_library(w, self.data, caller.workspace)
-  let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
+  let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen))
   db.close()
@@ -747,8 +762,7 @@ pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : Strin
 }
 
 pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
-  let is_plain = plain_library(w, self.data, caller.workspace)
-  let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
+  let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
   db.close()
@@ -756,8 +770,7 @@ pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : 
 }
 
 pub fn VaultDoor::delete(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
-  let is_plain = plain_library(w, self.data, caller.workspace)
-  let lock_opt = if is_plain { None } else { workspace_lock(w, self.data, self.station, caller.workspace) }
+  let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
   db.close()

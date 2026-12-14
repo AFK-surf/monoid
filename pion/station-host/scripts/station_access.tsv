@@ -268,8 +268,8 @@ config	host_sessions/src/profiles_member.pion	ProfileDoor::round	config.json	pat
 config	host_sessions/src/profiles_member.pion	ProfileDoor::round	read:disk_json	path	1
 config	host_sessions/src/profiles_member.pion	config_profile	config.json	path	1
 config	host_sessions/src/profiles_member.pion	config_profile	read:disk_json	path	1
-config	host_sessions/src/profiles_pace.pion	build_profile_pace_v1_in	cloud.json	path	1
-config	host_sessions/src/profiles_pace.pion	build_profile_pace_v1_in	config.json	path	1
+config	host_sessions/src/profiles_pace.pion	pace_allowed_in	config.json	path	1
+config	host_sessions/src/profiles_pace.pion	pace_home_in	cloud.json	path	1
 config	host_sessions/src/profiles_pace_compact.pion	pace_kept_sig	config.json	path	1
 config	host_sessions/src/project_manage.pion	run_project_manage	cloud.json	path	1
 config	host_sessions/src/project_manage.pion	run_project_manage	read:disk_json	path	1
@@ -403,7 +403,7 @@ config	host_upkeep/src/share_skills.pion	shared_skills	config.json	path	1
 config	host_upkeep/src/versions.pion	read_config	config_path	path	1
 config	host_upkeep/src/versions.pion	release_source_for_data	read:fs_read	path	1
 config	host_upkeep/src/versions.pion	release_source_for_data	station_cloud::state_path	path	1
-config	host_vault/src/plain_library.pion	plain_library	station_cloud::state_path	path	2
+config	host_vault/src/plain_library.pion	library_place	station_cloud::state_path	path	2
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::open	state_path	path	1
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::reload_state_if_changed	state_path	path	1
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::save_state	state_path	path	1

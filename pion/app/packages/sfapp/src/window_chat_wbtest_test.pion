@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "sffixture"
 import "signals"
 
@@ -864,4 +865,120 @@ test "大屏 on a Mac and on Windows, narrow and wide: a chat window's panel's c
     t.run_for(ui::move_most_ms)
     if t.windows_beside().length() != 0 { panic("\{at}: the window not closed by a second Escape") }
   }
+}
+
+///|
+/// The rects of window `wid`'s buttons labelled `label` (none, or the first).
+fn cw_rect_of(t : ui::Tester, wid : Int, label : String) -> Option[(Double, Double, Double, Double)] {
+  let found : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    match t.query(.Button, label=label) {
+      Some(b) => found.v = Some(b.rect)
+      Option::None => ()
+    }
+  })
+  found.v
+}
+
+///|
+test "大屏, 待处理 on and rows waiting but the chat's: a chat window's bar [下一条 N | 在收件箱查看] as high as its [置顶 | 更多] beside it, every key the bar's side and on one line, in Comma's look and still.fail's" {
+  for comma in [true, false] {
+    // (待处理 on, and Comma's look where said, as the prefs say them)
+    new_run()
+    let base = sffixture::fixture("triage-place")
+    let src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "prefs" {
+          let orig = (base.topic_read)(name, params)
+          let m : collections::OrderedMap[String, codec::Json] = match orig.value {
+            Some(codec::Json::Object(o)) => o.copy()
+            _ => collections::ordered_map_new()
+          }
+          m.set("features", codec::Json::Object(collections::ordered_map_from_array([("inbox", codec::Json::True), ("commaLook", if comma { codec::Json::True } else { codec::Json::False })])))
+          return sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: Option::None, version: orig.version }
+        }
+        (base.topic_read)(name, params)
+      },
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true, windows_beside=true, corners_held=!comma, loc="src/sfapp/window_chat_wbtest_test.pion:inbox@stillfail")
+    t.host_says_finger(Some(false))
+    t.set_window_level_supported(true)
+    t.set_window_beside_size(1, 560.0, 640.0)
+    t.run_for(ui::move_most_ms)
+    if !sfbase::chat_window_open(src, cw_chat) { panic("comma=\{comma}: no chat window") }
+    t.run_for(ui::move_most_ms)
+    let (wid, _) = t.windows_beside()[0]
+    let at = "comma=\{comma}"
+    // (triage-place's 待处理 holds 4 rows but this chat's)
+    let next = cw_rect_of(t, wid, sf::t("web-pages.chatWindow.next", args=[("n", "4")]))
+    let keys = [
+      ("next", next),
+      ("inbox", cw_rect_of(t, wid, sf::t("web-pages.chatWindow.inInbox"))),
+      ("pin", cw_rect_of(t, wid, sf::t("web-pages.chatWindow.pin"))),
+      ("more", cw_rect_of(t, wid, sf::t("common.more"))),
+    ]
+    let side = if comma { 28.0 } else { 32.0 }
+    let group_h = if comma { 32.0 } else { 36.0 }
+    let tokens : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
+    t.in_window(wid, fn() { tokens.v = (sf::bar_key_side(), sf::bar_group_h()) })
+    if !(tokens.v == (side, group_h)) { panic("\{at}: tokens \{tokens.v.0}/\{tokens.v.1}") }
+    let rects : Array[(Double, Double, Double, Double)] = []
+    for k in keys {
+      match k.1 {
+        Some(r) => rects.push(r)
+        Option::None => panic("\{at}: no \{k.0} in the window's bar")
+      }
+    }
+    let mid = rects[0].1 + rects[0].3 / 2.0
+    for i in 0..<rects.length() {
+      let (_, y, _, h) = rects[i]
+      if !(h == side) { panic("\{at}: \{keys[i].0} \{h} high, not \{side}") }
+      if !((y + h / 2.0 - mid).abs() < 0.01) { panic("\{at}: \{keys[i].0}'s middle at \{y + h / 2.0}, not \{mid}") }
+    }
+    // (each group's ground: from its first key's start, its keys' pad in, the bar's group high)
+    let grounds : signals::Ref[Array[Array[Double]]] = signals::ref_new([])
+    t.in_window(wid, fn() { grounds.v = t.drawn_instances() })
+    for first in [rects[0], rects[2]] {
+      let (fx, fy, _, _) = first
+      let g = collections::arr_filter(grounds.v, fn(a) {
+        a.length() > 4 && (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
+      })
+      if g.length() == 0 { panic("\{at}: no group \{group_h} high round the key at \{fx},\{fy}") }
+    }
+    // (none in its bar; in Comma's look, faults of the chat's own page below it are another change's)
+    let bar_foot = mid + group_h / 2.0 + 4.0
+    t.in_window(wid, fn() {
+      let in_bar = fn(f : String) {
+        // (fail-closed: a fault whose places are not read out is the bar's too)
+        let tops = cw_fault_tops(f)
+        comma == false || tops.is_empty() || collections::arr_iter(tops).any(fn(y) { y < bar_foot })
+      }
+      let faults = collections::arr_filter(t.corner_faults(), in_bar)
+      if !faults.is_empty() { panic("\{at}: corner faults: \{cw_listed(faults)}") }
+      let audits = collections::arr_filter(t.audit(), in_bar)
+      if !audits.is_empty() { panic("\{at}: audit: \{cw_listed(audits)}") }
+    })
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+/// The tops of the nodes a fault names (each `(at x,y w×h`).
+fn cw_fault_tops(f : String) -> Array[Double] {
+  let out : Array[Double] = []
+  // (each place said `(at x,y w×h` or ` at x,y`)
+  for sep in ["(at ", " at "] {
+    let parts = f.split(sep)
+    for i in 1..<parts.length() {
+      let xy = parts[i].split(",")
+      if xy.length() > 1 {
+        match dmath::parse_double_result(xy[1].split(" ")[0].split(")")[0]) {
+          Ok(y) => out.push(y)
+          Err(_) => ()
+        }
+      }
+    }
+  }
+  out
 }

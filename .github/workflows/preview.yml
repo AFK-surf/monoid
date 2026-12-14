@@ -52,6 +52,16 @@ on:
       - "pion/plugin_sdk/packages/plugin_proto/**"
       - ".github/actions/pion-ui/**"
       - ".github/win-warm.py"
+      - "!**/*_test.pion"
+      - "!**/*_wbtest.pion"
+      - "!**/*_test.c"
+      - "!**/*_test.mbt"
+      - "!**/*_wbtest.mbt"
+      - "!**/*.test.*"
+      - "!**/*.md"
+      - "!pion/app/scripts/ci_plan_*"
+      - "!pion/app/scripts/test_*"
+      - "!pion/app/scripts/*-weights.json"
   workflow_dispatch:
 # main: one at a time, a push meanwhile waits as one run of the newest; a branch: only its newest push matters.
 concurrency:
@@ -95,12 +105,16 @@ jobs:
         run: |
           branch=; [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" != push ] || branch=1
           for p in win win-arm64 linux ios; do
-            # (iOS has no feed: every matching main push builds it; Linux's two machines each have a feed: a package for
-            # both when either's is behind, as arm64's before its first)
+            # (iOS has no feed: diff from github.event.before on main pushes; Linux's two machines each have a feed: a
+            # package for both when either's is behind, as arm64's before its first)
             v=yes
-            if [ "$p" != ios ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then
-              v=$(bash pion/app/scripts/beta.sh changed "$p")
-              if [ "$p" = linux ] && [ "$v" = no ]; then v=$(bash pion/app/scripts/beta.sh changed linux-arm64); fi
+            if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then
+              if [ "$p" = ios ]; then
+                v=$(bash pion/app/scripts/beta.sh changed ios "${{ github.event.before }}")
+              else
+                v=$(bash pion/app/scripts/beta.sh changed "$p")
+                if [ "$p" = linux ] && [ "$v" = no ]; then v=$(bash pion/app/scripts/beta.sh changed linux-arm64); fi
+              fi
             fi
             case "$branch$p" in 1ios) v=no ;; esac
             echo "${p/-/_}=$v" >> "$GITHUB_OUTPUT"
@@ -355,7 +369,8 @@ jobs:
   # for every push to main and every run by hand, beta.sh never asked for it, and waiting for it was ~20 s of the ios
   # job's start, 44411432671.)
   ios-shell:
-    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    needs: [what]
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.what.outputs.ios == 'yes')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -537,12 +552,15 @@ jobs:
               if (Test-Path $llvm) { Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm" }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # the natives' keys are git's blobs: the checkout as git has it
       - run: |
@@ -818,12 +836,15 @@ jobs:
               if (Test-Path $llvm) { Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm" }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: |
           git config --global core.autocrlf false
@@ -1018,7 +1039,10 @@ jobs:
     steps:
       # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
       - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA
+        run: |
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
+          try { Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA -ErrorAction Stop }
+          catch { "Defender unavailable, no exclusions: $($_.Exception.Message)" }
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |

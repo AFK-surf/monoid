@@ -73,9 +73,15 @@ int32_t stq_meter_off(void);
 // The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).
 int64_t stq_cache_misses(int64_t db);
 // The bytes SQLite's allocator holds now and the most it has held (`reset` != 0 sets the most to now), the whole
-// process's: safe from any thread, no handle and no lock of the table's.
+// process's: safe from any thread, no handle and no lock of the table's. Where the allocator keeps no count (the
+// bundled SQLite an app or release links, or a system one built without it), the connections' own sum below.
 int64_t stq_memory_used(void);
 int64_t stq_memory_highwater(int32_t reset);
+// What the open connections hold (page caches, schemas, statements: `SQLITE_DBSTATUS_*_USED`) as each one's holder
+// thread last read it (on open, on a statement run, every 64th after the first; at once on a release), summed with
+// no lock from any thread, and the most so summed (`reset` != 0 sets it to now). A closed connection counts 0.
+int64_t stq_db_memory_used(void);
+int64_t stq_db_memory_highwater(int32_t reset);
 // Frees what the connection's page caches keep but need not (`sqlite3_db_release_memory`: clean, unpinned pages), on
 // the thread holding it as every call on it; 0 once done, STQ_SQLITE_MISUSE for a handle closed or never opened.
 int32_t stq_db_release_memory(int64_t db);
@@ -104,6 +110,9 @@ int64_t stq_column_int64(int64_t stmt, int32_t index);
 double stq_column_double(int64_t stmt, int32_t index);
 void *stq_column_text(int64_t stmt, int32_t index, int64_t *out_len);
 void *stq_column_blob(int64_t stmt, int32_t index, int64_t *out_len);
+// Borrowed: SQLite's own bytes, good till the statement steps, resets or is finalized; never `stq_free`d.
+const void *stq_column_text_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
+const void *stq_column_blob_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
 
 void *stq_format_js_double(double value, int64_t *out_len);
 void stq_free(void *ptr);

@@ -6,34 +6,55 @@
 import "base_codec"
 import "sql"
 
-fn tr_params(st : String, key : String) -> Array[base_codec::Json] {
-  [base_codec::json_str(st), base_codec::json_str(key)]
+fn tr_params_typed(st : String, key : String) -> Array[sql::SqlParam] {
+  [sql::SqlParam::Text(st), sql::SqlParam::Text(key)]
+}
+
+fn tr_range_params(st : String, key : String, from : Int, to : Int) -> Array[sql::SqlParam] {
+  [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(from), sql::SqlParam::Int(to)]
+}
+
+/// The first column of each row, read as `col_int`.
+fn ints_of(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Array[Int]] {
+  rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) })
+}
+
+/// The first column of the first row, read as `col_opt_text`; none where no row is.
+fn first_opt_text(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Option[Option[String]]] {
+  row_typed(db, stmt, params, fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) })
+}
+
+/// Whether `stmt` reads any row (only its first is read).
+fn any_row(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Bool] {
+  match row_typed(db, stmt, params, fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.is_some())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn parsed_opt(t : Option[String]) -> Option[base_codec::Json] {
+  match t {
+    Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
+    None => None
+  }
 }
 
 /// The numbers held of a session's transcript, in order (`logNumbers`).
 pub fn transcript_numbers(db : sql::Sql, st : String, key : String) -> Array[Int] {
-  let out : Array[Int] = []
-  match db.all("SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        out.push(sql::col_int(r, 0))
-      }
-    }
-    sql::SqlResult::Err(_) => ()
+  match ints_of(db, "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i", tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(out) => out
+    sql::SqlResult::Err(_) => []
   }
-  out
 }
 
 /// Fallible `transcript_span` returning `SqlResult::Err` on transient SQL errors so callers caching spans do not
 /// poison the cache with a false `None`.
 pub fn transcript_span_try(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Option[(Int, Int, Int)]] {
-  match db.all("SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 && sql::col_int(rows[0], 2) > 0 {
-      sql::SqlResult::Ok(Some((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1), sql::col_int(rows[0], 2))))
-    } else {
-      sql::SqlResult::Ok(None)
-    }
+  match row_typed(db, "SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?", tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Int, Int, Int) {
+    (r.col_int(0), r.col_int(1), r.col_int(2))
+  }) {
+    sql::SqlResult::Ok(Some(span)) if span.2 > 0 => sql::SqlResult::Ok(Some(span))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
@@ -51,16 +72,11 @@ pub fn transcript_span(db : sql::Sql, st : String, key : String) -> Option[(Int,
 /// Fallible `transcript_ends` returning `SqlResult::Err` on transient SQL errors so callers caching `unbroken_low`
 /// do not poison the cache with a false `None`.
 pub fn transcript_ends_try(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Option[(Int, Int)]] {
-  match db.all("SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match (sql::col_opt_int64(rows[0], 0), sql::col_opt_int64(rows[0], 1)) {
-        (Some(lo), Some(hi)) => sql::SqlResult::Ok(Some((lo.to_int(), hi.to_int())))
-        _ => sql::SqlResult::Ok(None)
-      }
-    } else {
-      sql::SqlResult::Ok(None)
-    }
+  match row_typed(db, "SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)", tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64]) {
+    (r.col_opt_int64(0), r.col_opt_int64(1))
+  }) {
+    sql::SqlResult::Ok(Some((Some(lo), Some(hi)))) => sql::SqlResult::Ok(Some((lo.to_int(), hi.to_int())))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
@@ -86,19 +102,7 @@ pub fn transcript_numbers_between_desc(
   if to < from {
     return sql::SqlResult::Ok([])
   }
-  let params = tr_params(st, key)
-  params.push(base_codec::json_int(from))
-  params.push(base_codec::json_int(to))
-  match db.all("SELECT i FROM transcript WHERE station = ? AND session = ? AND i BETWEEN ? AND ? ORDER BY i DESC", params=params) {
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[Int] = []
-      for r in rows {
-        out.push(sql::col_int(r, 0))
-      }
-      sql::SqlResult::Ok(out)
-    }
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  ints_of(db, "SELECT i FROM transcript WHERE station = ? AND session = ? AND i BETWEEN ? AND ? ORDER BY i DESC", tr_range_params(st, key, from, to))
 }
 
 /// How many of `from ..= to` are held (`logCount`).
@@ -106,12 +110,9 @@ pub fn transcript_count(db : sql::Sql, st : String, key : String, from : Int, to
   if to < from {
     return 0
   }
-  let params = tr_params(st, key)
-  params.push(base_codec::json_int(from))
-  params.push(base_codec::json_int(to))
-  match db.all("SELECT count(*) FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ?", params=params) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { 0 }
-    sql::SqlResult::Err(_) => 0
+  match row_typed(db, "SELECT count(*) FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ?", tr_range_params(st, key, from, to), fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(Some(n)) => n
+    _ => 0
   }
 }
 
@@ -121,31 +122,19 @@ pub fn transcript_range(db : sql::Sql, st : String, key : String, from : Int, to
   if to < from {
     return out
   }
-  let params = tr_params(st, key)
-  params.push(base_codec::json_int(from))
-  params.push(base_codec::json_int(to))
-  match db.all("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i", params=params) {
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        match base_codec::json_parse(sql::col_text(r, 1)) {
-          base_codec::JsonParseResult::Ok(v) => out.set(sql::col_int(r, 0), v)
-          base_codec::JsonParseResult::Err(_) => ()
-        }
-      }
+  let _ = db.query_each("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i", tr_range_params(st, key, from, to), fn(r : sql::SqlRow) -> Bool {
+    match base_codec::json_parse(r.col_text(1)) {
+      base_codec::JsonParseResult::Ok(v) => out.set(r.col_int(0), v)
+      base_codec::JsonParseResult::Err(_) => ()
     }
-    sql::SqlResult::Err(_) => ()
-  }
+    true
+  })
   out
 }
 
 /// A stream can skip the suffix without writing when the stored log ends before it.
 pub fn transcript_has_from(db : sql::Sql, st : String, key : String, start : Int) -> sql::SqlResult[Bool] {
-  let params = tr_params(st, key)
-  params.push(base_codec::json_int(start))
-  match db.all("SELECT 1 FROM transcript WHERE station = ? AND session = ? AND i >= ? LIMIT 1", params=params) {
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  any_row(db, "SELECT 1 FROM transcript WHERE station = ? AND session = ? AND i >= ? LIMIT 1", [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(start)])
 }
 
 /// Items into a transcript by number, in place of those held under the same numbers (those held the same not
@@ -185,15 +174,11 @@ pub fn transcript_put(
         }
       }
       let held : Map[Int, String] = Map::new()
-      let params = tr_params(st, key)
-      params.push(base_codec::json_int(lo))
-      params.push(base_codec::json_int(hi))
-      match b.all("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i", params=params) {
-        sql::SqlResult::Ok(rows) => {
-          for row in rows {
-            held.set(sql::col_int(row, 0), sql::col_text(row, 1))
-          }
-        }
+      match b.query_each("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i", tr_range_params(st, key, lo, hi), fn(row : sql::SqlRow) -> Bool {
+        held.set(row.col_int(0), row.col_text(1))
+        true
+      }) {
+        sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
       for it in items {
@@ -201,11 +186,11 @@ pub fn transcript_put(
         if held.get(it.0) == Some(json) {
           continue
         }
-        match b.run("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[
-          base_codec::json_str(st),
-          base_codec::json_str(key),
-          base_codec::json_int(it.0),
-          base_codec::json_str(json),
+        match b.run_typed("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[
+          sql::SqlParam::Text(st),
+          sql::SqlParam::Text(key),
+          sql::SqlParam::Int(it.0),
+          sql::SqlParam::Text(json),
         ]) {
           sql::SqlResult::Ok(_) => {
             changed = true
@@ -221,10 +206,10 @@ pub fn transcript_put(
     }
     match cut_after {
       Some(cut) =>
-      match b.run("DELETE FROM transcript WHERE station = ? AND session = ? AND i > ?", params=[
-        base_codec::json_str(st),
-        base_codec::json_str(key),
-        base_codec::json_int(cut),
+      match b.run_typed("DELETE FROM transcript WHERE station = ? AND session = ? AND i > ?", params=[
+        sql::SqlParam::Text(st),
+        sql::SqlParam::Text(key),
+        sql::SqlParam::Int(cut),
       ]) {
         sql::SqlResult::Ok(n) => if n > 0 {
           changed = true
@@ -260,55 +245,35 @@ pub fn transcript_put(
 
 /// A transcript known no more (`forgetLog`).
 pub fn transcript_forget(db : sql::Sql, st : String, key : String) -> Unit {
-  let _ = db.run("DELETE FROM transcript WHERE station = ? AND session = ?", params=tr_params(st, key))
+  let _ = db.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=tr_params_typed(st, key))
 }
 
 /// A session's summary as its station's list said it (`summary`).
 pub fn session_summary(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
-  match db.all("SELECT summary FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match sql::col_opt_text(rows[0], 0) {
-        Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
-        None => None
-      }
-    } else {
-      None
-    }
-    sql::SqlResult::Err(_) => None
+  match first_opt_text(db, "SELECT summary FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(Some(t)) => parsed_opt(t)
+    _ => None
   }
 }
 
 /// A session's summary where its station lists it (not archived) (`listedSummary`).
 pub fn session_listed_summary(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
-  match db.all("SELECT summary FROM session WHERE station = ? AND key = ? AND listed = 1", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match sql::col_opt_text(rows[0], 0) {
-        Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
-        None => None
-      }
-    } else {
-      None
-    }
-    sql::SqlResult::Err(_) => None
+  match first_opt_text(db, "SELECT summary FROM session WHERE station = ? AND key = ? AND listed = 1", tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(Some(t)) => parsed_opt(t)
+    _ => None
   }
 }
 
 /// The sessions its station lists, in its order (the `sessions` list).
 pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  match db.all("SELECT summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord", params=[base_codec::json_str(st)]) {
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        match sql::col_opt_text(r, 0) {
-          Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => out.push(v); _ => () }
-          None => ()
-        }
-      }
+  let _ = db.query_each("SELECT summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord", [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    match parsed_opt(r.col_opt_text(0)) {
+      Some(v) => out.push(v)
+      None => ()
     }
-    sql::SqlResult::Err(_) => ()
-  }
+    true
+  })
   out
 }
 
@@ -319,17 +284,9 @@ fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_c
   } else {
     "SELECT detail FROM session WHERE station = ? AND key = ?"
   }
-  match db.all(q, params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match sql::col_opt_text(rows[0], 0) {
-        Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
-        None => None
-      }
-    } else {
-      None
-    }
-    sql::SqlResult::Err(_) => None
+  match first_opt_text(db, q, tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(Some(t)) => parsed_opt(t)
+    _ => None
   }
 }
 
@@ -340,8 +297,8 @@ pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[ba
   } else {
     "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)"
   }
-  match db.all(q, params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => match sql::col_opt_text(rows[0], 0) {
+  match first_opt_text(db, q, tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(Some(t)) => match t {
       Some(raw) => match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(base_codec::Json::Arr(jobs)) => Some(jobs)
         _ => None
@@ -363,12 +320,10 @@ fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[
       asked_ids.push(base_codec::json_int(t))
     }
   }
-  match db.all("SELECT thread FROM thread_member WHERE station = ? AND session = ?", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) => {
-      for r in rows { ask(sql::col_int(r, 0)) }
-    }
-    sql::SqlResult::Err(_) => ()
-  }
+  let _ = db.query_each("SELECT thread FROM thread_member WHERE station = ? AND session = ?", tr_params_typed(st, key), fn(r : sql::SqlRow) -> Bool {
+    ask(r.col_int(0))
+    true
+  })
   for id in ids {
     match id {
       base_codec::Json::Num(n, _) => if n == n.floor() { ask(n.to_int()) }
@@ -380,33 +335,30 @@ fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[
     return out
   }
   let asked = base_codec::json_arr(asked_ids)
-  match db.all(
+  let _ = db.query_each(
     "SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC",
-    params=[base_codec::json_str(base_codec::json_stringify(asked)), base_codec::json_str(st)],
-  ) {
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        match base_codec::json_parse(sql::col_text(r, 0)) {
-          base_codec::JsonParseResult::Ok(v) => out.push(thread_with_marks(v, r))
-          base_codec::JsonParseResult::Err(_) => ()
-        }
+    [sql::SqlParam::Text(base_codec::json_stringify(asked)), sql::SqlParam::Text(st)],
+    fn(r : sql::SqlRow) -> Bool {
+      match base_codec::json_parse(r.col_text(0)) {
+        base_codec::JsonParseResult::Ok(v) => out.push(thread_with_marks(v, [r.col_opt_int64(1), r.col_opt_int64(2), r.col_opt_int64(3)]))
+        base_codec::JsonParseResult::Err(_) => ()
       }
-    }
-    sql::SqlResult::Err(_) => ()
-  }
+      true
+    },
+  )
   out
 }
 
 /// A thread's row as `#threadRow` makes it: its `last`, `read` and `unread`, kept in their columns alone (1, 2 and 3 of
 /// `r`), put over its JSON where held, each where the JSON has it, else after the rest.
-fn thread_with_marks(v : base_codec::Json, r : Array[base_codec::Json]) -> base_codec::Json {
+fn thread_with_marks(v : base_codec::Json, marks : Array[Option[Int64]]) -> base_codec::Json {
   let out = match v {
     base_codec::Json::Obj(fs) => fs.copy()
     _ => return v
   }
   let names = ["last", "read", "unread"]
   for i in 0..<names.length() {
-    match sql::col_opt_int64(r, i + 1) {
+    match marks[i] {
       Some(n) => {
         let mut at = -1
         for j in 0..<out.length() {
@@ -472,6 +424,208 @@ pub fn session_detail(db : sql::Sql, st : String, key : String) -> Option[base_c
   Some(base_codec::json_obj(fields))
 }
 
+/// `session_detail` of many sessions of `st` at once, by key: the same detail each, in at most three statements
+/// whatever their number (their rows with their summaries, the threads they are members of, those threads), one
+/// alone as `session_detail` reads it. A key not kept, or whose detail is not an object, is not in it.
+pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let asked : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    asked.push(base_codec::json_str(k))
+  }
+  if asked.length() == 0 {
+    return out
+  }
+  if asked.length() == 1 {
+    match session_detail(db, st, keys[0]) {
+      Some(d) => out.set(keys[0], d)
+      None => ()
+    }
+    return out
+  }
+  let keys_param = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked)))
+  let q = if has_session_detail(db) {
+    "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value"
+  } else {
+    "SELECT s.key, s.detail, s.summary FROM json_each(?1) AS k CROSS JOIN session AS s WHERE s.station = ?2 AND s.key = k.value"
+  }
+  // (each kept detail's fields but its threads, its summary put as `session`, and the threads it names)
+  let made : Map[String, (Array[(String, base_codec::Json)], Array[Int])] = Map::new()
+  let order : Array[String] = []
+  let _ = db.query_each(q, [keys_param, sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    if made.contains(key) { return true }
+    let raw = match parsed_opt(r.col_opt_text(1)) {
+      Some(base_codec::Json::Obj(fs)) => fs
+      _ => return true
+    }
+    let summary = parsed_opt(r.col_opt_text(2))
+    let fields : Array[(String, base_codec::Json)] = []
+    let mut ids : Array[base_codec::Json] = []
+    let mut put_session = false
+    for f in raw {
+      if f.0 == "threadIds" {
+        match f.1 { base_codec::Json::Arr(xs) => ids = xs; _ => () }
+        continue
+      }
+      if f.0 == "session" {
+        match summary {
+          Some(s) => fields.push(("session", s))
+          None => fields.push(f)
+        }
+        put_session = true
+        continue
+      }
+      if f.0 == "threads" {
+        continue
+      }
+      fields.push(f)
+    }
+    if !put_session {
+      match summary {
+        Some(s) => fields.push(("session", s))
+        None => ()
+      }
+    }
+    let named : Array[Int] = []
+    for id in ids {
+      match id {
+        base_codec::Json::Num(n, _) => if n == n.floor() { named.push(n.to_int()) }
+        _ => ()
+      }
+    }
+    made.set(key, (fields, named))
+    order.push(key)
+    true
+  })
+  if order.length() == 0 {
+    return out
+  }
+  // (each session's threads, those it is a member of and those its detail named, each once)
+  let threads_of : Map[String, Map[Int, Bool]] = Map::new()
+  let all : Map[Int, Bool] = Map::new()
+  let all_ids : Array[base_codec::Json] = []
+  let take = fn(key : String, t : Int) -> Unit {
+    match threads_of.get(key) {
+      Some(m) => m.set(t, true)
+      None => {
+        let m : Map[Int, Bool] = Map::new()
+        m.set(t, true)
+        threads_of.set(key, m)
+      }
+    }
+    if !all.contains(t) {
+      all.set(t, true)
+      all_ids.push(base_codec::json_int(t))
+    }
+  }
+  let made_keys : Array[base_codec::Json] = []
+  for key in order { made_keys.push(base_codec::json_str(key)) }
+  let _ = db.query_each(
+    "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
+    fn(r : sql::SqlRow) -> Bool {
+      take(r.col_text(0), r.col_int(1))
+      true
+    },
+  )
+  for key in order {
+    match made.get(key) {
+      Some((_, named)) => { for t in named { take(key, t) } }
+      None => ()
+    }
+  }
+  // (the threads in the station's order, as `session_detail_threads` reads them: an order of them all, so each
+  // session's are in it as its own read would put them; put in place here as they come, few as one page's agents
+  // name, so the statement sorts none apart)
+  let threads : Array[(Int, base_codec::Json)] = []
+  let places : Array[(Int64, Int64, Int)] = []
+  if all_ids.length() > 0 {
+    let _ = db.query_each(
+      "SELECT t.id, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(all_ids))), sql::SqlParam::Text(st)],
+      fn(r : sql::SqlRow) -> Bool {
+        match base_codec::json_parse(r.col_text(1)) {
+          base_codec::JsonParseResult::Ok(v) => {
+            threads.push((r.col_int(0), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)])))
+            places.push((r.col_int64(5), r.col_int64(6), r.col_int(0)))
+            // (moved back past those it comes before: in place, one step at a time)
+            let mut at = threads.length() - 1
+            while at > 0 && thread_place_after(places[at - 1], places[at]) {
+              let t = threads[at - 1]
+              threads[at - 1] = threads[at]
+              threads[at] = t
+              let p = places[at - 1]
+              places[at - 1] = places[at]
+              places[at] = p
+              at -= 1
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+        true
+      },
+    )
+  }
+  for key in order {
+    let (fields, _) = match made.get(key) { Some(m) => m; None => continue }
+    let mine = threads_of.get(key)
+    let list : Array[base_codec::Json] = []
+    match mine {
+      Some(m) => { for t in threads { if m.contains(t.0) { list.push(t.1) } } }
+      None => ()
+    }
+    let whole = fields.copy()
+    whole.push(("threads", base_codec::json_arr(list)))
+    out.set(key, base_codec::json_obj(whole))
+  }
+  out
+}
+
+/// Whether a thread at `b` comes before one at `a` in the station's order (`sort_at DESC, created_at DESC, id DESC`).
+fn thread_place_after(a : (Int64, Int64, Int), b : (Int64, Int64, Int)) -> Bool {
+  if a.0 != b.0 { return b.0 > a.0 }
+  if a.1 != b.1 { return b.1 > a.1 }
+  b.2 > a.2
+}
+
+/// `session_listed_summary` of many sessions of `st` at once, by key, in one statement (one alone as that reads it).
+pub fn session_listed_summaries_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let asked : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    asked.push(base_codec::json_str(k))
+  }
+  if asked.length() == 0 {
+    return out
+  }
+  if asked.length() == 1 {
+    match session_listed_summary(db, st, keys[0]) {
+      Some(v) => out.set(keys[0], v)
+      None => ()
+    }
+    return out
+  }
+  let _ = db.query_each(
+    "SELECT s.key, s.summary FROM json_each(?1) AS k CROSS JOIN session AS s WHERE s.station = ?2 AND s.key = k.value AND s.listed = 1",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked))), sql::SqlParam::Text(st)],
+    fn(r : sql::SqlRow) -> Bool {
+      match parsed_opt(r.col_opt_text(1)) {
+        Some(v) => out.set(r.col_text(0), v)
+        None => ()
+      }
+      true
+    },
+  )
+  out
+}
+
 /// `setDetail`: a session's detail as its station answered it, its threads kept by their ids. Whether it changed.
 pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : base_codec::Json) -> Bool {
   let fields : Array[(String, base_codec::Json)] = []
@@ -501,24 +655,26 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
   fields.push(("threadIds", base_codec::json_arr(ids)))
   let json = base_codec::json_stringify(base_codec::json_obj(fields))
   if has_session_detail(db) {
-    let row = match db.all(
+    let row = match row_typed(
+      db,
       "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?",
-      params=tr_params(st, key),
+      tr_params_typed(st, key),
+      fn(r : sql::SqlRow) -> (Bool, Option[String]) { (r.col_int(0) == 1, r.col_opt_text(1)) },
     ) {
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some((sql::col_int(rows[0], 0) == 1, sql::col_opt_text(rows[0], 1))) } else { None }
+      sql::SqlResult::Ok(found) => found
       sql::SqlResult::Err(_) => return false
     }
     match row {
       None => {
         let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          match b.run("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params(st, key)) {
+          match b.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params_typed(st, key)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
-          match b.run("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
-            base_codec::json_str(st),
-            base_codec::json_str(key),
-            base_codec::json_str(json),
+          match b.run_typed("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+            sql::SqlParam::Text(st),
+            sql::SqlParam::Text(key),
+            sql::SqlParam::Text(json),
           ]) {
             sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
@@ -532,16 +688,16 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
           return false
         }
         let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          match b.run("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
-            base_codec::json_str(st),
-            base_codec::json_str(key),
-            base_codec::json_str(json),
+          match b.run_typed("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+            sql::SqlParam::Text(st),
+            sql::SqlParam::Text(key),
+            sql::SqlParam::Text(json),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
           if has_legacy {
-            match b.run("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params(st, key)) {
+            match b.run_typed("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params_typed(st, key)) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
@@ -552,16 +708,16 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
       }
     }
   }
-  let prev = match db.all("SELECT detail FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_opt_text(rows[0], 0)) } else { None }
+  let prev = match first_opt_text(db, "SELECT detail FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(found) => found
     sql::SqlResult::Err(_) => return false
   }
   match prev {
     None => {
-      let _ = db.run("INSERT INTO session (station, key, listed, ord, detail) VALUES (?, ?, 0, 0, ?)", params=[
-        base_codec::json_str(st),
-        base_codec::json_str(key),
-        base_codec::json_str(json),
+      let _ = db.run_typed("INSERT INTO session (station, key, listed, ord, detail) VALUES (?, ?, 0, 0, ?)", params=[
+        sql::SqlParam::Text(st),
+        sql::SqlParam::Text(key),
+        sql::SqlParam::Text(json),
       ])
       true
     }
@@ -569,10 +725,10 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
       if p == Some(json) {
         return false
       }
-      let _ = db.run("UPDATE session SET detail = ? WHERE station = ? AND key = ?", params=[
-        base_codec::json_str(json),
-        base_codec::json_str(st),
-        base_codec::json_str(key),
+      let _ = db.run_typed("UPDATE session SET detail = ? WHERE station = ? AND key = ?", params=[
+        sql::SqlParam::Text(json),
+        sql::SqlParam::Text(st),
+        sql::SqlParam::Text(key),
       ])
       true
     }
@@ -717,30 +873,30 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
 /// `data.listed(station, "sessions")`: whether a station's sessions were ever listed, as its `list` row keeps it (one
 /// written before that row was kept says it by a session it listed); a read that fails is an error, never a no.
 pub fn sessions_is_listed(db : sql::Sql, st : String) -> sql::SqlResult[Bool] {
-  let p = [base_codec::json_str(st)]
-  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=p) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+  let p = [sql::SqlParam::Text(st)]
+  match any_row(db, "SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", p) {
+    sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(true)
+    sql::SqlResult::Ok(false) => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  match db.all("SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", params=p) {
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  any_row(db, "SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", p)
 }
 
 /// `sessions_is_listed` as a write reads it, in its transaction: a database from before the `list` row was kept that
 /// says it by a session it listed has the row written then, so what reads and what writes never part on it.
 pub fn sessions_list_known_in_burst(b : sql::Burst, st : String) -> sql::SqlResult[Bool] {
-  let p = [base_codec::json_str(st)]
-  match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", params=p) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+  let p = [sql::SqlParam::Text(st)]
+  match any_row(b.db, "SELECT 1 FROM list WHERE station = ? AND list = 'sessions'", p) {
+    sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(true)
+    sql::SqlResult::Ok(false) => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  match b.all("SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", params=p) {
-    sql::SqlResult::Ok(rows) => if rows.length() == 0 { return sql::SqlResult::Ok(false) }
+  match any_row(b.db, "SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1", p) {
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(false)
+    sql::SqlResult::Ok(true) => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=p) {
+  match b.run_typed("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=p) {
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
@@ -748,8 +904,8 @@ pub fn sessions_list_known_in_burst(b : sql::Burst, st : String) -> sql::SqlResu
 
 /// Whether a session's row is kept (one its station took away is not).
 pub fn session_known(db : sql::Sql, st : String, key : String) -> Bool {
-  match db.all("SELECT 1 FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) => rows.length() > 0
+  match any_row(db, "SELECT 1 FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(found) => found
     sql::SqlResult::Err(_) => true
   }
 }
@@ -819,17 +975,19 @@ fn detail_jobs_patched(
 ) -> sql::SqlResult[Bool] {
   let has_sd = has_session_detail(b.db)
   let (has_legacy, raw) = if has_sd {
-    match b.all(
+    match row_typed(
+      b.db,
       "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?",
-      params=tr_params(st, key),
+      tr_params_typed(st, key),
+      fn(r : sql::SqlRow) -> (Bool, Option[String]) { (r.col_int(0) == 1, r.col_opt_text(1)) },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { (sql::col_int(rows[0], 0) == 1, sql::col_opt_text(rows[0], 1)) } else { (false, None) }
+      sql::SqlResult::Ok(found) => found.unwrap_or((false, None))
     }
   } else {
-    match b.all("SELECT detail FROM session WHERE station = ? AND key = ?", params=tr_params(st, key)) {
+    match first_opt_text(b.db, "SELECT detail FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { (false, sql::col_opt_text(rows[0], 0)) } else { (false, None) }
+      sql::SqlResult::Ok(found) => (false, found.unwrap_or(None))
     }
   }
   let text = match raw { Some(t) => t; None => return sql::SqlResult::Ok(false) }
@@ -856,26 +1014,26 @@ fn detail_jobs_patched(
     return sql::SqlResult::Ok(false)
   }
   if has_sd {
-    match b.run("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
-      base_codec::json_str(st),
-      base_codec::json_str(key),
-      base_codec::json_str(json),
+    match b.run_typed("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+      sql::SqlParam::Text(st),
+      sql::SqlParam::Text(key),
+      sql::SqlParam::Text(json),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
     if has_legacy {
-      match b.run("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params(st, key)) {
+      match b.run_typed("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params_typed(st, key)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
     }
     return sql::SqlResult::Ok(true)
   }
-  match b.run("UPDATE session SET detail = ? WHERE station = ? AND key = ?", params=[
-    base_codec::json_str(json),
-    base_codec::json_str(st),
-    base_codec::json_str(key),
+  match b.run_typed("UPDATE session SET detail = ? WHERE station = ? AND key = ?", params=[
+    sql::SqlParam::Text(json),
+    sql::SqlParam::Text(st),
+    sql::SqlParam::Text(key),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)

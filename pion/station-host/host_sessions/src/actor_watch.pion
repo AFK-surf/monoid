@@ -14,6 +14,8 @@ struct ActorWatch {
   rounds : AtomicInt
   // The step it is on (`STEP_*`): `STEP_WAITING` while it waits for its next event, which is no stall.
   step : AtomicInt
+  // On `STEP_REQUEST`: which request it took (`request_kind_of`), 0 until it is known; cleared as each step begins.
+  req_kind : AtomicInt
   quit : Channel[Bool]
 }
 
@@ -57,13 +59,97 @@ fn step_name(step : Int) -> String {
   else { "waiting" }
 }
 
+// The step said in the log: on a request, which one where it is known (`ActorWatch::at_request`), so a stall on Linux,
+// where no stack is sampled, still says what held the actor.
+fn step_label(step : Int, req_kind : Int) -> String {
+  if step == STEP_REQUEST && req_kind > 0 { step_name(step) + " (" + request_kind_name(req_kind) + ")" } else { step_name(step) }
+}
+
+// A request the actor took, as the watch says it (`request_kind_name`): the ones that touch the connects, the mesh and
+// the doors by name, every other one as `REQ_OTHER`.
+let REQ_SERVING : Int = 1
+let REQ_ROSTERS_CHANGED : Int = 2
+let REQ_CONNECTS_CHANGED : Int = 3
+let REQ_CONNECTS_FENCED : Int = 4
+let REQ_CONNECTS_DONE : Int = 5
+let REQ_CONNECTS_PAUSE : Int = 6
+let REQ_CONNECTS_RESUME : Int = 7
+let REQ_CONNECTS_RESUME_ONE : Int = 8
+let REQ_CONNECT_INBOUND : Int = 9
+let REQ_COMMA_RPC : Int = 10
+let REQ_GROUP_RPC : Int = 11
+let REQ_HTTP : Int = 12
+let REQ_PUBLISH_OVERVIEW : Int = 13
+let REQ_NOTIFIED : Int = 14
+let REQ_TOLD : Int = 15
+let REQ_LEASE : Int = 16
+let REQ_HOLD : Int = 17
+let REQ_MOVED : Int = 18
+let REQ_PROFILED : Int = 19
+let REQ_OTHER : Int = 20
+
+fn request_kind_of(req : Option[Request]) -> Int {
+  match req {
+    None => 0
+    Some(Serving) => REQ_SERVING
+    Some(RostersChanged) => REQ_ROSTERS_CHANGED
+    Some(ConnectsChanged) => REQ_CONNECTS_CHANGED
+    Some(ConnectsFenced) => REQ_CONNECTS_FENCED
+    Some(ConnectsDone(_)) => REQ_CONNECTS_DONE
+    Some(ConnectsPause(_, _)) => REQ_CONNECTS_PAUSE
+    Some(ConnectsResume) => REQ_CONNECTS_RESUME
+    Some(ConnectsResumeOne(_)) => REQ_CONNECTS_RESUME_ONE
+    Some(ConnectInbound(_)) => REQ_CONNECT_INBOUND
+    Some(CommaRpc(_)) => REQ_COMMA_RPC
+    Some(GroupRpc(_)) => REQ_GROUP_RPC
+    Some(Http(_, _)) => REQ_HTTP
+    Some(PublishOverview) => REQ_PUBLISH_OVERVIEW
+    Some(Notified(_)) => REQ_NOTIFIED
+    Some(Told(_, _, _, _)) => REQ_TOLD
+    Some(Lease(_, _, _, _)) => REQ_LEASE
+    Some(Hold(_, _)) => REQ_HOLD
+    Some(Moved(_)) => REQ_MOVED
+    Some(Profiled(_)) => REQ_PROFILED
+    Some(_) => REQ_OTHER
+  }
+}
+
+fn request_kind_name(kind : Int) -> String {
+  if kind == REQ_SERVING { "Serving" }
+  else if kind == REQ_ROSTERS_CHANGED { "RostersChanged" }
+  else if kind == REQ_CONNECTS_CHANGED { "ConnectsChanged" }
+  else if kind == REQ_CONNECTS_FENCED { "ConnectsFenced" }
+  else if kind == REQ_CONNECTS_DONE { "ConnectsDone" }
+  else if kind == REQ_CONNECTS_PAUSE { "ConnectsPause" }
+  else if kind == REQ_CONNECTS_RESUME { "ConnectsResume" }
+  else if kind == REQ_CONNECTS_RESUME_ONE { "ConnectsResumeOne" }
+  else if kind == REQ_CONNECT_INBOUND { "ConnectInbound" }
+  else if kind == REQ_COMMA_RPC { "CommaRpc" }
+  else if kind == REQ_GROUP_RPC { "GroupRpc" }
+  else if kind == REQ_HTTP { "Http" }
+  else if kind == REQ_PUBLISH_OVERVIEW { "PublishOverview" }
+  else if kind == REQ_NOTIFIED { "Notified" }
+  else if kind == REQ_TOLD { "Told" }
+  else if kind == REQ_LEASE { "Lease" }
+  else if kind == REQ_HOLD { "Hold" }
+  else if kind == REQ_MOVED { "Moved" }
+  else if kind == REQ_PROFILED { "Profiled" }
+  else { "Other" }
+}
+
 fn ActorWatch::new() -> ActorWatch {
-  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_STARTING), quit: Channel::new(1) }
+  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_STARTING), req_kind: AtomicInt::new(0), quit: Channel::new(1) }
 }
 
 fn ActorWatch::at(self : ActorWatch, step : Int) -> Unit {
   let _ = self.rounds.fetch_add(1)
+  self.req_kind.store(0)
   self.step.store(step)
+}
+
+// The request the actor took on this `STEP_REQUEST` (`request_kind_of`), said with the step should it stall on it.
+fn ActorWatch::at_request(self : ActorWatch, kind : Int) -> Unit {
+  self.req_kind.store(kind)
 }
 
 fn test_env_ms(w : World, name : String) -> Int64 {
@@ -266,6 +352,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       None => ()
     }
     let step = self.step.load()
+    let req_kind = self.req_kind.load()
     if step != STEP_STARTING { ready = true }
     let stop_cancelled = host_runtime::cancelled(stop)
     let shutdown_triggered = stop_cancelled || match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false }
@@ -276,7 +363,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       let enter_ms = if enter_at >= 0L { now - enter_at } else { -1L }
       match stop_overdue(step, shutdown_ms, enter_ms) {
         Some(why) => {
-          io_eprintln(w, "sessions actor: " + why + ", on " + step_name(step) + "; the process ends without it, the next station taking over")
+          io_eprintln(w, "sessions actor: " + why + ", on " + step_label(step, req_kind) + "; the process ends without it, the next station taking over")
           end_sample(w, sampling)
           host_shim::exit_process(1)
         }
@@ -294,7 +381,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       continue
     }
     if stall_ends(step, now - since, ready, shutdown_at >= 0L, end_ms=end_ms) {
-      io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_name(step) + "; the process ends without it, the launcher starting the next station")
+      io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_label(step, req_kind) + "; the process ends without it, the launcher starting the next station")
       end_sample(w, sampling)
       host_shim::exit_process(1)
     }
@@ -305,7 +392,7 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       None => ""
     }
     // (said first: a sample takes seconds, and may not be had at all)
-    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_name(step) + pressure_suffix)
+    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_label(step, req_kind) + pressure_suffix)
     if sampling is None { sampling = start_sample(w, data, host_shim::pid()) }
   }
   end_sample(w, sampling)

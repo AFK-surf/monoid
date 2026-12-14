@@ -32,7 +32,9 @@ let PRINTS_MOST : Int = 1024
 let DB_WAIT_MS : Int = 5000
 
 /// The PRAGMAs an account's database is opened with (sql.rs `sql.open`): one process at a time, another finds it busy.
-let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY;"
+/// `auto_vacuum` INCREMENTAL comes before the journal: a new file is made keeping its free pages at its end
+/// (`room_rewritten`), never needing `room.vacuum`'s first rewrite; one made before keeps what it was made with.
+let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY;"
 
 struct Print {
   print : sqlite_ffi::Print
@@ -362,6 +364,9 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
     }
     let mut rows = 0
     let mut failed : Option[Failed] = None
+    // (the row a reader is handed, made at its statement's first row and handed again for each row after: its columns
+    // are the statement's)
+    let mut standing : Option[sql::SqlRow] = None
     self.depth += 1
     while true {
       let rc = st.step()
@@ -373,7 +378,17 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
             break
           }
           Sink::Rows(out) => out.push(row_json(st.handle))
-          Sink::Each(on_row) => if !on_row(sql::SqlRow::standing(st.handle, COLS)) { break }
+          Sink::Each(on_row) => {
+            let row = match standing {
+              Some(r) => r
+              None => {
+                let r = sql::SqlRow::standing(st.handle, COLS)
+                standing = Some(r)
+                r
+              }
+            }
+            if !on_row(row) { break }
+          }
         }
       } else if rc == sqlite_ffi::SQLITE_DONE {
         break

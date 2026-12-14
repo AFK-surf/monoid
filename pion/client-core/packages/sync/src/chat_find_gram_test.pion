@@ -71,26 +71,25 @@ test "chat_find gram: 0-hit short-circuit performs zero chat_find row walks, and
     store::ChatFindWhich::Titled, key, [CF_WS + "/maple", CF_WS + "/cedar"], ["deploy"], "",
     store::CHAT_FIND_PENDING, 8, drive=store::ChatFindDrive::Gram(0, "de"),
   )
-  let plan_rows = match core.db.all("EXPLAIN QUERY PLAN " + walk_sql, params=walk_params) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => panic("explain failed: " + e.message)
+  let explain = fn(stmt : String, params : Array[sql::SqlParam]) -> String {
+    let parts : Array[String] = []
+    match core.db.query_each("EXPLAIN QUERY PLAN " + stmt, params, fn(r : sql::SqlRow) -> Bool {
+      parts.push(r.col_text(3))
+      true
+    }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("explain failed: " + e.message)
+    }
+    parts.join(" | ")
   }
-  let plan_parts : Array[String] = []
-  for r in plan_rows { plan_parts.push(sql::col_text(r, 3)) }
-  let plan = plan_parts.join(" | ")
+  let plan = explain(walk_sql, walk_params)
   cf_must(plan.contains("SEARCH g USING PRIMARY KEY"), "drives from chat_find_gram PK: " + plan)
   cf_must(plan.contains("SEARCH f USING INTEGER PRIMARY KEY"), "joins chat_find integer rowid: " + plan)
 
-  let del_rows = match core.db.all(
-    "EXPLAIN QUERY PLAN DELETE FROM chat_find_gram WHERE kind = ?1 AND gram IN (SELECT value FROM json_each(?3)) AND cid = ?2",
-    params=[base_codec::json_int(0), base_codec::json_int(1), base_codec::json_str("[\"de\"]")],
-  ) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => panic("explain del failed: " + e.message)
-  }
-  let del_parts : Array[String] = []
-  for r in del_rows { del_parts.push(sql::col_text(r, 3)) }
-  let del_plan = del_parts.join(" | ")
+  let del_plan = explain(
+    "DELETE FROM chat_find_gram WHERE kind = ?1 AND gram IN (SELECT value FROM json_each(?3)) AND cid = ?2",
+    [sql::SqlParam::Int(0), sql::SqlParam::Int(1), sql::SqlParam::Text("[\"de\"]")],
+  )
   cf_must(del_plan.contains("SEARCH chat_find_gram USING PRIMARY KEY"), "point-delete uses PK: " + del_plan)
   core.stop()
 }

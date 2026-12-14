@@ -10,10 +10,17 @@
   redrawn otherwise while its API version is spoken; one added is added to the vocabulary in the same change. A node this app cannot draw as asked (`minApi`, `requires`, an unknown
   `type`) goes to its `fallback` or nothing, never failing the tree around it; a node asking none of these is drawn as
   before.
-- Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, or a
-  workspace's speech-to-text plugin's own page): no microphone is offered before, and its settings live there alone, never
+- `views.main_page` views may emit `Effect::UiEmbed` (`service` or `file`), validated in `plugin_view_host.pion` against
+  the view's `effective_manifest` (`capabilities.uiServices` / `capabilities.uiFiles`) before storing `PluginViewEmbed`.
+  The host (`sfpages::plugin_embed_node`) resolves stations strictly within the current workspace (`<ws>/<stationId>`),
+  resolves `uiFiles.root` against the station's configured drive roots, and never exposes raw file bytes or network
+  handles back to the Wasm guest.
+- Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, a
+  speech-to-text provider the app carries built in, or a workspace's speech-to-text plugin's own page): no microphone is
+  offered before, and its settings live there alone, never
   in 通用. It is one at a time, heard as the prefs' `speechMode` says: the system's dictation
   or the microphone's 16 kHz PCM through the native host's `speech.*` calls and `speech` channel, a plugin's session
-  through the core alone (`plugin.stt.*` on a station, `plugin.stt.device.*` on this device: never a provider run or a
-  request made here). What it hears goes into the draft as an input method's words and is put in only as it ends with a
+  through the core alone (`plugin.stt.*` on a station, `plugin.stt.device.*` on this device, a built-in provider's with
+  `station: "builtin"`: never a provider run or a request made here, nor a provider's name or endpoint known here beyond
+  its id). What it hears goes into the draft as an input method's words and is put in only as it ends with a
   commit, never sent; nothing of the audio is kept once handed on.

@@ -593,15 +593,19 @@ fn subchats_chevron_node(h : view::View, open : () -> Bool, lit : () -> Bool) ->
 /// The press under the latest finished sub-chats that shows the `past` others in place (展开其余 N 个) or folds them
 /// back (收起其余 N 个): its words where the rows' titles start, its chevron in their marks' column.
 fn subchats_more_node(m : view::View, past : () -> Int, open : () -> Bool, press : () -> Unit) -> Unit {
-  let words = fn() { subchats_more_words(past(), open()) }
-  sf::action_box_node(m, words, fn(_) { press() }, expanded=open, fn(b) {
-    sf::style_node(b, fn() { subchats_more_row().then(sf::list_row_in(.Side)) }, loc="src/sfpages/subchats_node.pion@stillfail")
-    b.min_height(.By(fn() { Some(sf::row_least()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
-    sf::hover_ground_node(b)
-    let lit = fn() { sf::lit_node(b) }
-    subchats_fold_lead_node(b, fn() { if open() { "chevron-up" } else { "chevron-down" } }, fn() { if lit() { sf::theme().p.text } else { sf::theme().p.subtle } }, words, fn() { if lit() { subchats_more_words_hot } else { subchats_more_words_rest } })
+  // Mount a fresh button for expand vs collapse so press_stays does not chase the button down past the rows inserted
+  // above it or reserve stale press_room below the foot of the scroll column.
+  m.pick(at_once=true, open, fn(slot, is_open) {
+    let words = fn() { subchats_more_words(past(), is_open) }
+    sf::action_box_node(slot, words, fn(_) { press() }, expanded=fn() { is_open }, fn(b) {
+      sf::style_node(b, fn() { subchats_more_row().then(sf::list_row_in(.Side)) }, loc="src/sfpages/subchats_node.pion@stillfail")
+      b.min_height(.By(fn() { Some(sf::row_least()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+      sf::hover_ground_node(b)
+      let lit = fn() { sf::lit_node(b) }
+      subchats_fold_lead_node(b, fn() { if is_open { "chevron-up" } else { "chevron-down" } }, fn() { if lit() { sf::theme().p.text } else { sf::theme().p.subtle } }, words, fn() { if lit() { subchats_more_words_hot } else { subchats_more_words_rest } })
+    }, loc="src/sfpages/subchats_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/subchats_node.pion@stillfail")
-  |> ignore
 }
 
 ///|

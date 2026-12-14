@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const helper = "scripts/share-stripped-tests.mjs";
-test("a change to the test preload alone runs both suites", () => {
+test("a change to the test preload alone runs the station's suite", () => {
   const plan = execFileSync("bash", ["scripts/plan.sh"], { input: helper + "\n", encoding: "utf8" });
-  assert.match(plan, /^core_tests=true$/m);
   assert.match(plan, /^station_tests=true$/m);
 });
 
@@ -32,8 +31,8 @@ const observe = `
 `;
 
 const skip = process.platform !== "linux" || !process.versions.node.startsWith("24.");
-for (const core of [true, false]) {
-  const suite = core ? "client/core-ts" : "station";
+{
+  const suite = "station";
   test(suite + " shares only matching text and keeps Node errors in the original file", { skip }, t => {
     const root = mkdtempSync(join(tmpdir(), "strip-test-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -42,7 +41,7 @@ for (const core of [true, false]) {
       mkdirSync(join(root, dir), { recursive: true });
     }
     copyFileSync(helper, join(root, helper));
-    for (const f of ["run-files.mjs", "setup-env.mjs", ...(core ? [] : ["left-running.ts", "pion-pinned.ts"])]) {
+    for (const f of ["run-files.mjs", "setup-env.mjs", "left-running.ts", "pion-pinned.ts"]) {
       copyFileSync(join(suite, "test", f), join(cwd, "test", f));
     }
     const write = (file: string, text: string) => writeFileSync(join(cwd, file), text);
@@ -79,13 +78,12 @@ for (const core of [true, false]) {
         execFileSync(process.execPath, [...process.execArgv, "test/grandchild.mjs"]);
       });
     `);
-    const run = (files: string[], actions = "true", slice = core ? "2/3" : "7/8") => {
+    const run = (files: string[], actions = "true", slice = "7/8") => {
       const result = spawnSync(process.execPath, ["./test/run-files.mjs", ...files], {
         cwd, encoding: "utf8",
         env: {
           PATH: process.env.PATH, TMPDIR: join(root, "tmp"), GITHUB_ACTIONS: actions,
-          ...(core ? { STILLFAIL_CHECK_PART: "core-tests", STILLFAIL_CORE_SHARD: slice, CORE_SLICE: slice }
-            : { STILLFAIL_CHECK_PART: "station-tests", STILLFAIL_STATION_SHARD: slice, STATION_SLICE: slice }),
+          STILLFAIL_CHECK_PART: "station-tests", STILLFAIL_STATION_SHARD: slice, STATION_SLICE: slice,
         },
       });
       assert.ifError(result.error);

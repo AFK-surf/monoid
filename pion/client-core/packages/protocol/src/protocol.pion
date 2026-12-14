@@ -331,11 +331,20 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("mine", ParamKind::PBool, ParamHow::HDef),
     ])
   }
-  if name == "connect" || name == "connectCandidates" {
+  if name == "connect" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("station", ParamKind::PStr, ParamHow::HReq),
       ("id", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "connectCandidates" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("id", ParamKind::PStr, ParamHow::HReq),
+      ("runtime", ParamKind::PStr, ParamHow::HSkip),
+      ("stations", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "chat" {

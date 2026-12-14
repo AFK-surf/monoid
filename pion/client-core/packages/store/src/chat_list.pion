@@ -594,13 +594,20 @@ fn opt_i64_typed(v : Option[Int64]) -> sql::SqlParam {
   }
 }
 
-/// Upsert an `account_doc` row (`name`, `json`, optional `confirmed` timestamp).
+/// Upsert an `account_doc` row (`name`, `json`, optional `confirmed` timestamp). One this wrote last, `json` and
+/// `confirmed` the same, where nothing has written the table since, is not written again.
 pub fn put_account_doc(
   db : sql::Sql,
   name : String,
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  if !db.is_closed() {
+    match row_cache_get_account_doc_exact(db, name) {
+      Some((prev_confirmed, prev_json)) if prev_confirmed == confirmed && prev_json == json => return sql::SqlResult::Ok(())
+      _ => ()
+    }
+  }
   let before_gen = db.table_generation("account_doc")
   match db.run_typed(sql_account_doc_put(), [
     sql::SqlParam::Text(name),
@@ -610,6 +617,7 @@ pub fn put_account_doc(
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       row_cache_on_account_doc_write(db, before_gen, name, Some(json))
+      row_cache_on_account_doc_exact_write(db, before_gen, name, Some((confirmed, json)))
       sql::SqlResult::Ok(())
     }
   }
@@ -622,6 +630,7 @@ pub fn delete_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Unit] 
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       row_cache_on_account_doc_write(db, before_gen, name, None)
+      row_cache_on_account_doc_exact_write(db, before_gen, name, None)
       sql::SqlResult::Ok(())
     }
   }
@@ -1157,6 +1166,99 @@ pub fn list_workspace_station_documents(
     if seen_addr.get(r.address).is_none() {
       seen_addr.set(r.address, true)
       out.push(r)
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// The addresses of workspace `ws_id`'s Cloud `stations` roster as `merge_one_workspace_stations` emits them (an id empty
+/// or naming a `/` left out, each once, in the roster's order), or none where its row carries no `stations` array.
+fn workspace_roster_addresses(ws_id : String, ws_row_opt : Option[WorkspaceRow]) -> Option[Array[String]] {
+  let wr = match ws_row_opt { Some(w) => w; None => return None }
+  let wj = match base_codec::json_parse(wr.json) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(_) => return None }
+  let ws_stations = match base_codec::json_get(wj, "stations") { Some(base_codec::Json::Arr(a)) => a; _ => return None }
+  let prefix = ws_id + "/"
+  let emitted : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for ws_st in ws_stations {
+    let sid = match base_codec::json_get(ws_st, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if sid.length() == 0 || sid.contains("/") { continue }
+    let addr = prefix + sid
+    if emitted.get(addr).is_some() { continue }
+    emitted.set(addr, true)
+    out.push(addr)
+  }
+  Some(out)
+}
+
+/// `merge_one_workspace_stations`'s addresses alone, of the overview rows' addresses `ov_addrs` (in their order).
+fn merge_one_workspace_station_addresses(ws_id : String, ws_row_opt : Option[WorkspaceRow], ov_addrs : Array[String], out : Array[String]) -> Unit {
+  match workspace_roster_addresses(ws_id, ws_row_opt) {
+    Some(roster) => {
+      for a in roster { out.push(a) }
+    }
+    None => {
+      let prefix = ws_id + "/"
+      let emitted : Map[String, Bool] = Map::new()
+      for a in ov_addrs {
+        if a.starts_with(prefix) && emitted.get(a).is_none() {
+          emitted.set(a, true)
+          out.push(a)
+        }
+      }
+    }
+  }
+}
+
+pub fn sql_station_overview_addresses_ws() -> String {
+  "SELECT address FROM station WHERE address >= ?1 AND address < ?2 AND kind = 'overview' ORDER BY address"
+}
+
+pub fn sql_station_overview_addresses() -> String {
+  "SELECT address FROM station WHERE kind = 'overview' ORDER BY address"
+}
+
+/// The addresses `list_workspace_station_documents` (and `list_workspace_stations_merged`) lists of `workspace`, in
+/// the same order, reading no station's JSON: a workspace whose row carries its `stations` roster reads no `station`
+/// row at all, one without reads the overview rows' keys of `sqlite_autoindex_station_1` alone.
+pub fn list_workspace_station_addresses(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[String]] {
+  let out : Array[String] = []
+  let of_address = fn(r : sql::SqlRow) -> String { r.col_text(0) }
+  if workspace.length() > 0 {
+    let ws_opt = match get_workspace(db, workspace) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(w) => w
+    }
+    match workspace_roster_addresses(workspace, ws_opt) {
+      Some(roster) => return sql::SqlResult::Ok(roster)
+      None => ()
+    }
+    // (BINARY collation: "0" is the next byte after the "/" suffix)
+    return rows_typed(db, sql_station_overview_addresses_ws(), [sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")], of_address)
+  }
+  let ws_rows = match list_workspaces(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let ov_addrs = match rows_typed(db, sql_station_overview_addresses(), [], of_address) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let seen_addr : Map[String, Bool] = Map::new()
+  for wr in ws_rows {
+    let tmp : Array[String] = []
+    merge_one_workspace_station_addresses(wr.id, Some(wr), ov_addrs, tmp)
+    for a in tmp {
+      if seen_addr.get(a).is_none() {
+        seen_addr.set(a, true)
+        out.push(a)
+      }
+    }
+  }
+  for a in ov_addrs {
+    if seen_addr.get(a).is_none() {
+      seen_addr.set(a, true)
+      out.push(a)
     }
   }
   sql::SqlResult::Ok(out)

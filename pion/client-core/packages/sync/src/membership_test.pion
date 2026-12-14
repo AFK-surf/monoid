@@ -549,6 +549,15 @@ test "Slice 2B-1 Invariant 3: merged effective account_doc(me) on out-of-order s
   }
   membership_must(me_req_id > 0L && ws_next_id > 0L, "initial WS connect triggers /v1/me reconcile + ws.next")
 
+  // Complete the initial single-flight `/v1/me` before testing the 403-triggered reconcile
+  sh.answer(
+    me_req_id,
+    base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
+    bytes=Some(base_codec::json_stringify(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS2, "W2", "owner")]).raw).to_bytes()),
+  )
+  let _ = rt.run_ready()
+  membership_must(me_commits == 1, "initial /v1/me committed once")
+
   // Push WorkspaceChanged event -> fetch `/v1/workspaces/ULID_WS2` -> 403 MUST trigger `/v1/me` reconcile (NOT drop)!
   sh.answer(ws_next_id, base_codec::json_obj([
     ("text", base_codec::json_str("{\"type\":\"workspace\",\"id\":\"" + ULID_WS2 + "\"}")),
@@ -568,25 +577,25 @@ test "Slice 2B-1 Invariant 3: merged effective account_doc(me) on out-of-order s
     bytes=Some("{\"error\":\"forbidden\"}".to_bytes()),
   )
   let _ = rt.run_ready()
-  let mut saw_403_me = false
+  let mut me_403_req_id = 0L
   for i in fetches_before_403..<pending.length() {
     if pending[i].1 == "fetch" && j_str(pending[i].2, "url").contains("/v1/me") {
-      saw_403_me = true
+      me_403_req_id = pending[i].0
     }
   }
-  membership_must(saw_403_me, "workspace 403 triggers /v1/me reconcile")
+  membership_must(me_403_req_id > 0L, "workspace 403 triggers /v1/me reconcile")
 
-  // Stop CloudSync (bumps `session_gen`) BEFORE answering `me_req_id`: stale callback MUST be dropped!
+  // Stop CloudSync (bumps `session_gen`) BEFORE answering `me_403_req_id`: stale callback MUST be dropped!
   let gen_before_stop = cs.session_gen()
   cs.stop()
   membership_must(cs.session_gen() == gen_before_stop + 1L, "stop() bumps session_gen immediately")
   sh.answer(
-    me_req_id,
+    me_403_req_id,
     base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
     bytes=Some(base_codec::json_stringify(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS2, "W2", "owner")]).raw).to_bytes()),
   )
   let _ = rt.run_ready()
-  membership_must(me_commits == 0, "stale /v1/me callback after stop() dropped by session_gen fence")
+  membership_must(me_commits == 1, "stale /v1/me callback after stop() dropped by session_gen fence")
 
   // Rotate token dynamically and restart WS -> reconnect MUST use the new token!
   cs.set_origin_and_token("", "tok-rotated-2")

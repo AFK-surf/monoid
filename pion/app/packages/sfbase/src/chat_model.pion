@@ -1183,12 +1183,13 @@ fn chat_view(v : codec::Json) -> ChatView {
 ///|
 /// Part `name` of a chat's view `v` read by `make`, or as it was read (`kept`, of `was`'s view) where it is the same
 /// JSON as in the value `was` was read from: the core's deltas keep what they do not touch (src/core delta.mbt), so a
-/// patched message reads none of the chat's people, agents, outbox and the rest again.
+/// patched message reads none of the chat's people, agents, outbox and the rest again; a value come whole anew (a
+/// fresh `chat/v`, a page of it opened again) keeps each part written exactly alike as before (json_exact).
 fn chat_part[T](v : codec::Json, was : Option[(codec::Json, ChatView)], name : String, kept : (ChatView) -> T, make : () -> T) -> T {
   match was {
     Some((raw, view)) =>
     match (settings::field(Some(v), name), settings::field(Some(raw), name)) {
-      (Some(a), Some(b)) if physical_equal(a, b) => kept(view)
+      (Some(a), Some(b)) if physical_equal(a, b) || json_exact(a, b) => kept(view)
       (None, None) => kept(view)
       _ => make()
     }
@@ -1275,7 +1276,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     mine_asks: chat_part(v, was, "asks", fn(w) { w.mine_asks }, fn() {
       collections::arr_filter_map(settings::items(s, "asks"), fn(a) { if settings::flag(Some(a), "mine") { Some(settings::number(Some(a), "seq")) } else { Option::None } })
     }),
-    station_update: settings::field(s, "stationUpdate"),
+    station_update: chat_part(v, was, "stationUpdate", fn(w) { w.station_update }, fn() { settings::field(s, "stationUpdate") }),
     me: settings::text(settings::field(s, "me"), "email"),
     pending: settings::flag(s, "pending"),
     key: settings::text(s, "key"),
@@ -1309,7 +1310,9 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
         Some(_) => chat_part(v, was, "openers", fn(w) { w.openers }, fn() { openers_of(s) })
         Option::None =>
         match was {
-          Some((_, w)) if physical_equal(w.opener, o) => w.openers
+          // (what was read of a value that said no `openers` either, its `opener` the same: one that said its chain
+          // says nothing of this one's)
+          Some((raw, w)) if settings::field(Some(raw), "openers") is Option::None && physical_equal(w.opener, o) => w.openers
           _ =>
           match o {
             Some(op) if op.led => [op]
@@ -1644,6 +1647,10 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
     // (where the last found was followed, a post of the same key: that post changed, or the value was read whole anew,
     // read again in its place, nothing looked up)
     if post is Option::None && from < was.length() && opening_same_post(was[from].raw, m) {
+      // (a whole value come anew, the post the same as before but not the same JSON: what was read of it kept)
+      if json_exact(was[from].raw, m) {
+        post = Some(PostOpening::{ ..was[from], raw: m })
+      }
       from = from + 1
     } else if post is Option::None && from < was.length() {
       // (none of the posts before left past the last found: one come after them, as posts come, looked up by no key)
@@ -1676,6 +1683,13 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
               opening_looks.v += 1
               if physical_equal(was[at[i]].raw, m) {
                 post = Some(was[at[i]])
+                from = at[i] + 1
+                break
+              }
+              // (a whole value come anew, the post the same as before but not the same JSON: what was read of it
+              // kept)
+              if json_exact(was[at[i]].raw, m) {
+                post = Some(PostOpening::{ ..was[at[i]], raw: m })
                 from = at[i] + 1
                 break
               }

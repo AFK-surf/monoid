@@ -94,7 +94,7 @@ test("the reader reads sessions' summaries and the session list as the worker do
     assert.deepEqual(first, await all(worker));
     const said = JSON.stringify(first);
     for (const sign of ["\"process\":\"running\"", "\"boundTo\":[\"team\",\"other\"]", "\"transcriptLength\":42", "\"usage\":{", "\"watch\":", "\"name\":\"Pat\"", "\"name\":\"Una\"",
-      "\"profiles\":[\"cc\",\"cx\"]", "\"profiles\":[\"cc\"]", "\"contextActions\":[\"clear\"]", "\"status\":404", "\"fast\":true", "\"afresh\":false", "\"context\":200000", "\"cwd\":\"/w/sub\"",
+      "\"profiles\":[\"cc\",\"cx\"]", "\"profiles\":[\"cc\"]", "\"contextActions\":[\"clear\",\"afresh\"]", "\"status\":404", "\"fast\":true", "\"afresh\":false", "\"context\":200000", "\"cwd\":\"/w/sub\"",
       "\"pending\":1", "\"turns\":2", "\"archivedBy\":\"manual\"", "\"from\":\"stB\""])
       assert.ok(said.includes(sign), sign);
     // (one a station handed here says it; an empty one says none; the lists of `w` have neither one handed away nor one arriving)

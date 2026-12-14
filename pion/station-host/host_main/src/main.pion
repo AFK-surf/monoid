@@ -421,6 +421,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let ready : Channel[Bool] = Channel::new(3)
   let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)
   let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; if let Some(ub) = mcp_unix_box { ub.release(w) }; let _ = db.close(); return Err(e) } }
+  // (the store's changes the cloud archive's thread tells, kept for the sessions actor: never lost to its full mailbox)
+  let store_changes = host_sessions::PendingStoreChanges::new()
   let station_id = key.id
   let session_stop = host_runtime::CancelToken::new()
   let shutdown_started = host_runtime::CancelToken::new()
@@ -613,7 +615,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
       tracker.enter("sessions")
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes)) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -649,7 +651,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         let name = "cloud_deletes:" + n.to_string()
         spawn(owners, fn() -> Unit { tracker.enter(name); host_upkeep::run_cloud_deletes(w, data, station_id, token); tracker.leave(w, name) })
       }
-      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { if sessions.try_send(host_sessions::Request::Told("changed", rows, "{}", "")) { host_sessions::wake() } }); tracker.leave(w, "cloud_back") })
+      // (a conversation let go to its cloud archive or brought back: its changes told as the store's are, store
+      // `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`: the copies, xshare, the Comma keeper and its devices'
+      // rows, its chats `quiet`, never `chat-changed`, whose read of its entries brought it straight back)
+      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }); tracker.leave(w, "cloud_back") })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { tracker.enter("backup_config"); watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)); tracker.leave(w, "backup_config") })

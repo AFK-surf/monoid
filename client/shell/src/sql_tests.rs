@@ -796,3 +796,32 @@ fn sql_meter_tracks_dirty_pages_and_commits_across_writes_and_reset() {
     assert_eq!(final_meter["commits"], 0, "{final_meter}");
     assert_eq!(final_meter["dirty_pages"], 0, "{final_meter}");
 }
+
+#[test]
+fn sql_open_makes_a_new_database_incremental_and_opens_an_older_one_as_it_was() {
+    let f = fixture();
+    // New: `auto_vacuum` INCREMENTAL from its first page, before WAL wrote it, so no first `room.vacuum` rewrite.
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA auto_vacuum" }))["value"], json!([[2]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA journal_mode" }))["value"], json!([["wal"]]));
+    // Older: made NONE in WAL (as a build before this one left it), some of it free.
+    let path = f._dir.0.join("databases/old.db");
+    let free = {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "PRAGMA journal_mode = WAL; CREATE TABLE kept (x); CREATE TABLE gone (x); \
+             INSERT INTO gone SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) SELECT i FROM n); \
+             DROP TABLE gone;",
+        )
+        .unwrap();
+        assert_eq!(c.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert!(free > 0);
+    let id = f.shell.inner.sql("sql.open", &json!({ "name": "old" })).unwrap()["id"].as_u64().unwrap();
+    let ask = |sql: &str| f.ask("sql.all", json!({ "id": id, "sql": sql }))["value"].clone();
+    assert_eq!(ask("PRAGMA auto_vacuum"), json!([[0]]), "kept NONE");
+    assert_eq!(ask("PRAGMA freelist_count"), json!([[free]]), "nothing rewritten");
+    assert_eq!(ask("PRAGMA journal_mode"), json!([["wal"]]));
+    assert_eq!(f.ask("sql.run", json!({ "id": id, "sql": "INSERT INTO kept VALUES (1)" }))["value"], 1);
+    assert_eq!(ask("SELECT count(*) FROM kept"), json!([[1]]));
+}

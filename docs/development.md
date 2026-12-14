@@ -40,12 +40,12 @@ the station's releases (which name it in `NODE_VERSION` rather than carry it: th
 A test CI runs is the same every run: what it shows is decided by the code alone, never by how fast or busy the machine
 is, the time of day, real timers, or real sockets and processes taking their time. So a failure in CI is the code's,
 and fails again, the same way, anywhere. Time is a test's clock (Effect's `TestClock`, the core's `FakeHost`), moved on
-by the test; networks are simulated (`client/core-ts/test/sim-iroh.ts`: relays, their lines' latency and speed, outages,
+by the test; networks are simulated (`pion/base/packages/mesh`'s simulated network: relays, their lines' latency and speed, outages,
 on the test's clock). A test does not sleep and then assert that nothing more happened, poll against a deadline, or
 assert how long something took: it moves its clock past the time in question and looks.
 
 Where a seed decides what a simulated run leaves open (jitter, how writes are cut), the seeds are fixed
-(`client/core-ts/test/sim-seeds.ts`); a failure names its seed and network, and `SIM_SEED=<seed>` runs only it.
+(the test's own); a failure names its seed and network.
 
 What cannot be made the same every run (real processes and signals, the native addon and iroh-relay over real sockets,
 networks made up at random) is the side run's: `sh scripts/side.sh` (each package's `side/`; Rust's
@@ -70,7 +70,7 @@ STILLFAIL_PREVIEW_ORIGIN=http://127.0.0.1:8790 pnpm run build:cloud
 sh scripts/station-bundle.sh /tmp/station   # [darwin-arm64|linux-x64|linux-arm64]
 ```
 
-The first command builds the app for the browser into `web/public/mbui` (MoonBit; without it the web app's page has no app to draw). The second gets the browser's iroh (WebAssembly, prebuilt; the core itself is TypeScript, client/core-ts) and builds the local cloud's web/admin/preview assets, with previews pointing at the local preview host. This variable is read at build time; changing it requires rebuilding the web assets. If you change the development server's `PORT`, use its preview port (`PORT + 3`) here. Without this variable, the web build uses the hosted preview service.
+The first command builds the app for the browser into `web/public/mbui` (MoonBit; without it the web app's page has no app to draw). The second gets the browser's iroh (WebAssembly, prebuilt; the core itself is the Pion core's WebAssembly) and builds the local cloud's web/admin/preview assets, with previews pointing at the local preview host. This variable is read at build time; changing it requires rebuilding the web assets. If you change the development server's `PORT`, use its preview port (`PORT + 3`) here. Without this variable, the web build uses the hosted preview service.
 
 The last one lays out a station release in `/tmp/station/stillfail` (the layout `scripts/station-bundle.sh` describes): the station bundled, its Node, its native parts (prebuilt) and `bin/stillfail`, as the installer has it.
 

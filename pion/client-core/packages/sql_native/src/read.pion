@@ -12,9 +12,9 @@ extern "C" fn stq_column_count(stmt : Int64) -> Int
 extern "C" fn stq_column_type(stmt : Int64, index : Int) -> Int
 extern "C" fn stq_column_int64(stmt : Int64, index : Int) -> Int64
 extern "C" fn stq_column_double(stmt : Int64, index : Int) -> Double
-extern "C" fn stq_column_text(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
-extern "C" fn stq_column_blob(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
-extern "C" fn stq_free(ptr : Ptr) -> Unit
+// (SQLite's own bytes, good till the statement steps, resets or is finalized: copied out at once, never freed here)
+extern "C" fn stq_column_text_borrowed(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
+extern "C" fn stq_column_blob_borrowed(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
 
 // (the length a column read says, one word the core thread reads its columns through)
 let LEN : Array[Ptr] = []
@@ -45,36 +45,24 @@ fn col_double(h : Int64, i : Int) -> Double {
   stq_column_double(h, i)
 }
 
-/// Column `i`'s text, valid UTF-8 taken as it is, any other decoded with U+FFFD for each maximal bad part.
+/// Column `i`'s text, valid UTF-8 taken as it is, any other decoded with U+FFFD for each maximal bad part: checked and
+/// copied out where SQLite holds it, the statement left as it stands.
 fn col_text(h : Int64, i : Int) -> String {
   let lb = len_buf()
-  ptr_write_i64(lb, 0L, 0L)
-  let p = stq_column_text(h, i, lb)
+  let p = stq_column_text_borrowed(h, i, lb)
   let n = ptr_read_i64(lb, 0L)
-  if ptr_is_null(p) { return "" }
-  if n <= 0L {
-    stq_free(p)
-    return ""
-  }
+  if ptr_is_null(p) || n <= 0L { return "" }
   let ok = sqn_utf8_valid(p, n) != 0
   let b = bytes_from_ptr(p, n.to_int())
-  stq_free(p)
   if ok { b.to_string() } else { wire::utf8_decode_lossy(b) }
 }
 
 fn col_blob(h : Int64, i : Int) -> Bytes {
   let lb = len_buf()
-  ptr_write_i64(lb, 0L, 0L)
-  let p = stq_column_blob(h, i, lb)
+  let p = stq_column_blob_borrowed(h, i, lb)
   let n = ptr_read_i64(lb, 0L)
-  if ptr_is_null(p) { return Bytes::new(0) }
-  if n <= 0L {
-    stq_free(p)
-    return Bytes::new(0)
-  }
-  let b = bytes_from_ptr(p, n.to_int())
-  stq_free(p)
-  b
+  if ptr_is_null(p) || n <= 0L { return Bytes::new(0) }
+  bytes_from_ptr(p, n.to_int())
 }
 
 /// How `sql::SqlRow` reads a row standing on a statement here.

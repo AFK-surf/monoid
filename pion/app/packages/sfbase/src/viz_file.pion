@@ -1025,7 +1025,9 @@ pub fn file_said(src : Source, f : FilePage, words : String) -> Unit {
           .Null => Option::None
           x => Some(x)
         }
-        viz_keep(src, f.station, f.key, f.path, s)
+        if f.key != "" {
+          viz_keep(src, f.station, f.key, f.path, s)
+        }
       }
     }
     _ => ()

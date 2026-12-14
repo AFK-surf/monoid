@@ -42,21 +42,30 @@ for url in $REPOS; do
       echo "pion_git_checkouts: $url is locked at no rev" >&2
       exit 1
     fi
-    mirror="$MIRRORS/$(basename "$url")"
-    git clone -q --bare "$url" "$mirror"
-    rpids=""
+    missing_revs=""
     for rev in $revs; do
-      (
-        set -euo pipefail
-        tmp="$GIT_ROOT/checkouts/$rev.tmp"
-        git clone -q --shared --no-checkout "$mirror" "$tmp"
-        git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
-        rm -rf "$tmp/.git"
-        mv "$tmp" "$GIT_ROOT/checkouts/$rev"
-      ) &
-      rpids="$rpids $!"
+      if [ ! -d "$GIT_ROOT/checkouts/$rev" ]; then
+        missing_revs="$missing_revs $rev"
+      fi
     done
-    for pid in $rpids; do wait "$pid"; done
+    if [ -n "$missing_revs" ]; then
+      mirror="$MIRRORS/$(basename "$url")"
+      git clone -q --bare "$url" "$mirror"
+      rpids=""
+      for rev in $missing_revs; do
+        (
+          set -euo pipefail
+          tmp="$GIT_ROOT/checkouts/$rev.tmp"
+          rm -rf "$tmp"
+          git clone -q --shared --no-checkout "$mirror" "$tmp"
+          git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
+          rm -rf "$tmp/.git"
+          mv "$tmp" "$GIT_ROOT/checkouts/$rev"
+        ) &
+        rpids="$rpids $!"
+      done
+      for pid in $rpids; do wait "$pid"; done
+    fi
     if [ -n "$WEBVIEW2_LOCK" ]; then
       for rev in $(revs_of "$url" "$WEBVIEW2_LOCK"); do
         f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"

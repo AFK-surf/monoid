@@ -34,18 +34,17 @@ pub fn conversation_of_session(db : sql::Sql, station : String, session : String
 
 fn chat_record_by_agent_table(db : sql::Sql, station : String, session : String, archived : Int) -> Option[store::ChatRecord] {
   let q = "SELECT c.station, c.archived, c.id, c.json, c.unread FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = ? ORDER BY c.ord, c.id LIMIT 1"
-  match db.all(q, params=[base_codec::json_str(station), base_codec::json_str(session), base_codec::json_int(archived)]) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-      let r = rows[0]
-      Some(store::ChatRecord::{
-        station: sql::col_text(r, 0),
-        archived: sql::col_int(r, 1),
-        id: sql::col_text(r, 2),
-        json: sql::col_text(r, 3),
-        unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
-      })
+  match store::row_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Text(session), sql::SqlParam::Int(archived)], fn(r : sql::SqlRow) -> store::ChatRecord {
+    store::ChatRecord::{
+      station: r.col_text(0),
+      archived: r.col_int(1),
+      id: r.col_text(2),
+      json: r.col_text(3),
+      unread: match r.col_opt_int64(4) { Some(n) => Some(n.to_int()); None => None },
     }
-    _ => None
+  }) {
+    sql::SqlResult::Ok(found) => found
+    sql::SqlResult::Err(_) => None
   }
 }
 
@@ -187,8 +186,8 @@ pub fn archived_session_needs_threads(db : sql::Sql, station : String, key : Str
   if j_opt_int64(agent, "archivedAt").is_none() || chat_record_for_session_any(db, station, key).is_some() {
     return false
   }
-  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Ok(rows) => rows.length() == 0
+  match store::row_typed(db, "SELECT 1 FROM list WHERE station = ? AND list = 'threads'", [sql::SqlParam::Text(station)], fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => found.is_none()
     sql::SqlResult::Err(_) => false
   }
 }
@@ -341,6 +340,7 @@ pub fn project_chat_by_params(
   page_entries : Option[Array[(Int, base_codec::Json)]] = None,
   message_memo : Option[ChatMessages] = None,
   settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
+  refused_keys : Option[Map[String, Bool]] = None,
   newer : Bool = false,
   at : Option[Int] = None,
   at_offset : Option[Double] = None,
@@ -480,6 +480,7 @@ pub fn project_chat_by_params(
         page_entries=page_entries,
         message_memo=message_memo,
         settle=settle,
+        refused_keys=refused_keys,
         newer=newer,
         at=at,
         at_offset=at_offset,

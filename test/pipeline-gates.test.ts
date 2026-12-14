@@ -252,13 +252,23 @@ test("forks and drafts skip every pipeline job, including checks with status fun
 
 test("the queue runs affected Linux suites and platform checks on the combined tree", () => {
   const outputs = { station: "true", api: "true", bundle: "true", check_base: "true", check_linux: "true",
-    station_tests: "true", core_tests: "true", check_rust: "true",
+    station_tests: "true", check_rust: "true", win_installer_test: "true",
     station_host_sessions: "true", pion_scale: "true", cold_start: "true", side_core: "true" };
   for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
     assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
     assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
   }
-  for (const job of ["check-linux", "bundle", "check-station", "check-core", "check-rust", "station-host-sessions",
+  assert.equal(
+    evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "true", win_installer_test: "false" } }),
+    false,
+    "station-win-arm64-installer skipped when only station=true and win_installer_test=false",
+  );
+  assert.equal(
+    evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "false", win_installer_test: "true" } }),
+    true,
+    "station-win-arm64-installer runs in merge_group when win_installer_test=true",
+  );
+  for (const job of ["check-linux", "bundle", "check-station", "check-rust", "station-host-sessions",
     "pion-scale-gate", "check-cold-start", "check-side-core"]) {
     for (const opts of [pr, queue]) assert.equal(evalJob(job, {}, { ...opts, outputs }), true, job);
   }
@@ -266,10 +276,11 @@ test("the queue runs affected Linux suites and platform checks on the combined t
 });
 
 test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
-  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station", "check-core"];
+  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station"];
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
-  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", core_tests: "true", station: "true", android_beta: "true",
-    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true" };
+  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", station: "true", android_beta: "true",
+    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true",
+    station_host_macos_unit: "true", station_host_macos_sessions: "true", station_host_macos_build: "true" };
   for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows", "station-host-sessions",
     "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
     assert.equal(evalJob(job, {}, { outputs }), false, job);
@@ -388,7 +399,7 @@ test("put-*: a feed never goes backward between rounds while no superseded main 
 });
 
 test("done: deployed/beta moves only once every part the plan said to release is out", () => {
-  const none = { check_mac: "false", station_tests: "false", core_tests: "false", tui: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false" };
+  const none = { check_mac: "false", station_tests: "false", tui: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false" };
   const all = { ...none, station: "true", android_beta: "true", mac_beta: "true", win_beta: "true" };
   assert.equal(evalJob("done", {}, { outputs: all }), true, "everything out");
   for (const [name, p] of Object.entries(PUTS)) {
@@ -762,10 +773,55 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
   assert.ok(hcBuilt >= 0 && upkeep.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
   assert.match(sessions, /archive-rs:linux-x64/);
-  assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
+  // (ARCHIVE_RS, with the runner and the cli, is exported once the natives' own inbox is ensured, before hub_rig's
+  // shards or the Node suites start)
+  const archiveAt = sessions.search(/\n\s+ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)\n/);
+  const exportedAt = sessions.search(/export STILLFAIL_RUNNER STILLFAIL_CLI ARCHIVE_RS\n/);
+  assert.ok(archiveAt >= 0 && exportedAt > archiveAt, "station-host-sessions exports ARCHIVE_RS from native.ts");
+  for (const lane of [/shards_lane 9>&- & p_shards=\$!/, /suites_lane 9>&- & p_up=\$!/]) {
+    assert.ok(sessions.search(lane) > exportedAt, `${lane} starts after the natives' variables are exported`);
+  }
   // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
   for (const m of sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/\S+\.mjs/g)) {
     const before = sessions.slice(Math.max(0, m.index! - 200), m.index!);
     assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
+  }
+});
+
+test("pion-station-main: every Linux station-host job and pipeline's host compiler restore the 2-file toolchain key first", () => {
+  // pipeline.yml's natives-linux saves the pinned compiler under TOOLCHAIN + the host's pion.lock, pion-main-unit under
+  // TOOLCHAIN alone: when cache-prune takes the one-file key, the jobs must still restore the 2-file one rather than
+  // bootstrap pionc from source (pionc0 -> 1 -> 2, +44 s).
+  const one = "pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}";
+  const two = "pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}";
+  const hostKeys = (block: string, name: string) => {
+    const step = block.split(/^(?=      - )/m).find((s) => s.includes("name: Restore pinned host compiler"));
+    assert.ok(step, `${name}: Restore pinned host compiler step`);
+    const keys = step.match(/restore-keys: \|\n((?: {12}\S.*\n?)+)/)?.[1]?.split("\n").map((l) => l.trim()).filter(Boolean);
+    assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
+  };
+  const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-e2e",
+    "station-host-token", "station-host-upkeep", "station-host-engines", "station-host-rows-parity"];
+  for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
+  // and none is missed: each job restoring the host compiler on Linux is one of them
+  const restoring = jobNames(stationMain).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(stationMain, j)));
+  assert.deepEqual(restoring.sort(), [...hostJobs].sort());
+  // pipeline.yml's jobs restoring the host compiler, by the runner they ask for: Linux ones restore the Linux
+  // toolchain's keys, macOS ones never do (a Linux pionc restored on a Mac is bootstrapped over again).
+  const restoringHost = jobNames(pipeline).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(pipeline, j)));
+  const runsOn = (j: string) => jobBlock(pipeline, j).match(/^    runs-on: (.+)$/m)?.[1] ?? "";
+  const pipelineLinux = restoringHost.filter((j) => /ubuntu-/.test(runsOn(j)) && !/macos/.test(runsOn(j)));
+  const pipelineMac = restoringHost.filter((j) => /macos/.test(runsOn(j)));
+  assert.ok(pipelineLinux.length > 0, "pipeline.yml restores the host compiler on Linux");
+  assert.deepEqual([...pipelineLinux, ...pipelineMac].sort(), [...restoringHost].sort(), "each is Linux or macOS");
+  for (const job of pipelineLinux) hostKeys(jobBlock(pipeline, job), `pipeline.yml ${job}`);
+  for (const job of pipelineMac) {
+    assert.ok(!jobBlock(pipeline, job).includes("pion-station-toolchain-linux-x64-v1-"), `pipeline.yml ${job}: no Linux toolchain key on macOS`);
+  }
+  // the one-file savers fall back to the 2-file key too
+  for (const job of ["pion-main-unit", "launcher-guards-and-harness"]) {
+    const step = jobBlock(stationMain, job).split(/^(?=      - )/m).find((s) => s.includes("name: Cache pinned Pion toolchain"));
+    assert.ok(step, `${job}: Cache pinned Pion toolchain step`);
+    assert.ok(step.includes(`key: ${one}\n`) && step.includes(`restore-keys: ${two}\n`), `${job}: restore-keys ${two}`);
   }
 });

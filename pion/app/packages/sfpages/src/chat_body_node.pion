@@ -67,6 +67,9 @@ enum ChatBodyGap {
   NoGap
   Joined
   Apart
+  // (apart, under one of the viewer's own in Comma's look: room enough for what is said under it off the flow, its
+  // time, its agents yet to take it, 正在发送 (mine_said_node's comma_under_overlay))
+  ApartAfterMine
 }
 
 ///|
@@ -487,12 +490,32 @@ fn chat_body_row_same(a : ChatBodyRow, b : ChatBodyRow) -> Bool {
 }
 
 ///|
+/// The room under one of the viewer's own in Comma's look where what is said of it goes under it off the flow
+/// (mine_said_node's comma_under_overlay): as tall as the most said there, the column's gap and comma_tail_hang under
+/// the bubble's tail, a line of msg_time (comma_time_line, as big as the system's words make it), and a little more,
+/// so it neither touches what comes next nor goes under the composer: 32 at the system's words' own size. `tail`:
+/// whether a bubble's tail may hang over it (where its words are said under it; where they are said beside it, only
+/// what has no words, and no tail, is said under it).
+fn comma_after_mine_room(tail : Bool) -> Double {
+  4.0 + (if tail { comma_tail_hang } else { 0.0 }) + comma_time_line * ui::font_scale() + 3.0
+}
+
+///|
+/// How tall a line of msg_time is at the system's words' own size.
+let comma_time_line : Double = 18.0
+
+///|
 /// The room a row's gap is (top_at's) in a list `w` wide.
 fn chat_body_gap_room(gap : ChatBodyGap, w : Double) -> Double {
   match gap {
     .NoGap => 0.0
     .Joined => joined_gap
     .Apart => if w <= chat_narrow_w { list_gap_narrow } else { list_gap }
+    .ApartAfterMine => {
+      let base = if w <= chat_narrow_w { list_gap_narrow } else { list_gap }
+      // (under the bubble, its tail over it, wherever its words are not said beside it: comma_side_fits_at's)
+      sf::dmax(base, comma_after_mine_room(!comma_side_fits_at(w, row_side(w))))
+    }
   }
 }
 
@@ -928,7 +951,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let core = match core { Some(v2) => v2, None => Option::None }
   let cover = match cover { Some(v2) => v2, None => fn() { bar_foot } }
   let room = match room { Some(v2) => v2, None => list_room }
-  let foot = match foot { Some(v2) => v2, None => fn() { list_foot } }
+  let base_foot = match foot { Some(v2) => v2, None => fn() { list_foot } }
+  // (Comma's look: room at the list's foot for what is said under the last of the viewer's own off the flow (its
+  // time, its agents yet to take it, 正在发送), whatever the page asks, so nothing of it goes under the composer and
+  // nothing moves as the pane crosses chat_narrow_w)
+  let comma_after_mine = sf::comma_look_now()
+  let foot = if comma_after_mine { fn() { sf::dmax(base_foot(), comma_after_mine_room(true)) } } else { base_foot }
   let foot_clear_extra = match foot_clear_extra { Some(v2) => v2, None => fn() { 0.0 } }
   let lead = match lead { Some(v2) => v2, None => unread_lead }
   let scroll = match scroll { Some(v2) => v2, None => view::Scroll::list() }
@@ -954,7 +982,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // came meanwhile simply there, nothing of it held or made its way in, the list put where it was left)
   let reopening = signals::ref_new(false)
   let on_reopened : signals::Ref[(Bool) -> Unit] = signals::ref_new(fn(_) { })
-  let reopen_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+  // (woken from the stack's kept left, its first answer since not placed yet: what the reopening watch reads the
+  // chat's topic and keys for, and only then, so nothing follows the keys for it once it is placed)
+  let reopen_waiting : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  // (whether the list follows its foot, as the watch on the newest last read it: what the keys read as they are worked
+  // out, never the list's laid out rows, which the keys' own change may have made due, read in the middle of it)
+  let following_foot = signals::ref_new(true)
   // (an agent's message come by data while its agent's line shows and the list is at its foot: how it comes out of
   // that line's picture, worked out as its key comes, by the message's key (its first piece's), read by its row as it
   // is made; taken by that row, so a row made again later is simply there; what its pieces after the first read, their
@@ -1291,7 +1324,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::Some(pos) => match pos.entry { entry => {
             let pol = chat_entry_policy(entry)
             let follows = can_stage &&
-            signals::untracked(fn() { chat_follows_foot(scroll) }) &&
+            (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) &&
             !ui::reduced_motion()
             let starts_barrier_until = match entry {
               // (held as long as what was sent flies: Comma's flight is longer than the desktop's, and what comes
@@ -1533,6 +1566,64 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let lk = stage.unalias(k)
     if lk == "feedback" || stage.is_lingering(lk) { None } else { (listed.seqs.read)(lk) }
   })
+  // (Comma's look: a row apart from one of the viewer's own just over it (one of its messages, or what is on its way)
+  // stands ApartAfterMine's room under it, the row before as the list's keys say it now; any other look as it was)
+  let chat_body_after_mine = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
+    guard comma_after_mine else { return r }
+    let ks = keys.get()
+    let (first, dup_last) = list_keys_index(ks)
+    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
+      Some(i) => i
+      Option::None => collections::ordered_map_get_mapkey(first, k).unwrap_or(0)
+    }
+    guard at > 0 else { return r }
+    let pk = stage.unalias(ks[at - 1])
+    let before = match row_of_listed(pk) {
+      Some(p) => Some(p)
+      Option::None => collections::ordered_map_get_mapkey(linger_rows, pk)
+    }
+    match before {
+      Some(p) =>
+      match p.entry {
+        sfbase::Entry::Said(m) if m.mine => ChatBodyRow::{ ..r, gap: .ApartAfterMine }
+        sfbase::Entry::Out(_) => ChatBodyRow::{ ..r, gap: .ApartAfterMine }
+        _ => r
+      }
+      Option::None => r
+    }
+  }
+  // (Comma's look: one of the viewer's own the row after which is joined to it across what is held back (bridged,
+  // recompute_bridged_pairs) is followed while it is, as it will be once what is held comes in: nothing said under it
+  // off the flow in the joined gap between them)
+  let chat_body_bridged_followed = fn(r : ChatBodyRow, k : String) -> ChatBodyRow {
+    guard comma_after_mine else { return r }
+    let unfollowed_mine = match r.entry {
+      sfbase::Entry::Said(m) => m.mine && !m.followed
+      sfbase::Entry::Out(o) => !o.followed
+      _ => false
+    }
+    guard unfollowed_mine else { return r }
+    // (told as a hold comes, by the keys it changes, and as it goes, by held_told: read before has_held, which is no
+    // signal, or a row read while nothing is held would never hear of the next hold)
+    held_told.get() |> ignore
+    let ks = keys.get()
+    guard stage.has_held() else { return r }
+    let (first, dup_last) = list_keys_index(ks)
+    let at = match collections::ordered_map_get_mapkey(dup_last, k) {
+      Some(i) => i
+      Option::None =>
+      match collections::ordered_map_get_mapkey(first, k) {
+        Some(i) => i
+        Option::None => return r
+      }
+    }
+    guard at + 1 < ks.length() && stage.is_bridged(ks[at + 1]) else { return r }
+    match r.entry {
+      sfbase::Entry::Said(m) => ChatBodyRow::{ ..r, entry: .Said(sfbase::Message::{ ..m, followed: true }) }
+      sfbase::Entry::Out(o) => ChatBodyRow::{ ..r, entry: .Out(sfbase::Outgoing::{ ..o, followed: true }) }
+      _ => r
+    }
+  }
   let list : ChatBodyList = ChatBodyList::{
     rest_unwatched: fn() {
       place.rest_unwatched()
@@ -1547,8 +1638,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         Some(r) => Some(r)
         Option::None => collections::ordered_map_get_mapkey(linger_rows, lk)
       }
-      match r {
-        // (joined while bridged, read of what is let in only then: it goes back apart in the same transition)
+      let out = match r {
         // (joined while bridged, read of what is let in only then: it goes back apart in the same transition)
         Some(r) if r.gap == .Apart =>
         if stage.is_bridged(k) {
@@ -1556,13 +1646,15 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           if stage.is_bridged(k) {
             Some(ChatBodyRow::{ ..r, gap: .Joined })
           } else {
-            Some(r)
+            Some(chat_body_after_mine(r, k))
           }
         } else {
-          Some(r)
+          Some(chat_body_after_mine(r, k))
         }
         _ => r
       }
+      // (whatever room is over it: one of the viewer's own the next of which is bridged to it, followed meanwhile)
+      collections::opt_map(out, fn(row) { chat_body_bridged_followed(row, k) })
     },
     seqs,
     slices: fn(k) {
@@ -1628,6 +1720,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     for l in sfbase::sending_of(here.station + "\u{1}" + here.session) {
       drop_sent_from("o:" + l.row.id)
     }
+    reopen_waiting.set(false)
     if v.alive() {
       reopening.v = true
       if park is Some(_) {
@@ -2097,7 +2190,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // (whether the list is at its foot read with the newest, by this watch, as the same change gives both: read untracked
   // as it was told, the list's at-foot was worked out with nothing following it, and so held what it read, the
   // chat's subscription with it, past the page)
-  v.reacts(fn() { (newest(), chat_follows_foot(scroll)) }, fn(now_at) {
+  v.reacts(fn() {
+    let n = newest()
+    let f = chat_follows_foot(scroll)
+    following_foot.v = f
+    (n, f)
+  }, fn(now_at) {
     let (now, at_foot) = now_at
     let was = newest_was.v
     newest_was.v = collections::opt_map(now, fn(n) { n.0 })
@@ -2130,7 +2228,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let follow = was_at_end.v
     was_at_end.v = false
     if from_left.v {
-      reopen_gen.set(reopen_gen.untracked() + 1)
+      reopen_waiting.set(true)
       return
     }
     // The reader stayed in this chat. Keep the scroll position, including a scroll away from an old unread line.
@@ -2149,7 +2247,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // first made (chat_open_place: where it was left, its unread line), or at its end; what came meanwhile is simply
   // there, the list as it was left where nothing did)
   v.reacts(fn() {
-    let g = reopen_gen.get()
+    guard reopen_waiting.get() else { return false }
     let answered = match to {
       Some(r) => {
         let t = src.topic("chat", sfbase::chat_params(r)).get()
@@ -2157,14 +2255,16 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
       Option::None => true
     }
-    if g > 0 && answered {
+    if answered {
       keys.get() |> ignore
-      (g, true)
+      true
     } else {
-      (g, false)
+      false
     }
   }, at_start=false, fn(st) {
-    guard st.1 && reopening.v && from_left.v else { return }
+    guard st else { return }
+    reopen_waiting.set(false)
+    guard reopening.v && from_left.v else { return }
     lined.v = signals::untracked(fn() { list.has("line") })
     sent_then.v = signals::untracked(fn() { sfbase::sent_here_count(chat) })
     newest_was.v = collections::opt_map(signals::untracked(newest), fn(n) { n.0 })

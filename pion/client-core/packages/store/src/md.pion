@@ -126,16 +126,37 @@ pub fn utf16_len(text : String) -> Int {
 }
 
 /// Byte-identical key to TypeScript `markdown.ts mdKey` and MoonBit `libs/client-core md_key`:
-/// `<MD_READING>.<utf16_len>.<fnv1a_a_base36>.<fnv1a_b_base36>`. Its UTF-16 units are read in place, twice (their
-/// count seeds `b`), never made into an array: every message of a chat opened is keyed by it.
+/// `<MD_READING>.<utf16_len>.<fnv1a_a_base36>.<fnv1a_b_base36>`. Its UTF-16 units are read in place, never made into
+/// an array: every message of a chat opened is keyed by it. ASCII alone is read once (its bytes are its units, their
+/// count its length, which seeds `b`); a text with any other is read again, its units counted first.
 pub fn md_key(text : String) -> String {
   let n = text.length()
-  let ulen = utf16_len(text)
   let mask = u32_mask_md()
-  let mut a : Int64 = (0x811C.to_int64() << 16) | 0x9DC5.to_int64()
-  let mut b : Int64 = (0x01000193.to_int64() ^ ulen.to_int64()) & mask
+  let a0 : Int64 = (0x811C.to_int64() << 16) | 0x9DC5.to_int64()
   let pa = 0x01000193.to_int64()
   let pb = 0x0100019D.to_int64()
+  let mut a = a0
+  let mut b : Int64 = (0x01000193.to_int64() ^ n.to_int64()) & mask
+  let mut i = 0
+  while i < n {
+    let b0 = text.code_unit_at(i)
+    if b0 >= 0x80 { break }
+    let c = b0.to_int64()
+    a = ((a ^ c) * pa) & mask
+    b = ((b ^ c) * pb) & mask
+    i += 1
+  }
+  if i == n {
+    return md_reading().to_string() + "." + n.to_string() + "." + u32_to_base36(a) + "." + u32_to_base36(b)
+  }
+  md_key_units(text, n, mask, a0, pa, pb)
+}
+
+/// `md_key` of a text that is not ASCII alone: its units counted, then read again.
+fn md_key_units(text : String, n : Int, mask : Int64, a0 : Int64, pa : Int64, pb : Int64) -> String {
+  let ulen = utf16_len(text)
+  let mut a = a0
+  let mut b : Int64 = (0x01000193.to_int64() ^ ulen.to_int64()) & mask
   let mut i = 0
   while i < n {
     let b0 = text.code_unit_at(i)
@@ -378,6 +399,34 @@ pub struct MdStore {
   pub on_stale : Option[(String, Int, String, String, String) -> Unit]
   later_fn : () -> Unit
   mut asked_later : Bool
+  /// Keys made by a chat's opening (`remember_key`), each taken once by the view it builds (`take_key_for`) so a
+  /// message is keyed once; at most `MD_KEY_MEMO_MOST`, all let go of past it.
+  key_memo : Map[String, String]
+}
+
+/// The most keys `MdStore::remember_key` holds before it lets them all go.
+pub let MD_KEY_MEMO_MOST : Int = 512
+
+/// Note `key`, `md_key(text)`, for the next `take_key_for(text)`.
+pub fn MdStore::remember_key(self : MdStore, text : String, key : String) -> Unit {
+  if self.key_memo.length() >= MD_KEY_MEMO_MOST && self.key_memo.get(text).is_none() { self.key_memo.clear() }
+  self.key_memo.set(text, key)
+}
+
+/// `md_key(text)`: the key `remember_key` noted, let go of as it is taken, or made now.
+pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
+  match self.key_memo.get(text) {
+    Some(k) => {
+      self.key_memo.remove(text)
+      k
+    }
+    None => md_key(text)
+  }
+}
+
+/// Keys noted and not yet taken.
+pub fn MdStore::keys_noted(self : MdStore) -> Int {
+  self.key_memo.length()
 }
 
 /// Markdown of `chars` UTF-16 units read afresh (`md_of_kept`'s parse; `markdown.ts` `readAfresh.chars += text.length`):
@@ -423,6 +472,7 @@ pub fn MdStore::new(
     on_stale,
     later_fn: later,
     asked_later: false,
+    key_memo: Map::new(),
   }
 }
 
@@ -681,6 +731,7 @@ pub fn MdStore::clear(self : MdStore) -> Unit {
   self.opened_at.clear()
   self.uses.clear()
   self.use_order.clear()
+  self.key_memo.clear()
   self.budget.size = None
   self.budget.evicting = false
   self.budget.evicted.remove(self.station)
@@ -965,7 +1016,7 @@ pub fn MdStore::last_opened(self : MdStore, kind : String, id : String) -> sql::
   }
 }
 
-fn read_sizes_of(b : sql::Burst, station : base_codec::Json, keys : Array[String]) -> sql::SqlResult[Map[String, Int]] {
+fn read_sizes_of(b : sql::Burst, station : sql::SqlParam, keys : Array[String]) -> sql::SqlResult[Map[String, Int]] {
   let out : Map[String, Int] = Map::new()
   let mut i = 0
   while i < keys.length() {
@@ -975,13 +1026,12 @@ fn read_sizes_of(b : sql::Burst, station : base_codec::Json, keys : Array[String
       some.push(base_codec::json_str(keys[j]))
     }
     let list = base_codec::json_stringify(base_codec::json_arr(some))
-    match b.all(sql_md_sizes(), params=[base_codec::json_str(list), station]) {
+    match b.query_each(sql_md_sizes(), [sql::SqlParam::Text(list), station], fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), r.col_int(1))
+      true
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        for r in rows {
-          out.set(sql::col_text(r, 0), sql::col_int(r, 1))
-        }
-      }
+      sql::SqlResult::Ok(_) => ()
     }
     i = end
   }
@@ -999,7 +1049,7 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
   if !self.pending() && !do_evict {
     return sql::SqlResult::Ok(false)
   }
-  let station = base_codec::json_str(self.station)
+  let station = sql::SqlParam::Text(self.station)
 
   let uses : Array[LogUsePending] = []
   for i in 0..<self.use_order.length() {
@@ -1044,11 +1094,11 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
 
   for i in 0..<uses.length() {
     let u = uses[i]
-    match b.run(sql_note_opened(), params=[
-      base_codec::json_str(u.kind),
+    match b.run_typed(sql_note_opened(), params=[
+      sql::SqlParam::Text(u.kind),
       station,
-      base_codec::json_str(u.id),
-      base_codec::json_int64(u.at),
+      sql::SqlParam::Text(u.id),
+      sql::SqlParam::Int64(u.at),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -1078,7 +1128,7 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
   for i in 0..<touches.length() {
     let (tk, tat) = touches[i]
     if put_keys.get(tk).is_none() {
-      match b.run(sql_md_touch(), params=[base_codec::json_int64(tat), station, base_codec::json_str(tk)]) {
+      match b.run_typed(sql_md_touch(), params=[sql::SqlParam::Int64(tat), station, sql::SqlParam::Text(tk)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -1091,21 +1141,18 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
     Some(s) => s
     None => {
       // (of their counts where every station's are kept, `log_bytes`: a row a chat or agent, not every tree read whole)
-      let counted = match b.all(sql_md_counted()) {
+      let counted = match row_typed(b.db, sql_md_counted(), [], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) =>
-        if rows.length() > 0 && sql::col_int(rows[0], 0) > 0 {
-          match b.all(sql_md_counted_done()) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(done) => done.length() > 0
-          }
-        } else {
-          false
+        sql::SqlResult::Ok(Some(n)) if n > 0 =>
+        match row_typed(b.db, sql_md_counted_done(), [], fn(_r : sql::SqlRow) -> Bool { true }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(done) => done.is_some()
         }
+        sql::SqlResult::Ok(_) => false
       }
-      match b.all(if counted { sql_md_total_counted() } else { sql_md_total() }) {
+      match row_typed(b.db, if counted { sql_md_total_counted() } else { sql_md_total() }, [], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { 0 }
+        sql::SqlResult::Ok(n) => n.unwrap_or(0)
       }
     }
   }
@@ -1136,7 +1183,7 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
       Some(r) => {
         if r != p.key {
           let old = sizes.get(r).unwrap_or(0)
-          match b.run(sql_md_drop(), params=[station, base_codec::json_str(r)]) {
+          match b.run_typed(sql_md_drop(), params=[station, sql::SqlParam::Text(r)]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
@@ -1147,13 +1194,13 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
       None => ()
     }
     let psize = p.json.length()
-    match b.run(sql_md_put(), params=[
+    match b.run_typed(sql_md_put(), params=[
       station,
-      base_codec::json_str(p.key),
-      base_codec::json_str(p.of_),
-      base_codec::json_int(psize),
-      base_codec::json_int64(p.at),
-      base_codec::json_str(p.json),
+      sql::SqlParam::Text(p.key),
+      sql::SqlParam::Text(p.of_),
+      sql::SqlParam::Int(psize),
+      sql::SqlParam::Int64(p.at),
+      sql::SqlParam::Text(p.json),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -1170,11 +1217,12 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
       self.budget.evicting = false
     } else {
       let mut use_paged = true
-      let page_rows = match b.all(sql_md_by_use_limit(), params=[base_codec::json_int64(-9007199254740991L), base_codec::json_int(md_evict_page())]) {
+      let ev_row = fn(r : sql::SqlRow) -> (String, String, Int) { (r.col_text(0), r.col_text(1), r.col_int(2)) }
+      let page_rows = match rows_typed(b.db, sql_md_by_use_limit(), [sql::SqlParam::Int64(-9007199254740991L), sql::SqlParam::Int(md_evict_page())], ev_row) {
         sql::SqlResult::Ok(r) if r.length() > 0 => r
         _ => {
           use_paged = false
-          match b.all(sql_md_by_use()) {
+          match rows_typed(b.db, sql_md_by_use(), [], ev_row) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(r) => r
           }
@@ -1190,10 +1238,8 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
           if size.to_int64() * 100.to_int64() <= target {
             break
           }
-          let r = page_rows[i]
-          let ev_st = sql::col_text(r, 0)
-          let ev_key = sql::col_text(r, 1)
-          size -= sql::col_int(r, 2)
+          let (ev_st, ev_key, ev_size) = page_rows[i]
+          size -= ev_size
           evicted_count += 1
           match evict_by_st.get(ev_st) {
             Some(xs) => xs.push(ev_key)
@@ -1220,12 +1266,12 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
               while off < keys.length() {
                 let end = if off + 200 < keys.length() { off + 200 } else { keys.length() }
                 let n = end - off
-                let params : Array[base_codec::Json] = [base_codec::json_str(ev_st)]
+                let params : Array[sql::SqlParam] = [sql::SqlParam::Text(ev_st)]
                 for ki in off..<end {
-                  params.push(base_codec::json_str(keys[ki]))
+                  params.push(sql::SqlParam::Text(keys[ki]))
                 }
                 let del_sql = "DELETE FROM md_kept WHERE station = ? AND key IN (" + sql::placeholders(n) + ")"
-                match b.run(del_sql, params=params) {
+                match b.run_typed(del_sql, params=params) {
                   sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                   sql::SqlResult::Ok(_) => ()
                 }

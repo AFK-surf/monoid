@@ -22,6 +22,16 @@ pub fn float_pill_group_node(parent : view::View, body : (view::View) -> Unit, w
   let width = match width { Some(v) => v, None => 36.0 }
   let pad = match pad { Some(v) => v, None => 2.0 }
 
+  if comma_look_set.untracked() {
+    return parent.box(made_for=loc, fn(g) {
+      let py = dmax(0.0, pad - float_pill_gap / 2.0)
+      g.width(.Is(Some(width))).padding(.Is((pad, py, pad, py))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle)))
+      .radius(.Is(comma_group_corner)).ground(.By(fn() { theme().p.raised }))
+      .edge(.By(fn() { (comma_control_edge_w, theme().p.line) })).shadow(.By(comma_shadow_xs)).shadow_outside(.Is(true)) |> ignore
+      corner_card_node(g, fn() { comma_group_corner }, inset=fn() { pad })
+      body(g)
+    }, loc=loc)
+  }
   let r = width / 2.0
   glass::liquid_pill_group_node(loc=loc, parent, fn(g) {
     corner_card_node(g, fn() { r }, inset=fn() { pad })
@@ -42,7 +52,7 @@ pub fn float_pill_item_node(parent : view::View, icon : String, label : () -> St
     b
     .width(.Is(Some(float_button_side)), loc="src/controls/float_pill_node.pion@ui")
     .height(.Is(Some(float_button_side)), loc="src/controls/float_pill_node.pion@ui")
-    .radius(.Is(float_button_side / 2.0), loc="src/controls/float_pill_node.pion@ui")
+    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { float_button_side / 2.0 }), loc="src/controls/float_pill_node.pion@ui")
     .margin(.Is((0.0, float_pill_gap / 2.0, 0.0, float_pill_gap / 2.0)), loc="src/controls/float_pill_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/float_pill_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/float_pill_node.pion@ui")

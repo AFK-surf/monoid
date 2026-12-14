@@ -44,6 +44,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["efforts", vec("String"), { doc: "How hard its runtime can think, lowest first." }],
     ["canCompact", opt("bool"), { doc: "Its context can be compacted by hand now (`session.compact`): between turns, once it has one." }],
     ["canClear", opt("bool"), { doc: "Its context can be cleared by hand now (`session.clear`): between turns, or while a turn that said it waits has\nnot ended (the station stops it first), once it has one." }],
+    ["canAfresh", opt("bool"), { doc: "It can go on in a new context now (`session.clear` with `readBack`), keeping its work, jobs and wait: at any time\nonce it has a context, where its station offers `afresh` (one from before offers none)." }],
     ["compactions", opt("i64"), { client: opt("I54"), skipNone: true, doc: "Times its runtime session compacted its context; absent when 0." }],
     ["compactionLevel", opt("Level"), { skipNone: true, doc: "Compaction tension level (amber or red) when frequent or high; absent when normal." }],
     ["compactionBadge", opt("String"), { skipNone: true, doc: "Compact badge text for the chat bar capsule when tense (e.g. 6×); absent when normal." }],

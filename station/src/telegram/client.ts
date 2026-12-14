@@ -93,16 +93,16 @@ export class TelegramClient {
     return this.send(method, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(params) }, deadline(opts.timeoutMs ?? API_DEADLINE_MS, opts.signal));
   }
 
-  getMe() {
-    return this.call("getMe");
+  getMe(signal?: AbortSignal) {
+    return this.call("getMe", {}, { signal });
   }
 
-  getWebhookInfo() {
-    return this.call("getWebhookInfo");
+  getWebhookInfo(signal?: AbortSignal) {
+    return this.call("getWebhookInfo", {}, { signal });
   }
 
-  deleteWebhook(dropPending = false) {
-    return this.call("deleteWebhook", { drop_pending_updates: dropPending });
+  deleteWebhook(dropPending = false, signal?: AbortSignal) {
+    return this.call("deleteWebhook", { drop_pending_updates: dropPending }, { signal });
   }
 
   /// Updates from `offset` on (all pending when null): at most 100, waiting up to `POLL_SECONDS` for one.
@@ -110,33 +110,35 @@ export class TelegramClient {
     return this.call("getUpdates", { ...(offset === null ? {} : { offset }), limit: 100, timeout: POLL_SECONDS, allowed_updates: ["message", "edited_message", "callback_query"] }, { signal, timeoutMs: POLL_DEADLINE_MS });
   }
 
-  sendMessage(params: Record<string, Json>) {
-    return this.call("sendMessage", params);
+  sendMessage(params: Record<string, Json>, signal?: AbortSignal) {
+    return this.call("sendMessage", params, { signal });
   }
 
-  answerCallbackQuery(id: string, text?: string) {
-    return this.call("answerCallbackQuery", { callback_query_id: id, ...(text === undefined || text === "" ? {} : { text }) });
+  answerCallbackQuery(id: string, text?: string, signal?: AbortSignal) {
+    return this.call("answerCallbackQuery", { callback_query_id: id, ...(text === undefined || text === "" ? {} : { text }) }, { signal });
   }
 
-  editMessageReplyMarkup(chat: number, message: number, markup: Json) {
-    return this.call("editMessageReplyMarkup", { chat_id: chat, message_id: message, reply_markup: markup });
+  editMessageReplyMarkup(chat: number, message: number, markup: Json, signal?: AbortSignal) {
+    return this.call("editMessageReplyMarkup", { chat_id: chat, message_id: message, reply_markup: markup }, { signal });
   }
 
-  editMessageText(params: Record<string, Json>) {
-    return this.call("editMessageText", params);
+  editMessageText(params: Record<string, Json>, signal?: AbortSignal) {
+    return this.call("editMessageText", params, { signal });
   }
 
-  sendChatAction(chat: number, thread: number | null) {
-    return this.call("sendChatAction", { chat_id: chat, action: "typing", ...(thread === null ? {} : { message_thread_id: thread }) });
+  sendChatAction(chat: number, thread: number | null, signal?: AbortSignal) {
+    return this.call("sendChatAction", { chat_id: chat, action: "typing", ...(thread === null ? {} : { message_thread_id: thread }) }, { signal });
   }
 
   /// A file as a photo or a document (multipart); the Bot API takes up to `MAX_UPLOAD_BYTES`.
-  async sendFile(kind: "photo" | "document", chat: number, thread: number | null, file: { path: string; name: string }): Promise<Json> {
+  async sendFile(kind: "photo" | "document", chat: number, thread: number | null, file: { path: string; name: string }, signal?: AbortSignal): Promise<Json> {
     const form = new FormData();
     form.set("chat_id", String(chat));
     if (thread !== null) form.set("message_thread_id", String(thread));
     form.set(kind, new Blob([await readFile(file.path)]), basename(file.name) || "file");
-    return this.send(kind === "photo" ? "sendPhoto" : "sendDocument", { body: form }, deadline(API_DEADLINE_MS * 4));
+    // (a stop given while the file was read asks Telegram nothing)
+    signal?.throwIfAborted();
+    return this.send(kind === "photo" ? "sendPhoto" : "sendDocument", { body: form }, deadline(API_DEADLINE_MS * 4, signal));
   }
 
   /// A file's bytes by its `file_id` (`getFile`, then its download), read as a stream and given up on at `maxBytes`.

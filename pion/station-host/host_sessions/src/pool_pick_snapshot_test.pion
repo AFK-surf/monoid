@@ -1,9 +1,10 @@
+import "station_sys"
 import "base_codec"
 
 test "parity(pool-snapshot): bounded shared health queries, filtered logins and fresh picks" {
   let db = sched_db()
   let owner = wt_test_owner(sched_scratch("pool-snapshot"))
-  for n in [8, 64] {
+  for n in [8, 92] {
     let entries : Array[String] = []
     for i in 0..<n {
       let id = "p" + i.to_string()
@@ -16,14 +17,18 @@ test "parity(pool-snapshot): bounded shared health queries, filtered logins and 
       ])
     }
     let cfg = wire_cfg(entries.join(","), "")
+    sched_must(station_sys::write_file_atomic(owner.data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
     let pick = fn() -> String {
       let mut calls = 0
       db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
-        if sql.contains("FROM profile_status") && sql.contains("quota_json") { calls += 1 }
+        if sql.contains("FROM profile_status") { calls += 1 }
       }))
+      sched_must(account_summaries_text(None, db, owner, 1800000000000L).is_some(), "summary")
+      sched_must(calls == 1, "one summary snapshot: " + calls.to_string())
+      calls = 0
       let result = select_profile_with_config(None, db, owner, cfg, Some("w1"), 1800000000000L, "claude", None, Some("w1"), [], [], false)
       db.set_query_observer(None)
-      sched_must(calls > 0 && calls <= 2 * (n - 2), "health read at most once in filtering and once in the pick: " + calls.to_string())
+      sched_must(calls == 1, "one pick snapshot: " + calls.to_string())
       match result { Ok(p) => p.id; Err(e) => panic(e) }
     }
     sched_must(pick() == "p2", "first eligible profile")

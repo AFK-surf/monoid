@@ -2,6 +2,7 @@
 // viewer helpers, and the session-wide teardown `stop_runtime_session`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "mesh"
@@ -32,6 +33,10 @@ struct RuntimeSub {
   // what it was asked with (`have`, `from`) while its first value has not gone yet (it went `Waiting`), taken as
   // that value goes (`store.ts` `#have` / `#from` till `#first`); let go of by a refusal, a boundary or a switch
   mut asked : Option[(Option[String], Option[Int64])]
+  // where its values go typed (`bus_out.pion` `typed_sub`): each row as last read, by its key, with the JSON it was
+  // read of (`core_bus::typed_chats_from_base`), and the view that went last (none where the app holds no value of it)
+  mut chats_memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)]
+  mut last_typed : Option[core_bus::TypedChatsView]
 }
 
 struct DesiredMeshStation {
@@ -116,7 +121,6 @@ struct RuntimeSession {
   mut device_conn_seq : Int64
   mut live_sync_enabled : Bool
   mut desired_live_sync : Bool
-  mut reconcile_requeue_pending : Bool
   mut accounts_dir_sync_needed : Bool
   mut startup_sync_pending : Bool
   /// A read again of `device/choice` that could not be read at start is on its way (`try_hydrate_device_choice`).
@@ -635,7 +639,6 @@ fn new_runtime_session(
     device_conn_seq: device_conn_seq,
     live_sync_enabled: false,
     desired_live_sync: false,
-    reconcile_requeue_pending: false,
     accounts_dir_sync_needed: false,
     startup_sync_pending: startup_sync_pending,
     choice_hydrating: false,

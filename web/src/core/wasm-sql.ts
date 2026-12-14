@@ -54,9 +54,11 @@ export type WasmJournal = "wal" | "truncate";
 /// here): what a rewrite may take is bounded by what it uses (maintenance.json `vacuumWorth.againWebMost`, schema.ts
 /// `vacuumAgainWorth`). WAL checkpoints every 1000 pages (~4 MiB): at 2000 a commit paid for one half as often but twice
 /// as long (the slowest 115-150 ms against 33-72 ms, test/browser/opfs-wal-bench.mjs), and the log grew past 4 MiB.
+/// `auto_vacuum` INCREMENTAL before the journal: a new file is made keeping its free pages at its end (schema.ts
+/// `roomRewritten`), never needing `room.vacuum`'s first rewrite; one made before keeps what it was made with.
 export const WASM_PRAGMAS: Readonly<Record<WasmJournal, string>> = {
-  truncate: "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;",
-  wal: "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;",
+  truncate: "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;",
+  wal: "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 4194304; PRAGMA temp_store = MEMORY;",
 };
 export type WasmSqlite = {
   /// The journal its databases are opened in (TRUNCATE where absent).

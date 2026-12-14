@@ -15,14 +15,18 @@ fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : 
     let none = base_codec::json_arr([])
     return Some(protocol::CoreEvent::Value(id, match self.workspaces_merge { Some(merge) => merge(none); None => none }, None))
   }
+  let eff_sub = self.membership.effective_sub()
+  let eff_sid = self.account_sessions.get(eff_sub).unwrap_or("")
+  let me_override = self.pending_account_me(eff_sub, eff_sid)
   match views::project_workspaces(
     self.db,
     accounts=self.auth_store.accounts,
     viewer_sub=self.viewer_sub,
     viewer_email=self.viewer_marks.me,
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
-    active_sub=self.membership.effective_sub(),
+    active_sub=eff_sub,
     active_me_loaded=self.membership.cloud_me_loaded,
+    me_doc_override=me_override,
   ) {
     sql::SqlResult::Ok(j) => {
       let own = self.ws_renamed_list(self.with_account_beta(j))
@@ -43,14 +47,18 @@ pub fn ClientCore::own_workspaces_value(self : ClientCore) -> Option[base_codec:
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return None
   }
+  let eff_sub = self.membership.effective_sub()
+  let eff_sid = self.account_sessions.get(eff_sub).unwrap_or("")
+  let me_override = self.pending_account_me(eff_sub, eff_sid)
   match views::project_workspaces(
     self.db,
     accounts=self.auth_store.accounts,
     viewer_sub=self.viewer_sub,
     viewer_email=self.viewer_marks.me,
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
-    active_sub=self.membership.effective_sub(),
+    active_sub=eff_sub,
     active_me_loaded=self.membership.cloud_me_loaded,
+    me_doc_override=me_override,
   ) {
     sql::SqlResult::Ok(j) => Some(self.ws_renamed_list(self.with_account_beta(j)))
     sql::SqlResult::Err(_) => None
@@ -64,28 +72,59 @@ pub fn ClientCore::set_workspaces_merge(self : ClientCore, merge : Option[(base_
 }
 
 fn ClientCore::with_account_beta(self : ClientCore, value : base_codec::Json) -> base_codec::Json {
-  let (sub, entitled) = match self.membership.cloud_beta {
-    Some(status) => status
-    None => return value
-  }
   let entries = match value {
     base_codec::Json::Arr(entries) => entries
     _ => return value
   }
+  let eff_sub = self.membership.effective_sub()
   let out : Array[base_codec::Json] = []
   for entry in entries {
-    if present::cj_string(present::cj_at(entry, "account"), "sub") != Some(sub) {
-      out.push(entry)
-    } else if entitled {
-      out.push(present::cj_with(entry, "beta", base_codec::json_bool(true)))
-    } else {
-      let err = cloud_error(self.lang, self.cloud_origin, "not_beta")
-      let error = base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))])
-      let blocked = present::cj_with(present::cj_without(entry, "beta"), "blocked", base_codec::json_str(err.message))
-      out.push(present::cj_with(blocked, "error", error))
+    let entry_sub = present::cj_string(present::cj_at(entry, "account"), "sub").unwrap_or("")
+    let mut next = entry
+    let mut has_error = base_codec::json_get(next, "error").is_some()
+    match self.membership.cloud_beta {
+      Some((sub, entitled)) if entry_sub == sub => {
+        if entitled {
+          next = present::cj_with(next, "beta", base_codec::json_bool(true))
+        } else {
+          let err = cloud_error(self.lang, self.cloud_origin, "not_beta")
+          let error = base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))])
+          let blocked = present::cj_with(present::cj_without(next, "beta"), "blocked", base_codec::json_str(err.message))
+          next = present::cj_with(blocked, "error", error)
+          has_error = true
+        }
+      }
+      _ => ()
     }
+    if !has_error && !self.membership.cloud_me_loaded && eff_sub.length() > 0 && entry_sub == eff_sub {
+      match self.membership.cloud_me_error {
+        Some(me_err) => {
+          let error = base_codec::json_obj([("code", base_codec::json_str(me_err.code)), ("message", base_codec::json_str(me_err.message))])
+          next = present::cj_with(next, "error", error)
+        }
+        None => ()
+      }
+    }
+    out.push(next)
   }
   base_codec::json_arr(out)
+}
+
+/// Record or clear a `/v1/me` fetch error on this account's `workspaces` entry (matching TS `cloud.ts`
+/// `workspacesValue` `entry.error` so UI `answered` does not stall on repeated initial-read failures).
+/// Returns true iff the stored error changed.
+pub fn ClientCore::set_cloud_me_error(self : ClientCore, err : Option[protocol::CoreError]) -> Bool {
+  let same = match (self.membership.cloud_me_error, err) {
+    (None, None) => true
+    (Some(a), Some(b)) => a.code == b.code && a.message == b.message
+    _ => false
+  }
+  if same {
+    return false
+  }
+  self.membership.cloud_me_error = err
+  self.refresh_topic_out("workspaces")
+  true
 }
 
 /// The `workspace` topic.

@@ -12,7 +12,7 @@ import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 
 // Measured on Linux x64 (pvg-office-2, 2026-12-07, all 55 files, 4-way, sum 491.4 s / wall 138.7 s): run the heaviest
 // files first so install.test.ts (~107 s) and feedback.test.ts (~32 s) start at t=0 rather than mid-alphabet at the tail.
-// Like scripts/core-slice.sh, re-measure periodically as test files grow or are renamed (missing names are skipped).
+// Like scripts/station-slice.sh, re-measure periodically as test files grow or are renamed (missing names are skipped).
 const SLOW_FIRST = [
   "test/install.test.ts",
   "test/feedback.test.ts",

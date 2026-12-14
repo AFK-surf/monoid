@@ -61,38 +61,34 @@ pub struct SqlCols {
 }
 
 /// A row as `Sql::query_each` hands it: read where it stands (`cols`, the statement's), or one the shell answered.
-/// Good only inside the call it was handed to.
+/// Good only inside the call it was handed to; a driver may hand the same one for each row its statement steps to (its
+/// columns are the statement's, the same on every row).
 pub struct SqlRow {
   stmt : Int64
   cols : Option[SqlCols]
   json : Array[base_codec::Json]
+  /// Its columns, asked of the driver once as it is made, not again for each column read.
+  ncols : Int
 }
 
 /// The row statement `stmt` stands on, read by `cols` (a driver's).
 pub fn SqlRow::standing(stmt : Int64, cols : SqlCols) -> SqlRow {
-  SqlRow::{ stmt, cols: Some(cols), json: [] }
+  let f = cols.count
+  SqlRow::{ stmt, cols: Some(cols), json: [], ncols: f(stmt) }
 }
 
 /// A row the shell answered.
 pub fn SqlRow::of_json(row : Array[base_codec::Json]) -> SqlRow {
-  SqlRow::{ stmt: 0L, cols: None, json: row }
+  SqlRow::{ stmt: 0L, cols: None, json: row, ncols: row.length() }
 }
 
 pub fn SqlRow::col_count(self : SqlRow) -> Int {
-  match self.cols {
-    Some(c) => {
-      let f = c.count
-      f(self.stmt)
-    }
-    None => self.json.length()
-  }
+  self.ncols
 }
 
 /// Column `i`'s kind (`COL_*`), `COL_NULL` past the row's end.
 fn SqlRow::kind(self : SqlRow, c : SqlCols, i : Int) -> Int {
-  if i < 0 { return COL_NULL }
-  let n = c.count
-  if i >= n(self.stmt) { return COL_NULL }
+  if i < 0 || i >= self.ncols { return COL_NULL }
   let k = c.kind
   k(self.stmt, i)
 }
@@ -127,7 +123,15 @@ pub fn SqlRow::col_opt_int(self : SqlRow, i : Int) -> Option[Int] {
   match self.cols {
     Some(c) => {
       let k = self.kind(c, i)
-      if k == COL_INTEGER || k == COL_FLOAT { Some(self.col_int(i)) } else { None }
+      if k == COL_INTEGER {
+        let f = c.int64
+        Some(f(self.stmt, i).to_double().to_int())
+      } else if k == COL_FLOAT {
+        let f = c.double
+        Some(f(self.stmt, i).to_int())
+      } else {
+        None
+      }
     }
     None =>
     if i >= 0 && i < self.json.length() && self.json[i] is base_codec::Json::Num(_, _) {
@@ -160,7 +164,15 @@ pub fn SqlRow::col_opt_int64(self : SqlRow, i : Int) -> Option[Int64] {
   match self.cols {
     Some(c) => {
       let k = self.kind(c, i)
-      if k == COL_INTEGER || k == COL_FLOAT { Some(self.col_int64(i)) } else { None }
+      if k == COL_INTEGER {
+        let f = c.int64
+        Some(f(self.stmt, i))
+      } else if k == COL_FLOAT {
+        let f = c.double
+        Some(f(self.stmt, i).to_int64())
+      } else {
+        None
+      }
     }
     None => col_opt_int64(self.json, i)
   }
@@ -298,6 +310,12 @@ pub fn Burst::run_typed(self : Burst, sql : String, params : Array[SqlParam] = [
     SqlResult::Ok(_) if self.db.soon_open => self.db.run_typed_now(sql, params)
     SqlResult::Ok(_) => self.db.run_typed(sql, params=params)
   }
+}
+
+/// `Burst::all` read a row at a time (`Sql::query_each`): a read takes no write lock, and inside a burst begun it reads
+/// what the burst wrote.
+pub fn Burst::query_each(self : Burst, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool) -> SqlResult[Unit] {
+  self.db.query_each(sql, params, on_row)
 }
 
 /// `query_in_chunks` with typed parameters, each row handed to `decode` where it stands (`query_each`).

@@ -1,8 +1,9 @@
-// The real-size corpus (`real-size/`, written by `scripts/real-size-corpus.mjs` from the TypeScript core's real-size
-// rig) replayed on the Pion core: each run's account database as the TypeScript core left it, then what its stations
-// and the cloud said, raw (HTTP answers, event-stream events, host readings, the app's calls), each as `parity_cli`
-// takes it; then what the app asks. Nothing here reads `client/core-ts`: the corpus carries all of it, so the core's
-// CI checkout (sparse, no `client/core-ts/test`, no packages installed) replays it with a built `parity_cli` alone.
+// A real-size corpus replayed on the Pion core: each run's account database, then what its stations and the cloud
+// said, raw (HTTP answers, event-stream events, host readings, the app's calls), each as `parity_cli` takes it; then
+// what the app asks. The scale gate's corpus is made so by the Pion core (scripts/pion-scale-corpus-gen.mjs); the
+// checked-in `real-size/corpus.json.br` is read for its pages alone (core-alloc-gate.test.mjs; the TypeScript core's
+// rig wrote it: git show fc6fef1bae:pion/client-core/scripts/real-size-corpus.mjs). Nothing here needs packages
+// installed: a built `parity_cli` replays it.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";

@@ -285,6 +285,22 @@ fn LocalOutbox::remove_queued_message_in_thread(self : LocalOutbox, station : St
   }
 }
 
+/// A send its page settled as its entry: by the key it went with, else by its id (the TypeScript core's record, whose
+/// `id` the page names it by and whose `idem` it went with).
+fn LocalOutbox::retire_settled_message(self : LocalOutbox, station : String, thread : Int, send_key : String, id : String) -> Option[OutboxMessage] {
+  let slot = match self.message_slot(station, thread, send_key) {
+    Some(s) => Some(s)
+    None => self.by_id.first(outbox_message_key(station, thread, id))
+  }
+  match slot {
+    Some(s) => {
+      self.drop_message(s)
+      Some(s.value)
+    }
+    None => None
+  }
+}
+
 fn LocalOutbox::thread_messages(self : LocalOutbox, station : String, thread : Int) -> Array[OutboxMessage] {
   self.threads.values(thread_flight_key(station, thread))
 }

@@ -1521,6 +1521,36 @@ void sth_malloc_trim(void) {
 #endif
 }
 
+#if defined(__linux__) && defined(__GLIBC__)
+// glibc's `struct mallinfo2` (2.33 on), laid out as its header has it, and the function bound weakly and under no
+// symbol version: a release links against glibc 2.28 (pion/station-host/scripts/build.sh), which lacks it, so the
+// call is taken only where the C library running the station has it, never asked of the one it was built against.
+struct sth_mallinfo2 {
+    size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
+};
+extern struct sth_mallinfo2 sth_glibc_mallinfo2(void) __asm__("mallinfo2") __attribute__((weak));
+#endif
+
+int32_t sth_malloc_stats(int64_t *out_arena, int64_t *out_uordblks, int64_t *out_fordblks, int64_t *out_hblkhd) {
+    int64_t arena = 0, used = 0, free_ = 0, mmapped = 0;
+    int32_t ok = 0;
+#if defined(__linux__) && defined(__GLIBC__)
+    if (sth_glibc_mallinfo2 != NULL) {
+        struct sth_mallinfo2 mi = sth_glibc_mallinfo2();
+        arena = (int64_t)mi.arena;
+        used = (int64_t)mi.uordblks;
+        free_ = (int64_t)mi.fordblks;
+        mmapped = (int64_t)mi.hblkhd;
+        ok = 1;
+    }
+#endif
+    if (out_arena != NULL) *out_arena = arena;
+    if (out_uordblks != NULL) *out_uordblks = used;
+    if (out_fordblks != NULL) *out_fordblks = free_;
+    if (out_hblkhd != NULL) *out_hblkhd = mmapped;
+    return ok;
+}
+
 void sth_free(void *ptr) {
     free(ptr);
 }

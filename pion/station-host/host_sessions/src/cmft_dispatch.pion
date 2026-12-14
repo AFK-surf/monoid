@@ -113,9 +113,10 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
   }
   let rt = if station_drivers_known(t.runtime) { t.runtime } else { cur_rt }
   if !station_drivers_known(rt) { return (false, true) }
+  let snap = ProfileStatusSnapshot::load(db)
   let mut next_model = cur_model
   match t.model {
-    Some(m) => { for a in accounts { if cmft_serves(db, cfg, data, a, rt, Some(m)) { next_model = Some(m); break } } }
+    Some(m) => { for a in accounts { if cmft_serves(snap, cfg, data, a, rt, Some(m)) { next_model = Some(m); break } } }
     None => if t.from_bind { next_model = None }
   }
   let mut next_effort = cur_effort
@@ -125,7 +126,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
     next_effort = None
   }
   let mut fits = false
-  for a in accounts { if a.id == cur_profile && cmft_serves(db, cfg, data, a, rt, next_model) { fits = true } }
+  for a in accounts { if a.id == cur_profile && cmft_serves(snap, cfg, data, a, rt, next_model) { fits = true } }
   let expected = match t.profiles { Some(ps) if ps.length() > 0 => Some(ps); _ => None }
   let current = match base_codec::json_parse(text_column(row, "profiles")) { Ok(Arr(xs)) if xs.length() > 0 => Some(string_items(base_codec::json_arr(xs))); _ => None }
   let profiles_changed = t.from_bind && (match (expected, current) { (None, None) => false; (Some(a), Some(b)) => a != b; _ => true })

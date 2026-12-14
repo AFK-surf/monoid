@@ -70,7 +70,8 @@ fn parts_cost(native : Bool) -> Array[Int64] {
     ch_must(changed.join(",") == expected, step + " revisions")
     for col in changed { ch_must(after.get(col) == Some(before.get(col).unwrap_or(-2L) + 1L), step + " " + col) }
     if native {
-      ch_must(hot == (if step == "name" { 0 } else { 1 }), step + " hot statements")
+      // (a name moves no part; profiles that keep their connects and alerts as they project ask station_part nothing)
+      ch_must(hot == (if step == "name" || step == "profiles" { 0 } else { 1 }), step + " hot statements")
       ch_must(cold == (if step == "profiles" { 1 } else { 0 }), step + " cold statements")
     }
     totals.push(steps)

@@ -1072,6 +1072,8 @@ describe("slack", { concurrency: true }, () => {
       const [none, wrong] = await verifySlackTokens(client, "xoxb-2", "xapp-2", "zh");
       assert.equal(none, null);
       assert.deepEqual(wrong, ["Bot Token 应以 xoxb- 开头", "App-Level Token 应以 xapp- 开头"]);
+      assert.deepEqual(await verifySlackTokens(client, "xapp-1", null, "zh"), [null, ["app 尚未安装：请先在 Slack 中安装"]]);
+      assert.deepEqual(await verifySlackTokens(client, "bad", null, "en"), [null, ["App not installed yet: install it in Slack first", "The App-Level Token should start with xapp-"]]);
       fake.answer("auth.test", { ok: false, error: "invalid_auth" });
       fake.answer("apps.connections.open", { ok: false, error: "not_allowed_token_type" });
       const [, refused] = await verifySlackTokens(client, "xapp-1", "xoxb-1", "en");

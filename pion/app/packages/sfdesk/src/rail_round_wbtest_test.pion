@@ -1,3 +1,4 @@
+import "sf"
 import "collections"
 import "dmath"
 import "signals"
@@ -76,4 +77,44 @@ test "rail grounds mounted before and after leaving full screen follow the same 
   t.ctx().set_full_screen(true)
   t.draw()
   check(circle)
+}
+
+///|
+test "Comma rail keys and filter keep their corners across tape, bar and full screen" {
+  for corner in [0.0, 16.0, 22.0, 26.0] {
+    let closed = signals::signal(false)
+    let key : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = ui::Tester::tree(fn(root) {
+      sf::set_comma_look(true)
+      root.box(fn(v) {
+        key.v = Some(v)
+        v.width(.Is(Some(rail_sq_side))).height(.Is(Some(rail_sq_side))) |> ignore
+        rail_round_node(v, fn() {
+          let at = rail_at_tape(0L)
+          RailAt::{ ..at, bar: closed.get() }
+        })
+      }) |> ignore
+    }, w=1280.0, h=800.0, platform=0, window_corner=corner)
+    for full in [false, true, false] {
+      t.ctx().set_full_screen(full)
+      for tape in [false, true] {
+        wide.tape.set(tape)
+        for bar in [false, true] {
+          closed.set(bar)
+          t.draw()
+          let k = collections::opt_unwrap(key.v)
+          if k.corners_said() != (6.0, 6.0, 6.0, 6.0) || k.corners_drawn() != (6.0, 6.0, 6.0, 6.0) {
+            panic("Comma rail ground changed corner")
+          }
+          let bar_corner = match sf::closed_bar_of(rail_closed_ground_in) { .Own(r) => r, _ => -1.0 }
+          let filter_corner = match filter_bar_link() { .Own(r) => r, _ => -1.0 }
+          if bar_corner != 12.0 || filter_corner != 6.0 {
+            panic("Comma floating bar or filter changed corner")
+          }
+        }
+      }
+    }
+    wide.tape.set(false)
+    sf::set_comma_look(false)
+  }
 }

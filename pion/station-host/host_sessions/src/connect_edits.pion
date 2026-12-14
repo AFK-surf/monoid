@@ -79,7 +79,9 @@ fn edit_inbound_if_ready_in_db(
   ev : host_connects::ConnectInboundEvent,
   target_ws : String,
   home_ws : String,
+  on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
 ) -> Result[EditInboundResult, String] {
+  let mut edited = 0L
   let res = db.tx(fn(t : sql_db::Db) -> Result[EditInboundResult, sql_db::SqlError] {
     let tid = match find_workspace_thread_in_tx(t, ev.surface, ev.channel, ev.thread_ts, target_ws, home_ws, ev.connect_id)? {
       (Some((id, _)), _) => id
@@ -140,13 +142,14 @@ fn edit_inbound_if_ready_in_db(
       quotes_val,
       now,
     )?
+    edited = tid
     Ok(EditInboundResult::Done(true))
   })
-  match res { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+  match res { Ok(v) => { comma_inbound_rows(on_rows, edited, []); Ok(v) }; Err(e) => Err(e.message) }
 }
 
 /// Replay queued platform edits in arrival order after `LegacyEditsCoordinator` completes preparation.
-fn replay_pending_platform_edits(db : sql_db::Db) -> Int {
+fn replay_pending_platform_edits(db : sql_db::Db, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Int {
   let batch : Array[PendingPlatformEdit] = []
   PENDING_PLATFORM_EDITS.with_lock(fn(q : Array[PendingPlatformEdit]) -> Unit {
     for item in q { batch.push(item) }
@@ -157,7 +160,7 @@ fn replay_pending_platform_edits(db : sql_db::Db) -> Int {
   let mut requeue_from = -1
   for i in 0..<batch.length() {
     let item = batch[i]
-    match edit_inbound_if_ready_in_db(db, item.now, item.ev, item.target_ws, item.home_ws) {
+    match edit_inbound_if_ready_in_db(db, item.now, item.ev, item.target_ws, item.home_ws, on_rows~) {
       Ok(EditInboundResult::Done(true)) => applied = applied + 1
       Ok(EditInboundResult::Done(false)) => ()
       Ok(EditInboundResult::LegacyPending) => {
@@ -180,8 +183,8 @@ fn replay_pending_platform_edits(db : sql_db::Db) -> Int {
   applied
 }
 
-fn edit_inbound_in_db(db : sql_db::Db, now : Int64, ev : host_connects::ConnectInboundEvent, target_ws : String, home_ws : String) -> Result[Bool, String] {
-  match edit_inbound_if_ready_in_db(db, now, ev, target_ws, home_ws)? {
+fn edit_inbound_in_db(db : sql_db::Db, now : Int64, ev : host_connects::ConnectInboundEvent, target_ws : String, home_ws : String, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[Bool, String] {
+  match edit_inbound_if_ready_in_db(db, now, ev, target_ws, home_ws, on_rows~)? {
     EditInboundResult::Done(_) => Ok(false)
     EditInboundResult::LegacyPending => {
       if has_active_legacy_edits_coordinator() {
@@ -199,7 +202,7 @@ fn edit_inbound_in_db(db : sql_db::Db, now : Int64, ev : host_connects::ConnectI
           Err(_) => return Err("legacy edits preparation failed")
         }
       }
-      let _ = edit_inbound_if_ready_in_db(db, now, ev, target_ws, home_ws)?
+      let _ = edit_inbound_if_ready_in_db(db, now, ev, target_ws, home_ws, on_rows~)?
       Ok(false)
     }
   }

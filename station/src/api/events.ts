@@ -967,7 +967,7 @@ export const isFor = (to: To, { viewer, lang }: { viewer: Viewer; lang: Lang }, 
   (to.sees === undefined || ("ws" in to.sees ? sees(viewer, to.sees.ws) : (whose.seen?.(viewer, to.sees) ?? true)));
 
 // Keep this in sync with member_events_shared.pion. Bump it when a new reader changes existing rows.
-const SHARED_ROW_VERSION = 2;
+const SHARED_ROW_VERSION = 3;
 
 /// What goes over to the next process (`eventsHandoverFile`), by whom (`pid`) and when it was written: what the log
 /// keeps, what each device's streams were told last of their overview, by `overviewKey`, who followed last, and the shared
@@ -2184,8 +2184,9 @@ export class Events {
           }
         }
         // What was said is told (`thread`): a device puts it in its rows. Its sessions changing is not (nor what else
-        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows.
-        if (change.entries.length === 0) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
+        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows. A chat let go
+        // to the cloud archive (`quiet`) says what it said: told so, devices read it and brought it straight back.
+        if (change.entries.length === 0 && !change.quiet) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
         this.itemsChanged({ threads: [change.id] });
         break;
       }

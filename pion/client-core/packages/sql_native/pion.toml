@@ -40,3 +40,6 @@ libs = ["pthread", "sqlite3"]
 [link.test.macos]
 c_sources = ["native/sql_native_test_sqlite_bridge.c"]
 libs = ["pthread", "sqlite3"]
+
+[dev-dependencies]
+store = { workspace = true }

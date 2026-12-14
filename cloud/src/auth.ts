@@ -149,6 +149,11 @@ export const limited = (seconds = 60) => reply({ error: "rate_limited" }, 429, {
 export const minuteLeft = () => 60 - (nowSeconds() % 60);
 
 export async function readText(request: Request | Response, maximum = 8192): Promise<string> {
+  return (await readTextSized(request, maximum)).text;
+}
+
+/** A body's text and how many bytes it came as, as they were received (never as its JSON is written again). */
+export async function readTextSized(request: Request | Response, maximum = 8192): Promise<{ text: string; bytes: number }> {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("body_required");
   const chunks: Uint8Array[] = [];
@@ -170,17 +175,23 @@ export async function readText(request: Request | Response, maximum = 8192): Pro
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return new TextDecoder().decode(bytes);
+    return { text: new TextDecoder().decode(bytes), bytes: length };
   } finally {
     reader.releaseLock();
   }
 }
 
 export async function readJson(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+  return (await readJsonSized(request, maximum)).data;
+}
+
+/** `readJson` with the bytes its body came as (`readTextSized`). */
+export async function readJsonSized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error("content_type");
-  const body = JSON.parse(await readText(request, maximum));
+  const { text, bytes } = await readTextSized(request, maximum);
+  const body = JSON.parse(text);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid_body");
-  return body;
+  return { data: body, bytes };
 }
 
 export async function signToken(env: Env, type: "access" | "refresh", claims: Record<string, unknown>, expires: number, issued = nowSeconds()): Promise<string> {

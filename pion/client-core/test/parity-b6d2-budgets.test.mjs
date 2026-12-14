@@ -8,7 +8,9 @@ import { backup } from "node:sqlite";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { assertCorpusShape, buildPion, coldRuntime, nodeSql } from "./parity-b6d2-budgets-support.mjs";
-import { PENDING_UNLISTED } from "../../../client/core-ts/src/db/schema.ts";
+// The index the TypeScript core made of `pending` (git show fc6fef1bae:client/core-ts/src/db/schema.ts): a database
+// it wrote keeps it, so this core makes it with the same statement.
+const PENDING_UNLISTED = "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')";
 
 const workspace = "ws";
 const station = "ws/maple";
@@ -329,13 +331,8 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
 test("real-size output decoration is repeatable for every ASKED variant", async () => {
   const corpus = loadCorpus();
   const { asked, first, values, types, shapes } = corpus;
-  const root = new URL("../../../", import.meta.url);
-  const source = "client/core-ts/test/real-size-asked.ts";
-  const file = new URL(source, root);
-  // The core CI checkout leaves the TypeScript tests in Git's tree, outside its sparse worktree.
-  const reference = fs.existsSync(file)
-    ? fs.readFileSync(file, "utf8")
-    : execFileSync("git", ["show", "HEAD:" + source], { cwd: root, encoding: "utf8" });
+  // (what the app asks of the real-size workspace: test/scale/asked.ts, the TypeScript core's rig's ASKED moved there)
+  const reference = fs.readFileSync(new URL("./scale/asked.ts", import.meta.url), "utf8");
   const exactNames = reference.split("export const ASKED:")[1].split("\n};")[0];
   const cacheSpans = { modelCache: "d7", "modelCache/h6": "h6" };
   assert.deepEqual([...Object.keys(asked), ...Object.keys(cacheSpans)].sort(),

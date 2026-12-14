@@ -257,9 +257,14 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
         Some(w) => hang_summary_worst_why_params(attrs, w)
         Option::None => ()
       }
+      match s.worst_frame_glyphs() {
+        Some(wg) => hang_summary_worst_glyphs_params(attrs, wg)
+        Option::None => ()
+      }
     }
     _ => ()
   }
+  hang_summary_glyph_resets_params(attrs, s.glyph_resets())
   codec::Json::Object(collections::ordered_map_from_array([
     ("kind", codec::Json::String("ui_hang_summary")),
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
@@ -319,6 +324,7 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
     }
   }
   hang_summary_gpu_params(attrs, p.gpu)
+  hang_summary_surface_part_params(attrs, p.surface_part)
   let g = p.stages
   if !g.known() {
     return
@@ -408,6 +414,31 @@ fn hang_summary_gpu_params(attrs : collections::OrderedMap[String, codec::Json],
 }
 
 ///|
+/// How the window's frames went at drawing only the part of it that changed over what the surface already showed
+/// (`sp`, Android's GLES renderer alone): the frames so drawn and those drawn whole, and the last frame's reason code,
+/// what it was about (a uint32 whole), its buffer's age and how many of the run's frames the surface showed. None of it
+/// where the host never said it (every host but Android's), so their attributes are as they were; each read the host
+/// did not say (-1) left out.
+fn hang_summary_surface_part_params(attrs : collections::OrderedMap[String, codec::Json], sp : hostapi::SurfacePart) -> Unit {
+  if !sp.known() {
+    return
+  }
+  let c = fn(k : String, v : Int) {
+    if v >= 0 {
+      attrs.set(k, codec::Json::Number(v.to_double(), Option::None))
+    }
+  }
+  c("sp_hits", sp.hits)
+  c("sp_misses", sp.misses)
+  c("sp_last_reason", sp.last_reason)
+  if sp.last_sub >= 0L {
+    attrs.set("sp_last_sub", codec::Json::Number(sp.last_sub.to_double(), Option::None))
+  }
+  c("sp_last_age", sp.last_age)
+  c("sp_last_shown", sp.last_shown)
+}
+
+///|
 /// More of the window's worst frame (`w`): its thread's CPU time (left out where the host does not say it, -1), the
 /// part of it that took longest by the code's own name for it (invar's frame_note_name: a constant of the code, or the
 /// kind alone of one that carries a place or a key; none, "", left out with its ms) and that part's ms, the time
@@ -434,6 +465,31 @@ fn hang_summary_worst_why_params(attrs : collections::OrderedMap[String, codec::
   c("worst_vol_switches", w.vol_switches)
   c("worst_invol_switches", w.invol_switches)
   c("worst_major_faults", w.major_faults)
+}
+
+///|
+/// What of the window's worst frame its glyphs' cost came of (`wg`): the blocks of what nodes draw made anew in it and
+/// the glyphs the host drew for it, not in the atlas (counts; each left out where negative, never said).
+fn hang_summary_worst_glyphs_params(attrs : collections::OrderedMap[String, codec::Json], wg : ui::WorstFrameGlyphs) -> Unit {
+  if wg.blocks_made >= 0 {
+    attrs.set("worst_blocks_made", codec::Json::Number(wg.blocks_made.to_double(), Option::None))
+  }
+  if wg.glyphs_drawn >= 0 {
+    attrs.set("worst_glyphs_drawn", codec::Json::Number(wg.glyphs_drawn.to_double(), Option::None))
+  }
+}
+
+///|
+/// The times in the summary's window the glyph atlas started over and the window's scale changed between kept frames
+/// (`resets`: invar's `HangSummary::glyph_resets`), each said only where some, as invar's own summary says them.
+fn hang_summary_glyph_resets_params(attrs : collections::OrderedMap[String, codec::Json], resets : (Int, Int)) -> Unit {
+  let (atlas_resets, scale_changes) = resets
+  if atlas_resets > 0 {
+    attrs.set("atlas_resets", codec::Json::Number(atlas_resets.to_double(), Option::None))
+  }
+  if scale_changes > 0 {
+    attrs.set("scale_changes", codec::Json::Number(scale_changes.to_double(), Option::None))
+  }
 }
 
 ///|
@@ -637,7 +693,8 @@ fn report_bar_tick() -> Unit {
 }
 
 ///|
-/// Reports cumulative `codec::parse_json` ms since the active Android `bar_switch` began to `BarTiming.java`.
+/// Reports cumulative ms parsing the core's JSON (`core::decode_ms_total`, JSON parsed alone: a bus frame's read is
+/// `core::bus_decode_ms_total`'s) since the active Android `bar_switch` began to `BarTiming.java`.
 fn android_tell_bar_decode() -> Unit {
   if android_bar_decode_start.v >= 0.0 {
     let d = core::decode_ms_total() - android_bar_decode_start.v

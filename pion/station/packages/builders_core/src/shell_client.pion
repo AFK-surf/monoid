@@ -687,6 +687,21 @@ pub fn ShellClient::read_bytes_range(
   }
 }
 
+/// `length` raw bytes of `path` from `from` via async `fs.bytes`, as `read_bytes_range` reads them, the offset past
+/// 2 GiB as well.
+pub fn ShellClient::read_bytes_at(self : ShellClient, path : String, from : Int64, length : Int) -> Result[Option[Bytes], ShellError] {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(path)),
+    ("from", base_codec::json_int64(from)),
+    ("length", base_codec::json_int(length)),
+  ]
+  match self.shell_call_wait("fs.bytes", base_codec::json_obj(fields), None) {
+    Ok((Some(said), _)) => bytes_answered(path, said)
+    Ok((None, _)) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
 fn is_transient_rename_error(msg : String) -> Bool {
   msg.contains("EPERM") ||
   msg.contains("EBUSY") ||

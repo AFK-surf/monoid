@@ -17,6 +17,10 @@ import "plugin_proto" as proto
 // of the workspace for their own device, never read back but as whether one is kept), and added by the host to what
 // it sends where the manifest says, the module never seeing them. `client/core-ts` runs no module of its own and
 // refuses all six (`plugin-parse.ts` `sttDevice`), as does a core whose host gave none (`unsupported`).
+// A provider the app carries built in (`station: "builtin"`, core_runtime's builtin_stt.pion) is asked of no station:
+// its module is the host's own (`sha256` may be left out, and where said is held to it), run as any other provider is,
+// handed the person's choices for it (`config`, a flat object), its keys this person's on this device whatever the
+// workspace (`scope: "builtin"` on the key calls: kept under the workspace `builtin`, never one of a workspace's own).
 
 /// What a device session is begun with (`SttDeviceHost::open`).
 pub struct SttDeviceAsk {
@@ -37,6 +41,10 @@ pub struct SttDeviceAsk {
   pub ports : Array[Int]
   /// Experiments (`plugins`) on: a provider's alpha API taken.
   pub alpha : Bool
+  /// A provider the app carries built in (`plugin` its id): its module, manifest and grants the host's own.
+  pub builtin : Bool
+  /// What the person chose for it (`config`, a flat object; `{}` for none), handed with every op.
+  pub config : base_codec::Json
 }
 
 /// What a device session says as it goes: a segment heard (its number, words, whether final), its end once (reason
@@ -66,6 +74,51 @@ let stt_device_secret_most : Int = 16
 let stt_device_secret_bytes_most : Int = 8192
 
 let stt_device_secret_bytes_least : Int = 4
+
+/// The station a built-in provider is asked of, and the workspace its keys are kept under on this device.
+pub let stt_builtin_station : String = "builtin"
+
+/// What a `config` holds at most: its keys, and its whole spelled as JSON (UTF-8 bytes).
+let stt_config_keys_most : Int = 16
+
+let stt_config_bytes_most : Int = 2048
+
+/// A start's `config` (`plugin-parse.ts` `sttConfigOk`): none or null is `{}`; else an object of at most 16 keys
+/// (`[A-Za-z0-9._-]{1,64}`), each a string, a boolean or a whole number, at most 2048 bytes spelled as JSON.
+fn stt_config_of(params : base_codec::Json) -> Option[base_codec::Json] {
+  let c = match base_codec::json_get(params, "config") {
+    None | Some(base_codec::Json::Null) => return Some(base_codec::json_obj([]))
+    Some(c) => c
+  }
+  let fs = match c {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  if fs.length() > stt_config_keys_most {
+    return None
+  }
+  for f in fs {
+    let (k, v) = f
+    if k.length() == 0 || k.length() > 64 {
+      return None
+    }
+    for i in 0..<k.length() {
+      let ch = k.code_unit_at(i)
+      if !((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 46 || ch == 95 || ch == 45) {
+        return None
+      }
+    }
+    match v {
+      base_codec::Json::Str(_) | base_codec::Json::Bool(_) => ()
+      base_codec::Json::Num(n, _) if n.floor() == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 => ()
+      _ => return None
+    }
+  }
+  if base_codec::json_stringify(c).to_bytes().length() > stt_config_bytes_most {
+    return None
+  }
+  Some(c)
+}
 
 /// A secret's key as a manifest names one (`[a-z][a-z0-9_]{0,63}`).
 fn stt_secret_key_ok(k : String) -> Bool {
@@ -232,8 +285,10 @@ fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : Stri
     Some(p) if proto::is_valid_plugin_id(p) => p
     _ => return refused(self.rig_missing("id"))
   }
-  let sha = match text("sha256") {
-    Some(s) if plugin_hex64(s) => s
+  let builtin = station == stt_builtin_station
+  let sha = match base_codec::json_get(params, "sha256") {
+    Some(base_codec::Json::Str(s)) if plugin_hex64(s) => s
+    None | Some(base_codec::Json::Null) if builtin => ""
     _ => return refused(self.rig_missing("sha256"))
   }
   let enc = match text("encoding") {
@@ -266,6 +321,10 @@ fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : Stri
     }
     _ => return refused(self.rig_missing("hints"))
   }
+  let config = match stt_config_of(params) {
+    Some(c) => c
+    None => return refused(self.rig_missing("config"))
+  }
   let host = match self.plugins.stt_device {
     Some(h) => h
     None => return refused(self.stt_device_unsupported())
@@ -282,11 +341,7 @@ fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : Stri
   let (viewer, _) = self.plugins_viewer(ws)
   let a = self.stt_device_ask(ws, station, pid, sha)
   let gen = self.auth.workspace_auth_gen(ws)
-  let had = fn(r : Result[PmHad, protocol::CoreError]) -> Unit {
-    let h = match r {
-      Ok(h) => h
-      Err(e) => return self.reply_later(protocol::CoreEvent::Err(id, e))
-    }
+  let go = fn(manifest : String, granted : String, module : Bytes) -> Unit {
     if self.plugin_fence_err(f).is_some() || self.auth.workspace_auth_gen(ws) != gen {
       return self.reply_later(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))))
     }
@@ -295,9 +350,9 @@ fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : Stri
       ws,
       plugin: pid,
       sha256: sha,
-      manifest: h.entry.manifest_json,
-      granted: h.entry.granted_caps,
-      module: h.bytes,
+      manifest,
+      granted,
+      module,
       encoding: enc,
       sample_rate: rate,
       channels: ch,
@@ -305,6 +360,8 @@ fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : Stri
       hints,
       ports: self.stt_device_ports(),
       alpha: self.stt_device_alpha(),
+      builtin,
+      config,
     }
     let address = ws + "/"
     let session_of : Array[String] = [""]
@@ -345,6 +402,17 @@ fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : Stri
         Err((code, message)) => self.reply_later(protocol::CoreEvent::Err(id, plugins_err(code, message)))
       }
     })
+  }
+  if builtin {
+    // (no station asked: the host has the module itself)
+    go("", "", Bytes::new(0))
+    return None
+  }
+  let had = fn(r : Result[PmHad, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(h) => go(h.entry.manifest_json, h.entry.granted_caps, h.bytes)
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
   }
   match self.plugins_held_read(ws + "/" + station) {
     Some(read) => self.plugin_module_had_k(a, f, viewer, sub, read, had)
@@ -437,6 +505,12 @@ fn ClientCore::call_stt_device_secret(self : ClientCore, id : Int64, name : Stri
     Some(base_codec::Json::Str(p)) if proto::is_valid_plugin_id(p) => p
     _ => return refused(self.rig_missing("id"))
   }
+  // (a built-in provider's keys are this person's on this device whatever the workspace)
+  let ws_key = match base_codec::json_get(params, "scope") {
+    None | Some(base_codec::Json::Null) => ws
+    Some(base_codec::Json::Str(s)) if s == stt_builtin_station => stt_builtin_station
+    _ => return refused(self.rig_missing("scope"))
+  }
   let keys : Array[String] = []
   if name == "plugin.stt.device.secretStatus" {
     match base_codec::json_get(params, "keys") {
@@ -503,7 +577,7 @@ fn ClientCore::call_stt_device_secret(self : ClientCore, id : Int64, name : Stri
   }
   match name {
     "plugin.stt.device.secretStatus" =>
-    (host.secrets_status)(sub, ws, pid, keys, fn(r) {
+    (host.secrets_status)(sub, ws_key, pid, keys, fn(r) {
       if stale() {
         return stale_err()
       }
@@ -518,8 +592,8 @@ fn ClientCore::call_stt_device_secret(self : ClientCore, id : Int64, name : Stri
         Err(why) => failed(why)
       }
     })
-    "plugin.stt.device.setSecret" => (host.secret_set)(sub, ws, pid, keys[0], value, done)
-    _ => (host.secret_clear)(sub, ws, pid, keys[0], done)
+    "plugin.stt.device.setSecret" => (host.secret_set)(sub, ws_key, pid, keys[0], value, done)
+    _ => (host.secret_clear)(sub, ws_key, pid, keys[0], done)
   }
   None
 }

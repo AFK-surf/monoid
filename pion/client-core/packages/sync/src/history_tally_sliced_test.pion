@@ -240,7 +240,7 @@ test "history tally clears checking after a priority, page, cold or warm read fa
       let hit = match failure {
         "priority" => stmt.starts_with("SELECT t.id, t.sort_at, t.created_at")
         "cold" => stmt == store::sql_history_entries_batch()
-        "warm" => stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each")
+        "warm" => stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json")
         _ => stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND unread")
       }
       if armed[0] && hit {

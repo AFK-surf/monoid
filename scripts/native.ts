@@ -245,6 +245,7 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
   ":(exclude,glob)pion/station-host/**/integration/**",
+  ":(exclude,glob)pion/station-host/scripts/parity_audit_lib/**",
   ":(exclude,glob)pion/station-host/**/AGENTS.md",
   ":(exclude,glob)pion/station-host/**/CLAUDE.md",
   ":(exclude,glob)pion/station-host/**/README.md",
@@ -253,16 +254,60 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/CLAUDE.md",
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/README.md",
 ];
-/// The core tests' stand-in station in Pion (`stillfail-pion-harness`): the full station's packages it drives and its own.
+/// The core tests' stand-in station in Pion (`stillfail-pion-harness`): only the transitive closure of
+/// `station_core_harness` (`test/native-pion-closure.test.ts`), not the full station's packages.
 const PION_HARNESS_INPUTS = [
-  ...STATION_PION_INPUTS,
+  "pion/station/TOOLCHAIN",
+  "pion/station/scripts/ensure-pionc.sh",
+  "pion/station-main/pion.toml",
+  "pion/station-main/packages/station_common",
+  "pion/station-main/packages/station_ops",
+  "pion/station-main/packages/station_rig",
+  "pion/station-main/packages/station_rules_bridge",
+  "pion/station-main/packages/station_sys",
+  "pion/station/pion.toml",
+  "pion/station/packages/host_shim",
+  "pion/station/packages/js_json",
+  "pion/station/packages/jscase",
+  "pion/station/packages/nodepath",
+  "pion/station/packages/sql_db",
+  "pion/station/packages/sqlite_ffi",
+  // (build.sh compiles and links the replica carry's C itself, not through a pion.toml)
+  "pion/station/packages/builders_replica/native/carry_fs.c",
+  "pion/station/packages/builders_replica/native/carry_fs.h",
+  "pion/rules/packages/fork",
+  "pion/rules/packages/form",
+  "pion/rules/packages/history",
+  "pion/rules/packages/lock",
+  "pion/rules/packages/role",
+  "pion/rules/packages/vault",
+  "pion/base/pion.toml",
+  "pion/base/packages/base_codec",
   "pion/station-test-harness/build.sh",
   "pion/station-test-harness/pion.toml",
   "pion/station-test-harness/pion.lock",
   "pion/station-test-harness/packages/station_core_harness",
-  // (build.sh compiles and links the replica carry's C itself, not through a pion.toml)
-  "pion/station/packages/builders_replica/native/carry_fs.c",
-  "pion/station/packages/builders_replica/native/carry_fs.h",
+  ":(exclude,glob)pion/station-main/**/*_test.pion",
+  ":(exclude,glob)pion/station-main/**/*_test.c",
+  ":(exclude,glob)pion/station-main/**/*-interop.mjs",
+  ":(exclude,glob)pion/station-main/**/AGENTS.md",
+  ":(exclude,glob)pion/station-main/**/CLAUDE.md",
+  ":(exclude,glob)pion/station-main/**/README.md",
+  ":(exclude,glob)pion/station/**/*_test.pion",
+  ":(exclude,glob)pion/station/**/*_test.c",
+  ":(exclude,glob)pion/station/**/AGENTS.md",
+  ":(exclude,glob)pion/station/**/CLAUDE.md",
+  ":(exclude,glob)pion/station/**/README.md",
+  ":(exclude,glob)pion/rules/packages/**/*_test.pion",
+  ":(exclude,glob)pion/rules/packages/**/AGENTS.md",
+  ":(exclude,glob)pion/rules/packages/**/CLAUDE.md",
+  ":(exclude,glob)pion/rules/packages/**/README.md",
+  ":(exclude,glob)pion/base/packages/base_codec/**/*_test.pion",
+  ":(exclude,glob)pion/base/packages/base_codec/**/AGENTS.md",
+  ":(exclude,glob)pion/base/packages/base_codec/**/CLAUDE.md",
+  ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
+  ":(exclude,glob)pion/station-test-harness/**/*_test.pion",
+  ":(exclude,glob)pion/station-test-harness/**/*_test.c",
   ":(exclude,glob)pion/station-test-harness/**/AGENTS.md",
   ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
   ":(exclude,glob)pion/station-test-harness/**/README.md",
@@ -1050,12 +1095,12 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.2";
+const MAR_VERSION = "0.1.6";
 const MAR_URL = (target: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${target}.tar.gz`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64"), sha256: "770d83433d37a27429be0cdd8aace84f155f5d906b2b182074b495710ced74c9" },
-  "linux-x64": { url: MAR_URL("linux-x64"), sha256: "e17f54f0502d91279a1a4a4f88250149d20753ff8cd54c558fea1c0d3dfec5c9" },
-  "linux-arm64": { url: MAR_URL("linux-arm64"), sha256: "86fdd94c39330e078bcd806d75c31a0d72cefae8839e4ac1cb52e06ffe691b04" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64"), sha256: "bb4f7039dab11aac6d556f5cf8545973b31efc52e5f8d8fbc1735663fefd0759" },
+  "linux-x64": { url: MAR_URL("linux-x64"), sha256: "666b092f1cb050527ad35fe8ad4955266dadd582be4056cc00a5debe3ae5e2fa" },
+  "linux-arm64": { url: MAR_URL("linux-arm64"), sha256: "42dfbb0de5e8f0bf1cf998607096d871c72ece2f16b7978326003a8cf04dfd81" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its

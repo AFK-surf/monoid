@@ -1952,3 +1952,91 @@ fn vt_array(v : base_codec::Json) -> Array[base_codec::Json] {
     _ => []
   }
 }
+
+test "project_workspaces uses /v1/me SSOT for order, stations, invitations, multi-account isolation, and pending tombstone" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Seed SQLite workspace rows in reverse alphabetical order vs /v1/me order, plus an extra stale row not in /v1/me.
+  fake.workspaces.push(("ws-a", "{\"name\":\"Detail A\",\"role\":\"member\",\"emoji\":\"🦊\",\"locked\":true,\"stations\":[{\"id\":\"s1\"}]}"))
+  fake.workspaces.push(("ws-z", "{\"name\":\"Detail Z\",\"role\":\"owner\",\"icon\":\"zap\",\"stations\":[{\"id\":\"s2\"},{\"id\":\"s3\"}]}"))
+  fake.workspaces.push(("ws-stale", "{\"name\":\"Stale Left\",\"role\":\"owner\",\"stations\":[]}"))
+  // Authoritative /v1/me puts ws-z before ws-a, omits ws-stale, and carries a pending invitation.
+  fake.account_docs.set(
+    "me",
+    "{\"user\":{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"picture\":\"https://img.example/lin.png\",\"beta\":true}," +
+    "\"workspaces\":[" +
+    "{\"id\":\"ws-z\",\"name\":\"Zeta\",\"role\":\"owner\",\"stations\":3}," +
+    "{\"id\":\"ws-a\",\"name\":\"Alpha\",\"role\":\"admin\",\"stations\":1}" +
+    "]," +
+    "\"invitations\":[" +
+    "{\"id\":\"inv-1\",\"workspace\":\"ws-new\",\"name\":\"Invited Team\",\"role\":\"member\",\"inviter\":\"Kai\",\"expires_at\":1800000000,\"secret_token\":\"strip-me\"}" +
+    "]}",
+  )
+  let accts = [
+    StoredAccount::{ sub: "u-kai", email: "kai@example.com", name: "Kai", picture: "", access: "a1", refresh: "r1", access_expires: 9999999999L },
+    StoredAccount::{ sub: "u-lin", email: "lin@example.com", name: "Lin", picture: "", access: "a2", refresh: "r2", access_expires: 9999999999L },
+  ]
+  let projected = match project_workspaces(db, accounts=accts, active_sub="u-lin", active_me_loaded=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let groups = vt_array(projected)
+  assert_eq(groups.length(), 2)
+  // Account 0 (u-kai) MUST NOT inherit u-lin's workspaces or invitations.
+  assert_eq(j_arr(groups[0], "workspaces").length(), 0)
+  assert_eq(j_arr(groups[0], "invitations").length(), 0)
+  assert(!j_bool(groups[0], "loaded"))
+  // Account 1 (u-lin) follows /v1/me order (ws-z then ws-a), omits ws-stale, outputs integer `stations`, joins detail emoji/icon/locked, and projects conformed invitations.
+  assert(j_bool(groups[1], "loaded"))
+  let wss = j_arr(groups[1], "workspaces")
+  assert_eq(wss.length(), 2)
+  assert_eq(j_str(wss[0], "id"), "ws-z")
+  assert_eq(j_str(wss[0], "name"), "Zeta")
+  assert_eq(j_opt_int(wss[0], "stations").unwrap_or(-1), 3)
+  assert(base_codec::json_get(wss[0], "stationsCount").is_none())
+  assert_eq(j_str(wss[0], "icon"), "zap")
+  assert_eq(j_str(wss[1], "id"), "ws-a")
+  assert_eq(j_str(wss[1], "role"), "admin")
+  assert_eq(j_opt_int(wss[1], "stations").unwrap_or(-1), 1)
+  assert_eq(j_str(wss[1], "emoji"), "🦊")
+  assert(j_bool(wss[1], "locked"))
+  let invs = j_arr(groups[1], "invitations")
+  assert_eq(invs.length(), 1)
+  assert_eq(j_str(invs[0], "id"), "inv-1")
+  assert_eq(j_str(invs[0], "workspace"), "ws-new")
+  assert_eq(j_str(invs[0], "name"), "Invited Team")
+  assert_eq(j_str(invs[0], "role"), "member")
+  assert_eq(j_str(invs[0], "inviter"), "Kai")
+  assert_eq(j_opt_int64(invs[0], "expires_at").unwrap_or(0L), 1800000000L)
+  assert(base_codec::json_get(invs[0], "secret_token").is_none())
+
+  // Deferred tombstone (`me_doc_override=Some(Null)`) clears stale SQLite rows even when disk DB couldn't be written.
+  let tomb = match project_workspaces(db, accounts=accts, active_sub="u-lin", active_me_loaded=false, me_doc_override=Some(base_codec::json_null())) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let tomb_groups = vt_array(tomb)
+  assert_eq(j_arr(tomb_groups[1], "workspaces").length(), 0)
+  assert_eq(j_arr(tomb_groups[1], "invitations").length(), 0)
+
+  // Foreign `/v1/me` identity mismatch (`me_sub != active_sub`, including top-level `sub` with `user: null`)
+  // MUST fail closed and hide workspaces + invitations instead of falling back to SQLite rows.
+  let mismatch = match project_workspaces(db, accounts=accts, active_sub="u-kai", active_me_loaded=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let mm_groups = vt_array(mismatch)
+  assert_eq(j_arr(mm_groups[0], "workspaces").length(), 0)
+  assert_eq(j_arr(mm_groups[0], "invitations").length(), 0)
+  let null_user_mismatch_doc = parse_json_or_null("{\"user\":null,\"sub\":\"u-lin\",\"workspaces\":[{\"id\":\"ws-z\",\"name\":\"Zeta\",\"role\":\"owner\",\"stations\":1}],\"invitations\":[{\"id\":\"inv-1\",\"workspace\":\"ws-new\",\"name\":\"N\",\"role\":\"member\",\"inviter\":\"K\"}]}")
+  let mm2 = match project_workspaces(db, accounts=accts, active_sub="u-kai", active_me_loaded=true, me_doc_override=Some(null_user_mismatch_doc)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let mm2_groups = vt_array(mm2)
+  assert_eq(j_arr(mm2_groups[0], "workspaces").length(), 0)
+  assert_eq(j_arr(mm2_groups[0], "invitations").length(), 0)
+}

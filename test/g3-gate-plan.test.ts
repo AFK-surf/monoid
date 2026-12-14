@@ -533,7 +533,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   }
 });
 
-test("station-host-sessions and macOS station-host shards trigger on host_sessions/host_unit paths and block gate on fail/cancel/unexpected skip", () => {
+test("station-host-sessions and macOS station-host shards split unit/sessions/build, exclude external tests, and block gate per shard", () => {
   const runPlan = (path: string, extraEnv: Record<string, string> = {}) => {
     const r = spawnSync("bash", ["scripts/plan.sh"], {
       cwd: root,
@@ -542,7 +542,12 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
       env: { ...process.env, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "workflow_dispatch", ...extraEnv },
     });
     assert.equal(r.status, 0, r.stderr);
-    return r.stdout;
+    return Object.fromEntries(
+      r.stdout.trim().split("\n").map((l) => {
+        const i = l.indexOf("=");
+        return [l.slice(0, i), l.slice(i + 1)] as [string, string];
+      }),
+    );
   };
 
   // Every host_unit path (including i18n, codecgen, and mb-harness counterexamples) must enable station_host_sessions.
@@ -552,21 +557,94 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
     "pion/tools/codecgen/pion.toml",
     "station/test/mb-harness.ts",
   ]) {
-    assert.match(runPlan(p), /^station_host_sessions=true$/m, `${p} must enable station_host_sessions`);
+    assert.equal(runPlan(p).station_host_sessions, "true", `${p} must enable station_host_sessions`);
   }
-  // The PR already tested Linux host sessions before the beta push.
-  for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh"]) {
-    assert.match(
-      runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }),
-      /^station_host_sessions=false$/m,
-      `main push touching ${p} must skip station_host_sessions`,
-    );
+  // The PR already tested Linux host sessions before the beta push, and main push skips all 4 station-host flags.
+  for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh", "pion/station-host/host_sessions/src/foo.pion"]) {
+    const out = runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.equal(out.station_host_sessions, "false", `main push touching ${p} must skip station_host_sessions`);
+    assert.equal(out.station_host_macos, "false");
+    assert.equal(out.station_host_macos_unit, "false");
+    assert.equal(out.station_host_macos_sessions, "false");
+    assert.equal(out.station_host_macos_build, "false");
   }
-  assert.match(
-    runPlan("pion/station-host/host_sessions/src/waiting_timers_test.pion"),
-    /^station_host_macos=true$/m,
-    "host_sessions unit test change must enable station_host_macos",
-  );
+  // External dependency tests/docs/testdata must not trigger macOS station-host shards or station_host_sessions.
+  for (const p of [
+    "pion/station/packages/js_json/src/js_json_test.pion",
+    "pion/station-main/packages/station_cli/src/station_cli_test.pion",
+    "pion/station-main/packages/station_sys/native/station_sys_test.c",
+    "pion/rules/packages/lock/src/lock_test.pion",
+    "pion/sched/packages/sched_plugin/testdata/sample.json",
+    "pion/base/packages/base_codec/src/lib_test.pion",
+    "pion/station/packages/smoke/README.md",
+  ]) {
+    const out = runPlan(p, { GITHUB_EVENT_NAME: "merge_group" });
+    assert.equal(out.station_host_macos, "false", `${p} skips station_host_macos`);
+    assert.equal(out.station_host_macos_unit, "false", `${p} skips station_host_macos_unit`);
+    assert.equal(out.station_host_macos_sessions, "false", `${p} skips station_host_macos_sessions`);
+    assert.equal(out.station_host_macos_build, "false", `${p} skips station_host_macos_build`);
+    assert.equal(out.station_host_sessions, "false", `${p} skips station_host_sessions`);
+  }
+  // External dependency production code triggers all 3 macOS shards + station_host_sessions.
+  {
+    const out = runPlan("pion/station-main/packages/station_cli/src/cli.pion", { GITHUB_EVENT_NAME: "merge_group" });
+    assert.equal(out.station_host_macos, "true");
+    assert.equal(out.station_host_macos_unit, "true");
+    assert.equal(out.station_host_macos_sessions, "true");
+    assert.equal(out.station_host_macos_build, "true");
+    assert.equal(out.station_host_sessions, "true");
+  }
+  // host_sessions unit test triggers only macOS sessions + Linux station_host_sessions.
+  {
+    const out = runPlan("pion/station-host/host_sessions/src/waiting_timers_test.pion", { GITHUB_EVENT_NAME: "merge_group" });
+    assert.equal(out.station_host_macos, "true");
+    assert.equal(out.station_host_macos_unit, "false");
+    assert.equal(out.station_host_macos_sessions, "true");
+    assert.equal(out.station_host_macos_build, "false");
+    assert.equal(out.station_host_sessions, "true");
+  }
+  // host_main production source triggers unit + build, skipping sessions (both macOS and Linux).
+  {
+    const out = runPlan("pion/station-host/host_main/src/main.pion", { GITHUB_EVENT_NAME: "merge_group" });
+    assert.equal(out.station_host_macos, "true");
+    assert.equal(out.station_host_macos_unit, "true");
+    assert.equal(out.station_host_macos_sessions, "false");
+    assert.equal(out.station_host_macos_build, "true");
+    assert.equal(out.station_host_sessions, "false");
+  }
+  // Non-sessions host_* unit test triggers only macOS unit shard.
+  {
+    const out = runPlan("pion/station-host/host_upkeep/src/config_test.pion", { GITHUB_EVENT_NAME: "merge_group" });
+    assert.equal(out.station_host_macos, "true");
+    assert.equal(out.station_host_macos_unit, "true");
+    assert.equal(out.station_host_macos_sessions, "false");
+    assert.equal(out.station_host_macos_build, "false");
+    assert.equal(out.station_host_sessions, "false");
+  }
+  // Integration/contract tests and build.sh trigger only macOS build shard.
+  for (const p of [
+    "pion/station-host/tests/hub_rig/src/main.pion",
+    "pion/station-host/host_upkeep/tests/contract/src/main.pion",
+    "pion/station-host/host_connects/tests/src/main.pion",
+    "pion/station-host/host_mesh/integration/src/main.pion",
+    "pion/station-host/scripts/build.sh",
+  ]) {
+    const out = runPlan(p, { GITHUB_EVENT_NAME: "merge_group" });
+    assert.equal(out.station_host_macos, "true", `${p} enables station_host_macos`);
+    assert.equal(out.station_host_macos_unit, "false", `${p} skips unit`);
+    assert.equal(out.station_host_macos_sessions, "false", `${p} skips sessions`);
+    assert.equal(out.station_host_macos_build, "true", `${p} enables build`);
+    assert.equal(out.station_host_sessions, "false", `${p} skips Linux sessions`);
+  }
+  // pull_request disables all 4 macOS flags while keeping station_host_sessions where needed.
+  {
+    const out = runPlan("pion/station-host/host_sessions/src/waiting_timers_test.pion", { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(out.station_host_macos, "false");
+    assert.equal(out.station_host_macos_unit, "false");
+    assert.equal(out.station_host_macos_sessions, "false");
+    assert.equal(out.station_host_macos_build, "false");
+    assert.equal(out.station_host_sessions, "true");
+  }
 
   const jobBlock = (name: string) => {
     const start = pipeline.indexOf(`\n  ${name}:\n`);
@@ -575,12 +653,12 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
     return pipeline.slice(start, end < 0 ? undefined : start + 1 + end);
   };
 
-  const macosJobs = [
-    "station-host-macos",
-    "station-host-macos-sessions",
-    "station-host-macos-build",
+  const macosJobs: [string, string][] = [
+    ["station-host-macos", "station_host_macos_unit"],
+    ["station-host-macos-sessions", "station_host_macos_sessions"],
+    ["station-host-macos-build", "station_host_macos_build"],
   ];
-  const allJobs = ["station-host-sessions", ...macosJobs];
+  const allJobs = ["station-host-sessions", ...macosJobs.map(([j]) => j)];
   const gateBlock = jobBlock("gate");
   const gateNeeds = /needs: \[([^\]]+)\]/.exec(gateBlock)![1]!.split(",").map((s) => s.trim());
   for (const name of allJobs) {
@@ -588,13 +666,13 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
   }
   assert.match(jobBlock("station-host-sessions"), /needs\.plan\.outputs\.station_host_sessions == 'true'/);
   assert.match(jobBlock("station-host-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
-  for (const name of macosJobs) {
-    assert.match(jobBlock(name), /needs\.plan\.outputs\.station_host_macos == 'true'/, `${name} must trigger on station_host_macos`);
+  for (const [name, flag] of macosJobs) {
+    assert.match(jobBlock(name), new RegExp(`needs\\.plan\\.outputs\\.${flag} == 'true'`), `${name} must trigger on ${flag}`);
   }
   assert.match(jobBlock("station-host-macos"), /pionc test --json --exclude host_sessions pion\/station-host/);
   assert.match(jobBlock("station-host-macos-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
 
-  // Execute gate's actual result-check script against synthetic results to verify fail, cancel, and unexpected skip all exit non-zero.
+  // Execute gate's actual result-check script against synthetic results to verify fail, cancel, and unexpected skip per shard all exit non-zero.
   const runMatch = /STATION_HOST_SESSIONS_REQUIRED: \$\{\{ needs\.plan\.outputs\.station_host_sessions \}\}\n {8}run: \|\n([\s\S]*?)\n {6}- /.exec(gateBlock);
   assert.ok(runMatch, "gate has STATION_HOST_SESSIONS_REQUIRED check step");
   const gateScript = runMatch[1]!
@@ -602,30 +680,48 @@ test("station-host-sessions and macOS station-host shards trigger on host_sessio
     .map((l) => (l.startsWith("          ") ? l.slice(10) : l))
     .join("\n");
 
-  const runGate = (results: Record<string, { result: string }>, macReq: string, sessReq: string) =>
+  const runGate = (
+    results: Record<string, { result: string }>,
+    flags: { unit: string; sessions: string; build: string; linuxSessions: string },
+  ) =>
     spawnSync("bash", ["-euo", "pipefail", "-c", gateScript], {
       cwd: root,
       encoding: "utf8",
       env: {
         ...process.env,
         RESULTS: JSON.stringify(results),
-        STATION_HOST_REQUIRED: macReq,
-        STATION_HOST_SESSIONS_REQUIRED: sessReq,
+        STATION_HOST_MACOS_UNIT_REQUIRED: flags.unit,
+        STATION_HOST_MACOS_SESSIONS_REQUIRED: flags.sessions,
+        STATION_HOST_MACOS_BUILD_REQUIRED: flags.build,
+        STATION_HOST_SESSIONS_REQUIRED: flags.linuxSessions,
       },
     });
 
   const allOk = Object.fromEntries(allJobs.map((k) => [k, { result: "success" }]));
-  assert.equal(runGate(allOk, "true", "true").status, 0, "all planned station-host shards succeeding must pass gate");
-  for (const badResult of ["failure", "cancelled", "skipped"]) {
-    const mutated = { ...allOk, "station-host-sessions": { result: badResult } };
-    assert.notEqual(
-      runGate(mutated, "false", "true").status,
-      0,
-      `planned station-host-sessions with result=${badResult} must fail gate even when macOS shards are unplanned`,
-    );
-  }
+  assert.equal(runGate(allOk, { unit: "true", sessions: "true", build: "true", linuxSessions: "true" }).status, 0);
   const allSkipped = Object.fromEntries(allJobs.map((k) => [k, { result: "skipped" }]));
-  assert.equal(runGate(allSkipped, "false", "false").status, 0, "unplanned station-host shards skipped must pass gate");
+  assert.equal(runGate(allSkipped, { unit: "false", sessions: "false", build: "false", linuxSessions: "false" }).status, 0);
+
+  // Each shard independently blocks gate when planned and not success, while unplanned shards may be skipped.
+  const shardSpecs: [string, keyof { unit: string; sessions: string; build: string; linuxSessions: string }][] = [
+    ["station-host-sessions", "linuxSessions"],
+    ["station-host-macos", "unit"],
+    ["station-host-macos-sessions", "sessions"],
+    ["station-host-macos-build", "build"],
+  ];
+  for (const [jobName, flagKey] of shardSpecs) {
+    const flags = { unit: "false", sessions: "false", build: "false", linuxSessions: "false", [flagKey]: "true" };
+    const onlyThisOk = { ...allSkipped, [jobName]: { result: "success" } };
+    assert.equal(runGate(onlyThisOk, flags).status, 0, `only ${jobName} planned and succeeding must pass gate`);
+    for (const badResult of ["failure", "cancelled", "skipped"]) {
+      const mutated = { ...allSkipped, [jobName]: { result: badResult } };
+      assert.notEqual(
+        runGate(mutated, flags).status,
+        0,
+        `planned ${jobName} with result=${badResult} must fail gate even when other shards are unplanned`,
+      );
+    }
+  }
 });
 
 test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml skips cached desktop-updater-win", () => {
@@ -790,7 +886,6 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");
-  assert.equal(out.core_tests, "false");
   assert.equal(out.launcher_windows, "false");
   assert.equal(out.station_host_macos, "false");
   assert.equal(out.check_mac, "false");
@@ -871,9 +966,31 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/AGENTS.md",
     "pion/app/packages/sfapp/src/app.pion",
     "pion/ui/packages/sf_widgets/src/btn.pion",
+    "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/client-core/packages/sql_native/pion.toml",
+    "pion/app/packages/sfapp/pion.toml",
+    "pion/ui/packages/sf_widgets/pion.toml",
+    "pion/base/packages/sql/pion.toml",
+    "pion/base/packages/sql/src/db.pion",
+    "pion/app/pion.toml",
+    "pion/app/pion.lock",
+    "pion/ui/pion.toml",
+    "pion/ui/pion.lock",
+    "pion/fullstack/pion.toml",
+    "pion/fullstack/pion.lock",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "pion/base/pion.lock",
+    "pion/app/tests/replay/sample.trace",
+    "pion/app/packages/stillfail_host/native/foo.c",
+    "pion/ui/packages/sf_widgets/native/bar.h",
+    "pion/app/packages/stillfail_host/native/baz.m",
     "pion/app/scripts/ci_plan_pion_ui.py",
     "pion/app/scripts/test_ci_plan_pion_ui.py",
+    "pion/app/scripts/mac-app.sh",
+    "pion/app/scripts/mac-dmg-layout.py",
     "docs/development.md",
+    "docs/releases/0.1.0.md",
     "README.md",
   ]) {
     const out = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
@@ -893,19 +1010,19 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     const mainPlan = runPlan(["pion/station-main/scripts/ci_plan_pion_station_main.py"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(mainPlan.check_base, "false");
     assert.equal(mainPlan.check_linux, "false");
-    assert.equal(mainPlan.core_tests, "false");
     const mainPlanQueue = runPlan(["pion/station-main/scripts/ci_plan_pion_station_main.py"]);
     assert.equal(mainPlanQueue.station_host_macos, "false");
     assert.equal(mainPlanQueue.station_host_sessions, "false");
     for (const wf of [
+      ".github/workflows/mq-cancel-stale.yml",
       ".github/workflows/pion-station-main.yml",
       ".github/workflows/pion-plugin-sdk.yml",
       ".github/workflows/stable.yml",
     ]) {
       const wfQueue = runPlan([wf]);
       assert.equal(wfQueue.station_tests, "false", `${wf} skips station_tests`);
-      assert.equal(wfQueue.core_tests, "false", `${wf} skips core_tests`);
       assert.equal(wfQueue.launcher_windows, "false", `${wf} skips launcher_windows`);
+      assert.equal(wfQueue.win_installer_test, "false", `${wf} skips win_installer_test`);
       assert.equal(wfQueue.check_mac, "false", `${wf} skips check_mac`);
       assert.equal(wfQueue.station_host_macos, "false", `${wf} skips station_host_macos`);
       assert.equal(wfQueue.station_host_sessions, "false", `${wf} skips station_host_sessions`);
@@ -918,7 +1035,17 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/packages/sfbase/src/topic_policy_gen.pion",
     "pion/app/packages/sfbase/src/topic_policy_parity_test.pion",
     "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
-    "docs/releases/0.1.0.md",
+    "pion/client-core/packages/passwords/src/vault.pion",
+    "pion/client-core/packages/passwords/pion.toml",
+    "pion/client-core/packages/views/src/card_shown_parity_test.pion",
+    "pion/client-core/packages/sync/src/plugins_parity_test.pion",
+    "pion/client-core/packages/protocol/src/topic_policy_parity_test.pion",
+    "pion/base/pion.toml",
+    "pion/base/packages/base_codec/src/codec.pion",
+    "pion/base/packages/base_codec/pion.toml",
+    "pion/base/packages/wire/src/wire.pion",
+    "pion/base/packages/wire/pion.toml",
+    "pion/app/scripts/trace.mjs",
     "pion/station-main/packages/station_cli/src/release_keys.pion",
     "cloud/README.md",
     "web/README.md",
@@ -944,7 +1071,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(onAll.check_linux, "true");
   }
 
-  // 4. web-beta / mac_beta / win_beta exclude Pion unit tests, CI plan scripts, and READMEs, but keep toolchains.
+  // 4. web-beta / android_beta / mac_beta / win_beta exclude Pion unit tests, CI plan scripts, and READMEs, but keep toolchains and real sources/scripts.
   for (const p of [
     "pion/app/packages/sfapp/src/app_test.pion",
     "pion/ui/packages/sf_widgets/src/btn_test.pion",
@@ -955,19 +1082,151 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   ]) {
     const out = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.ok(!out.parts!.split(" ").includes("web-beta"), `web-beta skipped for ${p}`);
+    assert.equal(out.android_beta, "false", `android_beta skipped for ${p}`);
     assert.equal(out.mac_beta, "false", `mac_beta skipped for ${p}`);
     assert.equal(out.win_beta, "false", `win_beta skipped for ${p}`);
   }
   for (const p of ["pion/app/packages/sfapp/src/app.pion", "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED"]) {
     const out = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.ok(out.parts!.split(" ").includes("web-beta"), `web-beta enabled for ${p}`);
+    assert.equal(out.android_beta, "true", `android_beta enabled for ${p}`);
     assert.equal(out.mac_beta, "true", `mac_beta enabled for ${p}`);
     assert.equal(out.win_beta, "true", `win_beta enabled for ${p}`);
   }
+  assert.equal(runPlan(["pion/app/scripts/android-pion.sh"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }).android_beta, "true");
   {
     const stationTc = runPlan(["pion/station/TOOLCHAIN"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.equal(stationTc.mac_beta, "true");
     assert.equal(stationTc.win_beta, "true");
+  }
+
+  // 5. i18n precision for station/station_tests/api and parity_audit_lib exclusion from station.
+  for (const p of [
+    "client/i18n/catalog/en/web-pages.json",
+    "client/i18n/catalog/zh/web-main.json",
+    "client/i18n/catalog/ja/web-login.json",
+    "client/i18n/catalog/en/desktop.json",
+    "client/i18n/catalog/ko/android-misc.json",
+    "client/i18n/catalog/zh-TW/core-views.json",
+  ]) {
+    const mq = runPlan([p]);
+    assert.equal(mq.station_tests, "false", `station_tests false for ${p}`);
+    assert.equal(mq.station, "false", `station false for ${p}`);
+    assert.equal(mq.api, "false", `api false for ${p}`);
+    assert.equal(mq.bundle, "true", `merge_group bundle true for ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/zh/station.refused.json",
+    "client/i18n/brand.ts",
+    "client/i18n/notice-code.ts",
+    "client/i18n/notice-codes.json",
+    "client/i18n/notice-edit-vectors.json",
+  ]) {
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "true", `station_tests true for ${p}`);
+    assert.equal(pr.station, "true", `station true for ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+    "client/i18n/brand.ts",
+  ]) {
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.api, "true", `api true for ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+  ]) {
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "false", `station_tests false for ${p}`);
+    assert.equal(pr.station, "false", `station false for ${p}`);
+  }
+  {
+    const audit = runPlan(["pion/station-host/scripts/parity_audit_lib/test_coverage_comma_usage.json"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(audit.station, "false", "parity_audit_lib JSON does not trigger station");
+  }
+
+  // 6. win_installer_test exact transitive closure, pion_scale test/doc exclusions, and cold_start non-web i18n exclusions.
+  for (const p of [
+    "cloud/package.json",
+    "cloud/test/install-windows.test.ts",
+    "cloud/src/install-windows.ts",
+    "cloud/src/i18n.ts",
+    "cloud/src/here.ts",
+    "client/i18n/brand.ts",
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+    "bin/stillfail.ps1",
+    ".node-version",
+    "scripts/plan.sh",
+    ".github/workflows/pipeline.yml",
+  ]) {
+    assert.equal(runPlan([p]).win_installer_test, "true", `merge_group win_installer_test true for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).win_installer_test, "false", `PR win_installer_test false for ${p}`);
+  }
+  for (const p of [
+    "station/src/cli.ts",
+    "station/src/sessions/hub.ts",
+    "bin/stillfail",
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/en/web-pages.json",
+    "cloud/src/api.ts",
+    ".github/workflows/mq-cancel-stale.yml",
+  ]) {
+    assert.equal(runPlan([p]).win_installer_test, "false", `merge_group win_installer_test false for ${p}`);
+  }
+
+  for (const p of [
+    "pion/client-core/packages/sync/src/row_cache_test.pion",
+    "pion/client-core/packages/views/src/list_wbtest_test.pion",
+    "pion/base/packages/sql/src/db_test.pion",
+    "pion/rules/packages/lock/README.md",
+    "pion/sched/packages/sched_core/AGENTS.md",
+    "pion/plugin_sdk/packages/plugin_proto/src/proto_test.pion",
+    "pion/plugin_registry/packages/plugin_registry/CLAUDE.md",
+    "pion/station/packages/sqlite_ffi/src/sqlite_test.pion",
+  ]) {
+    assert.equal(runPlan([p]).pion_scale, "false", `pion_scale false for ${p}`);
+  }
+  for (const p of [
+    "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/base/packages/sql/src/db.pion",
+    "pion/rules/packages/lock/src/lock.pion",
+    "pion/sched/packages/sched_core/src/decide.pion",
+    "pion/plugin_sdk/packages/plugin_proto/src/proto.pion",
+    "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
+    "pion/station/packages/sqlite_ffi/src/sqlite.pion",
+    "pion/client-core/test/pion-scale-gate.mjs",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "scripts/scale-gate.ts",
+  ]) {
+    assert.equal(runPlan([p]).pion_scale, "true", `pion_scale true for ${p}`);
+  }
+
+  for (const p of [
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/zh/station.refused.json",
+    "client/i18n/catalog/en/cloud.json",
+    "client/i18n/catalog/en/android-chat.json",
+    "client/i18n/catalog/zh/android-settings.json",
+    "client/i18n/catalog/en/desktop.json",
+  ]) {
+    assert.equal(runPlan([p]).cold_start, "false", `merge_group cold_start false for non-web i18n ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh-TW/core-views.json",
+    "client/i18n/catalog/en/web-pages.json",
+    "client/i18n/catalog/ko/android-misc.json",
+    "client/i18n/catalog/zh/android-misc.json",
+    "client/i18n/brand.ts",
+    "client/i18n/notice-code.ts",
+    "client/i18n/catalog/en/future-web.json",
+  ]) {
+    assert.equal(runPlan([p]).cold_start, "true", `merge_group cold_start true for ${p}`);
   }
 
   // pipeline.yml wiring + STILLFAIL_NO_PREP=1 guard in scripts/check.sh.

@@ -1,0 +1,339 @@
+import "codec"
+import "collections"
+import "dmath"
+import "sf"
+import "sfbase"
+import "ui"
+
+// 后台任务 a block a heading, a note or a job's row (jobs_page.pion): a row made only as it comes into view and given to
+// another job as one goes and another comes, so a workspace of a hundred jobs opens and scrolls doing what one of
+// twenty does; every row reached down the page, each pressed opening its own job, a stop gone at once and back where it
+// could not be done, its group's count said again each way; Comma's card one hairline where two rows meet.
+
+///|
+/// A job `name` on station `st`, leading (`goes`) to its chat (0), a screen (1), a terminal (2), its web page (3) or
+/// nowhere (4).
+fn jpv_job(st : String, name : String, goes : Int) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let fields : Array[(String, codec::Json)] = [("station", s("ws1/" + st)), ("id", s(name)), ("name", s(name)), ("tone", s("running")), ("whereText", s(st)), ("age", s("3 分钟"))]
+  match goes {
+    0 => fields.push(("chat", so_obj([("id", s("c-" + name)), ("title", s(name))])))
+    1 => fields.push(("stop", so_obj([("call", s("screen.close")), ("screen", s("s-" + name))])))
+    2 => fields.push(("stop", so_obj([("call", s("terminal.close")), ("terminal", s("t-" + name))])))
+    3 => fields.push(("service", codec::Json::True))
+    _ => ()
+  }
+  so_obj(fields)
+}
+
+///|
+/// The `i`th of the viewer's own jobs' names: job-001, job-002, …
+fn jpv_name(i : Int) -> String {
+  let n = (i + 1).to_string()
+  "job-" + (if i < 9 { "00" } else if i < 99 { "0" } else { "" }) + n
+}
+
+///|
+fn jpv_group(key : String, head : String, jobs : Array[codec::Json]) -> codec::Json {
+  so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(head + " · \{jobs.length()}")), ("jobs", codec::Json::Array(jobs))])
+}
+
+///|
+/// `longJobs` of a workspace where the viewer runs `n` jobs (each leading somewhere by its place: a chat, a screen, a
+/// terminal, a web page, nowhere, in turn) and two web services, and Lin three jobs and three watches.
+fn jpv_view(n : Int) -> codec::Json {
+  let own = collections::arr_makei(n, fn(i) { jpv_job("m\{i % 3}", jpv_name(i), i % 5) })
+  let services = [jpv_job("m0", "svc-a", 3), jpv_job("m1", "svc-b", 3)]
+  let lin_jobs = collections::arr_makei(3, fn(i) { jpv_job("lin", "lin-a-\{i + 1}", 0) })
+  let lin_watch = collections::arr_makei(3, fn(i) { jpv_job("lin", "lin-b-\{i + 1}", 4) })
+  so_obj([
+    ("groups", codec::Json::Array([jpv_group("jobs", "后台任务", own), jpv_group("services", "网页服务", services)])),
+    ("otherGroups", codec::Json::Array([jpv_group("lin-jobs", "Lin 的后台任务", lin_jobs), jpv_group("lin-watch", "Lin 的定时监控", lin_watch)])),
+    ("otherCount", codec::Json::Number(6.0, Option::None)),
+    ("otherText", codec::Json::String("其他运行中 · 6")),
+  ])
+}
+
+///|
+/// 后台任务 `w` by `h` over `jpv_view(n)`, pointed at as `platform` says, every call the core is asked kept in `calls`
+/// with what it is answered by (none answered until the test does), what its frames did kept from its making.
+fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], comma? : Bool) -> ui::Tester {
+  let view = jpv_view(n)
+  let comma = comma.unwrap_or(false)
+  let t = setting_tester(.Jobs, w, platform=platform, h=h, host=fn(t) {
+    t.tree_frames_from_now()
+    if comma { sf::set_comma_look(true) }
+  }, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "longJobs" {
+          sfbase::Topic::{ value: Some(view), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+      call: fn(name, params, done) {
+        match calls {
+          Some(c) if name.ends_with(".stop") || name.ends_with(".close") => c.push((name, params, done))
+          _ => (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// How many of the viewer's own `n` jobs' rows the tree holds now (made, shown or not), and how many breathing dots it
+/// draws.
+fn jpv_held(t : ui::Tester, n : Int) -> Int {
+  let names : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for x in t.words() {
+    names.set(x.0, true)
+  }
+  collections::arr_fold(collections::arr_makei(n, fn(i) { i }), 0, fn(k, i) { if names.contains(jpv_name(i)) { k + 1 } else { k } })
+}
+
+///|
+/// What the page's frames did: made, laid out, measured, bindings run, each summed and at its most in a frame.
+struct JpvCost {
+  made : Int
+  made_most : Int
+  laid : Int
+  laid_most : Int
+  measured : Int
+  bindings : Int
+  bindings_most : Int
+}
+
+///|
+fn jpv_cost(t : ui::Tester) -> JpvCost {
+  let mut c = JpvCost::{ made: 0, made_most: 0, laid: 0, laid_most: 0, measured: 0, bindings: 0, bindings_most: 0 }
+  for f in t.tree_frames() {
+    c = JpvCost::{
+      made: c.made + f.made,
+      made_most: collections::cmp_maximum(c.made_most, f.made),
+      laid: c.laid + f.laid,
+      laid_most: collections::cmp_maximum(c.laid_most, f.laid),
+      measured: c.measured + f.measured,
+      bindings: c.bindings + f.bindings,
+      bindings_most: collections::cmp_maximum(c.bindings_most, f.bindings),
+    }
+  }
+  c
+}
+
+///|
+/// The page wheeled down a third of a screen a turn until `until` is drawn: every name seen on the way, the most of the
+/// viewer's own `n` jobs' rows held at once, and what the turns' frames did.
+fn jpv_walk(t : ui::Tester, w : Double, h : Double, n : Int, until : String) -> (collections::OrderedMap[String, Bool], Int, JpvCost) {
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut held_most = 0
+  t.move_to(w / 2.0, h / 2.0)
+  t.tree_frames_from_now()
+  for _ in 0..<200 {
+    for x in t.words() {
+      seen.set(x.0, true)
+    }
+    held_most = collections::cmp_maximum(held_most, jpv_held(t, n))
+    if seen.contains(until) {
+      break
+    }
+    t.wheel(w / 2.0, h / 2.0, h / 3.0)
+    t.run_for(50.0)
+  }
+  (seen, held_most, jpv_cost(t))
+}
+
+///|
+/// `name`'s row's stop (the 停止 drawn on its line).
+fn jpv_tap_stop(t : ui::Tester, name : String) -> Unit {
+  let at = match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == name && x.5 > 0.5 }) {
+    Some(x) => x
+    Option::None => panic("no " + name + " drawn")
+  }
+  let stops = collections::arr_filter(t.words(), fn(x) { x.0 == "停止" && x.5 > 0.5 && (x.2 + x.4 / 2.0 - (at.2 + at.4 / 2.0)).abs() < 24.0 })
+  guard stops.length() == 1 else { panic("\{stops.length()} stops on " + name + "'s line") }
+  t.tap(stops[0].1 + stops[0].3 / 2.0, stops[0].2 + stops[0].4 / 2.0)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// The page scrolled (wheeled over its middle) until `words` stand in it clear of its edges.
+fn jpv_to(t : ui::Tester, w : Double, h : Double, words : String) -> Unit {
+  t.move_to(w / 2.0, h / 2.0)
+  for _ in 0..<80 {
+    match t.find(words) {
+      Some((_, y)) if y < 120.0 => t.wheel(w / 2.0, h / 2.0, -h / 4.0)
+      Some((_, y)) if y < h - 120.0 => break
+      _ => t.wheel(w / 2.0, h / 2.0, h / 4.0)
+    }
+    t.run_for(50.0)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "后台任务 of 30 jobs, phone and wide: every row reached down the page, its own and the others' headings in order, audits clean" {
+  for case in [(351.0, 805.0, 2), (1000.0, 800.0, 0)] {
+    let (w, h, platform) = case
+    let at = dmath::format_double_shortest(w)
+    let t = jpv_open(30, w, h, platform)
+    if t.find("job-001") is Option::None { panic(at + ": job-001 not up as it opens") }
+    if !(t.find("job-030") is Option::None) { panic(at + ": job-030 made as it opens") }
+    let (seen, held_most, _) = jpv_walk(t, w, h, 30, "lin-b-3")
+    for i in 0..<30 {
+      if !seen.contains(jpv_name(i)) { panic(at + ": " + jpv_name(i) + " never made down the page") }
+    }
+    for x in ["后台任务 · 30", "网页服务 · 2", "svc-a", "svc-b", "其他运行中 · 6", "Lin 的后台任务 · 3", "lin-a-1", "lin-a-3", "Lin 的定时监控 · 3", "lin-b-1"] {
+      if !seen.contains(x) { panic(at + ": no " + x + " down the page") }
+    }
+    if held_most > 24 { panic(at + ": \{held_most} rows held at once") }
+    if !(jpv_y(t, "Lin 的后台任务 · 3") < jpv_y(t, "lin-a-3") && jpv_y(t, "lin-a-3") < jpv_y(t, "Lin 的定时监控 · 3") && jpv_y(t, "Lin 的定时监控 · 3") < jpv_y(t, "lin-b-1")) {
+      panic(at + ": the others' groups out of order")
+    }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+    if !(t.corner_faults() == []) { panic(at + ": corners: " + t.corner_faults().join(" | ")) }
+  }
+}
+
+///|
+/// Where `name` is drawn down the page (shown), the first such.
+fn jpv_y(t : ui::Tester, name : String) -> Double {
+  match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == name && x.5 > 0.0 }) {
+    Some(x) => x.2
+    Option::None => panic("no " + name)
+  }
+}
+
+///|
+test "后台任务 of 60 jobs: a row given to another job far down opens that one's chat, screen, terminal or page" {
+  let (w, h) = (351.0, 805.0)
+  // (job-051 a chat, job-052 a screen, job-053 a terminal, job-054 a web page: each a row made again of one let go above)
+  for case in [(50, 0), (51, 1), (52, 2), (53, 3)] {
+    let (i, goes) = case
+    let name = jpv_name(i)
+    let t = jpv_open(60, w, h, 2)
+    jpv_to(t, w, h, name)
+    t.tap_text(name)
+    t.run_for(ui::move_most_ms)
+    let ok = match (goes, sfbase::app.nav.top()) {
+      (0, .Chat(r)) => r.session == "c-" + name && r.station == "ws1/m\{i % 3}"
+      (1, .Screen(s)) => s.screen == "s-" + name
+      (2, .Terminal(x)) => x.terminal.starts_with("t-" + name)
+      (3, .Service(st, id)) => st == "ws1/m\{i % 3}" && id == name
+      _ => false
+    }
+    if !ok { panic(name + " pressed did not open its own") }
+  }
+}
+
+///|
+test "后台任务: a stop leaves its row at once and counts its group again; refused, back with its count; a far row's stop stops that one" {
+  for case in [(351.0, 805.0, 2), (1000.0, 800.0, 0)] {
+    let (w, h, platform) = case
+    let at = dmath::format_double_shortest(w)
+    let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let t = jpv_open(40, w, h, platform, calls=calls)
+    jpv_tap_stop(t, "job-005")
+    if calls.length() != 1 || calls[0].0 != "job.stop" || jpv_text(calls[0].1, "id") != "job-005" { panic(at + ": job-005's stop asked \{calls.length()} calls") }
+    if !(t.find("job-005") is Option::None) { panic(at + ": job-005 still drawn after its stop") }
+    if t.find("后台任务 · 39") is Option::None { panic(at + ": the group not counted again as 39") }
+    (calls[0].2)(Err(so_obj([("message", codec::Json::String("refused"))])))
+    t.run_for(ui::move_most_ms)
+    if t.find("job-005") is Option::None { panic(at + ": job-005 not back after its stop was refused") }
+    if t.find("后台任务 · 40") is Option::None { panic(at + ": the group not counted 40 again") }
+    // (far down, a row made again of one let go above: its stop that job's)
+    jpv_to(t, w, h, "job-038")
+    jpv_tap_stop(t, "job-038")
+    if calls.length() != 2 || calls[1].0 != "terminal.close" || jpv_text(calls[1].1, "terminal") != "t-job-038" { panic(at + ": job-038's stop not its own") }
+    if !(t.find("job-038") is Option::None) || t.find("job-039") is Option::None { panic(at + ": job-038 not gone or job-039 gone with it") }
+    (calls[1].2)(Ok(codec::Json::Null))
+    t.run_for(ui::move_most_ms)
+    if !(t.find("job-038") is Option::None) { panic(at + ": job-038 back after its stop went through") }
+    // (the others' last row stopped: their last card's foot is another's, the page's foot as it was)
+    jpv_to(t, w, h, "lin-b-3")
+    jpv_tap_stop(t, "lin-b-3")
+    if !(t.find("lin-b-3") is Option::None) || t.find("Lin 的定时监控 · 2") is Option::None { panic(at + ": lin-b-3 not gone, or Lin's watches not counted 2") }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+fn jpv_text(v : codec::Json, k : String) -> String {
+  match v {
+    codec::Json::Object(m) =>
+    match m.get(k) {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+///|
+test "后台任务 of 100 jobs on a phone opens and scrolls as 20 do: its frames, the rows and dots it holds, the bindings it keeps" {
+  let (w, h) = (351.0, 805.0)
+  let opened : Array[(JpvCost, Int, Int)] = []
+  let walked : Array[(JpvCost, Int)] = []
+  for n in [20, 100] {
+    let t = jpv_open(n, w, h, 2)
+    let held = jpv_held(t, n)
+    let bindings = collections::opt_unwrap(ui::view_tree()).bindings_held()
+    opened.push((jpv_cost(t), held, bindings))
+    let (_, held_most, cost) = jpv_walk(t, w, h, n, jpv_name(n - 1))
+    walked.push((cost, held_most))
+  }
+  let (a, b) = (opened[0], opened[1])
+  let line = fn(x : (JpvCost, Int, Int)) { "made=\{x.0.made} laid=\{x.0.laid} measured=\{x.0.measured} bindings=\{x.0.bindings} held=\{x.1} bindings_held=\{x.2}" }
+  ui::log("JOBSPAGE open 20: " + line(a) + " / 100: " + line(b))
+  // (opened: the screen's rows alone, made and laid out as at 20; the rows and their breathing dots the tree holds a
+  // screen's and a little past it)
+  if !(b.0.made <= a.0.made + 8 && b.0.laid <= a.0.laid + 8 && b.0.measured <= a.0.measured + 8) { panic("opening grew with the jobs: " + line(a) + " / " + line(b)) }
+  if !(b.2 <= a.2 + 8) { panic("bindings held grew with the jobs: " + line(a) + " / " + line(b)) }
+  if !(b.1 <= 16 && a.1 <= 16) { panic("rows held as it opens: \{a.1} / \{b.1}") }
+  // (scrolled to the foot: a frame makes the rows it brings into view, as many at 100 as at 20, never every row)
+  let (wa, wb) = (walked[0], walked[1])
+  ui::log("JOBSPAGE walk 20: made_most=\{wa.0.made_most} laid_most=\{wa.0.laid_most} bindings_most=\{wa.0.bindings_most} held_most=\{wa.1} / 100: made_most=\{wb.0.made_most} laid_most=\{wb.0.laid_most} bindings_most=\{wb.0.bindings_most} held_most=\{wb.1}")
+  if !(wb.0.made_most <= wa.0.made_most + 8 && wb.0.laid_most <= wa.0.laid_most + 8) { panic("a frame scrolled grew with the jobs: made_most \{wa.0.made_most} → \{wb.0.made_most}, laid_most \{wa.0.laid_most} → \{wb.0.laid_most}") }
+  if !(wb.1 <= 24) { panic("\{wb.1} rows held at once down 100 jobs") }
+}
+
+///|
+/// The hairlines drawn across a card (`rule_w` high, at least half the screen wide, not see-through), by where they
+/// start down the screen.
+fn jpv_rules_drawn(t : ui::Tester, w : Double) -> Array[Double] {
+  let out = collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { (r.3 - sf::rule_w).abs() < 0.01 && r.2 > w / 2.0 && (r.4 & 0xFFL) != 0L }), fn(r) { r.1 })
+  collections::arr_sort_by(out, fn(a, b) { a.compare(b) })
+  out
+}
+
+///|
+test "后台任务 on a phone in Comma's look: one hairline where two rows meet, down every card" {
+  let (w, h) = (351.0, 805.0)
+  let t = jpv_open(30, w, h, 2, comma=true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  for step in 0..<10 {
+    let ys = jpv_rules_drawn(t, w)
+    if step == 0 && ys.length() < 4 { sf::set_comma_look(false); panic("no hairlines between the rows: \{ys.length()}") }
+    for i in 1..<ys.length() {
+      if ys[i] - ys[i - 1] < 1.0 {
+        sf::set_comma_look(false)
+        panic("step \{step}: two hairlines where one is: \{ys[i - 1]} and \{ys[i]}")
+      }
+    }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+    if !(faults.is_empty()) { sf::set_comma_look(false); panic("step \{step}: " + faults.join(" | ")) }
+    let corners = t.corner_faults()
+    if !(corners == []) { sf::set_comma_look(false); panic("step \{step}: corners: " + corners.join(" | ")) }
+    t.move_to(w / 2.0, h / 2.0)
+    t.wheel(w / 2.0, h / 2.0, h * 0.4)
+    t.run_for(ui::move_most_ms)
+  }
+  sf::set_comma_look(false)
+}

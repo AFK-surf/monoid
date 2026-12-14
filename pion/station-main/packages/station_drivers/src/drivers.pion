@@ -22,6 +22,17 @@ pub let MCP_TOKEN_VAR : String = "STILLFAIL_MCP_TOKEN"
 // 1. Claude Code (`claude`)
 // ---------------------------------------------------------------------------
 
+/// The command Claude Code runs for its key (`apiKeyHelper`): `cat` under a POSIX shell, `type` under the cmd.exe
+/// Windows gives it, whose PATH has no `cat` (Git adds only its `cmd`, not `usr/bin`) -- a missing one failing every
+/// request as a sign-in to renew (1:1 with `station/src/agents/profiles.ts` `keyHelperCommand`).
+pub fn claude_key_helper(file : String, os_name : String) -> String {
+  if os_name == "win32" || os_name == "windows" {
+    "cmd /c type " + cmd_quote(file)
+  } else {
+    "cat " + posix_quote(file)
+  }
+}
+
 pub fn claude_scrubbed() -> Array[String] {
   [
     "ANTHROPIC_API_KEY",
@@ -326,7 +337,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     settings_entries.push(("hooks", base_codec::json_obj(hook_entries)))
   }
   match kf {
-    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str("cat " + posix_quote(f))))
+    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str(claude_key_helper(f, opts.os_name))))
     None => ()
   }
   match opts.context {
@@ -518,8 +529,13 @@ pub fn codex_thread_start_params_json(
     Some(e) => config_entries.push(("model_reasoning_effort", base_codec::json_str(e)))
     None => ()
   }
+  // Codex holds model_auto_compact_token_limit to 90% of the model's context_window (272K by default, up to its
+  // max_context_window such as 872K), so the cap sets the window and compacts at 90% of it.
   match opts.context {
-    Some(c) => config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c)))
+    Some(c) => {
+      config_entries.push(("model_context_window", base_codec::json_int(c)))
+      config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c * 9 / 10)))
+    }
     None => ()
   }
   if host_skills_off.length() > 0 {
@@ -1705,12 +1721,11 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       chosen_model = Some(m)
     }
     Some(DshRoute::Deepseek) => {
+      // Leave `models` unset so dsh keeps its built-in catalog and official /models listing.
+      // Overriding `models` with a bare `{ id }` resets `inputModalities` to `["text"]` and disables live discovery.
       let ds_cfg : Array[(String, base_codec::Json)] = [("apiKeyEnv", base_codec::json_str("DEEPSEEK_API_KEY"))]
       let m = match model {
-        Some(mv) => {
-          ds_cfg.push(("models", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(mv))])])))
-          mv
-        }
+        Some(mv) => mv
         None => "deepseek-v4-flash"
       }
       let reasoning = dsh_deepseek_effort(opts.effort)

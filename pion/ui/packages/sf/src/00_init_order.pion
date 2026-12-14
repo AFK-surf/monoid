@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "codec"
 import "collections"
 import "glass"
@@ -20,22 +21,22 @@ let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
 /// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
-pub let comma_menu_row_corner : Double = 6.0
-pub let comma_control_corner : Double = 8.0
-pub let comma_float_corner : Double = 12.0
-pub let comma_card_corner : Double = 16.0
-pub let comma_composer_corner : Double = 20.0
+pub let comma_menu_row_corner : Double = comma_tokens::radius_sm
+pub let comma_control_corner : Double = comma_tokens::radius_md
+pub let comma_float_corner : Double = comma_tokens::radius_xl
+pub let comma_card_corner : Double = comma_tokens::radius_2xl
+pub let comma_composer_corner : Double = comma_tokens::radius_3xl
 
 /// The Comma look's corner of a group of controls round them (a segmented control's track: radius-lg, 10 pt), what it
 /// holds concentric with it.
-pub let comma_group_corner : Double = 10.0
+pub let comma_group_corner : Double = comma_tokens::radius_lg
 
 /// The Comma look's lines by what they are round (theme.css's border widths): a surface's or what parts it (a card, a
 /// menu, a dialog, a tooltip, the line between rows: border-width-0-5) half a point; a control's outline (a field's
 /// ring-1, a button, a tag, a group of keys) a point.
-pub let comma_surface_edge_w : Double = 0.5
+pub let comma_surface_edge_w : Double = comma_tokens::border_width_0_5
 
-pub let comma_control_edge_w : Double = 1.0
+pub let comma_control_edge_w : Double = comma_tokens::border_width_default
 
 /// The Comma look's window bar (WindowBar): 42 high, its icon keys 28 (size-7).
 pub let comma_bar_h : Double = 42.0
@@ -1161,9 +1162,6 @@ let embedded_ground_dark : Int64 = 0x00000024L
 
 // origin: files.mbt:462:1:36:36
 let embedded_hover_light : Int64 = 0x24272B12L
-
-// origin: files.mbt:465:1:35:35
-let embedded_hover_dark : Int64 = 0x00000018L
 
 // origin: files.mbt:468:1:33:33
 let file_embedded_px : Double = 10.0
@@ -5932,7 +5930,7 @@ fn tab_list_capsules() -> ui::Style {
 
 // origin: tab_bar_node.mbt:431:1:30:30
 fn tab_groove() -> ui::Style {
-  css_kept(324, "row min_w=S0 h=S7 px=S1_5 gap=S1 radius=Full align=ACenter")
+  style_kept(324, fn() { ui::css("row min_w=S0 h=S7 px=S1_5 gap=S1 align=ACenter").then(ui::style(radius=if comma_look_now() { .Exact(comma_menu_row_corner) } else { .Full })) })
 }
 
 // origin: tab_bar_node.mbt:435:1:34:34
@@ -5942,7 +5940,7 @@ fn tab_groove_lit() -> ui::Style {
 
 // origin: tab_bar_node.mbt:452:1:33:33
 fn tab_chip_body() -> ui::Style {
-  css_kept(326, "row h=Full px=S3 gap=S1_5 align=ACenter radius=Full")
+  style_kept(326, fn() { ui::css("row h=Full px=S3 gap=S1_5 align=ACenter").then(ui::style(radius=if comma_look_now() { .Exact(comma_control_corner) } else { .Full })) })
 }
 
 // origin: tab_bar_node.mbt:457:1:33:33
@@ -6052,6 +6050,7 @@ fn tabs_list_line() -> ui::Style {
 
 // origin: tabs_node.mbt:642:1:34:34
 fn tabs_list_pill() -> ui::Style {
+  if comma_look_set.untracked() { return ui::css("row p=S0_5 bg=A(Fg,O5)").then(ui::style(radius=.Exact(comma_group_corner))) }
   css_kept(330, "row p=S1 radius=Full bg=A(Fg,O5)")
 }
 
@@ -7297,6 +7296,11 @@ let pick_high_narrow : ui::Style = ui::style(min_h=.Fixed(narrow_rows.pick))
 // origin: tokens.mbt:2746:5:34:34
 pub let menu_row_over : Double = 7.0
 
+///|
+/// How far apart a menu's rows stand (not menu_row_gap: that is the gap inside a row), so the hover ground of one never
+/// meets the next one's; the same in a level sliding out (menu_leaving_level_node).
+pub let menu_rows_apart : Double = 1.0
+
 // origin: tokens.mbt:2761:5:27:27
 pub let rule_w : Double = 0.5
 
@@ -7472,7 +7476,7 @@ pub let side_tab_h : ui::Len = .Fixed(side_tab_side)
 
 // origin: tab_bar_node.mbt:398:1:31:31
 fn tab_capsule() -> ui::Style {
-  style_kept(390, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
+  style_kept(390, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_close_in), gap=.S1_5, align=.ACenter, radius=if comma_look_now() { .Exact(comma_control_corner) } else { .Full }) })
 }
 
 // origin: tab_bar_node.mbt:402:1:35:35
@@ -7482,7 +7486,7 @@ fn tab_capsule_lit() -> ui::Style {
 
 // origin: tab_bar_node.mbt:444:1:28:28
 fn tab_chip() -> ui::Style {
-  style_kept(392, fn() { ui::style(h=side_tab_h).then(ui::css("row radius=Full bg=Card align=ACenter")) })
+  style_kept(392, fn() { ui::style(h=side_tab_h, radius=if comma_look_now() { .Exact(comma_control_corner) } else { .Full }).then(ui::css("row bg=Card align=ACenter")) })
 }
 
 // origin: tab_bar_node.mbt:448:1:34:34
@@ -7492,7 +7496,7 @@ fn tab_chip_front() -> ui::Style {
 
 // origin: tab_strip_node.mbt:41:1:37:37
 fn tab_strip_capsule() -> ui::Style {
-  style_kept(394, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_strip_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
+  style_kept(394, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_strip_close_in), gap=.S1_5, align=.ACenter, radius=if comma_look_now() { .Exact(comma_control_corner) } else { .Full }) })
 }
 
 // origin: tab_strip_node.mbt:53:1:41:41
@@ -8098,7 +8102,7 @@ pub let group_row_end_radius : ui::Radius = rounded(paint::concentric(group_corn
 
 // origin: page_node.mbt:3106:1:40:40
 fn said_line_row_narrow() -> ui::Style {
-  style_kept(430, fn() { pg_said_row.then(ui::style(radius=group_row_end_radius)).then(ui::css("align=AStart")) })
+  style_kept(430, fn() { pg_said_row.then(ui::style(radius=.Exact(look_concentric(group_corner, list_pad)))).then(ui::css("align=AStart")) })
 }
 
 // origin: tokens.mbt:2116:5:39:39
@@ -8201,7 +8205,7 @@ let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog
 let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
 
 // Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
-let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_composer_corner, comma_group_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
 
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61

@@ -18,6 +18,9 @@ import "host_runtime"
 // What the store says is gathered this long before the export is told (copies.ts GATHER_MS); transcripts apart.
 let GATHER_MS : Int64 = 1000L
 let TRANSCRIPT_GATHER_MS : Int64 = 30000L
+// While a head is large, the next transcript gathering waits this long after the last whole transcript pass ended: what
+// S3 takes at most once a S3_LEVEL_MIN_MS anyway (copies.ts TRANSCRIPT_BURST_MIN_MS).
+let TRANSCRIPT_BURST_MIN_MS : Int64 = S3_LEVEL_MIN_MS
 // Between whole sweeps of the transcripts a gathered burst looks only at the sessions it changed (`transcriptSessions`);
 // one whole sweep at least this often finds what changed unsaid (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
 let FULL_TRANSCRIPT_SWEEP_MS : Int64 = 1800000L
@@ -133,6 +136,13 @@ struct Copies {
   mut full_transcripts_at : Int64
   mut sweeping : Bool
   mut gather_at : Int64
+  // When the last whole pass ended (-1: none yet this run), what a burst of changes waits from (copies.ts `#lastPassAt`).
+  mut last_pass_at : Int64
+  // When the last whole pass telling the transcripts ended (-1: none yet this run), what a burst of transcript changes
+  // waits from, and whether one is under way over passes with `more` (copies.ts `#lastTranscriptPassAt`,
+  // `#transcriptPassing`).
+  mut last_transcript_pass_at : Int64
+  mut transcript_passing : Bool
   mut transcripts_at : Int64
   mut retry_at : Int64
   mut export_tries : Int
@@ -192,7 +202,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let refresh = LiveRefresh::{said:said,wake:wake,woken:woken}
   let s3 = S3Backup::start(w,s,data,exports,history,refresh,plane=Some(plane))
   let h = CopiesHandle::{s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new()}
-  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit {
     let mut trimmed_idle = true
@@ -358,7 +368,7 @@ fn Copies::run(self : Copies, w : World) -> Unit {
       }
     }
     let now = self.now_ms(w)
-    if self.transcripts_at >= 0L && self.transcripts_at <= now { self.transcripts_at = -1L; self.transcripts_due(now); self.gather_at = now }
+    if self.transcripts_at >= 0L && self.transcripts_at <= now { self.transcripts_come(now) }
     if self.places_at >= 0L && self.places_at <= now { self.places_at = -1L; self.places_changed(w) }
     // timer: local machine sampling (its free disk), so a station whose disk is no longer low takes copies again
     if self.disk_at < 0L || self.disk_at <= now { let _ = self.probe_disk(now) }

@@ -129,7 +129,7 @@ fn repr_glass(g : (Double, Double, Double, Double, Int, Int)) -> String {
 }
 
 ///|
-test "in Comma's look, a docked tall sheet under another: its veil as round as its glass; the floating one over it the look's corner at its top, a phone's at its foot" {
+test "in Comma's look, a docked tall sheet under another: its veil as round as its glass; the floating one over it the look's corner at its top and foot when the host gives no screen corner" {
   let said : Array[String] = []
   // (no button at the foot of the one over it: Comma's controls in a phone's foot corner are not this test's)
   let t = sheets_over(said, under_lines=32, comma=true, pressed=false)
@@ -158,9 +158,9 @@ test "in Comma's look, a docked tall sheet under another: its veil as round as i
     }
     if is_glass && d[0] > 0.0 {
       for c in [d[38], d[39]] {
-        if (c - dialog_r).abs() > 0.5 {
+        if (c - want).abs() > 0.5 {
           set_comma_look(false)
-          panic("a floating sheet's foot at y=\{d[1]} cornered \{c}, not a phone's \{dialog_r}")
+          panic("a floating sheet's foot at y=\{d[1]} cornered \{c}, expected \{want}")
         }
       }
     }

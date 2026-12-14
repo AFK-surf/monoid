@@ -1,6 +1,7 @@
 // The most context a session runs with (sessions.context), chosen where its model is: its runtime compacts on its own
 // once its context holds that much, so a model with a long window (Opus 5.5's 1M) is kept to less of it. Claude Code
-// takes it as its autoCompactWindow setting, Codex as model_auto_compact_token_limit, the Antigravity CLI as its
+// takes it as its autoCompactWindow setting, Codex as model_context_window with model_auto_compact_token_limit at 90%
+// of it (Codex holds the limit to 90% of the window), the Antigravity CLI as its
 // AGY_CLI_AUTO_COMPACT_OVERRIDE; the other runtimes have no such setting and are not offered it.
 // A chat that chose none runs with the default of the profile it runs on (config.json profiles' `contextDefault`, set
 // by PUT /profiles/:id), none: the model's whole window. A chat keeps its whole window under a default by choosing that

@@ -29,7 +29,7 @@ test "comma look: palette, sizes of words and corners are Comma's while it is on
   }
   set_dark(Option::None)
   comma_look_must(look_corner(pane_corner) == comma_card_corner, "a pane's corner Comma's card's")
-  comma_look_must(look_corner(card_corner) == comma_float_corner, "a card's corner Comma's floating one")
+  comma_look_must(look_corner(card_corner) == comma_card_corner, "a card uses Comma's card corner")
   comma_look_must(look_corner(row_corner) == comma_control_corner, "a row's corner Comma's control's")
   comma_look_must(look_corner(1.0e6) == 1.0e6, "a capsule stays a capsule")
   comma_look_must(field_round() == comma_control_corner, "a field no capsule")
@@ -87,7 +87,7 @@ test "comma look: a field and a button made in it lose its shadow and hairline a
     }
   }
   let t = edge_case(false, make(true))
-  comma_look_must(comma_shadows_drawn(t) == 2, "the field's and the button's shadow while on, \{comma_shadows_drawn(t)}")
+  comma_look_must(comma_shadows_drawn(t) == 3, "the field and button cast shadows and the button has an inset while on, \{comma_shadows_drawn(t)}")
   comma_look_must(edged(t, w=0.0).length() == 2, "the field's and the button's hairline while on, \{edges_said(t)}")
   set_comma_look(false)
   t.draw()
@@ -617,4 +617,61 @@ test "comma look: floating_capsule_decorate matches glass_capsule_node 1pt borde
     comma_look_must((e[6] - control_edge_w).abs() < 0.01, "expected control_edge_w border with commaLook off, got \{e[6]}")
   }
   ui::set_glass_solid(Option::None)
+}
+
+test "Comma row corner actions keep the icon centered and the neighboring button at its own height" {
+  let nodes : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    set_comma_look(true)
+    root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    root.box(fn(k) {
+      style_node(k, fn() { ui::css("align=ACenter justify=JCenter") })
+      let radius = row_corner_key_look(k, 32.0)
+      comma_look_must(radius() == 8.0, "row key radius")
+      nodes.push(k)
+      hover_ground_node(k)
+      nodes.push(icon_node(k, "more", 16.0, .By(fn() { theme().p.muted })))
+    }) |> ignore
+    nodes.push(row_corner_button_node(root, fn() { "继续" }, fn() { }))
+  }, w=600.0, h=180.0, platform=0)
+  t.draw()
+  let verify = fn() {
+    let (x, y, w, h) = nodes[0].rect()
+    let (ix, iy, iw, ih) = nodes[1].rect()
+    comma_look_must(w == 32.0 && h == w, "the key is square")
+    comma_look_must(ix + iw / 2.0 == x + w / 2.0 && iy + ih / 2.0 == y + h / 2.0, "the icon is centered")
+    comma_look_must(nodes[2].rect().3 == button_height(), "the button keeps its height")
+    for i in [0, 2] {
+      comma_look_must(nodes[i].corners_drawn() == (8.0, 8.0, 8.0, 8.0), "all four corners are 8pt")
+    }
+  }
+  verify()
+  let (x, y, w, h) = nodes[0].rect()
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(dur_ms + 40.0)
+  t.draw()
+  verify()
+  set_comma_look(false)
+}
+
+test "tooltip keycaps have 4pt Comma corners and half-height default corners" {
+  for comma in [false, true] {
+    let t = ui::Tester::tree(fn(root) {
+      set_comma_look(comma)
+      root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+      tip_cap_node(root, "Ctrl")
+    }, w=200.0, h=80.0)
+    t.draw()
+    let ink = mix(library_theme().p.text, tip_cap_ground, panel_ground())
+    let mut caps = 0
+    for rect in t.drawn_rect_corners() {
+      if rect.4 == ink {
+        let radius = if comma { 4.0 } else { rect.3 / 2.0 }
+        comma_look_must(rect.5 == (radius, radius, radius, radius), "keycap drawn corners")
+        caps += 1
+      }
+    }
+    comma_look_must(caps == 1, "one tooltip keycap was drawn")
+  }
+  set_comma_look(false)
 }

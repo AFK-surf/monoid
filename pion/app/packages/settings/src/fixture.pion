@@ -422,6 +422,7 @@ fn fixture_reset() -> Unit {
   fx_connect_auto.clear()
   fx_hub_bind.v = None
   fx_hub_revision.v = 3.0
+  fx_hub_new.v = ""
   fx_worker_model.v = ""
   fx_auto_run.v = ""
   fx_visibility.v = ""
@@ -1729,6 +1730,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-add-people" => up("add-people", "", 0)
     // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
     "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
+    "settings-provision-keys" => fixture_open.desk = "provision-keys"
     "settings-serverless-new" => fixture_open.desk = "serverless-new"
     "settings-serverless-remove-only" => fixture_open.desk = "serverless-remove-only"
     "settings-workspace-mark" => up("workspace-mark", "", 0)
@@ -1819,6 +1821,13 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.v = "app"
+    // a new connect the Hub runs (hub_connect_create.pion), at the step its mode names after `settings-new-hub-connect`
+    m if m.starts_with("settings-new-hub-connect") => {
+      fx_hub_new.v = "hub-new:" + utf16::substr(m, start=24, end=utf16::len(m))
+      fixture_open.desk = fx_hub_new.v
+      // (its route's stations up, Maple beside Willow, but where it is to show them all offline)
+      fx.mba_online = !m.contains("offline")
+    }
     "settings-connects" | "settings-connects-hub" | "settings-connects-offline" => fx_connects_waiting.v = true
     // (连接 with Maple up beside Willow, the Hub too or not: where a new connect may run, its platform chosen first)
     "settings-connects-stations" | "settings-connects-stations-hub" => fx.mba_online = true
@@ -1879,7 +1888,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -1946,6 +1955,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
     "settings-connect-hub-hosted" | "settings-connect-hub-codex" => "connect:hub#k1"
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
+    _ if m.starts_with("settings-new-hub-connect") => "connects"
     // (the jobs page with jobs waiting for room: their own group first)
     "settings-jobs-queued" => "jobs"
     // (MCP 服务 of a workspace of many stations, each of its cases: fx_mcp_stations)
@@ -3776,6 +3786,35 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
+        } else if mode == "settings-provision-keys" || mode == "settings-workspace-provision-keys" {
+          match view {
+            codec::Json::Object(fields) => {
+              let next = fields.copy()
+              let k1 = obj([
+                ("id", str("pk_01DEMOKEY00000000000000001")),
+                ("workspace", str("ws1")),
+                ("name", str("Production fleet")),
+                ("prefix", str("sfpk_demo1234")),
+                ("created_by", str("u-lin")),
+                ("created_by_email", str("lin@example.com")),
+                ("created_at", codec::Json::Number(1796544000.0, None)),
+                ("expires_at", codec::Json::Number(1799136000.0, None)),
+                ("last_used_at", codec::Json::Number(1796630400.0, None)),
+              ])
+              let k2 = obj([
+                ("id", str("pk_01DEMOKEY00000000000000002")),
+                ("workspace", str("ws1")),
+                ("name", str("Staging runners")),
+                ("prefix", str("sfpk_demo5678")),
+                ("created_by", str("u-chen")),
+                ("created_by_email", str("chen@example.com")),
+                ("created_at", codec::Json::Number(1796600000.0, None)),
+              ])
+              let _ = next.set("provision_keys", codec::Json::Array([k1, k2]))
+              Some(codec::Json::Object(next))
+            }
+            _ => Some(view)
+          }
         } else {
           Some(view)
         }
@@ -4004,6 +4043,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
     "connects" if mode == "settings-connects-offline" || mode == "settings-connect-offline" =>
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
+    "connects" if mode.starts_with("settings-new-hub-connect") =>
+    fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub")
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" || mode == "settings-connect-hub-codex" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     // (Maple offering WeChat's, Comma's and the group's besides, Willow Slack's and Feishu's alone)
@@ -5113,6 +5154,27 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
     // connect k1's automatic run turned on (its decision model named) or off (null), as the station saves it
     // connect k1's new conversations' visibility, as the station saves it
+    // the Hub's answers to a new connect's steps (hub_connect_create.pion): Slack's workspaces and apps of its
+    // configuration tokens (星火's app made and not installed, installed where the mode says so), a scan's code
+    "connect.hubAdmin" if fx_hub_new.v != "" => {
+      let installed = fx_hub_new.v.contains("slack-install-done")
+      let team = fn(id : String, name : String) { obj([("teamId", str(id)), ("name", str(name))]) }
+      match text(p, "action") {
+        "overview" => Some(Ok(obj([
+          ("slackTeams", codec::Json::Array(if fx_hub_new.v.contains("slack-token") { [] } else { [team("T01", "星火"), team("T02", "实验室")] })),
+          ("slackApps", codec::Json::Array([obj([
+            ("appId", str("A01")), ("name", str("星火助手")), ("teamId", str("T01")), ("team", str("星火")),
+            ("installed", if installed { codec::Json::True } else { codec::Json::False }),
+            ("install", str("https://slack.com/oauth/v2/authorize?client_id=1")),
+            ("links", obj([("appToken", str("https://api.slack.com/apps/A01/general"))])),
+          ])])),
+        ])))
+        "register.start" | "register.status" => Some(Ok(obj([
+          ("id", str("reg-1")), ("state", str("waiting")), ("url", str("https://open.feishu.cn/page/launcher?code=1")), ("qr", fx_qr(25)),
+        ])))
+        _ => Some(Ok(obj([])))
+      }
+    }
     "connect.hubUpsert" if has(field(p, "config"), "bind") => {
       fx_hub_revision.v += 1.0
       fx_hub_bind.v = field(field(p, "config"), "bind")

@@ -34,10 +34,13 @@ export const KNOWN_RUN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
   "fleet | chats | 27b20984e9467050 | steps": 529,
   "fleet | chats | 27b20984e9467050 | stepsMax": 632,
+  "fleet | chats | 483854e5a678ceb7 | steps": 182,
+  "fleet | chats | 483854e5a678ceb7 | stepsMax": 186,
   "fleet | stations | 27b20984e9467050 | calls": 15,
+  "fleet | stations | 483854e5a678ceb7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
-  "fleet | stations | a011e9354ec6a5d1 | steps": 791,
-  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 791,
+  "fleet | stations | 9b676ab8d2d4b615 | steps": 713,
+  "fleet | stations | 9b676ab8d2d4b615 | stepsMax": 713,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
   "search | stations | bbab11d12e271074 | calls": 27,
@@ -79,11 +82,14 @@ export const KNOWN_TEN = {
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 5022,
   "fleet | chats | 27b20984e9467050 | steps": 1782,
   "fleet | chats | 27b20984e9467050 | stepsMax": 2124,
+  "fleet | chats | 483854e5a678ceb7 | steps": 572,
+  "fleet | chats | 483854e5a678ceb7 | stepsMax": 576,
   "fleet | stations | 27b20984e9467050 | calls": 50,
   "fleet | stations | 27b20984e9467050 | stepsMax": 416,
+  "fleet | stations | 483854e5a678ceb7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
-  "fleet | stations | a011e9354ec6a5d1 | steps": 2541,
-  "fleet | stations | a011e9354ec6a5d1 | stepsMax": 2541,
+  "fleet | stations | 9b676ab8d2d4b615 | steps": 2288,
+  "fleet | stations | 9b676ab8d2d4b615 | stepsMax": 2288,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
@@ -139,14 +145,16 @@ export const WHY = {
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
     "Its steps a run grow with the data (station). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "483854e5a678ceb7":
+    "The chats of a station in a state (chat_listed, `state IS ?`), read again for each station: its range grows with the station's chats and its runs with the stations. Measured since the gate writes the chat list's rows before each way is first asked (as a restart whose events rewrite them does), which the fleet's kept states hid before. Mender: the database performance line.",
   "67fabeb8c86340ff":
     "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9a60ec23cfb52af3":
     "Grouped chat list counts aggregated from chat_counts per (station, project) bucket across all stations in the workspace: scales with workspace stations (3440 -> 10164 at 3x stations) and sparse bucket fill (3440 -> 4027 at 3x chats), previously masked when chats grouped output grew above G_EDGE at 3x. Mender: the database performance line.",
-  "a011e9354ec6a5d1":
-    "Per-station overview and kept profile row scan for fleet (`kept_stations_for_profiles`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "9b676ab8d2d4b615":
+    "Per-station overview and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_address`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "bbab11d12e271074":
     "Run once a station or a row more as the data grows (draft). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":

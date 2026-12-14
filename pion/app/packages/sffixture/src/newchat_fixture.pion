@@ -1462,3 +1462,37 @@ pub fn fix_split_tabs() -> codec::Json {
 ///|
 /// still.fail's web/public/apple-touch-icon.png, as a data URL.
 // moved to 00_init_order.pion: fix_sf_icon
+
+///|
+/// A Hub connect's model control (`pick` of `<workspace>/hub`): the new chat's models, runtimes and efforts as the
+/// stations it routes to run them, none of their accounts, none named.
+pub fn fix_hub_pick() -> codec::Json {
+  match fix_pick() {
+    codec::Json::Object(o) => {
+      let out = o.copy()
+      out.remove("account")
+      out.set("accounts", codec::Json::Array([]))
+      out.set("who", codec::Json::String(""))
+      out.set("contexts", codec::Json::Array([]))
+      out.set("contextNow", codec::Json::String(""))
+      // (none of the station's own presets' combinations: a Hub connect keeps none)
+      out.set("combos", codec::Json::Array([]))
+      match o.get("options") {
+        Some(codec::Json::Array(xs)) =>
+        out.set("options", codec::Json::Array(collections::arr_map(xs, fn(x) {
+          match x {
+            codec::Json::Object(m) => {
+              let c = m.copy()
+              c.set("accounts", codec::Json::Object(collections::ordered_map_new()))
+              codec::Json::Object(c)
+            }
+            other => other
+          }
+        })))
+        _ => ()
+      }
+      codec::Json::Object(out)
+    }
+    other => other
+  }
+}

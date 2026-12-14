@@ -780,9 +780,7 @@ fn tape_settle(chat : String, open : String, known : Bool, at : Double) -> Unit 
       } else if open != "" &&
       open != wide.tape_panel.get() &&
       wide.tape_panel.get() != tape_unknown &&
-      known &&
-      side_under_chat.v != chat {
-        // (not a panel opened under the whole window only for what goes there: panel.mbt's side_under_chat)
+      known {
         wide.tape_ask.set(Some(TapePane::Panel))
       } else if open == "" && known && wide.tape_at.get() == Panel {
         wide.tape_ask.set(Some(TapePane::Page))
@@ -1548,7 +1546,8 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     }
     let src = q_src
     let shown = fn() { tape_side_shown(src, r) }
-    q.reacts(fn() { shown().0 }, fn(tabs) { tab_closing_prune(r, tabs) })
+    // (by the core's tabs whole, as the panel beside the page: side_prune_tabs)
+    q.reacts(fn() { side_prune_tabs(src, r) }, fn(tabs) { tab_closing_prune(r, tabs) })
     q.show(at_once=true, fn() {
       let (tabs, front) = shown()
       !side_own_bar_node(q, tabs, front, true)
@@ -1653,9 +1652,9 @@ fn tape_side_shown(src : sfbase::Source, r : sfbase::ChatRef) -> (Array[String],
   match sfbase::chat_view_now(src, r) {
     Some(view) =>
     if (tape_goes.panel_of)() is None {
-      side_leaving(sfpages::chat_key(r)).unwrap_or(side_of(view, r))
+      side_leaving(sfpages::chat_key(r)).unwrap_or(side_visible_of(r, side_of(view, r)))
     } else {
-      side_of(view, r)
+      side_visible_of(r, side_of(view, r))
     }
     Option::None => ([], "")
   }

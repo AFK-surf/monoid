@@ -5,16 +5,16 @@ Given newline-separated changed repo-relative paths on stdin (or `--all` for
 `workflow_dispatch`, `workflow_call`, or git diff errors), emits `key=true|false`
 lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
 
-  ui_check             pion-ui-check's UI steps (static gates incl. the three-way shell contract, pionc check, pion/ui +
+  ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui +
                        core app tests + sf motion, wasm32 of pion/ui and the app's core)
   ui_smoke             pion-app-sfapp-smoke (stillfail + sfstorybook + sfapp smoke/craftsmanship)
   ui_suites            10 heavy pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
-  client_core_test     pion-client-core-test (pion/client-core, schema/perf/math-font parity), and pion-ui-check's pion/rules and
-                       pion/sched steps
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station;
+  client_core_test     pion-client-core-test (pion/client-core, its budgets, perf and math-font checks)
+  rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; the 3-scale view work and replay audit;
                        the client core's web packages to wasm32)
   fullstack            pion-app-realsize's full-stack steps (`pion/fullstack`: the app over the real core
                        over the station's own store and reads), run where any of them changes
@@ -23,9 +23,10 @@ Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
 the workflow file or shared Pion toolchain bootstrap scripts also sets all
 outputs to `true`.
 
-On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke`, `host`,
-`client_core_test`, `client_core_contract`) stays enabled while heavy `host_win`, `ui_suites`,
-and `fullstack` only run when their direct inputs change; `merge_group` runs the full diff plan.
+On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke`,
+`client_core_test`, `rules_sched`) stays enabled while heavy `host`, `host_win`, `ui_suites`,
+`client_core_contract`, and `fullstack` only run when their direct inputs change; `merge_group`
+runs the full diff plan.
 
 On a push to main, first check recent completed same-repo `merge_group` runs (attempt 1) whose
 commit `tree.sha` matches `HEAD^{tree}`: groups proven passing on that exact tree are skipped.
@@ -51,6 +52,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 ALL_KEYS = (
@@ -60,6 +62,7 @@ ALL_KEYS = (
     "host",
     "host_win",
     "client_core_test",
+    "rules_sched",
     "client_core_contract",
     "fullstack",
 )
@@ -73,7 +76,21 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/ci_plan_pion_ui.py",
 })
 
-SCHED_INPUTS = ("pion/sched/",)
+SCHED_INPUTS = (
+    "pion/sched/",
+    "pion/plugin_sdk/examples/sched_vn_affinity/",
+)
+
+RULES_SCHED_SHARED_PREFIXES = (
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+)
+
+RULES_SCHED_MANIFESTS = frozenset({
+    "pion/plugin_sdk/pion.toml",
+    "pion/plugin_sdk/pion.lock",
+})
 
 # (the plugins' registry and protocol: the client core's sync links them, so the app, its hosts and the core's tests
 # do too, as pion/sched's sched_plugin does)
@@ -107,7 +124,7 @@ APP_PLUGIN_PREFIXES = (
     "pion/plugin_sdk/packages/plugin_proto/",
 )
 
-# Modules shared by the TS core and its web callers, outside client/core-ts/src/.
+# Modules the core's web callers share, beside client/i18n and shared.
 CORE_SHARED = frozenset({
     "client/base64.ts", "client/calendar.ts", "client/client-auth.ts", "client/collate.ts", "client/delta-apply.ts",
     "client/device-topics.ts", "client/format.ts", "client/host-sql.ts", "client/json.ts", "client/whitespace.ts",
@@ -116,23 +133,11 @@ CORE_SHARED = frozenset({
 CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
-    "client/core-ts/src/station/",
-    # (the TypeScript core's own database layer, which writes and reads the account databases the cross-core test
-    # opens: `pion/client-core/test/ts-account-db.mjs`)
-    "client/core-ts/src/db/",
-    # (the TypeScript core whole, its tests' station and what it reads beside it: both cores fed one station in
-    # `pion/client-core/test/parity-stateful.test.mjs`)
-    "client/core-ts/src/",
     "client/i18n/",
     "shared/",
 )
 
 CONTRACT_EXACT = frozenset({
-    "client/core-ts/test/station-fixture.ts",
-    "client/core-ts/test/helpers.ts",
-    "client/core-ts/test/views-rig.ts",
-    "client/core-ts/package.json",
-    "client/core-ts/pnpm-lock.yaml",
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
     "station/test/fixtures/vault-vectors.json",
@@ -140,12 +145,6 @@ CONTRACT_EXACT = frozenset({
     "pion/station-host/host_sessions/src/plugins_door.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
-    "client/core-ts/src/titles.ts",
-    "client/core-ts/src/util.ts",
-    "client/core-ts/src/whitespace.ts",
-    "client/core-ts/src/work.ts",
-    # (the TypeScript core's plugin module request, pinned beside the Pion core's)
-    "client/core-ts/src/views/plugin-module.ts",
 })
 
 
@@ -162,9 +161,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
-    (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock", "pion/plugin_sdk/pion.toml",
-      "pion/plugin_sdk/pion.lock"),
+    (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock"),
      ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
+    (("pion/plugin_sdk/pion.toml", "pion/plugin_sdk/pion.lock"),
+     ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "rules_sched", "client_core_contract", "fullstack")),
     # (the full-stack journeys: run by the sharded runner, over the UI's workspace)
     (("pion/app/scripts/ci_run_sharded_tests.py", "pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
     # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`)
@@ -181,12 +181,14 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
+    # (dynamically invoked by station/src/updates/release.ts when applying deltas from a checkout)
+    (("scripts/delta.ts",), ("client_core_contract",)),
     # The Windows host and client-core tests prune their Git caches before each save.
     (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win", "client_core_test")),
-    # (the contract's own action, what its pnpm-workspace.yaml links, and what the live contract reads beside the API)
-    ((".github/actions/setup/", "client/core-ts/pnpm-workspace.yaml", "client/core-ts/no-cssom/",
-      "client/core-ts/no-default-font/", "station/src/mesh/serve.ts",
-      "pion/station-host/host_sessions/src/scheduling_door.pion"),
+    # (the root's package.json and pnpm-lock.yaml)
+    (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
+    # (what the live contract reads beside the API)
+    (("station/src/mesh/serve.ts", "pion/station-host/host_sessions/src/scheduling_door.pion"),
      ("client_core_contract",)),
     # (the native shell the live contract links, `scripts/native.ts`'s `shell` part, made of these: native.ts reads
     # them by git whatever the checkout holds)
@@ -223,6 +225,84 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
 
 def _is_fullstack_pr_direct(p: str) -> bool:
     return p.startswith(FULLSTACK_PREFIXES)
+
+
+_HOST_PR_DIRECT_EXACT = frozenset({
+    "pion/app/scripts/check-android-java.py",
+    "pion/app/scripts/check-native-host.sh",
+    "pion/app/scripts/link-stillfail.sh",
+    "pion/app/scripts/android-pion.sh",
+    "pion/app/scripts/mac-app.sh",
+    "pion/app/scripts/win.sh",
+    "pion/app/pion.toml",
+    "pion/app/pion.lock",
+    "pion/ui/pion.toml",
+    "pion/ui/pion.lock",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "pion/base/pion.toml",
+    "pion/base/pion.lock",
+    "pion/station/pion.toml",
+    "pion/station/pion.lock",
+})
+
+
+def _is_host_pr_direct(p: str) -> bool:
+    if p in _HOST_PR_DIRECT_EXACT:
+        return True
+    if p.startswith((
+        "pion/app/android/",
+        "pion/app/native/",
+        "pion/app/packages/stillfail_host/",
+        "pion/app/packages/sffilm/",
+        "pion/app/packages/sfapp_film/",
+        "pion/ui/packages/sf_assets_data/",
+        "pion/client-core/packages/core_abi/",
+        "pion/client-core/packages/sql_native/",
+        "pion/station/packages/sqlite_ffi/",
+        ".github/actions/apt/",
+    )):
+        return True
+    if p.startswith(("pion/ui/", "pion/app/")) and "/native/" in p:
+        return True
+    if p.startswith("pion/app/scripts/"):
+        base = p.rsplit("/", 1)[-1].lower()
+        if any(tok in base for tok in ("host", "android", "link")):
+            return True
+    return False
+
+
+_CONTRACT_PR_DIRECT_EXACT = frozenset({
+    "scripts/native.ts",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "package.json",
+    "pnpm-lock.yaml",
+})
+
+
+def _is_contract_pr_direct(p: str) -> bool:
+    return (
+        p.startswith(CONTRACT_PREFIXES)
+        or p in CONTRACT_EXACT
+        or p in CORE_SHARED
+        or p in _CONTRACT_PR_DIRECT_EXACT
+        or p.startswith("pion/client-core/test/")
+        or p.startswith(APP_RECORDINGS)
+        or p.startswith((
+            "pion/client-core/packages/sync/",
+            "pion/client-core/packages/protocol/",
+            "pion/client-core/packages/core_runtime/",
+            "pion/client-core/packages/core_bus/",
+            "pion/client-core/packages/vault/",
+            "pion/base/packages/wire/",
+            "pion/base/packages/base_codec/",
+            "pion/rules/",
+            "pion/plugin_registry/",
+            "pion/plugin_sdk/",
+            ".github/actions/node/",
+        ))
+    )
 
 
 def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, event: str | None = None) -> dict[str, bool]:
@@ -307,13 +387,15 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
+            if p.startswith(RULES_SCHED_SHARED_PREFIXES):
+                out["rules_sched"] = True
             if p.startswith(APP_PLUGIN_PREFIXES):
                 out["ui_smoke"] = True
                 out["ui_suites"] = True
-        elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
-            # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
-            # no UI, host or contract depends on them; tested in pion-ui-check's steps client_core_test turns on)
-            out["client_core_test"] = True
+        elif p.startswith(SCHED_INPUTS) or p in RULES_SCHED_MANIFESTS:
+            # (the scheduler's own workspace, its example plugin, and the plugin_sdk manifests:
+            # no UI, host or contract depends on them; tested in pion-rules-sched alone)
+            out["rules_sched"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
         elif p == ".github/win-warm.py":
@@ -324,19 +406,17 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p.startswith(".github/actions/node/"):
             out["client_core_test"] = True
             out["client_core_contract"] = True
-        elif p.startswith("client/shell/src/") or p == "client/core-ts/src/hosts/bridge.ts":
-            # (the shell's ops and the TypeScript core's calls of them: pion-ui-check's three-way shell contract,
-            # `pion/client-core/test/shell-contract-parity.test.mjs`, beside net_ops.pion's own core changes above)
+        elif p.startswith("client/shell/src/"):
+            # (the shell's ops: pion-ui-check's shell contract, `pion/client-core/test/shell-contract-parity.test.mjs`,
+            # beside net_ops.pion's own core changes above)
             out["ui_check"] = True
-            if p.startswith("client/core-ts/src/"):
-                out["client_core_test"] = True
         elif p == "scripts/native.ts":
             out["client_core_contract"] = True
         elif p == "shared/ops.ts" or p.startswith("shared/shapes/"):
             # (pion-ui-check's check-structure.mjs reads the operations' contracts and the clients' runtimes there)
             out["ui_check"] = True
             out["client_core_test"] = True
-        elif p.startswith(("client/core-ts/src/", "client/i18n/", "shared/")) or p in CORE_SHARED:
+        elif p.startswith(("client/i18n/", "shared/")) or p in CORE_SHARED:
             out["client_core_test"] = True
 
         if (
@@ -354,10 +434,14 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["client_core_contract"] = True
 
     if event == "pull_request":
+        if out["host"] and not any(_is_host_pr_direct(p) for p in paths if p):
+            out["host"] = False
         if out["host_win"] and not any(_is_win_specific(p) for p in paths if p):
             out["host_win"] = False
         if out["ui_suites"] and not any(_is_ui_suites_pr_direct(p) for p in paths if p):
             out["ui_suites"] = False
+        if out["client_core_contract"] and not any(_is_contract_pr_direct(p) for p in paths if p):
+            out["client_core_contract"] = False
         if out["fullstack"] and not any(_is_fullstack_pr_direct(p) for p in paths if p):
             out["fullstack"] = False
 
@@ -380,35 +464,19 @@ REALSIZE_FULLSTACK_STEPS = (
     "Run ./.github/actions/ensure-sqlite-dev",
     "Run sffullstack (the whole stack's journeys)",
 )
-UI_CHECK_UI_STEPS = (
-    "Test the Windows jobs' read-ahead (.github/win-warm.py)",
-    "Static gates, repo access & build pinned pionc (--release, cache miss only)",
-    "Fetch Pion git dependencies & check formatting",
-    "The Pion core's app calls on a real loopback listener (kept.read, listen.*, picked.*)",
-    "Restore Pion CAS",
-    "Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds",
-)
-UI_CHECK_RULES_SCHED_STEPS = (
-    "Build pinned pionc for pion/rules and pion/sched (cache miss only)",
-    "Restore shared Zig 0.16.0 toolchain",
-    "Restore Zig arm64 sysroot cache",
-    "Restore qemu-aarch64-static cache",
-    "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",
-)
 
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
-# passed, each with the steps of it the group alone gates (pion-app-realsize and pion-ui-check run for two groups
-# each, each group its own steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
+# passed, each with the steps of it the group alone gates (pion-app-realsize runs for two groups, each group its own
+# steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
-    "ui_check": {"pion-ui-check": UI_CHECK_UI_STEPS},
+    "ui_check": {"pion-ui-check": ()},
     "ui_smoke": {"pion-app-sfapp-smoke": ()},
     "ui_suites": {
         "pion-app-sfpages": (),
         "pion-app-web-build": (),
         "pion-app-pages-test": (),
-        "pion-app-ui-motion (1/3)": (),
-        "pion-app-ui-motion (2/3)": (),
-        "pion-app-ui-motion (3/3)": (),
+        "pion-app-ui-motion (1/2)": (),
+        "pion-app-ui-motion (2/2)": (),
         "pion-app-pages-motion": (),
         "pion-app-replay-motion": (),
         "pion-app-realsize": REALSIZE_UI_STEPS,
@@ -416,14 +484,15 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "host": {"pion-app-host-build": ()},
     "host_win": {"pion-app-host-windows": (), "pion-app-host-windows-arm64": ()},
-    "client_core_test": {"pion-client-core-test": (), "pion-ui-check": UI_CHECK_RULES_SCHED_STEPS},
+    "client_core_test": {"pion-client-core-test": ()},
+    "rules_sched": {"pion-rules-sched": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
     "fullstack": {"pion-app-realsize": REALSIZE_FULLSTACK_STEPS},
 }
 
 
 def job_of(run_name: str) -> str:
-    """The workflow's job id of a run GitHub names (`pion-app-ui-motion (2/3)`: `pion-app-ui-motion`)."""
+    """The workflow's job id of a run GitHub names (`pion-app-ui-motion (2/2)`: `pion-app-ui-motion`)."""
     return run_name.split(" (", 1)[0]
 
 
@@ -540,14 +609,119 @@ _MAIN_IGNORED_GITHUB_FILES = frozenset({
     ".github/test_setup_mac_upkeep.sh",
     ".github/test_stable_plan.py",
 })
+# Existing root `scripts/*` files visible in cone-mode sparse checkouts that no pion-ui.yml downstream group reads
+# (`scripts/git-history.sh` is only read by `plan`, which runs unconditionally; `scripts/native.ts`,
+# `scripts/with-timeout.sh`, and `scripts/delta.ts` are mapped explicitly above; any new/unknown `scripts/*` fails open).
+_MAIN_IGNORED_SCRIPT_FILES = frozenset({
+    "scripts/acquire-pipeline-natives.sh",
+    "scripts/acquire-shell-station.sh",
+    "scripts/agents-paths.ts",
+    "scripts/beta-deadline-test.sh",
+    "scripts/changelog-put.sh",
+    "scripts/changelog.ts",
+    "scripts/check.sh",
+    "scripts/ci-needs.py",
+    "scripts/ci-time.ts",
+    "scripts/ci-timeouts.py",
+    "scripts/core-bundle.sh",
+    "scripts/core-slice.sh",
+    "scripts/core-station.ts",
+    "scripts/core-words.allow",
+    "scripts/crash-symbols.ts",
+    "scripts/delta-fast.c",
+    "scripts/download-artifact-test.sh",
+    "scripts/download-artifact.sh",
+    "scripts/e2e-local.sh",
+    "scripts/features-check.ts",
+    "scripts/fonts.py",
+    "scripts/front-generation.json",
+    "scripts/front-generation.ts",
+    "scripts/gate-rerun-check.hung.json",
+    "scripts/gate-rerun-check.mjs",
+    "scripts/gate-rerun-check.natives.json",
+    "scripts/gate-rerun-check.pion-cas.json",
+    "scripts/gate-rerun-check.test.mjs",
+    "scripts/gen-pion-i18n.d.mts",
+    "scripts/gen-pion-i18n.mjs",
+    "scripts/gen-usage-cache-pion.ts",
+    "scripts/git-history.sh",
+    "scripts/github-ci-wait-test.sh",
+    "scripts/i18n-words.ts",
+    "scripts/installers.ts",
+    "scripts/l4es-image-put.ts",
+    "scripts/l4es-image.sh",
+    "scripts/mac-feeds.sh",
+    "scripts/mesh-base.ts",
+    "scripts/move-cloud.ts",
+    "scripts/mq-cancel-stale.py",
+    "scripts/native-download-test.mjs",
+    "scripts/native-handoff.mjs",
+    "scripts/node-dist.sh",
+    "scripts/node-here.sh",
+    "scripts/operations.ts",
+    "scripts/option-digits.py",
+    "scripts/pion-base-sse.ts",
+    "scripts/pion-base-words.ts",
+    "scripts/pion-core-words.allow",
+    "scripts/pion-station-e2e-gate.mjs",
+    "scripts/pion-station-hygiene.mjs",
+    "scripts/pion-station-words.allow",
+    "scripts/plan-covers.ts",
+    "scripts/plan.sh",
+    "scripts/pq-identity-guard.ts",
+    "scripts/pq-release-guard.ts",
+    "scripts/pq-tls-guard.ts",
+    "scripts/pq-vault-guard.ts",
+    "scripts/promote-web.py",
+    "scripts/release-deltas.ts",
+    "scripts/release-drop.ts",
+    "scripts/release-included.test.ts",
+    "scripts/release-included.ts",
+    "scripts/release-prune.ts",
+    "scripts/release-put.sh",
+    "scripts/release-sign.ts",
+    "scripts/release-told.sh",
+    "scripts/release.sh",
+    "scripts/scale-gate.ts",
+    "scripts/set-slack-tokens.py",
+    "scripts/shapes.ts",
+    "scripts/share-looks.ts",
+    "scripts/share-stripped-tests.mjs",
+    "scripts/shared-words.allow",
+    "scripts/side.sh",
+    "scripts/sqlite-table-lock.py",
+    "scripts/stable-published.ts",
+    "scripts/station-bundle.sh",
+    "scripts/station-host-macos-cleanup.sh",
+    "scripts/station-pion-sync.ts",
+    "scripts/station-slice.sh",
+    "scripts/station-words.allow",
+    "scripts/station-words.ts",
+    "scripts/test-mq-cancel-stale.py",
+    "scripts/testflight-distribute-test.sh",
+    "scripts/testflight-distribute.sh",
+    "scripts/testflight-products-test.sh",
+    "scripts/testflight-products.sh",
+    "scripts/testflight-tests-test.sh",
+    "scripts/testflight-tests.sh",
+    "scripts/tokens.ts",
+    "scripts/tui-release.ts",
+    "scripts/undone.sh",
+    "scripts/undone_test.sh",
+    "scripts/wait-shell.sh",
+    "scripts/web-words.allow",
+    "scripts/win-feeds.sh",
+    "scripts/with-timeout-test.sh",
+})
 
 
 def _is_main_ignored(path: str) -> bool:
-    """Paths visible in cone-mode sparse checkouts (because every job checks out `.github`) that no pion-ui.yml job reads."""
+    """Paths visible in cone-mode sparse checkouts (because jobs check out `.github` or `scripts`) that no pion-ui.yml job reads."""
     return (
         bool(_MAIN_IGNORED_DOC_RE.search(path))
         or bool(_MAIN_IGNORED_WORKFLOW_RE.match(path))
         or path in _MAIN_IGNORED_GITHUB_FILES
+        or path in _MAIN_IGNORED_SCRIPT_FILES
     )
 
 
@@ -599,16 +773,33 @@ def _apply_evidence(changed: dict[str, str], evidence: dict[str, str | None]) ->
 
 
 def _gh(api: str, path: str, token: str, deadline: float) -> dict:
-    left = deadline - time.monotonic()
-    if left <= 1:
-        raise TimeoutError("planning deadline")
-    req = urllib.request.Request(api + path, headers={
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urllib.request.urlopen(req, timeout=min(15.0, left)) as r:
-        return json.load(r)
+    for attempt in range(2):
+        left = deadline - time.monotonic()
+        if left <= 1:
+            raise TimeoutError("planning deadline")
+        req = urllib.request.Request(api + path, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=min(10.0, max(1.0, left))) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if attempt == 1 or e.code not in (429, 500, 502, 503, 504):
+                raise
+            rem = deadline - time.monotonic()
+            if rem < 2.5:
+                raise
+            time.sleep(min(1.0, max(0.0, rem - 1.5)))
+        except (TimeoutError, OSError, urllib.error.URLError):
+            if attempt == 1:
+                raise
+            rem = deadline - time.monotonic()
+            if rem < 2.5:
+                raise
+            time.sleep(min(1.0, max(0.0, rem - 1.5)))
+    raise TimeoutError("planning deadline")
 
 
 def _git(*args: str) -> bytes:
@@ -616,8 +807,28 @@ def _git(*args: str) -> bytes:
 
 
 MAX_SKIP_REUSE_DEPTH = 5
-MG_RUNS_LOOKED_AT = 5
+MG_RUNS_LOOKED_AT = 16
+ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
+
+# Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
+# Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
+# these groups to seed `main` caches instead of skipping them via `merge_group` tree reuse.
+MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
+    "ui_check": frozenset({
+        "pion/ui/pion.lock",
+        "pion/app/pion.lock",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+    }),
+    "host_win": frozenset({
+        "pion/ui/pion.lock",
+        "pion/app/pion.lock",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+    }),
+}
+_ALL_CACHE_SEED_PATHS = tuple(sorted({p for ps in MAIN_CACHE_SEED_INPUTS.values() for p in ps}))
 
 SCHEDULE_WARM_GROUPS = (
     "ui_check",
@@ -626,6 +837,7 @@ SCHEDULE_WARM_GROUPS = (
     "host",
     "host_win",
     "client_core_test",
+    "rules_sched",
     "fullstack",
 )
 
@@ -644,6 +856,7 @@ SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "host": GROUP_RUNS["host"],
     "host_win": GROUP_RUNS["host_win"],
     "client_core_test": GROUP_RUNS["client_core_test"],
+    "rules_sched": GROUP_RUNS["rules_sched"],
     "fullstack": GROUP_RUNS["fullstack"],
 }
 
@@ -790,13 +1003,14 @@ def _exact_runs(group: str, jobs: list[dict]) -> bool:
 def _list_merge_group_runs(api: str, repo: str, token: str, deadline: float, log) -> list[dict]:
     try:
         listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?event=merge_group"
-                      f"&status=completed&per_page=10", token, deadline)
+                      f"&status=completed&per_page=25", token, deadline)
     except Exception as e:
         log(f"merge_group lookup skipped ({type(e).__name__}: {e})")
         return []
     cands = []
     for r in listing.get("workflow_runs") or []:
         if (r.get("event") == "merge_group" and r.get("status") == "completed"
+                and r.get("conclusion") == "success"
                 and r.get("run_attempt") == 1
                 and str(r.get("path") or "").split("@")[0] == WORKFLOW
                 and (r.get("head_repository") or {}).get("full_name") == repo
@@ -847,6 +1061,48 @@ def _make_mg_matcher(api: str, repo: str, token: str, mg_cands: list[dict], jobs
     return find_for_tree, passed_for_tree
 
 
+def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
+    """Return up to `limit` first-parent ancestors `(commit_sha, tree_sha)` behind HEAD (excluding HEAD)."""
+    try:
+        raw = _git("rev-list", "--first-parent", "--format=%H %T", "-n", str(limit + 1), "HEAD").decode(
+            "utf-8", errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        if line.startswith("commit "):
+            continue
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{40}", parts[0]) and re.fullmatch(r"[0-9a-f]{40}", parts[1]):
+            out.append((parts[0], parts[1]))
+    return out[1:limit + 1]
+
+
+def _cache_seed_dirty(paths: list[str]) -> dict[str, str]:
+    dirty: dict[str, str] = {}
+    for p in paths:
+        if not p:
+            continue
+        for g, seed_paths in MAIN_CACHE_SEED_INPUTS.items():
+            if g not in dirty and p in seed_paths:
+                dirty[g] = p
+    return dirty
+
+
+def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None:
+    """Changed cache-seed paths across the last `limit` first-parent commits, or None if history is unreadable."""
+    ancestors = _first_parent_ancestors(limit)
+    if not ancestors:
+        return None
+    oldest = ancestors[-1][0]
+    try:
+        raw = _git("diff", "--no-renames", "--name-only", "-z", oldest, "HEAD", "--", *_ALL_CACHE_SEED_PATHS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
+
+
 def main_push(workflow_path: str, log) -> dict[str, bool]:
     """Plans this push to main (the environment GitHub gives a job, git at HEAD with main's history), else all."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
@@ -877,13 +1133,16 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     find_mg_for_tree, mg_passed_for_tree = _make_mg_matcher(api, repo, token, mg_cands, jobs_of, deadline, log)
     mg_run, mg_jobs, mg_ev = find_mg_for_tree(head_tree)
     mg_passed: set[str] = set()
+    recent_seed: list[str] | None = None
     if mg_run is not None:
         log(f"merge_group tree match: run {mg_run['id']} (#{mg_run['run_number']}) at tree {head_tree[:12]}")
         mg_passed = {g for g in ALL_KEYS if mg_ev.get(g) is None and _exact_runs(g, mg_jobs)}
         if mg_passed == set(ALL_KEYS):
-            for k in ALL_KEYS:
-                log(f"{k}: skip (passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]})")
-            return {k: False for k in ALL_KEYS}
+            recent_seed = _recent_cache_seed_paths()
+            if recent_seed == []:
+                for k in ALL_KEYS:
+                    log(f"{k}: skip (passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]})")
+                return {k: False for k in ALL_KEYS}
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event=push"
                   f"&exclude_pull_requests=true&per_page=20", token, deadline)
@@ -894,8 +1153,12 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
 
     out: dict[str, bool] = {k: True for k in ALL_KEYS}
     why: dict[str, str] = {k: "no earlier run of main given its jobs" for k in ALL_KEYS}
+    valid_base = False
+    base_sha = ""
+    cache_seed_dirty: dict[str, str] = {}
     if base is not None:
         sha = str(base.get("head_sha") or "")
+        base_sha = sha
         log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
             f"{base.get('conclusion')!r}) at {sha!r}")
         valid_base = True
@@ -911,6 +1174,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
         if valid_base:
             paths = _changes(sha, "HEAD")
             log(f"{len(paths)} files changed since the baseline")
+            cache_seed_dirty = _cache_seed_dirty(paths)
             if base.get("run_attempt") != 1:
                 evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_KEYS}
             else:
@@ -931,15 +1195,64 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
                     log(f"cannot verify earlier runs ({e}), using the baseline alone")
     else:
         log("no earlier run of main given its jobs: fallback to all for groups without merge_group evidence")
+    if not valid_base:
+        if recent_seed is None:
+            recent_seed = _recent_cache_seed_paths()
+        if recent_seed:
+            cache_seed_dirty = _cache_seed_dirty(recent_seed)
 
+    head_disqualified: set[str] = set()
     if mg_run is not None:
         for k in ALL_KEYS:
             if k in mg_passed:
-                out[k] = False
-                why[k] = f"passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}"
+                if k in cache_seed_dirty:
+                    out[k] = True
+                    why[k] = (
+                        f"refresh main cache after {ascii(cache_seed_dirty[k])} changed; "
+                        f"merge_group does not save main caches"
+                    )
+                    head_disqualified.add(k)
+                else:
+                    out[k] = False
+                    why[k] = f"passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]}"
             elif not _planned_skip(k, mg_jobs):
                 out[k] = True
                 why[k] = f"merge_group run {mg_run['id']} at same tree did not pass or cleanly skip: {mg_ev.get(k)}"
+                head_disqualified.add(k)
+
+    remaining = {k for k in ALL_KEYS if out[k] and k not in head_disqualified}
+    if remaining and mg_cands and time.monotonic() < deadline:
+        stop_at_base = valid_base and base is not None and base.get("conclusion") == "success"
+        anc_changed_cache: dict[str, dict[str, str]] = {}
+        for anc_sha, anc_tree in _first_parent_ancestors(ANCESTOR_MG_DEPTH):
+            if not remaining or time.monotonic() >= deadline:
+                break
+            if stop_at_base and anc_sha == base_sha:
+                break
+            anc_passed = mg_passed_for_tree(anc_tree, remaining)
+            if not anc_passed:
+                continue
+            if anc_sha not in anc_changed_cache:
+                try:
+                    anc_changed_cache[anc_sha] = _input_changes(_changes(anc_sha, "HEAD"), sparse)
+                except (OSError, subprocess.SubprocessError):
+                    break
+            anc_changed = anc_changed_cache[anc_sha]
+            for k, passed_rid in anc_passed.items():
+                if k not in anc_changed:
+                    if k in cache_seed_dirty:
+                        why[k] = (
+                            f"refresh main cache after {ascii(cache_seed_dirty[k])} changed; "
+                            f"merge_group does not save main caches"
+                        )
+                        remaining.discard(k)
+                        continue
+                    out[k] = False
+                    why[k] = (
+                        f"passed in merge_group run {passed_rid} at ancestor {anc_sha[:8]} "
+                        f"(tree {anc_tree[:12]}), no input changed"
+                    )
+                    remaining.discard(k)
 
     for k in ALL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
@@ -1076,7 +1389,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes non-caching motion/contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
-                    help="GitHub event for tiering (pull_request defers heavy host_win/ui_suites/fullstack unless directly touched)")
+                    help="GitHub event for tiering (pull_request defers heavy host/host_win/ui_suites/client_core_contract/fullstack unless directly touched)")
     ap.add_argument("--workflow", default=WORKFLOW)
     args = ap.parse_args(argv)
 

@@ -1133,6 +1133,22 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
       read_workspace_view(sess, ws)
     }
   })
+  core.set_on_limited_me(fn() -> Unit {
+    if !sess.stopped {
+      match sess.cloud {
+        Some(cs) => cs.on_me_gate_opened()
+        None => ()
+      }
+    }
+  })
+  core.set_on_me_reconcile_needed(fn() -> Unit {
+    if !sess.stopped {
+      match sess.cloud {
+        Some(cs) => cs.trigger_me_reconcile()
+        None => ()
+      }
+    }
+  })
   core.set_on_workspace_refresh_k(fn(ws : String, done : () -> Unit) -> Unit {
     trigger_workspace_confirm_fetch(sess, ws, done=Some(done))
   })

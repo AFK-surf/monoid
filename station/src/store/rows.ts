@@ -98,6 +98,8 @@ export type SessionRow = {
   /// Epoch-ms timestamps of the most recent compactions (bounded to COMPACTION_TIMES_MAX, ascending).
   compactionTimes?: number[];
   runtimeSessionId: string | null; workspace: string; cwd: string | null;
+  /// Its context rotated to go on afresh and no conversation since (`session_read_back`): its next one reads its work back.
+  readBack?: true;
   /// Which of the station's workspaces its chat is in: null is its home workspace (sessions
   /// from before, and those made outside any workspace's request). Not the `workspace` above, its directory.
   ws: string | null;
@@ -243,6 +245,9 @@ export type ThreadRow = {
   tags?: string[];
   /// True when at least one unresolved platform file exists in `deferred_files` for this thread.
   hasDeferred?: boolean;
+  /// True while its chat is let go to the cloud archive (`cloud_evicted_at`): a device leaves it there rather than read
+  /// it back in the background. Absent when on the disk.
+  cloudEvicted?: boolean;
 };
 
 /// The name a chat's agent gave it (Store::autoTitle).
@@ -457,7 +462,10 @@ export type StoreChange =
   /// `answered`: a person's message handed to a session in a platform's thread that settled the conversational card
   /// waiting there (store/card-kinds.ts; in a still.fail chat it is settled as it is written).
   /// `proposalResolved`: entry whose inline project proposal outcome was recorded in `proposal_outcomes`.
-  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow }
+  /// `quiet`: its chat let go to the cloud archive (store.ts `cloudEvict`): what it says is unchanged, so its devices are
+  /// not told to read it again (`chat-changed`, which pulled it straight back from the archive); the station's own
+  /// indexes still hear it.
+  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow; quiet?: boolean }
   /// Letters were kept in its own log of them (schema.ts LETTERS; contiguous, in order).
   | { type: "letters"; id: number; letters: EntryRow[] }
   /// It went, with every entry it had; `ws` as its session's.
@@ -658,6 +666,7 @@ export function toSession(r: Json): SessionRow {
     ...(typeof r.compactions === "number" && r.compactions > 0 ? { compactions: r.compactions } : {}),
     ...(compactionTimes.length > 0 ? { compactionTimes } : {}),
     runtimeSessionId: r.runtime_session_id,
+    ...(r.read_back === 1 && r.runtime_session_id === null ? { readBack: true as const } : {}),
     workspace: r.workspace, cwd: r.cwd ?? null, ws: r.ws ?? null, token: r.token, running: r.running === 1, createdAt: r.created_at,
     lastActiveAt: r.last_active_at, archivedAt: r.archived_at, archivedBy: r.archived_by, shownAt: r.shown_at,
     ...(typeof r.came_from === "string" && r.came_from !== "" ? { from: r.came_from } : {}),
@@ -789,6 +798,7 @@ export function toThread(r: Json): ThreadRow {
     ...(r.project_locked === 1 ? { projectLocked: true } : {}),
     ...(tags !== undefined ? { tags } : {}),
     ...(r.has_deferred === 1 ? { hasDeferred: true } : {}),
+    ...(r.cloud_evicted_at != null ? { cloudEvicted: true } : {}),
   };
 }
 

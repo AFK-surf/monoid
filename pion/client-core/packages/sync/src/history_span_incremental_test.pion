@@ -10,7 +10,7 @@ import "wire"
 
 let HSI_STATIONS : Int = 30
 let HSI_THREADS : Int = 64
-let HSI_LAST_SQL : String = "SELECT k.value, COALESCE(t.last, 0) FROM json_each"
+let HSI_LAST_SQL : String = "SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json"
 
 fn hsi_st(i : Int) -> String {
   if i == 0 { DL_ST } else { "01ARZ3NDEKTSV4RRFFQ69G5FAV/s" + i.to_string() }

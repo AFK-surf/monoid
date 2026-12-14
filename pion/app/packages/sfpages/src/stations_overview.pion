@@ -859,6 +859,54 @@ struct SoCrossGroup {
 }
 
 ///|
+/// A block of another workspace's card (so_pieces's): the workspace's name and owners, and the machine of this one's
+/// there it shows (none: the card's head).
+#derive(Eq)
+struct SoCrossPart {
+  name : String
+  owners : String
+  row : Option[SoCrossRow]
+}
+
+///|
+/// What a block of another workspace's card shows while its key is not yet read: nothing.
+fn so_cross_part_none() -> SoCrossPart {
+  SoCrossPart::{ name: "", owners: "", row: Option::None }
+}
+
+///|
+/// A machine of another workspace's card while its block's key is not yet read: nothing.
+fn so_cross_row_none() -> SoCrossRow {
+  SoCrossRow::{ key: "", address: "", name: "", emoji: "", icon: "", rig: false, home: false }
+}
+
+///|
+/// A machine on the board while its block's key is not yet read: nothing up, nothing said.
+fn so_board_row_none() -> SoBoardRow {
+  SoBoardRow::{ order: 0, address: "", name: "", emoji: "", icon: "", rig: false, chats: 0, jobs: 0, queued: 0, svc: 0, cpu: Option::None, mem: Option::None, disk: Option::None }
+}
+
+///|
+/// A card's blocks of the page's list (`keyed`: each block's key and what it shows, in order), each the piece of the
+/// card it is (card_piece_of): its first the card's top, its last its foot, one alone the whole card; a key met again
+/// left out, as a list keeps the first of a key.
+fn so_pieces[T](keyed : Array[(String, T)]) -> Array[(String, sf::CardPiece, T)] {
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let kept : Array[(String, T)] = []
+  for x in keyed {
+    if !seen.contains(x.0) {
+      seen.set(x.0, true)
+      kept.push(x)
+    }
+  }
+  let out : Array[(String, sf::CardPiece, T)] = []
+  for i, x in kept {
+    out.push((x.0, sf::card_piece_of(i, kept.length()), x.1))
+  }
+  out
+}
+
+///|
 /// The other workspaces this one's machines are in, as the workspace's `station_memberships` says them (the cloud's: a
 /// name, whether it is the machine's home, whether it is this one, its owners; no id, mode or alias): one group a name
 /// and owners together (never taken as one workspace where another's owners make another), as first met; this one
@@ -1062,6 +1110,32 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   // (sorted as the tables are, by a head pressed: 对话 / 任务 the most first as it opens, pressed again the least)
   let board_sort : signals::Signal[Option[sf::TableSort]] = signals::signal(Some(sf::TableSort::{ col: "work", dir: sf::SortDir::Desc }), same=fn(a, b) { a == b })
   let board_rows = signals::computed(fn(_) { so_board_sorted(board.get().0, board_sort.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (the board's card cut into the page's blocks, a piece each: its heads where a machine is up, each machine up, who
+  // is down, every job; one alone a whole card where it holds none of them. Each made only as it comes into view, a
+  // machine's row by its own value alone, its block given to another machine's as one goes and another comes)
+  let board_parts = signals::computed(fn(_) {
+    let rows = board_rows.get()
+    let keyed : Array[(String, Option[SoBoardRow])] = []
+    if !rows.is_empty() {
+      keyed.push(("b_head", Option::None))
+    }
+    for r in rows {
+      keyed.push(("b/" + r.address, Some(r)))
+    }
+    if !board.get().1.is_empty() {
+      keyed.push(("b_down", Option::None))
+    }
+    if jobs.get().said {
+      keyed.push(("b_jobs", Option::None))
+    }
+    if keyed.is_empty() {
+      keyed.push(("b_none", Option::None))
+    }
+    so_pieces(keyed)
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let board_by = v.keyed_by(fn() { board_parts.get() }, fn(p) { p.0 }, same=fn(a, b) { a == b })
+  // (the most any machine up has at work: what each one's bar of its work is a share of)
+  let board_most = signals::computed(fn(_) { collections::arr_fold(board_rows.get(), 0, fn(m, r) { collections::cmp_maximum(m, so_board_work_n(r)) }) }, loc="src/sfpages/stations_overview.pion@stillfail")
   // (the workload's three charts (`usageWorkload`, usage_node's), the page's own days, moment scrubbed to and station:
   // read once the page is up, never waited for; what it said last kept while another span is asked, so the card stays,
   // but only for the workspace it was said of: the wide frame keeps this page as another workspace comes into view, and
@@ -1153,6 +1227,22 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       }
     })
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (each other workspace's card cut into the page's blocks as the board's is: its name and owners at its head, then
+  // each of this one's machines there; and a member's machines from elsewhere one a piece of their card)
+  let cross_parts = signals::computed(fn(_) {
+    let out : Array[(String, sf::CardPiece, SoCrossPart)] = []
+    for g in cross.get() {
+      let keyed : Array[(String, SoCrossPart)] = [("x/" + g.key, SoCrossPart::{ name: g.name, owners: g.owners, row: Option::None })]
+      for r in g.rows {
+        keyed.push(("xr/" + g.key + "\u{1}" + r.key, SoCrossPart::{ name: g.name, owners: g.owners, row: Some(r) }))
+      }
+      out.extend(so_pieces(keyed))
+    }
+    out
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let cross_by = v.keyed_by(fn() { cross_parts.get() }, fn(p) { p.0 }, same=fn(a, b) { a == b })
+  let joined_parts = signals::computed(fn(_) { so_pieces(collections::arr_map(joined_rows.get(), fn(x) { ("j/" + x.0, x) })) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let joined_by = v.keyed_by(fn() { joined_parts.get() }, fn(p) { p.0 }, same=fn(a, b) { a == b })
   let open = fn(address : String) {
     match open_station {
       Some(f) => f(address)
@@ -1245,7 +1335,9 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
           out.push("wl")
         }
         out.push("board_h")
-        out.push("board")
+        for p in board_parts.get() {
+          out.push(p.0)
+        }
         let attn = attention.get()
         if !attn.is_empty() {
           out.push("attn_h")
@@ -1256,8 +1348,8 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
         if manager() {
           if memberships_said() {
             out.push("cross_h")
-            for g in cross.get() {
-              out.push("x/" + g.key)
+            for p in cross_parts.get() {
+              out.push(p.0)
             }
             // (no line that none is this one's alone where every one is shared)
             let total = ms.length()
@@ -1270,9 +1362,12 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
             out.push("cross_unavail")
           }
         } else {
-          if !joined_rows.get().is_empty() {
+          let joined = joined_parts.get()
+          if !joined.is_empty() {
             out.push("joined_h")
-            out.push("joined")
+            for p in joined {
+              out.push(p.0)
+            }
           }
           out.push("member_note")
         }
@@ -1282,7 +1377,43 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       }
     }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
-  sf::page_node(v, fn() { sf::t("web-pages.stations.overview.title") }, fn() { blocks.get() }, fn(b, key) {
+  // (the blocks of a machine's row, the board's or another workspace's or one from elsewhere, made by their kind (a
+  // rig's apart from a full station's, as its mark is), each given to another of its kind as it comes into view and
+  // one goes: no row made anew for each machine the page scrolls past)
+  let row_kind = fn(k : String) -> Option[Int] {
+    if k.starts_with("b/") {
+      match signals::untracked(fn() { board_by.get(k) }) {
+        Some((_, _, Some(r))) if r.rig => Some(1)
+        _ => Some(0)
+      }
+    } else if k.starts_with("xr/") {
+      match signals::untracked(fn() { cross_by.get(k) }) {
+        Some((_, _, p)) if (match p.row { Some(r) => r.rig, Option::None => false }) => Some(3)
+        _ => Some(2)
+      }
+    } else if k.starts_with("j/") {
+      Some(4)
+    } else {
+      Option::None
+    }
+  }
+  let row_block = fn(b : view::View, kind : Int, key : () -> String) {
+    match kind {
+      0 | 1 => {
+        let (piece, row) = so_part_of(board_by, key, Option::None)
+        so_board_row_node(b, piece, fn() { row().unwrap_or(so_board_row_none()) }, kind == 1, fn() { board_most.get() }, open)
+      }
+      2 | 3 => {
+        let (piece, part) = so_part_of(cross_by, key, so_cross_part_none())
+        so_cross_row_node(b, core, piece, part, kind == 3, manager, open)
+      }
+      _ => {
+        let (piece, row) = so_part_of(joined_by, key, ("", "", "", "", ""))
+        so_joined_row_node(b, piece, row, open)
+      }
+    }
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.stations.overview.title") }, fn() { blocks.get() }, reused=row_kind, make_reused=row_block, fn(b, key) {
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) {
@@ -1311,12 +1442,20 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       "wl_h" => sf::section_heading_node(b, fn() { sf::t("web-pages.stations.overview.wlTitle") }, loc="src/sfpages/stations_overview.pion@stillfail")
       "wl" => so_workload_node(b, fn() { workload.get() }, wl_days, wl_scrub, wl_station, open_usage_page)
       "board_h" => so_counted_heading_node(b, fn() { sf::t("web-pages.stations.overview.boardTitle") }, fn() { sf::t("web-pages.stations.overview.boardOnline", args=[("n", board.get().0.length().to_string())]) })
-      "board" => so_board_node(b, fn() { board_rows.get() }, fn() { board.get().1 }, fn() { jobs.get() }, board_sort, open, open_all_jobs)
+      "b_head" | "b_down" | "b_jobs" | "b_none" => {
+        let (piece, _) = so_part_of(board_by, fn() { key }, Option::None)
+        match key {
+          "b_head" => so_board_head_node(b, piece, board_sort)
+          "b_down" => so_board_down_node(b, piece, fn() { board.get().1 })
+          "b_jobs" => so_board_jobs_node(b, piece, fn() { jobs.get() }, open_all_jobs)
+          _ => so_card_piece_node(b, piece, fn(_) { () })
+        }
+      }
       "cross_h" =>
       so_counted_heading_node(b, fn() { sf::t("web-pages.stations.overview.crossTitle") }, fn() { if memberships_said() { sf::t("web-pages.stations.overview.crossCount", args=[("n", shared_n.get().to_string())]) } else { "" } })
       k if k.starts_with("x/") => {
-        let gk = utf16::exact_view(k, start=2)
-        so_cross_group_node(b, core, fn() { collections::arr_iter(cross.get()).find_first(fn(g) { g.key == gk }) }, manager, open)
+        let (piece, part) = so_part_of(cross_by, fn() { k }, so_cross_part_none())
+        so_cross_head_node(b, piece, part)
       }
       "cross_rest" =>
       so_section_end_node(b, fn(e) {
@@ -1333,24 +1472,16 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       "cross_unavail" => so_section_end_node(b, fn(n) { sf::page_note_node(n, fn() { cross_unavail.get() }, loc="src/sfpages/stations_overview.pion@stillfail") })
       "joined_h" =>
       sf::section_heading_node(b, fn() { sf::t("web-pages.stations.joinedElsewhere") }, loc="src/sfpages/stations_overview.pion@stillfail")
-      "joined" =>
-      sf::group_node(b, fn(g) {
-        g.each(fn() { joined_rows.get() }, fn(x) { x.0 }, fn(row, x) {
-          let item = fn() { x.get() }
-          sf::row_box_node(row, fn() { item().1 }, press=fn() { open(signals::untracked(item).0) }, fn(r) {
-            r.lead(fn(l) { so_machine_mark_node(l, fn() { item().3 }, fn() { item().4 }, false) }, icon_line=true)
-            r.title(cut=true)
-            r.value(fn() { item().2 }, cut=true)
-            r.chevron()
-          }, loc="src/sfpages/stations_overview.pion@stillfail")
-        }, loc="src/sfpages/stations_overview.pion@stillfail")
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
       "member_note" =>
       so_section_end_node(b, fn(n) { sf::page_note_node(n, fn() { sf::t("web-pages.stations.overview.noManagerNote") }, loc="src/sfpages/stations_overview.pion@stillfail") })
       "fleet_h" =>
       sf::section_heading_node(b, fn() { sf::t("web-pages.stations.overview.fleetTitle") }, loc="src/sfpages/stations_overview.pion@stillfail")
       "fleet" => so_fleet_node(b, fn() { fleet.get() }, fn() { offered.get() }, open_policy)
-      _ => ()
+      k =>
+      match row_kind(k) {
+        Some(kind) => row_block(b, kind, fn() { k })
+        Option::None => ()
+      }
     }
   }, lead=fn() { sf::t("web-pages.stations.overview.lead") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=actions)
 }
@@ -1712,22 +1843,16 @@ fn so_level_ink(level : Int) -> Int64 {
 }
 
 ///|
-/// A bar 4 high across its room: a faint groove, over it `segs` (each a share of the whole, 0 to 1, and its ink) one
-/// after another from its start, the ends round.
-fn so_bar_node(parent : view::View, segs : () -> Array[(Double, Int64)]) -> Unit {
-  parent.box(fn(holder) {
-    holder.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-    holder.by_room(fn(col, room) {
-      col.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-      col.box(fn(bar) {
-        bar
-        .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
-        .height(.Is(Some(so_bar_h)), loc="src/sfpages/stations_overview.pion@stillfail")
-        .rects(.By(fn() { so_bar_rects(segs(), room.width(), sf::alpha(sf::theme().p.text, 0.08)) }), loc="src/sfpages/stations_overview.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/stations_overview.pion@stillfail")
+/// A bar 4 high across its room, `w` wide (what its column is: said by whoever lays it out, never measured here): a
+/// faint groove, over it `segs` (each a share of the whole, 0 to 1, and its ink) one after another from its start, the
+/// ends round.
+fn so_bar_node(parent : view::View, w : () -> Double, segs : () -> Array[(Double, Int64)]) -> Unit {
+  parent.box(fn(bar) {
+    bar
+    .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+    .height(.Is(Some(so_bar_h)), loc="src/sfpages/stations_overview.pion@stillfail")
+    .rects(.By(fn() { so_bar_rects(segs(), w(), sf::alpha(sf::theme().p.text, 0.08)) }), loc="src/sfpages/stations_overview.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/stations_overview.pion@stillfail")
   |> ignore
@@ -1857,188 +1982,194 @@ fn so_board_name_node(line : view::View, m : () -> SoBoardRow, rig : Bool) -> Un
 }
 
 ///|
-/// The tasks and resources board, a card: every machine up a row (pressed, its page), wide a table (its heads the
-/// tables' sort buttons, `sort`: 机器, 对话 / 任务, CPU, 内存, 磁盘; each row its mark and name, its work and the work's bar, then each meter's figure
-/// over its bar), narrow two lines a machine under one line of heads (对话 / 任务, CPU, 内存, 磁盘; its name and work; under it its
-/// three meters side by side); then the
-/// machines not up by name, and every job (pressed, 后台任务).
-fn so_board_node(b : view::View, rows : () -> Array[SoBoardRow], down : () -> Array[String], jobs : () -> SoJobs, sort : signals::Signal[Option[sf::TableSort]], open : (String) -> Unit, open_jobs : () -> Unit) -> Unit {
-  let most = fn() { collections::arr_fold(rows(), 0, fn(m, r) { collections::cmp_maximum(m, so_board_work_n(r)) }) }
-  so_card_node(b, foot=so_section_foot, fn(card) {
+/// A piece of one of the page's own cards (so_card_node's, the board's), the block `parent` of the page's list it is
+/// cut into, as `piece` says it is now, `body` made on it: the card's sides, ground and corner (as so_card_box_node
+/// draws them, `corner_inset` in from its sides), its room over what it holds and its top corners only where it is the
+/// card's top, its room under and its foot corners and the section's room under the card only where it is its foot;
+/// in Comma's look the card's half-point line round all of it; each piece showing its own part of the one card
+/// (so_piece_skin_node), nothing cut to the piece but where pieces meet, as nothing is cut to the card whole.
+/// Laid out one under another (a page's blocks, on whole pixels) they are the card so_card_node draws whole, a block
+/// of it made only as it comes into view.
+fn so_card_piece_node(parent : view::View, piece : () -> sf::CardPiece, body : (view::View) -> Unit) -> Unit {
+  let pad = sf::corner_inset
+  let top = fn() { (match piece() { .CardWhole | .CardTop => true, _ => false }) }
+  let foot = fn() { (match piece() { .CardWhole | .CardFoot => true, _ => false }) }
+  // (a piece that comes to be another as rows come or go round it changes height for that change's cause, on its way,
+  // as card_piece_node's do: View::resizes)
+  let resizes = fn(v : view::View) { v.reacts(piece, fn(_) { v.resizes(loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, at_start=false) }
+  parent.box(fn(room) {
+    room.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    room.box(fn(card) {
+      let comma_made = sf::comma_look_now()
+      card
+      .grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+      .padding(.Is((pad, 0.0, pad, 0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+      .corners(.By(fn() {
+        let r = so_card_corner()
+        let t = if top() { r } else { 0.0 }
+        let f = if foot() { r } else { 0.0 }
+        Some((t, t, f, f))
+      }), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+      so_piece_skin_node(card, top, foot, comma_made)
+      sf::corner_card_node(card, so_card_corner, inset=fn() { pad })
+      card.box(fn(k) {
+        k.padding(.By(fn() { (0.0, if top() { pad } else { 0.0 }, 0.0, if foot() { pad } else { 0.0 }) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        // (told as the piece it is changes, whichever of its rooms that moves: where its room over it changes, what
+        // it holds keeps to its foot on that way, as card_piece_node's does)
+        let was = signals::ref_new(signals::untracked(piece))
+        k.reacts(piece, fn(p) {
+          let topped = ((match p { .CardWhole | .CardTop => true, _ => false })) != ((match was.v { .CardWhole | .CardTop => true, _ => false }))
+          was.v = p
+          k.resizes(foot=topped, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        }, at_start=false)
+        body(k)
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    // (the section's room under the card, under its foot alone)
+    room.box(fn(e) {
+      e.height(.By(fn() { Some(if foot() { so_section_foot } else { 0.0 }) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      resizes(e)
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What a card of the page's own cut into pieces (so_card_piece_node's) is drawn as, under what `card` (a piece) holds:
+/// the card whole's ground and corners (so_card_box_node's, `comma_made` its look as it was made), in Comma's look its
+/// half-point line round it, drawn as one card reaching past the piece's top where it is not the card's top and past
+/// its foot where it is not its foot, cut to the piece there alone (where pieces meet): each piece shows its own part
+/// of the one card, its corners and line drawn as the card whole's are (a piece no taller than its corners would draw
+/// them squeezed), nothing cut round the card's own edges.
+fn so_piece_skin_node(card : view::View, top : () -> Bool, foot : () -> Bool, comma_made : Bool) -> Unit {
+  // (how far past the card's edges what it draws may reach: its line's width and its edges' soft pixels)
+  let out = 2.0
+  card.box(fn(cut) {
+    cut
+    .over_at(.By(fn() { (Some(-out), Some(if top() { -out } else { 0.0 }), Some(-out), Some(if foot() { -out } else { 0.0 })) }), loc="src/sfpages/stations_overview.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    cut.box(fn(skin) {
+      skin
+      .over_at(.By(fn() {
+        // (past a piece's end by twice its corner and more: never a card shorter than its corners)
+        let past = 2.0 * so_card_corner() + 1.0
+        (Some(out), Some(if top() { out } else { -past }), Some(out), Some(if foot() { out } else { -past }))
+      }), loc="src/sfpages/stations_overview.pion@stillfail")
+      .radius(.By(so_card_corner), loc="src/sfpages/stations_overview.pion@stillfail")
+      .ground(.By(fn() { if comma_made && sf::comma_look() { sf::theme().p.raised } else { ui::tree_theme().color(.Card) } }), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+      if comma_made {
+        // (as group_node's card in Comma's look: a surface's half-point line, no shadow)
+        skin.edge(.By(fn() { if sf::comma_look() { (sf::comma_surface_edge_w, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The hairlines a narrow list card (group_node's) draws between its rows in Comma's look (across all of it, in the
+/// middle of where two meet), drawn by the rows' pieces of it (card_piece_node's, `piece` the one `held` is on, clipping
+/// it): half of one over a piece that is not the card's top, half of one under a piece that is not its foot, so that
+/// laid out one under another they are group_node's lines.
+fn so_piece_rules_node(held : view::View, piece : () -> sf::CardPiece) -> Unit {
+  // (none on a card drawn as Comma's flush one: card_piece_node draws its own between its rows there)
+  if !(sf::look_node(held) is .Narrow) || !sf::comma_look_now() || sf::list_row_flush(held) {
+    return
+  }
+  let half = sf::rule_w / 2.0
+  // (out past the card's sides: the card cuts it to them)
+  let out = -2.0 * sf::card_pad
+  let ink = fn(shown : Bool) { if shown && sf::comma_look() { sf::rule_color() } else { 0L } }
+  held.box(fn(over) {
+    over.over_at(.Is((Some(out), Some(-half), Some(out), Option::None)), loc="src/sfpages/stations_overview.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/stations_overview.pion@stillfail").ground(.By(fn() { ink((match piece() { .CardBetween | .CardFoot => true, _ => false })) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+  held.box(fn(under) {
+    under.over_at(.Is((Some(out), Option::None, Some(out), Some(-half))), loc="src/sfpages/stations_overview.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/stations_overview.pion@stillfail").ground(.By(fn() { ink((match piece() { .CardTop | .CardBetween => true, _ => false })) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A piece of the page's list cut out of a card (so_pieces's) as it is now, by the key of the block it is in (`key`:
+/// another as its block is given to another machine): which piece of its card it is and what it shows, each read
+/// apart (a row's words told only as its own value changes, not as another's row comes under it); what it was last
+/// kept while its key is gone, as its block goes.
+fn so_part_of[T : Eq](parts : signals::KeyedList[String, (String, sf::CardPiece, T)], key : () -> String, none : T) -> (() -> sf::CardPiece, () -> T) {
+  let last : signals::Ref[(sf::CardPiece, T)] = signals::ref_new((sf::CardPiece::CardWhole, none))
+  let now = signals::computed(fn(_) {
+    match parts.get(key()) {
+      Some(p) => last.v = (p.1, p.2)
+      Option::None => ()
+    }
+    last.v
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let piece = signals::computed(fn(_) { now.get().0 }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let value = signals::computed(fn(_) { now.get().1 }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  (fn() { piece.get() }, fn() { value.get() })
+}
+
+///|
+/// The board's heads, its card's top (so_card_piece_node's): the tables' sort buttons over a hairline, each pressed
+/// sorts by it and pressed again the other way (`sort`): wide (where the card's room takes its columns side by side,
+/// so_board_wide_need) one over each column (机器, 对话 / 任务, CPU, 内存, 磁盘), narrow the four its rows say on one
+/// line, wrapped where it must be.
+fn so_board_head_node(b : view::View, piece : () -> sf::CardPiece, sort : signals::Signal[Option[sf::TableSort]]) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
     card.by_room(fn(inner, room) {
       inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-      inner.pick(fn() { room.width() >= so_board_wide_need() }, at_once=true, fn(at, wide) {
-        at.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-        // (its heads, the tables' (sf::sort_head_button_node over a hairline), each pressed sorts by it and pressed again
-        // the other way: wide, one over each column; narrow, the four its rows say on one line, wrapped where it must be;
-        // only over a machine up, none up nothing under them to head)
-        at.show(fn() { !rows().is_empty() }, fn(top) {
-          top.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          let head_of = fn(parent : view::View, key : String, word : String) {
-            sf::sort_head_button_node(parent, fn() { sf::t(word) }, key, fn() { sort.get() }, fn(k) { sf::toggle_table_sort(sort, k, default_dir=if k == "name" { sf::SortDir::Asc } else { sf::SortDir::Desc }, allow_clear=false) }, align=.Start, loc="src/sfpages/stations_overview.pion@stillfail")
+      inner.pick(fn() { room.width() >= so_board_wide_need() }, at_once=true, fn(top, wide) {
+        top.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        let head_of = fn(parent : view::View, key : String, word : String) {
+          sf::sort_head_button_node(parent, fn() { sf::t(word) }, key, fn() { sort.get() }, fn(k) { sf::toggle_table_sort(sort, k, default_dir=if k == "name" { sf::SortDir::Asc } else { sf::SortDir::Desc }, allow_clear=false) }, align=.Start, loc="src/sfpages/stations_overview.pion@stillfail")
+          |> ignore
+        }
+        top.box(fn(head) {
+          if wide {
+            so_board_line(head)
+            head.box(fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(so_board_name_min)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "name", "web-pages.stations.overview.boardMachine")
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
             |> ignore
+            so_board_col(head, so_board_work_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "work", "web-pages.stations.overview.boardWork")
+            })
+            so_board_col(head, so_board_cpu_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "cpu", "web-pages.stations.overview.resCpu")
+            })
+            so_board_col(head, so_board_room_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "mem", "web-pages.stations.overview.resMemory")
+            })
+            so_board_col(head, so_board_room_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "disk", "web-pages.stations.overview.resDisk")
+            })
+            head.box(fn(c) { c.width(.Is(Some(so_board_chevron_w)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          } else {
+            head.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").padding(.Is((so_board_px + 6.0, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            head_of(head, "work", "web-pages.stations.overview.boardWork")
+            head_of(head, "cpu", "web-pages.stations.overview.resCpu")
+            head_of(head, "mem", "web-pages.stations.overview.resMemory")
+            head_of(head, "disk", "web-pages.stations.overview.resDisk")
           }
-          top.box(fn(head) {
-            if wide {
-              so_board_line(head)
-              head.box(fn(c) {
-                c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(so_board_name_min)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                head_of(c, "name", "web-pages.stations.overview.boardMachine")
-              }, loc="src/sfpages/stations_overview.pion@stillfail")
-              |> ignore
-              so_board_col(head, so_board_work_w, fn(c) {
-                c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                head_of(c, "work", "web-pages.stations.overview.boardWork")
-              })
-              so_board_col(head, so_board_cpu_w, fn(c) {
-                c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                head_of(c, "cpu", "web-pages.stations.overview.resCpu")
-              })
-              so_board_col(head, so_board_room_w, fn(c) {
-                c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                head_of(c, "mem", "web-pages.stations.overview.resMemory")
-              })
-              so_board_col(head, so_board_room_w, fn(c) {
-                c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                head_of(c, "disk", "web-pages.stations.overview.resDisk")
-              })
-              head.box(fn(c) { c.width(.Is(Some(so_board_chevron_w)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            } else {
-              head.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").padding(.Is((so_board_px + 6.0, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-              head_of(head, "work", "web-pages.stations.overview.boardWork")
-              head_of(head, "cpu", "web-pages.stations.overview.resCpu")
-              head_of(head, "mem", "web-pages.stations.overview.resMemory")
-              head_of(head, "disk", "web-pages.stations.overview.resDisk")
-            }
-          }, loc="src/sfpages/stations_overview.pion@stillfail")
-          |> ignore
-          top.box(fn(div) {
-            div.padding(.Is((so_board_px, 0.0, so_board_px, 4.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            div.box(fn(ln) { sf::style_node(ln, fn() { sf::rule_line }, loc="src/sfpages/stations_overview.pion@stillfail") }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          }, loc="src/sfpages/stations_overview.pion@stillfail")
-          |> ignore
         }, loc="src/sfpages/stations_overview.pion@stillfail")
         |> ignore
-        at.each(rows, fn(x) { x.address }, fn(slot, x) {
-          let m = fn() { x.get() }
-          let rig = signals::untracked(fn() { m().rig })
-          slot.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          sf::action_box_node(slot, fn() { m().name + " " + so_board_work(m()) + " " + so_board_said(m()) }, fn(_) { open(signals::untracked(m).address) }, fn(row) {
-            row.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            sf::concentric_radius_node(row, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
-            sf::hover_ground_node(row)
-            if wide {
-              so_board_line(row)
-              so_board_name_node(row, m, rig)
-              so_board_col(row, so_board_work_w, fn(c) {
-                sf::words_node(c, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                so_bar_node(c, fn() { so_work_segs(m(), most()) })
-              })
-              // (its meters in their columns; a machine that says none, 未上报资源 once across the three, never three dashes)
-              row.pick(fn() { m().cpu is Some(_) || m().mem is Some(_) || m().disk is Some(_) }, at_once=true, fn(meters, said) {
-                meters.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(so_board_gap), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                if said {
-                  for kind in [0, 1, 2] {
-                    let g = fn() {
-                      match kind {
-                        0 => m().cpu
-                        1 => m().mem
-                        _ => m().disk
-                      }
-                    }
-                    so_board_col(meters, if kind == 0 { so_board_cpu_w } else { so_board_room_w }, fn(c) {
-                      sf::words_node(c, fn() { so_gauge_said(g(), kind) }, fn() { so_gauge_look(g()) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                      so_bar_node(c, fn() { so_gauge_segs(g()) })
-                    })
-                  }
-                } else {
-                  meters.box(fn(c) {
-                    c.width(.By(fn() { Some((so_board_cpu_w + 2.0 * so_board_room_w) * so_board_scale() + 2.0 * so_board_gap) }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                    sf::words_node(c, fn() { sf::t("web-pages.stations.overview.boardUnsaid") }, fn() { so_board_fig_muted }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                  }, loc="src/sfpages/stations_overview.pion@stillfail")
-                  |> ignore
-                }
-              }, loc="src/sfpages/stations_overview.pion@stillfail")
-              row.box(fn(c) {
-                c.width(.Is(Some(so_board_chevron_w)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail").row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                sf::icon_node(c, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-              }, loc="src/sfpages/stations_overview.pion@stillfail")
-              |> ignore
-            } else {
-              row.padding(.Is((so_board_px, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-              row.box(fn(top) {
-                top.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                // (its name and its work on one line where they fit, its work under its name where not: neither cut)
-                top.box(fn(lead) {
-                  lead.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                  so_board_name_node(lead, m, rig)
-                  sf::words_node(lead, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                }, loc="src/sfpages/stations_overview.pion@stillfail")
-                |> ignore
-                sf::icon_node(top, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-              }, loc="src/sfpages/stations_overview.pion@stillfail")
-              |> ignore
-              row.pick(fn() { m().cpu is Some(_) || m().mem is Some(_) || m().disk is Some(_) }, at_once=true, fn(under, said) {
-                if said {
-                  under.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                  for kind in [0, 1, 2] {
-                    let g = fn() {
-                      match kind {
-                        0 => m().cpu
-                        1 => m().mem
-                        _ => m().disk
-                      }
-                    }
-                    under.box(fn(c) {
-                      c.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                      sf::words_node(c, fn() { so_kind_word(kind) + " " + collections::opt_map(g(), fn(x) { x.fig }).unwrap_or("—") }, fn() { so_gauge_look(g()) }, loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                      so_bar_node(c, fn() { so_gauge_segs(g()) })
-                    }, loc="src/sfpages/stations_overview.pion@stillfail")
-                    |> ignore
-                  }
-                } else {
-                  sf::words_node(under, fn() { sf::t("web-pages.stations.overview.boardUnsaid") }, fn() { so_board_fig_muted }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-                }
-              }, loc="src/sfpages/stations_overview.pion@stillfail")
-            }
-          }, loc="src/sfpages/stations_overview.pion@stillfail")
-          .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
-          |> ignore
+        top.box(fn(div) {
+          div.padding(.Is((so_board_px, 0.0, so_board_px, 4.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          div.box(fn(ln) { sf::style_node(ln, fn() { sf::rule_line }, loc="src/sfpages/stations_overview.pion@stillfail") }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
         }, loc="src/sfpages/stations_overview.pion@stillfail")
-        at.show(fn() { !down().is_empty() }, fn(d) {
-          d.padding(.Is((so_board_px, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          sf::words_node(d, fn() {
-            let all = down()
-            sf::t("web-pages.stations.overview.boardDown", args=[("n", all.length().to_string()), ("names", settings::join(all, sf::t("web-pages.stations.overview.listSep")))])
-          }, fn() { so_board_note }, loc="src/sfpages/stations_overview.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/stations_overview.pion@stillfail")
-        at.show(fn() { jobs().said }, fn(slot) {
-          slot.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          sf::action_box_node(slot, fn() { sf::t("web-pages.stations.overview.kpiJobs") + " " + so_jobs_said(jobs()) }, fn(_) { open_jobs() }, fn(row) {
-            so_board_line(row)
-            // (as tall as its corner, concentric with the card's, is round: never a capsule cut to its height)
-            row.min_height(.Is(Some(so_board_row_min_h)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            sf::concentric_radius_node(row, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
-            sf::hover_ground_node(row)
-            row.box(fn(l) {
-              l.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-              sf::icon_node(l, "terminal", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            }, loc="src/sfpages/stations_overview.pion@stillfail")
-            |> ignore
-            // (its name over what runs, as a machine's row has its meters under it: at 320 and in large type the counts
-            // wrap under 后台任务, never squeezed into what its name leaves of the line)
-            row.box(fn(c) {
-              c.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-              sf::words_node(c, fn() { sf::t("web-pages.stations.overview.kpiJobs") }, fn() { so_board_name }, loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-              sf::words_node(c, fn() { so_jobs_said(jobs()) }, fn() { so_board_note }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            }, loc="src/sfpages/stations_overview.pion@stillfail")
-            |> ignore
-            sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          }, loc="src/sfpages/stations_overview.pion@stillfail")
-          .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
       }, loc="src/sfpages/stations_overview.pion@stillfail")
     }, loc="src/sfpages/stations_overview.pion@stillfail")
     |> ignore
@@ -2046,44 +2177,222 @@ fn so_board_node(b : view::View, rows : () -> Array[SoBoardRow], down : () -> Ar
 }
 
 ///|
-/// Another workspace this one's machines are in, as a card: its name and owners at its head, then each machine of this
-/// one's there (its mark, its name here, its name there in a tag where that differs, `主 workspace` under it where
-/// it is its home), each opening its page.
-fn so_cross_group_node(b : view::View, core : settings::Core, g : () -> Option[SoCrossGroup], manager : () -> Bool, open : (String) -> Unit) -> Unit {
-  let name = fn() { collections::opt_map(g(), fn(x) { x.name }).unwrap_or("") }
-  let owners = fn() { collections::opt_map(g(), fn(x) { x.owners }).unwrap_or("") }
-  sf::group_node(b, fn(gr) {
-    sf::row_box_node(gr, name, fn(r) {
+/// A machine up on the board (`m`, as its block's key says it now; `rig` a rig's, as every machine its block is given
+/// to is), a piece of its card (pressed, its page): wide a table's row (its mark and name, its work and the work's bar
+/// as a share of `most`, then each meter's figure over its bar), narrow two lines (its name and work; under it its
+/// three meters side by side). Every bar as wide as its column is laid out: wide the column's width, narrow a third of
+/// the row's room less its gaps, the row's room as the card gives it (one View::by_room a row, never one a bar).
+fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBoardRow, rig : Bool, most : () -> Int, open : (String) -> Unit) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
+    card.by_room(fn(inner, room) {
+      inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      inner.pick(fn() { room.width() >= so_board_wide_need() }, at_once=true, fn(slot, wide) {
+        slot.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::action_box_node(slot, fn() { m().name + " " + so_board_work(m()) + " " + so_board_said(m()) }, fn(_) { open(signals::untracked(m).address) }, fn(row) {
+          row.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::concentric_radius_node(row, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
+          sf::hover_ground_node(row)
+          if wide {
+            so_board_line(row)
+            so_board_name_node(row, m, rig)
+            so_board_col(row, so_board_work_w, fn(c) {
+              sf::words_node(c, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              so_bar_node(c, fn() { so_board_work_w * so_board_scale() }, fn() { so_work_segs(m(), most()) })
+            })
+            // (its meters in their columns; a machine that says none, 未上报资源 once across the three, never three dashes)
+            row.pick(fn() { m().cpu is Some(_) || m().mem is Some(_) || m().disk is Some(_) }, at_once=true, fn(meters, said) {
+              meters.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(so_board_gap), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              if said {
+                for kind in [0, 1, 2] {
+                  let g = fn() {
+                    match kind {
+                      0 => m().cpu
+                      1 => m().mem
+                      _ => m().disk
+                    }
+                  }
+                  let col_w = if kind == 0 { so_board_cpu_w } else { so_board_room_w }
+                  so_board_col(meters, col_w, fn(c) {
+                    sf::words_node(c, fn() { so_gauge_said(g(), kind) }, fn() { so_gauge_look(g()) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                    so_bar_node(c, fn() { col_w * so_board_scale() }, fn() { so_gauge_segs(g()) })
+                  })
+                }
+              } else {
+                meters.box(fn(c) {
+                  c.width(.By(fn() { Some((so_board_cpu_w + 2.0 * so_board_room_w) * so_board_scale() + 2.0 * so_board_gap) }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                  sf::words_node(c, fn() { sf::t("web-pages.stations.overview.boardUnsaid") }, fn() { so_board_fig_muted }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                }, loc="src/sfpages/stations_overview.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            row.box(fn(c) {
+              c.width(.Is(Some(so_board_chevron_w)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail").row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              sf::icon_node(c, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            |> ignore
+          } else {
+            row.padding(.Is((so_board_px, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            row.box(fn(top) {
+              top.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              // (its name and its work on one line where they fit, its work under its name where not: neither cut)
+              top.box(fn(lead) {
+                lead.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                so_board_name_node(lead, m, rig)
+                sf::words_node(lead, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              }, loc="src/sfpages/stations_overview.pion@stillfail")
+              |> ignore
+              sf::icon_node(top, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            |> ignore
+            row.pick(fn() { m().cpu is Some(_) || m().mem is Some(_) || m().disk is Some(_) }, at_once=true, fn(under, said) {
+              if said {
+                under.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(so_board_meter_gap), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                // (each meter a third of the row's room less the gaps between them: what flex gives each of three
+                // grown from nothing)
+                let meter_w = fn() { sf::dmax(0.0, (room.width() - 2.0 * so_board_px - 2.0 * so_board_meter_gap) / 3.0) }
+                for kind in [0, 1, 2] {
+                  let g = fn() {
+                    match kind {
+                      0 => m().cpu
+                      1 => m().mem
+                      _ => m().disk
+                    }
+                  }
+                  under.box(fn(c) {
+                    c.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                    sf::words_node(c, fn() { so_kind_word(kind) + " " + collections::opt_map(g(), fn(x) { x.fig }).unwrap_or("—") }, fn() { so_gauge_look(g()) }, loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                    so_bar_node(c, meter_w, fn() { so_gauge_segs(g()) })
+                  }, loc="src/sfpages/stations_overview.pion@stillfail")
+                  |> ignore
+                }
+              } else {
+                sf::words_node(under, fn() { sf::t("web-pages.stations.overview.boardUnsaid") }, fn() { so_board_fig_muted }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+          }
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// The machines not up on the board, by name (`down`), a piece of its card.
+fn so_board_down_node(b : view::View, piece : () -> sf::CardPiece, down : () -> Array[String]) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
+    card.box(fn(d) {
+      d.padding(.Is((so_board_px, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      sf::words_node(d, fn() {
+        let all = down()
+        sf::t("web-pages.stations.overview.boardDown", args=[("n", all.length().to_string()), ("names", settings::join(all, sf::t("web-pages.stations.overview.listSep")))])
+      }, fn() { so_board_note }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// Every job on the board's machines (pressed, 后台任务), a piece of its card.
+fn so_board_jobs_node(b : view::View, piece : () -> sf::CardPiece, jobs : () -> SoJobs, open_jobs : () -> Unit) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
+    card.box(fn(slot) {
+      slot.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      sf::action_box_node(slot, fn() { sf::t("web-pages.stations.overview.kpiJobs") + " " + so_jobs_said(jobs()) }, fn(_) { open_jobs() }, fn(row) {
+        so_board_line(row)
+        // (as tall as its corner, concentric with the card's, is round: never a capsule cut to its height)
+        row.min_height(.Is(Some(so_board_row_min_h)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::concentric_radius_node(row, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::hover_ground_node(row)
+        row.box(fn(l) {
+          l.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::icon_node(l, "terminal", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+        // (its name over what runs, as a machine's row has its meters under it: at 320 and in large type the counts
+        // wrap under 后台任务, never squeezed into what its name leaves of the line)
+        row.box(fn(c) {
+          c.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::words_node(c, fn() { sf::t("web-pages.stations.overview.kpiJobs") }, fn() { so_board_name }, loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::words_node(c, fn() { so_jobs_said(jobs()) }, fn() { so_board_note }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+        sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// Another workspace this one's machines are in, the head of its card (a list card's, group_node's, cut into pieces:
+/// card_piece_node's): its name and owners (`part`'s).
+fn so_cross_head_node(b : view::View, piece : () -> sf::CardPiece, part : () -> SoCrossPart) -> Unit {
+  b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    so_piece_rules_node(card, piece)
+    sf::row_box_node(card, fn() { part().name }, fn(r) {
       r.lead(fn(l) { sf::icon_node(l, "users", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, icon_line=true)
       r.title(tone=sf::RowTone::RowStrong, cut=true)
-      r.note(fn() { if owners() != "" { sf::t("web-pages.stations.workspaceOwner", args=[("owner", owners())]) } else { "" } })
+      r.note(fn() { if part().owners != "" { sf::t("web-pages.stations.workspaceOwner", args=[("owner", part().owners)]) } else { "" } })
     }, loc="src/sfpages/stations_overview.pion@stillfail")
-    gr.each(fn() { collections::opt_map(g(), fn(x) { x.rows }).unwrap_or([]) }, fn(x) { x.key }, fn(row, x) {
-      let m = fn() { x.get() }
-      let is_rig = signals::untracked(fn() { m().rig })
-      // (its name there: what that workspace's own entry says of it, read of the station (`memberships`), a rig's none)
-      let alias = fn() {
-        if is_rig || !manager() || !(core.workspaces_on)() {
-          return ""
-        }
-        let ws = settings::items(station_part_read(core, m().address, station_memberships_ask(m().address)).value, "workspaces")
-        // (that workspace by its name and owners: another of the same name, another's owners, is not it)
-        let there = fn(w : codec::Json) { settings::text(Some(w), "name") == name() && !settings::flag(Some(w), "here") }
-        let same_owners = fn(w : codec::Json) { owners() == "" || settings::text(Some(w), "ownersText") == owners() }
-        match collections::arr_iter(ws).find_first(fn(w) { there(w) && same_owners(w) }) {
-          Some(w) => {
-            let there = settings::text(Some(w), "stationName")
-            if there != "" && there != m().name { there } else { "" }
-          }
-          Option::None => ""
-        }
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// One of this workspace's machines in another (`part`'s row; `is_rig` a rig's, as every machine its block is given to
+/// is), a piece of that workspace's card: its mark, its name here, its name there in a tag where that differs,
+/// `主 workspace` under it where it is its home; pressed, its page.
+fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::CardPiece, part : () -> SoCrossPart, is_rig : Bool, manager : () -> Bool, open : (String) -> Unit) -> Unit {
+  let m = fn() { part().row.unwrap_or(so_cross_row_none()) }
+  let name = fn() { part().name }
+  let owners = fn() { part().owners }
+  // (its name there: what that workspace's own entry says of it, read of the station (`memberships`), a rig's none)
+  let alias = fn() {
+    if is_rig || !manager() || !(core.workspaces_on)() {
+      return ""
+    }
+    let ws = settings::items(station_part_read(core, m().address, station_memberships_ask(m().address)).value, "workspaces")
+    // (that workspace by its name and owners: another of the same name, another's owners, is not it)
+    let there = fn(w : codec::Json) { settings::text(Some(w), "name") == name() && !settings::flag(Some(w), "here") }
+    let same_owners = fn(w : codec::Json) { owners() == "" || settings::text(Some(w), "ownersText") == owners() }
+    match collections::arr_iter(ws).find_first(fn(w) { there(w) && same_owners(w) }) {
+      Some(w) => {
+        let there = settings::text(Some(w), "stationName")
+        if there != "" && there != m().name { there } else { "" }
       }
-      sf::row_box_node(row, fn() { m().name }, press=fn() { open(signals::untracked(m).address) }, fn(r) {
-        r.lead(fn(l) { so_machine_mark_node(l, fn() { m().emoji }, fn() { m().icon }, is_rig) }, icon_line=true)
-        r.title(cut=true, after=fn(t) { sf::row_tag_node(t, alias, loc="src/sfpages/stations_overview.pion@stillfail") }, after_shown=fn() { alias() != "" }, after_baseline=true)
-        r.note(fn() { if m().home { sf::t("web-pages.stations.overview.home") } else { "" } }, cut=true)
-        r.chevron()
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      Option::None => ""
+    }
+  }
+  b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    so_piece_rules_node(card, piece)
+    sf::row_box_node(card, fn() { m().name }, press=fn() { open(signals::untracked(m).address) }, fn(r) {
+      r.lead(fn(l) { so_machine_mark_node(l, fn() { m().emoji }, fn() { m().icon }, is_rig) }, icon_line=true)
+      r.title(cut=true, after=fn(t) { sf::row_tag_node(t, alias, loc="src/sfpages/stations_overview.pion@stillfail") }, after_shown=fn() { alias() != "" }, after_baseline=true)
+      r.note(fn() { if m().home { sf::t("web-pages.stations.overview.home") } else { "" } }, cut=true)
+      r.chevron()
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// A machine that came from another workspace, as a member is shown it (`item`: its address, name, home, mark), a
+/// piece of their card: its mark, its name, where it is from; pressed, its page.
+fn so_joined_row_node(b : view::View, piece : () -> sf::CardPiece, item : () -> (String, String, String, String, String), open : (String) -> Unit) -> Unit {
+  b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    so_piece_rules_node(card, piece)
+    sf::row_box_node(card, fn() { item().1 }, press=fn() { open(signals::untracked(item).0) }, fn(r) {
+      r.lead(fn(l) { so_machine_mark_node(l, fn() { item().3 }, fn() { item().4 }, false) }, icon_line=true)
+      r.title(cut=true)
+      r.value(fn() { item().2 }, cut=true)
+      r.chevron()
     }, loc="src/sfpages/stations_overview.pion@stillfail")
   }, loc="src/sfpages/stations_overview.pion@stillfail")
 }

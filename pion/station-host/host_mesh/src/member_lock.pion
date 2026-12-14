@@ -105,6 +105,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
       form::Json::Str("rootout"),
       form::Json::Str("heads"),
       form::Json::Str("person-retire"),
+      form::Json::Str("moved-return"),
     ]
     fields.push(("serves", form::Json::Arr(serves)))
     fields.push(("builds", self.members.builds.of_lock_devices(store, ws, secs.to_double(), now_ms=clock_monotonic_us() / 1000L)))
@@ -161,6 +162,25 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
     }
   }
   if entries.length() == 0 { return lock_said(400, [("error", form::Json::Str("entries: lock entries"))]) }
+  // A whole chain from another genesis where the one pinned moved (`serves` `moved-return`): taken only as one an owner
+  // said follows it (`accept_moved_return`, serve.ts `lockRoute`); else kept to try again, the moved chain in force.
+  match store.chain(ws=ws) {
+    Some(kl) => match kl.state {
+      Some(st) if st.moved.is_some() && station_cloud::entry_seq(entries[0]) == 0L && station_cloud::entry_kind(entries[0]) == "genesis" && station_cloud::hash_of_entry(entries[0]) != st.genesis => {
+        match store.accept_moved_return(entries, secs.to_double(), ws=ws, moved_return=form::json_field(Some(said), "movedReturn")) {
+          Ok(true) => {
+            self.members_changed(secs)
+            self.mark_lock_sync_dirty()
+            return lock_said(200, [("taken", form::Json::Num(entries.length().to_double())), ("head", head_of(store, ws))])
+          }
+          Ok(false) => return lock_said(409, [("error", form::Json::Str("no owner's word that this chain follows the moved one is here yet")), ("head", head_of(store, ws))])
+          Err(e) => return lock_said(409, [("error", form::Json::Str(e)), ("head", head_of(store, ws))])
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
   // No chain is handed over to its people's logs any more (serve.ts `lockRoute`, the cloud's `handover_disabled`): where
   // a chain that did not move is pinned (`lock_cloud_level`), a `moved` not kept here already, on the chain or aside, is
   // refused before anything is read of it. `allow_moved`: scripts/e2e-local.sh's stations alone.

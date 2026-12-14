@@ -153,7 +153,7 @@ struct MemoEntry {
 /// and preserving independent workspace slots across workspace switches.
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
-  pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
+  pub archive_search : Map[String, (String, Array[ArchivedRow])]
   pub archive_filters : ArchiveFiltersCache
   lists : Map[String, ListReads]
   fleet : FleetRuns
@@ -1021,24 +1021,24 @@ pub fn project_chats(
     match kept_listed_payloads(db, read_rows) {
       sql::SqlResult::Err(_) => ()
       sql::SqlResult::Ok(rows) => {
-        let by_owner : Map[String, Array[base_codec::Json]] = Map::new()
-        for r in rows { by_owner.set(memo_key(sql::col_text(r, 0), sql::col_text(r, 1)), r) }
+        let by_owner : Map[String, KeptListedRow] = Map::new()
+        for r in rows { by_owner.set(memo_key(r.station, r.id), r) }
         need = []
         for wr in read_rows {
           let dk = memo_key(wr.station, wr.id)
           let r = match by_owner.get(dk) { Some(v) => v; None => { need.push(wr); continue } }
-          let unread = match sql::col_opt_int64(r, 3) { Some(v) => Some(v.to_int()); None => None }
-          match sql::col_opt_text(r, 2) {
+          let unread = r.unread
+          match r.raw_json {
             Some(raw) => { payloads.set(dk, (raw, unread)); by_source.set(dk, true); fresh_rows.set(dk, true); memo.json_reads += 1; continue }
             None => ()
           }
-          let saved = parse_json_or_null(sql::col_text(r, 6))
-          let state = parse_json_or_null(sql::col_text(r, 5))
+          let saved = parse_json_or_null(r.sent)
+          let state = parse_json_or_null(r.whole)
           let session = j_opt_str(saved, "session").unwrap_or(wr.id)
           let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
           let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
           let key = listed_key(prefix, wr, j_opt_int(saved, "thread"), marks)
-          if !eligible(wr, session) || key != sql::col_text(r, 4) || j_str(saved, "id") != wr.id {
+          if !eligible(wr, session) || key != r.key || j_str(saved, "id") != wr.id {
             need.push(wr)
             continue
           }

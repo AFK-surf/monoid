@@ -83,7 +83,7 @@ fn side_screen_tab(front : String) -> Option[(String, String)] {
 ///|
 /// What chat `r`'s panel shows: its tabs as its view has them; its last closed, while it slides out, those it had.
 fn side_shown(src : sfbase::Source, r : sfbase::ChatRef) -> (Array[String], String) {
-  let (tabs, front) = side_now(src, r)
+  let (tabs, front) = side_visible_now(src, r)
   if tabs.length() > 0 {
     (tabs, front)
   } else {
@@ -230,7 +230,7 @@ fn side_narrower(src : sfbase::Source, n : view::View, serial : Int, pane : Doub
   // (a chat's; or the new chat's made as nodes beside its Station 文件 (new_side_node), its column centred in what it
   // is drawn in all the way, as it is at rest: by half of how much narrower it is laid out)
   let (key, open, centred) = match sfbase::app.nav.page_of(serial) {
-    Some((.Chat(r), _)) => (sfpages::chat_key(r), fn() { side_drawn_open(src, r, sfpages::chat_key(r)) }, false)
+    Some((.Chat(r), _)) => (sfpages::chat_key(r), fn() { side_drawn_open(src, r) }, false)
     Some((.NewChat, _)) =>
     match sfbase::workspace_in_view(src).0 {
       Some(w) => ("new:" + w.id, fn() { new_files_open(src, w.id) && new_drive_station(src, w) is Some(_) }, true)
@@ -340,15 +340,11 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
       }
       return
     }
-    let open = fn() { side_drawn_open(src, r, key) }
+    let open = fn() { side_drawn_open(src, r) }
     col.reacts(open, fn(open) { side_slides(col, src, key, r.station + "\u{1}" + r.session, open) })
-    // (opened only for a tab over the whole window and closed with it: let go of, side_unseen)
-    col.reacts(fn() { side_now(src, r).0.is_empty() }, fn(none) {
-      if none && side_unseen.untracked() == key {
-        side_unseen.set("")
-      }
-    }, at_start=false)
-    col.reacts(fn() { side_shown(src, r).0 }, fn(tabs) { tab_closing_prune(r, tabs) })
+    // (by the core's tabs whole, those sliding out after them: one a window of its own holds, closing here, kept marked
+    // till the core closes it; one closed, till the panel has slid out with it)
+    col.reacts(fn() { side_prune_tabs(src, r) }, fn(tabs) { tab_closing_prune(r, tabs) })
     // (its page kept under another, shown no more: what a file's tab plays here paused, as when its tab is let go)
     col.reacts(fn() { sfbase::app.nav.shows(serial) }, fn(shows) {
       if !shows {
@@ -615,6 +611,11 @@ fn side_view_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab
 
   q.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
+    // (live in its panel, as a tab the core opened after the whole window's let it go: its viewer read again, never
+    // what was let go of; one sliding out or closing left as it is)
+    if signals::untracked(fn() { side_now(src, r).0.contains(tab) && tab_is_live(r, tab) }) {
+      sfbase::tab_viewer_kept(tabs_key(r), tab)
+    }
     sfbase::viewer_tab_node(s, src, tabs_key(r), tab, fn() { width(s) }, full, tools=tools)
   }, loc="src/sfdesk/panel_node.pion@stillfail")
   |> ignore
@@ -799,28 +800,26 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
     }
     if tab == "jobs" {
       jobs_tab_node(s, src, r, tips, foot_card, fn(job) {
-        // (over the whole window, the command key not held as it was pressed: sfbase's tab_full.mbt; not in the panel
-        // yet, only to go there, lone)
+        // (over the whole window, the command key not held as it was pressed: sfbase's tab_full.mbt; not in the panel,
+        // over it alone, lone, the panel's tabs never told of it)
         let full = sfbase::full_asked()
         let tab_key = "service:" + job
+        if sfbase::tab_window_front(r, tab_key) is Some(_) {
+          return
+        }
+        // (the chat in a window of its own: that window's panel, never the first window's layer: window_side.pion)
+        if window_side_open(src, r, tab_key) {
+          return
+        }
         let in_panel = side_now(src, r).0.contains(tab_key) && tab_is_live(r, tab_key)
-        let lone = full && !in_panel
-        if lone {
-          if sfbase::tab_window_front(r, tab_key) is Some(_) {
-            return
-          }
-          side_under(src, r, "open", tab_key)
+        if full && !in_panel {
+          tab_kept(r, tab_key)
           sfbase::tab_full_open(r, tab_key, lone=true)
           return
         }
-        let keep_lone = full &&
-        signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, tab_key) }) &&
-        sfbase::tab_full_lone()
-        if !keep_lone {
-          side_tab_open(src, r, tab_key)
-        }
+        side_tab_open(src, r, tab_key)
         if full {
-          sfbase::tab_full_open(r, tab_key, lone=keep_lone)
+          sfbase::tab_full_open(r, tab_key, lone=false)
         }
       })
       // (what its press asked, taken over by what it read as it was made: side_front_pressed)

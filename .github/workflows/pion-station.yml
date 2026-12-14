@@ -552,7 +552,7 @@ on:
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pion-station-pr-{0}', github.event.pull_request.number) || format('pion-station-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -586,6 +586,30 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+      - name: Check whether PR merge commit matches PR head tree on main
+        id: same-tree-check
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          exact="false"
+          if [ "$PR_BASE_REF" = "main" ] && [ -n "$PR_HEAD_SHA" ]; then
+            if git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA" 2>/dev/null; then
+              head_tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
+              pr_tree="$(git rev-parse "${PR_HEAD_SHA}^{tree}" 2>/dev/null || true)"
+              if [ -n "$head_tree" ] && [ "$head_tree" = "$pr_tree" ]; then
+                exact="true"
+              fi
+            fi
+          fi
+          echo "exact=$exact" >> "$GITHUB_OUTPUT"
+
+      - name: Exact PR head tree on main
+        if: github.event_name == 'pull_request' && steps.same-tree-check.outputs.exact == 'true'
+        run: echo "Verified HEAD^{tree} == PR head tree on main"
+
       - uses: ./.github/actions/node
 
       - name: Plan pion-station jobs from changed paths
@@ -593,12 +617,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
           if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ]; then
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
           elif [ "$REF_NAME" = "refs/heads/main" ]; then
+            bash scripts/git-history.sh main || true
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --main)"
           else
             base=""
@@ -740,17 +766,17 @@ jobs:
           echo "PIONC=$PIONC" >> "$GITHUB_ENV"
           "$PIONC" --version
 
-      - name: Pion fmt, check, and unit tests
-        if: steps.plan.outputs.run_pion_unit == 'true'
+      - name: Pion station fmt, check, and unit tests
+        if: steps.plan.outputs.run_pion_station_unit == 'true'
         run: |
-          if [ "${{ steps.plan.outputs.run_pion_station_unit }}" = "true" ]; then
-            "$PIONC" fmt --check pion/station
-            "$PIONC" check --json pion/station
-            "$PIONC" test --json pion/station
-          fi
-          if [ "${{ steps.plan.outputs.run_pion_base_unit }}" = "true" ]; then
-            "$PIONC" test --json pion/base
-          fi
+          "$PIONC" fmt --check pion/station
+          "$PIONC" check --json pion/station
+          "$PIONC" test --json pion/station
+
+      - name: Pion base fmt, check, and unit tests
+        if: steps.plan.outputs.run_pion_base_unit == 'true'
+        run: |
+          "$PIONC" test --json pion/base
 
       - name: Warn if job exceeded 60s budget
         if: always()

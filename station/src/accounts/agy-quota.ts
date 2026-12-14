@@ -272,12 +272,13 @@ async function agyQuotaProject(home: string, base: string) {
   if (token === "") return null;
   const loaded = await agyPost(base, "/v1internal:loadCodeAssist", token, { metadata: { ideType: "ANTIGRAVITY" } });
   if (!isObject(loaded)) return null;
-  // Neither a paid nor a current tier: Google sees no Google AI plan on the account (its free tier may be offered
-  // nothing where it is, but that is not why).
+  // Neither a paid nor a current tier: Google sees no Google AI plan on the account unless it still routed the
+  // account to a Cloud AI Companion project (its free tier may be offered nothing where it is, but that is not why).
   const tier = isObject(loaded.paidTier) ? loaded.paidTier : isObject(loaded.currentTier) ? loaded.currentTier : null;
   const project = typeof loaded.cloudaicompanionProject === "string" && loaded.cloudaicompanionProject !== "" ? loaded.cloudaicompanionProject : null;
-  const payload = project !== null ? { project } : {};
-  return { token, tier, payload };
+  const hasProject = project !== null;
+  const payload = hasProject ? { project } : {};
+  return { token, tier, payload, hasProject };
 }
 
 function isGeminiWeekly(window: QuotaWindow): boolean {
@@ -289,15 +290,18 @@ async function agyGeminiWeekly(base: string, token: string, payload: Json): Prom
   return agyWindows(await agyPost(base, AGY_QUOTA_SUMMARY, token, payload)).find(isGeminiWeekly);
 }
 
-/// Fallback when the CLI rejects an account with an active tier and an ineligible free tier. `location`: the refusal was
-/// the free tier's location; only then does no tier at all mean the account has no plan (another refusal is said as it is).
+/// Fallback when the CLI rejects an account with an active tier (or a routed Cloud AI Companion project) and an
+/// ineligible free tier. `location`: the refusal was the free tier's location; only when neither a tier nor a project
+/// is present does that mean the account has no plan (another refusal is said as it is).
 async function agyDirectQuota(home: string, urls: Urls, lang: Lang, location: boolean): Promise<ProfileQuota | null> {
   const base = agyBase(urls, AGY_CLOUD_CODE_URL);
   const project = await agyQuotaProject(home, base);
   if (project === null) return null;
-  const { token, tier, payload } = project;
-  if (tier === null && !location) return null;
-  if (tier === null) return { state: "blocked", windows: [], detail: tr(lang, "station.quota.agyNoPlan"), checkedAt: 0 };
+  const { token, tier, payload, hasProject } = project;
+  if (tier === null && !hasProject) {
+    if (!location) return null;
+    return { state: "blocked", windows: [], detail: tr(lang, "station.quota.agyNoPlan"), checkedAt: 0 };
+  }
   const [summary, models] = await Promise.all([
     agyPost(base, AGY_QUOTA_SUMMARY, token, payload),
     agyPost(base, "/v1internal:fetchAvailableModels", token, payload),
@@ -314,8 +318,10 @@ async function agyDirectQuota(home: string, urls: Urls, lang: Lang, location: bo
   if (merged.length === 0 && scoped.length === 0) return null;
   const q = okOrUnavailable(merged.length > 0 ? merged : scoped, tr(lang, "station.quota.agyNoWindows"));
   if (q.state === "ok" && merged.length > 0 && scoped.length > 0) q.scoped = scoped;
-  const plan = agyPlan(tier);
-  if (plan !== null) q.plan = plan;
+  if (tier !== null) {
+    const plan = agyPlan(tier);
+    if (plan !== null) q.plan = plan;
+  }
   return q;
 }
 
@@ -429,7 +435,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
       const daily = agyBase(urls, AGY_CLOUD_CODE_URL);
       const production = agyProductionBase(urls);
       const project = await agyQuotaProject(home, daily);
-      if (project !== null && project.tier !== null) {
+      if (project !== null && (project.tier !== null || project.hasProject)) {
         // Only fall back to production when daily answered cleanly and omitted the weekly window.
         const summary = await agyPost(daily, AGY_QUOTA_SUMMARY, project.token, project.payload);
         if (isObject(summary)) {

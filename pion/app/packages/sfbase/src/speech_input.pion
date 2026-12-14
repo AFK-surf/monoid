@@ -15,6 +15,12 @@ import "utf16"
 //   core's own host: client-core core_runtime's `plugin_stt_device.pion`), fed the microphone's audio;
 // - `Station`: that plugin run on a station of the workspace (`plugin.stt.*`), fed the same.
 //
+// A speech-to-text provider the app carries built in (`speech_builtin_ids()`: Alibaba DashScope, Google Gemini, xAI Grok)
+// is a `Device` plugin whose station is `builtin` (`speech_is_builtin`): no workspace's registry names it, so its
+// `plugin` topic is never read; it is begun in the workspace in view (`plugin.stt.device.start` `station: "builtin"`)
+// with the person's choices for it (the prefs' `speechConfig` under its id, `speech_config_of`), its key the person's
+// on this device whatever the workspace.
+//
 // The microphone and the system's dictation are the native host's (`stillfail_host`'s speech bridge, the web page's
 // `speech.ts`): asked by name in UTF-8 (`hostapi::app_said("speech.capabilities")`, `app_tell("speech.start" |
 // "speech.stop", json)`), what they hear posted on the `speech` channel (`speech_heard`): `pcm` (16 kHz mono s16le
@@ -75,6 +81,46 @@ pub fn speech_choice_of(prefs : Option[codec::Json]) -> SpeechChoice {
 }
 
 ///|
+/// The speech-to-text providers built in (client-core core_runtime's builtin_stt.pion), in the order 设置 › 插件 lists
+/// them, and the station a `Device` choice names for one.
+pub fn speech_builtin_ids() -> Array[String] {
+  ["monoid.stt.dashscope", "monoid.stt.gemini", "monoid.stt.grok"]
+}
+
+///|
+pub let speech_builtin_station : String = "builtin"
+
+///|
+pub fn speech_builtin_exists(id : String) -> Bool {
+  speech_builtin_ids().contains(id)
+}
+
+///|
+/// Whether `choice` is a provider built in, run on this device.
+pub fn speech_is_builtin(choice : SpeechChoice) -> Bool {
+  choice.mode == SpeechMode::Device && choice.station == speech_builtin_station && speech_builtin_exists(choice.plugin)
+}
+
+///|
+/// The person's choices for plugin `plugin` (the prefs' `speechConfig`, each `<plugin>.<name>`), as the plugin is
+/// handed them: `{ name: value }`.
+pub fn speech_config_of(prefs : Option[codec::Json], plugin : String) -> codec::Json {
+  let head = plugin + "."
+  let out : Array[(String, codec::Json)] = []
+  match settings::field(prefs, "speechConfig") {
+    Some(codec::Json::Object(m)) =>
+    collections::ordered_map_each(m, fn(k, v) {
+      match v {
+        codec::Json::String(_) if k.starts_with(head) && k.length() > head.length() => out.push((k.slice(head.length(), k.length()), v))
+        _ => ()
+      }
+    })
+    _ => ()
+  }
+  settings::obj(out)
+}
+
+///|
 /// What the host can do (`speech.capabilities`): the system's dictation (`native`), the microphone's audio (`pcm`), a
 /// plugin run on this device by its core (`device`: the web's core runs none).
 pub struct SpeechCan {
@@ -102,6 +148,13 @@ pub fn speech_offered(choice : SpeechChoice, can : SpeechCan, enabled~ : Option[
   let off = match enabled {
     Some(false) => true
     _ => false
+  }
+  if speech_is_builtin(choice) {
+    return can.pcm && can.device
+  }
+  // (a provider said built in that this app does not carry: none)
+  if choice.station == speech_builtin_station {
+    return false
   }
   let named = choice.plugin != "" && choice.station != "" && !off
   match choice.mode {
@@ -221,7 +274,18 @@ fn speech_tell(name : String, arg : codec::Json) -> Unit {
 /// says; `done` is handed the words heard once it ends with them (a commit), never on a cancel or a failure. `sha` is
 /// the plugin's module and `formats` the audio it takes, as its `plugin` topic names them (`speech_plugin_params`):
 /// `sha` for `Device`, `formats` (none said: raw PCM) for both a plugin's ways. One already running is cancelled first.
-pub fn speech_begin(src : Source, draft : String, choice : SpeechChoice, locale : String, sha : String, formats : Array[String], done : (String) -> Unit) -> Unit {
+/// A provider built in (`speech_is_builtin`) is begun in `ws_now`, the workspace in view, handed `config`.
+pub fn speech_begin(
+  src : Source,
+  draft : String,
+  choice : SpeechChoice,
+  locale : String,
+  sha : String,
+  formats : Array[String],
+  done : (String) -> Unit,
+  ws_now~ : String = "",
+  config~ : codec::Json = settings::obj([]),
+) -> Unit {
   match speech_phase.untracked() {
     SpeechPhase::Starting | SpeechPhase::Listening | SpeechPhase::Committing => speech_finish(src, false)
     _ => ()
@@ -239,7 +303,8 @@ pub fn speech_begin(src : Source, draft : String, choice : SpeechChoice, locale 
   r.wav = false
   r.pcm.clear()
   r.pcm_bytes = 0
-  let (ws, station) = speech_address(choice.station)
+  let builtin = speech_is_builtin(choice)
+  let (ws, station) = if builtin { (ws_now, speech_builtin_station) } else { speech_address(choice.station) }
   r.ws = ws
   r.station = station
   r.plugin = choice.plugin
@@ -268,7 +333,7 @@ pub fn speech_begin(src : Source, draft : String, choice : SpeechChoice, locale 
   if choice.mode == SpeechMode::Device && !can.device {
     return speech_fail("unsupported", "")
   }
-  if ws == "" || station == "" || choice.plugin == "" || (choice.mode == SpeechMode::Device && sha == "") {
+  if ws == "" || station == "" || choice.plugin == "" || (choice.mode == SpeechMode::Device && sha == "" && !builtin) {
     return speech_fail("unconfigured", "")
   }
   let encoding = speech_encoding(formats)
@@ -288,7 +353,9 @@ pub fn speech_begin(src : Source, draft : String, choice : SpeechChoice, locale 
     ("channels", codec::Json::Number(1.0, None)),
     ("locale", settings::str(locale)),
   ]
-  if device {
+  if builtin {
+    params.push(("config", config))
+  } else if device {
     params.push(("sha256", settings::str(sha)))
   }
   (src.call)(if device { "plugin.stt.device.start" } else { "plugin.stt.start" }, settings::obj(params), fn(res) {
@@ -431,7 +498,7 @@ fn speech_address(address : String) -> (String, String) {
 /// (`stt.formats`) of (`plugin`), where one is chosen.
 pub fn speech_plugin_params(choice : SpeechChoice) -> Option[collections::OrderedMap[String, codec::Json]] {
   let (ws, station) = speech_address(choice.station)
-  if choice.mode == SpeechMode::System || choice.mode == SpeechMode::Off || ws == "" || choice.plugin == "" {
+  if choice.mode == SpeechMode::System || choice.mode == SpeechMode::Off || ws == "" || choice.plugin == "" || speech_is_builtin(choice) {
     return Option::None
   }
   Some(collections::ordered_map_from_array([("workspace", settings::str(ws)), ("station", settings::str(station)), ("id", settings::str(choice.plugin))]))

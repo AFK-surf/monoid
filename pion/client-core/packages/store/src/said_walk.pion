@@ -84,9 +84,9 @@ let SAID_START : Int64 = 2147483648L
 /// A search of what was said walked in parts: where it is, and the best it found so far.
 pub struct SaidWalk {
   stations : Array[String]
-  exact_j : base_codec::Json
-  ik_j : base_codec::Json
-  groups_j : base_codec::Json
+  exact_j : sql::SqlParam
+  ik_j : sql::SqlParam
+  groups_j : sql::SqlParam
   exclude : String
   exclude_led : Bool
   post_filter : Option[(String) -> Bool]
@@ -136,7 +136,7 @@ pub fn said_walk(
     stations: unique,
     exact_j: search_words_json(terms.exact),
     ik_j: search_words_json(terms.ik),
-    groups_j: if has_groups { search_char_groups_json(char_groups) } else { base_codec::json_str("[]") },
+    groups_j: if has_groups { search_char_groups_json(char_groups) } else { sql::SqlParam::Text("[]") },
     exclude, exclude_led,
     post_filter: if terms.needs_post { post_filter } else { None },
     limit,
@@ -184,21 +184,25 @@ pub fn SaidWalk::step(self : SaidWalk, db : sql::Sql, rows : Int) -> sql::SqlRes
   let top = self.top
   let floor = if !recent && top.length() >= self.limit {
     match top[top.length() - 1].3 {
-      Some(at) => base_codec::json_int64(at)
-      None => base_codec::json_null()
+      Some(at) => sql::SqlParam::Int64(at)
+      None => sql::SqlParam::Null
     }
   } else {
-    base_codec::json_null()
+    sql::SqlParam::Null
   }
   let params = [
-    base_codec::json_str(station), base_codec::json_int64(self.before_at.unwrap_or(self.before_thread)), base_codec::json_int(self.before_seq),
-    self.exact_j, self.ik_j, self.groups_j, base_codec::json_str(self.exclude), base_codec::json_int(rows), floor,
+    sql::SqlParam::Text(station), sql::SqlParam::Int64(self.before_at.unwrap_or(self.before_thread)), sql::SqlParam::Int(self.before_seq),
+    self.exact_j, self.ik_j, self.groups_j, sql::SqlParam::Text(self.exclude), sql::SqlParam::Int(rows), floor,
   ]
   if self.post_filter.is_none() {
-    params.push(base_codec::json_int(self.limit))
+    params.push(sql::SqlParam::Int(self.limit))
   }
   let stmt = if !recent { self.part_sql } else if self.before_at.is_some() { self.earlier_sql } else { self.recent_sql }
-  let got = match db.all(stmt, params=params) {
+  // (each row's columns as the walk reads them: its text only where it is looked at again)
+  let filtered = self.post_filter.is_some()
+  let got = match rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> WalkRow {
+    WalkRow::{ n0: r.col_int(0), n0_64: r.col_int64(0), n1: r.col_int(1), at: r.col_opt_int64(2), id: r.col_opt_int64(3), text: if filtered { r.col_text(4) } else { "" } }
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
@@ -208,25 +212,25 @@ pub fn SaidWalk::step(self : SaidWalk, db : sql::Sql, rows : Int) -> sql::SqlRes
   let mut next : Option[(Int64, Int)] = None
   let prefix = self.prefix
   for r in got {
-    match sql::col_opt_int64(r, 3) {
+    match r.id {
       None => {
         if recent {
-          match sql::col_opt_int64(r, 2) {
-            Some(at) if sql::col_int(r, 0) == 0 => next = Some((at, sql::col_int(r, 1)))
+          match r.at {
+            Some(at) if r.n0 == 0 => next = Some((at, r.n1))
             _ => self.fallback = true
           }
         } else {
-          next = Some((sql::col_int64(r, 0), sql::col_int(r, 1)))
+          next = Some((r.n0_64, r.n1))
         }
       }
       Some(id) => {
         // (its text only where it is looked at again: else read with those shown as the walk ends)
         let ok = match self.post_filter {
-          Some(f) => f(sql::col_text(r, 4))
+          Some(f) => f(r.text)
           None => true
         }
         if ok {
-          let hit = (station, sql::col_int(r, 0), sql::col_int(r, 1), sql::col_opt_int64(r, 2), "", id)
+          let hit = (station, r.n0, r.n1, r.at, "", id)
           if recent {
             // An edit can move a message back across a page boundary.
             let mut seen = false
@@ -320,6 +324,16 @@ pub fn SaidWalk::recheck(self : SaidWalk, db : sql::Sql, shown : Array[ListedMes
   self.again(db, keys)
 }
 
+/// A row of a walk's part, as the walk reads it.
+struct WalkRow {
+  n0 : Int
+  n0_64 : Int64
+  n1 : Int
+  at : Option[Int64]
+  id : Option[Int64]
+  text : String
+}
+
 fn SaidWalk::again(
   self : SaidWalk, db : sql::Sql, found : Array[(String, Int, Int, Option[Int64], String, Int64)],
 ) -> sql::SqlResult[Array[ListedMessage]] {
@@ -330,28 +344,28 @@ fn SaidWalk::again(
   for m in found {
     keys.push(base_codec::json_arr([base_codec::json_str(m.0), base_codec::json_int(m.1), base_codec::json_int(m.2)]))
   }
-  let rows = match db.all(self.again_sql, params=[
-    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys))), base_codec::json_null(), base_codec::json_null(),
-    self.exact_j, self.ik_j, self.groups_j, base_codec::json_str(self.exclude),
-  ]) {
+  let rows = match rows_typed(db, self.again_sql, [
+    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))), sql::SqlParam::Null, sql::SqlParam::Null,
+    self.exact_j, self.ik_j, self.groups_j, sql::SqlParam::Text(self.exclude),
+  ], fn(r : sql::SqlRow) -> (Int, Option[Int64], Int64, Option[String]) { (r.col_int(0), r.col_opt_int64(1), r.col_int64(2), r.col_opt_text(3)) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
   let now : Array[(String, Int, Int, Option[Int64], String, Int64)] = []
   for r in rows {
-    let idx = sql::col_int(r, 0)
+    let idx = r.0
     if idx < 0 || idx >= found.length() {
       continue
     }
     let m = found[idx]
-    match sql::col_opt_text(r, 3) {
+    match r.3 {
       Some(text) => {
         let ok = match self.post_filter {
           Some(f) => f(text)
           None => true
         }
         if ok {
-          let hit = (m.0, m.1, m.2, sql::col_opt_int64(r, 1), text, sql::col_int64(r, 2))
+          let hit = (m.0, m.1, m.2, r.1, text, r.2)
           let mut i = now.length()
           now.push(hit)
           while i > 0 && candidate_better(hit, now[i - 1]) {

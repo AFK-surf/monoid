@@ -38,7 +38,8 @@ fn cp_pieces(comma : Bool, dark : Bool, w : Double, pane : Bool) -> (ui::Tester,
       }
       card_piece_node(room, fn() { piece }, wide_group=true, fn(card) {
         card.box(fn(row) {
-          row.padding(.Is((0.0, 10.0, 0.0, 10.0)), loc="src/controls/card_piece_comma_wbtest_test.pion@ui") |> ignore
+          let side = if list_row_flush(card) { text_in } else { 0.0 }
+          row.padding(.Is((side, 10.0, side, 10.0)), loc="src/controls/card_piece_comma_wbtest_test.pion@ui") |> ignore
           button_node(row, fn() { "按钮 " + key }, fn() { pressed[i] = pressed[i] + 1 }, loc="src/controls/card_piece_comma_wbtest_test.pion@ui") |> ignore
         }, loc="src/controls/card_piece_comma_wbtest_test.pion@ui")
         |> ignore

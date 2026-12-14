@@ -120,7 +120,13 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
         _ => ()
       }
     }
-    sfbase::speech_begin(src, draft, c, "", settings::text(v, "wasmSha256"), formats, fn(words) { speech_put(src, w, words) })
+    // (a provider built in: begun in the workspace in view, handed the person's choices for it)
+    let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+    let ws_now = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(x) => x.id
+      Option::None => ""
+    }
+    sfbase::speech_begin(src, draft, c, "", settings::text(v, "wasmSha256"), formats, fn(words) { speech_put(src, w, words) }, ws_now~, config=sfbase::speech_config_of(prefs, c.plugin))
   }
   let finish = fn(commit : Bool) {
     held.set(false)
@@ -220,6 +226,10 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
 ///|
 /// What a failure says (`code`, the core's or host's own `words` first where it said some).
 fn speech_failure_words(code : String, words : String) -> String {
+  // (a provider with no key kept on this device: its page, the toast's way, takes one)
+  if code == "secret_unset" {
+    return sf::t("web-main.composer.speech.noKey")
+  }
   if words != "" {
     return words
   }
@@ -534,12 +544,13 @@ fn speech_plugin_usable(v : Option[codec::Json]) -> Option[Bool] {
 }
 
 ///|
-/// The page of the plugin that hears, as `choice` names it: the system's dictation's, a workspace plugin's
+/// The page of the plugin that hears, as `choice` names it: the system's dictation's, a provider built in's, a workspace plugin's
 /// (`<station>#<id>`, where it is of `ws`, the workspace in view: its page is that workspace's), or the plugins' page
 /// where it names none.
 fn speech_plugin_page(choice : sfbase::SpeechChoice, ws : String) -> settings::Route {
   match choice.mode {
     sfbase::SpeechMode::System => .Plugin("speech-dictation")
+    _ if sfbase::speech_is_builtin(choice) => .Plugin(speech_builtin_route(choice.plugin))
     sfbase::SpeechMode::Device | sfbase::SpeechMode::Station => {
       let at = choice.station.index_of("/")
       if at > 0 && at + 1 < choice.station.length() && choice.plugin != "" && choice.station.slice(0, at) == ws {

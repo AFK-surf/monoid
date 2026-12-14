@@ -5,12 +5,75 @@ import "host_runtime"
 // What the store said changed, given to the export as a pass (copies.ts `tell`, `#pass`): gathered a second, the
 // transcripts thirty, what was told going with the next pass a while after one failed.
 
+// A pass a moment from now (copies.ts `#gather`): GATHER_MS, or while a large head was just exported, what is left of
+// EXPORT_BURST_MIN_MS since (`burst_left`). One waiting longer than that now (a deletion told, the clock gone back)
+// comes sooner.
 fn Copies::gather(self : Copies, now : Int64) -> Unit {
-  if self.gather_at < 0L && self.retry_at < 0L { self.gather_at = now + GATHER_MS }
+  if self.retry_at >= 0L { return }
+  let left = self.burst_left(now)
+  let want = now + (if left > GATHER_MS { left } else { GATHER_MS })
+  if self.gather_at >= 0L {
+    if self.gather_at > want { self.gather_at = want }
+    return
+  }
+  self.gather_at = want
 }
 
+// Whether a burst of changes waits here (copies.ts `#burstsHere`): nothing deleted, and a head large enough that keepers
+// are sent it at most once a PEER_LEVEL_MIN_MS.
+fn Copies::has_large_head(self : Copies) -> Bool {
+  if self.removals_pending() { return false }
+  for ws in self.workspaces {
+    match self.heads.get(ws) {
+      Some(h) => if estimated_peer_head_bytes(h) >= PEER_LEVEL_COALESCE_BYTES { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+// What is left of EXPORT_BURST_MIN_MS since the last whole pass where a burst waits here, else 0 (none yet, longer ago,
+// or the clock went back: copies.ts `#burstLeft`).
+fn Copies::burst_left(self : Copies, now : Int64) -> Int64 {
+  if self.last_pass_at < 0L || !self.has_large_head() { return 0L }
+  let since = now - self.last_pass_at
+  if since >= 0L && since < EXPORT_BURST_MIN_MS { EXPORT_BURST_MIN_MS - since } else { 0L }
+}
+
+// A transcript pass a while from now (copies.ts `#gatherTranscripts`): TRANSCRIPT_GATHER_MS, or while a large head's
+// transcripts were just passed, what is left of TRANSCRIPT_BURST_MIN_MS since (`transcript_burst_left`). One waiting
+// longer than that now (a whole sweep wanted, a deletion told, the clock gone back) comes sooner.
 fn Copies::gather_transcripts(self : Copies, now : Int64) -> Unit {
-  if self.transcripts_at < 0L && self.retry_at < 0L { self.transcripts_at = now + TRANSCRIPT_GATHER_MS }
+  if self.retry_at >= 0L { return }
+  let left = self.transcript_burst_left(now)
+  let want = now + (if left > TRANSCRIPT_GATHER_MS { left } else { TRANSCRIPT_GATHER_MS })
+  if self.transcripts_at >= 0L {
+    if self.transcripts_at > want { self.transcripts_at = want }
+    return
+  }
+  self.transcripts_at = want
+}
+
+// The transcript gathering come (`transcripts_at`, copies.ts `#gatherTranscripts`' timer): told with a pass now, or,
+// where a transcript pass ended while it waited, a while later by what is left of the burst's wait from it.
+fn Copies::transcripts_come(self : Copies, now : Int64) -> Unit {
+  let left = self.transcript_burst_left(now)
+  if left > 0L {
+    self.transcripts_at = now + left
+    return
+  }
+  self.transcripts_at = -1L
+  self.transcripts_due(now)
+  self.gather_at = now
+}
+
+// What is left of TRANSCRIPT_BURST_MIN_MS since the last whole transcript pass where a burst waits here, else 0 (none
+// yet, a small head, a deletion told, a whole sweep wanted or under way, longer ago, or the clock went back: copies.ts
+// `#transcriptBurstLeft`).
+fn Copies::transcript_burst_left(self : Copies, now : Int64) -> Int64 {
+  if self.last_transcript_pass_at < 0L || !self.has_large_head() || self.want_transcripts || self.sweeping { return 0L }
+  let since = now - self.last_transcript_pass_at
+  if since >= 0L && since < TRANSCRIPT_BURST_MIN_MS { TRANSCRIPT_BURST_MIN_MS - since } else { 0L }
 }
 
 // The transcripts told of as gathered (copies.ts `#transcriptsDue`): the sessions changed alone, or a whole sweep where
@@ -209,11 +272,19 @@ fn Copies::pass_export_step(
   if removing { self.remember_removal_bases() }
   let told = self.told_json()
   self.told_clear()
+  // (a pass telling the transcripts, or the run's first sweeping them whole unasked: its end, over passes with `more`,
+  // is what the next transcript burst waits from; a pass failing leaves it as it was before it)
+  let was_transcript_passing = self.transcript_passing
+  if jtrue(told, "transcripts") || json_strings(jget(told, "transcriptSessions")).length() > 0 || (self.full_transcripts_at < 0L && !jtrue(told, "noTranscripts")) {
+    self.transcript_passing = true
+  }
   match do_export(base_codec::json_obj([("type", base_codec::json_str("pass")), ("told", told)])) {
     Ok(passed) => {
       if self.stop.load() == COPIES_STOPPED { return None }
       self.retry_at = -1L
       self.export_tries = 0
+      // (sessions changed while a retry waited gathered no transcript pass: gathered now, copies.ts `#retrying`)
+      if self.transcript_sessions.length() > 0 && self.transcripts_at < 0L { self.gather_transcripts(now_ms()) }
       let wss : Array[String] = []
       let heads = jget(passed, "heads")
       let more = jtrue(passed, "more")
@@ -237,13 +308,21 @@ fn Copies::pass_export_step(
         } }
         _ => ()
       }
-      if !more { self.removal_bases.clear() }
+      if !more && self.transcript_passing {
+        self.transcript_passing = false
+        self.last_transcript_pass_at = now_ms()
+      }
+      if !more {
+        self.removal_bases.clear()
+        self.last_pass_at = now_ms()
+      }
       self.removal_more = removing && more
       if more { self.gather_at = now_ms() }
       Some(CopyExportPass::{ heads: heads, workspaces: wss, more: more, removing: removing })
     }
     Err(e) => {
       if self.stop.load() == COPIES_STOPPED { return None }
+      self.transcript_passing = was_transcript_passing
       log_err("copies: an export failed: " + e)
       // (what was told goes with the next one, a while from now)
       self.merge(told)

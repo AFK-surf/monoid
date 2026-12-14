@@ -15,12 +15,16 @@ esac
 CC=${CC:-cc}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-for d in clean stripped hbc fw loads names names_exe names_stripped empty junk missing lib tools; do mkdir -p "$T/$d"; done
+for d in clean stripped hbc fw loads names names_exe names_stripped jsi icon empty junk missing lib tools; do mkdir -p "$T/$d"; done
 echo 'int main(void){return 0;}' > "$T/m.c"
 echo 'int h(void){return 1;}' > "$T/h.c"
 echo 'int h(void);int main(void){return h();}' > "$T/l.c"
 echo 'int sf_engine_start(void){return 0;}int main(void){return sf_engine_start();}' > "$T/n.c"
 "$CC" -o "$T/clean/app" "$T/m.c"
+echo 'int _ZN8facebook3jsi7RuntimeEv(void){return 0;}' > "$T/jsi.c"
+echo 'const int pion_pkg_0L24_comma_uicons_u_u50b00fb5_const_outlined_facebook = 1;' > "$T/icon.c"
+"$CC" -o "$T/jsi/app" "$T/m.c" "$T/jsi.c"
+"$CC" -o "$T/icon/app" "$T/m.c" "$T/icon.c"
 cp "$T/clean/app" "$T/hbc/app" && : > "$T/hbc/core.hbc"
 cp "$T/clean/app" "$T/fw/app" && mkdir -p "$T/fw/Frameworks/hermes.framework"
 # shellcheck disable=SC2086 # the platform's flags for a shared library, a word each
@@ -53,6 +57,8 @@ want() { # pass|fail name dir [env...]
   if [ "$got" = "$w" ]; then ok=$((ok + 1)); else bad=$((bad + 1)); echo "check-zero-hermes-test.sh: $name: $got, not $w" >&2; cat "$T/out" >&2; fi
 }
 want pass "a clean program" clean
+want fail "a program naming facebook::jsi::Runtime" jsi
+want pass "a program with the Comma Facebook icon" icon
 want fail "core.hbc beside it" hbc
 want fail "a Hermes framework beside it" fw
 want fail "a program loading libhermes" loads

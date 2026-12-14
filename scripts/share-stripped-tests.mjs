@@ -20,19 +20,18 @@ export function testPreload(suite) {
     console.error("[timing] strip native fallback");
     return [];
   }
-  const core = suite === "core";
-  const slice = core ? env.CORE_SLICE : env.STATION_SLICE;
+  const slice = env.STATION_SLICE;
   const parts = /^(\d+)\/(\d+)$/.exec(slice);
   if (process.platform !== "linux" || !process.versions.node.startsWith("24.") ||
       process.features.typescript !== "strip" || env.NODE_OPTIONS || env.NODE_V8_COVERAGE || env.NODE_COMPILE_CACHE ||
       process.execArgv.length || Module.getCompileCacheDir() || process.argv.length < 4 ||
-      slice !== (core ? env.STILLFAIL_CORE_SHARD : env.STILLFAIL_STATION_SHARD) ||
+      suite !== "station" || slice !== env.STILLFAIL_STATION_SHARD ||
       !parts || BigInt(parts[1]) >= BigInt(parts[2]) ||
       !process.argv.slice(2).every(file => /^test\/[\w.-]+\.test\.ts$/.test(file))) return fallback();
 
   try {
     const start = performance.now();
-    const cwd = join(root, core ? "client/core-ts" : "station");
+    const cwd = join(root, "station");
     if (cwd !== process.cwd()) return fallback();
     const dir = mkdtempSync(join(tmpdir(), "strip-"));
     process.once("exit", () => {

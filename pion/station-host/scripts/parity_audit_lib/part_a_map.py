@@ -123,6 +123,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_connects/src/comma_tasks.pion",
             "pion/station-host/host_connects/src/comma_worker.pion",
             "pion/station-host/host_sessions/src/comma_indexes.pion",
+            "pion/station-host/host_sessions/src/comma_notify.pion",
             "pion/station-host/host_sessions/src/cmft_dispatch.pion",
             "pion/station-host/host_sessions/src/cmft_mcp.pion",
             "pion/station-host/host_sessions/src/cmft_turns.pion",

@@ -143,8 +143,12 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
     if device {
       sess.sh.wake_requests(wake.request_wake())
     }
+    // (a refresh waiting out a failure asks again on a changed network or as a person asks: `Accounts.noteWake`)
+    if wake.network || wake.retry {
+      sess.refresh_coord.clear_backoff()
+    }
     match sess.cloud {
-      Some(cs) => cs.note_wake(wake.suspects_connections())
+      Some(cs) => cs.note_wake(wake.suspects_connections(), checks=checks)
       None => ()
     }
     if counts {

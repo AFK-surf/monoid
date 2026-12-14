@@ -1985,7 +1985,7 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     const list = e => e.path === "/threads" || e.path === "/changed/threads";
     const initial = await station.heard(list);
     assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
-    assert.equal(initial.url.search, "?archived=0", "the live chats' threads first");
+    assert.equal(initial.url.search, "?archived=0&page=", "the live chats' threads first, a page at a time");
     await station.heard(e => e.path === "/batch");
     state.step = "read changed threads after a gap";
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];

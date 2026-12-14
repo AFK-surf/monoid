@@ -505,6 +505,7 @@ let context_menu_w : Double = 180.0
 let init_desk : Unit = {
   // (a folder opened from the files' pages as the wide frames have it: files_side_node.mbt)
   sfpages::files_go_said.v = files_go
+  sfbase::service_tab_held_wire.v = service_tab_held
   // what the pages ask of the frame: what a row dragged carries. Said once, as the app starts (reset runs only as a
   // Tester starts: a wire set there is never set in the app)
   sfbase::drag_carried.v = dragged
@@ -1385,12 +1386,6 @@ let fold_goes : FoldGoes = fold_goes_new()
 
 // origin: panel.mbt:104:1:49:68
 let side_front_wait : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
-
-// origin: panel.mbt:358:1:37:49
-let side_under_chat : signals::Ref[String] = signals::ref_new("")
-
-// origin: panel.mbt:366:1:45:45
-let side_unseen : signals::Signal[String] = signals::signal("")
 
 // origin: panel.mbt:450:1:26:26
 let panel_min : Double = 320.0

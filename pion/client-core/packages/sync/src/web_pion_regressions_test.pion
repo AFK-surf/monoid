@@ -69,7 +69,7 @@ test "web pion: schedule_chat_open_range recovers after on_drop without sticking
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads?archived=0" {
+      if path == "/threads?archived=0&page=" {
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(base_codec::json_arr([summary])).to_bytes() }))
         return
       }

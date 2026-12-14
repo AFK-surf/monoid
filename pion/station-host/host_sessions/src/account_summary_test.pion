@@ -32,7 +32,7 @@ fn summary_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ids 
   for p in candidates { accounts.set(p.id, resolve_account_key(db, p)) }
   let caps = fn(id : String) -> Option[Int] { for p in candidates { if p.id == id { return p.max_concurrent_sessions } }; None }
   let signals = station_drivers::PoolSignals::{ ..wire_signals(db, active), max_sessions_fn: caps }
-  match pick_among(db, owner.data, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", None, false, signals, Map::new(), accounts, fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, view) }, uncapped=uncapped) {
+  match pick_among(db, owner.data, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", None, false, signals, Map::new(), accounts, fn() -> Map[String, Int] { account_loads(ProfileStatusSnapshot::load(db), cfg, owner.data, active, view) }, uncapped=uncapped) {
     Ok(p) => Ok(p.id)
     Err(e) => Err(e)
   }
@@ -367,7 +367,7 @@ test "an account's sessions are one count, over the whole station and once for t
   // The pick with the policy in force holds the same 4 against the cap: it starts a session there. (Adding up what
   // each share says would make it 8 of 8 and refuse a chat the summary says there is room for.)
   sched_must(summary_pick(db2, owner2, twice, ["acct-a", "acct-a-again"], idle, view) is Ok(_), "4 of 8: the pick starts a session, as the summary says it may")
-  sched_must(sched_num(sched_j(base_codec::json_stringify(base_codec::json_int(account_loads(db2, twice, owner2.data, idle, view).get(account_of("claude", "lin@example.com")).unwrap_or(-1))))) == 4.0, "the one count: 4")
+  sched_must(sched_num(sched_j(base_codec::json_stringify(base_codec::json_int(account_loads(ProfileStatusSnapshot::load(db2), twice, owner2.data, idle, view).get(account_of("claude", "lin@example.com")).unwrap_or(-1))))) == 4.0, "the one count: 4")
   // With 3 turns here on one profile and 1 on the other: 4 here and 4 elsewhere, full, and the pick starts none.
   idle.set("acct-a", 3)
   idle.set("acct-a-again", 1)

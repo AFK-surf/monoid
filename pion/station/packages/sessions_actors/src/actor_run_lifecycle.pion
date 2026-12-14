@@ -259,6 +259,8 @@ pub fn ActorsGen::stop_k(
       // (a stop is a stop: a switch asked before it, `changed` with `now`, takes nothing up again; cleared in this task,
       // after any `changed` queued before it)
       a.switch_after = None
+      a.afresh_after = None
+      a.afresh_pending = false
       let finish = fn(ex : effect::Exit[Unit]) -> Unit {
         a.delivery_interruptions = a.delivery_interruptions - 1
         tk(ex)
@@ -480,6 +482,7 @@ pub fn ActorsGen::stop_from_slack_k(
                 }
                 // Only a stop for this turn cancels its switch.
                 a.switch_after = None
+                a.afresh_after = None
                 self.busy_agent_k(a, fn(ex_ba : effect::Exit[Option[Agent]]) -> Unit {
                   match ex_ba {
                     effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
@@ -1690,6 +1693,9 @@ fn ActorsGen::refuse_clear_k(
   }
 }
 
+/// Its context cleared now (`read_back`: to go on afresh, kept in the store too), said in its chat as `said`; refused while
+/// a turn, an update or a compaction runs, or with no context. `keep_waiting`: what it waits on (its wait, its jobs, its
+/// place in a queue) stays as it is, the new conversation taking it up as it comes (a person's afresh).
 pub fn ActorsGen::clear_now_k(
   self : ActorsGen,
   a : Actor,
@@ -1698,6 +1704,7 @@ pub fn ActorsGen::clear_now_k(
   by : String,
   keep_jobs : Bool,
   k : (effect::Exit[Option[(String, base_codec::Json)]]) -> Unit,
+  keep_waiting~ : Bool = false,
 ) -> Unit {
   let check_busy = fn(is_busy : Bool) -> Unit {
     if is_some(a.turn) || is_some(a.codex_update) || a.compacting || is_busy {
@@ -1730,19 +1737,29 @@ pub fn ActorsGen::clear_now_k(
             })
             return
           }
-          self.stop_waiting_k(a, false, keep_jobs, fn(ex_sw : effect::Exit[Bool]) -> Unit {
+          let stop_waiting = fn(sk : (effect::Exit[Bool]) -> Unit) -> Unit {
+            if keep_waiting {
+              sk(effect::Exit::Succeeded(false))
+            } else {
+              self.stop_waiting_k(a, false, keep_jobs, sk)
+            }
+          }
+          stop_waiting(fn(ex_sw : effect::Exit[Bool]) -> Unit {
             match ex_sw {
               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
               effect::Exit::Succeeded(_) => {
-                self.cancel_mid_wait(a)
-                self.clear_silent_wait(a)
+                if !keep_waiting {
+                  self.cancel_mid_wait(a)
+                  self.clear_silent_wait(a)
+                }
                 let agent = a.agent
                 let after_bg = fn(bg_n : Int) -> Unit {
                   self.set_agent(a, None)
                   self.log(a, "info", "clearing its context, asked " + by, [
                     ("left", left),
                     ("readBack", sessions_core::jbool(read_back)),
+                    ("keepWaiting", sessions_core::jbool(keep_waiting)),
                     ("background", sessions_core::jint(bg_n)),
                   ])
                   let after_dispose = fn(ex_d : effect::Exit[Unit]) -> Unit {
@@ -1771,16 +1788,18 @@ pub fn ActorsGen::clear_now_k(
                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                               effect::Exit::Succeeded(_) => {
+                                // (`readBack` kept in the store too: a restart or a handover reads its work back as well)
                                 self.store_k(
                                   a,
                                   "setRuntimeSessionId",
-                                  [sessions_core::jstr(a.key), base_codec::json_null()],
+                                  [sessions_core::jstr(a.key), base_codec::json_null(), sessions_core::jbool(read_back)],
                                   fn(ex_sr : effect::Exit[base_codec::Json]) -> Unit {
                                     match ex_sr {
                                       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                                       effect::Exit::Succeeded(_) => {
                                         a.read_back = read_back
+                                        a.afresh_pending = false
                                         self.notify_store_k(a, fn(ex_ns : effect::Exit[Unit]) -> Unit {
                                           match ex_ns {
                                             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -1906,6 +1925,7 @@ pub fn ActorsGen::suspend_k(
             a.turn = None
             a.clear_after = None
             a.switch_after = None
+            a.afresh_after = None
             a.warm = false
             a.deferred_end = None
             self.cancel_tools_retry(a)
@@ -2196,6 +2216,11 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     (Some(s), Some(t)) => s == t.id && a.stop_requested
     _ => false
   }
+  // (a person's afresh is handed over as a switch is: the turn it stopped, rotated as it ends wherever it ends)
+  let afreshing = match (a.afresh_after, a.turn) {
+    (Some(s), Some(t)) => s == t.id && a.stop_requested
+    _ => false
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("key", sessions_core::jstr(a.key)),
     ("runtime", sessions_core::jstr(a.runtime)),
@@ -2248,6 +2273,13 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
   ]
   if switching {
     fields.push(("switching", sessions_core::jbool(true)))
+  }
+  if afreshing {
+    fields.push(("afreshing", sessions_core::jbool(true)))
+  }
+  // (an afresh owed as its context could not be rotated: owed on the next station too)
+  if a.afresh_pending {
+    fields.push(("afreshPending", sessions_core::jbool(true)))
   }
   let snap = base_codec::json_obj(fields)
   self.close(a)
@@ -2420,9 +2452,19 @@ pub fn ActorsGen::adopt(
   a.stop_requested = is_opt_json_true(sessions_core::jget(snap, "stopRequested"))
   // Only an adopted turn can carry a switch. A user stop takes priority.
   a.switch_after = None
+  a.afresh_after = None
   match (sessions_core::str_of(sessions_core::jget(snap, "switchAfter")), a.turn) {
     (Some(id), Some(t)) if id == t.id && is_some(taken) && !a.stop_requested => {
       a.switch_after = Some(id)
+      a.stop_requested = true
+    }
+    _ => ()
+  }
+  a.afresh_pending = is_opt_json_true(sessions_core::jget(snap, "afreshPending"))
+  // (and a person's afresh: the turn it stopped rotated as it ends, as on the station before)
+  match (sessions_core::str_of(sessions_core::jget(snap, "afreshAfter")), a.turn) {
+    (Some(id), Some(t)) if id == t.id && is_some(taken) && !a.stop_requested => {
+      a.afresh_after = Some(id)
       a.stop_requested = true
     }
     _ => ()
@@ -3458,7 +3500,10 @@ pub fn ActorsGen::called_k(
     self.enqueue_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        if is_some(a.agent) || is_some(a.codex_update) {
+        // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it,
+        // which would take its read-back with a conversation told nothing: hub.ts `warm` for one kept in the store,
+        // host_sessions `warm_now` alike)
+        if is_some(a.agent) || is_some(a.codex_update) || a.read_back {
           tk(effect::Exit::Succeeded(()))
           return
         }
@@ -3788,6 +3833,11 @@ pub fn ActorsGen::called_k(
   if method == "clear" {
     let say = sessions_core::truthy(arg_or_null(args, 0))
     let read_back = sessions_core::truthy(arg_or_null(args, 1))
+    // (to go on afresh: its work kept, whatever it is doing, `actor_run_afresh.pion`)
+    if read_back {
+      self.afresh_k(a, say, k)
+      return
+    }
     let mut refused : Option[String] = None
     let mut stop_first : Option[String] = None
     self.enqueue_k(

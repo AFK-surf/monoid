@@ -308,7 +308,7 @@ pub fn tab_viewer(chat : String, tab : String) -> Option[Viewer] {
 ///|
 /// Tab `tab` of chat `chat` about to move between its panel and the whole window (tab_full.mbt): what it plays goes on
 /// there as it was, playing or paused, not paused as the node that drew it goes.
-fn tab_viewer_moves(chat : String, tab : String) -> Unit {
+pub fn tab_viewer_moves(chat : String, tab : String) -> Unit {
   let id = tab_viewer_id(chat, tab)
   match collections::ordered_map_get_mapkey(tab_viewers, id) {
     Some(t) => {

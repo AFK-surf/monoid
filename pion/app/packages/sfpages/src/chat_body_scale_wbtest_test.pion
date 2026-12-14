@@ -175,3 +175,43 @@ test "an in-place edit to a chat's last message reads that message alone again: 
     _ => { { panic("abort: fail at chat_body_scale_wbtest.mbt:190: no view") } }
   }
 }
+
+///|
+test "a chat's whole value come anew reads again only the messages that differ: the rest, and the list, kept as they were" {
+  sfbase::reset()
+  reset()
+  let chat = signals::signal(scale_chat(50))
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(), topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  let read = signals::computed(fn(_) { sfbase::view_of_chat(src, scale_ref) }, loc="src/sfpages/chat_body_scale_wbtest.pion@stillfail")
+  let watch = signals::watch(fn() { })
+  let anew = fn(v : codec::Json) -> codec::Json {
+    match codec::parse_json(v.stringify()) {
+      Ok(x) => x
+      Err(_) => panic("not JSON")
+    }
+  }
+  let (v0, list0, _) = watch.read(fn() { read.get() })
+  guard v0 is Some(v0) else { panic("no view") }
+  // the same value written anew (as a whole value the core sends again): no message read again, the list as it was
+  chat.set(anew(chat.get()))
+  let (v1, list1, _) = watch.read(fn() { read.get() })
+  guard v1 is Some(v1) else { panic("no view after the same value") }
+  if !physical_equal(v1.messages, v0.messages) { panic("the same value: messages read again") }
+  if !physical_equal(list1, list0) { panic("the same value: the list made again") }
+  // a whole value anew with message 25's words changed: that one read again alone
+  let changed = core::apply_delta(anew(chat.get()), [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages"), codec::Json::Number(24.0, Option::None), codec::Json::String("text")])), ("set", codec::Json::String(scale_patched))]))])
+  chat.set(changed)
+  let (v2, _, _) = watch.read(fn() { read.get() })
+  watch.stop()
+  guard v2 is Some(v2) else { panic("no view after a change") }
+  if v2.messages[24].text != scale_patched || physical_equal(v2.messages[24], v0.messages[24]) { panic("the message changed not read again") }
+  for i in 0..<50 {
+    if i != 24 && !physical_equal(v2.messages[i], v0.messages[i]) { panic("message \{i} read again") }
+  }
+}

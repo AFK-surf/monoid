@@ -3284,6 +3284,8 @@ let words_keys : String =
 "web-pages.plugins.ask.perm.secretInject\u{1e}" +
 "web-pages.plugins.ask.perm.secretRaw\u{1e}" +
 "web-pages.plugins.ask.perm.tool\u{1e}" +
+"web-pages.plugins.ask.perm.uiFile\u{1e}" +
+"web-pages.plugins.ask.perm.uiService\u{1e}" +
 "web-pages.plugins.ask.perm.view\u{1e}" +
 "web-pages.plugins.ask.perm.viewNamed\u{1e}" +
 "web-pages.plugins.ask.perm.workspaceRead\u{1e}" +
@@ -5847,6 +5849,8 @@ let en_packed : String =
 "Use the secret “{label}” (sent for it to {hosts} alone, never shown to the plugin)\u{1e}" +
 "Read the secret “{label}” in plain text\u{1e}" +
 "Give agents the tool {name}\u{1e}" +
+"Embed file `{path}` from {station} ({root})\u{1e}" +
+"Embed web service “{job}” from {station}\u{1e}" +
 "Show {slot}\u{1e}" +
 "Show {slot} “{title}”\u{1e}" +
 "Read the workspace’s information: {what}\u{1e}" +
@@ -8398,6 +8402,8 @@ let ja_packed : String =
 "シークレット「{label}」を使用（ホストが {hosts} にだけ送信し、プラグインには平文が見えません）\u{1e}" +
 "シークレット「{label}」の平文を読み取り\u{1e}" +
 "エージェントにツール {name} を提供\u{1e}" +
+"{station}（{root}）のファイル `{path}` を埋め込む\u{1e}" +
+"{station} の Web サービス「{job}」を埋め込む\u{1e}" +
 "{slot}を表示\u{1e}" +
 "{slot}「{title}」を表示\u{1e}" +
 "ワークスペースの情報を読み取り：{what}\u{1e}" +
@@ -10949,6 +10955,8 @@ let ko_packed : String =
 "시크릿 “{label}” 사용({hosts}에만 호스트가 대신 보내며 플러그인은 평문을 볼 수 없음)\u{1e}" +
 "시크릿 “{label}”을(를) 평문으로 읽기\u{1e}" +
 "에이전트에게 도구 {name} 제공\u{1e}" +
+"{station}({root})의 파일 `{path}` 임베드\u{1e}" +
+"{station}의 웹 서비스 “{job}” 임베드\u{1e}" +
 "{slot} 표시\u{1e}" +
 "{slot} “{title}” 표시\u{1e}" +
 "워크스페이스 정보 읽기: {what}\u{1e}" +
@@ -13500,6 +13508,8 @@ let zh_packed : String =
 "使用密钥「{label}」（只由宿主代为发往 {hosts}，插件看不到明文）\u{1e}" +
 "读取密钥「{label}」的明文\u{1e}" +
 "向智能体提供工具 {name}\u{1e}" +
+"内嵌 {station}（{root}）的文件 `{path}`\u{1e}" +
+"内嵌 {station} 的 Web 服务「{job}」\u{1e}" +
 "显示{slot}\u{1e}" +
 "显示{slot}「{title}」\u{1e}" +
 "读取工作区信息：{what}\u{1e}" +
@@ -16051,6 +16061,8 @@ let zh_tw_packed : String =
 "使用金鑰「{label}」（只由宿主代為傳往 {hosts}，外掛看不到明文）\u{1e}" +
 "讀取金鑰「{label}」的明文\u{1e}" +
 "向智慧體提供工具 {name}\u{1e}" +
+"內嵌 {station}（{root}）的檔案 `{path}`\u{1e}" +
+"內嵌 {station} 的 Web 服務「{job}」\u{1e}" +
 "顯示{slot}\u{1e}" +
 "顯示{slot}「{title}」\u{1e}" +
 "讀取工作區資訊：{what}\u{1e}" +

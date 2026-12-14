@@ -1,8 +1,10 @@
 // Unit tests for periodic lightweight self-memory trim and allocator tuning wiring.
 
+import "host_shim"
 import "host_upkeep"
 import "os"
 import "sql_db"
+import "sqlite_ffi"
 import "station_common"
 import "station_sys"
 
@@ -149,6 +151,9 @@ test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
     sample_sqlite=fn() -> SqliteMemory {
       SqliteMemory::{ used: 33554432L, highwater: 41943040L, conns: 28L, conns_most: 30L, stmts: 900L, stmts_most: 1200L }
     },
+    sample_c_heap=fn() -> host_shim::MallocStats {
+      host_shim::MallocStats::{ ok: true, arena: 134217728L, used: 100663296L, free: 33554432L, mmap: 4194304L }
+    },
   )
   debug_assert(ok, "heap_request_at handled request")
   let snap_path = dir + "/heap-1700000012345.pion-heap.json"
@@ -182,6 +187,15 @@ test "heap_request_at writes all 7 allocator fields in pion-heap.json" {
   debug_assert(station_common::json_int64_field(sq, "connectionsMost") == Some(30L), "sqlite connectionsMost")
   debug_assert(station_common::json_int64_field(sq, "statements") == Some(900L), "sqlite statements")
   debug_assert(station_common::json_int64_field(sq, "statementsMost") == Some(1200L), "sqlite statementsMost")
+  let ch = match base_codec::json_get(body, "cHeap") {
+    Some(v) => v
+    None => panic("missing cHeap object")
+  }
+  debug_assert(match base_codec::json_get(ch, "available") { Some(v) => base_codec::json_stringify(v) == "true"; None => false }, "cHeap available")
+  debug_assert(station_common::json_int64_field(ch, "arenaBytes") == Some(134217728L), "cHeap arenaBytes")
+  debug_assert(station_common::json_int64_field(ch, "usedBytes") == Some(100663296L), "cHeap usedBytes")
+  debug_assert(station_common::json_int64_field(ch, "freeBytes") == Some(33554432L), "cHeap freeBytes")
+  debug_assert(station_common::json_int64_field(ch, "mmapBytes") == Some(4194304L), "cHeap mmapBytes")
   let _ = station_sys::unlink(dir + "/heap.answer")
   let _ = station_sys::unlink(snap_path)
   let _ = station_sys::rmdir(dir)
@@ -195,6 +209,10 @@ test "sqlite_memory_now reads SQLite's own allocator and handle tables" {
   let sq = sqlite_memory_now()
   debug_assert(sq.used > 0L && sq.highwater >= sq.used, "used " + sq.used.to_string() + ", most " + sq.highwater.to_string())
   debug_assert(sq.conns >= 1L && sq.conns_most >= sq.conns && sq.stmts_most >= sq.stmts, "the tables' use")
+  // The connections' own count (page caches, schema, statements), read on their holder's thread: what the station
+  // reports where SQLite's allocator keeps none (its memory statistics off, the bundled SQLite of a release).
+  let own = sqlite_ffi::db_memory_used()
+  debug_assert(own > 0L, "the open connection's own bytes: " + own.to_string())
   // Its clean pages let go on its own thread: SQLite holds less after, never more.
   db.release_memory()
   debug_assert(sqlite_memory_now().used <= sq.used, "released")

@@ -47,6 +47,11 @@ fn preserve_revisions(view : base_codec::Json, held : base_codec::Json, last : I
   result
 }
 
+/// Whether a thread's summary says its chat is let go to the station's cloud archive (`"cloudEvicted": true`).
+fn summary_cloud_evicted(view : base_codec::Json) -> Bool {
+  base_codec::json_get(view, "cloudEvicted") is Some(base_codec::Json::Bool(true))
+}
+
 fn revision_pair(pair : (Int64, Int64)) -> String {
   "[" + pair.0.to_string() + "," + pair.1.to_string() + "]"
 }
@@ -366,6 +371,12 @@ fn ClientCore::revision_due(self : ClientCore, ev : StationEvents, th : Int, inv
           }
           _ => ()
         }
+        // Its chat let go to the cloud archive and not open: asking for its corrections would bring it back. They wait
+        // as they are (nothing held let go of, nothing asked again) for it to be opened or said back on the disk.
+        if !self.has_open_chat_sub_for_thread(st, th) && store::thread_cloud_evicted(self.db, st, th) is sql::SqlResult::Ok(true) {
+          finish()
+          return
+        }
       }
       let path = "/threads/" + th.to_string() + (if summary { "" } else {
         (if letters { "/letters" } else { "/entries" }) + "?revisedAfter=" + after.to_string() + "&limit=8"
@@ -385,7 +396,9 @@ fn ClientCore::revision_due(self : ClientCore, ev : StationEvents, th : Int, inv
                   _ => body
                 }
                 if revision_number(body, "last") is Some(last) && self.put_station_thread_summary(st, th, view, requested=true) {
-                  if store::log_max_n(self.db, "entry", st, th) is sql::SqlResult::Ok(top) && top.to_int64() < last && (top > 0 || self.has_open_chat_sub_for_thread(st, th)) {
+                  // (one the station says is let go to the cloud archive is read only as it is opened)
+                  if store::log_max_n(self.db, "entry", st, th) is sql::SqlResult::Ok(top) && top.to_int64() < last &&
+                  (self.has_open_chat_sub_for_thread(st, th) || (top > 0 && !summary_cloud_evicted(body))) {
                     ev.dirty_threads.set(th, true)
                     (ev.on_thread_dirty)(th)
                   }

@@ -23,9 +23,17 @@ let RUNS_KEPT : Int = 512
 
 pub let CHUNK_PLAIN_BYTES : Int = 4194304
 pub let TRANSCRIPT_PASS_FILES : Int = 512
-pub let TRANSCRIPT_PASS_BYTES : Int = 33554432
+// What a pass's transcripts are budgeted (`pack_transcript`'s weighted bytes): a chunk written charges its plain bytes, a
+// chunk found written an eighth of them rounded up (read and hashed only). A bound at files' ends: a pass starts no
+// file once what it packed charged this, and packs a file it started whole, whatever it charges (one larger than this
+// goes in a pass of its own). Where every chunk is found written a pass reads about eight times this, past that by at
+// most its last file (replica-export.ts TRANSCRIPT_PASS_BYTES).
+pub let TRANSCRIPT_PASS_BYTES : Int = 67108864
 pub let TRANSCRIPT_PASS_DELETES : Int = 2000
 pub let CHUNK_GC_GRACE_MS : Double = 600000.0
+/// How many bytes of chunk files `chunks/` keeps (`chunk_cache.pion`): a staging cache, each chunk made again from its
+/// transcript when asked for after it went (`Exporter::sources`).
+pub let CHUNK_CACHE_MAX_BYTES : Double = 67108864.0
 /// How long a connection to `export.db` waits for its lock. Longer than the process before can hold it at a handover:
 /// its last pass gets `copies.ts` `#close`'s 10 s budget and the runner's 2 s close grace (`runner.ts` `closeGraceMs`).
 pub let EXPORT_STATE_WAIT_MS : Int = 15000
@@ -99,6 +107,9 @@ pub fn gen_made(gen : String) -> Double {
 
 struct Out {
   mut head : js_json::JValue
+  // The chunks `head`'s `transcriptFiles` name when it does not carry them (`compact_heads`: its `transcriptFiles` a
+  // `null` in their place); None when it carries them, or names none.
+  mut tf : Option[TfSnap]
   mut lines : Array[String]
   mut bytes : Int
   mut buf_bytes : Int
@@ -117,6 +128,21 @@ struct Places {
   workspaces : Array[(String, js_json::JValue)]
 }
 
+/// What a workspace's manifest (`manifest_cache`) was made of: a head's own `transcriptFiles` entries, or a snapshot.
+enum ManifestOf {
+  Inline(Array[(Array[Int], js_json::JValue)])
+  Snap(TfSnap)
+}
+
+/// What was made of one head `files` value (`entries`, that very array): its lines of a `head.json`, the sum of its
+/// sizes and its keys (`Exporter::bytes`).
+struct FilesMade {
+  entries : Array[(Array[Int], js_json::JValue)]
+  mut json : Option[String]
+  mut sum : Double
+  mut keys : Option[Map[String, Bool]]
+}
+
 pub struct TestFaults {
   pub lstat_err : Map[String, Bool]
   pub readdir_err : Map[String, Bool]
@@ -130,6 +156,8 @@ pub struct TestFaults {
   pub other_kind_nonempty : Bool
   /// The most a pass's transcript finder may ask the shell (`Finder::asked`): more fails the pass.
   pub finder_asked_most : Option[Int]
+  /// Whether the station has no chat cannot be read (`Exporter::empty`), as after a pass committed.
+  pub empty_err : Bool
 }
 
 fn map_from_jval_list(v : js_json::JValue, k : String) -> (Map[String, Bool], Array[String]) {
@@ -176,6 +204,10 @@ pub fn TestFaults::from_jvalue(v : js_json::JValue) -> Option[TestFaults] {
           other_kind: other_kind,
           other_kind_nonempty: ok_keys.length() > 0,
           finder_asked_most: finder_asked_most,
+          empty_err: match jval_get(v, "empty_err") {
+            Some(js_json::JValue::Bool(b)) => b
+            _ => false
+          },
         },
       )
     }
@@ -266,21 +298,35 @@ pub struct Exporter {
   transcript_pass_bytes : Int
   transcript_pass_deletes : Int
   chunk_gc_grace_ms : Double
+  chunk_cache_bytes : Double
   fold : Bool
   compact_heads : Bool
+  // `--ipc-reuse-files`: a head whose `files` are the very value the last pass answered for its workspace says
+  // `"filesSame": true` in their place (`Exporter::reuse_ipc_files`); its runner puts back the ones it kept.
+  ipc_reuse_files : Bool
+  // Each workspace's `files` as the last pass answered them (`ipc_reuse_files`); the workspaces of that pass alone.
+  mut ipc_files_sent : Map[String, Array[(Array[Int], js_json::JValue)]]
   now : () -> Double
   mut places : Places
   mut known : Bool
   mut transcripts_pending : Bool
   /// No place wants the transcripts (the told `noTranscripts`, the last word said): none packed, what was packed let go of.
   mut no_transcripts : Bool
-  // Each workspace's head `transcriptFiles`, made of `refs` at its version (`Exporter::transcript_files`).
-  mut tf_cache : Map[String, (Int, js_json::JValue)]
+  // Each workspace's head `transcriptFiles` value as last made of a snapshot of `refs` (`Exporter::tf_value`).
+  mut tf_cache : Map[String, (TfSnap, js_json::JValue)]
   // The chunks the rows of `transcript_files` name, kept as rows change (`Exporter::chunk_refs`); None until read.
   mut refs : Option[ChunkRefs]
   // Chunks no row names any more since the last chunk GC; with `gc_whole` the next GC looks at every chunk instead.
   mut gc_gone : Array[String]
   mut gc_whole : Bool
+  // The chunk files in `chunks/` by name: size and when last written or asked for (`chunk_cache.pion`); None until
+  // `chunks/` is first listed.
+  mut chunk_cache : Option[ChunkCache]
+  // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
+  // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
+  mut chunk_origins : Option[Map[String, Array[(String, Int64, Int)]]]
+  // Chunks of rows packed again, by where they were and when (`chunk_retired`): a head made before may name them.
+  retired : Array[(String, String, Int64, Int, Double)]
   // `export.db`'s `PRAGMA data_version` as this connection last saw it: another changes when another exporter of this
   // replica committed (a station handing over), and then the refs are read again.
   mut data_version : Option[Double]
@@ -302,13 +348,24 @@ pub struct Exporter {
   mut tr_sessions_resume : Option[TrSessionsResume]
   mut seen_head : Map[String, (String, Double)]
   mut seen_head_keys : Array[String]
-  mut head_cache : Map[String, (String, Int64, Bool, js_json::JValue)]
-  mut manifest_cache : Map[String, (Array[(Array[Int], js_json::JValue)], String, Array[String])]
+  // Each generation's head as written or read (by its file's stamp and hash), with the snapshot its `transcriptFiles`
+  // are when it does not carry them (`Out::tf`).
+  mut head_cache : Map[String, (String, Int64, Bool, js_json::JValue, Option[TfSnap])]
+  mut manifest_cache : Map[String, (ManifestOf, String, Array[String])]
+  // What was made of each workspace's head `files` (`FilesMade`), for that very value.
+  mut files_made : Map[String, FilesMade]
+  // The sizes of each generation's batches (by directory, then name: a batch is named by its contents' hash).
+  mut batch_sizes : Map[String, Map[String, Double]]
+  // Whether `manifests/` was listed since the export (re)started, and when last (`Exporter::gc_manifests`).
+  mut manifest_gc_listed : Bool
+  mut manifest_gc_at : Double
   mut manifest_live : Map[String, Bool]
   mut manifest_live_keys : Array[String]
   mut manifest_superseded_at : Map[String, Double]
   mut manifest_superseded_keys : Array[String]
   mut test_faults : Option[TestFaults]
+  // Tests only: told a transcript's path once it was found, before it is opened to pack (`set_before_open`).
+  mut before_open : Option[(String) -> Unit]
   run : String
   mut read : Int
   // Files and directories looked at for transcripts in this run (each lstat, listing and finder's ask): `looks`.
@@ -329,8 +386,10 @@ pub fn Exporter::new(
   transcript_pass_bytes : Int = TRANSCRIPT_PASS_BYTES,
   transcript_pass_deletes : Int = TRANSCRIPT_PASS_DELETES,
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
+  chunk_cache_bytes : Double = CHUNK_CACHE_MAX_BYTES,
   fold : Bool = true,
   compact_heads : Bool = false,
+  ipc_reuse_files : Bool = false,
   test_faults : Option[TestFaults] = None,
 ) -> Result[Exporter, String] {
   let files = Files::new(client, sep)
@@ -396,8 +455,11 @@ pub fn Exporter::new(
     transcript_pass_bytes: if transcript_pass_bytes > 0 { transcript_pass_bytes } else { TRANSCRIPT_PASS_BYTES },
     transcript_pass_deletes: if transcript_pass_deletes > 0 { transcript_pass_deletes } else { TRANSCRIPT_PASS_DELETES },
     chunk_gc_grace_ms: if chunk_gc_grace_ms >= 0.0 { chunk_gc_grace_ms } else { CHUNK_GC_GRACE_MS },
+    chunk_cache_bytes: if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES },
     fold: fold,
     compact_heads: compact_heads,
+    ipc_reuse_files: ipc_reuse_files,
+    ipc_files_sent: Map::new(),
     now: now,
     places: Places::{ home: None, workspaces: [] },
     known: false,
@@ -407,6 +469,9 @@ pub fn Exporter::new(
     refs: None,
     gc_gone: [],
     gc_whole: true,
+    chunk_cache: None,
+    chunk_origins: None,
+    retired: [],
     data_version: None,
     transcript_cursor: Map::new(),
     transcript_cursor_keys: [],
@@ -423,11 +488,16 @@ pub fn Exporter::new(
     seen_head_keys: [],
     head_cache: Map::new(),
     manifest_cache: Map::new(),
+    files_made: Map::new(),
+    batch_sizes: Map::new(),
+    manifest_gc_listed: false,
+    manifest_gc_at: 0.0,
     manifest_live: Map::new(),
     manifest_live_keys: [],
     manifest_superseded_at: Map::new(),
     manifest_superseded_keys: [],
     test_faults: test_faults,
+    before_open: None,
     run: run_id,
     read: 0,
     looks: 0,
@@ -466,6 +536,12 @@ pub fn Exporter::new(
     None => ()
   }
   Ok(e)
+}
+
+/// Tests only: `hook` told each transcript's path after it was found and before it is opened to pack, so a test changes
+/// it in between.
+pub fn Exporter::set_before_open(self : Exporter, hook : Option[(String) -> Unit]) -> Unit {
+  self.before_open = hook
 }
 
 pub fn Exporter::set_test_faults(self : Exporter, faults : Option[TestFaults]) -> Unit {
@@ -537,6 +613,8 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.manifest_live_keys = []
   self.manifest_superseded_at = Map::new()
   self.manifest_superseded_keys = []
+  self.manifest_gc_listed = false
+  self.ipc_files_sent = Map::new()
   Ok(())
 }
 
@@ -548,7 +626,17 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
     Err(e) => return Err(e.message)
   }
   match self.data_version {
-    Some(seen) => if seen != dv { self.forget_refs() }
+    Some(seen) =>
+    if seen != dv {
+      self.forget_refs()
+      // (what this exporter knew of `manifests/` too: another may have named again a manifest this one saw go, and
+      // its grace starts again from now)
+      self.manifest_cache = Map::new()
+      self.manifest_live = Map::new()
+      self.manifest_live_keys = []
+      self.manifest_superseded_at = Map::new()
+      self.manifest_superseded_keys = []
+    }
     None => ()
   }
   self.data_version = Some(dv)
@@ -558,10 +646,15 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
 /// The chunk references are read again from `transcript_files` and the next chunk GC looks at every chunk.
 fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.refs = None
+  self.chunk_origins = None
   // Made of the refs at their versions, which start again.
   self.tf_cache = Map::new()
   self.gc_gone = []
   self.gc_whole = true
+  // (what was made of heads and batches is made again, and `manifests/` listed: another exporter may have written)
+  self.files_made = Map::new()
+  self.batch_sizes = Map::new()
+  self.manifest_gc_listed = false
 }
 
 fn Exporter::forget_sweep(self : Exporter) -> Unit {
@@ -636,50 +729,6 @@ fn Exporter::gen_dir(self : Exporter, ws : String, gen : String) -> String {
   self.files.join([self.root(), ws, gen])
 }
 
-fn Exporter::read_head(self : Exporter, dir : String) -> Option[js_json::JValue] {
-  let path = self.files.join([dir, "head.json"])
-  let (st_rc, stamp) = c_file_stamp(path)
-  if st_rc == 1 || st_rc == 2 {
-    match self.head_cache.get(dir) {
-      Some((c_stamp, c_hash, was_racy, cached)) => {
-        if c_stamp == stamp {
-          if !was_racy && st_rc == 1 {
-            return Some(cached)
-          }
-          match c_file_fnv64(path) {
-            Some(actual) => {
-              if actual == c_hash {
-                if st_rc == 1 && was_racy {
-                  self.head_cache.set(dir, (c_stamp, c_hash, false, cached))
-                }
-                return Some(cached)
-              }
-            }
-            None => ()
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  let _ = self.head_cache.remove(dir)
-  match self.files.read(path) {
-    Ok(Some(t)) => {
-      match js_json::parse(t) {
-        Ok(js_json::JValue::Obj(es)) => {
-          let head = js_json::JValue::Obj(es)
-          if st_rc == 1 || st_rc == 2 {
-            self.head_cache.set(dir, (stamp, fnv64_utf8(t), st_rc == 2, head))
-          }
-          Some(head)
-        }
-        _ => None
-      }
-    }
-    _ => None
-  }
-}
-
 fn Exporter::has_ws_progress(self : Exporter, ws : String) -> Result[Bool, String] {
   let tables = ["digests", "threads", "sent", "entering", "replaying", "transcript_files"]
   for i in 0..<tables.length() {
@@ -746,7 +795,7 @@ fn str_arrays_eq(a : Array[String], b : Array[String]) -> Bool {
 
 enum HeadCheck {
   Fresh
-  Use(js_json::JValue, Bool)
+  Use(js_json::JValue, Bool, Option[TfSnap])
   RebuildLegacy
 }
 
@@ -764,20 +813,23 @@ fn Exporter::read_head_checked(
   }
   let (st_rc, stamp) = c_file_stamp(path)
   let mut cached_head : Option[js_json::JValue] = None
+  let mut cached_tf : Option[TfSnap] = None
   if st_rc == 1 || st_rc == 2 {
     match self.head_cache.get(dir) {
-      Some((c_stamp, c_hash, was_racy, cached)) => {
+      Some((c_stamp, c_hash, was_racy, cached, c_tf)) => {
         if c_stamp == stamp {
           if !was_racy && st_rc == 1 {
             cached_head = Some(cached)
+            cached_tf = c_tf
           } else {
             match c_file_fnv64(path) {
               Some(actual) => {
                 if actual == c_hash {
                   if st_rc == 1 && was_racy {
-                    self.head_cache.set(dir, (c_stamp, c_hash, false, cached))
+                    self.head_cache.set(dir, (c_stamp, c_hash, false, cached, c_tf))
                   }
                   cached_head = Some(cached)
+                  cached_tf = c_tf
                 }
               }
               None => ()
@@ -822,7 +874,7 @@ fn Exporter::read_head_checked(
             Ok(js_json::JValue::Obj(es)) => {
               let parsed = js_json::JValue::Obj(es)
               if st_rc == 1 || st_rc == 2 {
-                self.head_cache.set(dir, (stamp, fnv64_utf8(t), st_rc == 2, parsed))
+                self.head_cache.set(dir, (stamp, fnv64_utf8(t), st_rc == 2, parsed, None))
               }
               parsed
             }
@@ -920,7 +972,7 @@ fn Exporter::read_head_checked(
             }
           }
         }
-        return Ok(HeadCheck::Use(h, false))
+        return Ok(HeadCheck::Use(h, false, cached_tf))
       }
       let expected_first_from : Int64 = if c_batches.length() > 0 {
         match batch_span(c_batches[0]) {
@@ -958,7 +1010,7 @@ fn Exporter::read_head_checked(
           }
         }
       }
-      Ok(HeadCheck::Use(h, false))
+      Ok(HeadCheck::Use(h, false, cached_tf))
     }
     None => {
       let named : Map[String, Bool] = Map::new()
@@ -973,7 +1025,7 @@ fn Exporter::read_head_checked(
           if batch_names.length() > 0 {
             return Ok(HeadCheck::RebuildLegacy)
           }
-          Ok(HeadCheck::Use(h, true))
+          Ok(HeadCheck::Use(h, true, cached_tf))
         }
         Some(names) => {
           let disk_batches : Map[String, Bool] = Map::new()
@@ -993,7 +1045,7 @@ fn Exporter::read_head_checked(
               return Ok(HeadCheck::RebuildLegacy)
             }
           }
-          Ok(HeadCheck::Use(h, true))
+          Ok(HeadCheck::Use(h, true, cached_tf))
         }
       }
     }
@@ -1069,6 +1121,10 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
 }
 
 pub fn Exporter::empty(self : Exporter) -> Result[Bool, String] {
+  match self.test_faults {
+    Some(f) if f.empty_err => return Err("test fault: the station's chats cannot be read")
+    _ => ()
+  }
   let s_rows = match self.db.all("SELECT 1 FROM sessions LIMIT 1", []) {
     Ok(r) => r
     Err(e) => return Err(e.message)
@@ -1083,7 +1139,20 @@ pub fn Exporter::empty(self : Exporter) -> Result[Bool, String] {
   Ok(t_rows.length() == 0)
 }
 
+/// A pass as answered (`pass_whole`): with `ipc_reuse_files`, its heads as `ipc_files_said` says them, of what was
+/// answered last, once nothing after can fail (an answer with no heads keeps none); a pass failed keeps none either, so
+/// what is kept is always what the runner was last given.
 pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json::JValue, String] {
+  match self.pass_whole(told) {
+    Ok(passed) => if self.ipc_reuse_files { Ok(self.reuse_ipc_files(passed)) } else { Ok(passed) }
+    Err(e) => {
+      self.ipc_files_sent = Map::new()
+      Err(e)
+    }
+  }
+}
+
+fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_json::JValue, String] {
   let home = match self.places.home {
     Some(h) => {
       if self.places.workspaces.length() == 0 {
@@ -1219,7 +1288,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         rebuild_legacy = true
         break
       }
-      Ok(HeadCheck::Use(head, need_save_state)) => {
+      Ok(HeadCheck::Use(head, need_save_state, head_tf)) => {
         if need_save_state {
           match self.save_committed_head_state(ws, head) {
             Ok(()) => ()
@@ -1241,7 +1310,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: head_tf, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
       }
       Ok(HeadCheck::Fresh) => {
         match self.seen_head.get(ws) {
@@ -1259,7 +1328,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
       }
     }
   }
@@ -1306,7 +1375,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Some(_) => ()
         None => out_keys.push(ws)
       }
-      outs.set(ws, Out::{ head: head, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+      outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
     }
   }
   let entries_meta = match self.meta("entries") {
@@ -3133,7 +3202,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     } else if out.gone && strings_of(jval_get(out.head, "batches")).length() > 0 {
       // (a replay ended by a pass with nothing to say: its fold whole all the same)
       let dir = self.gen_dir(ws, text_or(jval_get(out.head, "gen"), ""))
-      match self.fold_gen(dir, out.head, true, ws, foreign_paths.get(ws), thread_roots) {
+      match self.fold_gen(dir, out.head, true, ws, foreign_paths.get(ws), thread_roots, out.tf) {
         Ok(h) => out.head = h
         Err(e) => return Err(e)
       }
@@ -3144,7 +3213,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       wrote = wrote + 1
     }
     let ipc_head = if self.compact_heads {
-      match self.compact_head(ws, out.head) {
+      match self.compact_head(ws, out.head, out.tf) {
         Ok(ch) => ch
         Err(e) => return Err(e)
       }
@@ -3182,6 +3251,56 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       ("read", jval_num(self.read.to_double())),
     ]),
   )
+}
+
+/// `passed` with its heads as said to the runner (`ipc_reuse_files`): `ipc_files_said` of them, their files kept.
+fn Exporter::reuse_ipc_files(self : Exporter, passed : js_json::JValue) -> js_json::JValue {
+  let entries = match jval_get(passed, "heads") {
+    Some(js_json::JValue::Obj(es)) => es
+    _ => []
+  }
+  let heads : Array[(String, js_json::JValue)] = []
+  for i in 0..<entries.length() {
+    heads.push((units_text(entries[i].0), entries[i].1))
+  }
+  let (out, next) = ipc_files_said(self.ipc_files_sent, heads)
+  self.ipc_files_sent = next
+  let said : Array[(Array[Int], js_json::JValue)] = []
+  for i in 0..<out.length() {
+    said.push((entries[i].0, out[i].1))
+  }
+  jval_set(passed, "heads", js_json::JValue::Obj(said))
+}
+
+/// `heads` with each one whose `files` are the very value `sent` holds for its workspace (the last pass's) saying
+/// `"filesSame": true` in their place, the rest as they are; and the files said now, of these workspaces alone, so one
+/// away for a pass (or a pass failed, a `forget`) is said whole again.
+pub fn ipc_files_said(
+  sent : Map[String, Array[(Array[Int], js_json::JValue)]],
+  heads : Array[(String, js_json::JValue)],
+) -> (Array[(String, js_json::JValue)], Map[String, Array[(Array[Int], js_json::JValue)]]) {
+  let next : Map[String, Array[(Array[Int], js_json::JValue)]] = Map::new()
+  let out : Array[(String, js_json::JValue)] = []
+  for i in 0..<heads.length() {
+    let (ws, head) = heads[i]
+    match jval_get(head, "files") {
+      Some(js_json::JValue::Obj(entries)) => {
+        let same = match sent.get(ws) {
+          Some(prev) => physical_equal(prev, entries)
+          None => false
+        }
+        next.set(ws, entries)
+        if same {
+          // (a new value, `filesSame` where `files` was: `head` itself is the generation's, kept and written as it is)
+          out.push((ws, jval_renamed(head, "files", "filesSame", jval_bool(true))))
+          continue
+        }
+      }
+      _ => ()
+    }
+    out.push((ws, head))
+  }
+  (out, next)
 }
 
 /// The workspaces a row of `table` belongs to by its session. `cache` holds the pass's answers by session key (None: no
@@ -3417,16 +3536,28 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   next = jval_set(next, "batches", strs_jval(all_batches))
   next = jval_set(next, "runs", jval_arr(kept))
   next = jval_set(next, "files", files_obj)
-  match self.transcript_files(ws) {
-    Ok(Some(tf)) => next = jval_set(next, "transcriptFiles", tf)
+  // With `compact_heads` a head does not carry its `transcriptFiles` in memory: a `null` holds their place and the
+  // snapshot (`Out::tf`) what they are, written out in `head.json` (`head_text`) and made a manifest (`compact_head`);
+  // chunks that do not sort by their buckets (`TfSnap::odd`) are carried.
+  let mut tf : Option[TfSnap] = None
+  match self.chunk_snap(ws) {
+    Ok(Some(snap)) => {
+      if self.compact_heads && !snap.odd() {
+        next = jval_set(next, "transcriptFiles", js_json::JValue::Null)
+        tf = Some(snap)
+      } else {
+        next = jval_set(next, "transcriptFiles", self.tf_value(ws, snap))
+      }
+    }
     Ok(None) => next = jval_without(next, "transcriptFiles")
     Err(e) => return Err(e)
   }
   next = jval_set(next, "chats", jval_num(chats))
   next = jval_set(next, "messages", jval_num(num_of(jval_get(head, "messages")) + out.messages))
-  match self.fold_gen(dir, next, out.gone, ws, foreign, thread_roots) {
+  match self.fold_gen(dir, next, out.gone, ws, foreign, thread_roots, tf) {
     Ok(h) => {
       out.head = h
+      out.tf = tf
       self.committed_head(ws, h)
     }
     Err(e) => Err(e)
@@ -3592,15 +3723,167 @@ fn Exporter::transcript_sessions(
   )
 }
 
-fn Exporter::write_head(self : Exporter, dir : String, head : js_json::JValue) -> Result[Unit, String] {
+/// `text` (`js_json::stringify_indent` of a value at the top) as it is written one level in: every line break (only
+/// its padding breaks a line; a string's are escaped) one space further in.
+fn indent_once(text : String) -> String {
+  let b = text.to_bytes()
+  let sb = StringBuilder::new()
+  let mut from = 0
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 0x0A {
+      sb.write_string(slice_bytes(b, from, i + 1))
+      sb.write_byte(0x20 as Byte)
+      from = i + 1
+    }
+  }
+  if from == 0 {
+    return text
+  }
+  sb.write_string(slice_bytes(b, from, b.length()))
+  sb.to_string()
+}
+
+/// What was made of `ws`'s head `files` value `entries` (made again when it is another value).
+fn Exporter::files_made_of(self : Exporter, ws : String, entries : Array[(Array[Int], js_json::JValue)]) -> FilesMade {
+  match self.files_made.get(ws) {
+    Some(m) => if physical_equal(m.entries, entries) { return m }
+    None => ()
+  }
+  let m = FilesMade::{ entries: entries, json: None, sum: 0.0, keys: None }
+  self.files_made.set(ws, m)
+  m
+}
+
+/// `js_json::stringify_indent(head, 1)` of `head` as it is in `head.json` (`format_head`), with what was made of `ws`'s
+/// heads before.
+fn Exporter::head_text(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> String {
+  let carried = match tf {
+    Some(_) => None
+    None => self.tf_snap_of(ws, head, None)
+  }
+  let files = match jval_get(head, "files") {
+    Some(js_json::JValue::Obj(fes)) => Some(self.files_made_of(ws, fes))
+    _ => None
+  }
+  format_head(head, tf, carried, files, js_json::num_text)
+}
+
+/// `js_json::stringify_indent(head, 1)` of `head` as it is in `head.json`: its `transcriptFiles` those of `tf` when it
+/// does not carry them (`Out::tf`), or the ones it carries made of `carried`, written of the buckets' lines (each made
+/// once); its `files` as `files` (made of that very value) last had them written. Numbers by `fmt_num` (as
+/// `js_json::stringify_indent_with_num`; `js_json::num_text` writes them as `js_json::stringify_indent`).
+fn format_head(
+  head : js_json::JValue,
+  tf : Option[TfSnap],
+  carried : Option[TfSnap],
+  files : Option[FilesMade],
+  fmt_num : (Double) -> String,
+) -> String {
+  let entries = match head {
+    js_json::JValue::Obj(es) => es
+    _ => return js_json::stringify_indent_with_num(head, 1, fmt_num)
+  }
+  let tf_key = js_json::utf16_units("transcriptFiles")
+  let files_key = js_json::utf16_units("files")
+  let mut plain = entries.length() > 0
+  for i in 0..<entries.length() {
+    match js_json::index_key(entries[i].0) {
+      Some(_) => {
+        plain = false
+        break
+      }
+      None => ()
+    }
+  }
+  // (a key a JSON object sorts first, or none: as `stringify_indent` writes it of the whole value)
+  if !plain {
+    let whole = match tf {
+      Some(s) => jval_set(head, "transcriptFiles", s.value())
+      None => head
+    }
+    return js_json::stringify_indent_with_num(whole, 1, fmt_num)
+  }
+  let snap_text = match tf {
+    Some(s) => if s.count > 0 && !s.odd() { Some(s) } else { None }
+    None => {
+      match carried {
+        Some(s) => if s.count > 0 && !s.odd() { Some(s) } else { None }
+        None => None
+      }
+    }
+  }
+  let sb = StringBuilder::new()
+  sb.write_byte(0x7B as Byte)
+  for i in 0..<entries.length() {
+    let (k, v) = entries[i]
+    if i > 0 {
+      sb.write_byte(0x2C as Byte)
+    }
+    sb.write_string("\n ")
+    sb.write_string(js_json::stringify_with_num(js_json::JValue::Str(k), fmt_num))
+    sb.write_string(": ")
+    if js_json::units_eq(k, tf_key) {
+      match (tf, snap_text) {
+        (_, Some(s)) => {
+          s.write_json(sb, fmt_num)
+          continue
+        }
+        (Some(s), None) => {
+          sb.write_string(indent_once(js_json::stringify_indent_with_num(s.value(), 1, fmt_num)))
+          continue
+        }
+        _ => ()
+      }
+    }
+    if js_json::units_eq(k, files_key) {
+      match (v, files) {
+        (js_json::JValue::Obj(fes), Some(made)) if physical_equal(fes, made.entries) => {
+          let t = match made.json {
+            Some(t) => t
+            None => {
+              let t = indent_once(js_json::stringify_indent_with_num(v, 1, fmt_num))
+              made.json = Some(t)
+              t
+            }
+          }
+          sb.write_string(t)
+          continue
+        }
+        _ => ()
+      }
+    }
+    sb.write_string(indent_once(js_json::stringify_indent_with_num(v, 1, fmt_num)))
+  }
+  sb.write_string("\n}")
+  sb.to_string()
+}
+
+/// Writes `head` to `dir`'s `head.json` (`head_text`) and keeps it, with `tf` (`Out::tf`), as the head there.
+fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[Unit, String] {
   let path = self.files.join([dir, "head.json"])
   let _ = self.head_cache.remove(dir)
-  let text = js_json::stringify_indent(head, 1)
-  match self.files.write(path, text) {
-    Ok(_) => {
+  let text = self.head_text(ws, head, tf)
+  // (its UTF-8, made once: written and hashed as they are)
+  let bytes = text.to_bytes()
+  // The bytes straight to the shell, as `fs.write` writes them (synced, renamed into place, the directory synced; its
+  // mode 0666 less the umask) without escaping them all into JSON and hashing them; through `fs.write` for a shell
+  // elsewhere or where calls are counted.
+  let wrote = if self.files.looked.is_none() && self.files.client.is_local() {
+    match self.files.client.write_atomic(path, bytes, mode=438, sync=true, mkdir=true, sep=self.files.sep) {
+      Ok(()) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  } else {
+    match self.files.write(path, text) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }
+  match wrote {
+    Ok(()) => {
       let (st_rc, stamp) = c_file_stamp(path)
       if st_rc == 1 || st_rc == 2 {
-        self.head_cache.set(dir, (stamp, fnv64_utf8(text), st_rc == 2, head))
+        self.head_cache.set(dir, (stamp, fnv64_bytes(bytes), st_rc == 2, head, tf))
       }
       Ok(())
     }
@@ -3636,10 +3919,13 @@ fn Exporter::drop_foreign_files(self : Exporter, folded : Folded, ws : String, p
   Ok(())
 }
 
+/// Folds `dir`'s batches into fewer (all with `everything`) and writes its head, `head` with `tf` (`Out::tf`).
 fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, everything : Bool, ws : String,
-  foreign : Option[Map[String,Bool]], thread_roots : Map[String,ExportThreadRoots]) -> Result[js_json::JValue, String] {
+  foreign : Option[Map[String,Bool]], thread_roots : Map[String,ExportThreadRoots], tf : Option[TfSnap]) -> Result[js_json::JValue, String] {
   let log = self.files.join([dir, "log"])
   let mut h = head
+  // The head last written by a fold: written again only when another (its `bytes` already set).
+  let mut written : Option[js_json::JValue] = None
   while self.fold {
     let bs = strings_of(jval_get(h, "batches"))
     let take : Array[String] = []
@@ -3788,7 +4074,8 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
           },
         )
       }
-      match self.write_head(dir, next) {
+      next = jval_set(next, "bytes", jval_num(self.bytes(ws, dir, next, tf)))
+      match self.write_head(ws, dir, next, tf) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -3806,15 +4093,22 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
       Err(e) => return Err(e)
     }
     h = next_h
+    written = Some(next_h)
     host_shim::malloc_trim()
     if everything || strings_of(jval_get(h, "batches")).length() >= bs.length() {
       break
     }
   }
-  h = jval_set(h, "bytes", jval_num(self.bytes(dir, h)))
-  match self.write_head(dir, h) {
-    Ok(()) => ()
-    Err(e) => return Err(e)
+  let again = match written {
+    Some(w) => !physical_equal(w, h)
+    None => true
+  }
+  if again {
+    h = jval_set(h, "bytes", jval_num(self.bytes(ws, dir, h, tf)))
+    match self.write_head(ws, dir, h, tf) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
   }
   let named = strings_of(jval_get(h, "batches"))
   match self.files.names(log) {
@@ -3833,37 +4127,84 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
   Ok(h)
 }
 
-fn Exporter::bytes(self : Exporter, dir : String, h : js_json::JValue) -> Double {
+/// What `h`'s generation in `dir` takes: its batches, its `files` and the chunks of its `transcriptFiles` (`tf` for a head
+/// that does not carry them) that are not also `files`. A batch's size is looked at once (its name is its contents'
+/// hash); what is made of `files` once for each value of them; the chunks' of a snapshot of the buckets' totals.
+fn Exporter::bytes(self : Exporter, ws : String, dir : String, h : js_json::JValue, tf : Option[TfSnap]) -> Double {
   let mut n = 0.0
   let bs = strings_of(jval_get(h, "batches"))
+  let was = match self.batch_sizes.get(dir) {
+    Some(m) => m
+    None => Map::new()
+  }
+  let now : Map[String, Double] = Map::new()
   for i in 0..<bs.length() {
-    match self.files.meta(self.files.join([dir, "log", bs[i]])) {
-      Some((sz, _)) => n = n + sz
-      None => ()
-    }
-  }
-  let seen : Map[String, Bool] = Map::new()
-  match jval_get(h, "files") {
-    Some(js_json::JValue::Obj(entries)) => {
-      for i in 0..<entries.length() {
-        let k = units_text(entries[i].0)
-        seen.set(k, true)
-        n = n + num_of(Some(entries[i].1))
+    match was.get(bs[i]) {
+      Some(sz) => {
+        now.set(bs[i], sz)
+        n = n + sz
       }
-    }
-    _ => ()
-  }
-  match jval_get(h, "transcriptFiles") {
-    Some(js_json::JValue::Obj(entries)) => {
-      for i in 0..<entries.length() {
-        let k = units_text(entries[i].0)
-        if !map_has(seen, k) {
-          seen.set(k, true)
-          n = n + num_of(Some(entries[i].1))
+      None => {
+        match self.files.meta(self.files.join([dir, "log", bs[i]])) {
+          Some((sz, _)) => {
+            now.set(bs[i], sz)
+            n = n + sz
+          }
+          None => ()
         }
       }
     }
+  }
+  self.batch_sizes.set(dir, now)
+  let mut seen : Map[String, Bool] = Map::new()
+  let mut has_files = false
+  match jval_get(h, "files") {
+    Some(js_json::JValue::Obj(entries)) => {
+      has_files = entries.length() > 0
+      let made = self.files_made_of(ws, entries)
+      match made.keys {
+        Some(keys) => seen = keys
+        None => {
+          let mut sum = 0.0
+          for i in 0..<entries.length() {
+            seen.set(units_text(entries[i].0), true)
+            sum = sum + num_of(Some(entries[i].1))
+          }
+          made.sum = sum
+          made.keys = Some(seen)
+        }
+      }
+      n = n + made.sum
+    }
     _ => ()
+  }
+  match self.tf_snap_of(ws, h, tf) {
+    Some(snap) => {
+      let mut overlap = 0.0
+      if has_files {
+        for b in 0..<snap.buckets.length() {
+          if snap.buckets[b].keys.length() > 0 {
+            overlap = overlap + snap.buckets[b].overlap_with(seen)
+          }
+        }
+      }
+      n = n + (snap.bytes - overlap)
+    }
+    None => {
+      match jval_get(h, "transcriptFiles") {
+        Some(js_json::JValue::Obj(entries)) => {
+          let also : Map[String, Bool] = Map::new()
+          for i in 0..<entries.length() {
+            let k = units_text(entries[i].0)
+            if !map_has(seen, k) && !map_has(also, k) {
+              also.set(k, true)
+              n = n + num_of(Some(entries[i].1))
+            }
+          }
+        }
+        _ => ()
+      }
+    }
   }
   n
 }
@@ -3893,6 +4234,8 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
   }
   let out : Array[(String, js_json::JValue)] = []
   let seen : Map[String, Bool] = Map::new()
+  // (before a chunk is made again: rows another exporter of this replica committed are read again)
+  let mut noted = false
   for hi in 0..<hashes.length() {
     let h = hashes[hi]
     if map_has(seen, h) {
@@ -3930,7 +4273,22 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
     if !found {
       let chunk = self.files.join([self.replica, "chunks", h])
       if self.files.is_regular_file(chunk) {
+        self.chunk_used(h)
         out.push((h, jval_str(chunk)))
+      } else {
+        // (gone from `chunks/`, the cache: made again, those asked for together kept)
+        if !noted {
+          noted = true
+          match self.note_data_version() {
+            Ok(()) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        match self.chunk_remade(h, hashes) {
+          Ok(true) => out.push((h, jval_str(chunk)))
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
       }
     }
   }
@@ -4008,14 +4366,33 @@ fn Exporter::listing_checked(self : Exporter, dir : String) -> Result[Option[Arr
   }
 }
 
+/// `listing_checked` with each regular file's lstat put in `stats` by its path, where this process lists itself with no
+/// faults injected (`Files::listing_with_stats`: one native call for a directory instead of an lstat a file); elsewhere
+/// `listing_checked` alone, each file looked at by the scan.
+fn Exporter::listing_with_stats_checked(
+  self : Exporter,
+  dir : String,
+  stats : Map[String, (String, Double, Int, Double)],
+) -> Result[Option[Array[(String, String)]], Option[String]] {
+  if self.test_faults.is_some() || self.files.looked.is_some() || !self.files.client.is_local() {
+    return self.listing_checked(dir)
+  }
+  self.looks = self.looks + 1
+  match self.files.listing_with_stats(dir, stats) {
+    Some(entries) => Ok(Some(entries))
+    None => if c_dir_missing(dir) { Ok(None) } else { Err(None) }
+  }
+}
+
 fn Exporter::walk_transcript_dir(
   self : Exporter,
   dir : String,
   add : (String) -> Unit,
   on_error : (String) -> Unit,
   on_unreadable_path : (String) -> Unit,
+  stats : Map[String, (String, Double, Int, Double)],
 ) -> Result[Unit, String] {
-  let entries = match self.listing_checked(dir) {
+  let entries = match self.listing_with_stats_checked(dir, stats) {
     Ok(Some(es)) => es
     Ok(None) => return Ok(())
     Err(Some(bug)) => return Err(bug)
@@ -4028,7 +4405,7 @@ fn Exporter::walk_transcript_dir(
     let (name, kind) = entries[i]
     let path = self.files.join([dir, name])
     if kind == "dir" {
-      match self.walk_transcript_dir(path, add, on_error, on_unreadable_path) {
+      match self.walk_transcript_dir(path, add, on_error, on_unreadable_path, stats) {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -4040,7 +4417,7 @@ fn Exporter::walk_transcript_dir(
           if k == "file" {
             add(path)
           } else if k == "dir" {
-            match self.walk_transcript_dir(path, add, on_error, on_unreadable_path) {
+            match self.walk_transcript_dir(path, add, on_error, on_unreadable_path, stats) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -4064,8 +4441,9 @@ fn Exporter::walk_brain_dir(
   add : (String) -> Unit,
   on_error : (String) -> Unit,
   on_unreadable_path : (String) -> Unit,
+  stats : Map[String, (String, Double, Int, Double)],
 ) -> Result[Unit, String] {
-  let entries = match self.listing_checked(dir) {
+  let entries = match self.listing_with_stats_checked(dir, stats) {
     Ok(Some(es)) => es
     Ok(None) => return Ok(())
     Err(Some(bug)) => return Err(bug)
@@ -4077,7 +4455,7 @@ fn Exporter::walk_brain_dir(
   let descend = fn(path : String, name : String) -> Result[Unit, String] {
     rel_parts.push(name)
     let res = if !is_pruned_brain_rel(rel_parts) {
-      self.walk_brain_dir(path, rel_parts, add, on_error, on_unreadable_path)
+      self.walk_brain_dir(path, rel_parts, add, on_error, on_unreadable_path, stats)
     } else {
       Ok(())
     }
@@ -4135,6 +4513,30 @@ fn Exporter::wal_checkpointed(self : Exporter, path : String, active : Map[Strin
     Ok(Some(("file", _, _, _))) => true
     _ => false
   }
+}
+
+/// A transcript gone while its packed or unpacked twin was found and packed this sweep (`active`, not `pack_failed`):
+/// cold storage packed `.jsonl` into `.jsonl.zst` where it lay, or unpacked it back, which takes nothing away, so its
+/// `tr_del` needs no fold whole, as a `.db-wal` checkpointed into its database (`wal_checkpointed`). A twin only on disk
+/// (unread, or the transcripts not packed at all), or any other path, and it was deleted.
+fn Exporter::transcript_kept_in_place(self : Exporter, path : String, active : Map[String, Bool], pack_failed : Map[String, Bool]) -> Bool {
+  if self.no_transcripts {
+    return false
+  }
+  if self.wal_checkpointed(path, active) {
+    return true
+  }
+  if self.files.is_pruned_brain_path(self.data_dir, path) {
+    return false
+  }
+  let twin = if path.ends_with(".jsonl") {
+    path + ".zst"
+  } else if path.ends_with(".jsonl.zst") {
+    str_slice(path, 0, path.to_bytes().length() - 4)
+  } else {
+    return false
+  }
+  map_has(active, twin) && !map_has(pack_failed, twin)
 }
 
 fn Exporter::add_pending_tr(self : Exporter, keys : Array[String]) -> Unit {
@@ -4305,7 +4707,7 @@ fn Exporter::export_transcript_sessions(
   let agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]] = Map::new()
   let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
   let mut done_files = 0
-  let mut done_bytes = 0
+  let mut done_bytes = 0L
   let mut truncated = false
   // The workspaces finished by the look a pass before cut short, those after it gone on with where it stopped.
   let done_ws : Map[String, Bool] = match resume {
@@ -4333,7 +4735,7 @@ fn Exporter::export_transcript_sessions(
     let (ws_st, agy, start) = match resumed {
       Some(r) => (r.ws_st, r.agy, sorted_at(r.ws_st.found_keys, r.cursor))
       None => {
-        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
+        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
         let walked : Map[String, Bool] = Map::new()
         let found_agy : Array[(String, String)] = []
         for si in 0..<ws_sessions.length() {
@@ -4423,7 +4825,7 @@ fn Exporter::export_transcript_sessions(
         active.set(path, true)
         continue
       }
-      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes) {
+      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
         truncated = true
         self.tr_sessions_resume = Some(TrSessionsResume::{ done_ws, ws, ws_st, agy, cursor: path })
         break
@@ -4434,7 +4836,10 @@ fn Exporter::export_transcript_sessions(
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
-        Ok(None) => ws_st.unreadable_paths.set(path, true)
+        Ok(None) => {
+          ws_st.unreadable_paths.set(path, true)
+          ws_st.pack_failed.set(path, true)
+        }
         Err(e) => return Err(e)
       }
     }
@@ -4451,7 +4856,6 @@ fn Exporter::export_transcript_sessions(
       Err(e) => return Err(e)
     }
     // The `.db-wal`s checkpointed away: a row of one no longer there beside its database still a file.
-    let mut deleted_in_ws = false
     for ai in 0..<agy.length() {
       let (_, wal) = agy[ai]
       if !existing_by_path.contains(wal) || map_has(active, wal) || map_has(ws_st.unreadable_paths, wal) {
@@ -4474,12 +4878,7 @@ fn Exporter::export_transcript_sessions(
       }
       self.row_chunks_now(ws, gone_chunks, [])
       let _ = existing_by_path.remove(wal)
-      deleted_in_ws = true
       say_kept(ws, jval_obj([("tr_del", jval_str(wal))]))
-    }
-    if deleted_in_ws {
-      let _ = self.tf_cache.remove(ws)
-      let _ = self.manifest_cache.remove(ws)
     }
     if !truncated {
       done_ws.set(ws, true)
@@ -4610,7 +5009,7 @@ fn Exporter::find_session_transcripts(
         let sub = self.files.join([self.files.dir_of(path), id])
         match self.lstat_checked(sub) {
           Ok(Some(("dir", _, _, _))) => {
-            match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path) {
+            match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path, discovered_lstat) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -4641,7 +5040,7 @@ fn Exporter::find_session_transcripts(
       let listed = match agy_dir_cache.get(dir) {
         Some(l) => l
         None => {
-          let l = match self.listing_checked(dir) {
+          let l = match self.listing_with_stats_checked(dir, discovered_lstat) {
             Ok(Some(entries)) => {
               let names : Map[String, Bool] = Map::new()
               for ei in 0..<entries.length() {
@@ -4685,7 +5084,7 @@ fn Exporter::find_session_transcripts(
     match self.lstat_checked(brain) {
       Ok(Some(("dir", _, _, _))) => {
         if self.files.is_transcript_path(self.data_dir, brain) {
-          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path) {
+          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path, discovered_lstat) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
@@ -4703,6 +5102,8 @@ struct WsTrState {
   found_keys : Array[String]
   unreadable_dirs : Array[String]
   unreadable_paths : Map[String, Bool]
+  // What could not be packed whole this sweep: never a twin kept in place (`transcript_kept_in_place`).
+  pack_failed : Map[String, Bool]
 }
 
 /// Where a look at the sessions told was cut short (`export_transcript_sessions`): the workspaces it finished, and the
@@ -4811,7 +5212,7 @@ fn Exporter::export_transcripts(
   }
 
   let mut done_files = 0
-  let mut done_bytes = 0
+  let mut done_bytes = 0L
   let mut done_deletes = 0
   let mut truncated = false
   let parent_unreadable_cache : Map[String, Bool] = Map::new()
@@ -4845,7 +5246,7 @@ fn Exporter::export_transcripts(
           Ok(()) => ()
           Err(e) => return Err(e)
         }
-        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
+        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
         let ws_sessions = match sess_by_ws.get(ws) {
           Some(xs) => xs
           None => []
@@ -4945,7 +5346,7 @@ fn Exporter::export_transcripts(
         active.set(path, true)
         continue
       }
-      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes) {
+      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
         truncated = true
         ws_truncated = true
         self.transcript_cursor.set(ws, path)
@@ -4958,7 +5359,10 @@ fn Exporter::export_transcripts(
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
-        Ok(None) => ws_st.unreadable_paths.set(path, true)
+        Ok(None) => {
+          ws_st.unreadable_paths.set(path, true)
+          ws_st.pack_failed.set(path, true)
+        }
         Err(e) => return Err(e)
       }
     }
@@ -5009,7 +5413,6 @@ fn Exporter::export_transcripts(
         }
         sort_strings_utf16(gone_paths)
         // Drain pruned brain derived caches even when the sweep is cut short by pass budget.
-        let mut deleted_in_ws = false
         for ri in 0..<gone_paths.length() {
           let old_path = gone_paths[ri]
           if done_deletes >= self.transcript_pass_deletes {
@@ -5024,13 +5427,8 @@ fn Exporter::export_transcripts(
             Err(e) => return Err(e.message)
           }
           self.row_chunks_now(ws, gone_chunks, [])
-          deleted_in_ws = true
           say(ws, jval_obj([("tr_del", jval_str(old_path))]))
           done_deletes = done_deletes + 1
-        }
-        if deleted_in_ws {
-          let _ = self.tf_cache.remove(ws)
-          let _ = self.manifest_cache.remove(ws)
         }
       }
     } else {
@@ -5051,7 +5449,6 @@ fn Exporter::export_transcripts(
       let _ = self.transcript_cursor.remove(ws)
       self.transcript_scan_done.set(ws, true)
       self.transcript_scan_done_keys.push(ws)
-      let mut deleted_in_ws = false
       for ri in 0..<gone_paths.length() {
         let old_path = gone_paths[ri]
         if map_has(ws_st.unreadable_paths, old_path) || path_under_any_dir(old_path, ws_st.unreadable_dirs, self.files.sep) {
@@ -5156,17 +5553,12 @@ fn Exporter::export_transcripts(
           Err(e) => return Err(e.message)
         }
         self.row_chunks_now(ws, gone_chunks, [])
-        deleted_in_ws = true
-        if self.wal_checkpointed(old_path, active) {
+        if self.transcript_kept_in_place(old_path, active, ws_st.pack_failed) {
           say_kept(ws, jval_obj([("tr_del", jval_str(old_path))]))
         } else {
           say(ws, jval_obj([("tr_del", jval_str(old_path))]))
         }
         done_deletes = done_deletes + 1
-      }
-      if deleted_in_ws {
-        let _ = self.tf_cache.remove(ws)
-        let _ = self.manifest_cache.remove(ws)
       }
     }
     if ws_truncated || deletes_cut {
@@ -5189,34 +5581,29 @@ fn Exporter::export_transcripts(
   Ok(truncated)
 }
 
-/// `ws`'s file at `path` packed: its chunks written (or found written), its row put in `pending_tf`, said. `had_row`:
-/// a row of it was there as the workspace was read. Its bytes, or None where it could not be read whole.
-fn Exporter::pack_transcript(
-  self : Exporter,
-  ws : String,
-  path : String,
-  room : Option[String],
-  size : Double,
-  m : Int,
-  mtime_ms : Double,
-  had_row : Bool,
-  pending_tf : Array[Array[base_codec::Json]],
-  say : (String, js_json::JValue) -> Unit,
-) -> Result[Option[Int], String] {
+/// `path`'s `total` bytes stored as chunks (written, or found written): read from `reg` where it was opened here (the one
+/// regular file found, whatever takes its name meanwhile), else as `read_chunk` reads. Its chunks, how many bytes were
+/// read, what they charge the pass's budget (a chunk written its plain bytes, one found written an eighth of them,
+/// rounded up), and whether a read failed before its end.
+fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Option[RegularFile]) -> Result[(Array[String], Int64, Int64, Bool), String] {
   let chunks : Array[String] = []
-  let total = size.to_int()
-  let mut offset = 0
+  let step = self.chunk_bytes.to_int64()
+  let mut offset = 0L
+  let mut budget_bytes = 0L
   let mut read_failed = false
   while offset < total {
-    let want = if total - offset < self.chunk_bytes { total - offset } else { self.chunk_bytes }
+    let want = (if total - offset < step { total - offset } else { step }).to_int()
     let injected_short = match self.test_faults {
-      Some(f) => map_has(f.read_short, path) || (offset > 0 && map_has(f.read_short_after_first, path))
+      Some(f) => map_has(f.read_short, path) || (offset > 0L && map_has(f.read_short_after_first, path))
       None => false
     }
     let plain_opt = if injected_short {
       None
     } else {
-      self.read_chunk(path, offset, want)
+      match reg {
+        Some(f) => f.read_at(offset, want)
+        None => self.read_chunk(path, offset, want)
+      }
     }
     let plain = match plain_opt {
       Some(p) => {
@@ -5234,36 +5621,22 @@ fn Exporter::pack_transcript(
     let already_zst = path.ends_with(".zst")
     let plain_hash = host_shim::sha256_hex(plain)
     let cache_key = if already_zst { "raw:" + plain_hash } else { plain_hash }
+    // (a chunk is its plain bytes' function: one made before is named, its file in `chunks/` or not: `sources` makes
+    // it again from the transcript)
     let cached_ch = match self.state.all("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?", [base_codec::json_str(cache_key)]) {
-      Ok(rows) => {
-        if rows.length() > 0 {
-          let ch = field_text(rows[0], "chunk_hash")
-          if opt_str_is(self.files.kind(self.files.join([self.replica, "chunks", ch])), "file") {
-            Some(ch)
-          } else {
-            None
-          }
-        } else {
-          None
-        }
-      }
+      Ok(rows) => if rows.length() > 0 { Some(field_text(rows[0], "chunk_hash")) } else { None }
       Err(e) => return Err(e.message)
     }
     let ch = match cached_ch {
-      Some(c) => c
+      Some(c) => {
+        budget_bytes = budget_bytes + ((plain.length() + 7) / 8).to_int64()
+        c
+      }
       None => {
-        let stored = if already_zst {
-          plain
-        } else {
-          let zst_args = base_codec::json_obj([
-            ("level", base_codec::json_int(3)),
-            ("window", base_codec::json_int(20)),
-          ])
-          match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
-            Ok((_, Some(b))) => b
-            Ok((_, None)) => return Err("zstd.compress returned no bytes")
-            Err(e) => return Err(e.message)
-          }
+        budget_bytes = budget_bytes + plain.length().to_int64()
+        let stored = match self.stored_chunk(plain, already_zst) {
+          Ok(b) => b
+          Err(e) => return Err(e)
         }
         let h = if already_zst { plain_hash } else { host_shim::sha256_hex(stored) }
         let comp_size = stored.length().to_double()
@@ -5274,6 +5647,7 @@ fn Exporter::pack_transcript(
             Err(e) => return Err(e.message)
           }
         }
+        self.chunk_cached(h, comp_size, [h])
         match self.state.run(
           "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",
           [base_codec::json_str(cache_key), base_codec::json_str(h), sql_db::double_to_json(comp_size)],
@@ -5285,9 +5659,59 @@ fn Exporter::pack_transcript(
         h
       }
     }
+    self.chunk_origin(ch, path, offset, plain.length())
     chunks.push(ch)
-    offset = offset + plain.length()
+    offset = offset + plain.length().to_int64()
   }
+  Ok((chunks, offset, budget_bytes, read_failed))
+}
+
+/// `ws`'s file at `path` packed: its chunks written (or found written), its row put in `pending_tf`, said. `had_row`:
+/// a row of it was there as the workspace was read. What it charges the pass's budget (each chunk written its plain
+/// bytes, each found written an eighth of them, rounded up: replica-export.ts `#packTranscript`), or None where it could
+/// not be read whole.
+fn Exporter::pack_transcript(
+  self : Exporter,
+  ws : String,
+  path : String,
+  room : Option[String],
+  size : Double,
+  m : Int,
+  mtime_ms : Double,
+  had_row : Bool,
+  pending_tf : Array[Array[base_codec::Json]],
+  say : (String, js_json::JValue) -> Unit,
+) -> Result[Option[Int64], String] {
+  match self.before_open {
+    Some(hook) => hook(path)
+    None => ()
+  }
+  let reg : Option[RegularFile] = if self.test_faults.is_none() {
+    match self.files.open_regular(path) {
+      // (the file opened is the one found: else it changed since, read again by the next pass as it is then)
+      Opened::File(f) => if f.size != size || floor_double(f.mtime) != mtime_ms || (f.mode & 511) != m {
+        f.close()
+        return Ok(None)
+      } else {
+        Some(f)
+      }
+      // (a link or anything else at its name now: nothing read through it, as a file that could not be read)
+      Opened::NotRegular => return Ok(None)
+      Opened::Elsewhere => None
+    }
+  } else {
+    None
+  }
+  let packed = self.pack_chunks(path, size.to_int64(), reg)
+  match reg {
+    Some(f) => f.close()
+    None => ()
+  }
+  let (chunks, offset, budget_bytes, read_failed) = match packed {
+    Ok(p) => p
+    Err(e) => return Err(e)
+  }
+  let total = size.to_int64()
   if read_failed || offset != total {
     // Chunks written for it that no row names go at the next GC.
     for ci in 0..<chunks.length() {
@@ -5299,6 +5723,12 @@ fn Exporter::pack_transcript(
   let room_param = match room {
     Some(r) => base_codec::json_str(r)
     None => base_codec::json_null()
+  }
+  if had_row {
+    match self.chunk_retired(ws, path, chunks) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
   }
   // (a path with no row as the workspace was read names no chunk)
   let old_chunks : Array[String] = if had_row {
@@ -5319,8 +5749,6 @@ fn Exporter::pack_transcript(
     base_codec::json_str(chunks_json),
   ])
   self.row_chunks_now(ws, old_chunks, chunks)
-  let _ = self.tf_cache.remove(ws)
-  let _ = self.manifest_cache.remove(ws)
   let tr_fields : Array[(String, js_json::JValue)] = [
     ("tr", jval_str(path)),
     ("room", jval_opt_str(room)),
@@ -5333,32 +5761,296 @@ fn Exporter::pack_transcript(
     tr_fields.push(("raw", jval_bool(true)))
   }
   say(ws, jval_obj(tr_fields))
-  Ok(Some(offset))
+  Ok(Some(budget_bytes))
+}
+
+/// The bytes a chunk of `plain` is stored as: zstd at level 3 with a 2^20 window, or as they are from a `.zst`.
+fn Exporter::stored_chunk(self : Exporter, plain : Bytes, already_zst : Bool) -> Result[Bytes, String] {
+  if already_zst {
+    return Ok(plain)
+  }
+  let zst_args = base_codec::json_obj([("level", base_codec::json_int(3)), ("window", base_codec::json_int(20))])
+  match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
+    Ok((_, Some(b))) => Ok(b)
+    Ok((_, None)) => Err("zstd.compress returned no bytes")
+    Err(e) => Err(e.message)
+  }
 }
 
 /// `want` bytes of `path` from `offset`: read here straight from the file when the shell is this process's own and no
 /// faults are injected (the shell's `fs.bytes` sends them as hex in JSON), else through the shell.
-fn Exporter::read_chunk(self : Exporter, path : String, offset : Int, want : Int) -> Option[Bytes] {
+fn Exporter::read_chunk(self : Exporter, path : String, offset : Int64, want : Int) -> Option[Bytes] {
   if self.files.client.is_local() && self.test_faults.is_none() {
-    match host_shim::read_file_slice(path, offset.to_int64(), Some(want.to_int64())) {
+    match host_shim::read_file_slice(path, offset, Some(want.to_int64())) {
       host_shim::FileSlice::Ok(b) => return Some(b)
       host_shim::FileSlice::Missing => return None
       host_shim::FileSlice::Fallback => ()
     }
   }
-  match self.files.client.read_bytes_range(path, from=offset, length=want) {
+  match self.files.client.read_bytes_at(path, offset, want) {
     Ok(v) => v
     Err(_) => None
   }
 }
 
+/// The bucket of chunks that do not sort by their first two characters (`tf_bucket_of`).
+let TF_ODD : Int = 256
+
+/// One of a workspace's 257 buckets of chunks (`tf_bucket_of`): its chunks in UTF-16 order with their compressed sizes.
+/// Never changed once made (a chunk put or taken makes the bucket anew), so what is made of it (its lines of a
+/// `head.json`, its manifest leaf, its share of a head's bytes) stays true of every head that names it.
+struct TfBucket {
+  keys : Array[String]
+  sizes : Array[Double]
+  total : Double
+  // Its lines of a head's `transcriptFiles` as `js_json::stringify_indent(head, 1)` writes them, joined by `,`.
+  mut json : Option[String]
+  // Its manifest leaf's hash and size.
+  mut leaf : Option[(String, Int)]
+  // Its leaf file was found or written in `manifests/`.
+  mut leaf_there : Bool
+  // 0 not known, 1 every chunk and size of it may go in a manifest, 2 not.
+  mut leaf_ok : Int
+  // Its entries of a head's `transcriptFiles` value.
+  mut entries : Option[Array[(Array[Int], js_json::JValue)]]
+  // The sizes of its chunks the head's `files` also name, for that very set of `files` (`Exporter::bytes`).
+  mut overlap_of : Option[Map[String, Bool]]
+  mut overlap : Double
+}
+
+fn TfBucket::make(keys : Array[String], sizes : Array[Double]) -> TfBucket {
+  let mut total = 0.0
+  for i in 0..<sizes.length() {
+    total = total + sizes[i]
+  }
+  TfBucket::{
+    keys: keys,
+    sizes: sizes,
+    total: total,
+    json: None,
+    leaf: None,
+    leaf_there: false,
+    leaf_ok: 0,
+    entries: None,
+    overlap_of: None,
+    overlap: 0.0,
+  }
+}
+
+/// A number as `js_json::stringify_indent_with_num` writes it with `fmt_num` (`js_json::num_text`: as
+/// `js_json::stringify_indent`).
+fn head_num(d : Double, fmt_num : (Double) -> String) -> String {
+  if sql_db::is_nan_or_inf(d) {
+    "null"
+  } else {
+    fmt_num(d)
+  }
+}
+
+fn TfBucket::json(self : TfBucket, fmt_num : (Double) -> String) -> String {
+  match self.json {
+    Some(s) => return s
+    None => ()
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<self.keys.length() {
+    if i > 0 {
+      sb.write_byte(0x2C as Byte)
+    }
+    // (a key of a hex bucket is plain printable ASCII: written as it is)
+    sb.write_string("\n  \"")
+    sb.write_string(self.keys[i])
+    sb.write_string("\": ")
+    sb.write_string(head_num(self.sizes[i], fmt_num))
+  }
+  let s = sb.to_string()
+  self.json = Some(s)
+  s
+}
+
+fn TfBucket::value_entries(self : TfBucket) -> Array[(Array[Int], js_json::JValue)] {
+  match self.entries {
+    Some(es) => return es
+    None => ()
+  }
+  let es : Array[(Array[Int], js_json::JValue)] = []
+  for i in 0..<self.keys.length() {
+    es.push((js_json::utf16_units(self.keys[i]), jval_num(self.sizes[i])))
+  }
+  self.entries = Some(es)
+  es
+}
+
+/// Whether every chunk and size of it may go in a manifest (`manifest_bucket_ok`).
+fn TfBucket::manifest_ok(self : TfBucket) -> Bool {
+  if self.leaf_ok == 0 {
+    self.leaf_ok = if manifest_bucket_ok(self.keys, self.sizes) { 1 } else { 2 }
+  }
+  self.leaf_ok == 1
+}
+
+/// The sizes of its chunks `files` (a head's `files` keys) names too.
+fn TfBucket::overlap_with(self : TfBucket, files : Map[String, Bool]) -> Double {
+  match self.overlap_of {
+    Some(m) => if physical_equal(m, files) { return self.overlap }
+    None => ()
+  }
+  let mut n = 0.0
+  for i in 0..<self.keys.length() {
+    if map_has(files, self.keys[i]) {
+      n = n + self.sizes[i]
+    }
+  }
+  self.overlap_of = Some(files)
+  self.overlap = n
+  n
+}
+
+fn hex_digit_of(c : Int) -> Int {
+  if c >= 0x30 && c <= 0x39 {
+    c - 0x30
+  } else if c >= 0x61 && c <= 0x66 {
+    c - 0x61 + 10
+  } else {
+    -1
+  }
+}
+
+/// The bucket of chunk `ch`: the byte its first two characters write in lowercase hex (`00`..`ff`) when it is plain
+/// printable ASCII (no escape when written) and no array index (none sorts first in a JSON object), so the hex buckets
+/// in their order hold the chunks in UTF-16 order; else `TF_ODD`.
+fn tf_bucket_of(ch : String) -> Int {
+  let b = ch.to_bytes()
+  let n = b.length()
+  if n < 2 {
+    return TF_ODD
+  }
+  let mut digits = true
+  for i in 0..<n {
+    let c = b[i].to_int() & 0xFF
+    if c < 0x20 || c > 0x7E || c == 0x22 || c == 0x5C {
+      return TF_ODD
+    }
+    if c < 0x30 || c > 0x39 {
+      digits = false
+    }
+  }
+  if digits && n <= 10 {
+    return TF_ODD
+  }
+  let hi = hex_digit_of(b[0].to_int() & 0xFF)
+  let lo = hex_digit_of(b[1].to_int() & 0xFF)
+  if hi < 0 || lo < 0 {
+    return TF_ODD
+  }
+  hi * 16 + lo
+}
+
+/// A head's `transcriptFiles` at one time: the 257 buckets as they were (each never changed), the count and total
+/// size of the chunks.
+struct TfSnap {
+  buckets : Array[TfBucket]
+  count : Int
+  bytes : Double
+  mut obj : Option[js_json::JValue]
+}
+
+/// Whether any chunk is in the odd bucket: then the buckets in order are not the chunks in UTF-16 order.
+fn TfSnap::odd(self : TfSnap) -> Bool {
+  self.buckets[TF_ODD].keys.length() > 0
+}
+
+/// The `transcriptFiles` value: entries in UTF-16 order, as a head carries it.
+fn TfSnap::value(self : TfSnap) -> js_json::JValue {
+  match self.obj {
+    Some(v) => return v
+    None => ()
+  }
+  let es : Array[(Array[Int], js_json::JValue)] = []
+  if self.odd() {
+    let keys : Array[String] = []
+    let size_of : Map[String, Double] = Map::new()
+    for b in 0..<self.buckets.length() {
+      let bk = self.buckets[b]
+      for i in 0..<bk.keys.length() {
+        keys.push(bk.keys[i])
+        size_of.set(bk.keys[i], bk.sizes[i])
+      }
+    }
+    sort_strings_utf16(keys)
+    for i in 0..<keys.length() {
+      let sz = match size_of.get(keys[i]) {
+        Some(s) => s
+        None => 0.0
+      }
+      es.push((js_json::utf16_units(keys[i]), jval_num(sz)))
+    }
+  } else {
+    for b in 0..<TF_ODD {
+      let part = self.buckets[b].value_entries()
+      for i in 0..<part.length() {
+        es.push(part[i])
+      }
+    }
+  }
+  let v = js_json::JValue::Obj(es)
+  self.obj = Some(v)
+  v
+}
+
+/// Writes the `transcriptFiles` value as `js_json::stringify_indent(head, 1)` writes it in a head (one level in), of the
+/// buckets' lines; for a snapshot neither empty nor `odd`.
+fn TfSnap::write_json(self : TfSnap, sb : StringBuilder, fmt_num : (Double) -> String) -> Unit {
+  sb.write_byte(0x7B as Byte)
+  let mut first = true
+  for b in 0..<TF_ODD {
+    let bk = self.buckets[b]
+    if bk.keys.length() == 0 {
+      continue
+    }
+    if !first {
+      sb.write_byte(0x2C as Byte)
+    }
+    first = false
+    sb.write_string(bk.json(fmt_num))
+  }
+  sb.write_string("\n }")
+}
+
 /// The chunks the rows of one workspace name: how many times each is named, and the head's `transcriptFiles` entries
-/// (chunk, compressed size) in UTF-16 order, kept as rows change rather than made again of every row.
+/// (chunk, compressed size) in 257 buckets, kept as rows change rather than made again of every row.
 struct WsChunks {
   named : Map[String, Int]
-  keys : Array[String]
-  entries : Array[(Array[Int], js_json::JValue)]
+  buckets : Array[TfBucket]
+  mut count : Int
   mut version : Int
+  // Of the buckets as they are, until a chunk is put or taken.
+  mut snap : Option[TfSnap]
+}
+
+fn WsChunks::new() -> WsChunks {
+  let buckets : Array[TfBucket] = []
+  for _ in 0..<(TF_ODD + 1) {
+    buckets.push(TfBucket::make([], []))
+  }
+  WsChunks::{ named: Map::new(), buckets: buckets, count: 0, version: 0, snap: None }
+}
+
+/// What it names now, the same value until a chunk is put or taken.
+fn WsChunks::snapshot(self : WsChunks) -> TfSnap {
+  match self.snap {
+    Some(s) => return s
+    None => ()
+  }
+  let bs : Array[TfBucket] = []
+  let mut total = 0.0
+  for i in 0..<self.buckets.length() {
+    bs.push(self.buckets[i])
+    total = total + self.buckets[i].total
+  }
+  let s = TfSnap::{ buckets: bs, count: self.count, bytes: total, obj: None }
+  self.snap = Some(s)
+  s
 }
 
 /// What every row of `transcript_files` names, read once (`Exporter::chunk_refs`) and then kept by
@@ -5384,33 +6076,46 @@ fn sorted_at(keys : Array[String], k : String) -> Int {
 }
 
 fn WsChunks::put(self : WsChunks, ch : String, size : Double) -> Unit {
-  let at = sorted_at(self.keys, ch)
-  let entry = (js_json::utf16_units(ch), jval_num(size))
-  self.keys.push(ch)
-  self.entries.push(entry)
-  let mut i = self.keys.length() - 1
-  while i > at {
-    self.keys[i] = self.keys[i - 1]
-    self.entries[i] = self.entries[i - 1]
-    i = i - 1
+  let bi = tf_bucket_of(ch)
+  let old = self.buckets[bi]
+  let at = sorted_at(old.keys, ch)
+  let keys : Array[String] = []
+  let sizes : Array[Double] = []
+  for i in 0..<at {
+    keys.push(old.keys[i])
+    sizes.push(old.sizes[i])
   }
-  self.keys[at] = ch
-  self.entries[at] = entry
+  keys.push(ch)
+  sizes.push(size)
+  for i in at..<old.keys.length() {
+    keys.push(old.keys[i])
+    sizes.push(old.sizes[i])
+  }
+  self.buckets[bi] = TfBucket::make(keys, sizes)
+  self.count = self.count + 1
   self.version = self.version + 1
+  self.snap = None
 }
 
 fn WsChunks::take(self : WsChunks, ch : String) -> Unit {
-  let at = sorted_at(self.keys, ch)
-  if at >= self.keys.length() || self.keys[at] != ch {
+  let bi = tf_bucket_of(ch)
+  let old = self.buckets[bi]
+  let at = sorted_at(old.keys, ch)
+  if at >= old.keys.length() || old.keys[at] != ch {
     return
   }
-  for i in at..<(self.keys.length() - 1) {
-    self.keys[i] = self.keys[i + 1]
-    self.entries[i] = self.entries[i + 1]
+  let keys : Array[String] = []
+  let sizes : Array[Double] = []
+  for i in 0..<old.keys.length() {
+    if i != at {
+      keys.push(old.keys[i])
+      sizes.push(old.sizes[i])
+    }
   }
-  let _ = self.keys.pop()
-  let _ = self.entries.pop()
+  self.buckets[bi] = TfBucket::make(keys, sizes)
+  self.count = self.count - 1
   self.version = self.version + 1
+  self.snap = None
 }
 
 fn count_of(m : Map[String, Int], k : String) -> Int {
@@ -5483,7 +6188,7 @@ fn Exporter::chunk_refs(self : Exporter) -> Result[ChunkRefs, String] {
     let wc = match refs.ws.get(ws) {
       Some(w) => w
       None => {
-        let w = WsChunks::{ named: Map::new(), keys: [], entries: [], version: 0 }
+        let w = WsChunks::new()
         refs.ws.set(ws, w)
         firsts.set(ws, [])
         order.push(ws)
@@ -5511,10 +6216,24 @@ fn Exporter::chunk_refs(self : Exporter) -> Result[ChunkRefs, String] {
     match (refs.ws.get(order[oi]), firsts.get(order[oi])) {
       (Some(wc), Some(keys)) => {
         sort_strings_utf16(keys)
-        for i in 0..<keys.length() {
-          wc.keys.push(keys[i])
-          wc.entries.push((js_json::utf16_units(keys[i]), jval_num(self.chunk_size(refs, keys[i]))))
+        // (each bucket's keys a run of the sorted ones: in order too)
+        let bkeys : Array[Array[String]] = []
+        let bsizes : Array[Array[Double]] = []
+        for _ in 0..<(TF_ODD + 1) {
+          bkeys.push([])
+          bsizes.push([])
         }
+        for i in 0..<keys.length() {
+          let bi = tf_bucket_of(keys[i])
+          bkeys[bi].push(keys[i])
+          bsizes[bi].push(self.chunk_size(refs, keys[i]))
+        }
+        for bi in 0..<(TF_ODD + 1) {
+          if bkeys[bi].length() > 0 {
+            wc.buckets[bi] = TfBucket::make(bkeys[bi], bsizes[bi])
+          }
+        }
+        wc.count = keys.length()
       }
       _ => ()
     }
@@ -5544,7 +6263,7 @@ fn Exporter::row_chunks_now(self : Exporter, ws : String, was : Array[String], n
   let wc = match refs.ws.get(ws) {
     Some(w) => w
     None => {
-      let w = WsChunks::{ named: Map::new(), keys: [], entries: [], version: 0 }
+      let w = WsChunks::new()
       refs.ws.set(ws, w)
       w
     }
@@ -5593,9 +6312,9 @@ fn Exporter::chunk_unnamed(self : Exporter, ch : String) -> Unit {
   }
 }
 
-/// `ws`'s head `transcriptFiles` (None when its rows name no chunk): the same value while what they name stays, so a
-/// head written again does not make it again and its manifest is known (`compact_head`).
-fn Exporter::transcript_files(self : Exporter, ws : String) -> Result[Option[js_json::JValue], String] {
+/// What `ws`'s rows name now for its head's `transcriptFiles` (None when they name no chunk): the same value while what
+/// they name stays, so a head written again does not make it again and its manifest is known (`compact_head`).
+fn Exporter::chunk_snap(self : Exporter, ws : String) -> Result[Option[TfSnap], String] {
   let refs = match self.chunk_refs() {
     Ok(r) => r
     Err(e) => return Err(e)
@@ -5604,16 +6323,35 @@ fn Exporter::transcript_files(self : Exporter, ws : String) -> Result[Option[js_
     Some(w) => w
     None => return Ok(None)
   }
-  if wc.entries.length() == 0 {
+  if wc.count == 0 {
     return Ok(None)
   }
+  Ok(Some(wc.snapshot()))
+}
+
+/// `snap` as a head's `transcriptFiles` value, made once for each snapshot (so a head written again carries the same
+/// value, known as `snap`'s by `Exporter::tf_snap_of`).
+fn Exporter::tf_value(self : Exporter, ws : String, snap : TfSnap) -> js_json::JValue {
   match self.tf_cache.get(ws) {
-    Some((v, tf)) => if v == wc.version { return Ok(Some(tf)) }
+    Some((s, v)) => if physical_equal(s, snap) { return v }
     None => ()
   }
-  let tf = js_json::JValue::Obj(wc.entries.copy())
-  self.tf_cache.set(ws, (wc.version, tf))
-  Ok(Some(tf))
+  let v = snap.value()
+  self.tf_cache.set(ws, (snap, v))
+  v
+}
+
+/// The snapshot `head`'s `transcriptFiles` are: `tf` for a head that does not carry them (`Out::tf`), else the one its
+/// carried value was made of (`tf_value`), else None (a head read from disk: its own value).
+fn Exporter::tf_snap_of(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Option[TfSnap] {
+  match tf {
+    Some(s) => return Some(s)
+    None => ()
+  }
+  match (jval_get(head, "transcriptFiles"), self.tf_cache.get(ws)) {
+    (Some(js_json::JValue::Obj(es)), Some((s, js_json::JValue::Obj(made)))) => if physical_equal(es, made) { Some(s) } else { None }
+    _ => None
+  }
 }
 
 /// What the chunk GC does with a chunk no row names, by what a look at its file said (`there`), the grace and when it
@@ -5682,6 +6420,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
   // Chunks to look at again at the next GC: their file could not be removed.
   let again : Array[String] = []
   let mut listed = true
+  let mut cache_complete = true
   if whole {
     match self.files.names(chunks_dir) {
       Some(names) => {
@@ -5689,8 +6428,15 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
           on_disk.set(names[i], true)
           look(names[i])
         }
+        cache_complete = self.chunk_cache_list(names).1
       }
-      None => listed = c_dir_missing(chunks_dir)
+      None => {
+        listed = c_dir_missing(chunks_dir)
+        // (no `chunks/`: none to take in, and a first write lists nothing again)
+        if listed && self.chunk_cache.is_none() {
+          self.chunk_cache = Some(ChunkCache::new())
+        }
+      }
     }
   } else {
     for i in 0..<self.gc_gone.length() {
@@ -5719,7 +6465,10 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
     }
     let there = if whole && listed { Some(map_has(on_disk, ch)) } else { self.files.there(self.files.join([chunks_dir, ch])) }
     let kept = match chunk_fate(there, self.chunk_gc_grace_ms, pending.get(ch), now) {
-      ChunkFate::Drop => false
+      ChunkFate::Drop => {
+        self.chunk_gone(ch)
+        false
+      }
       ChunkFate::Again => {
         again.push(ch)
         true
@@ -5737,6 +6486,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
       ChunkFate::Hold => true
       ChunkFate::Remove => {
         if self.removed(self.files.join([chunks_dir, ch])) {
+          self.chunk_gone(ch)
           false
         } else {
           again.push(ch)
@@ -5781,8 +6531,11 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
     }
   }
   self.gc_gone = again
-  // A chunks directory that could not be listed is listed again at the next GC.
-  self.gc_whole = !listed
+  // (the oldest files of `chunks/` past its budget go; their rows stay)
+  self.chunk_cache_trim([])
+  // A chunks directory that could not be listed, or whose files could not all be looked at, is listed again at the
+  // next GC.
+  self.gc_whole = !listed || !cache_complete
   Ok(())
 }
 
@@ -5794,11 +6547,166 @@ fn Exporter::removed(self : Exporter, path : String) -> Bool {
   }
 }
 
+/// How often `manifests/` is listed at least while nothing else asks for it (`Exporter::gc_manifests`): files there no
+/// head names that this exporter did not see go (are marked) at most this much later.
+let MANIFEST_GC_LIST_MS : Double = 60000.0
+
+/// Whether a manifest can be made of `snap`'s buckets (`Exporter::snap_manifest`): chunks, not `odd`, each fit for one.
+fn snap_manifest_ok(snap : TfSnap) -> Bool {
+  if snap.count == 0 || snap.odd() {
+    return false
+  }
+  for b in 0..<TF_ODD {
+    let bk = snap.buckets[b]
+    if bk.keys.length() > 0 && !bk.manifest_ok() {
+      return false
+    }
+  }
+  true
+}
+
+/// The manifest of `snap` (`snap_manifest_ok`) as `encode_transcript_manifest` makes it, each bucket's leaf made once
+/// (`TfBucket::leaf`): its root hash and bytes, its leaf hashes and, for each, its bytes when made now. Fails as
+/// `encode_transcript_manifest` does.
+fn encode_snap_manifest(
+  snap : TfSnap,
+  sha256 : (Bytes) -> String = transcript_io::sha256_bytes_hex,
+) -> Result[(String, Bytes, Array[String], Array[Option[Bytes]]), String] {
+  if snap.count > MANIFEST_MAX_ENTRIES {
+    return Err("transcript manifest exceeds max entries (" + MANIFEST_MAX_ENTRIES.to_string() + ")")
+  }
+  let names : Array[(String, String)] = []
+  let leaves : Array[String] = []
+  let made : Array[Option[Bytes]] = []
+  let mut total = 0
+  for b in 0..<TF_ODD {
+    let bk = snap.buckets[b]
+    if bk.keys.length() == 0 {
+      continue
+    }
+    let (lh, len, lb) = match bk.leaf {
+      Some((h, l)) => (h, l, None)
+      None => {
+        let (h, bytes) = encode_manifest_leaf(bk.keys, bk.sizes, sha256)
+        bk.leaf = Some((h, bytes.length()))
+        (h, bytes.length(), Some(bytes))
+      }
+    }
+    total = total + len
+    if total > MANIFEST_MAX_BYTES {
+      return Err("transcript manifest exceeds max bytes (" + MANIFEST_MAX_BYTES.to_string() + ")")
+    }
+    names.push((bucket_name(b), lh))
+    leaves.push(lh)
+    made.push(lb)
+  }
+  let (root_hash, root_bytes) = encode_manifest_root(names, sha256)
+  total = total + root_bytes.length()
+  if total > MANIFEST_MAX_BYTES {
+    return Err("transcript manifest exceeds max bytes (" + MANIFEST_MAX_BYTES.to_string() + ")")
+  }
+  Ok((root_hash, root_bytes, leaves, made))
+}
+
+/// `encode_snap_manifest` of `snap`: its root hash and leaf hashes. With `write`, the leaves not known to be in
+/// `manifests_dir` (all with `again`) and the root are written there where missing.
+fn Exporter::snap_manifest(
+  self : Exporter,
+  snap : TfSnap,
+  manifests_dir : String,
+  write : Bool,
+  again : Bool,
+) -> Result[(String, Array[String]), String] {
+  let (root_hash, root_bytes, leaves, made) = match encode_snap_manifest(snap, sha256=host_shim::sha256_hex) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if write {
+    let mut at = 0
+    for b in 0..<TF_ODD {
+      let bk = snap.buckets[b]
+      if bk.keys.length() == 0 {
+        continue
+      }
+      let lh = leaves[at]
+      let lb = made[at]
+      at = at + 1
+      if bk.leaf_there && !again {
+        continue
+      }
+      let lp = self.files.join([manifests_dir, lh])
+      match self.files.kind(lp) {
+        Some("file") => ()
+        _ => {
+          let bytes = match lb {
+            Some(x) => x
+            None => manifest_leaf_bytes(bk.keys, bk.sizes)
+          }
+          match self.files.client.write_atomic(lp, bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
+            Ok(()) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+      }
+      bk.leaf_there = true
+    }
+    let rp = self.files.join([manifests_dir, root_hash])
+    match self.files.kind(rp) {
+      Some("file") => ()
+      _ => {
+        match self.files.client.write_atomic(rp, root_bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
+          Ok(()) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+    }
+  }
+  Ok((root_hash, leaves))
+}
+
 /// Writes the canonical 2-level transcript manifest for `head` under `<replica>/manifests/<hash>`
 /// (atomic tmp + fsync + rename, skipping existing files) and returns the compact IPC head carrying
 /// `transcriptManifest` instead of inline `transcriptFiles`. Disk `own/<ws>/<gen>/head.json` keeps
-/// inline `transcriptFiles` unchanged (D72a invariant).
-fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue) -> Result[js_json::JValue, String] {
+/// inline `transcriptFiles` unchanged (D72a invariant). A head that does not carry its `transcriptFiles` (`tf`, `Out::tf`)
+/// has its manifest made of the buckets: only those changed since make their leaves again; the root of a snapshot known
+/// is made again only when its file is gone (and then every leaf looked at).
+fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[js_json::JValue, String] {
+  let snap = match tf {
+    Some(s) => s
+    None => return self.compact_head_inline(ws, head)
+  }
+  if !snap_manifest_ok(snap) {
+    // (fails as the whole value does, or holds no chunk)
+    return self.compact_head_inline(ws, jval_set(head, "transcriptFiles", snap.value()))
+  }
+  let manifests_dir = self.files.join([self.replica, "manifests"])
+  // Leaves of buckets left as they were are taken to be in `manifests/` only while the root last made of them is: with
+  // none known, or its file gone (`manifests/` emptied, or swept while the workspace was away), every leaf is looked at.
+  let mut again = true
+  match self.manifest_cache.get(ws) {
+    Some((ManifestOf::Snap(s), rh, _)) => {
+      match self.files.kind(self.files.join([manifests_dir, rh])) {
+        Some("file") => {
+          if physical_equal(s, snap) {
+            return Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(rh)))
+          }
+          again = false
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  let (root_hash, leaves) = match self.snap_manifest(snap, manifests_dir, true, again) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  self.manifest_cache.set(ws, (ManifestOf::Snap(snap), root_hash, leaves))
+  Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(root_hash)))
+}
+
+/// `compact_head` of a head carrying its own `transcriptFiles`.
+fn Exporter::compact_head_inline(self : Exporter, ws : String, head : js_json::JValue) -> Result[js_json::JValue, String] {
   match jval_get(head, "transcriptFiles") {
     Some(js_json::JValue::Obj(entries)) => {
       if entries.length() == 0 {
@@ -5808,7 +6716,7 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue) 
       let manifests_dir = self.files.join([self.replica, "manifests"])
       // Known for this very `transcriptFiles` (the same value while the chunks the rows name stay).
       let cached_rh : Option[String] = match self.manifest_cache.get(ws) {
-        Some((cached_tf, rh, _)) => {
+        Some((ManifestOf::Inline(cached_tf), rh, _)) => {
           if physical_equal(cached_tf, entries) {
             match self.files.kind(self.files.join([manifests_dir, rh])) {
               Some("file") => Some(rh)
@@ -5818,7 +6726,7 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue) 
             None
           }
         }
-        None => None
+        _ => None
       }
       let root_hash = match cached_rh {
         Some(rh) => rh
@@ -5858,7 +6766,7 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue) 
               Err(e) => return Err(e.message)
             }
           }
-          self.manifest_cache.set(ws, (entries, enc.root_hash, leaf_hashes))
+          self.manifest_cache.set(ws, (ManifestOf::Inline(entries), enc.root_hash, leaf_hashes))
           enc.root_hash
         }
       }
@@ -5873,7 +6781,8 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue) 
 
 /// Reclaims unreferenced manifest files under `<replica>/manifests/` after a 10-minute grace period
 /// measured from when a manifest hash leaves the live set, always preserving root + leaf hashes
-/// referenced by current `own` heads.
+/// referenced by current `own` heads. `manifests/` is listed when the live set changed, a superseded hash's grace is
+/// over, at the first pass and at least every `MANIFEST_GC_LIST_MS`; not on every pass with nothing new.
 fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : Array[String]) -> Result[Unit, String] {
   let now = (self.now)()
   let manifests_dir = self.files.join([self.replica, "manifests"])
@@ -5891,9 +6800,31 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
       Some(o) => o
       None => continue
     }
+    let head = match out.tf {
+      Some(snap) => {
+        if snap_manifest_ok(snap) {
+          let (rh, leaves) = match self.manifest_cache.get(ws) {
+            Some((ManifestOf::Snap(s), rh, leaves)) if physical_equal(s, snap) => (rh, leaves)
+            _ => {
+              match self.snap_manifest(snap, manifests_dir, false, false) {
+                Ok(v) => v
+                Err(e) => return Err(e)
+              }
+            }
+          }
+          add_live(rh)
+          for li in 0..<leaves.length() {
+            add_live(leaves[li])
+          }
+          continue
+        }
+        jval_set(out.head, "transcriptFiles", snap.value())
+      }
+      None => out.head
+    }
     let mut used_cache = false
-    match (self.manifest_cache.get(ws), jval_get(out.head, "transcriptFiles")) {
-      (Some((cached_tf, rh, leaves)), Some(js_json::JValue::Obj(entries))) => {
+    match (self.manifest_cache.get(ws), jval_get(head, "transcriptFiles")) {
+      (Some((ManifestOf::Inline(cached_tf), rh, leaves)), Some(js_json::JValue::Obj(entries))) => {
         if physical_equal(cached_tf, entries) {
           add_live(rh)
           for li in 0..<leaves.length() {
@@ -5905,7 +6836,7 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
       _ => ()
     }
     if !used_cache {
-      match jval_get(out.head, "transcriptFiles") {
+      match jval_get(head, "transcriptFiles") {
         Some(js_json::JValue::Obj(entries)) => {
           if entries.length() > 0 {
             let pairs : Array[(String, Double)] = []
@@ -5926,6 +6857,15 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
       }
     }
   }
+  let mut changed = live_keys.length() != self.manifest_live_keys.length()
+  if !changed {
+    for i in 0..<live_keys.length() {
+      if !map_has(self.manifest_live, live_keys[i]) {
+        changed = true
+        break
+      }
+    }
+  }
   for i in 0..<live_keys.length() {
     let _ = self.manifest_superseded_at.remove(live_keys[i])
   }
@@ -5943,6 +6883,25 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
   }
   self.manifest_live = live
   self.manifest_live_keys = live_keys
+  let mut due = !self.manifest_gc_listed || changed || now - self.manifest_gc_at >= MANIFEST_GC_LIST_MS
+  if !due {
+    for i in 0..<self.manifest_superseded_keys.length() {
+      match self.manifest_superseded_at.get(self.manifest_superseded_keys[i]) {
+        Some(at) => {
+          if now - at >= MANIFEST_GC_GRACE_MS {
+            due = true
+            break
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if !due {
+    return Ok(())
+  }
+  self.manifest_gc_listed = true
+  self.manifest_gc_at = now
   let on_disk : Map[String, Bool] = Map::new()
   let names = match self.files.names(manifests_dir) {
     Some(ns) => ns

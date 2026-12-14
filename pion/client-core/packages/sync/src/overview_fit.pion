@@ -1162,8 +1162,8 @@ fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let fit = present::overview_fits(value, clock, station)
   let fit_gen_before = db.table_generation("station_fit")
-  match db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
-    params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })]) {
+  match db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       store::station_fit_row_written(db, station, fit_gen_before)
@@ -1357,16 +1357,27 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   if !self.db.verified_tables.contains("station_fit") { return true }
-  let rows = match self.db.all("SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/') AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)",
-    params=[base_codec::json_str(workspace), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
+  // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`: none of another's read)
+  let (stmt, params) = if workspace.length() > 0 {
+    (
+      "SELECT s.address,s.json FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")],
+    )
+  } else {
+    (
+      "SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY)],
+    )
+  }
+  let rows = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => return false
   }
   let mut all_ok = true
   for r in rows {
-    match base_codec::json_parse(sql::col_text(r, 1)) {
+    match base_codec::json_parse(r.1) {
       base_codec::JsonParseResult::Ok(v) => {
-        if keep_overview_fit(self.db, sql::col_text(r, 0), v) is sql::SqlResult::Err(_) {
+        if keep_overview_fit(self.db, r.0, v) is sql::SqlResult::Err(_) {
           all_ok = false
         }
       }

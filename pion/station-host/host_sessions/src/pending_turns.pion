@@ -456,10 +456,11 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       if r.unread {
         r.clear_unread()
         cancel_mid_turn_wait(owner, key)
-        let _ = db.run(
+        let updated = db.run(
           "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
           [base_codec::json_str(turn), base_codec::json_str(key)],
         )
+        if updated is Ok(n) && n > 0 { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }
       }
       should_deliver_after_turn_ack(db, owner, key, r)
     }
@@ -1010,6 +1011,11 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let turn = new_id(w)
       if turn == "" { return Err("cannot allocate turn id") }
       let now = owner.wall_ms(w).to_double()
+      // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context)
+      match ensure_pending_afresh(Some(w), db, owner, row, key, now.to_int64()) {
+        Err(err) => { io_eprintln(w, err); return Ok(false) }
+        Ok(_) => ()
+      }
       // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
       if thawing.is_none() && count_number(row, "running") == 0.0 {
         match maybe_clear_cold_context(w, db, owner, row, key, now) {

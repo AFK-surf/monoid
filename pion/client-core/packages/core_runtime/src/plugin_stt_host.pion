@@ -466,7 +466,8 @@ pub fn SttHost::encoding_said(self : SttHost) -> String {
 }
 
 ///|
-/// When the session is next due (a timer, the longest recording, a flush's end); -1 for none.
+/// When the session is next due (a timer, the longest recording, a flush's end: a timer its commit set may come before
+/// the flush's 10 s); -1 for none.
 pub fn SttHost::next_due(self : SttHost) -> Int64 {
   if self.phase == 0 || self.phase == 3 {
     return -1L
@@ -552,6 +553,8 @@ fn SttHost::run(self : SttHost, op : SttHostOp) -> Unit {
     }
     SttHostOp::Frame(conn, frame, binary) => (proto::OP_STT_WS_FRAME, [("conn", proto::ji(conn)), ("frame", proto::js(frame)), ("binary", proto::Json::Bool(binary))])
     SttHostOp::End(reason, mime) => {
+      // (what the plugin set to come while it heard is let go of: what its commit sets, a flush's own deadline, stands)
+      self.timers.clear()
       let fs = [("reason", proto::js(reason))]
       if self.mode == "batch" {
         fs.push(("audioBase64", proto::js(proto::b64_encode(self.batch.to_string()))))
@@ -644,7 +647,6 @@ fn SttHost::op_done(self : SttHost, op : Int) -> Unit {
     }
     self.phase = 2
     self.flush_until = self.now() + 10000L
-    self.timers.clear()
   } else if self.phase == 2 && self.conns.length() == 0 {
     self.finish("", "", "commit")
     return

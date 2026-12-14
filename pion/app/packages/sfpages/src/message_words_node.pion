@@ -341,6 +341,15 @@ let comma_send_arc_bow : Double = 0.24
 let comma_side_time_gap : Double = 8.0
 let comma_side_time_room : Double = 160.0
 
+///|
+/// Whether what is said of the viewer's message is said beside its bubble in a pane `pane` wide whose rows are `side`
+/// in from it (row_side's), as big as the system's words make it; else under it, off the flow (mine_said_node's
+/// comma_side_fits). The list's room under one of the viewer's own is worked out by the same (chat_body_gap_room's
+/// ApartAfterMine), so the two never disagree at a width.
+fn comma_side_fits_at(pane : Double, side : Double) -> Bool {
+  pane > chat_narrow_w && pane - side - sf::dmin(500.0, mine_most_of(pane)) >= comma_side_time_room * ui::font_scale()
+}
+
 fn comma_send_width_at(t_ms : Double, distance : Double) -> Double {
   comma_channel_at(0.32, 0.88, 2.8, 0.0, comma_send_w_end_ms, 0.0, distance, t_ms)
 }
@@ -1190,19 +1199,46 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       let has_comma_side_time = sf::comma_look_now()
+      // (its bubble and what is said beside it, as they are made: what a pointer over either reads)
+      let bubble_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let time_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       // (whether the column leaves room at the left of its widest bubble for what is said beside it (等待智能体接收 with
-      // its spinner, 正在发送, its time): a wide one's does, by the widest bubble the column takes, not this one's, so a
-      // bubble growing never moves it from one place to the other; a phone's does not, and there all of it is said
-      // under the bubble as the default look says it, never drawn off the screen's left or over the bubble)
-      let comma_side_fits = fn() {
-        let pane = (here.width)()
-        pane - 2.0 * side() - sf::dmin(500.0, mine_most_of(pane)) >= comma_side_time_room
-      }
+      // its spinner, 正在发送, its time): by the widest bubble the column takes, not this one's, so a bubble growing
+      // never moves it from one place to the other; counted in from the pane's left alone, what is said there free to
+      // stand in the row's side margin, so a pane growing never takes it from beside the bubble back under it. A pane no wider than chat_narrow_w (a phone's, a split desktop's) says it under the bubble, off the
+      // flow (comma_under_overlay), never drawn off the screen's left or over the bubble)
+      let comma_side_fits = fn() { comma_side_fits_at((here.width)(), side()) }
       let comma_side_time = fn() { has_comma_side_time && sf::comma_look() && m().text != "" && comma_side_fits() }
       // (on its way and nothing more to say of it than 正在发送: no hold, no wait of its own, no upload going)
       let plain_sending = fn() {
         match out() {
           Some(o) => !o.held && o.waits == "" && o.progress is Option::None
+          Option::None => false
+        }
+      }
+      // (what of it Comma's look says off the column's flow wherever it is said: its time, its agents yet to take it,
+      // 正在发送 with nothing more to say; what more there is (a hold, a wait, an upload, the runtime it waits for, what
+      // did not go) asks something of the viewer and stays in the column under it)
+      let comma_transient_under = fn() {
+        match under() {
+          MineTime | MineWaiting => true
+          MineSending => plain_sending()
+          _ => false
+        }
+      }
+      // (under the bubble off the flow only in a chat's list, which keeps room for it there (chat_body_gap_room's
+      // ApartAfterMine, its foot): a picture of the chat (here.picture: a share's preview) has none, so there it is said
+      // in the column, under the bubble, before what follows)
+      let comma_allows_under_overlay = here.picture is Option::None
+      let comma_out_of_flow = fn() { has_comma_side_time && sf::comma_look() && comma_transient_under() && (comma_side_time() || comma_allows_under_overlay) }
+      // (said under the bubble, off the flow, where it is not said beside it: a phone's column, a narrow pane's, what has
+      // no words to be beside; nothing while what follows it goes close under it. Never both: comma_side_time's place
+      // or this one's)
+      let comma_under_overlay = fn() { has_comma_side_time && comma_allows_under_overlay && sf::comma_look() && !comma_side_time() && !is_followed() && comma_transient_under() }
+      // (its words on their way here from the composer: nothing said of it beside or under them till they land)
+      let flying_now = fn() {
+        match lead_view.get() {
+          Some(lv) => lv.flying_now()
           Option::None => false
         }
       }
@@ -1223,8 +1259,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           // another line, the whole list moving with it (the user, 2026-12-14: 「到位置后会闪」「有时候是宽度闪有时候是位置
           // 闪」「有时候全屏闪」))
           b.row(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-          let bubble_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-          let time_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
           b.box(fn(anchor) {
             anchor
             .width(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
@@ -1234,43 +1268,41 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             // (made only where it is said beside the bubble: a phone's says all of it under the bubble, and a copy
             // here unseen would still be measured, and its spinner still turn, at every frame)
             anchor.show(at_once=true, comma_side_time, fn(s) {
+              let side_alpha = fn() {
+                if !comma_side_time() || flying_now() {
+                  return 0.0
+                }
+                match under() {
+                  // (its agents yet to take it: said all the while, as it is under it in the default look; not while
+                  // what follows it close under it says its own, never one spinner over another down the column)
+                  MineWaiting => if is_followed() { 0.0 } else { 1.0 }
+                  MineSending => if plain_sending() && late() && !is_followed() { 1.0 } else { 0.0 }
+                  MineTime => {
+                    if sf::more_held() {
+                      return 1.0
+                    }
+                    let on_bubble = match bubble_box_ref.v {
+                      Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
+                      _ => false
+                    }
+                    let on_time = match time_box_ref.v {
+                      Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
+                      _ => false
+                    }
+                    if on_bubble || on_time { 1.0 } else { 0.0 }
+                  }
+                  _ => 0.0
+                }
+              }
               s.box(fn(t_wrap) {
                 time_box_ref.v = Some(t_wrap)
                 t_wrap
                 .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
                 .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-                .alpha(.By(fn() {
-                  if !comma_side_time() {
-                    return 0.0
-                  }
-                  let flying_now = match lead_view.get() {
-                    Some(lv) => lv.flying_now()
-                    Option::None => false
-                  }
-                  if flying_now {
-                    return 0.0
-                  }
-                  match under() {
-                    // (its agents yet to take it: said all the while, as it is under it in the default look)
-                    MineWaiting => 1.0
-                    MineSending => if plain_sending() && late() { 1.0 } else { 0.0 }
-                    MineTime => {
-                      if sf::more_held() {
-                        return 1.0
-                      }
-                      let on_bubble = match bubble_box_ref.v {
-                        Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
-                        _ => false
-                      }
-                      let on_time = match time_box_ref.v {
-                        Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
-                        _ => false
-                      }
-                      if on_bubble || on_time { 1.0 } else { 0.0 }
-                    }
-                    _ => 0.0
-                  }
-                }), loc="src/sfpages/message_words_node.pion@stillfail")
+                .alpha(.By(side_alpha), loc="src/sfpages/message_words_node.pion@stillfail")
+                // (unseen, it takes no pointer: the pointer passing over where it would be is the row's, the bubble's
+                // time not shown by it; seen, the pointer going from the bubble onto it keeps it shown for its tip)
+                .points(.By(fn() { side_alpha() > 0.01 }))
                 |> ignore
                 // (one of the three at a time: its agents yet to take it, on its way, its time)
                 t_wrap.pick(at_once=true, fn() {
@@ -1315,14 +1347,10 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // leaves: what it showed fading where it is, what it shows now seen once its place holds it whole, its place
       // making its way between, no words of either cut by it (msg_part_leave_ms))
       let lone = fn() {
-        // (said beside its bubble where the column has the room: its time, its agents yet to take it, 正在发送 with
-        // nothing more to say; what more there is to say of it (a hold, a wait, an upload, what did not go) under it)
-        if comma_side_time() {
-          match under() {
-            MineTime | MineWaiting => return false
-            MineSending if plain_sending() => return false
-            _ => ()
-          }
+        // (Comma's look: its time, its agents yet to take it, 正在发送 with nothing more to say, said off the flow,
+        // beside its bubble or under it (comma_under_overlay); what more there is to say of it in the column under it)
+        if comma_out_of_flow() {
+          return false
         }
         match out() {
           Some(o) => o.state == "failed" || o.held || !o.followed
@@ -1460,6 +1488,90 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           }
         }, loc="src/sfpages/message_words_node.pion@stillfail")
       }, loc="src/sfpages/message_words_node.pion@stillfail")
+      // (Comma's look, where what is said of it is not said beside its bubble: under it, off the column's flow, at a
+      // point of no size at the column's foot, so what it says coming, changing or going never makes the row taller or
+      // shorter (the list's room under a viewer's message holds it: chat_body_gap_room's ApartAfterMine, the list's
+      // foot); none made where it is said beside the bubble, nor while what follows goes close under it)
+      if has_comma_side_time {
+        col.show(at_once=true, comma_under_overlay, fn(under_anchor) {
+          under_anchor
+          .over(.Is(true), edges=(Option::None, Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+          .width(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+          .height(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+          let under_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          // (a pointer over what it is: its bubble, else what it holds that takes the pointer (its pictures, its files),
+          // never the column's room beside them; or over what is said under it, while that is seen)
+          let pointed_on_it = fn() {
+            guard ui::pointing() is .Mouse else { return false }
+            let on_it = if m().text != "" {
+              match bubble_box_ref.v {
+                Some(bb) if bb.alive() => bb.pointed_in()
+                _ => false
+              }
+            } else {
+              col.pointed_in() && !col.pointed()
+            }
+            let on_under = match under_box_ref.v {
+              Some(ub) if ub.alive() => ub.pointed_in()
+              _ => false
+            }
+            on_it || on_under
+          }
+          let under_alpha = fn() {
+            if !comma_under_overlay() || flying_now() {
+              return 0.0
+            }
+            match under() {
+              MineWaiting => 1.0
+              MineSending => if plain_sending() && late() { 1.0 } else { 0.0 }
+              MineTime => if sf::more_held() || pointed_on_it() { 1.0 } else { 0.0 }
+              _ => 0.0
+            }
+          }
+          under_anchor.box(fn(u_wrap) {
+            under_box_ref.v = Some(u_wrap)
+            u_wrap
+            .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc="src/sfpages/message_words_node.pion@stillfail")
+            // (clear of the tail hanging under the bubble where it has one, by the column's gap as the default look's
+            // is under its bubble)
+            .padding(.By(fn() { (0.0, if m().text != "" && !is_followed() { 4.0 + comma_tail_hang } else { 4.0 }, 0.0, 0.0) }), loc="src/sfpages/message_words_node.pion@stillfail")
+            .alpha(.By(under_alpha), loc="src/sfpages/message_words_node.pion@stillfail")
+            // (unseen, it takes no pointer: the pointer passing over where it would be is the row's or the next one's)
+            .points(.By(fn() { under_alpha() > 0.01 }))
+            |> ignore
+            // (one of the three at a time: its agents yet to take it, 正在发送 once it has been on its way a while (no
+            // spinner turning unseen before), its time)
+            u_wrap.pick(at_once=true, fn() {
+              match under() {
+                MineWaiting => 1
+                MineSending => if late() { 2 } else { 0 }
+                _ => 0
+              }
+            }, fn(p, said_now) {
+              if said_now == 1 {
+                agent_waiting_node(p) |> ignore
+              } else if said_now == 2 {
+                p.box(fn(w) {
+                  sf::style_node(w, fn() { msg_waiting() }, loc="src/sfpages/message_words_node.pion@stillfail")
+                  sf::spinner_node(w, size=waiting_spin, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+                  sf::words_node(w, fn() { sf::t("web-main.chat.sending") }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+                }, loc="src/sfpages/message_words_node.pion@stillfail")
+                |> ignore
+              } else {
+                message_time_node(p, here.tips, fn() {
+                  match out() {
+                    Some(o) => o.time
+                    Option::None => m().time
+                  }
+                })
+              }
+            }, loc="src/sfpages/message_words_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_words_node.pion@stillfail")
+      }
     }, loc="src/sfpages/message_words_node.pion@stillfail")
     |> ignore
   })

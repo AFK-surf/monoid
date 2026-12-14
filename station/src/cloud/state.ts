@@ -12,7 +12,7 @@ import { log } from "../ops/log.ts";
 import { setStationCloud } from "../ops/i18n.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, linearState, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
+import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, linearState, lockChain, lockResetMessage, chainsWithLog, movedReturnOk, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, succeedBodyOk, wsTag } from "../../../shared/lock.ts";
 import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
@@ -330,7 +330,9 @@ type Linear = { lock: KeptLock; ver: number; from: number; until: number; out: {
 
 /// A pinned lock as kept: its active chain (`entries`, from its genesis), the entries the rules take that are off it
 /// (`aside`), and the state of the chain (null: its file is broken, nobody is admitted).
-export type KeptLock = { entries: Entry[]; aside?: Entry[]; state: LockState | null };
+/// `returnedFrom`: the moved genesis this chain went back from (`acceptMovedReturn`), kept in lock.json with it so a
+/// `.off` that was not written then is written as it is next read (`readLock`): never pinned again.
+export type KeptLock = { entries: Entry[]; aside?: Entry[]; state: LockState | null; returnedFrom?: string };
 
 /// The pinned lock as lock.json has it (a joined workspace's: its own file): null without one. `entries` is its active
 /// chain in order, as every reader from before reads it; `aside`, absent from files of before 2026-11-12 and while none
@@ -341,25 +343,48 @@ export function readLock(data: string, ws: string | null = null): KeptLock | nul
   const path = ws === null ? lockPath(data) : joinedLockPath(data, ws);
   if (!existsSync(path)) return null;
   let read: { entries: Entry[]; aside: Entry[]; state: LockState };
+  let returnedFrom: string | undefined;
   try {
     const raw = JSON.parse(readFileSync(path, "utf8"));
     const entries = (Array.isArray(raw?.entries) ? raw.entries : []).map(asEntry);
     if (entries.some((e: Entry | null) => e === null)) throw new Error("an entry is malformed");
     const aside = (Array.isArray(raw?.aside) ? raw.aside : []).map(asEntry).filter((e: Entry | null): e is Entry => e !== null);
     read = { entries, aside, state: fold(entries, null) };
+    if (typeof raw?.returnedFrom === "string" && /^[0-9a-f]{64}$/.test(raw.returnedFrom)) returnedFrom = raw.returnedFrom;
   } catch (e) {
     log.warn("lock", "lock.json holds no valid lock; nobody is admitted until `stillfail lock reset`", { error: (e as Error).message });
     return { entries: [], state: null };
   }
-  if (read.aside.length === 0) return { entries: read.entries, state: read.state };
+  if (returnedFrom !== undefined) archiveReturned(path, returnedFrom);
+  const rf = returnedFrom === undefined ? {} : { returnedFrom };
+  if (read.aside.length === 0) return { entries: read.entries, state: read.state, ...rf };
   try {
     const { kept } = rechoose(read, lockRules(read.state, null, new Map()));
     const same = kept.entries.length === read.entries.length && kept.entries.every((e, i) => hashOf(e) === hashOf(read.entries[i]!));
-    return { entries: kept.entries, aside: kept.aside, state: same ? read.state : fold(kept.entries, null) };
+    return { entries: kept.entries, aside: kept.aside, state: same ? read.state : fold(kept.entries, null), ...rf };
   } catch (e) {
     log.warn("lock", "the entries kept off the lock's chain could not be read; it goes by its chain", { error: (e as Error).message });
-    return { entries: read.entries, state: read.state };
+    return { entries: read.entries, state: read.state, ...rf };
   }
+}
+
+/// The moved genesis a lock went back from (`returnedFrom`) among those turned off beside `path` (`.off`), its reset
+/// receipt gone: written where it is not yet (a write that failed as it went back, or a stop between the two). Whether
+/// it is there now; one that fails is said and written again as the lock is next read.
+function archiveReturned(path: string, genesis: string): boolean {
+  try {
+    const off = readOff(path);
+    if (!off.genesis.includes(genesis)) writeOff(path, { genesis: [...off.genesis, genesis], logs: off.logs });
+  } catch (error) {
+    log.warn("lock", "the moved chain this lock went back from could not be turned off here yet", { error: (error as Error).message });
+    return false;
+  }
+  try {
+    rmSync(resetReceiptPath(path), { force: true }); // sync: one step with the record beside it
+  } catch (error) {
+    log.warn("lock", "a reset receipt beside the lock could not be removed", { error: (error as Error).message });
+  }
+  return true;
 }
 
 /// The workspace lock's rules for keeping (cloud/log-keep.ts), of the lock whose chain's state is `s`: entries of its
@@ -1138,6 +1163,79 @@ export class Cloud {
     return this.forceOf(ws, l, root).word;
   }
 
+  /// A moved return this station could not take yet (an owner's latest log or a body it lacks, or its write failed), by
+  /// workspace id: the newest brought of each, tried again as a log or a body comes (`forceChanged`), never on a timer.
+  private pendingMovedReturns = new Map<string, { ws: string | null; entries: Entry[]; body: unknown; log: unknown }>();
+
+  /// `ws`'s pinned chain moved, and `entries` (a whole chain from its own other genesis) follows it as an owner said
+  /// (`movedReturn`: `{from, body, log?}`, the cloud's or a device's, trusted for nothing; pion/rules `moved_return_ok`
+  /// with the logs and bodies kept here, the body brought among them and the owner's log it carries read beside those
+  /// kept for this once, never over one kept: `chainsWithLog`): the old genesis is kept among those turned off here (its
+  /// entries not, so nothing brought later puts it back: `keepLock` refuses its genesis for good), the new chain pinned
+  /// in its place. Where the rules refuse it, or what it writes fails, kept to try again (`pendingMovedReturns`), the
+  /// moved chain still pinned. Whether it was taken.
+  acceptMovedReturn(entries: Entry[], ws: string | null = null, movedReturn?: unknown): boolean {
+    const home = this.isHome(ws);
+    const l = this.lockOf(ws);
+    const st = l?.state;
+    const id = this.idOf(ws);
+    const first = entries[0];
+    if (l === null || l === undefined || !st || st.disabled || st.moved === undefined || first === undefined || first.seq !== 0 || first.kind !== "genesis") {
+      this.pendingMovedReturns?.delete(id);
+      return false;
+    }
+    const next = entryHash(first);
+    if (next === st.genesis) return false;
+    const mr = movedReturn as { from?: unknown; body?: unknown; log?: unknown } | null | undefined;
+    const fits = mr?.from === st.genesis && succeedBodyOk(mr.body, id, st.genesis, next);
+    const was = this.pendingMovedReturns?.get(id);
+    const same = was !== undefined && entryHash(was.entries[0]!) === next;
+    const body = fits ? mr!.body : same ? was!.body : null;
+    const carried = fits ? mr!.log : same ? was!.log : undefined;
+    const kept = [...this.bodies(ws).all().values()];
+    const chains = chainsWithLog(personChainsOf(this).every().map(([, es]) => es), carried);
+    const r = movedReturnOk(id, l.entries, entries, chains, body === null ? kept : [...kept, body], nowSecs());
+    const waiting = { ws, entries, body, log: carried };
+    if ("refusal" in r) {
+      (this.pendingMovedReturns ??= new Map()).set(id, waiting);
+      log.info("lock", "a chain that follows the moved one waits for what proves it here", { why: r.refusal, ...(home ? {} : { workspace: ws }) });
+      return false;
+    }
+    const path = home ? lockPath(this.data) : joinedLockPath(this.data, ws!);
+    this.writing = true;
+    try {
+      mkdirSync(dirname(path), { recursive: true }); // sync: atomic lock return with lock.json
+      // (the new chain with the moved genesis it went back from, in one write: that genesis turned off here after it,
+      // and again as lock.json is next read should that not be written, `readLock`; never the other way round, which a
+      // stop between would leave with nothing pinned)
+      writePrivate(path, JSON.stringify({ entries, returnedFrom: st.genesis }, null, 2));
+    } catch (error) {
+      // (not written: the moved chain stays pinned, the return tried again as the next log or body comes)
+      (this.pendingMovedReturns ??= new Map()).set(id, waiting);
+      this.planeLockSent?.delete("get:" + (ws ?? ""));
+      log.error("lock", "a chain that follows the moved one could not be written", { error: (error as Error).message, ...(home ? {} : { workspace: ws }) });
+      wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch sees a moment later)
+      return false;
+    }
+    this.pendingMovedReturns?.delete(id);
+    if (home) this.lock = { entries, state: r.state, returnedFrom: st.genesis };
+    else this.joinedLocks.set(ws!, { entries, state: r.state, returnedFrom: st.genesis });
+    this.resetReceipts?.set(path, null);
+    archiveReturned(path, st.genesis);
+    (this.offLogs ??= new Map()).delete(path);
+    wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch sees a moment later)
+    this.planeLockSent?.delete("get:" + (ws ?? ""));
+    log.info("lock", "the workspace lock went back from its people's logs to a chain of its own, as an owner said", { from: st.genesis.slice(0, 12), to: next.slice(0, 12), ...(home ? {} : { workspace: ws }) });
+    if (home) this.refilter();
+    else this.tell();
+    return true;
+  }
+
+  /// Each moved return waiting (`pendingMovedReturns`) tried again, at this station's clock now: a log or a body came.
+  private retryMovedReturns() {
+    for (const [, p] of [...(this.pendingMovedReturns ?? new Map())]) this.acceptMovedReturn(p.entries, p.ws, null);
+  }
+
   /// Told by the person logs as they are made (personChainsOf): a change of any log makes every moved state again, and
   /// what each of them now says, said; the logs a state needs count as heard in its workspace.
   heardPersons(chains: PersonChains) {
@@ -1151,6 +1249,7 @@ export class Cloud {
   /// Each moved workspace's state made again where what it is made of changed; where what one says did, told (the
   /// home one's stations through the roster, as a lock's change is).
   private forceChanged() {
+    if ((this.pendingMovedReturns?.size ?? 0) > 0) this.retryMovedReturns();
     let told = false, home = false;
     const locks: [string | null, KeptLock | null][] = [[null, this.lock], ...[...(this.joinedLocks ?? new Map())].map(([ws, l]) => [ws, l] as [string | null, KeptLock | null])];
     for (const [ws, l] of locks) {
@@ -1547,18 +1646,23 @@ export class Cloud {
       this.writing = true;
       try {
         mkdirSync(dirname(path), { recursive: true });
-        writePrivate(path, JSON.stringify(kept.aside.length > 0 ? { entries: kept.entries, aside: kept.aside } : { entries: kept.entries }, null, 2));
+        // (the moved genesis it went back from, kept with it: `.off` written again as it is next read, `readLock`)
+        const rf = had?.returnedFrom === undefined ? {} : { returnedFrom: had.returnedFrom };
+        writePrivate(path, JSON.stringify(kept.aside.length > 0 ? { entries: kept.entries, aside: kept.aside, ...rf } : { entries: kept.entries, ...rf }, null, 2));
         rmSync(resetReceiptPath(path), { force: true }); // sync: clear stale reset receipt atomically on lock write
         this.resetReceipts?.set(path, null);
       } finally {
         wall.after(100, () => (this.writing = false));
       }
-      set({ entries: kept.entries, ...(kept.aside.length > 0 ? { aside: kept.aside } : {}), state });
+      set({ entries: kept.entries, ...(kept.aside.length > 0 ? { aside: kept.aside } : {}), state, ...(had?.returnedFrom === undefined ? {} : { returnedFrom: had.returnedFrom }) });
       const which = home ? {} : { workspace: ws };
       if (state!.disabled) {
         // Off: nothing pinned, the control plane trusted as before (it sends its lists again on the next frame).
         const wasOff = readOff(path);
-        this.offWritten(path, { genesis: [...wasOff.genesis.filter((h) => h !== state!.genesis), state!.genesis], logs: { ...wasOff.logs, [state!.genesis]: kept } });
+        // (and the moved genesis it went back from where `.off` does not name it yet, in the same write: lock.json, the
+        // one place that says it, goes now)
+        const back = had?.returnedFrom !== undefined && had.returnedFrom !== state!.genesis && !wasOff.genesis.includes(had.returnedFrom) ? [had.returnedFrom] : [];
+        this.offWritten(path, { genesis: [...wasOff.genesis.filter((h) => h !== state!.genesis), ...back, state!.genesis], logs: { ...wasOff.logs, [state!.genesis]: kept } });
         rmSync(path, { force: true });
         set(null);
         log.info("lock", "the workspace lock was turned off by its owner", which);

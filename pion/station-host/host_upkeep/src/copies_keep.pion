@@ -12,6 +12,8 @@ import "host_runtime"
 
 let PEER_LEVEL_MIN_MS : Int64 = 15000L
 let PEER_LEVEL_COALESCE_BYTES : Int = 16384
+// While a head is large, a burst's next export waits this long after the last whole one (copies.ts EXPORT_BURST_MIN_MS).
+let EXPORT_BURST_MIN_MS : Int64 = PEER_LEVEL_MIN_MS
 
 fn estimated_peer_head_bytes(h : station_replica::Head) -> Int {
   if h.transcript_manifest is Some(_) { return PEER_LEVEL_COALESCE_BYTES }
