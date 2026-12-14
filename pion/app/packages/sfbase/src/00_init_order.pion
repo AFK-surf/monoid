@@ -5297,7 +5297,7 @@ pub let size_max : Int = 3840
 // origin: service_page.mbt:851:5:49:68
 pub let service_files : collections::OrderedMap[String, FilePage] = collections::ordered_map_new()
 
-// Wired by sfdesk init_desk to sfdesk::service_tab_held so sfpages embeds do not tear down a ServicePage held by a desktop tab.
+// monoid-process-global: installed once by sfdesk init_desk so sfpages embeds check desktop tab ownership
 pub let service_tab_held_wire : signals::Ref[(String, String) -> Bool] = signals::ref_new(fn(_, _) { false })
 
 // origin: settings_core.mbt:22:5:108:120

@@ -590,9 +590,7 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
         sf::page_card_node(b, fn(k) {
           k.box(fn(pad) {
             sf::style_node(pad, fn() { ui::style(px=.S3, py=.S2_5) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
-            sfbase::plugin_view_node(pad, src, ws, id, view, of=station, embed=fn(eb, emb) {
-              plugin_embed_node(eb, src, ws(), emb)
-            })
+            sfbase::plugin_view_node(pad, src, ws, id, view, of=station)
           }, loc="src/sfpages/plugin_workspace.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
