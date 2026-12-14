@@ -1293,8 +1293,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             signals::untracked(fn() { chat_follows_foot(scroll) }) &&
             !ui::reduced_motion()
             let starts_barrier_until = match entry {
+              // (held as long as what was sent flies: Comma's flight is longer than the desktop's, and what comes
+              // in before it lands (an answer, an agent's line) must not move it on its way)
               sfbase::Entry::Out(_) | sfbase::Entry::Said(_) if can_stage && sfbase::sent_from_waits(k) =>
-              Some(now + sfbase::flight_desk_ms)
+              Some(now + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }))
               _ => Option::None
             }
             let custom_hold : Option[motion::StageHoldPlan] = { let subject = entry; match subject {
