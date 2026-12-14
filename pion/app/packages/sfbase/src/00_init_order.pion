@@ -6513,6 +6513,8 @@ let words_keys : String =
 "web-main.attention.archive\u{1e}" +
 "web-main.attention.clear\u{1e}" +
 "web-main.attention.clearNote\u{1e}" +
+"web-main.attention.clearRead\u{1e}" +
+"web-main.attention.clearReadN\u{1e}" +
 "web-main.attention.dismiss\u{1e}" +
 "web-main.attention.dismissAlert\u{1e}" +
 "web-main.attention.dismissCard\u{1e}" +
@@ -6538,6 +6540,8 @@ let words_keys : String =
 "web-main.attention.read\u{1e}" +
 "web-main.attention.readAll\u{1e}" +
 "web-main.attention.readAllN\u{1e}" +
+"web-main.attention.readMark\u{1e}" +
+"web-main.attention.remove\u{1e}" +
 "web-main.attention.rest\u{1e}" +
 "web-main.attention.rest.hour1\u{1e}" +
 "web-main.attention.rest.hour3\u{1e}" +
@@ -11616,6 +11620,8 @@ let en_packed : String =
 "Archive\u{1e}" +
 "All caught up\u{1e}" +
 "New items will show up here\u{1e}" +
+"Clear read\u{1e}" +
+"Clear read ({n})\u{1e}" +
 "Dismiss\u{1e}" +
 "Dismiss error\u{1e}" +
 "Dismiss card\u{1e}" +
@@ -11641,6 +11647,8 @@ let en_packed : String =
 "Mark as read\u{1e}" +
 "Mark all read\u{1e}" +
 "Mark all as read ({n})\u{1e}" +
+"Read\u{1e}" +
+"Remove from inbox\u{1e}" +
 "Pause notifications\u{1e}" +
 "Pause for 1 hour\u{1e}" +
 "Pause for 3 hours\u{1e}" +
@@ -16707,6 +16715,8 @@ let ja_packed : String =
 "アーカイブ\u{1e}" +
 "すべて対応済みです\u{1e}" +
 "新しい項目はここに表示されます\u{1e}" +
+"既読を消去\u{1e}" +
+"既読を消去（{n}）\u{1e}" +
 "非表示\u{1e}" +
 "エラーを閉じる\u{1e}" +
 "カードを閉じる\u{1e}" +
@@ -16732,6 +16742,8 @@ let ja_packed : String =
 "既読にする\u{1e}" +
 "すべて既読にする\u{1e}" +
 "すべて既読にする（{n}）\u{1e}" +
+"既読\u{1e}" +
+"受信箱から外す\u{1e}" +
 "通知を一時停止\u{1e}" +
 "1 時間停止\u{1e}" +
 "3 時間停止\u{1e}" +
@@ -21798,6 +21810,8 @@ let ko_packed : String =
 "보관\u{1e}" +
 "모두 처리했습니다\u{1e}" +
 "새 항목이 여기에 표시됩니다\u{1e}" +
+"읽은 항목 지우기\u{1e}" +
+"읽은 항목 지우기 ({n})\u{1e}" +
 "무시\u{1e}" +
 "오류 닫기\u{1e}" +
 "카드 닫기\u{1e}" +
@@ -21823,6 +21837,8 @@ let ko_packed : String =
 "읽음으로 표시\u{1e}" +
 "모두 읽음 처리\u{1e}" +
 "모두 읽음으로 표시 ({n})\u{1e}" +
+"읽음\u{1e}" +
+"받은편지함에서 빼기\u{1e}" +
 "알림 일시 중지\u{1e}" +
 "1시간 중지\u{1e}" +
 "3시간 중지\u{1e}" +
@@ -26889,6 +26905,8 @@ let zh_packed : String =
 "归档\u{1e}" +
 "全部处理完毕\u{1e}" +
 "新的待处理会出现在这里\u{1e}" +
+"清除已读\u{1e}" +
+"清除已读（{n}）\u{1e}" +
 "忽略\u{1e}" +
 "忽略故障\u{1e}" +
 "忽略此卡\u{1e}" +
@@ -26914,6 +26932,8 @@ let zh_packed : String =
 "标为已读\u{1e}" +
 "全部已读\u{1e}" +
 "全部标为已读（{n}）\u{1e}" +
+"已读\u{1e}" +
+"移出收件箱\u{1e}" +
 "免打扰\u{1e}" +
 "暂停 1 小时\u{1e}" +
 "暂停 3 小时\u{1e}" +
@@ -31980,6 +32000,8 @@ let zh_tw_packed : String =
 "封存\u{1e}" +
 "全部處理完畢\u{1e}" +
 "新的待處理會出現在這裡\u{1e}" +
+"清除已讀\u{1e}" +
+"清除已讀（{n}）\u{1e}" +
 "忽略\u{1e}" +
 "忽略異常\u{1e}" +
 "忽略此卡\u{1e}" +
@@ -32005,6 +32027,8 @@ let zh_tw_packed : String =
 "標為已讀\u{1e}" +
 "全部已讀\u{1e}" +
 "全部標為已讀（{n}）\u{1e}" +
+"已讀\u{1e}" +
+"移出收件匣\u{1e}" +
 "勿擾\u{1e}" +
 "暫停 1 小時\u{1e}" +
 "暫停 3 小時\u{1e}" +

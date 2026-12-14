@@ -238,7 +238,7 @@ export type Call =
   /// How the person's agents are asked for progress, changed (views/progress.ts): `minutes`, `strength`, one or both.
   | { kind: "progress"; workspace: string; params: Record<string, unknown> }
   /// Per-person inbox triage state (views/inbox-state.ts): dismiss/undo or snooze/unsnooze a key.
-  | { kind: "inboxState"; action: "dismiss" | "snooze"; workspace: string; params: Record<string, unknown> }
+  | { kind: "inboxState"; action: "dismiss" | "snooze" | "keep" | "clearRead"; workspace: string; params: Record<string, unknown> }
   /// Workspace-wide shared settings changed by an owner/admin (views/workspace-settings.ts).
   | { kind: "workspaceSettings"; workspace: string; params: Record<string, unknown> }
   /// The person's own Git commit identity carried across all workspaces' stations (views/git-identity.ts).
@@ -631,6 +631,14 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (name === "inbox.dismiss" || name === "inbox.snooze") {
     const p = read(params, [["workspace", S, "req"], ["key", S, "req"]]);
     return { kind: "inboxState", action: name === "inbox.dismiss" ? "dismiss" : "snooze", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
+  }
+  if (name === "inbox.keep") {
+    const p = read(params, [["workspace", S, "req"], ["key", S, "req"]]);
+    return { kind: "inboxState", action: "keep", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
+  }
+  if (name === "inbox.clearRead") {
+    const p = read(params, [["workspace", S, "req"]]);
+    return { kind: "inboxState", action: "clearRead", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
   }
   if (name === "workspaceSettings.set") {
     const p = read(params, [["workspace", S, "req"]]);

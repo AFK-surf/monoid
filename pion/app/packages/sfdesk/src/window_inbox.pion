@@ -17,11 +17,12 @@ import "view"
 ///|
 /// 待处理's rows whole, whatever the first window's tab or space shows of it (`attention_groups` of every workspace
 /// heard, those let go of here left out), each with its workspace: by urgency (alert, wait, done), the newest first.
+/// A chat read and kept in it is none of them: nothing to go on to.
 fn window_inbox_all(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, codec::Json)] {
   let out : Array[(String, codec::Json)] = []
   for g in attention_groups(src, w, true) {
     for i in g.2 {
-      if attention_in_tab("all", settings::text(Some(i), "kind")) {
+      if !attention_read_kept(i) && attention_in_tab("all", settings::text(Some(i), "kind")) {
         out.push((g.0, i))
       }
     }

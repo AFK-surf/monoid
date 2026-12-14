@@ -369,6 +369,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["snoozedUntil", opt("i64"), { client: opt("I54"), doc: "When a snoozed item wakes (epoch ms). Present only on items in `snoozedItems`." }],
     ["target", opt("InboxTarget"), { doc: "Navigation target for system-level items." }],
     ["at", "i64"],
+    ["read", opt("bool"), { doc: "For `done`: a chat read in the inbox and kept there, read (`inbox.keep`), until taken out (`inbox.keep\n{remove}`, `inbox.clearRead`). Counted nowhere (the badge, the tone, the counts). Absent for an unread one." }],
   ], { doc: "A chat in 待处理 (`WorkspaceMark.items`)." }),
   NotifyView: struct([
     ["on", "bool"],

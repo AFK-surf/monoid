@@ -620,6 +620,56 @@ function computeStationMark(
   };
 }
 
+/// A chat kept read in workspace `ws`'s inbox (`inboxState.kept`, by its `chatDismissKey`: `chat:<station>/<id>` or
+/// `chat:<station>/thread:<n>`) as 待处理 lists it, read: found by its key alone (a row's id, its session, its thread;
+/// where the stations said it went, there), never by reading a station's chats whole. None where it is no chat of `ws`'s
+/// stations listed now, or it is archived (or being archived from here), silenced or led by an agent. Its `what` is its
+/// row's state line as an unread one says it; its `seq` its last message's (the same row an unread one was).
+export function keptReadItem(views: Views, local: Local, ws: string, stations: { address: string; name: string }[], key: string, entry: { at: number; seq?: number }): J | null {
+  const head = `chat:${ws}/`;
+  if (!key.startsWith(head)) return null;
+  const rest = key.slice(head.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  let address = `${ws}/${rest.slice(0, slash)}`;
+  const named = rest.slice(slash + 1);
+  const threadOf = /^thread:[0-9]+$/.test(named) ? Number(named.slice(7)) : null;
+  let row: J = threadOf !== null ? views.chatOfThread(address, threadOf) : views.chatOfKey(address, named);
+  if (!isObject(row)) {
+    const now = views.chatMovedTo(address, threadOf !== null ? { thread: threadOf } : { session: named });
+    if (now === null) return null;
+    address = now.station;
+    row = now.thread !== null ? views.chatOfThread(address, now.thread) : views.chatOfKey(address, now.session);
+    if (!isObject(row)) return null;
+  }
+  let stationName: string | null = null;
+  for (let i = 0; i < stations.length; i++) if (stations[i]!.address === address) stationName = stations[i]!.name;
+  if (stationName === null) return null;
+  if (get(row, "archived") === true || get(row, "muted") === true || decisions.led(row) || local.beingArchived(address, row)) return null;
+  const id = str(get(row, "id"));
+  const thread = get(row, "thread");
+  const lastSeq = get(get(row, "last"), "seq");
+  const seq = typeof lastSeq === "number" && lastSeq >= 0 ? lastSeq : entry.seq;
+  const lastAt = get(row, "lastActiveAt");
+  const item: J = {
+    kind: "done",
+    workspace: ws,
+    station: address,
+    stationName,
+    ...(id !== null ? { session: id } : {}),
+    ...(typeof thread === "number" && thread >= 0 ? { thread } : {}),
+    title: str(get(row, "title")) ?? "",
+    what: stateText(row)[1],
+    ...(seq !== undefined ? { seq } : {}),
+    // (the chat it is now, whatever key kept it: where it went, its key there)
+    dismissKey: id !== null ? `chat:${address}/${id}` : `chat:${address}/thread:${typeof thread === "number" ? thread : ""}`,
+    at: typeof lastAt === "number" && lastAt > 0 ? lastAt : entry.at,
+    // (after `at`, as MarkItem says its fields: its last)
+    read: true,
+  };
+  return item;
+}
+
 /// An item of 待处理 past the first that carry their answers (`decisions.QUICK_ITEMS`): the same without them, the same
 /// object while the item is (as it is kept beside its row, its `MarkItem` beside it).
 const withoutAnswers = new WeakMap<object, J>();
@@ -752,7 +802,12 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   if (inboxState !== undefined) {
     const inboxOn = views.inboxEnabled?.() === true;
     const sysItems = inboxOn ? collectSystemInboxItems(views.systemInboxInputs(id)) : [];
-    return applyInboxPhase2Mark(mark, inboxState, sysItems, prefs, views.nowMs(), summary);
+    const keptOf = (key: string, entry: { at: number; seq?: number }) => keptReadItem(views, local, id, stations, key, entry);
+    const stationRank = (address: string) => {
+      for (let i = 0; i < stations.length; i++) if (stations[i]!.address === address) return i;
+      return 2147483647;
+    };
+    return applyInboxPhase2Mark(mark, inboxState, sysItems, prefs, views.nowMs(), summary, inboxOn, keptOf, stationRank);
   }
   return mark;
 }

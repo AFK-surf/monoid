@@ -374,12 +374,14 @@ test("workspaceMarks summary and full modes match field-for-field between Pion a
       import("../../../client/core-ts/src/shapes/schema.ts"),
       import("../../../client/core-ts/src/views/marks.ts"),
       import("../../../client/core-ts/test/views-rig.ts"),
+      import("../../../client/core-ts/src/views/inbox-state.ts"),
+      import("../../../client/core-ts/src/inbox-state.ts"),
     ]);
   } catch (e) {
     if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
     return ctx.skip(`client/core-ts packages not installed: ${e.message.split("\n")[0]}`);
   }
-  const [{ conform }, { holdLanguage }, { parseTopic }, { TOPIC_SHAPES }, { failureOf }, rig] = modules;
+  const [{ conform }, { holdLanguage }, { parseTopic }, { TOPIC_SHAPES }, { failureOf }, rig, { withLegacyGone }, { emptyInboxState }] = modules;
   const { link: rigLink, prefs: rigPrefs, rows: rigRows, setup: rigSetup, ui: rigUi } = rig;
   holdLanguage();
   const EMAIL = "me@x.com";
@@ -446,7 +448,9 @@ test("workspaceMarks summary and full modes match field-for-field between Pion a
   const sql = nodeSql(join(marksDir, "acct.db"));
   try {
     await pion.call(sql, "l5real.initPionDb", {}, false);
-    const t = rigSetup();
+    // (each workspace's inbox state as a core shows it, `InboxStateViews.shown`: none kept, the prefs' failures let go
+    // folded in, as the Pion core's `inbox_state_made` folds them, so both cores take the inbox's overlay alike)
+    const t = rigSetup({ env: ({ data }) => ({ inboxStateOf: (ws) => withLegacyGone(emptyInboxState(), data.shared({ topic: "prefs" }), ws) }) });
     const now = t.host.nowMs();
     const f1 = failedRow("f1", 1, now - 1000, true, 100);
     const f2 = failedRow("f2", 2, now - 2000, false, 200);

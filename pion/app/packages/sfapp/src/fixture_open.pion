@@ -857,7 +857,7 @@ pub fn open_mode(mode : String) -> Unit {
     }
     sfbase::open_setting("station:ws1/st1")
     sfbase::app.nav.push(.Terminal({ station: "ws1/st1", terminal: tid, watch: false, cwd: "" }))
-  } else if mode == "triage-place" || mode == "triage-phase2" {
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" {
     // (待处理 as a phone's place, the bar's)
     sfbase::app.nav.replace(.Place("attention"))
   } else if mode == "triage-review" {

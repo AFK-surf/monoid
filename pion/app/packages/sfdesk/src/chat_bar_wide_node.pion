@@ -920,7 +920,9 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
             match qpos() {
               Some((_, _, _, it)) => {
                 let k = settings::text(Some(it), "kind")
-                if k == "done" && attention_read_one(src, it) is Some(_) {
+                if k == "done" && attention_remove(src, it) is Some(_) {
+                  "remove"
+                } else if k == "done" && attention_read_one(src, it) is Some(_) {
                   "done"
                 } else if k == "alert" && attention_dismiss(src, it) is Some(_) {
                   "alert"
@@ -931,14 +933,18 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
               Option::None => ""
             }
           }
-          p.show(at_once=true, fn() { row_kind() == "done" || row_kind() == "alert" }, fn(act) {
+          p.show(at_once=true, fn() { row_kind() == "done" || row_kind() == "alert" || row_kind() == "remove" }, fn(act) {
             sf::icon_button_node(act, "check", fn() {
-              if row_kind() == "alert" { sf::t("web-main.attention.dismissAlert") } else { sf::t("web-main.attention.read") }
+              match row_kind() {
+                "alert" => sf::t("web-main.attention.dismissAlert")
+                "remove" => sf::t("web-main.attention.remove")
+                _ => sf::t("web-main.attention.read")
+              }
             }, fn() {
               if sfbase::workspace_in_view(src).0 is Some(w) {
                 attention_read_open(src, w) |> ignore
               }
-            }, icon_now=fn() { if row_kind() == "alert" { "close" } else { "check" } }, tips=tips, shortcut="attention.read", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+            }, icon_now=fn() { if row_kind() == "done" { "check" } else { "close" } }, tips=tips, shortcut="attention.read", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")

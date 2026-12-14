@@ -77,6 +77,8 @@ fn att_dot() -> ui::Style {
 
 // origin: attention.mbt:737:1:33:33
 let att_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, w=.Cut, wrap=false)
+let att_title_read : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, leading=.L6, w=.Cut, wrap=false)
+let att_title_read_on : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, leading=.L6, w=.Cut, wrap=false)
 
 // origin: attention.mbt:741:1:32:32
 let att_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, max_lines=1, wrap=false)
