@@ -2041,11 +2041,14 @@ test("poolGone waits for profileGone retirement after writing config.json before
   const calls: { id: string; workspaces?: readonly string[]; stillInConfig: boolean }[] = [];
   let releaseRetire!: () => void;
   const retireGate = new Promise<void>((r) => { releaseRetire = r; });
+  let entered!: () => void;
+  const profileGoneEntered = new Promise<void>((r) => { entered = r; });
   let consumer!: Station;
   consumer = station(C, [], undefined, {
     profileGone: async (id, workspaces) => {
       const stillInConfig = (consumer.config.raw()?.profiles ?? []).some((p: any) => p.id === id);
       calls.push({ id, workspaces, stillInConfig });
+      entered();
       await retireGate;
     },
   });
@@ -2060,7 +2063,9 @@ test("poolGone waits for profileGone retirement after writing config.json before
     answered = true;
     return res;
   });
-  await new Promise((r) => setTimeout(r, 30));
+  await profileGoneEntered;
+  // One more turn of the event loop: poolGone, were it not waiting on retirement, would have answered by now.
+  await new Promise<void>((r) => setImmediate(r));
   assert.equal(calls.length, 1, "profileGone invoked");
   assert.equal(calls[0]!.stillInConfig, false, "config.json already updated before retirement");
   assert.equal(answered, false, "poolGone does not confirm heard before retirement completes");
