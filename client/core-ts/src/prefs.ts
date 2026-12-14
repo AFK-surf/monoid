@@ -14,7 +14,7 @@ import { ofAddress } from "./workspace.ts";
 import { equal, isObject } from "./util.ts";
 import { isBuildStale, ownBuiltAt, setOwnBuild, setOwnBuiltAt, STALE_BUILD_MS } from "./station/oldest.ts";
 
-const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "noticeWindow", "noticeWindowOnTop", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "swipeArchive", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenBrowserDesktop", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspacePinned", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "monoidMixedDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
+const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "noticeWindow", "noticeWindowOnTop", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "swipeArchive", "dht", "meshDscp", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit", "screenBrowserDesktop", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspacePinned", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "monoidMixedDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "speechMode", "speechPlugin", "speechStation", "speechPorts", "moveTo", "saveTo", "webPartitions", "experimental", "reports"];
 const MAPS = ["listFilter", "listGroups", "listScope", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "saveTo", "webPartitions", "experimental"];
 const TABS_KEPT = 200;
 /// At most this many jobs kept as looked at in one workspace's bell.
@@ -258,6 +258,13 @@ export function failsGoneOf(prefs: unknown, workspace: string): Set<string> {
 /// A look the card shared is drawn in (`shareLook`, chosen under it): the app's own key for it (its table of looks is
 /// the app's, which draws the first while none is kept or one it does not know).
 const SHARE_LOOK = /^[a-z][a-z0-9-]{0,31}$/;
+/// The longest plugin id or station address `speechPlugin` / `speechStation` keeps.
+const SPEECH_NAME_MOST = 300;
+/// `speechPorts`: up to eight local ports, comma-separated, each 1 to 65535 with no leading zero.
+function speechPortsOk(v: unknown): boolean {
+  if (typeof v !== "string" || !/^[1-9][0-9]{0,4}(,[1-9][0-9]{0,4}){0,7}$/.test(v)) return false;
+  return v.split(",").every((p) => Number(p) <= 65535);
+}
 
 export type ArchiveHint = "off" | "done" | "reviewed";
 
@@ -495,6 +502,10 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
   if ("terminalZoom" in prefs && !(typeof prefs.terminalZoom === "string" && /^(6[0-9]|[7-9][0-9]|1[0-9]{2}|200)$/.test(prefs.terminalZoom))) throw CoreError.invalid(t("core-misc.params.invalid", { error: "terminalZoom" }));
   if (isObject(prefs.remoteTabs) && Object.values(prefs.remoteTabs).some((v) => typeof v !== "string" || v.length > 16384)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "remoteTabs" }));
   if ("sendKey" in prefs && prefs.sendKey !== "mod") throw CoreError.invalid(t("core-misc.params.invalid", { error: "sendKey" }));
+  if ("speechMode" in prefs && prefs.speechMode !== "system" && prefs.speechMode !== "device" && prefs.speechMode !== "station") throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechMode" }));
+  if ("speechPlugin" in prefs && !(typeof prefs.speechPlugin === "string" && prefs.speechPlugin.length > 0 && prefs.speechPlugin.length <= SPEECH_NAME_MOST)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechPlugin" }));
+  if ("speechStation" in prefs && !(typeof prefs.speechStation === "string" && prefs.speechStation.length > 0 && prefs.speechStation.length <= SPEECH_NAME_MOST)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechStation" }));
+  if ("speechPorts" in prefs && !speechPortsOk(prefs.speechPorts)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "speechPorts" }));
   if ("reports" in prefs && prefs.reports !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "reports" }));
   if ("dropAs" in prefs && prefs.dropAs !== "file" && prefs.dropAs !== "path") throw CoreError.invalid(t("core-misc.params.invalid", { error: "dropAs" }));
   if ("cpuDial" in prefs && prefs.cpuDial !== "busy") throw CoreError.invalid(t("core-misc.params.invalid", { error: "cpuDial" }));

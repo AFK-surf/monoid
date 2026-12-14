@@ -64,7 +64,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
   `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` and `<out>/tool_linear_demo.wasm` and
   `<out>/kv_counter.wasm`, `<out>/hook_audit.wasm`, `<out>/connect_echo_demo.wasm`, `<out>/provider_cred_demo.wasm`, `<out>/provider_stt_stream_demo.wasm` and `<out>/provider_stt_batch_demo.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
-  hashes), and write the app's copy of `view_counter_demo` again (`scripts/check-app-fixture.py <out> --write`; `ci.sh` checks it). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+  hashes), and write the app's copy of `view_counter_demo` and the client core's of the speech-to-text examples again (`scripts/check-app-fixture.py <out> --write`; `ci.sh` checks them). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
 - Bytes on the wire (a `base64` HTTP body, a `binary` WebSocket message, a speech-to-text session's audio) are
   `wire_b64.pion`'s one strict spelling; a host checks them with `check_effect` before it decodes anything, and holds
   the decoded bytes, never their spelling, to `MAX_HTTP_BODY` / `MAX_WS_PAYLOAD`.

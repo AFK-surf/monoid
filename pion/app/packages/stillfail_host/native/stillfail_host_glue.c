@@ -388,7 +388,17 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 }
 #endif
 
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+/* The voice input's calls (stillfail_speech_{apple.m,android.c}, speech_calls_utf8.h's SF_SPEECH_CALLS_ALONE): handed
+ * to the host from here, which also keeps their object in a statically linked app (nothing else names it there, and
+ * an archive member is taken only for a name still wanted). */
+extern void stillfail_speech_calls_use(void);
+#endif
+
 void pion_stillfail_host_attach(void) {
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    stillfail_speech_calls_use();
+#endif
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     /* Prompt to move into /Applications before starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();

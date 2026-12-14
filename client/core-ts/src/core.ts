@@ -1535,7 +1535,8 @@ export function callAuthTarget(
     }
     case "plugin":
       // (every `plugin.*` call but an ask read and a module read writes, held to the workspace it names: views/plugins.ts)
-      return { protectedWrite: call.call.kind !== "inspectAsk" && call.call.kind !== "module", workspace: call.call.workspace };
+      // (and a key's status on this device: whether one is kept, a read)
+      return { protectedWrite: call.call.kind !== "inspectAsk" && call.call.kind !== "module" && !(call.call.kind === "sttDevice" && call.call.op === "secretStatus"), workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";

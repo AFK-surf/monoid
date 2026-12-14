@@ -8,8 +8,10 @@ import "ui"
 import "utf16"
 import "view"
 
-// 设置 › 插件 (native apps only): the built-in plugins, Bitwarden alone (off by default, external vault credentials kept
-// here), and under them the workspace's own plugins (plugin_workspace.pion), each with its page.
+// 设置 › 插件: the built-in plugins (Bitwarden on native apps, off by default, external vault credentials kept here; the
+// system's dictation where the device has one, voice input's built-in way, off by default), and under them the
+// workspace's own plugins (plugin_workspace.pion, a speech-to-text one's voice input plugin_workspace_speech.pion), each
+// with its page.
 
 ///|
 /// Concise status label for the Bitwarden plugin from the `passwords` topic value.
@@ -67,9 +69,9 @@ fn bw_display_host(url : String) -> String {
 }
 
 ///|
-/// The plugins' page (`设置 › 插件`): the built-in ones, and the workspace's own under them while 实验性功能's
-/// `plugins` is on (off by default: then this page is the built-in ones alone, as it was, and reads nothing of the
-/// workspace's plugins).
+/// The plugins' page (`设置 › 插件`): the built-in ones (Bitwarden on a machine, the system's dictation where the
+/// device has one), and the workspace's own under them while 实验性功能's `plugins` is on (off by default: then this
+/// page is the built-in ones alone and reads nothing of the workspace's plugins).
 pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
@@ -84,6 +86,31 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
       r.chevron()
     }, loc="src/sfpages/plugins.pion@stillfail")
   }
+  // (the system's dictation, where this device has one: voice input's built-in way, off till turned on)
+  let dictation = sfbase::speech_can().native
+  let dictation_row = fn(g : view::View) {
+    sf::row_box_node(g, fn() { sf::t("web-pages.plugins.speechDictation.name") }, press=fn() { (core.push)(.Plugin(speech_dictation_route)) }, fn(r) {
+      r.icon("mic")
+      r.title()
+      r.note(fn() { sf::t("web-pages.plugins.speechDictation.summary") })
+      r.value(fn() {
+        if settings::pref(core, "speechMode") == "system" {
+          sf::t("web-pages.plugins.speechDictation.on")
+        } else {
+          sf::t("web-pages.plugins.speechDictation.off")
+        }
+      })
+      r.chevron()
+    }, loc="src/sfpages/plugins.pion@stillfail")
+  }
+  let builtin_rows = fn(g : view::View) {
+    if ui::platform() != 4 {
+      bitwarden_row(g)
+    }
+    if dictation {
+      dictation_row(g)
+    }
+  }
   sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() {
     if on() {
       sf::t("web-pages.plugins.leadWorkspace")
@@ -91,16 +118,22 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
       sf::t("web-pages.plugins.lead")
     }
   }, fn() {
-    // (a browser's: the workspace's own alone, Bitwarden's CLI being a machine's)
-    // (and with workspace plugins off, a browser has none: said where they are turned on)
-    if ui::platform() == 4 { if on() { ["ws-group"] } else { ["web-off"] } } else if on() { ["builtin", "ws-group"] } else { ["bitwarden"] }
+    // (a browser's: the system's dictation where it has one and the workspace's own, Bitwarden's CLI being a machine's)
+    // (and with workspace plugins off and no dictation, a browser has none: said where they are turned on)
+    if ui::platform() == 4 {
+      if on() { if dictation { ["builtin", "ws-group"] } else { ["ws-group"] } } else if dictation { ["speech-dictation"] } else { ["web-off"] }
+    } else if on() {
+      ["builtin", "ws-group"]
+    } else {
+      ["bitwarden"]
+    }
   }, fn(b, key) {
     match key {
       // (the built-in ones alone, the switch off)
-      "bitwarden" => sf::group_node(b, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail")
+      "bitwarden" | "speech-dictation" => sf::group_node(b, builtin_rows, loc="src/sfpages/plugins.pion@stillfail")
       "web-off" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.webOff") }, loc="src/sfpages/plugins.pion@stillfail")
       "builtin" =>
-      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
+      sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, builtin_rows, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
       _ => workspace_plugins_block_node(b, core, here, theirs, key)
     }
   })
@@ -108,12 +141,39 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
 
 ///|
 /// A plugin's page (`设置 › 插件 › …`) by its route's argument: a workspace's plugin (`<station>#<id>`,
-/// sfbase's plugin_route_of) or the built-in Bitwarden's.
+/// sfbase's plugin_route_of), the system's dictation's (`speech_dictation_route`) or the built-in Bitwarden's.
 pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, plugin_id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   match sfbase::plugin_route_of(plugin_id) {
     Some((station, id)) => workspace_plugin_node(v, core, here, station, id, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+    Option::None if plugin_id == speech_dictation_route => speech_dictation_detail_node(v, core, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
     Option::None => bitwarden_detail_node(v, core, here, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
   }
+}
+
+///|
+/// The system's dictation's page's route argument (`设置 › 插件 › 系统听写`).
+let speech_dictation_route : String = "speech-dictation"
+
+///|
+/// The system's dictation's page (`设置 › 插件 › 系统听写`): its one switch, which makes it voice input's way (the prefs'
+/// `speechMode` `system`) or turns voice input off; where this device has none, said so.
+fn speech_dictation_detail_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let has = sfbase::speech_can().native
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.speechDictation.name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.speechDictation.lead") }, fn() {
+    if has { ["toggle", "note"] } else { ["none"] }
+  }, fn(b, key) {
+    match key {
+      "toggle" =>
+      sf::group_node(b, fn(g) {
+        sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.speechDictation.enableLabel") }, fn() { settings::pref(core, "speechMode") == "system" }, fn(on) {
+          settings::set_pref(core, "speechMode", if on { "system" } else { "" })
+        }, loc="src/sfpages/plugins.pion@stillfail")
+      }, loc="src/sfpages/plugins.pion@stillfail")
+      "note" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.speechDictation.note") }, loc="src/sfpages/plugins.pion@stillfail")
+      "none" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.speechDictation.unavailable") }, loc="src/sfpages/plugins.pion@stillfail")
+      _ => ()
+    }
+  })
 }
 
 ///|

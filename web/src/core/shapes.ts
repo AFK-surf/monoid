@@ -2353,6 +2353,21 @@ export interface PrefsView {
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
 	/**
+	 * Where speech typed into the composer is heard on this device: `system`, the system's own dictation;
+	 * `device`, a speech-to-text plugin run on this device; `station`, one run on `speechStation`; or (none) nowhere: no
+	 * microphone is offered (Settings › Plugins turns one on).
+	 */
+	speechMode?: string;
+	/** The speech-to-text plugin (its id) `speechMode` runs, on this device or on `speechStation`. */
+	speechPlugin?: string;
+	/** The station (its address) a `station` `speechMode` runs `speechPlugin` on. */
+	speechStation?: string;
+	/**
+	 * The local ports a `device` speech plugin may reach at `127.0.0.1` on this device, comma-separated (eight at
+	 * most); none, no local service.
+	 */
+	speechPorts?: string;
+	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
 	 */

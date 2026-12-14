@@ -215,7 +215,7 @@ pub fn SttHost::open(session : String, m : proto::Manifest, bytes : Bytes, net :
   match inst.call("monoid_plugin_abi", []) {
     Ok(r) if r.length() == 1 && r[0] == 1L => ()
     Ok(_) => return sh_shut(inst, "monoid_plugin_abi is not 1")
-    Err(t) => return sh_shut(inst, viz_trap_text(t))
+    Err(t) => return sh_shut(inst, stt_trap_text(t))
   }
   inst.set_fuel(sh_fuel(m))
   match sh_called(inst, -1, "{}") {
@@ -270,7 +270,7 @@ fn sh_called(i : wasm_vm::WasmInstance, op : Int, req : String) -> Result[proto:
   let b = req.to_bytes()
   let p = match i.put_bytes(b) {
     Ok(p) => p
-    Err(t) => return Err(viz_trap_text(t))
+    Err(t) => return Err(stt_trap_text(t))
   }
   let called = if op < 0 {
     i.call("monoid_plugin_init", [p, b.length().to_int64()])
@@ -280,7 +280,7 @@ fn sh_called(i : wasm_vm::WasmInstance, op : Int, req : String) -> Result[proto:
   let packed = match called {
     Ok(r) if r.length() == 1 => r[0]
     Ok(_) => return Err("monoid_plugin_invoke answered no address")
-    Err(t) => return Err(viz_trap_text(t))
+    Err(t) => return Err(stt_trap_text(t))
   }
   let at = (packed >> 32) & 0xffffffffL
   let n = (packed & 0xffffffffL).to_int()
@@ -293,7 +293,7 @@ fn sh_called(i : wasm_vm::WasmInstance, op : Int, req : String) -> Result[proto:
   }
   match i.free_ptr(at) {
     Ok(_) => ()
-    Err(t) => return Err(viz_trap_text(t))
+    Err(t) => return Err(stt_trap_text(t))
   }
   proto::parse_result(text)
 }
@@ -343,10 +343,13 @@ fn SttHost::finish(self : SttHost, code : String, message : String, reason : Str
   self.batch.reset()
   self.batch_bytes = 0
   self.inst.release_memory() |> ignore
+  // (its keys given out let go of as it ends, once its last words are kept from echoing them)
+  let words = if code == "" { "" } else { proto::redact_secrets(self.given, message) }
+  self.given.clear()
   if code == "" {
     (self.ev.on_done)(reason)
   } else {
-    (self.ev.on_error)(code, proto::redact_secrets(self.given, message))
+    (self.ev.on_error)(code, words)
   }
 }
 
@@ -362,7 +365,7 @@ fn sh_split(e : String) -> (String, String) {
 
 ///|
 /// Begins the session (`OP_STT_START`): `encoding` one the provider names, `locale` the person's language.
-pub fn SttHost::start(self : SttHost, encoding : String, sample_rate : Int64, channels : Int64, locale : String, hints : Array[String]) -> Unit {
+pub fn SttHost::begin(self : SttHost, encoding : String, sample_rate : Int64, channels : Int64, locale : String, hints : Array[String]) -> Unit {
   if self.phase != 0 {
     return
   }
@@ -454,6 +457,12 @@ fn SttHost::cancel_now(self : SttHost, code : String, message : String) -> Unit 
     let _ = self.invoke(proto::OP_STT_END, [("reason", proto::js("cancel"))])
   }
   self.finish(code, message, "cancel")
+}
+
+///|
+/// The audio's encoding its start said ("" before it).
+pub fn SttHost::encoding_said(self : SttHost) -> String {
+  self.encoding
 }
 
 ///|
@@ -934,5 +943,25 @@ pub fn stt_host_mime_of(encoding : String) -> String {
     "mp3" => "audio/mpeg"
     "flac" => "audio/flac"
     _ => "audio/L16"
+  }
+}
+
+///|
+/// A trap's words as the app's mini-programs say them (pion/app sfbase's `viz_trap_text`).
+fn stt_trap_text(t : wasm_vm::WasmTrap) -> String {
+  if t.code == wasm_vm::TRAP_HOST {
+    t.msg
+  } else if t.code == wasm_vm::TRAP_OUT_OF_FUEL {
+    "wasm gas limit exceeded"
+  } else if t.code == wasm_vm::TRAP_STACK_OVERFLOW {
+    "wasm call stack depth limit exceeded"
+  } else if t.code == wasm_vm::TRAP_UNREACHABLE {
+    "wasm unreachable trap"
+  } else if t.code == wasm_vm::TRAP_TABLE_OOB {
+    "indirect call index out of bounds"
+  } else if t.code == wasm_vm::TRAP_UNINIT_ELEM {
+    "uninitialized table element in call_indirect"
+  } else {
+    wasm_vm::trap_name(t.code)
   }
 }

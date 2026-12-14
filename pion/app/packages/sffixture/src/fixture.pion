@@ -1769,6 +1769,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       })])
       // the board's (board_fixture.mbt)
       board_prefs_into(o)
+      // voice input's (speech_fixture.pion)
+      fix_speech_prefs_into(o)
       if f.notice_window != "" { o.set("noticeWindow", codec::Json::String(f.notice_window)) }
       if f.notice_window_on_top != "" { o.set("noticeWindowOnTop", codec::Json::String(f.notice_window_on_top)) }
       let chosen_lang = f_language(f)
@@ -2443,6 +2445,9 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   if ui::env("MBUI_LOOK") == "comma" {
     on.set("commaLook", true)
   }
+  if fix_speech_plugins() {
+    on.set("plugins", true)
+  }
   on
 }
 
@@ -2920,6 +2925,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
         done(fixture_signin_bitwarden(f.mode, params))
         return
       }
+      // a speech-to-text plugin's keys on this device (speech_fixture.pion)
+      if name.starts_with("plugin.stt.device.") && fix_speech_secret_call(name, params, done) {
+        return
+      }
       // chat-plugin's ask read and answered (plugin_fixture.pion)
       if name.starts_with("plugin.") && fix_plugin_call(f, name, params, done) {
         return
@@ -3193,6 +3202,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
         "prefs.set" => {
+          fix_speech_prefs_set(params)
           if settings::field(Some(params), "workspaceOrder") is Some(codec::Json::Array(order)) { f.workspace_order = codec::Json::Array(order) }
           if settings::field(Some(params), "workspacePinned") is Some(codec::Json::Array(kept)) { f.workspace_pinned = codec::Json::Array(kept) }
           // (a workspace's rail kept: rail.ts railOf's, told back in railView; null, none kept: prefs.ts's whole field

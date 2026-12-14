@@ -224,7 +224,7 @@ const unreadable = () => new CoreError("plugins_unreadable", t("core-misc.plugin
 const refusedAs = (e: CoreError): CoreError => (e.status === 409 ? stale() : e);
 
 /// The change `c` makes of `reg`; why not where it makes none.
-function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" | "module" | "sttStart" | "sttAudio" | "sttEnd" } | AskCall>, reg: PluginRegistry): PluginRegistry | CoreError {
+function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" | "module" | "sttStart" | "sttAudio" | "sttEnd" | "sttDevice" } | AskCall>, reg: PluginRegistry): PluginRegistry | CoreError {
   if (c.kind === "resignHead") return unsigned(reg);
   const out = c.kind === "setEnabled" ? withEnabled(reg, c.id, c.enabled) : without(reg, c.id);
   if (out !== null) return out;
@@ -235,6 +235,8 @@ function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" | "module" | "
 /// `runAsk` says; a module's as `runModule` (plugin-module.ts) says.
 export function runPlugin(env: PluginsEnv, c: PluginCall): Effect.Effect<unknown, CoreError> {
   // (a speech-to-text session's calls are plugin-stt.ts's)
+  // (run on this device: the Pion core's own host runs a provider's module, this core none)
+  if (c.kind === "sttDevice") return Effect.fail(new CoreError("unsupported", t("core-misc.plugin.sttDeviceUnsupported")));
   if (c.kind === "sttStart" || c.kind === "sttAudio" || c.kind === "sttEnd") {
     return env.stt === undefined ? Effect.fail(new CoreError("unknown_call", t("core-misc.params.missing", { field: "stt" }))) : env.stt(c);
   }
@@ -244,7 +246,7 @@ export function runPlugin(env: PluginsEnv, c: PluginCall): Effect.Effect<unknown
   return Effect.tapError(ran, (e) => Effect.sync(() => e.code === "plugin_stale" && env.changed(address)));
 }
 
-function run(env: PluginsEnv, c: Exclude<PluginCall, AskCall | { kind: "module" | "sttStart" | "sttAudio" | "sttEnd" }>): Effect.Effect<unknown, CoreError> {
+function run(env: PluginsEnv, c: Exclude<PluginCall, AskCall | { kind: "module" | "sttStart" | "sttAudio" | "sttEnd" | "sttDevice" }>): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const ws = c.workspace;
     const address = `${ws}/${c.station}`;

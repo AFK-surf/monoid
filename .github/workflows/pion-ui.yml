@@ -368,6 +368,9 @@ jobs:
             # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
             "$RUNNER_TEMP/stillfail_host_win_dir_test"
+            # the voice input's microphone pieces and messages, every platform's (speech_pcm.h, pure C)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$RUNNER_TEMP/speech_pcm_test"
+            "$RUNNER_TEMP/speech_pcm_test"
             # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
             # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
             cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"

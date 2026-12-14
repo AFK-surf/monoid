@@ -595,7 +595,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       Option::None =>
       match over_it {
         Some(f) => {
-          let field_menu_hides = fn() { ui::field_menu_now() is Some(_) && w.field.focused() }
+          // (hidden under the field's menu, and while its draft is heard: the recording grows over where it stands)
+          let field_menu_hides = fn() { (ui::field_menu_now() is Some(_) && w.field.focused()) || sfbase::speech_holds(w.key) }
           foot.box(fn(o) {
             o.lends(composer_badge_layer, foot) |> ignore
             o
@@ -1495,7 +1496,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       } else {
         0.0
       }
-    }, with_edge=!comma_solid_edge, with_shadow=true, clips=false)
+    }, active=fn() { !sfbase::speech_holds(w.key) }, with_edge=!comma_solid_edge, with_shadow=true, clips=false)
     // (round as a capsule is, or as its box's corner; from one to the other as its height goes its way: drawn, as a
     // control answering, never laid out again for it)
     .radius(.By(box_radius), loc="src/sfpages/composer_node.pion@stillfail")
@@ -1519,9 +1520,10 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       }
     }), loc="src/sfpages/composer_node.pion@stillfail")
     // (the I-beam over it; a new chat's locked, none)
+    // (none while its draft is heard: the recording stands in its place)
     .cursor(match own {
-      Some(m) => .By(fn() { if (m.locked)() { Option::None } else { Some(.IBeam) } })
-      Option::None => .Is(Some(.IBeam))
+      Some(m) => .By(fn() { if (m.locked)() || sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
+      Option::None => .By(fn() { if sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
     // (its solid edge in Comma's look, where its glass is drawn solid: a layer of its own under all it holds, so what
@@ -1533,6 +1535,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         .points(.Is(false))
         .presses(.Is(false))
         .radius(.By(box_radius), loc="src/sfpages/composer_node.pion@stillfail")
+        .alpha(.By(fn() { if sfbase::speech_holds(w.key) { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
         .ground_drawn(.By(fn() { ground_now(box) }), loc="src/sfpages/composer_node.pion@stillfail")
         .edge(.By(fn() { if box.glass_solid() { (sf::control_edge_w, sf::panel_edge()) } else { (0.0, 0L) } }), loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
@@ -1570,6 +1573,11 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // (its words, then what is said before send and send: one line as a capsule, ＋ laid over its start; opened, the
     // words the whole of the first line, the rest on a second, at its end)
     box.box(fn(line) {
+      // (while its draft is heard, the recording stands in its place: composer_speech_node.pion)
+      line
+      .alpha(.By(fn() { if sfbase::speech_holds(w.key) { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
+      .in_use(.By(fn() { !sfbase::speech_holds(w.key) }))
+      |> ignore
       // (a press on its words' row beside its field is its field's, the cursor put in it; one on what waits to go over
       // it is that one's, as the old composer's cards took theirs, never the field's. Taken by what lies under the row,
       // not the row itself: what is drawn small on it (send) reached from round it as far as its press's room holds,
@@ -1593,11 +1601,11 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
             }
           })
           |> ignore
-          ui::field_backdrop(under, w.field, enabled=fn() { !locked() })
+          ui::field_backdrop(under, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
         }, loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
       } else {
-        ui::field_backdrop(box, w.field, enabled=fn() { !locked() })
+        ui::field_backdrop(box, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
       }
       let line_gap = 1.0
       line
@@ -1801,6 +1809,9 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           Some(m) => m.starting
           Option::None => fn() { false }
         }
+        // (the microphone before send: what is said typed into the draft, composer_speech_node.pion; offered only while a
+        // way of hearing is turned on in 设置 › 插件 that this device can take)
+        composer_speech_node(tail, box, src, w, tips, fn() { one_line() + 2.0 * stand.place().capsule_pad }, box_radius, fn() { sf::composer_box_corner(stand.place().corner) })
         sf::send_button_node(tail, spec.sends, ready, starting, submit, tips=tips, icon_now=spec.send_icon, loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/composer_node.pion@stillfail")
@@ -1814,6 +1825,9 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     if spec.attach {
       attach_node(box, src, w, tips, no_files, place=fn(b) {
         b
+        .alpha(.By(fn() { if sfbase::speech_holds(w.key) { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
+        .in_use(.By(fn() { !sfbase::speech_holds(w.key) }))
+        .presses(.By(fn() { !sfbase::speech_holds(w.key) }))
         .over(.Is(true), edges=(Some(0.0), Option::None, Option::None, Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
         // (in the capsule's start, opened in its foot corner)
         .offset(.By(fn() {
@@ -2492,6 +2506,12 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
     let build_area = fn() {
       // (drawn with its words as a line more of them makes its way in (`grown`) and with the morphing glass top (`morph_dy`))
       area.offset(.By(fn() { (0.0, grown(area) + morph_dy(area)) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      // (hidden and out of use while its draft is heard: the recording stands in its place)
+      area
+      .alpha(.By(fn() { if sfbase::speech_holds(w.key) { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
+      .in_use(.By(fn() { !sfbase::speech_holds(w.key) }))
+      .presses(.By(fn() { !sfbase::speech_holds(w.key) }))
+      |> ignore
       area
       .padding(.By(fn() {
         let d = stand.at(fn() { sf::composer_waiting_in() })

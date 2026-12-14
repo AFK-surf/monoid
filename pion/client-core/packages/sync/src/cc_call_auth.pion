@@ -227,10 +227,14 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
   }
   // (a workspace's plugins: every `plugin.*` call but an ask read and a module read writes, held to the workspace it names:
   // `views/plugins.ts`)
-  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" || name == "plugin.stt.start" || name == "plugin.stt.audio" || name == "plugin.stt.end" {
+  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" || name == "plugin.stt.start" || name == "plugin.stt.audio" || name == "plugin.stt.end" || name == "plugin.stt.device.start" || name == "plugin.stt.device.audio" || name == "plugin.stt.device.end" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
-  if name == "plugin.inspectAsk" || name == "plugin.module" {
+  // (this person's keys of a plugin on this device: held to the workspace it names, the status a read)
+  if name == "plugin.stt.device.setSecret" || name == "plugin.stt.device.clearSecret" {
+    return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
+  if name == "plugin.inspectAsk" || name == "plugin.module" || name == "plugin.stt.device.secretStatus" {
     return call_target(false, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   if name == "auth.signOut" || name == "auth.deleteAccount" {

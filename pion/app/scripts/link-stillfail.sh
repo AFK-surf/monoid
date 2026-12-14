@@ -411,7 +411,7 @@ case "$PLATFORM" in
     # (CoreHost's and AdbCore's natives too: a push's core, the core started ahead, 共享调试's own client)
     jni="JNI_OnLoad Java_dev_invar_Native_start invar_main Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone \
 Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone \
-Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send"
+Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send Java_dev_mbui_SpeechCapture_said"
     for sym in $jni; do
       grep -qx "$sym" "$WORK/dynsym.txt" || { echo "link-stillfail.sh: $OUT does not export $sym" >&2; exit 1; }
     done
@@ -427,6 +427,9 @@ esac
 case "$PLATFORM" in
   macos|ios-sim|ios)
     nm -m "$OUT" > "$WORK/term-syms.txt"
+    # (the voice input's native half kept: stillfail_host_glue.c names it, so -dead_strip leaves it in)
+    grep -qE ' external _sf_speech_said_utf8$' "$WORK/term-syms.txt" ||
+      { echo "link-stillfail.sh: $OUT keeps no voice input (sf_speech_said_utf8)" >&2; exit 1; }
     grep -E ' external _mb_host_term_open$' "$WORK/term-syms.txt" | grep -qv weak &&
       grep -qE ' _ghostty_terminal_new$' "$WORK/term-syms.txt" ||
       { echo "link-stillfail.sh: $OUT keeps no terminal of libghostty-vt (mb_host_term_open, ghostty_terminal_new)" >&2; exit 1; }

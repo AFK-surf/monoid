@@ -126,14 +126,17 @@ export class ScreenViews {
   }
 }
 
-/// A microphone's samples (-1..1, 48 kHz mono) cut into packets of MIC_SAMPLES as s16le, each handed to `out` as it is
-/// whole.
+/// A microphone's samples (-1..1, 48 kHz mono) cut into packets of MIC_SAMPLES (or `size`: the voice input's 100 ms at
+/// 16 kHz, speech.ts) as s16le, each handed to `out` as it is whole.
 export class PcmChunker {
-  #buf = new Int16Array(MIC_SAMPLES);
+  readonly #size: number;
+  #buf: Int16Array;
   #n = 0;
   readonly #out: (pcm: Uint8Array) => void;
-  constructor(out: (pcm: Uint8Array) => void) {
+  constructor(out: (pcm: Uint8Array) => void, size = MIC_SAMPLES) {
     this.#out = out;
+    this.#size = size;
+    this.#buf = new Int16Array(size);
   }
 
   reset(): void {
@@ -145,10 +148,10 @@ export class PcmChunker {
       const s = samples[i]!;
       const c = Number.isFinite(s) ? Math.max(-1, Math.min(1, s)) : 0;
       this.#buf[this.#n++] = c < 0 ? Math.round(c * 0x8000) : Math.round(c * 0x7fff);
-      if (this.#n === MIC_SAMPLES) {
-        const bytes = new Uint8Array(MIC_SAMPLES * 2);
+      if (this.#n === this.#size) {
+        const bytes = new Uint8Array(this.#size * 2);
         const d = new DataView(bytes.buffer);
-        for (let k = 0; k < MIC_SAMPLES; k++) d.setInt16(k * 2, this.#buf[k]!, true);
+        for (let k = 0; k < this.#size; k++) d.setInt16(k * 2, this.#buf[k]!, true);
         this.#n = 0;
         this.#out(bytes);
       }
@@ -485,11 +488,11 @@ function stopAll(open: MicOpen): void {
   void open.ctx?.close().catch(() => undefined);
 }
 
-/// Samples of `rate` as 48 kHz (where the browser opened the context at its own rate): the nearest two weighed.
-export function resample(samples: Float32Array, rate: number): Float32Array {
-  const n = Math.floor((samples.length * MIC_RATE) / rate);
+/// Samples of `rate` as 48 kHz, or `to` (where the browser opened the context at its own rate): the nearest two weighed.
+export function resample(samples: Float32Array, rate: number, to = MIC_RATE): Float32Array {
+  const n = Math.floor((samples.length * to) / rate);
   const out = new Float32Array(n);
-  const step = rate / MIC_RATE;
+  const step = rate / to;
   for (let i = 0; i < n; i++) {
     const at = i * step;
     const k = Math.floor(at);
@@ -500,4 +503,4 @@ export function resample(samples: Float32Array, rate: number): Float32Array {
 }
 
 /// The worklet that hands each block of the microphone's samples to the page.
-const WORKLET = `class P extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor("sf-mic",P);`;
+export const WORKLET = `class P extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor("sf-mic",P);`;

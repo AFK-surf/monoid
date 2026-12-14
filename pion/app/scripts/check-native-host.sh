@@ -97,6 +97,14 @@ export PIONC="$PIONC_BIN"
 RT_SRC="${PION_RT_SRC:-$(dirname "$PIONC_BIN")/../share/pion/runtime/pion_rt.c}"
 [ -f "$RT_SRC" ] || { echo "check-native-host.sh: pion_rt.c not found at $RT_SRC (set PION_RT_SRC)" >&2; exit 1; }
 
+# The voice input's readers are detached: a stop only moves their generation on, so the UI's thread that tells it never
+# waits on the device (a join, or an endless wait, there holds a frame for as long as the microphone takes).
+NATIVE="$APP_DIR/packages/stillfail_host/native"
+if grep -nE 'pthread_join|INFINITE' "$NATIVE/stillfail_speech_linux.c" "$NATIVE/stillfail_speech_win.c"; then
+  echo "check-native-host.sh: a speech reader waited for on the thread that stops it (leave it detached)" >&2
+  exit 1
+fi
+
 # check_syms <nm> <archive> <symbol>...: each symbol is defined (and global) in the archive.
 check_syms() {
   nm_bin="$1"
@@ -185,7 +193,7 @@ case "$PLATFORM" in
     WARN="$OUT_DIR/warn"
     mkdir -p "$WARN"
     SH="$APP_DIR/packages/stillfail_host/native"
-    for src in "$SH/stillfail_host_android.c" "$SH/stillfail_host_glue.c"; do
+    for src in "$SH/stillfail_host_android.c" "$SH/stillfail_host_glue.c" "$SH/stillfail_speech_android.c"; do
       "$NDK_CC" -std=c11 -O2 -fPIC -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -I"$REPO_ROOT/pion/client-core/packages/core_abi/native" \
         -I"$APP_DIR/native" -I"$APP_DIR/packages/core/native" -c "$src" -o "$WARN/$(basename "$src" .c).o"
     done
