@@ -43,12 +43,14 @@ case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "mac-app.sh: the UI is pion's alo
 STILLFAIL_CORE=${STILLFAIL_CORE:-pion}
 [ "$STILLFAIL_CORE" = pion ] || { echo "mac-app.sh: STILLFAIL_CORE is pion alone, not $STILLFAIL_CORE" >&2; exit 1; }
 load_variant() {
-  local meta MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
+  local meta meta_py MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
     MBUI_RUNTIME MBUI_MODULE_DIR MBUI_ENTRY MBUI_SCHEMES MBUI_UPDATE_FEED MBUI_UPDATE_CHANNEL \
     MBUI_ENV_KV MBUI_MAC_MIN_VERSION MBUI_WIN_INSTALL_DIR MBUI_WIN_COMPANY
   # (mbui.json read as its packager read it: the variant deep-merged over the top level, the same defaults, env sorted
-  # into k=v;k=v, schemes joined by commas, for the fields read below)
-  meta=$(python3 - "$A/mbui.json" "$VARIANT" <<'PY'
+  # into k=v;k=v, schemes joined by commas, for the fields read below; the program in a file of its own, as macOS's bash
+  # 3.2 cannot parse a heredoc inside $( ): check-shell-syntax.py)
+  meta_py=$(mktemp "${TMPDIR:-/tmp}/mac-app-variant.XXXXXX")
+  cat > "$meta_py" <<'PY'
 import json, shlex, sys
 root = json.load(open(sys.argv[1]))
 v = root.get("variants", {}).get(sys.argv[2])
@@ -77,10 +79,12 @@ for k, x in [
 ]:
     print(f"{k}={shlex.quote(x)}")
 PY
-) || {
+  meta=$(python3 "$meta_py" "$A/mbui.json" "$VARIANT") || {
+    rm -f "$meta_py"
     echo "mac-app.sh: MBUI_VARIANT is preview, stable, beta, monoid or monoid-beta, not $VARIANT" >&2
     exit 1
   }
+  rm -f "$meta_py"
   eval "$meta"
   ID=$MBUI_APP_ID
   NAME=$MBUI_APP_NAME

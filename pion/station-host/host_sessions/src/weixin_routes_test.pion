@@ -542,6 +542,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     cursor: "buf-9",
     context_tokens: [("u1@im.wechat", "ctx-9")],
     seen_ids: ["msg-101"],
+    threads: [],
   }
   debug_assert(host_connects::save_weixin_state(dir, cfg, st), "save state")
   debug_assert(host_connects::load_weixin_state(dir, cfg).cursor == "buf-9", "state persisted across restart")

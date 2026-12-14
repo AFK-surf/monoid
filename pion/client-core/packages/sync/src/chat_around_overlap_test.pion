@@ -314,7 +314,8 @@ test "chat.around overlap compares preview markers and commits the original with
     }
     quote_trace("preview", sh.ran, start)
     quote_check_range(sh.ran, start, ops)
-    ch_must(co_ran(sh, start, "FROM entry") == 1, "only the held range is read")
+    // (the put's own guard reads its one row: `sql_entry_put`'s `WHERE NOT EXISTS`, not a read of the range)
+    ch_must(co_ran(sh, start, "FROM entry") - co_ran(sh, start, sql_entry_put()) == 1, "only the held range is read")
     if fail {
       ch_must(result is sql::SqlResult::Err(_) && sh.fail_commits == 0, "refused page commit")
     } else {

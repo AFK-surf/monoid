@@ -84,6 +84,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   shareIn: "ShareInView",
   pick: "PickView",
   chatJobs: "ChatJobsView",
+  chatGpus: "ChatGpusView",
   chatLetters: "ChatLettersView",
   chatFeedback: "ChatFeedbackView",
   chatThings: "ChatThingsView",
@@ -153,4 +154,5 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   devices: "DevicesView",
   plugins: "PluginsView",
   plugin: { opt: "PluginView" },
+  sttSession: { opt: "SttSessionView" },
 };

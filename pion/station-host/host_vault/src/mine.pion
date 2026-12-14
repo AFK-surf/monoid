@@ -160,7 +160,7 @@ fn offers_mine(db : sql_db::Db, ws : String, session : String, owner : String, m
   let mut asked = false
   for m in arr(listing, "modes") { if m != "browser" { asked = true; break } }
   if !asked { return false }
-  let found = FoundListing::{ vault: vault, item: item, name: "", about: "", modes: [], hosts: [], lasts: "", owner: owner, cross: None }
+  let found = FoundListing::{ vault: vault, vault_name: "", item: item, name: "", about: "", modes: [], hosts: [], lasts: "", owner: owner, cross: None }
   match mine_of(db, ws, session, owner, member_sub, found, memo=Some(memo)) { Ok((sub, _)) => sub != ""; Err(_) => false }
 }
 

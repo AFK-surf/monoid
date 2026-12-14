@@ -362,6 +362,26 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
+  } else if stmt == store::sql_pref_prefix() {
+    let ws_prefix = param_text(p, 0) + "\u{1}"
+    let lo = param_text(p, 1)
+    let hi = param_text(p, 2)
+    let matched : Array[String] = []
+    for k in self.prefs.keys() {
+      if k.starts_with(ws_prefix) {
+        let key_only = k.slice(ws_prefix.length(), k.length())
+        if key_only >= lo && key_only < hi {
+          matched.push(key_only)
+        }
+      }
+    }
+    matched.sort()
+    for key_only in matched {
+      match self.prefs.get(ws_prefix + key_only) {
+        Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(key_only), base_codec::json_str(j)]))
+        None => ()
+      }
+    }
   } else if stmt == "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)" {
     self.prefs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
   } else if stmt == "DELETE FROM workspace_pref WHERE workspace = ? AND key = ?" {
@@ -460,6 +480,14 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
           Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(addrs[i]), base_codec::json_str("overview"), base_codec::json_str(j), base_codec::json_null()]))
           None => ()
         }
+      }
+    }
+  } else if stmt == store::sql_chat_id_by_thread() && self.canned.get(stmt).is_none() && self.canned.get(store::sql_chat_by_thread()).is_some() {
+    // (the id of what a test lays out as the listed chat's whole row)
+    for r in self.canned.get(store::sql_chat_by_thread()).unwrap_or([]) {
+      match r {
+        base_codec::Json::Arr(cols) if cols.length() > 2 => rows.push(base_codec::json_arr([cols[2]]))
+        _ => ()
       }
     }
   } else if self.canned.get(stmt).is_some() {

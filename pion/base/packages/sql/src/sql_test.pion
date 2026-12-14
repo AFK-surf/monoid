@@ -669,6 +669,19 @@ test "binary reads count once, mark through JSON and never retry failures or a p
   if !sql_strs_eq(ops, ["sql.attach", "sql.total", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin"]) { panic(ops.join(",")) }
 }
 
+test "soon: a deferred batch's commit leaves the write generation as its writes left it" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "seen"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let before = db.write_generation()
+  let _ = unwrap_sql(db.run_soon("INSERT first", [], schedule))
+  let written = db.write_generation()
+  if written <= before { panic("the batch's write advances the generation") }
+  let _ = unwrap_sql(db.flush_soon())
+  if db.write_generation() != written || db.soon_commit_count() != 1L { panic("its commit advanced the generation: " + db.write_generation().to_string()) }
+  if !sql_strs_eq(stand.statements(), ["BEGIN IMMEDIATE", "INSERT first", "COMMIT"]) { panic("one commit") }
+}
+
 test "soon: a borrowed burst leaves even a failed step for its caller to roll back" {
   let stand = Stand::new()
   let db = unwrap_sql(Sql::open(stand.shell, "borrow"))
@@ -1453,4 +1466,130 @@ test "Burst::in_soon_tx: first-opener error closes empty tx without bumping soon
   if db2.soon_open || db2.soon_rollback_count() != 1L || db2.full_error.is_some() {
     panic("non-SQLITE_FULL auto-rollback must clear soon_open and bump soon_rollback_count")
   }
+}
+
+test "soon: callbacks before commit run once in order, replaced in place, inside the batch's transaction" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let ran : Array[String] = []
+  // (nothing open: nothing to run)
+  db.on_soon_before_commit("idle", fn(_b : Burst) -> SqlResult[Unit] { ran.push("idle"); SqlResult::Ok(()) })
+  db.clear_soon_before_commit("idle")
+  let _ = unwrap_sql(db.run_soon("INSERT first", [], schedule))
+  if !db.has_soon_open() || db.in_savepoint() { panic("a batch is open, no savepoint") }
+  db.on_soon_before_commit("a", fn(_b : Burst) -> SqlResult[Unit] { ran.push("a-old"); SqlResult::Ok(()) })
+  db.on_soon_before_commit("b", fn(b : Burst) -> SqlResult[Unit] {
+    ran.push("b")
+    // (a plain write from a callback stays in the batch: it never settles it itself)
+    match db.run("INSERT plain from b") { SqlResult::Err(e) => return SqlResult::Err(e); SqlResult::Ok(_) => () }
+    match b.run("INSERT held b") { SqlResult::Err(e) => SqlResult::Err(e); SqlResult::Ok(_) => SqlResult::Ok(()) }
+  })
+  db.on_soon_before_commit("a", fn(b : Burst) -> SqlResult[Unit] {
+    ran.push("a")
+    match b.run("INSERT held a") { SqlResult::Err(e) => SqlResult::Err(e); SqlResult::Ok(_) => SqlResult::Ok(()) }
+  })
+  db.on_soon_before_commit("c", fn(_b : Burst) -> SqlResult[Unit] { ran.push("c"); SqlResult::Ok(()) })
+  db.clear_soon_before_commit("c")
+  let _ = unwrap_sql(db.flush_soon())
+  if !sql_strs_eq(ran, ["a", "b"]) { panic("ran: " + ran.length().to_string()) }
+  if db.soon_commit_count() != 1L || db.has_soon_open() || !sql_strs_eq(stand.statements(), [
+    "BEGIN IMMEDIATE", "INSERT first", "INSERT held a", "INSERT plain from b", "INSERT held b", "COMMIT",
+  ]) {
+    panic("held writes go in the batch just before its commit")
+  }
+  // (each runs once: the next batch has none)
+  let _ = unwrap_sql(db.run_soon("INSERT second", [], schedule))
+  let _ = unwrap_sql(db.flush_soon())
+  if ran.length() != 2 { panic("a callback ran twice") }
+}
+
+test "soon: a failing callback rolls the whole batch back, and a rollback or close drops callbacks unrun" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let ran = [0]
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT held broken" }
+  let _ = unwrap_sql(db.run_soon("INSERT first", [], schedule))
+  db.on_soon_before_commit("k", fn(b : Burst) -> SqlResult[Unit] {
+    ran[0] += 1
+    match b.run("INSERT held broken") { SqlResult::Err(e) => SqlResult::Err(e); SqlResult::Ok(_) => SqlResult::Ok(()) }
+  })
+  match db.flush_soon() {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("a failed callback must fail the commit")
+  }
+  if db.has_soon_open() || db.soon_rollback_count() != 1L || db.soon_commit_count() != 0L || unwrap_sql(db.in_transaction()) {
+    panic("a failed callback must roll the batch back, never commit half of it")
+  }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  // (a statement failing rolls the batch back: its callback goes with it)
+  let _ = unwrap_sql(db.run_soon("INSERT second", [], schedule))
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 10; SqlResult::Ok(()) })
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
+  match db.run("INSERT broken") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("must fail") }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  let _ = unwrap_sql(db.run_soon("INSERT third", [], schedule))
+  let _ = unwrap_sql(db.flush_soon())
+  // (a commit failing rolls back after the callbacks ran: none left over for the next batch)
+  let _ = unwrap_sql(db.run_soon("INSERT fourth", [], schedule))
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 100; SqlResult::Ok(()) })
+  stand.fails = fn(stmt : String) -> Bool { stmt == "COMMIT" }
+  match db.flush_soon() { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("commit must fail") }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  let _ = unwrap_sql(db.run_soon("INSERT fifth", [], schedule))
+  let _ = unwrap_sql(db.flush_soon())
+  // (close settles the batch, running its callbacks, then keeps none)
+  let _ = unwrap_sql(db.run_soon("INSERT sixth", [], schedule))
+  db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 1000; SqlResult::Ok(()) })
+  db.close()
+  if ran[0] != 1101 { panic("ran: " + ran[0].to_string()) }
+  if !sql_strs_eq(stand.statements(), [
+    "BEGIN IMMEDIATE", "INSERT first", "INSERT held broken", "ROLLBACK",
+    "BEGIN IMMEDIATE", "INSERT second", "INSERT broken", "ROLLBACK",
+    "BEGIN IMMEDIATE", "INSERT third", "COMMIT",
+    "BEGIN IMMEDIATE", "INSERT fourth", "COMMIT", "ROLLBACK",
+    "BEGIN IMMEDIATE", "INSERT fifth", "COMMIT",
+    "BEGIN IMMEDIATE", "INSERT sixth", "COMMIT",
+  ]) {
+    panic("statements")
+  }
+}
+
+test "soon: a burst's savepoint shows as in_savepoint while it is open" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let seen = [false]
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    let n = b.run("INSERT row")
+    seen[0] = db.in_savepoint() && db.has_soon_open()
+    n
+  }))
+  if !seen[0] || db.in_savepoint() || !db.has_soon_open() { panic("savepoint state") }
+  let _ = unwrap_sql(db.flush_soon())
+}
+
+test "soon: each batch has its own number, and a burst that opened one and failed drops its callbacks" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let first = db.soon_batch()
+  let _ = unwrap_sql(db.run_soon("INSERT a", [], schedule))
+  let _ = unwrap_sql(db.run_soon("INSERT b", [], schedule))
+  if db.soon_batch() != first + 1L { panic("one batch, one number") }
+  let _ = unwrap_sql(db.flush_soon())
+  let ran = [0]
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
+  let failed = Burst::new(db).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    match b.begin() { SqlResult::Err(e) => return SqlResult::Err(e); SqlResult::Ok(_) => () }
+    db.on_soon_before_commit("k", fn(_b : Burst) -> SqlResult[Unit] { ran[0] += 1; SqlResult::Ok(()) })
+    b.run("INSERT broken")
+  })
+  if failed is SqlResult::Ok(_) || db.has_soon_open() || db.soon_batch() != first + 2L { panic("the burst's own batch went back") }
+  stand.fails = fn(_stmt : String) -> Bool { false }
+  let _ = unwrap_sql(db.run_soon("INSERT c", [], schedule))
+  if db.soon_batch() != first + 3L { panic("the next batch has the next number") }
+  let _ = unwrap_sql(db.flush_soon())
+  if ran[0] != 0 { panic("a callback of a batch rolled back ran in the next") }
 }

@@ -54,6 +54,12 @@ pub let MAINT_WHOLE_MS : Int64 = ${json.budget.wholeMs}L
 pub let MAINT_VACUUM_FREE_BYTES : Int64 = ${json.vacuumWorth.freeBytes}L
 pub let MAINT_VACUUM_FREE_OF : Int64 = ${json.vacuumWorth.freeOf}L
 
+/// \`room.vacuum\` after chats were let go of (\`vacuumAgainWorth\`): its free pages this many times those it uses, and
+/// what it uses this many bytes at most, on the web and natively (each copies it in memory: \`temp_store = MEMORY\`).
+pub let MAINT_VACUUM_AGAIN_OF : Int64 = ${json.vacuumWorth.againOf}L
+pub let MAINT_VACUUM_AGAIN_WEB_MOST : Int64 = ${json.vacuumWorth.againWebMost}L
+pub let MAINT_VACUUM_AGAIN_MOST : Int64 = ${json.vacuumWorth.againMost}L
+
 /// \`chat.remake\` per-page reconciliation statements (first page upper-bound only, middle page bounded, last page lower-bound only).
 pub fn maint_remake_first() -> Array[String] {
   [

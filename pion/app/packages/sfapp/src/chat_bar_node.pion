@@ -149,6 +149,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       Option::None => ()
     }
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get() |> ignore
+    src.topic("chatGpus", sfbase::chat_gpus_params(r)).get() |> ignore
   }, fn(_) { () })
   let title_now = fn() {
     match view() {
@@ -723,7 +724,7 @@ fn bar_end_node(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view 
 ///|
 /// Unified iOS 27 single-layer liquid glass floating capsule (30pt) for composer-top controls on Small screens.
 fn small_glass_capsule(b : view::View) -> Unit {
-  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(999.0), trigger=true)
+  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(999.0), trigger=true, keep_radius=true)
   .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
   .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
   .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
@@ -750,32 +751,34 @@ fn small_station_status_node(parent : view::View, is_offline : () -> Bool, is_up
 }
 
 ///|
-/// The station's tag above the composer while no agent is in the chat: single-layer 30pt liquid glass capsule.
+/// Independent Station capsule above the composer on Small screens: single-layer 30pt liquid glass capsule.
+/// One tap opens the Station peek sheet directly (machine health, screens, files, machine details).
 fn station_chip_node(v : view::View, address : String, s : sfbase::Station, via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, stint : () -> Int) -> Unit {
-  v.box(fn(k) {
-    sf::presses_node(k, fn() {
-      settings::open_station_peek(address, from=.Node(k), offline_note=offline_note)
-    })
+  sf::action_box_node(v, fn() { s.name }, label_is=s.name, fn(k) {
+    settings::open_station_peek(address, from=.Node(k), offline_note=offline_note)
+  }, fn(k) {
     small_glass_capsule(k)
     k
+    .fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
     .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
     .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
-    .says(.Is(Some(view::said(.Group, label=s.name))), loc="src/sfapp/chat_bar_node.pion@stillfail")
     |> ignore
     sf::hover_ground_node(k)
     sfpages::station_via_mark_node(k, fn() { s.emoji }, fn() { s.icon }, via, fn() { sf::theme().p.text }, stint)
+    let has_mark = sf::has_station_mark(s.emoji, s.icon)
     k.box(fn(w) {
       w
       .words(.Is(s.name), loc="src/sfapp/chat_bar_node.pion@stillfail")
       .words_look(.By(fn() { ui::style_words(small_composer_pill_words) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
       .ink(.By(fn() { ui::style_ink(small_composer_pill_words) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
-      .shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
-      .cuts(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
-      .allow_ellipsis(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
       |> ignore
+      if has_mark {
+        w.shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").cuts(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").drops(.Is(4), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+      } else {
+        w.shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").cuts(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+      }
     }, loc="src/sfapp/chat_bar_node.pion@stillfail")
     |> ignore
     small_station_status_node(k, is_offline, is_updating)
@@ -996,7 +999,10 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     }
   }
   let has_subchats = fn() { led_subchats().length() > 0 }
-  let has_right = fn() { has_jobs() || driven() || has_subchats() }
+  let gpus_held = sfbase::topic_value_held(src, "chatGpus", sfbase::chat_gpus_params(r))
+  let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(if shows() { gpus_held.get() } else { None }) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+  let has_gpus = fn() { gpus.get().items.length() > 0 }
+  let has_right = fn() { has_jobs() || driven() || has_subchats() || has_gpus() }
   let station_key = fn() {
     match station_now() {
       Some(st) => "\{st.name}\u{1}\{st.emoji}\u{1}\{st.icon}"
@@ -1031,16 +1037,15 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }, fn(p) {
     match p.0 {
       Some(g) => {
-        let ags = collections::arr_map(g.agents, fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}" }).join("\u{2}")
-        "g\u{1}\{g.station}\u{1}\{ags}\u{1}\{p.1}"
+        let sig = collections::arr_map(g.agents, fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}\u{1}\{ag.compaction_level}\u{1}\{ag.compaction_badge}" }).join("\u{2}")
+        "g\u{1}\{g.station}\u{1}\{sig}\u{1}\{p.1}"
       }
       None => "s\u{1}\{p.1}"
     }
   }, fn(slot, p) {
     let (group_opt, _) = p.untracked()
     let station = signals::untracked(station_now)
-    // (each capsule gives way rather than the strip running past the window's edge: its words leave it, as its row
-    // fits, the agents' names first; its slot a row that fits too, as wide as what the capsule keeps)
+    // (one segmented capsule per station giving way rather than running past the window's edge, with independent Station and Agent hit zones)
     slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
     match group_opt {
       None =>
@@ -1049,76 +1054,100 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         Option::None => ()
       }
       Some(group) => {
-        let n = group.agents.length()
+        let ags = group.agents
+        let n = ags.length()
         guard n > 0 else { return }
         let label = if n == 1 {
-          let ag = group.agents[0]
-          let name = if ag.fast_text == "" { ag.who } else { ag.who + " · " + ag.fast_text }
-          match station {
-            Some(s) => s.name + " · " + name
-            Option::None => name
-          }
+          let ag = ags[0]
+          if ag.fast_text == "" { ag.who } else { ag.who + " · " + ag.fast_text }
         } else {
-          let names = collections::arr_map(group.agents, fn(ag) { ag.who }).join("、")
-          match station {
-            Some(s) => s.name + " · " + names
-            Option::None => names
-          }
+          collections::arr_map(ags, fn(ag) { ag.who }).join("、")
         }
         let on_press = if n == 1 {
-          let key = group.agents[0].key
+          let key = ags[0].key
           fn(_ : view::View) { open_agent(src, r, key) }
         } else {
           let st_addr = group.station
           fn(_ : view::View) { open_station_agents(src, r, st_addr) }
         }
-        sf::action_box_node(slot, fn() { label }, label_is=label, on_press, fn(k) {
-          small_glass_capsule(k)
-          k.padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail").fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-          sf::hover_ground_node(k)
+        slot.box(fn(pill) {
+          small_glass_capsule(pill)
+          pill.fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+          let segs = sf::Segments::new()
           match station {
             Some(s) => {
-              sfpages::station_via_mark_node(k, fn() { s.emoji }, fn() { s.icon }, via_now, fn() { sf::theme().p.text }, stint)
-              let has_mark = sf::has_station_mark(s.emoji, s.icon)
-              k.box(fn(w) {
-                w
-                .words(.Is(s.name), loc="src/sfapp/chat_bar_node.pion@stillfail")
-                .words_look(.By(fn() { ui::style_words(small_composer_pill_words) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
-                .ink(.By(fn() { ui::style_ink(small_composer_pill_words) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+              sf::action_box_node(pill, fn() { s.name }, label_is=s.name, fn(sp) {
+                settings::open_station_peek(s.address, from=.Node(sp), offline_note=offline_note)
+              }, fn(sp) {
+                sp
+                .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .padding(.Is((10.0, 0.0, 8.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
                 |> ignore
-                if has_mark {
-                  w.shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail").drops(.Is(4), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-                } else {
-                  w.shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").cuts(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-                }
+                segs.made(0, sp)
+                sf::hover_ground_node(sp)
+                sfpages::station_via_mark_node(sp, fn() { s.emoji }, fn() { s.icon }, via_now, fn() { sf::theme().p.text }, stint)
+                let has_mark = sf::has_station_mark(s.emoji, s.icon)
+                sp.box(fn(w) {
+                  w
+                  .words(.Is(s.name), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                  .words_look(.By(fn() { ui::style_words(small_composer_pill_words) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                  .ink(.By(fn() { ui::style_ink(small_composer_pill_words) }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                  |> ignore
+                  if has_mark {
+                    w.shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail").drops(.Is(4), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+                  } else {
+                    w.shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").cuts(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+                  }
+                }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+                |> ignore
+                small_station_status_node(sp, is_offline, is_updating)
               }, loc="src/sfapp/chat_bar_node.pion@stillfail")
               |> ignore
-              small_station_status_node(k, is_offline, is_updating)
-              // (within the one button: gone while it is lit)
-              let one = sf::Segments::new()
-              one.made(0, k)
-              sf::segment_rule_node(k, one, fn() { (0, 0) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+              sf::segment_rule_node(pill, segs, fn() { (0, 1) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
             }
             Option::None => ()
           }
-          for ag in group.agents {
-            let key = ag.key
-            k.box(fn(m) {
-              m
-              .width(.Is(Some(16.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
-              .height(.Is(Some(16.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
-              .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
-              .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
-              .shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
-              |> ignore
-              sf::maker_mark_node(m, ag.maker, ag.runtime, 15.0, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-              badge_slot_node(m, badge_of(key), 16.0)
-            }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+          sf::action_box_node(pill, fn() { label }, label_is=label, on_press, fn(k) {
+            let pl = if station is Some(_) { 8.0 } else { 10.0 }
+            k
+            .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .padding(.Is((pl, 0.0, 10.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
             |> ignore
-            if n == 1 {
-              sfpages::model_agent_segments_static(k, ag.model_name, ag.model_short, ag.effort, ag.who, fn() { small_composer_pill_words }, fast_text=ag.fast_text, drop_short=1, drop_effort=2, drop_hide=3)
+            segs.made(1, k)
+            sf::hover_ground_node(k)
+            for ag in ags {
+              let key = ag.key
+              k.box(fn(m) {
+                m
+                .width(.Is(Some(16.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .height(.Is(Some(16.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                .shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+                |> ignore
+                sf::maker_mark_node(m, ag.maker, ag.runtime, 15.0, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+                badge_slot_node(m, badge_of(key), 16.0)
+              }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+              |> ignore
+              if n == 1 {
+                sfpages::model_agent_segments_static(k, ag.model_name, ag.model_short, ag.effort, ag.who, fn() { small_composer_pill_words }, fast_text=ag.fast_text, drop_short=1, drop_effort=2, drop_hide=3)
+              }
+              sfpages::compaction_pill_node(k, fn() { ag.compaction_level }, fn() { ag.compaction_badge })
             }
-          }
+          }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
       }
@@ -1128,13 +1157,16 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   // a hairline between two shown segments only, each segment's own before it (as above the composer on 中屏/大屏)
   o.show(has_right, at_once=true, fn(right) {
     right.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").grow(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
-    // (the segments by their places: services 0, the driven screen 1, sub-chats 2; a line gone while one beside it is lit)
+    // (the segments by their places: services 0, the driven screen 1, sub-chats 2, Colab GPUs 3; a line gone while one beside it is lit)
     let segs = sf::Segments::new()
     let seg_sep = fn(before : () -> Int, after : Int) {
-      fn(sep : view::View) { sf::segment_rule_node(sep, segs, fn() { (before(), after) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore }
+      fn(sep : view::View) {
+        sep.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        sf::segment_rule_node(sep, segs, fn() { (before(), after) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+      }
     }
     let seg = fn(k : view::View, pad : () -> (Double, Double, Double, Double)) {
-      k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail").gap(.Is(5.0), loc="src/sfapp/chat_bar_node.pion@stillfail").padding(.By(pad), loc="src/sfapp/chat_bar_node.pion@stillfail")
+      k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail").gap(.Is(5.0), loc="src/sfapp/chat_bar_node.pion@stillfail").padding(.By(pad), loc="src/sfapp/chat_bar_node.pion@stillfail").radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
       |> ignore
     }
     right.box(fn(pill) {
@@ -1143,7 +1175,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       pill.show(has_jobs, at_once=true, fn(j_slot) {
         let alarm = fn() { sfbase::chat_jobs_service_alarm(jobs()) }
         sf::action_box_node(j_slot, fn() { sfbase::tr("android-misc.jobs.services") }, fn(_) { open_chat_jobs(src, r, scope_=ServicesOnly) }, fn(k) {
-          seg(k, fn() { (10.0, 0.0, if driven() || has_subchats() { 8.0 } else { 10.0 }, 0.0) })
+          seg(k, fn() { (10.0, 0.0, if driven() || has_subchats() || has_gpus() { 8.0 } else { 10.0 }, 0.0) })
           segs.made(0, k)
           sf::hover_ground_node(k)
           sf::icon_node(k, "web", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
@@ -1159,7 +1191,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         |> ignore
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")
       pill.show(driven, at_once=true, fn(s_slot) {
-        s_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        s_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         s_slot.show(has_jobs, at_once=true, seg_sep(fn() { 0 }, 1), loc="src/sfapp/chat_bar_node.pion@stillfail")
         sf::action_box_node(s_slot, fn() { sf::t("web-pages.chat.screen") }, fn(at) {
           match signals::untracked(view) {
@@ -1167,7 +1199,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             Option::None => ()
           }
         }, fn(k) {
-          seg(k, fn() { (if has_jobs() { 8.0 } else { 10.0 }, 0.0, if has_subchats() { 8.0 } else { 10.0 }, 0.0) })
+          seg(k, fn() { (if has_jobs() { 8.0 } else { 10.0 }, 0.0, if has_subchats() || has_gpus() { 8.0 } else { 10.0 }, 0.0) })
           segs.made(1, k)
           sf::hover_ground_node(k)
           sf::icon_node(k, "monitor", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
@@ -1185,7 +1217,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")
       // Led sub-chats: their mark and count only (said as 子会话)
       pill.show(has_subchats, at_once=true, fn(sc_slot) {
-        sc_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        sc_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         sc_slot.show(fn() { has_jobs() || driven() }, at_once=true, seg_sep(fn() { if driven() { 1 } else { 0 } }, 2), loc="src/sfapp/chat_bar_node.pion@stillfail")
         let tone = fn() {
           match view() {
@@ -1194,12 +1226,35 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           }
         }
         sf::action_box_node(sc_slot, fn() { sf::t("web-pages.chat.subchats") }, fn(_) { open_subchats(src, r) }, fn(k) {
-          seg(k, fn() { (if has_jobs() || driven() { 8.0 } else { 10.0 }, 0.0, 10.0, 0.0) })
+          seg(k, fn() { (if has_jobs() || driven() { 8.0 } else { 10.0 }, 0.0, if has_gpus() { 8.0 } else { 10.0 }, 0.0) })
           segs.made(2, k)
           sf::hover_ground_node(k)
           sf::icon_node(k, "spawned", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
           sf::words_node(k, fn() { led_subchats().length().to_string() }, fn() { small_composer_pill_count }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
           sfpages::subchats_summary_mark_node(k, tone)
+        }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+      // Active Google Colab GPUs: short GPU name solo on phone, collapsing to count when sharing the capsule or >= 2
+      pill.show(has_gpus, at_once=true, fn(gpu_slot) {
+        gpu_slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fills_across(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+        gpu_slot.show(fn() { has_jobs() || driven() || has_subchats() }, at_once=true, seg_sep(fn() { if has_subchats() { 2 } else if driven() { 1 } else { 0 } }, 3), loc="src/sfapp/chat_bar_node.pion@stillfail")
+        let gpu_label = fn() {
+          let g = gpus.get()
+          let solo = !has_jobs() && !driven() && !has_subchats() && g.items.length() == 1
+          if solo && g.capsule_title != "" {
+            g.capsule_title
+          } else {
+            g.items.length().to_string()
+          }
+        }
+        sf::action_box_node(gpu_slot, fn() { sf::t("web-pages.chat.colabGpu") }, fn(_) { open_colab_gpus(src, r) }, fn(k) {
+          seg(k, fn() { (if has_jobs() || driven() || has_subchats() { 8.0 } else { 10.0 }, 0.0, 10.0, 0.0) })
+          segs.made(3, k)
+          sf::hover_ground_node(k)
+          sf::icon_node(k, "cpu", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+          sf::words_node(k, gpu_label, fn() { small_composer_pill_count }, loc="src/sfapp/chat_bar_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+          sf::state_dot_node(k, fn() { "live" }, size=6.0, breathes=true, loc="src/sfapp/chat_bar_node.pion@stillfail")
         }, loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/chat_bar_node.pion@stillfail")

@@ -28,12 +28,14 @@ export function pionSqliteOwner(dir: string) {
   // No OPFS pool (sqlite.ts `hasPool`): every database is in memory this run, as the TypeScript core's web host did,
   // never a refusal the worker would restart on forever.
   let inMemory = false;
+  // (a database takes its own file, its journal and in WAL its log: sqlite.ts `slots`)
   function canOpenSync(sqlite: WasmSqlite) {
-    return typeof sqlite.openSync === "function" && typeof sqlite.freeCapacity === "function" && sqlite.freeCapacity() >= 2;
+    return typeof sqlite.openSync === "function" && typeof sqlite.freeCapacity === "function" && sqlite.freeCapacity() >= (sqlite.slots ?? 2);
   }
   function scheduleTopUp(sqlite: WasmSqlite) {
-    if (pendingTopUp || typeof sqlite.reserve !== "function" || typeof sqlite.freeCapacity !== "function" || sqlite.freeCapacity() >= 4) return;
-    pendingTopUp = sqlite.reserve(4).catch(() => {}).finally(() => { pendingTopUp = undefined });
+    const room = 2 * (sqlite.slots ?? 2);
+    if (pendingTopUp || typeof sqlite.reserve !== "function" || typeof sqlite.freeCapacity !== "function" || sqlite.freeCapacity() >= room) return;
+    pendingTopUp = sqlite.reserve(room).catch(() => {}).finally(() => { pendingTopUp = undefined });
   }
   function openAccount(sqlite: WasmSqlite, name: string) {
     if (unclosed.has(name)) throw new Error("Database already open");

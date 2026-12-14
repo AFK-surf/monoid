@@ -1582,6 +1582,9 @@ pub struct CloudStore {
   mut last_lock_raw : LockFileState
   mut joined_cached_raw : Map[String, LockFileState]
   mut joined_lock_raw : Map[String, LockFileState]
+  // What host_mesh found of a rig's add under a lock (`rig_holds_cached`): its key names everything the answer reads
+  // (the lock's word, its person's chain head and the add's text), its value the times it holds between.
+  pub rig_hold_cache : station_common::BoundedFifoMap[(Double, Double, Bool)]
   pub mut on_person_chains_saved : Option[() -> Unit]
 }
 
@@ -1676,6 +1679,7 @@ pub fn CloudStore::open(
     last_lock_raw: initial_lock_raw,
     joined_cached_raw: Map::new(),
     joined_lock_raw: initial_joined_lock_raw,
+    rig_hold_cache: station_common::BoundedFifoMap::new(512),
     on_person_chains_saved: None,
   }
   let _ = note_in_mem_home_ws(
@@ -1977,6 +1981,44 @@ pub fn CloudStore::lock_of(self : CloudStore, ws : Option[String]) -> Option[Kep
     self.joined_locks.set(w, read)
   }
   read
+}
+
+/// Whether `read_lock` would read the lock kept for `ws` on disk now as the one this store holds (the same head, or
+/// none for both), with a broken lock on either side read as not: what `lock.json` reads as is decided by its text and
+/// its `.off` alone, so a text unchanged since the store read it is answered by the `.off` without folding or
+/// verifying the chain again; a text that changed is read and folded as `read_lock` does.
+pub fn CloudStore::disk_lock_matches_loaded(self : CloudStore, ws : Option[String] = None) -> Bool {
+  let loaded = self.lock_of(ws)
+  let loaded_head = match loaded {
+    Some(l) => match l.state { Some(st) => Some(st.head); None => return false }
+    None => None
+  }
+  let home = self.is_home(ws) || ws is None
+  let path = self.lock_file(ws)
+  let cur = read_lock_file_state(path, self.fs)
+  let cached = if home { Some(self.cached_lock_raw) } else { self.joined_cached_raw.get(ws.unwrap_or("")) }
+  match cached {
+    Some(was) if lock_file_state_eq(cur, was) => match cur {
+      LockFileState::Missing => return loaded_head is None
+      LockFileState::ReadErr => return false
+      LockFileState::Text(_) => match loaded {
+        Some(l) => match l.state {
+          Some(st) if !st.disabled => return match read_off(path, self.fs) {
+            Ok(None) => true
+            Ok(Some(off)) => !station_common::str_array_contains(off.genesis, st.genesis)
+            Err(_) => false
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  match read_lock_from_state(path, cur, self.fs, verify_fn=self.verify_fn) {
+    Some(l) => match l.state { Some(st) => loaded_head == Some(st.head); None => false }
+    None => loaded_head is None
+  }
 }
 
 pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Option[KeptLock] {

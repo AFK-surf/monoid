@@ -439,6 +439,23 @@ test "4H-18 cache.clear: what the pages showing all of the chat read is let go, 
   }
 }
 
+test "cache.clear drops open chat_open_sync slot so reopening re-fetches instead of hitting slot.opened fast path" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  dt_put_workspace(core)
+  let station = OPS_WS + "/st1"
+  let slot = core.chat_open_slot_for(station, 7)
+  slot.opened = true
+  slot.cold_done = true
+  ww_must(core.chat_open_sync.slots.contains(cos_slot_key(station, 7)), "slot present before cache.clear")
+  ww_later(core, "{\"id\":99,\"call\":\"cache.clear\",\"params\":{\"station\":\"" + station + "\",\"thread\":7}}")
+  ww_must(!core.chat_open_sync.slots.contains(cos_slot_key(station, 7)), "slot closed by cache.clear")
+  match frame_of(ops_frames(core), 99) {
+    Some(x) => ww_must(ww_ok(x) == "null", "null: " + base_codec::json_stringify(x))
+    None => panic("cache.clear left without an answer")
+  }
+}
+
 test "B1a push R2: an account signed out meanwhile is given nothing; a letting go meanwhile writes nothing back; #pushing follows" {
   let rt = effect::Runtime::new()
   let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())

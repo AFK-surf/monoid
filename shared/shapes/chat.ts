@@ -816,4 +816,22 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["checks", opt("LinkChecks"), { doc: "A pull request's checks, once its card is read and where it has some." }],
     ["updatedAt", opt("i64"), { client: opt("I54"), doc: "When a pull request last changed, once its card is read." }],
   ], { doc: "A thing of a chat's (`chatThings`)." }),
+  ChatGpu: struct([
+    ["id", "String"],
+    ["station", "String"],
+    ["stationName", "String", { said: true }],
+    ["profile", "String"],
+    ["account", "String", { said: true }],
+    ["title", "String", { said: true }],
+    ["shortTitle", "String", { said: true }],
+    ["note", "String", { said: true }],
+    ["usage", "String", { said: true }],
+    ["infoEnd", "String", { said: true }],
+  ], { doc: "An active or warm-kept Google Colab pool GPU serving a chat." }),
+  ChatGpusView: struct([
+    ["items", vec("ChatGpu")],
+    ["capsuleTitle", "String", { said: true }],
+    ["infoTitle", "String", { said: true }],
+    ["infoEnd", "String", { said: true }],
+  ], { doc: "Active and warm-kept Google Colab pool GPUs serving a chat, aggregated across its workspace stations." }),
 };

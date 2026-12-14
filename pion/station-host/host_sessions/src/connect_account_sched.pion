@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_store"
 
 // The account a connect's new chat runs on where the workspace's scheduling policy is in force (`mode` "enforce"),
 // whichever station its message came through (its own connect's, or another station's `connect.event` handed here by
@@ -63,6 +64,35 @@ fn listed_of(profiles : base_codec::Json) -> Array[String] {
   }
 }
 
+// The sessions here given a message (a delivery or a letter not yet delivered) whose turn has not started: all of them,
+// and by profile. A chat admitted a moment ago waits so (its starter's email asked, its files, a login, a hold) before
+// it is under way, and a second chat admitted meanwhile must find its place taken, or both start past the station's
+// cap or an account's. Counted as `deliver_pending_with` would start them: none already under way (counted there),
+// of a runtime it does not run, queued for an account's session, whose input failed, moving here or with a turn held
+// for its account. A table that cannot be read counts none: admission is never held back by it.
+fn connect_pending_starts(db : sql_db::Db, owner : TurnOwner) -> (Int, Map[String, Int]) {
+  let by_prof : Map[String, Int] = Map::new()
+  match station_store::has_any_pending_db(db) { Ok(false) => return (0, by_prof); _ => () }
+  let joins = " d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL WHERE d.delivered_at IS NULL"
+  let seen : Map[String, Bool] = Map::new()
+  let mut total = 0
+  for table in ["deliveries", "letter_deliveries"] {
+    let rows = match db.all("SELECT DISTINCT s.key AS key,COALESCE(s.runtime,'') AS runtime,COALESCE(s.profile,'') AS profile FROM " + table + joins, []) { Ok(r) => r; Err(_) => continue }
+    for row in rows {
+      let key = text_column(row, "key")
+      if key == "" || seen.contains(key) { continue }
+      seen.set(key, true)
+      if owner.active.contains(key) || owner.failover.cap_queue.is_queued(key) || owner.failed_input.contains(key) || moving_here(owner, key) || has_suspended_turn(owner, key) { continue }
+      let rt = text_column(row, "runtime")
+      if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
+      total += 1
+      let prof = text_column(row, "profile")
+      if prof != "" { by_prof.set(prof, by_prof.get(prof).unwrap_or(0) + 1) }
+    }
+  }
+  (total, by_prof)
+}
+
 // `run` on the account the policy picks for a new chat of workspace `ws` (as it is with none in force), or why the
 // chat is not made here. `bound`: the accounts its connect binds, which a run that keeps to none is kept to.
 // `new_chat`: false for a session already here that takes another run (its tier, model_tiers.pion), which the
@@ -75,10 +105,11 @@ fn connect_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : O
   let among = if listed.length() > 0 { listed } else { bound }
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
+  let (pending_total, pending_by_prof) = if new_chat { connect_pending_starts(db, owner) } else { (0, Map::new()) }
   let pick = fn(uncapped : Bool, unopened : Bool) -> Result[station_drivers::Profile, String] {
-    select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, new_chat=new_chat && !kept.pinned, uncapped=uncapped, unopened=unopened)
+    select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, new_chat=new_chat && !kept.pinned, uncapped=uncapped, unopened=unopened, pending_active=if new_chat && !uncapped { Some(pending_by_prof) } else { None })
   }
-  let station_full = if new_chat { station_sessions_full(cfg, owner.active.length()) } else { None }
+  let station_full = if new_chat { station_sessions_full(cfg, owner.active.length() + pending_total) } else { None }
   let why = match station_full {
     Some(full) => full
     None => match pick(false, false) {

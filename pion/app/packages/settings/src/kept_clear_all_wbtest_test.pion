@@ -30,7 +30,8 @@ fn kca_core(n : Int, calls : Array[(String, codec::Json)]) -> Core {
         for i in 0..<(if first < n { first } else { n }) {
           some.push(all[i])
         }
-        done(Ok(obj([("chats", codec::Json::Array(some)), ("count", codec::Json::Number(n.to_double(), Option::None)), ("messages", codec::Json::Number((n * 10).to_double(), Option::None)), ("opened", codec::Json::Number(0.0, Option::None)), ("drive", codec::Json::Number(0.0, Option::None)), ("loose", codec::Json::Array([]))])))
+        let loose = obj([("station", str("ws/st")), ("key", str("s-old")), ("name", str("old.zip")), ("size", codec::Json::Number(9.0, Option::None)), ("bytes", codec::Json::Number(9.0, Option::None))])
+        done(Ok(obj([("chats", codec::Json::Array(some)), ("count", codec::Json::Number(n.to_double(), Option::None)), ("messages", codec::Json::Number((n * 10).to_double(), Option::None)), ("opened", codec::Json::Number(0.0, Option::None)), ("drive", codec::Json::Number(4.0, Option::None)), ("loose", codec::Json::Array([loose]))])))
       } else {
         done(Ok(obj([])))
       }
@@ -39,7 +40,7 @@ fn kca_core(n : Int, calls : Array[(String, codec::Json)]) -> Core {
 }
 
 ///|
-test "清除全部 with the first few of twenty shown lets go of all twenty, what is kept asked again once" {
+test "清除全部 with the first few of twenty shown lets go of all of them in one call, what is kept asked again once" {
   reset()
   let calls : Array[(String, codec::Json)] = []
   let core = kca_core(20, calls)
@@ -50,27 +51,11 @@ test "清除全部 with the first few of twenty shown lets go of all twenty, wha
   }
   let asked = kept.asked.get()
   calls.clear()
-  kept_clear_all(core, shown, [])
-  let cleared = collections::arr_filter(calls, fn(c) { c.0 == "cache.clear" }).length()
-  let usage = collections::arr_filter(calls, fn(c) { c.0 == "cache.usage" }).length()
-  if cleared != 20 || usage != 1 {
-    panic("cleared " + cleared.to_string() + ", asked all " + usage.to_string())
+  kept_clear_all(core)
+  if calls.length() != 1 || calls[0].0 != "cache.clearAll" {
+    panic("asked " + calls.length().to_string() + " calls, not cache.clearAll alone")
   }
   if kept.asked.get() != asked + 1 {
     panic("asked again " + (kept.asked.get() - asked).to_string() + " times")
-  }
-}
-
-///|
-test "清除全部 with all of them shown asks for no more" {
-  reset()
-  let calls : Array[(String, codec::Json)] = []
-  let core = kca_core(5, calls)
-  kept_usage(core)
-  let shown = kept.chats.get().unwrap_or([])
-  calls.clear()
-  kept_clear_all(core, shown, [])
-  if collections::arr_filter(calls, fn(c) { c.0 == "cache.usage" }).length() != 0 || collections::arr_filter(calls, fn(c) { c.0 == "cache.clear" }).length() != 5 {
-    panic("five cleared, nothing more asked")
   }
 }

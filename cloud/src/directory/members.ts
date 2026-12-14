@@ -69,8 +69,9 @@ export class DirectoryMembers {
   }
 
   #mailRecipient(workspace: string, email: string): boolean {
+    this.#db.lowerEmails();
     return Boolean(this.#db.one(`SELECT 1 AS x FROM added WHERE workspace = ? AND email = ?
-      UNION ALL SELECT 1 FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = lower(?) LIMIT 1`, workspace, email.toLowerCase(), workspace, email));
+      UNION ALL SELECT 1 FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ? LIMIT 1`, workspace, email.toLowerCase(), workspace, email.toLowerCase()));
   }
 
   /** Taking someone out ends their pending mail too; becoming a signed-in member does not. */
@@ -86,7 +87,8 @@ export class DirectoryMembers {
     const already: string[] = [];
     const cap = this.#host.memberCap(workspace);
     for (const email of wanted) {
-      if (this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ?", workspace, email)) {
+      this.#db.lowerEmails();
+      if (this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, email)) {
         already.push(email);
         continue;
       }
@@ -158,7 +160,8 @@ export class DirectoryMembers {
       const mine = this.#db.role(sub, workspace, MANAGERS);
       // An admin's link to anyone makes members alone: an admin's to anyone is an owner's to give.
       if ((role === "owner" || (role === "admin" && address === null)) && mine !== "owner") fail(403, "forbidden");
-      if (address !== null && this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ?", workspace, address)) fail(409, "already_member");
+      if (address !== null) this.#db.lowerEmails();
+      if (address !== null && this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, address)) fail(409, "already_member");
       const open = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", workspace, nowSeconds())!.n as number;
       // Every open invitation holds a seat, but a newer one to the same email takes the older one's.
       const replaces = address !== null && this.#db.one("SELECT 1 AS x FROM invitations WHERE workspace = ? AND email = ? AND expires_at > ?", workspace, address, nowSeconds()) ? 1 : 0;
@@ -309,8 +312,9 @@ export class DirectoryMembers {
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
     const memberships = this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", sub).map((r) => ({ workspace: r.workspace as string, role: r.role as Role }));
     const alone = memberships.filter((m) => this.#db.members(m.workspace).length === 1).map((m) => m.workspace);
+    const aloneSet = new Set(alone);
     for (const m of memberships) {
-      if (m.role !== "owner" || alone.includes(m.workspace)) continue;
+      if (m.role !== "owner" || aloneSet.has(m.workspace)) continue;
       if ((this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", m.workspace)!.n as number) <= 1) fail(409, "sole_owner");
     }
     // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
@@ -319,7 +323,7 @@ export class DirectoryMembers {
       this.#db.role(sub, workspace, ["owner"]);
       this.#host.removeWorkspace(workspace);
     }
-    for (const { workspace, role } of memberships.filter((m) => !alone.includes(m.workspace))) {
+    for (const { workspace, role } of memberships.filter((m) => !aloneSet.has(m.workspace))) {
       this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
       const removedShared = this.#host.rigsGone(workspace, sub);
       this.#host.revoke(workspace, "sub", sub);

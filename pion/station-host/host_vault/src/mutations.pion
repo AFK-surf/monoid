@@ -116,25 +116,14 @@ fn resolve_item_for_mutation(
   wanted : String,
   is_plain : Bool,
 ) -> Result[(String, String, String, String, String), GrantError] {
-  let local = if is_plain {
-    find_plain_listing(db, ws, owner, wanted)?
-  } else if owner_sub != "" {
-    find_encrypted_listing(db, ws, owner_sub, wanted)?
-  } else {
-    None
-  }
-  match local {
-    Some(found) => {
-      let f = check_local_cross_collision(db, ws, session, found, wanted, owner)?
+  match find_listing(db, ws, session, owner, owner_sub, is_plain, wanted)? {
+    Some(f) => {
+      match f.cross {
+        Some((_, ws_name, _)) => return Err(Refused(400, "Cross-workspace personal secrets are read-only here: edit or delete it in its own workspace (" + ws_name + ")."))
+        None => ()
+      }
       let md = if f.modes.length() > 0 { f.modes[0] } else { "env" }
       return Ok((if is_plain { "plain" } else { f.vault }, f.item, f.name, f.about, md))
-    }
-    None => ()
-  }
-  match find_cross_listing(db, ws, session, wanted, owner)? {
-    Some(c) => {
-      let ws_name = match c.cross { Some((_, n, _)) => n; None => "" }
-      return Err(Refused(400, "Cross-workspace personal secrets are read-only here: edit or delete it in its own workspace (" + ws_name + ")."))
     }
     None => ()
   }

@@ -602,6 +602,9 @@ pub struct ApplyFrameResult {
   /// The station's relay token and when it expires (seconds), as the cloud gives it (`{ type: "relay_token", token,
   /// expires_at }`, cloud/src/station.ts; Node `station/src/mesh/relay-token.ts`).
   pub relay_token : Option[(String, Int64)]
+  /// The station's membership token and when it expires (seconds), as the cloud gives it (`{ type: "membership",
+  /// token, expires_at }`, cloud/src/grants.ts; Node `station/src/cloud/presence.ts:833-839`).
+  pub membership_token : Option[(String, Int64)]
 }
 
 fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
@@ -618,6 +621,23 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     person_retry: None,
     person_whole: None,
     relay_token: None,
+    membership_token: None,
+  }
+}
+
+/// `{ token, expires_at }` as the cloud says it for a `membership` frame (Node `presence.ts:833-839`):
+/// non-empty string `token` and safe-integer `expires_at` (seconds).
+pub fn membership_token_of(body : base_codec::Json) -> Option[(String, Int64)] {
+  let token = match base_codec::json_get(body, "token") {
+    Some(base_codec::Json::Str(t)) => t
+    _ => return None
+  }
+  if token.length() == 0 || token.length() > 8192 {
+    return None
+  }
+  match base_codec::json_get(body, "expires_at") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => Some((token, n.to_int64()))
+    _ => None
   }
 }
 
@@ -1295,6 +1315,8 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     }
   } else if typ == "relay_token" {
     return ApplyFrameResult::{ ..plain_frame_res(out), relay_token: relay_token_of(body) }
+  } else if typ == "membership" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{ ..plain_frame_res(out), membership_token: membership_token_of(body) }
   }
   plain_frame_res(out)
 }

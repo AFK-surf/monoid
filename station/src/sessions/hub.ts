@@ -1295,16 +1295,21 @@ export class Hub {
 
   /// How many turns are running.
   running(): number {
-    return [...this.actors.values()].filter((a) => a.processState() === "running").length;
+    let n = 0;
+    for (const a of this.actors.values()) if (a.processState() === "running") n++;
+    return n;
   }
 
   /// How many turns are running on `runtime` (one is not removed from the machine under them: updates.ts `uninstall`).
   runningOn(runtime: RuntimeKind): number {
-    return [...this.actors.values()].filter((a) => a.runtime === runtime && a.processState() === "running").length;
+    let n = 0;
+    for (const a of this.actors.values()) if (a.runtime === runtime && a.processState() === "running") n++;
+    return n;
   }
 
   anyRunning(): boolean {
-    return this.running() > 0;
+    for (const a of this.actors.values()) if (a.processState() === "running") return true;
+    return false;
   }
 
   // ── handover ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2783,6 +2788,8 @@ export class Hub {
     const current = new Map(after.map((p) => [p.id, p]));
     const changed: Profile[] = [];
     const changedIds = new Set(previous.keys());
+    let sessionsCache: SessionRow[] | null = null;
+    const allSessions = () => (sessionsCache ??= this.store.listSessions());
     for (const p of after) {
       const prev = previous.get(p.id);
       if (!prev || scope(prev) !== scope(p)) {
@@ -2790,19 +2797,19 @@ export class Hub {
         changedIds.add(p.id);
       } else changedIds.delete(p.id);
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
-        for (const row of this.store.listSessions()) {
+        for (const row of allSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
       if (prev?.runtime === "acp" && JSON.stringify([prev.acp, prev.env, prev.home]) !== JSON.stringify([p.acp, p.env, p.home])) {
-        for (const row of this.store.listSessions()) {
+        for (const row of allSessions()) {
           if (row.profile !== p.id || row.runtime !== "acp" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
       if (prev && (prev.agyFastReset === true) !== (p.agyFastReset === true)) {
-        for (const row of this.store.listSessions()) {
+        for (const row of allSessions()) {
           if (row.profile !== p.id || row.runtime !== "agy" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
@@ -2810,7 +2817,7 @@ export class Hub {
       // Its default most context is what a process of a chat that chose none starts with (context-cap.ts): a new one
       // takes it, an idle one at once, a busy one once its turn ends.
       if (prev && (prev.contextDefault ?? null) !== (p.contextDefault ?? null)) {
-        for (const row of this.store.listSessions()) {
+        for (const row of allSessions()) {
           if (row.profile !== p.id || typeof row.context === "number" || !CONTEXT_RUNTIMES.includes(row.runtime) || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
@@ -4268,6 +4275,8 @@ export class Hub {
       reassignCap: (key, thread, seq, ahead) => this.reassignCap(key, thread, seq, ahead),
       runOn: (key, holding, across, forceCap) => this.servedNow(this.accounts.runOn(key, holding, false, across, forceCap)),
       acquireRunOn: async (key, holding, across, forceCap) => this.served(key, await this.acquireRunOn(key, holding, across, forceCap)),
+      // (what the actor is handed is the driver's view of a profile; the pool's own is the account's)
+      keyReady: (profile) => this.accounts.keyReady(profile as Profile),
       releaseClaim: (key) => this.releaseClaim(key),
       spend: (key, ranOn, model, message, reason, tried) =>
         reason === "model_unsupported"

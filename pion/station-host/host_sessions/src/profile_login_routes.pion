@@ -79,7 +79,8 @@ fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upke
   } else if kind == "opencode-go" {
     self.logins.launch_interactive_login_with(id,"","opencode",home,false,curls,workspace=workspace,words=Some(words))
   } else if is_kimi {
-    self.logins.launch_interactive_login_with(id,"","kimi",home,false,curls,workspace=workspace,words=Some(words))
+    let kimi_prov = if field(access, "provider") == "kimi-code-global" { "kimi-global" } else { "kimi" }
+    self.logins.launch_interactive_login_with(id,"",kimi_prov,home,false,curls,workspace=workspace,words=Some(words))
   } else if runtime == "cursor" {
     self.logins.launch_interactive_login_with(id,"cursor","",home,false,curls,workspace=workspace,words=Some(words))
   } else if runtime == "copilot" {

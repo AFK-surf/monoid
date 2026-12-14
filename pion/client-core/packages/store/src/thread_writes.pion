@@ -112,3 +112,26 @@ pub fn thread_run(b : sql::Burst, st : String, id : Int, kind : String, statemen
   thread_written(b.db, st, id, kind, before, result)
   result
 }
+
+/// One statement writing several rows of a station's threads (a multi-row upsert, an `IN (...)` update) moves the
+/// table's generation once, so the watch takes it as one accounted-for step and records each of its rows as
+/// `thread_run` records one. Where it changed fewer rows than it names, which ones is not known: every one is
+/// recorded, which a reader takes only as a reason to read again.
+pub fn thread_run_batch(b : sql::Burst, st : String, ids : Array[Int], kind : String, statement : String, params : Array[base_codec::Json] = []) -> sql::SqlResult[Int] {
+  let before = b.db.table_generation("thread")
+  let result = b.run(statement, params=params)
+  threads_written(b.db, st, ids, kind, before, result)
+  result
+}
+
+fn threads_written(db : sql::Sql, st : String, ids : Array[Int], kind : String, before : Int64, result : sql::SqlResult[Int]) -> Unit {
+  if !db.has_table_watch("thread") { return }
+  let known = thread_list_trusted(db) && result is sql::SqlResult::Ok(_)
+  let records = match db.watch_written("thread", st, before, known) { Some(r) => r; None => return }
+  if kind != "removed" && (result is sql::SqlResult::Ok(0)) { return }
+  let prefix = if kind == "water" { "w" } else { "r" }
+  for id in ids {
+    if records.length() >= THREAD_WRITE_LIMIT { db.discard_watch("thread", st); return }
+    records.set(prefix + id.to_string(), (before + 1L, kind))
+  }
+}

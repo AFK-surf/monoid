@@ -186,6 +186,9 @@ export type SessionDeps = {
   reassignCap?(key: string, thread: number, seq: number, ahead: number): Promise<boolean>;
   /// Async version of `runOn` that claims a cross-station concurrency slot when the chosen profile is borrowed.
   acquireRunOn?(key: string, holding?: boolean, across?: boolean, forceCap?: boolean): Promise<Profile & { spelling?(model: string): string | null }>;
+  /// A profile's key made current before its process is given it (a Kimi sign-in's token: accounts.ts `keyReady`):
+  /// what to tell the person when it cannot be, null when it is. A runtime reads a key of its own only as it opens.
+  keyReady?(profile: Profile): Promise<NoticeCode | null>;
   /// Releases an in-flight / borrowed concurrency slot claim if opening or starting a turn fails before running.
   releaseClaim?(key: string): void;
   /// A turn ran into the allowance of `ranOn`, the profile its process was started on (null: the session's own), or
@@ -262,7 +265,7 @@ export type SessionDeps = {
   cleared?(key: string, readBack: boolean): string;
   /// Whether its next message or notice is to start it afresh, at `now` (sessions/afresh.ts `goesAfresh`): its chat or
   /// station set to, and its large context's prompt cache over.
-  coldAfresh?(key: string, now: number): boolean;
+  coldAfresh?(key: string, now: number): boolean | "compactions";
   /// What a session whose runtime session could not be resumed is told with its next prompt (sessions/afresh.ts
   /// `toldResumeLost`), found off the station's thread.
   resumeLost?(key: string): string | Promise<string>;
@@ -546,6 +549,12 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     if (!runtime) throw new Error(`session ${key} runs an unknown runtime ${row.runtime}`);
     if (runtime !== was) how.runtime(runtime);
     const driver = deps.driver(runtime);
+    // Its key made current first: a runtime given a key of its own (agents/claude.ts `apiKeyHelper`) reads it as it
+    // opens and not again for a minute, and one that ran out fails every request until it does (accounts.ts `keyReady`).
+    const notReady = (await deps.keyReady?.(profile)) ?? null;
+    // (a sign-in found over, said as the profile it is of: a session not kept to it goes on on another, mb-actor.ts
+    // `errorOf` `auth`, and the pool passes it over — `RenewRefused`, not a plain `Said`)
+    if (notReady !== null) throw new RenewRefused(null, notReady);
     const person = await personOf(row, deps);
     const memory = await deps.linkSkills(row, person);
     const base = await openOptions(row, profile, deps, memory, person);

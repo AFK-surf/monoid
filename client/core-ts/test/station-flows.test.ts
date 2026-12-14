@@ -1229,10 +1229,12 @@ test("a_rows_digest_is_the_stations_whatever_the_order_of_its_fields", () => {
 });
 
 /// The digests a list was asked with (POST /changed/<list>) in the requests from `from` on.
+/// A list as the core asks it: the threads the live chats' alone (`?archived=0`).
+const listPath = (list: string) => (list === "threads" ? "threads?archived=0" : list);
 const heldIn = (host: FakeHost, from: number, list: string): J[] =>
   host.requests
     .slice(from)
-    .filter((r) => r.method === "POST" && r.url.endsWith(`/admin/api/changed/${list}`))
+    .filter((r) => r.method === "POST" && r.url.endsWith(`/admin/api/changed/${listPath(list)}`))
     .map((r) => JSON.parse(new TextDecoder().decode(r.body!)).held);
 
 /// A station of `n` chats (threads 1 to n, each of `last` entries) beside its one session.
@@ -1463,7 +1465,7 @@ test("lists_held_are_read_again_as_what_changed_of_them", async () => {
   const s = await ui(answers);
   const { host, core } = s;
   // Nothing held: read whole.
-  assert.deepEqual([gets(host, "/admin/api/threads"), heldIn(host, 0, "threads").length], [1, 0]);
+  assert.deepEqual([gets(host, "/admin/api/threads?archived=0"), heldIn(host, 0, "threads").length], [1, 0]);
   // Held, each row as the station has it (the fields the device keeps apart put back too): read again, every row is
   // held as it is, and the station would send none.
   const lists: [string, string, string][] = [["threads", "id", "GET /threads"], ["sessions", "key", "GET /sessions"]];
@@ -1487,7 +1489,7 @@ test("lists_held_are_read_again_as_what_changed_of_them", async () => {
   const threads = (again.core.inner.data.get({ topic: "threads", station: ST }) as J[]).map((t) => [t.id, t.last]).sort();
   assert.deepEqual(threads, [[7, 4], [8, 1]]);
   assert.deepEqual((again.core.inner.data.get({ topic: "sessions", station: ST }) as J[]).map((x) => x.key).sort(), ["k1", "k2"]);
-  assert.equal(host.requests.filter((r) => r.method === "GET" && r.url.endsWith("/admin/api/threads")).length, 1, "whole only the first time");
+  assert.equal(host.requests.filter((r) => r.method === "GET" && r.url.endsWith("/admin/api/threads?archived=0")).length, 1, "whole only the first time");
   again.core.close();
 });
 
@@ -1496,7 +1498,7 @@ test("a_station_from_before_is_read_whole_and_asked_again_after_a_while", async 
   changes.on = false;
   const lists = ["threads", "sessions"];
   const asked = (from: number) => lists.map((l) => heldIn(host, from, l).length).reduce((a, b) => a + b, 0);
-  const whole = (from: number) => lists.map((l) => host.requests.slice(from).filter((r) => r.method === "GET" && r.url.endsWith(`/admin/api/${l}`)).length);
+  const whole = (from: number) => lists.map((l) => host.requests.slice(from).filter((r) => r.method === "GET" && r.url.endsWith(`/admin/api/${listPath(l)}`)).length);
   let from = host.requests.length;
   core.inner.stations.snapshot(ST);
   await host.settle();
@@ -1521,8 +1523,8 @@ test("what_changed_answered_no_or_not_adding_up_is_read_whole", async () => {
   const { host, core } = await started(base());
   // A row in the order neither held nor sent.
   let reply: unknown = { order: ["7", "x"], rows: [] };
-  stationReplies(host, (req) => (req.method === "POST" && req.url.endsWith("/admin/api/changed/threads") ? reply : undefined));
-  const whole = (from: number) => host.requests.slice(from).filter((r) => r.method === "GET" && r.url.endsWith("/admin/api/threads")).length;
+  stationReplies(host, (req) => (req.method === "POST" && req.url.endsWith("/admin/api/changed/threads?archived=0") ? reply : undefined));
+  const whole = (from: number) => host.requests.slice(from).filter((r) => r.method === "GET" && r.url.endsWith("/admin/api/threads?archived=0")).length;
   let from = host.requests.length;
   core.inner.stations.snapshot(ST);
   await host.settle();
@@ -1923,7 +1925,7 @@ test("requests_carry_the_trace_they_are_made_in", async () => {
   for (const [url, parent] of parents) {
     assert.ok(parent.startsWith("00-") && parent.endsWith("-01") && parent.length === 55, `${url}: ${parent}`);
   }
-  const snapshot = ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "/overview", "/sessions", "/threads", "/chats?marks=1&own=1", "/jobs?chats=0"].map((p) => parents.find(([u]) => u === `https://stillfail.test/admin/api${p}`)![1]);
+  const snapshot = ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "/overview", "/sessions", "/threads?archived=0", "/chats?marks=1&own=1", "/jobs?chats=0"].map((p) => parents.find(([u]) => u === `https://stillfail.test/admin/api${p}`)![1]);
   assert.ok(snapshot.every((p) => p.slice(3, 35) === trace), JSON.stringify(snapshot));
   // Each request is a span of its own.
   assert.equal(new Set(snapshot.map((p) => p.slice(36, 52))).size, snapshot.length);
@@ -2466,12 +2468,12 @@ test("a station that counts a sessions turns has its detail read once, without t
   push("session", counted(10, 80 * 60_000, { ...turn, id: "t10", startedAt: 94 * 60_000, endedAt: 99 * 60_000 }));
   await host.settle();
   assert.equal(gets(host, "/admin/api/sessions/a?turns=0&jobs=now"), once);
-  assert.equal(card(sessionOf(core, "a"), null).work, t("core-views.agent.work", { time: t("core-views.agent.hours", { h: 1, m: 20 }) }), "as long as the summary says");
+  assert.equal(card(sessionOf(core, "a"), null, undefined, 0).work, t("core-views.agent.work", { time: t("core-views.agent.hours", { h: 1, m: 20 }) }), "as long as the summary says");
   // One with turns from before its station kept the work: omitted when no duration is known.
   push("session", counted(11, null, { ...turn, id: "t11", startedAt: 100 * 60_000 }));
   await host.settle();
   assert.equal(gets(host, "/admin/api/sessions/a?turns=0&jobs=now"), once);
-  assert.equal(card(sessionOf(core, "a"), null).work, null);
+  assert.equal(card(sessionOf(core, "a"), null, undefined, 0).work, null);
   core.close();
 });
 
@@ -2818,7 +2820,7 @@ test("a_stream_taking_over_asks_for_what_came_after_the_last_event_its_predecess
 
 test("a_stream_coming_back_after_its_link_went_is_told_what_it_missed_and_reads_nothing_again", async () => {
   const { host, core, push, streams, end, gate } = await started();
-  const reads = () => ["/admin/api/overview", "/admin/api/sessions", "/admin/api/threads", "/admin/api/chats?marks=1&own=1"].map((p) => gets(host, p));
+  const reads = () => ["/admin/api/overview", "/admin/api/sessions", "/admin/api/threads?archived=0", "/admin/api/chats?marks=1&own=1"].map((p) => gets(host, p));
   const said = (id: string, name: string, data: unknown) =>
     Queue.offerUnsafe(streams.at(-1)!.queue, new TextEncoder().encode(`id: ${id}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`));
   said("1f2e3d4c.9", "overview", { connects: [1] });
@@ -2883,7 +2885,7 @@ test("a_chat_open_is_asked_what_was_said_since_before_the_station_is_read_again"
   const asked = host.requests.slice(from).map((r) => r.url.replace("https://stillfail.test/admin/api", ""));
   const at = asked.indexOf("/threads/7/entries?after=3&limit=50");
   assert.ok(at >= 0, "asked what was said since");
-  for (const list of ["/changed/threads", "/changed/chats", "/changed/sessions", "/batch"]) assert.ok(asked.indexOf(list) < 0 || at < asked.indexOf(list), `before ${list}`);
+  for (const list of ["/changed/threads?archived=0", "/changed/chats", "/changed/sessions", "/batch"]) assert.ok(asked.indexOf(list) < 0 || at < asked.indexOf(list), `before ${list}`);
   core.close();
 });
 
@@ -2922,7 +2924,7 @@ test("a_chat_open_is_asked_what_was_said_since_though_its_stream_came_back_told_
 test("a_stream_taking_over_told_it_missed_what_came_since_reads_the_station_again", async () => {
   const { host, core, push, streams } = await started();
   const ui = core.connect();
-  const reads = () => ["/admin/api/overview", "/admin/api/sessions", "/admin/api/threads", "/admin/api/chats?marks=1&own=1"].map((p) => gets(host, p));
+  const reads = () => ["/admin/api/overview", "/admin/api/sessions", "/admin/api/threads?archived=0", "/admin/api/chats?marks=1&own=1"].map((p) => gets(host, p));
   Queue.offerUnsafe(streams.at(-1)!.queue, new TextEncoder().encode(`id: 1f2e3d4c.9\nevent: overview\ndata: {}\n\n`));
   await host.settle();
   const before = reads();
@@ -2941,7 +2943,7 @@ test("answers_come_compressed_as_asked_and_are_read_as_they_were", async () => {
   const many = Array.from({ length: 300 }, (_, i) => threadView(i + 1, 3));
   const answers = { ...base(), "GET /threads": many };
   const { host, core, push } = await started(answers);
-  const asked = host.requests.find((r) => r.url.endsWith("/admin/api/threads"))!;
+  const asked = host.requests.find((r) => r.url.endsWith("/admin/api/threads?archived=0"))!;
   assert.ok(asked.headers.some(([k, v]) => k === "accept-encoding" && v === "zstd"));
   assert.equal((core.inner.data.get({ topic: "threads", station: ST }) as J[]).length, 300);
   // The stream too, event by event.
@@ -5083,10 +5085,10 @@ test("a_stream_replaced_after_it_went_quiet_reads_again_what_it_may_have_missed"
   await read();
   assert.deepEqual(nums(values), [11, 12]);
   // Opened for something more while its stream is heard from: nothing is read again.
-  const lists = gets(host, "/admin/api/threads");
+  const lists = gets(host, "/admin/api/threads?archived=0");
   core.receive(1, { kind: "subscribe", id: 2, subscribe: { topic: "host", station: ST } });
   await read();
-  assert.equal(gets(host, "/admin/api/threads"), lists);
+  assert.equal(gets(host, "/admin/api/threads?archived=0"), lists);
   // The app away for a minute: its stream died unnoticed, and 13 was said meanwhile (its event never came).
   answers["GET /threads"] = [threadView(7, 13, 12, 1)];
   answers["GET /threads/7/entries?after=12&limit=50"] = { last: 13, entries: [entry(13, "c")] };
@@ -5573,7 +5575,7 @@ test("a_core_started_again_takes_its_stations_up_from_the_last_event_kept_and_re
     await host.settle();
     const asked = host.requests.slice(before).map((r) => r.url.replace("https://stillfail.test/admin/api", "")).filter((u) => !u.startsWith("http"));
     assert.ok(asked.some((u) => u.startsWith("/events") && u.includes("since=1a.7")), JSON.stringify(asked));
-    const lists = asked.filter((u) => ["/overview", "/chats", "/sessions", "/threads", "/jobs?chats=0"].includes(u) || (u.startsWith("/changed/") && u !== "/changed/shared"));
+    const lists = asked.filter((u) => ["/overview", "/chats", "/sessions", "/threads?archived=0", "/jobs?chats=0"].includes(u) || (u.startsWith("/changed/") && u !== "/changed/shared"));
     // Told what came after it: only cold-start sidebar reconciliation (`marks=1&own=1` + `/changed/shared`), none of
     // overview/sessions/threads/jobs. Not told so (more than an hour later): everything is read again.
     if (resumes) {

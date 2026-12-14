@@ -14,7 +14,7 @@ let SP_D : String = "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 
 fn sp_sharing(root : String) -> Sharing {
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
-  Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-pool\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"st-pool\",\"st-mate\"]}]}")), asks: Map::new(), next: 0L, passing: true, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), auto_peers_checked: Map::new(), auto_peers_gen: Map::new(), auto_describing: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new(), sel: ShareSelectors::new(), pool: pool_empty(), pool_untold: Map::new(), pool_retry_ms: SHARE_RETRY_MS, pool_retry_at: 0L }
+  Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-pool\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"st-pool\",\"st-mate\"]}]}")), asks: Map::new(), next: 0L, passing: true, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), auto_peers_checked: Map::new(), auto_peers_gen: Map::new(), auto_describing: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new(), sel: ShareSelectors::new(), pool: pool_empty(), pool_untold: Map::new(), pool_retry_ms: SHARE_RETRY_MS, pool_retry_at: 0L, pool_c: PoolConsumer::new() }
 }
 
 fn sp_refused(r : Result[base_codec::Json, String]) -> Bool {
@@ -108,23 +108,23 @@ test "a pool lends a subscription to its targets alone, a key never, and a targe
   let _ = remove_tree_under_root("/tmp", root)
 }
 
-test "a consumer's trusted hosts are refused here, and hosts a Node station kept are said unsupported" {
+test "a consumer's trusted hosts are taken and kept here, and pool_state reports supported and consumer_supported" {
   let root = "/tmp/stillfail-share-pool-c-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let hosts = "{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\",\"name\":\"AFK Pool\"}]}"
-  match sharing.put_pool_config(None, sp_config(hosts)) {
-    Err(e) => debug_assert(e == POOL_CONSUMER_UNSUPPORTED, "refused as unsupported (501)")
-    Ok(_) => panic("a consumer's trusted hosts are not taken")
+  let put = match sharing.put_pool_config(None, sp_config(hosts)) {
+    Ok(v) => v
+    Err(e) => panic("consumer trusted hosts should be accepted: " + e)
   }
-  let before = sharing.pool_state(None)
-  debug_assert(jtrue(before, "supported") && jstr(before, "role") == "none" && pool_array(before, "trusted_hosts").length() == 0, "nothing taken")
-  // What a Node station kept before a handover: handed on as it came, said unsupported.
+  debug_assert(jtrue(put, "supported") && jtrue(put, "consumer_supported") && jget(put, "error") is Null, "consumer supported")
+  debug_assert(jstr(put, "role") == "consumer" && pool_array(put, "trusted_hosts").length() == 1 && pool_array(put, "accounts").length() == 0, "consumer hosts kept, no accounts leaked")
+  // What a Node station kept before a handover: read back as supported consumer.
   let kept = "{\"revision\":3,\"role\":\"consumer\",\"leases\":[],\"hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\",\"name\":\"AFK Pool\",\"source\":\"local\"}],\"told\":{},\"owed\":{}}"
   debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", kept.to_bytes()), "pool.json")
   sharing.pool = load_pool(None, root)
   let state = sharing.pool_state(None)
-  debug_assert(!jtrue(state, "supported") && jstr(state, "error") == POOL_CONSUMER_UNSUPPORTED, "said unsupported, never taken for a consumer that borrows")
+  debug_assert(jtrue(state, "supported") && jtrue(state, "consumer_supported") && jget(state, "error") is Null, "supported consumer after handover")
   debug_assert(pool_array(state, "trusted_hosts").length() == 1 && pool_array(state, "accounts").length() == 0 && pool_array(state, "borrowed_leases").length() == 0, "hosts said, no account")
   let _ = remove_tree_under_root("/tmp", root)
 }
@@ -272,7 +272,7 @@ test "a pool config not written is not said taken, what it takes away stands, an
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"},{\"workspace\":\"cust-ws\",\"station\":\"" + SP_D + "\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(!jtrue(put, "consumer_supported") && jtrue(put, "supported"), "a pool, borrowing from none")
+  debug_assert(jtrue(put, "consumer_supported") && jtrue(put, "supported"), "supported with consumer capability")
   let idle = sharing.pool_state(None)
   debug_assert(jget(idle, "login") is Null && jtrue(idle, "browser_supported"), "the pool advertises browser support before a login")
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
@@ -608,8 +608,12 @@ test "a machine's own trusted hosts and its workspace's are taken apart, a conso
   }
   let root = "/tmp/stillfail-share-pool-p-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
+  debug_assert(station_sys::mkdir_p(root + "/mesh") && station_sys::write_file_atomic(root + "/mesh/secret.key", SP_SEED.to_bytes()), "secret.key")
   let sharing = sp_sharing(root)
-  match sharing.put_pool_config(None, ok) { Err(e) => debug_assert(e == POOL_CONSUMER_UNSUPPORTED, "a consumer's hosts: 501"); Ok(_) => panic("not taken") }
+  let me = match crypto::Ed25519KeyPair::from_seed(SP_SEED.to_bytes()) { Ok(k) => base_codec::hex_encode(k.public_key()); Err(_) => panic("seed") }
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"" + me + "\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"" + me + "\"]}]}"))
+  let taken = match sharing.put_pool_config(None, ok) { Ok(v) => v; Err(e) => panic("consumer config should be taken: " + e) }
+  debug_assert(jstr(taken, "role") == "consumer" && pool_array(taken, "trusted_hosts").length() == 1 && pool_array(sharing.pool, "hosts").length() == 2, "local and workspace trusted hosts kept apart")
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"none\",\"trusted_hosts\":[]}"))
   debug_assert(jtrue(sharing.pool, "paused"), "paused by its console, as Node keeps it")
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":3,\"role\":\"none\",\"trusted_hosts\":[],\"workspace_trusted_hosts\":[]}"))

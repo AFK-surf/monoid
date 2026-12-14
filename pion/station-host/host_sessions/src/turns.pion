@@ -499,6 +499,9 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         Err(err) if err == CLAUDE_LOGIN_WAITING => return wait_login_start(e, owner, st)
         Err(err) => return Err(err)
       }
+      // (a Kimi sign-in's token due: renewed off this actor first, this start held until it is, claude_handed.pion
+      // `kimi_waiting`; actor.ts `keyReady`)
+      if kimi_waiting(w, owner, plan_row) { return wait_login_start(e, owner, st) }
       plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,plan_row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row))?
     }
   }
@@ -694,10 +697,9 @@ fn retry_prompt_words(outcome : Option[String], declared : Option[String], detai
   }
 }
 
-fn post_retry_failure_notice(w : World, db : sql_db::Db, thread : Int64, err : String) -> Unit {
+fn post_retry_failure_notice(w : World, db : sql_db::Db, key : String, thread : Int64, err : String) -> Unit {
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(err),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
-    let _ = station_store::insert_message_in_tx(t, msg)?
+    let _ = station_says_in_tx(t, key, thread, err, clock_now_ms(w))?
     Ok(())
   })
 }
@@ -798,13 +800,22 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
     // by hand as its other failures are)
     // (its place not held, it is not kept: told in its thread as below)
     Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, text_column(srow, "profile"), key, "", ParkedResume(key, ResumeInThread(thread, words))) => return Ok(())
-    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, key, thread, err); return Ok(()) }
   }
   let (_, _, plan_row) = turn_afresh_plan(db, owner, srow, key, false)
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
+  // (a Kimi sign-in's token due: renewed off this actor first, this resume kept and gone on with as it is, claude_handed.pion
+  // `kimi_waiting`; its place not held, it is not kept and says the sign-in's words below)
+  if kimi_waiting(w, owner, plan_row) {
+    if !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", ParkedResume(key, ResumeInThread(thread, words))) { return Ok(()) }
+    let signin = host_upkeep::config_lang(w, owner.data).tr("station.profile.kimiSignInAgain", [])
+    if fail_on_plan_err { return Err((500, signin)) }
+    post_retry_failure_notice(w, db, key, thread, signin)
+    return Ok(())
+  }
   let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=claude_mcp_servers_for(w, db, owner, plan_row), lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row)) {
     Ok(p) => p
-    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, key, thread, err); return Ok(()) }
   }
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
@@ -822,7 +833,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
       })
       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])
       if fail_on_plan_err { return Err((500, err)) }
-      post_retry_failure_notice(w, db, thread, err)
+      post_retry_failure_notice(w, db, key, thread, err)
       Ok(())
     }
     Ok(_) => {
@@ -838,10 +849,8 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
     let tid = row_id(row,"thread")?
-    let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-    let (n, _) = station_store::insert_message_in_tx(t,msg,notice=notice)?
+    let (n, ts) = station_says_in_tx(t,key,tid,text,at,notice=notice)?
     if bind_retry {
-      let ts = station_store::format_message_ts(at, n)
       let _ = t.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)])?
     }
     wrote.push((tid, n))

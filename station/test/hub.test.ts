@@ -1001,6 +1001,24 @@ test("a turn that cannot start is not left starting, and stop clears what is sti
   await r.close();
 });
 
+test("a session on a Kimi sign-in whose token cannot be made current opens no process, and the person is told to sign in again", async () => {
+  const r = new Rig();
+  r.edit((raw) => raw.profiles.push({ id: "kc", name: "Kimi Code", runtime: "claude", home: "homes/kc", env: {}, access: { kind: "api-provider", provider: "kimi-code", login: true } }));
+  try {
+    // The accounts module is not part of a test rig's hub: its answer for a sign-in whose token cannot be made
+    // current stands in (accounts/index.ts `keyReady`).
+    r.hub.accounts.setKeyReady(async () => ({ key: "station.profile.kimiSignInAgain" }));
+    const [, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "local", profile: "kc" });
+    sayIn(r.hub, thread.id, "local", "hello");
+    await settle();
+    // A runtime handed that token would fail every request with it: none starts, and the chat says what to do.
+    assert.equal(r.claude.count(), 0);
+    assert.match(r.store.entriesBefore(thread.id, null, 1).at(-1)!.text ?? "", /Kimi 登录已失效或无法续期/);
+  } finally {
+    await r.close();
+  }
+});
+
 test("a failed start keeps its message for the next successful attempt", async () => {
   const r = new Rig();
   r.claude.refuses = "no profile can run here";
@@ -5152,6 +5170,38 @@ test("an overload notice identifies the retry it can cancel, even after another 
   assert.equal(r.store.lastTurn(key)!.declared, "waiting", "an old notice cannot cancel a later retry either");
   await r.hub.cancelRetry(key, thread.id, nextNotice.n);
   assert.equal(r.store.lastTurn(key)!.outcome, "aborted");
+  await r.close();
+});
+
+test("cancelling a quota-spent auto-retry stops refill resumption, keeps jobs, and ignores stale notices", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const agent = r.claude.last();
+  const key = agent.options.route;
+  const thread = r.thread("C1", m.threadTs);
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const notice = r.said(thread.id).find((entry) => entry.text.includes("额度已用完"))!;
+  assert.ok(notice);
+  assert.deepEqual(r.store.lastTurn(key)!.about, { thread: thread.id, seq: notice.n, ts: notice.ts });
+  r.store.insertJob({ ...watchJob(key), id: "build-quota", token: "tqbuild", port: null, watch: false });
+  // Stale notice seq does nothing.
+  await r.hub.cancelRetry(key, thread.id, notice.n + 1);
+  assert.equal(r.store.lastTurn(key)!.outcome, "failed");
+  // Matching notice cancels the refill wait, marks the turn aborted, keeps running jobs, and posts retryCanceled.
+  await r.hub.cancelRetry(key, thread.id, notice.n);
+  assert.equal(r.store.lastTurn(key)!.outcome, "aborted");
+  assert.equal(r.store.getJob("build-quota")!.state, "running");
+  assert.ok(r.chat.lastText().includes("已取消重试"), r.chat.lastText());
+  // Neither the refill timer nor an allowance reset resumes the stopped session.
+  await time.adjust(3_600_000);
+  await settle();
+  r.hub.allowanceReset(r.store.getSession(key)!.profile!);
+  await settle();
+  assert.equal(agent.prompts.length, 1);
   await r.close();
 });
 

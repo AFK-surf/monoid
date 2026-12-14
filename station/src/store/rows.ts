@@ -95,6 +95,8 @@ export type SessionRow = {
   /// Times its runtime session compacted its context (on its own or by hand), counted afresh with each runtime session
   /// (none: never yet).
   compactions?: number;
+  /// Epoch-ms timestamps of the most recent compactions (bounded to COMPACTION_TIMES_MAX, ascending).
+  compactionTimes?: number[];
   runtimeSessionId: string | null; workspace: string; cwd: string | null;
   /// Which of the station's workspaces its chat is in: null is its home workspace (sessions
   /// from before, and those made outside any workspace's request). Not the `workspace` above, its directory.
@@ -628,8 +630,24 @@ function parseProfiles(raw: unknown, profile: string, pinned: boolean): string[]
   return pinned ? [profile] : null;
 }
 
+function parseCompactionTimes(raw: unknown): number[] {
+  if (typeof raw !== "string" || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: number[] = [];
+    for (const item of parsed) {
+      if (typeof item === "number" && Number.isFinite(item) && Math.round(item) > 0) out.push(Math.round(item));
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function toSession(r: Json): SessionRow {
   const profilePinned = r.profile_pinned === 1;
+  const compactionTimes = parseCompactionTimes(r.compaction_times);
   return {
     key: r.key, connect: r.connect, scope: r.scope === "all" ? "all" : "thread", title: r.title, createdBy: r.created_by,
     runtime: r.runtime, profile: r.profile, profilePinned, profiles: parseProfiles(r.profiles, r.profile, profilePinned), model: r.model, effort: r.effort,
@@ -638,6 +656,7 @@ export function toSession(r: Json): SessionRow {
     fast: r.fast === null || r.fast === undefined ? null : r.fast !== 0,
     afresh: r.afresh === null || r.afresh === undefined ? null : r.afresh !== 0, context: typeof r.context === "number" ? r.context : null, contextBefore: typeof r.context_before === "number" ? r.context_before : null,
     ...(typeof r.compactions === "number" && r.compactions > 0 ? { compactions: r.compactions } : {}),
+    ...(compactionTimes.length > 0 ? { compactionTimes } : {}),
     runtimeSessionId: r.runtime_session_id,
     workspace: r.workspace, cwd: r.cwd ?? null, ws: r.ws ?? null, token: r.token, running: r.running === 1, createdAt: r.created_at,
     lastActiveAt: r.last_active_at, archivedAt: r.archived_at, archivedBy: r.archived_by, shownAt: r.shown_at,
@@ -958,16 +977,23 @@ export const LIVE_WITNESSES_ON_PROFILES = "SELECT p.value AS profile, (SELECT s.
 /// The profile of one session `?1` if it is currently unarchived and not handed away (O(1) primary-key lookup).
 export const LIVE_PROFILE_OF_SESSION = "SELECT s.profile AS profile FROM sessions s WHERE s.key = ?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) LIMIT 1";
 /// Each of sessions ?1's last job made (its rowid within the session's index) and where it stands: one statement.
-export const LAST_JOBS_OF = "SELECT session_key AS k, rowid AS r, ended_at AS e, state FROM jobs WHERE rowid IN (SELECT MAX(rowid) FROM jobs INDEXED BY jobs_by_session WHERE session_key IN (SELECT value FROM json_each(?1)) GROUP BY session_key)";
+export const LAST_JOBS_OF = "SELECT session_key AS k, rowid AS r, ended_at AS e, state FROM jobs WHERE rowid IN (SELECT (SELECT rowid FROM jobs INDEXED BY jobs_by_session WHERE session_key = je.value ORDER BY rowid DESC LIMIT 1) FROM json_each(?1) je)";
 export const JOB_AT_PORT = `SELECT id, name, port FROM (
   SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'running' AND port = ?1
   UNION ALL
   SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port = ?1
 ) ORDER BY started_at DESC LIMIT 1`;
 
-/// A session's jobs, the latest first, by the index on their session (schema.ts jobs_by_session): the main thread's and
+/// Default and maximum page size for bounded session/station job listings.
+export const SESSION_JOBS_DEFAULT_LIMIT = 100;
+export const SESSION_JOBS_MAX_LIMIT = 500;
+/// A session's jobs, the latest first, bounded by `?2` (`schema.ts` `jobs_by_session`): the main thread's and
 /// the readers'.
-export const SESSION_JOBS = "SELECT * FROM jobs WHERE session_key = ? ORDER BY started_at DESC";
+export const SESSION_JOBS = "SELECT * FROM jobs WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2";
+/// A paginated slice of a session's jobs, newest first.
+export const SESSION_JOBS_PAGE = "SELECT * FROM jobs WHERE session_key = ?1 ORDER BY started_at DESC LIMIT ?2 OFFSET ?3";
+/// A bounded page of jobs across all sessions, newest first.
+export const ALL_JOBS_PAGE = "SELECT * FROM jobs ORDER BY started_at DESC LIMIT ?1 OFFSET ?2";
 
 /// The session that went on with a runtime's session (`?1`, `?2`: its current one, or one it ran in before), the latest
 /// active first: by the indexes on them (schema.ts sessions_by_runtime_id, runtime_sessions_by_id), not by asking every
@@ -1030,6 +1056,10 @@ export const MESSAGE_PAGE_ENTRIES = `SELECT e.*, COALESCE(e.proposal, ep.proposa
 /// A context falling under half of what the call before sent (at least this much), on the same account and model, was
 /// compacted (sessions/pool.ts; what schema.ts USAGE_COMPACTIONS keeps).
 export const COMPACTED_FROM = 50_000;
+/// Bounded ring size of compaction timestamps persisted in `session_compactions`.
+export const COMPACTION_TIMES_MAX = 20;
+/// Window (ms) within which a usage-inferred compaction is deduplicated against an existing recorded compaction.
+export const COMPACTION_DEDUP_MS = 60_000;
 
 /// Who wrote in a thread, each with when they first did: as the database keeps them (schema.ts LIST_STATE
 /// thread_people), each's first message's time.

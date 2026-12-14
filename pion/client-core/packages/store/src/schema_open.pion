@@ -137,6 +137,12 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  if missing(["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"]) {
+    // Best-effort like `core-ts` `openDetail`: if disk is full, fall back to inline `session.detail`.
+    let _ = ensure_session_detail(db)
+  } else {
+    db.verified_tables.set("session_detail", true)
+  }
   if missing(["usage_block", "usage_index_drop", "station_usage_days_kind_address"]) {
     match db.exec(sql_ensure_usage_blocks()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -169,10 +175,18 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if names.contains("chat") && !db.indexes_later.contains("chat_visible") {
     db.verified_tables.set("chat_visible", true)
   }
-  if missing(["session_active_list", "chat_session_order", "log_use_evicted", "station_kind_address", "station_memory_kind_address"]) {
+  if missing(["session_active_list", "log_use_evicted", "station_kind_address", "station_memory_kind_address"]) {
     match db.exec(sql_budget_small_indexes()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
+    }
+  }
+  // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: retired synchronously
+  // only when `chat_session` is already current and not deferred in `indexes_later`, so no zero-index gap occurs)
+  if names.contains("chat_session_order") && !db.indexes_later.contains("chat_session") {
+    match db.exec(sql_drop_chat_session_order()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => names.remove("chat_session_order")
     }
   }
   if missing(["said_station_at", "said_at"]) && table_is_empty(db, "SELECT 1 FROM said WHERE station >= '' LIMIT 1") {
@@ -209,10 +223,13 @@ fn table_is_empty(db : sql::Sql, q : String) -> Bool {
 
 fn sql_budget_small_indexes() -> String {
   "CREATE INDEX IF NOT EXISTS session_active_list ON session(station, coalesce(last_active, 0) DESC, ord) WHERE listed = 1;" +
-  "CREATE INDEX IF NOT EXISTS chat_session_order ON chat(station, session, archived, ord, id);" +
   "CREATE INDEX IF NOT EXISTS log_use_evicted ON log_use(kind, station, id) WHERE evicted = 1;" +
   "CREATE INDEX IF NOT EXISTS station_kind_address ON station(kind, address);" +
   "CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz';"
+}
+
+pub fn sql_drop_chat_session_order() -> String {
+  "DROP INDEX IF EXISTS chat_session_order"
 }
 
 fn sql_budget_said_indexes() -> String {

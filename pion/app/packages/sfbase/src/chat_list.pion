@@ -330,43 +330,64 @@ pub fn at_work(a : Agent) -> Bool {
 /// 2026-11-09: 「点选项时「处理中」立刻出来」). The old page's rows (row_keys) and the page made as nodes'
 /// (sfpages' chat_body_rows) alike.
 pub fn answered_at(v : ChatView, all : Array[Entry]) -> Array[Agent] {
+  let mut has_out = false
+  for e in all {
+    if e is Entry::Out(o) && o.state != "failed" {
+      has_out = true
+      break
+    }
+  }
+  guard has_out else { return [] }
+  let agent_by_key : collections::OrderedMap[String, Agent] = collections::ordered_map_new()
+  for a in v.agents {
+    if !collections::ordered_map_contains_mapkey(agent_by_key, a.key) {
+      agent_by_key.set(a.key, a)
+    }
+  }
+  let working_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for x in all {
+    if x is .Working(w) {
+      working_keys.set(w.key, true)
+    }
+  }
   let out : Array[Agent] = []
+  let out_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let take = fn(by : String) {
-    match collections::arr_search_by(v.agents, fn(a) { a.key == by }) {
-      Some(i) => {
-        let a = v.agents[i]
-        let mut shown = false
-        for x in all {
-          if x is .Working(w) && w.key == a.key {
-            shown = true
-            break
-          }
-        }
-        let mut in_out = false
-        for x in out {
-          if x.key == a.key {
-            in_out = true
-            break
-          }
-        }
-        if !at_work(a) && !shown && !in_out {
-          out.push(Agent::{ ..a, status: "queued", started: true })
-        }
+    match collections::ordered_map_get_mapkey(agent_by_key, by) {
+      Some(a) =>
+      if !at_work(a) && !collections::ordered_map_contains_mapkey(working_keys, a.key) && !collections::ordered_map_contains_mapkey(out_seen, a.key) {
+        out_seen.set(a.key, true)
+        out.push(Agent::{ ..a, status: "queued", started: true })
       }
       None => ()
     }
   }
   // (the chat's last word a card, answered by what is on its way: words sent under it answer it as a pick does)
   let last = collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system })
+  let mut first_card_agent_by_ts : Option[collections::OrderedMap[String, String]] = Option::None
+  let card_agent_for_ts = fn(ts : String) -> Option[String] {
+    let idx = match first_card_agent_by_ts {
+      Some(m) => m
+      Option::None => {
+        let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
+        for msg in v.messages {
+          if msg.card is Some(_) && !collections::ordered_map_contains_mapkey(m, msg.ts) {
+            m.set(msg.ts, msg.by.agent)
+          }
+        }
+        first_card_agent_by_ts = Some(m)
+        m
+      }
+    }
+    collections::ordered_map_get_mapkey(idx, ts)
+  }
   for e in all {
     guard e is Entry::Out(o) && o.state != "failed" else { continue }
     for q in o.quotes {
       guard q.role == "agent" && q.ts != "" else { continue }
-      for m in v.messages {
-        if m.ts == q.ts && m.card is Some(_) {
-          take(m.by.agent)
-          break
-        }
+      match card_agent_for_ts(q.ts) {
+        Some(agent) => take(agent)
+        Option::None => ()
       }
     }
     match last {

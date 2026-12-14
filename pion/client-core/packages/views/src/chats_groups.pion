@@ -440,8 +440,9 @@ pub let GROUP_PREVIEW_ROWS : Int = 0
 /// How a list grouped by project across its projects is paged (`views.ts` `GroupPaging`): each group's first rows
 /// (`GROUP_PREVIEW_ROWS`, or as many as `chats.window` told of it), in the order its groups are shown, until the list's
 /// window is spent; a collapsed group (`groupCollapsed`: all as `collapsed_all` but those in `except`) takes none of it,
-/// showing only the chat open in it (`open_*`, read only while one is collapsed). `key` says all of it, for the list's
-/// kept reads (`list_body_key`).
+/// showing only the chat open in it (`open_*`). `key` says all of it but the chat open, for the list's kept reads
+/// (`ListReads::shape_for`): the chat open moving keeps them, its row read apart from the window
+/// (`ListReads::open_cand`) and a body made whole asked again only where it shows otherwise (`ListReads::open_holds`).
 pub struct GroupPaging {
   pub collapsed_all : Bool
   pub except : Array[String]
@@ -484,9 +485,7 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     }
     _ => ()
   }
-  let parts : Array[base_codec::Json] = [base_codec::json_str(collapsed), base_codec::json_str(station)]
-  parts.push(match thread { Some(t) => base_codec::json_int(t); None => base_codec::Json::Null })
-  parts.push(match session { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null })
+  let parts : Array[base_codec::Json] = [base_codec::json_str(collapsed)]
   let told = rows.keys()
   sort_strings(told)
   for k in told {
@@ -625,7 +624,8 @@ fn group_reads_of(
 }
 
 /// Read candidate window rows for a project-grouped paged list: batched `query_chat_window_groups_active` for priority
-/// buckets, conditional `query_chat_window_groups` only when `need_stopped > 0`, plus `openChat` keepalive lookup.
+/// buckets, conditional `query_chat_window_groups` only when `need_stopped > 0`; the chat open is read apart
+/// (`ListReads::open_cand`).
 fn read_grouped_window_rows(
   db : sql::Sql,
   wq : store::ChatWindowQuery,
@@ -633,7 +633,6 @@ fn read_grouped_window_rows(
   totals : Map[String, GroupCounts],
   pg : GroupPaging,
   window_limit : Int,
-  station_addrs : Array[String],
   cands : Array[(store::ChatWindowRow, Bool)],
 ) -> sql::SqlResult[Unit] {
   let (active_buckets, take_active_of, stopped_buckets, take_stopped_of) = group_reads_of(totals, pg, window_limit)
@@ -704,21 +703,149 @@ fn read_grouped_window_rows(
       }
     }
   }
-  if pg.has_open() && station_addrs.contains(pg.open_station) {
-    match store::query_chat_open_window_row(db, wq, store_filter, pg.open_station, pg.open_thread, pg.open_session) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some(r)) => cands.push((r, false))
-      sql::SqlResult::Ok(None) => ()
+  sql::SqlResult::Ok(())
+}
+
+/// What of a paged body the chat open moved: whether it was put in a group beside what the group shows of its own
+/// (`injected`), and the rows of each group shown that it does not show of its own (`hidden`), any of which a chat
+/// opened next would be put in beside them.
+struct OpenShown {
+  mut injected : Bool
+  hidden : Array[base_codec::Json]
+}
+
+fn OpenShown::new() -> OpenShown {
+  OpenShown::{ injected: false, hidden: [] }
+}
+
+/// The chat open's row as the window's filter reads it (`query_chat_open_window_row`), read beside window `window` for
+/// chat open `key` while `chat` and `chat_tag` stood at `gens`.
+struct OpenRead {
+  key : String
+  window : Array[store::ChatWindowRow]
+  gens : (Int64, Int64)
+  row : Option[store::ChatWindowRow]
+}
+
+fn open_key_of(station : String, thread : Option[Int], session : Option[String]) -> String {
+  station + "\u{01}" + (match thread { Some(t) => t.to_string(); None => "" }) + "\u{01}" + session.unwrap_or("\u{02}")
+}
+
+fn window_has(win : Array[store::ChatWindowRow], r : store::ChatWindowRow) -> Bool {
+  for w in win {
+    if w.station == r.station && w.id == r.id { return true }
+  }
+  false
+}
+
+/// The chat open's row for a window read of `wq` (none where nothing is open in one of `station_addrs`), read once a
+/// window while what it reads stands: the tables it reads at the generations it read them, or the list's own chat
+/// open, whose row moved lets the window go (`row_told`'s `matches_open`), as it did when the window held that row.
+fn ListReads::open_row(self : ListReads, db : sql::Sql, wq : store::ChatWindowQuery, f : store::ChatListFilter, pg : GroupPaging, station_addrs : Array[String]) -> sql::SqlResult[Option[store::ChatWindowRow]] {
+  if !pg.has_open() || !station_addrs.contains(pg.open_station) { return sql::SqlResult::Ok(None) }
+  let key = open_key_of(pg.open_station, pg.open_thread, pg.open_session)
+  let gens = (db.table_generation("chat"), if f.tag.is_some() { db.table_generation("chat_tag") } else { -1L })
+  match (self.window, self.open_read) {
+    (Some(w), Some(r)) if r.key == key && physical_equal(w, r.window) &&
+    ((gens.0 >= 0L && r.gens == gens && reuse_trusted(db)) || key == open_key_of(self.open_chat_station, self.open_chat_thread, self.open_chat_session)) => return sql::SqlResult::Ok(r.row)
+    _ => ()
+  }
+  match store::query_chat_open_window_row(db, wq, f, pg.open_station, pg.open_thread, pg.open_session) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(row) => {
+      self.open_read = match self.window { Some(w) => Some(OpenRead::{ key, window: w, gens, row }); None => None }
+      sql::SqlResult::Ok(row)
     }
   }
-  sql::SqlResult::Ok(())
+}
+
+/// The chat open's row put among the window's (`cands`), kept alive in its group: `open_extra` where it is none of them.
+fn ListReads::open_cand(self : ListReads, db : sql::Sql, wq : store::ChatWindowQuery, f : store::ChatListFilter, pg : GroupPaging, station_addrs : Array[String], cands : Array[(store::ChatWindowRow, Bool)]) -> sql::SqlResult[Unit] {
+  self.open_extra = false
+  match self.open_row(db, wq, f, pg, station_addrs) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(r)) => {
+      if !window_has(self.window.unwrap_or([]), r) {
+        self.open_extra = true
+        cands.push((r, false))
+      }
+      sql::SqlResult::Ok(())
+    }
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Whether the body this list holds is what it makes with `paging`'s chat open: the same chat open; or one whose row
+/// the window holds already (or none it reads), shown in no group but as the group shows it of its own, where the chat
+/// open it was made with was put in none and made it read no row of its own (and nothing on its way or changing was
+/// shown beside them). Such a chat open is then the list's (`open_take`), and its body stands as it is.
+fn ListReads::open_holds(self : ListReads, paging : Option[GroupPaging], db : sql::Sql, station_addrs : Array[String]) -> Bool {
+  let pg = match paging { Some(pg) => pg; None => return true }
+  if pg.open_station == self.open_chat_station && pg.open_thread == self.open_chat_thread && pg.open_session == self.open_chat_session {
+    return true
+  }
+  if self.open_extra || self.open_injected || self.has_pending || self.has_changing || self.had_outbox { return false }
+  for r in self.open_hidden {
+    if pg.is_open(r) { return false }
+  }
+  if pg.has_open() && station_addrs.contains(pg.open_station) {
+    let (q, win) = match (self.query, self.window) { (Some(q), Some(w)) => (q, w); _ => return false }
+    match self.open_row(db, q, self.filter, pg, station_addrs) {
+      sql::SqlResult::Ok(Some(r)) => if !window_has(win, r) { return false }
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Err(_) => return false
+    }
+  }
+  true
+}
+
+/// `paging`'s chat open taken as the list's, its body told again as it holds (`open_holds`).
+fn ListReads::open_take(self : ListReads, paging : Option[GroupPaging]) -> Unit {
+  match paging {
+    Some(pg) => {
+      self.open_chat_station = pg.open_station
+      self.open_chat_thread = pg.open_thread
+      self.open_chat_session = pg.open_session
+    }
+    None => ()
+  }
+}
+
+/// The groups of a list grouped by project (`grouped`; none for another list), paged where `paging` says how
+/// (`#chatsMade`), with how many rows more it has there; what they show is kept with the list's reads: the groups shown
+/// and expanded, the chat open and what it moved of them (`OpenShown`).
+fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : Option[GroupPaging], grouped : Bool, window_limit : Int) -> (Option[Array[base_codec::Json]], Option[Int]) {
+  self.emitted_groups.clear()
+  self.expanded_groups.clear()
+  self.open_chat_station = ""
+  self.open_chat_thread = None
+  self.open_chat_session = None
+  self.open_injected = false
+  self.open_hidden = []
+  let pg = match paging {
+    Some(pg) => pg
+    None => return (if grouped { Some(project_groups_of(day_rows, totals, lang)) } else { None }, None)
+  }
+  self.open_take(paging)
+  for rk in pg.rows.keys() {
+    if pg.rows.get(rk).unwrap_or(0) > 0 { self.expanded_groups.set(rk, true) }
+  }
+  let open = OpenShown::new()
+  let (groups, rest) = project_groups_paged(day_rows, totals, lang, pg, window_limit, open)
+  self.open_injected = open.injected
+  self.open_hidden = open.hidden
+  for g in groups {
+    let gk = j_str(g, "key")
+    if gk.length() > 0 { self.emitted_groups.set(gk, true) }
+  }
+  (Some(groups), Some(rest))
 }
 
 /// The list's rows as project groups, paged (`projectGroupsPaged`): dynamic priority-first with strict 3-tier order
 /// (pinned -> unpinned priority -> unpinned stopped), `cap = min(count, max(active, rows_of(key)))`, `first` rows in all,
 /// collapsed groups take 0 quota, and `openChat` is kept alive in any emitted group (collapsed or uncollapsed) without
 /// consuming `rem` or changing `more`.
-fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : GroupPaging, first : Int) -> (Array[base_codec::Json], Int) {
+fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : GroupPaging, first : Int, open : OpenShown) -> (Array[base_codec::Json], Int) {
   let unclassified = GroupBucket::{ items: [], breaks: [] }
   let by_project : Map[String, GroupBucket] = Map::new()
   let keys : Array[String] = []
@@ -778,7 +905,12 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
       if stopped { continue }
       let shown = GroupBucket::{ items: [], breaks: [] }
       for r in ordered {
-        if paging.is_open(r.row) { bucket_push(shown, r); break }
+        if shown.items.length() == 0 && paging.is_open(r.row) {
+          bucket_push(shown, r)
+          open.injected = true
+        } else {
+          open.hidden.push(r.row)
+        }
       }
       out.push(make_group(key, kind, label, project, bucket, totals, shown~))
       continue
@@ -807,13 +939,15 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
       if paging.has_open() && paging.is_open(r.row) { has_open_shown = true }
       bucket_push(shown, r)
     }
-    if paging.has_open() && !has_open_shown {
-      for i in take..<ordered.length() {
-        let r = ordered[i]
-        if paging.is_open(r.row) {
-          bucket_push(shown, r)
-          break
-        }
+    let mut kept = !paging.has_open() || has_open_shown
+    for i in take..<ordered.length() {
+      let r = ordered[i]
+      if !kept && paging.is_open(r.row) {
+        bucket_push(shown, r)
+        open.injected = true
+        kept = true
+      } else {
+        open.hidden.push(r.row)
       }
     }
     out.push(make_group(key, kind, label, project, bucket, totals, shown~))

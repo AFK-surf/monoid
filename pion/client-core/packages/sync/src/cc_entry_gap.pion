@@ -70,12 +70,13 @@ fn ClientCore::entry_present(self : ClientCore, st : String, th : Int, lo : Int,
 fn ClientCore::entry_progress(self : ClientCore, st : String, th : Int, read : TRead) -> Bool {
   match read {
     TRead::Range(lo, hi, _) => self.entry_present(st, th, lo, hi) == Some(true)
-    TRead::Latest | TRead::After(_) => match store::log_max_n(self.db, "entry", st, th) {
-      sql::SqlResult::Ok(n) => match read {
+    // `entry_max` reads the held span first, so a page just committed costs no `log_max_n`.
+    TRead::Latest | TRead::After(_) => match self.entry_max(st, th) {
+      Some(n) => match read {
         TRead::After(old) => n > old
-        _ => n > 0 || self.entry_present(st, th, 0, 0) == Some(true)
+        _ => n >= 0
       }
-      _ => false
+      None => false
     }
     TRead::Before(_) => false
   }

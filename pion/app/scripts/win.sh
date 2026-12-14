@@ -81,9 +81,12 @@ variant() {
     MBUI_ENV_KV MBUI_MAC_MIN_VERSION MBUI_WIN_INSTALL_DIR MBUI_WIN_COMPANY
   # (mbui.json read with node as its packager read it: the variant deep-merged over the top level, matching mac-app.sh's
   # python3)
-  local manifest_path
+  local manifest_path meta_js meta_js_path
   manifest_path=$(cygpath -w "$A/mbui.json" 2>/dev/null || printf '%s' "$A/mbui.json")
-  meta=$(node - "$manifest_path" "$v" <<'JS'
+  # (the program in a file of its own, as macOS's bash 3.2 cannot parse a heredoc inside $( ): check-shell-syntax.py)
+  meta_js=$(mktemp "${TMPDIR:-/tmp}/win-variant.XXXXXX")
+  meta_js_path=$(cygpath -w "$meta_js" 2>/dev/null || printf '%s' "$meta_js")
+  cat > "$meta_js" <<'JS'
 const fs = require("node:fs");
 const root = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const variants = root && typeof root.variants === "object" && !Array.isArray(root.variants) ? root.variants : {};
@@ -118,10 +121,12 @@ for (const [k, x] of [
   process.stdout.write(`${k}=${quote(x)}\n`);
 }
 JS
-) || {
+  meta=$(node "$meta_js_path" "$manifest_path" "$v") || {
+    rm -f "$meta_js"
     echo "win.sh: MBUI_VARIANT is preview, stable, beta, monoid or monoid-beta, not $v" >&2
     return 1
   }
+  rm -f "$meta_js"
   meta=${meta//$'\r'/}
   eval "$meta"
   id=$MBUI_APP_ID

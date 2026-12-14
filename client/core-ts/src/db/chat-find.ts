@@ -442,10 +442,12 @@ export function chatFindWalk(
 export function chatFindOpened(sql: Sql, key: string, opened: readonly (readonly [string, string])[]): ChatFound[] {
   if (opened.length === 0) return [];
   const rows = sql.all(
-    `SELECT ${CHAT_FOUND_COLUMNS} FROM chat_find AS f WHERE f.key = ?1 AND (f.station, f.id) IN (` +
-      "SELECT json_extract(o.value, '$[0]'), json_extract(o.value, '$[1]') FROM json_each(?2) AS o " +
+    // (the keys first, each row then sought by its primary key: never a walk of every row under `key`)
+    `SELECT ${CHAT_FOUND_COLUMNS} FROM (` +
+      "SELECT json_extract(o.value, '$[0]') AS st, json_extract(o.value, '$[1]') AS id FROM json_each(?2) AS o " +
       "UNION SELECT c.station, c.id FROM json_each(?2) AS o CROSS JOIN chat AS c ON c.station = json_extract(o.value, '$[0]') AND c.session = json_extract(o.value, '$[1]') AND c.archived = 0 " +
-      "UNION SELECT a.station, a.id FROM json_each(?2) AS o CROSS JOIN chat_agent AS a ON a.station = json_extract(o.value, '$[0]') AND a.session = json_extract(o.value, '$[1]') AND a.archived = 0)",
+      "UNION SELECT a.station, a.id FROM json_each(?2) AS o CROSS JOIN chat_agent AS a ON a.station = json_extract(o.value, '$[0]') AND a.session = json_extract(o.value, '$[1]') AND a.archived = 0) AS k " +
+      "CROSS JOIN chat_find AS f ON f.station = k.st AND f.id = k.id WHERE f.key = ?1",
     [key, JSON.stringify(opened)],
   );
   return rows.map(rowToFound);
@@ -475,7 +477,7 @@ type ChatFindKept = { gen: number; rows: ChatFound[]; hits: ChatFindHit[]; split
 
 const CHAT_FIND_INLINE = 64;
 const CHAT_FIND_LOG = 512;
-const CHAT_FIND_KEPT_MOST = 32;
+export const CHAT_FIND_KEPT_MOST = 32;
 
 function foundRank(title: string, rest: string, stationName: string, words: readonly string[]): number {
   if (words.length === 0) return 1;
@@ -581,8 +583,9 @@ export class ChatFindState {
   // Only an inline derivation has a known database and key here. A maintenance batch invalidates it.
   #inline: { sql: Sql; key: string } | null = null;
   #log: ChatFindChange[] = [];
+  /// Bounded by `CHAT_FIND_KEPT_MOST`, the oldest first asked let go of first: a `Map` keeps its keys in the order first
+  /// set, and setting one again leaves it where it was.
   readonly #kept = new Map<string, ChatFindKept>();
-  readonly #keptOrder: string[] = [];
   #filled = false;
   owed = false;
 
@@ -592,7 +595,6 @@ export class ChatFindState {
     this.#inline = null;
     this.#log = [];
     this.#kept.clear();
-    this.#keptOrder.length = 0;
     this.owed = false;
   }
 
@@ -627,11 +629,11 @@ export class ChatFindState {
 
   #keep(asked: string, gen: number, rows: ChatFound[], hits: ChatFindHit[], split: number, rankedSource?: Sql): void {
     if (!this.#kept.has(asked)) {
-      while (this.#keptOrder.length >= CHAT_FIND_KEPT_MOST) {
-        const oldest = this.#keptOrder.shift()!;
+      while (this.#kept.size >= CHAT_FIND_KEPT_MOST) {
+        const oldest = this.#kept.keys().next().value;
+        if (oldest === undefined) break;
         this.#kept.delete(oldest);
       }
-      this.#keptOrder.push(asked);
     }
     this.#kept.set(asked, { gen, rows, hits, split, rankedSource });
   }

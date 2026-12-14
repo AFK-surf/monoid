@@ -97,6 +97,12 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   }
   // Keep visibility beside retention, after both status actions and before the title group.
   for on in [false, true] {
+    let rows = menu(sfbase::ChatItem::{ ..both, pinned: Some(on), kept: on, hidden: Some(on) })
+    let pin_label = sf::t(if on { "web-main.chat.unpin" } else { "web-main.chat.pin" })
+    let pin_icon = if on { "pin-off" } else { "pin" }
+    if !(rows[0] is Some(p) && p.label == pin_label && p.icon == pin_icon) {
+      panic("expected pin/unpin menu item to use \{pin_icon} for \{pin_label}")
+    }
     let rows = menu(sfbase::ChatItem::{ ..both, kept: on, hidden: Some(on) })
     let retention = sf::t(if on { "web-main.chat.unkeep" } else { "web-main.chat.keep" })
     let visibility = sf::t(if on { "web-main.chat.unhide" } else { "web-main.chat.hide" })

@@ -227,7 +227,7 @@ fn SimAccountDb::answer(
       ]))
       None => ()
     }
-  } else if stmt == sync::sql_thread_upsert() {
+  } else if sync::sql_is_thread_put(stmt) {
     self.threads.set(p_str(p, 0) + ":" + p_int(p, 1).to_string(), p_str(p, 10))
     changed = 1
   } else if stmt == sync::sql_session_upsert() {

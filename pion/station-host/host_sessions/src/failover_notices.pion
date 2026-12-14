@@ -48,23 +48,7 @@ fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) ->
 fn insert_station_notice(db : sql_db::Db, key : String, said : String, notice : station_store::EntryNotice, now_ms : Int64) -> Unit {
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let msg = station_store::NewMessage::{
-      thread: thread,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(said),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(notice))?
+    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(notice))?
     Ok(true)
   })
 }

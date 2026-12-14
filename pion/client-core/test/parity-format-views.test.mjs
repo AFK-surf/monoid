@@ -1312,7 +1312,7 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
     setCurrent(lang);
     const want = agents.map((raw) => {
       // (`views.ts` `agent(station, key, true)` of `#rowAgent`: the row's agent with the row's connect, no overview read)
-      const session = presentTs.session({ ...structuredClone(raw), connect: meta.connect });
+      const session = presentTs.session({ ...structuredClone(raw), connect: meta.connect }, NOW);
       const lastTurn = raw.lastTurn;
       const since = lastTurn && typeof lastTurn === "object" && (lastTurn.endedAt === undefined || lastTurn.endedAt === null) ? (lastTurn.startedAt ?? null) : null;
       // (`#chatOverviewFor`: the overview with the agent's profile alone)

@@ -232,6 +232,26 @@ export class LogsStore {
     for (const key of [...this.#logGrown.keys()]) if (key.split("\u0001")[1] === station) this.#logGrown.delete(key);
   }
 
+  /// Every log's items let go of at once (`cache.clearAll`, committed): what was held of any of them let go, as
+  /// `forgetStation` lets go of a station's (but what was let go for room, `log_use`, which `forgetChat` keeps too); no
+  /// log told, its readers told by the core (data.ts `clearAllKept`). `things`: `entry_thing` stands, nothing left for
+  /// `entry.things` to fill: read of it from now on.
+  clearedAll(things: boolean): void {
+    this.#saidRev++;
+    this.#saidFound.clear();
+    this.logPutsForgotten();
+    this.#logCache.clear();
+    this.#logIndices.clear();
+    this.#logSpans.clear();
+    this.#thingsRead.clear();
+    this.#unbrokenLow.clear();
+    this.#probing.clear();
+    this.#rewrites.clear();
+    this.#logGrown.clear();
+    this.#used = null;
+    if (things) this.#entryThingsReady = true;
+  }
+
   /// A log changed: `put` the numbers put in it, null for anything else.
   tellLog(table: string, station: string, id: string, put: number[] | null = null, attachmentsOnly = false): void {
     if (table === "entry" && !attachmentsOnly) {
@@ -1144,7 +1164,10 @@ export class LogsStore {
           written.push([n, value]);
           changed = true;
         }
-        // Batch multi-row INSERTs (200 rows * 4 params = 800 <= 999 SQLite parameter cap).
+        // Batch multi-row INSERTs (200 rows * 4 params = 800 <= 999 SQLite parameter cap). An item held as it is never
+        // gets here (`was === json` above), so one said again writes no row and runs no trigger, as Pion's guarded
+        // `store::sql_log_put` does a row at a time; a `WHERE NOT EXISTS` over a multi-row batch would read the table
+        // as it was before the batch and drop the last of A → B → A at one number.
         for (let i = 0; i < toWrite.length; i += 200) {
           const chunk = toWrite.slice(i, i + 200);
           const placeholders = chunk.map(() => "(?, ?, ?, ?)").join(", ");

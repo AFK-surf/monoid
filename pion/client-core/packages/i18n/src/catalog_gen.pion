@@ -27,6 +27,15 @@ pub fn branded_products() -> Array[BrandedProduct] {
 }
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
+  if key >= "station.move.why.unanswered" {
+    return catalog_entries_4(key)
+  }
+  if key >= "core-views.software.not_installed" {
+    return catalog_entries_3(key)
+  }
+  if key >= "core-misc.lock.pairDenied" {
+    return catalog_entries_2(key)
+  }
   match key {
     "android-misc.personal.forget" => Some(LangEntries::{ zh: CatalogEntry::Plain("是我做的，继续"), zh_tw: CatalogEntry::Plain("是我做的，繼續"), en: CatalogEntry::Plain("That was me, continue"), ja: CatalogEntry::Plain("自分の操作です。続行する"), ko: CatalogEntry::Plain("내가 한 작업입니다. 계속") })
     "android-misc.personal.replaced" => Some(LangEntries::{ zh: CatalogEntry::Plain("你的受信任设备被重新设置过"), zh_tw: CatalogEntry::Plain("你的受信任裝置被重新設定過"), en: CatalogEntry::Plain("Your trusted devices were set up again"), ja: CatalogEntry::Plain("信頼済みデバイスが再設定されました"), ko: CatalogEntry::Plain("신뢰할 수 있는 기기가 재설정되었습니다") })
@@ -944,6 +953,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.lock.out" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 于 {time} 将你移出了此 workspace 的安全模式。需要继续使用的话，请联系 {name} 或其他管理员重新添加"), zh_tw: CatalogEntry::Plain("{name} 於 {time} 將你移出了此 workspace 的安全模式。需要繼續使用的話，請聯絡 {name} 或其他管理員重新新增"), en: CatalogEntry::Plain("{name} took you out of this workspace's security mode on {time}. To keep using it, ask {name} or another admin to add you again"), ja: CatalogEntry::Plain("{time} に {name} によってこのワークスペースのセキュリティモードから削除されました。引き続き利用するには、{name} または他の管理者に再追加を依頼してください"), ko: CatalogEntry::Plain("{name} 님이 {time}에 회원님을 이 워크스페이스의 보안 모드에서 제외했습니다. 계속 사용하려면 {name} 님 또는 다른 관리자에게 다시 추가해 달라고 요청하세요") })
     "core-misc.lock.pairBadCode" => Some(LangEntries::{ zh: CatalogEntry::Plain("安全码是 6 位数字"), zh_tw: CatalogEntry::Plain("安全碼是 6 位數字"), en: CatalogEntry::Plain("The security code is 6 digits"), ja: CatalogEntry::Plain("セキュリティコードは 6 桁の数字です"), ko: CatalogEntry::Plain("보안 코드는 6자리 숫자입니다") })
     "core-misc.lock.pairConfirming" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在显示安全码的设备上完成身份验证"), zh_tw: CatalogEntry::Plain("請在顯示安全碼的裝置上完成身分驗證"), en: CatalogEntry::Plain("Confirm your identity on the device showing the code"), ja: CatalogEntry::Plain("セキュリティコードを表示しているデバイスで本人確認を完了してください"), ko: CatalogEntry::Plain("보안 코드를 표시한 기기에서 본인 확인을 완료하세요") })
-    _ => catalog_entries_2(key)
+    _ => None
   }
 }

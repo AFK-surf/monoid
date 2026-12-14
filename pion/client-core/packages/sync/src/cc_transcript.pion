@@ -620,7 +620,14 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
         k(Err(e))
       }
       StationGot::NotAnswered(why) => {
-        let e = terr("offline", why)
+        let msg = if why == "bad_station_response" {
+          i18n::tr(self.lang, "station.core.invalidReply")
+        } else if why == IDLE_TIMEOUT {
+          i18n::tr(self.lang, "core-logic.mesh.timed_out")
+        } else {
+          why
+        }
+        let e = terr("offline", msg)
         if !filter {
           self.transcript_failed(st, key, e, nothing)
         }
@@ -1215,8 +1222,26 @@ fn ClientCore::transcript_older_step(self : ClientCore, st : String, key : Strin
   let before = match self.transcripts.firsts.get(tkey) {
     Some(b) => b
     None => {
-      done(Ok(false))
-      return
+      // If `firsts` was cleared on unsubscribe/resubscribe or `history.older` raced ahead of
+      // `live_timeline_of`, initialize from the same contiguous tail start so `more` stays consistent.
+      match store::transcript_ends(self.db, st, key) {
+        None => {
+          done(Ok(false))
+          return
+        }
+        Some((min, max)) => {
+          let end = max + 1
+          let a = end - TRANSCRIPT_PAGE
+          let f = if a > min { a } else { min }
+          let items = store::transcript_range(self.db, st, key, f, end - 1)
+          let mut from = end
+          while from > f && items.get(from - 1).is_some() {
+            from -= 1
+          }
+          self.transcripts.firsts.set(tkey, from)
+          from
+        }
+      }
     }
   }
   if before == 0 {

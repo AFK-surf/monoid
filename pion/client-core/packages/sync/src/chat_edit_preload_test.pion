@@ -25,19 +25,19 @@ fn ep_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, probe : EpProbe)
         shell::AskResult::Err(e) => panic(e.message)
         shell::AskResult::Ok(v) => v
       }
-      if stmt == store::sql_md_size() || stmt == store::sql_md_put() || stmt == store::sql_md_drop() {
-        // A size lookup must be accounted for by the exact writes of this flush.
+      if stmt == store::sql_md_sizes() {
+        // The sizes of a flush's puts and what they replace, read at once and accounted for by its exact writes.
+        co_must(probe.phase == "seed flush" || probe.phase == "md_ahead_step", "unexpected size read")
+        let params = present::cj_arr(args, "params")
+        co_must(op == "sql.all" && params.length() == 2 && sql::col_text(params, 1) == CO_ST, "size parameters")
+        probe.writes.push("sizes " + sql::col_text(params, 0) + " " + base_codec::json_stringify(result))
+      } else if stmt == store::sql_md_put() || stmt == store::sql_md_drop() {
         co_must(probe.phase == "seed flush" || probe.phase == "md_ahead_step", "unexpected write path " + stmt)
         let params = present::cj_arr(args, "params")
         co_must(sql::col_text(params, 0) == CO_ST, "write station")
         let key = sql::col_text(params, 1)
-        if stmt == store::sql_md_size() {
-          co_must(op == "sql.all" && params.length() == 2, "size parameters")
-          probe.writes.push("size " + key + " " + base_codec::json_stringify(result))
-        } else {
-          co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(1)), "one row changed")
-          probe.writes.push(if stmt == store::sql_md_drop() { "drop " + key } else { "put " + key })
-        }
+        co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(1)), "one row changed")
+        probe.writes.push(if stmt == store::sql_md_drop() { "drop " + key } else { "put " + key })
       } else if op == "sql.all" && (stmt.contains("FROM md_kept") || stmt.contains("JOIN md_kept")) {
         let params = present::cj_arr(args, "params")
         co_must(sql::col_text(params, 0) == CO_ST, "station")
@@ -102,9 +102,10 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
   md.put_prepared(old[0], "[[\"p\",[[\"a\",[\"old\"],{\"href\":\"https://example.com/stale\"}]]]]", "t:7", 1000L)
   let seeded = ep_keys(["original", "shared", "draft", "changed", "erase", ""])
   seeded.push(old[0])
-  let expected : Array[String] = []
+  let seeded_json : Array[base_codec::Json] = []
+  for key in seeded { seeded_json.push(base_codec::json_str(key)) }
+  let expected : Array[String] = ["sizes " + base_codec::json_stringify(base_codec::json_arr(seeded_json)) + " []"]
   for key in seeded {
-    expected.push("size " + key + " []")
     expected.push("put " + key)
   }
   probe.phase = "seed flush"
@@ -126,8 +127,9 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
   let _ = core.md_ahead_step()
   let current = store::md_key(link)
   co_must(probe.writes == [
-    "size " + current + " []", "size " + old[0] + " [[60]]", "drop " + old[0], "put " + current,
-  ], "refresh sizes, old key removal and replacement")
+    "sizes " + base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(current), base_codec::json_str(old[0])])) + " [[\"" + old[0] + "\",60]]",
+    "drop " + old[0], "put " + current,
+  ], "refresh sizes in one read, old key removal and replacement")
   probe.phase = "recompute"
   let refreshed = co_chat(core, 7)
   co_must(!core.md_ahead_has_work() && base_codec::json_eq(present::cj_at(co_messages(refreshed)[0], "md"), views::parse_md_ast(link)), "refreshed tree")

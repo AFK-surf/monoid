@@ -216,6 +216,44 @@ test("ui.hang_summary: the screen's present jank, true GPU, late vsyncs and move
   }
 });
 
+test("ui.hang_summary: a sampled window a finger moved in is sent whatever it holds; sampled with no frame moved, or not a flag, is not", async () => {
+  const host = new FakeHost();
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, reports: true });
+  const bodies: unknown[] = [];
+  core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+  const ui = core.connect();
+  const quiet = { shown_s: 2, hangs: 0, stalls: 0, moved_over_8: 0, moved_laid_over_8: 0, panel: "/secret" };
+  const send = (id: number, attrs: Record<string, number | boolean | string>) =>
+    core.receive(ui, { kind: "call", id, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 2000, attrs: { ...quiet, ...attrs } } });
+  try {
+    send(1, { moved_frames: 120, moved_laid_frames: 0 }); // a quiet drag not sampled
+    send(2, { moved_frames: 0, moved_laid_frames: 0, sampled: true }); // sampled, no frame moved
+    send(3, { moved_frames: 120, sampled: false });
+    send(4, { moved_frames: 120, sampled: "true" }); // not a flag
+    send(5, { moved_frames: 120, moved_laid_frames: 0, sampled: true }); // a quiet sampled drag
+    send(6, { moved_frames: 0, moved_laid_frames: 30, sampled: true }); // laid frames alone moved
+    send(7, { stalls: 1, moved_frames: 120, moved_over_8: 3, moved_laid_over_8: 2, sampled: true }); // a bad sampled drag
+    await host.time.pass(EXPORT_MS + 50, 50);
+    const hangs = exportedSpans(bodies)
+      .filter((s) => s.name === "ui.hang_summary")
+      .map(attrsOf);
+    assert.deepEqual(
+      hangs.map((h) => [h["stillfail.sampled"], h["stillfail.moved_frames"], h["stillfail.moved_laid_frames"]]),
+      [
+        [true, 120, 0],
+        [true, 0, 30],
+        [true, 120, undefined],
+      ],
+      "only the sampled windows a finger moved in are sent",
+    );
+    assert.equal(hangs[0]!["stillfail.moved_over_8"], 0);
+    assert.equal(hangs[2]!["stillfail.stalls"], 1, "a bad sampled drag says what it held");
+    assert.equal(hangs[0]!["stillfail.panel"], undefined, "an unknown attr stripped");
+  } finally {
+    await core.close();
+  }
+});
+
 test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for bar.switch, and thresholds for ui.hang_summary", async () => {
   // Reject unknown metric kind.
   assert.throws(() => parseCall("client.metric", { kind: "unknown", duration_ms: 10 }));
@@ -316,6 +354,7 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           screens: 2,
           os_major: 15,
           low_power: false,
+          thermal_status: 2,
           gpu_stage_frames: 12,
           gpu_stage_every: 16,
           gpu_main_ms: 60.5,
@@ -437,8 +476,8 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.equal(hang0["stillfail.worst_paint_ms"], 1.05);
     // where the presenting queue's time went (Apple's stages) and what the host says of the system, allowed
     assert.deepEqual(
-      ["stage_frames", "queue_over", "queue_max_ms", "ring_over", "ring_max_ms", "drawable_over", "drawable_max_ms", "encode_over", "encode_max_ms", "job_over", "job_max_ms", "link_ms_min", "link_ms_max", "fallback_link", "windows", "screens", "os_major", "low_power"].map((k) => hang0[`stillfail.${k}`]),
-      [1180, 1, 9.5, 0, 0.4, 31, 15.25, 0, 2.1, 33, 17.8, 8.33, 16.67, 0, 1, 2, 15, false],
+      ["stage_frames", "queue_over", "queue_max_ms", "ring_over", "ring_max_ms", "drawable_over", "drawable_max_ms", "encode_over", "encode_max_ms", "job_over", "job_max_ms", "link_ms_min", "link_ms_max", "fallback_link", "windows", "screens", "os_major", "low_power", "thermal_status"].map((k) => hang0[`stillfail.${k}`]),
+      [1180, 1, 9.5, 0, 0.4, 31, 15.25, 0, 2.1, 33, 17.8, 8.33, 16.67, 0, 1, 2, 15, false, 2],
     );
     // where Android's GPU time went by render pass (sums over the frames timed) and what its worst frame went on, allowed
     assert.deepEqual(

@@ -353,6 +353,9 @@ class PlanPionUiTest(unittest.TestCase):
         for p in (
             "pion/app/scripts/prune_pion_git_cache.py",
             "pion/app/scripts/test_prune_pion_git_cache.py",
+            "pion/app/scripts/check-shell-syntax.py",
+            "pion/app/scripts/test_check_shell_syntax.py",
+            "pion/app/scripts/ci-upgrade-preflight.sh",
         ):
             self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS}, msg=p)
 
@@ -802,8 +805,10 @@ class JobInputsTest(unittest.TestCase):
     def test_main_inputs_of_node_and_windows(self) -> None:
         for p in (".node-version", ".github/actions/node/action.yml", "scripts/native.ts"):
             res = plan_paths([p], main=True)
-            for k in ("ui_suites", "host", "host_win", "client_core_test", "client_core_contract"):
+            for k in ("ui_suites", "host", "client_core_test", "client_core_contract"):
                 self.assertTrue(res[k], msg=f"{p} {k}")
+            # (neither Windows host job sets Node up or reads native.ts)
+            self.assertFalse(res["host_win"], msg=p)
         res = plan_paths([".github/ensure-win-unzip.sh"], main=True)
         self.assertTrue(res["host_win"])
         self.assertFalse(res["ui_suites"])
@@ -967,10 +972,10 @@ class MainPlanTest(unittest.TestCase):
         # (what no rule maps runs the jobs whose checkout holds it: a file at the root every job's; one none holds, none)
         out, why = plan_main(["package.json"], self.sparse, ok)
         self.assertEqual(out, {k: True for k in ALL_KEYS})
-        # (scripts/ is whole in the web, host and contract jobs' checkouts, its files beside with-timeout.sh in the core's
-        # and beside native.ts in pion-ui-check's)
+        # (scripts/ is whole in the web, Linux host and contract jobs' checkouts, its files beside with-timeout.sh in the
+        # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
         out, _ = plan_main(["scripts/release.sh"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract"})
+        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_suites", "host", "client_core_test", "client_core_contract"})
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: the contract's station/src/*)

@@ -50,6 +50,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
           SqlResult::Err(e) => return SqlResult::Err(e)
           SqlResult::Ok(_) => {
             self.db.soon_open = true
+            self.db.soon_batches += 1L
             self.db.arm_soon_timer(schedule, self.soon_deadline_ms, true)
           }
         }
@@ -221,6 +222,7 @@ pub fn Burst::in_soon_tx[T](
         } else if !was_soon_open {
           self.db.stop_soon_timer()
           self.db.soon_open = false
+          self.db.soon_before_commit.clear()
           let _ = self.db.exec_now("ROLLBACK")
         }
       }

@@ -212,6 +212,13 @@ fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, re
   if recheck { fields.push(("recheck",base_codec::json_bool(true))) }
   if restricted != "" { fields.push(("restricted",base_codec::json_str(restricted))) }
   let req = base_codec::json_obj(fields)
+  if self.is_pool_borrowed(share) {
+    match self.pool_link_of(host, id=share) {
+      Some((host_ws, as_ws)) => self.ask(host,Some(host_ws),self.pool_decorate_request(req, as_ws),Status(host,reply))
+      None => { let _ = reply.send(Err("no trusted account pool for " + share)) }
+    }
+    return
+  }
   match self.ask_in(w,share) {
     Some(ws) => self.ask(host,Some(ws),req,Status(host,reply))
     None => { let _ = reply.send(Err("no workspace of this station's is its host's too: " + share)) }

@@ -357,6 +357,34 @@ fn Sharing::borrow_lend(
   // allowance's reset, the first such of this station's, its home one first: index.ts `ask(host, null, …)`)
   let serves = json_strings(jget(jget(p,"share"),"workspaces"))
   let ws_ok = ws == "" || station_common::str_array_contains(serves, ws)
+  if self.is_pool_borrowed(share) {
+    if !ws_ok { to.tell(Err(self.not_lent_for(w,id))); return }
+    match self.pool_link_of(host, id=share, as_ws=ws) {
+      Some((host_ws, pick_as)) => {
+        let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share)),
+          ("caps", MODEL_POLICY_CAPS), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
+        if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
+        let request = self.pool_decorate_request(base_codec::json_obj(fields), pick_as)
+        self.ask(host,Some(host_ws),request,LendUp(id,host,share,self.gens.get(share).unwrap_or(0),rejected != "",to))
+        return
+      }
+      None => {
+        if !self.rosters.known {
+          let now = sh_now(w)
+          match self.try_kept_lend(w,p,id,share,rejected != "",now,if waited { "rosters not received in time" } else { "host not in rosters yet" }) {
+            Some(ans) => { to.tell(ans); return }
+            None => ()
+          }
+          if !waited {
+            self.lending.borrow_waiting.push(PendingBorrowLend::{id,ws,rejected,to,deadline:now + ROSTER_WAIT_MS})
+            return
+          }
+        }
+        to.tell(Err(self.not_lent_for(w,id)))
+        return
+      }
+    }
+  }
   let theirs = self.rosters.of.get(host).unwrap_or([])
   let at = lend_workspace(ws,self.rosters,serves,theirs)
   if at == "" {

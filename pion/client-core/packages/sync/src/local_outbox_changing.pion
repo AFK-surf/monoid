@@ -243,7 +243,7 @@ pub fn LocalOutbox::settle_rows_changed(
               can_drop = false
             } else {
               let listed = match ov.resolved_thread {
-                Some(th) => match store::get_chat_by_thread(self.db, st, th) {
+                Some(th) => match store::get_chat_id_by_thread(self.db, st, th) {
                   sql::SqlResult::Ok(Some(_)) => true
                   _ => false
                 }

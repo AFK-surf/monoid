@@ -159,8 +159,11 @@ fn slack_hydrate_message_files(
 /// Handles a Slack Socket Mode `events_api` envelope on a per-thread-ordered worker:
 /// - `agent_session_stopped`: parses and gates ACK on stop outcome.
 /// - `app_mention` / `message` (including `file_share`, `thread_broadcast`, `bot_message` from other apps, and DM `channel_type == "im"`):
-///   hydrates `check_file_info` files via `files.info`, delivers to `inbound`, and ACKs only if `inbound.send` succeeded.
-/// - `message_changed`: extracts full `slack_message_text` (including table blocks), delivers `slack-edit`, and ACKs only if `inbound.send` succeeded.
+///   hydrates `check_file_info` files via `files.info`, delivers to `inbound`, and ACKs only once the sessions actor (or the
+///   station it went to) took it (`inbound_taken`, its author's name asked within the same deadline): unanswered, Slack
+///   gives it again.
+/// - `message_changed`: extracts full `slack_message_text` (including table blocks), delivers `slack-edit`, and ACKs
+///   only once the sessions actor took it (`inbound_taken`).
 fn slack_handle_events_api(
   w : World,
   stop : host_runtime::CancelToken,
@@ -220,7 +223,7 @@ fn slack_handle_events_api(
         quoted: "",
         from_bot: false,
       }
-      delivered_ok = inbound.send(move edit)
+      delivered_ok = inbound_taken(inbound, edit, stop)
     }
   } else {
     match classify_slack_talk_event(cfg, team_id, bot_uid, bot_id, payload, ev) {
@@ -254,9 +257,10 @@ fn slack_handle_events_api(
           ev_item
         }
         // (its author's name learned here, on the connect's thread, for the sessions actor to read: people_names.pion)
+        let asked_at = clock_monotonic_us()
         slack_learn_person(w, stop, people, base, cfg.slack_bot_token, cfg.id, final_ev.author)
         if host_runtime::cancelled(stop) { return }
-        delivered_ok = inbound.send(move final_ev)
+        delivered_ok = inbound_taken(inbound, final_ev, stop, wait_ms=inbound_taken_left(asked_at))
       }
       None => ()
     }

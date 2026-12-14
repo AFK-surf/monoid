@@ -94,6 +94,8 @@ export type Platform = {
   runnable(command: string, args: string[], env: NodeJS.ProcessEnv): { file: string; args: string[]; windowsVerbatimArguments?: true };
   /// `runnable` off the station's thread (on Windows, PATH looked in and a shim read).
   runnableSoon(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ file: string; args: string[]; windowsVerbatimArguments?: true }>;
+  /// Command and arguments that print a file's contents to stdout (used by Codex's command-backed bearer auth).
+  readFileCommand(path: string): { command: string; args: string[] };
   /// The shell jobs, device commands and the vault's runs go under (/bin/sh; Git for Windows' sh, found by `env`: an
   /// error that says how to get it where there is none). On Windows it looks on disk on the station's thread: only for
   /// what runs before the station serves (`makeCommand`); what runs after asks `posixShellSoon`

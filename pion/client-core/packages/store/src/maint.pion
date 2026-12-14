@@ -322,7 +322,12 @@ pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -
     db.indexes_later.remove(name)
     return MaintStepped::More(false)
   }
-  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec_index(stmt) }), fn(_ : Unit) -> Bool { false })
+  let s = maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+      replace_chat_index_with(d, fn(q : String) -> sql::SqlResult[Unit] { d.exec_index(q) }, name, stmt)
+    }),
+    fn(_ : Unit) -> Bool { false },
+  )
   match s {
     MaintStepped::More(_) => chat_index_built(db, name)
     _ => ()
@@ -653,6 +658,51 @@ pub fn maint_vacuum(db : sql::Sql, b : Option[sql::Budget]) -> MaintStepped {
   }
 }
 
+/// Whether a database is worth rewriting after chats were let go of (schema.ts `vacuumAgainWorth`): its free pages
+/// `MAINT_VACUUM_FREE_BYTES` and `MAINT_VACUUM_AGAIN_OF` times those it uses, and what it uses
+/// `MAINT_VACUUM_AGAIN_WEB_MOST` bytes at most on the web (`web`), `MAINT_VACUUM_AGAIN_MOST` natively. Again where it is kept compact
+/// (`room_rewritten`); a first time too (`first`: every chat let go of at once).
+pub fn vacuum_again_worth(db : sql::Sql, web : Bool, first : Bool = false) -> Bool {
+  if !first && !room_rewritten(db) {
+    return false
+  }
+  let free = room_one(db, "PRAGMA freelist_count")
+  vacuum_again_worth_of(free, room_one(db, "PRAGMA page_size"), room_one(db, "PRAGMA page_count") - free, web)
+}
+
+/// `vacuum_again_worth` of a database's pages (schema.ts `vacuumAgainWorthOf`): `free` free, `used` in use, of `page`
+/// bytes each; what it uses `MAINT_VACUUM_AGAIN_WEB_MOST` bytes at most on the web, `MAINT_VACUUM_AGAIN_MOST` natively
+/// (each copies it in memory).
+pub fn vacuum_again_worth_of(free : Int64, page : Int64, used : Int64, web : Bool) -> Bool {
+  let most = if web { MAINT_VACUUM_AGAIN_WEB_MOST } else { MAINT_VACUUM_AGAIN_MOST }
+  free * page >= MAINT_VACUUM_FREE_BYTES && free >= MAINT_VACUUM_AGAIN_OF * used && used * page <= most
+}
+
+/// The database rewritten after chats were let go of where most of it is free (account.ts `roomAgainTask`, `whole`):
+/// again where it keeps its free pages at its end, a first time too (`first`: every chat let go of, its free pages kept
+/// at its end from then on). Interrupted once, let go of (`Refused`), so `room.trim`, which waits on it, gives the room
+/// back instead.
+pub fn maint_vacuum_again(db : sql::Sql, b : Option[sql::Budget], web : Bool, first : Bool = false) -> MaintStepped {
+  if db.is_read_only() || !vacuum_again_worth(db, web, first=first) {
+    return MaintStepped::More(false)
+  }
+  if !room_rewritten(db) {
+    match db.exec("PRAGMA auto_vacuum = INCREMENTAL") {
+      sql::SqlResult::Err(e) => return maint_failed(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  match maint_alone(db, b, "VACUUM") {
+    sql::Within::Done(_) => {
+      maint_checkpoint(db)
+      MaintStepped::More(false)
+    }
+    sql::Within::Out(_) => MaintStepped::Refused("preempted")
+    sql::Within::Refused(why) => MaintStepped::Refused(why)
+    sql::Within::Failed(e) => maint_failed(e)
+  }
+}
+
 /// One step of cutting off the free pages at the file's end, `pages` of them, the log truncated once none is left
 /// (schema.ts `trimRoomStep`).
 pub fn maint_trim(db : sql::Sql, b : Option[sql::Budget], pages : Int) -> MaintStepped {
@@ -719,4 +769,61 @@ pub fn maint_slack_bot(db : sql::Sql, b : Option[sql::Budget], read : (Int, base
     sql::Within::Refused(why) => (MaintStepped::Refused(why), None)
     sql::Within::Failed(e) => (maint_failed(e), None)
   }
+}
+
+/// Whether any legacy inline `session.detail` rows remain to be moved into `session_detail`.
+pub fn maint_session_detail_pending(db : sql::Sql) -> Bool {
+  if db.is_read_only() || !has_session_detail(db) {
+    return false
+  }
+  match db.all("SELECT 1 FROM session WHERE station >= '' AND detail IS NOT NULL LIMIT 1") {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+fn session_detail_migrate_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  let limit = if n < 1 { 1 } else { n }
+  let rows = match db.all(
+    "SELECT station, key, detail FROM session WHERE station >= '' AND detail IS NOT NULL ORDER BY station, key LIMIT ?",
+    params=[base_codec::json_int(limit)],
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  if rows.length() == 0 {
+    return sql::SqlResult::Ok(false)
+  }
+  for r in rows {
+    let st = sql::col_text(r, 0)
+    let key = sql::col_text(r, 1)
+    let detail = sql::col_text(r, 2)
+    match db.run(
+      "INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)",
+      params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(detail)],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match db.run(
+      "UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL",
+      params=[base_codec::json_str(st), base_codec::json_str(key)],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(rows.length() >= limit)
+}
+
+/// One paginated, budgeted step moving legacy inline `session.detail` rows into `session_detail`
+/// without blocking cold open (v13 fast-open invariant).
+pub fn maint_session_detail_migrate(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  if db.is_read_only() || !has_session_detail(db) {
+    return MaintStepped::More(false)
+  }
+  maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { session_detail_migrate_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
+  )
 }

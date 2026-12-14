@@ -1737,7 +1737,7 @@ test("Sub-suite 9: an agent in brief and the words it reads a call with TS vs Pi
       const agyColdAfterHour = rng.next() < 0.5;
       const [cold, coldIn] = briefTs.cacheCold(agents, now, station, threshold, agyColdAfterHour);
       const got = await rpc.call("brief.card", { agent, live, stations: stationsObj, lang, agents, now, station, agyColdAfterHour, ...(threshold !== undefined ? { threshold } : {}) });
-      assertExact(briefTs.card(structuredClone(agent), structuredClone(live), stations), got.card, `card ${lang} #${i}`);
+      assertExact(briefTs.card(structuredClone(agent), structuredClone(live), stations, now), got.card, `card ${lang} #${i}`);
       assertExact(briefTs.latestOf(agent, live, stations), got.latest, `latestOf ${lang} #${i}`);
       assertExact(briefTs.usageNow(agent.session, live), got.usage, `usageNow ${lang} #${i}`);
       assertExact(cold, got.cold, `cacheCold ${lang} #${i}`);
@@ -1775,9 +1775,9 @@ test("Sub-suite 10: agentCard topic of a chat's row agent TS vs Pion ClientCore 
       const row = { id: "k-card", session: "k-card", thread: null, agents: [{ ...fuzzAgent(rng).session, key: "k-other", runtime: "codex" }, raw], ...(rng.next() < 0.5 ? { connect: "c-slack-1" } : {}) };
       const withConnect = typeof row.connect === "string" ? { ...raw, connect: row.connect } : raw;
       const offsetMin = rng.pick([480, 0, -300]);
-      const session = presentTs.session(structuredClone(withConnect));
+      const session = presentTs.session(structuredClone(withConnect), now);
       const tsAgent = { status: presentTs.shownStatus(session), session, turns: [], jobs: [], attention: modelsTs.attention(ov, session, now) };
-      const card = briefTs.card(tsAgent, null, new Map([["st", "studio"]]));
+      const card = briefTs.card(tsAgent, null, new Map([["st", "studio"]]), now);
       const shown = conform("AgentCardView", presentTs.decorate({ topic: "agentCard", station: "ws/st", key: "k-card" }, card, { now, offsetMin }));
       assert.ok("ok" in shown, `TS AgentCardView ${shown.error}`);
       const pi = await rpc.call("core.agentCard", { view, overview: ov, row, key: "k-card", lang, now, offsetMin });
@@ -1788,6 +1788,35 @@ test("Sub-suite 10: agentCard topic of a chat's row agent TS vs Pion ClientCore 
   }
   setCurrent("zh");
   counts.suite10AgentCard = n;
+});
+
+test("parity L3: compaction 3h sliding window matches between TS and Pion on brief.card and session.topic", async () => {
+  const briefTs = await import("../../../client/core-ts/src/views/brief.ts");
+  const HOUR = 3_600_000;
+  const MIN = 60_000;
+  const now = 1_797_100_000_000;
+  const live = { usage: { modelCalls: 12, inputTokens: 200_000, cachedTokens: 150_000, outputTokens: 8_000, contextTokens: 120_000, contextWindow: 200_000, cost: 1.5, unpricedCalls: 0 } };
+  const cases = [
+    { name: "3 in 3h -> amber", compactions: 3, compactionTimes: [now - 120 * MIN, now - 60 * MIN, now - 15 * MIN] },
+    { name: "5 in 3h -> red", compactions: 5, compactionTimes: [now - 150 * MIN, now - 120 * MIN, now - 90 * MIN, now - 45 * MIN, now - 10 * MIN] },
+    { name: "3 old (>3h) -> normal", compactions: 3, compactionTimes: [now - 8 * HOUR, now - 6 * HOUR, now - 4 * HOUR] },
+  ];
+  for (const lang of ["zh", "en"]) {
+    setCurrent(lang);
+    for (const tc of cases) {
+      const raw = { key: "k-cmp", connect: "ember", scope: "thread", runtime: "agy", profile: "ag", model: "gemini-4-neon", workspace: "/w", running: false, process: "warm", pending: 0, createdAt: now - 10 * HOUR, lastActiveAt: now - 5 * MIN, compactions: tc.compactions, compactionTimes: tc.compactionTimes };
+      const tsSess = presentTs.session(structuredClone(raw), now);
+      const tsCard = briefTs.card({ status: presentTs.shownStatus(tsSess), session: tsSess, turns: [], jobs: [], attention: [] }, structuredClone(live), new Map(), now);
+      const gotCard = await rpc.call("brief.card", { agent: { status: presentTs.shownStatus(tsSess), session: tsSess, turns: [], jobs: [], attention: [] }, live, stations: {}, lang, agents: [], now, station: false, agyColdAfterHour: false });
+      assertExact(tsCard, gotCard.card, `compaction brief.card ${lang} ${tc.name}`);
+      const detail = { session: raw, turns: [], jobs: [], threads: [] };
+      const tsDetail = conform("SessionDetail", presentTs.decorate({ topic: "session", station: "ws/st", key: "k-cmp" }, structuredClone(detail), { now, offsetMin: 480 }));
+      assert.ok("ok" in tsDetail, `TS SessionDetail ${tsDetail.error}`);
+      const gotDetail = await rpc.call("session.topic", { detail, now, offsetMin: 480, lang });
+      assertSame(tsDetail.ok, gotDetail, `compaction session.topic ${lang} ${tc.name}`);
+    }
+  }
+  setCurrent("zh");
 });
 
 // ---------------------------------------------------------------------------
@@ -2244,8 +2273,8 @@ test("Sub-suite 12: live steps, the history topic, an agent card with its detail
       const raw = { ...agent.session, key: "k1", runtime: "claude", profile: ov?.profiles?.[0]?.id ?? "p0" };
       const turns = agent.turns ?? [];
       const jobs = agent.jobs ?? [];
-      const tsSession = presentTs.session(structuredClone(raw));
-      const card = briefTs.card({ status: presentTs.shownStatus(tsSession), session: tsSession, turns, jobs, attention: modelsTs.attention(ov, tsSession, now) }, structuredClone(live), new Map(Object.entries(stationsObj)));
+      const tsSession = presentTs.session(structuredClone(raw), now);
+      const card = briefTs.card({ status: presentTs.shownStatus(tsSession), session: tsSession, turns, jobs, attention: modelsTs.attention(ov, tsSession, now) }, structuredClone(live), new Map(Object.entries(stationsObj)), now);
       const cardShown = conform("AgentCardView", presentTs.decorate({ topic: "agentCard", station: "ws/st", key: "k1" }, card, { now, offsetMin: c.offsetMin }));
       assert.ok("ok" in cardShown, `TS AgentCardView ${cardShown.error}`);
       assertSame(cardShown.ok, await rpc.call("card.live", { overview: ov, session: raw, turns, jobs, live, stations: stationsObj, now, offsetMin: c.offsetMin, lang }), `agentCard live ${lang} #${i}`);
@@ -3087,7 +3116,7 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
   }
   for (let i = 0; i < per * 2; i++) {
     const attrs = rng.next() < 0.1 ? rng.pick([null, "x", [1]]) : {};
-    if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) for (let k = rng.int(0, 6); k > 0; k--) attrs[rng.pick(["from", "to", "cut", "hangs", "stalls", "path", "session", "bytes", "waited", "text", "core_kind", "core_decode_ms", "worst_frame_ms", "worst_tree_ms", "worst_msgs_ms", "worst_paint_ms", "moved_frames", "late_vsync", "late_vsync_max_ms", "present_jank", "active_low_hz", "true_gpu_over_8", "true_gpu_max_ms", "top_hz", "drawable_over", "job_max_ms", "link_ms_max", "screens", "os_major", "low_power", "gpu_main_ms", "gpu_stage_total_max_ms", "gpu_glass_mpx", "worst_note", "worst_cpu_ms"])] = rng.pick([true, false, 3, 2.5, -1, "short", "😀".repeat(70), "x".repeat(80), null, { a: 1 }, [1]]);
+    if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) for (let k = rng.int(0, 6); k > 0; k--) attrs[rng.pick(["from", "to", "cut", "hangs", "stalls", "path", "session", "bytes", "waited", "text", "core_kind", "core_decode_ms", "worst_frame_ms", "worst_tree_ms", "worst_msgs_ms", "worst_paint_ms", "moved_frames", "late_vsync", "late_vsync_max_ms", "present_jank", "active_low_hz", "true_gpu_over_8", "true_gpu_max_ms", "top_hz", "drawable_over", "job_max_ms", "link_ms_max", "screens", "os_major", "low_power", "thermal_status", "gpu_main_ms", "gpu_stage_total_max_ms", "gpu_glass_mpx", "worst_note", "worst_cpu_ms", "sampled"])] = rng.pick([true, false, 3, 2.5, -1, "short", "😀".repeat(70), "x".repeat(80), null, { a: 1 }, [1]]);
     const call = callsTs.parseCall("client.metric", { kind: "bar_switch", attrs });
     assertExact(call.attrs, await rpc.call("client.metricAttrs", { attrs }), `metric attrs ${JSON.stringify(attrs)}`);
     n.reports++;

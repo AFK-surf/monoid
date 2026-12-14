@@ -203,3 +203,23 @@ test("a local replacement never ages into an offer and its restore has no shortc
   await t.read(u, 1);
   assert.equal(u.value.offered, 1);
 });
+
+test("one waiting on conditions of its own before it updates itself is not offered, nor its auto-update, but for its age", async () => {
+  const { t, u } = await rig();
+  const items = () => u.value.items.map((i: J) => [i.station, i.state, i.canAuto, i.stale]);
+  // (`software.update` with `wait`: `auto` off till its conditions hold, then put back by the station itself)
+  t.set(overview("ws/a"), overviewWith(own({ autoWhen: ["until 2026-12-14T08:20:00Z"] })));
+  await t.read(u, 1);
+  assert.deepEqual(u.value.items, []);
+  assert.equal(u.value.offered, 0);
+  assert.equal(u.value.labelText, "");
+  // (none it waits on: off as any other, offered and its auto-update with it)
+  t.set(overview("ws/a"), overviewWith(own({ autoWhen: [] })));
+  await t.read(u, 1);
+  assert.deepEqual(items(), [["ws/a", "offered", true, undefined]]);
+  // (stale while it waits: listed for its age, nothing turned on that would drop what it waits on)
+  t.set(overview("ws/a"), { ...overviewWith(own({ autoWhen: ["until 2026-12-14T08:20:00Z"] })), builtAt: t.host.nowMs() - STALE_BUILD_MS - 1000 });
+  await t.read(u, 1);
+  assert.deepEqual(items(), [["ws/a", "offered", false, true]]);
+  assert.equal(u.value.offered, 1);
+});

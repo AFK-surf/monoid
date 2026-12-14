@@ -333,6 +333,9 @@ fn select_profile_with_config(
   // (a session moved off its account: only to one with room for it, the sessions there counted, `pool.ts` `roomToMove`
   // as accounts.ts `runOn`, `spend` and `takeAcross` ask it; none has: none, and it waits for its own refill)
   moving~ : Bool = false,
+  // (a new chat's admission: the sessions given messages here but not yet started, by profile
+  // (connect_account_sched.pion `connect_pending_starts`), counted with those under way)
+  pending_active~ : Option[Map[String, Int]] = None,
 ) -> Result[station_drivers::Profile, String] {
   if runtime == "acp" && listed.length() != 1 { return Err("Choose one ACP profile by ID or unique name") }
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
@@ -353,6 +356,10 @@ fn select_profile_with_config(
   let scopes : Map[String, String] = Map::new()
   let circuits : Map[String, AccountCircuit] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
+  match pending_active {
+    Some(more) => { for id in more.keys() { active.set(id, active.get(id).unwrap_or(0) + more[id]) } }
+    None => ()
+  }
   // Use one view of config and of the share's slots for the entire pick, as account_loads does.
   // Reading them again for each candidate can mix different caps, loads and workspaces.
   let slots = owner.borrow.slots_snapshot()
@@ -828,13 +835,13 @@ fn switch_unsupported_with(
 ) -> Bool {
   match switch_unsupported_target(w_opt, db, owner, key, run.profile, run.tried, now_ms) {
     None => false
-    Some((_from_label, _next_label, next)) => {
+    Some((from_label, _next_label, next)) => {
       let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms) {
         Some(pair) => pair
         None => return false
       }
       let launch = failover_launch(updated, run, run.tried, on_start)
-      begin_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..launch, unsupported: true }, now_ms)
+      begin_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..launch, unsupported_from: Some(from_label) }, now_ms)
     }
   }
 }

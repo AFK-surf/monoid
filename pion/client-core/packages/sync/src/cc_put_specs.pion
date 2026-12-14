@@ -221,7 +221,7 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
     "diagnostics.setLogs" => put_root("diagnostics", params, [("logs", "b")], true)
     "autoChats.save" => put_root("autoChats", params, [("enabled", "b")], true)
     "archiving.save" => put_root("archiving", params, [("days", "n"), ("slackDays", "n"), ("reviewed", "b")], true)
-    "context.setAfresh" => put_root("context", params, [("afreshWhenCold", "b"), ("afreshAbove", "n"), ("agyColdAfterHour", "b")], false)
+    "context.setAfresh" => put_root("context", params, [("afreshWhenCold", "b"), ("afreshAbove", "n"), ("agyColdAfterHour", "b"), ("afreshAfterCompactions", "n")], false)
     "network.setCongestion" => put_root("network", params, [("congestion", "s")], true)
     "runtime.setEnabled" =>
     match (present::cj_text(params, "runtime"), present::cj_get(params, "enabled")) {

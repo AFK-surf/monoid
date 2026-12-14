@@ -78,7 +78,7 @@ test "a chat keeps its preview requests across a workspace close but never acros
   window_shell_begin(1)
   let chat = Page::Chat(chat_ref("ws/st", "session"))
   window_shell_inherit(2, chat)
-  windows_here_show.set(2, chat)
+  windows_here_set(2, chat)
   shell_use(2)
   let read : Array[Int] = []
   let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
@@ -112,7 +112,7 @@ test "a chat keeps its preview requests across a workspace close but never acros
   let leave = enter()
   if display_in.v != 0 || read != [12, 30] { panic("late answer went to a reused window") }
   leave()
-  windows_here_show.remove(2)
+  windows_here_remove(2)
   window_shells_reset()
 }
 

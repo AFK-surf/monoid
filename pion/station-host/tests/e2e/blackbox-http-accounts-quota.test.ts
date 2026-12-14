@@ -1431,8 +1431,17 @@ const handed = laneC(async () => {
       assert.ok(sent.status < 300, sent.text);
       const entries = async () => ((await ask("GET", `/threads/${thread}/entries`)).json?.entries ?? []) as any[];
       await given("the chat answered", async () => (await entries()).some((e) => String(e.text ?? "").startsWith("a-reply-")), async () => `${JSON.stringify((await entries()).map((e) => e.text))}; ${station.err()}`);
+      // Its reply is posted before its turn ends: what asks the session idle (a compaction) waits for the turn ended
+      // and the session no longer running, written after the turn was let go.
+      const key = made.json.key as string;
+      const shown = () => ask("GET", `/sessions/${encodeURIComponent(key)}`);
+      await given("the turn finished", async () => {
+        const r = await shown();
+        const d = r.json;
+        return r.status === 200 && d?.session?.running === false && Array.isArray(d?.turns) && d.turns.length > 0 && d.turns.every((t: any) => t.endedAt != null);
+      }, async () => `${(await shown()).text}; ${station.err()}`);
       assert.equal(given_().length, before + 1, `one process started: ${JSON.stringify(given_())}`);
-      return { key: made.json.key as string, token: given_().at(-1), said: (await entries()).map((e) => String(e.text ?? "")) };
+      return { key, token: given_().at(-1), said: (await entries()).map((e) => String(e.text ?? "")) };
     };
 
     // ① Run out: renewed once before the process starts, the new token handed to it and kept in its file.

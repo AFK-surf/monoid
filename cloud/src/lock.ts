@@ -44,6 +44,8 @@ export function extendLock(kept: LockEntry[], incoming: LockEntry[], now: number
   let lastKind = last?.kind ?? null;
   let restart = false;
   const adding: { e: LockEntry; hash: string }[] = [];
+  // `adding`'s hashes by seq (each seq once, as `adding` only grows by the next): a replay is looked up, not walked.
+  const addingBySeq = new Map<number, string>();
   for (const e of incoming) {
     const hash = entryHash(e);
     if (e.kind === "genesis" && e.seq === 0 && e.prev === null) {
@@ -53,12 +55,14 @@ export function extendLock(kept: LockEntry[], incoming: LockEntry[], now: number
       if (head && (lastKind !== "disable" || adding.length > 0)) refuse(409, "lock_exists");
       restart = true;
       adding.length = 0;
+      addingBySeq.clear();
     } else if (head && e.seq <= head.seq) {
-      const had = adding.find((a) => a.e.seq === e.seq)?.hash ?? (restart ? undefined : kept[e.seq] && entryHash(kept[e.seq]!));
+      const had = addingBySeq.get(e.seq) ?? (restart ? undefined : kept[e.seq] && entryHash(kept[e.seq]!));
       if (had !== hash) refuse(409, "lock_fork");
       continue;
     } else if (!head || e.seq !== head.seq + 1 || e.prev !== head.hash) refuse(409, "lock_does_not_follow");
     adding.push({ e, hash });
+    addingBySeq.set(e.seq, hash);
     head = { seq: e.seq, hash, genesis: e.seq === 0 ? hash : head!.genesis };
     lastKind = e.kind;
   }

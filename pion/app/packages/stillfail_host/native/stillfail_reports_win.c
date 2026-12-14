@@ -197,8 +197,9 @@ static const char *sf_rjson_read_str(const char *p, char *out, size_t cap) {
   return end;
 }
 
-static void sf_win_parse_reports_json(const char *text, int *reporting) {
+static void sf_win_parse_reports_json(const char *text, int *reporting, int *comma_look) {
   if (reporting) *reporting = 1;
+  if (comma_look) *comma_look = 0;
   if (!text) return;
   const char *p = sf_rjson_ws(text);
   if (*p != '{') return;
@@ -217,6 +218,11 @@ static void sf_win_parse_reports_json(const char *text, int *reporting) {
       } else if (strncmp(p, "false", 5) == 0 && (p[5] == '\0' || p[5] == ',' || p[5] == '}' || sf_is_ws(p[5]))) {
         if (reporting) *reporting = 0;
       }
+    } else if (strcmp(key, "commaLook") == 0) {
+      // (Comma's look as the prefs last said it, kept so the next run's first frame is made in it)
+      if (strncmp(p, "true", 4) == 0 && (p[4] == '\0' || p[4] == ',' || p[4] == '}' || sf_is_ws(p[4]))) {
+        if (comma_look) *comma_look = 1;
+      }
     }
     p = sf_rjson_skip_val(p);
     if (!p) return;
@@ -226,7 +232,8 @@ static void sf_win_parse_reports_json(const char *text, int *reporting) {
   }
 }
 
-static const char *sf_win_format_reports_json(int reporting) {
+static const char *sf_win_format_reports_json(int reporting, int comma_look) {
+  if (comma_look) return reporting ? "{\"reporting\":true,\"commaLook\":true}" : "{\"reporting\":false,\"commaLook\":true}";
   return reporting ? "{\"reporting\":true}" : "{\"reporting\":false}";
 }
 
@@ -1347,6 +1354,7 @@ const wchar_t *mb_win_app_name(void);
 static SRWLOCK sf_state_lock = SRWLOCK_INIT;
 static int sf_state_loaded = 0;
 static volatile LONG sf_reporting_on = 1;
+static volatile LONG sf_comma_look_on = 0;
 
 static volatile LONG sf_monitor_installed = 0;
 static volatile LONG sf_in_crash = 0;
@@ -1398,6 +1406,7 @@ static void sf_win_state_load_locked(void) {
   if (sf_state_loaded) return;
   sf_state_loaded = 1;
   sf_reporting_on = 1;
+  sf_comma_look_on = 0;
   WCHAR *dir = sf_win_reports_dir();
   if (!dir) return;
   size_t pn = wcslen(dir) + 16;
@@ -1418,9 +1427,10 @@ static void sf_win_state_load_locked(void) {
       DWORD got = 0;
       if (ReadFile(f, buf, (DWORD)sz.QuadPart, &got, NULL)) {
         buf[got] = '\0';
-        int rep = 1;
-        sf_win_parse_reports_json(buf, &rep);
+        int rep = 1, comma = 0;
+        sf_win_parse_reports_json(buf, &rep, &comma);
         sf_reporting_on = rep ? 1 : 0;
+        sf_comma_look_on = comma ? 1 : 0;
       }
       free(buf);
     }
@@ -1432,7 +1442,7 @@ static void sf_win_state_save_locked(void) {
   WCHAR *dir = sf_win_reports_dir();
   if (!dir) return;
   SHCreateDirectoryExW(NULL, dir, NULL);
-  const char *json = sf_win_format_reports_json((int)sf_reporting_on);
+  const char *json = sf_win_format_reports_json((int)sf_reporting_on, (int)sf_comma_look_on);
   size_t pn = wcslen(dir) + 24;
   WCHAR *dst = (WCHAR *)malloc(pn * sizeof(WCHAR));
   WCHAR *tmp = (WCHAR *)malloc(pn * sizeof(WCHAR));
@@ -1787,6 +1797,27 @@ int64_t pion_sf_win_tell(
     ReleaseSRWLockExclusive(&sf_state_lock);
     if (n) sf_win_install_monitoring();
     return 0;
+  }
+  // Comma's look as the prefs last said it (n 1 on, 0 off), kept beside the reports' preference for the next run
+  if (strcmp(what, "set_comma_look") == 0) {
+    free(what);
+    AcquireSRWLockExclusive(&sf_state_lock);
+    sf_win_state_load_locked();
+    if (sf_comma_look_on != (n != 0 ? 1 : 0)) {
+      sf_comma_look_on = n != 0 ? 1 : 0;
+      sf_win_state_save_locked();
+    }
+    ReleaseSRWLockExclusive(&sf_state_lock);
+    return 1;
+  }
+  // Comma's look kept: 1 on, 0 off or none kept
+  if (strcmp(what, "comma_look") == 0) {
+    free(what);
+    AcquireSRWLockExclusive(&sf_state_lock);
+    sf_win_state_load_locked();
+    int on = sf_comma_look_on ? 1 : 0;
+    ReleaseSRWLockExclusive(&sf_state_lock);
+    return on;
   }
   if (strcmp(what, "bar_switch_ready") == 0) {
     free(what);

@@ -276,7 +276,7 @@ for (const [name, what] of [
   ["lend-back", "a login lent is taken back only once nothing there runs on it, at once where first lent for what did not go"],
   ["lend-one-station", "a login lent to one station for a move is not lent to a second"],
   ["connect-move", "a connect moved goes with the threads of chats moved with it as the taker's own, gone here once taken there, the other stations told"],
-  ["connect-elsewhere", "a connect with a thread on a third station, a Comma one or one whose chats are on their way is not taken; nor moved anew while a move is unsettled"],
+  ["connect-elsewhere", "a connect with a thread on a third station or a Comma one is not taken, nor a single-session one whose chat is elsewhere unless that chat is awaited, then kept in Node's awaiting.json; nor moved anew while a move is unsettled"],
   ["connect-stale-there", "a connect refused the first time for another of its id there stays here; that one is never taken as holding it, nor one not stopped first"],
   ["connect-refused", "a connect whose move is refused there stays here, nothing of the move kept"],
   ["connect-unanswered", "a connect's move whose answer was lost is settled by asking whether the other holds it"],

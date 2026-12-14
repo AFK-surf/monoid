@@ -242,8 +242,9 @@ export const CHAT_READS = {
   /// A listed chat by its agent's session (the first in the list's order), with its title.
   session: {
     name: "$chat-session", bound: "one", records: true,
-    // (`+archived`: found by its session, `chat_session`, not by walking the station's rows in their order)
-    sql: "SELECT station, archived, id, title FROM chat WHERE station = ? AND +archived = 0 AND session = ? ORDER BY ord, id LIMIT 1",
+    // (found by its session, `chat_session`, in its order: no sort, no walk of the station's rows; store's
+    // `sql_chat_named_by_session` the same)
+    sql: "SELECT station, archived, id, title FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1",
     params: (p: { station: string; session: string }) => [p.station, p.session],
     keys: (p: { station: string; session: string }): ReadKey[] => [[p.station, p.session]],
     of: (c: ChatKeys): ReadKey[] => (listed(c) && c.session !== null ? [[c.station, c.session]] : []),

@@ -218,13 +218,13 @@ pub struct ClientCore {
   pace_slots : ReadSlots
   /// Bounded in-memory conditional GET ETag/304 cache for `station_read_k` and `fetch_jobs_k`.
   pub etag_cache : GetEtagCache
-  /// Cross-station background reconnect concurrency cap (`MAX_CONCURRENT_RECONNECT_BG = 3`).
+  /// Cross-station background reconnect read slots by bytes (`read_slots.pion`, `RECONNECT_BG_BUDGET`).
   pub reconnect_bg_slots : ReadSlots
   reconnect_bg_scopes : Map[String, ReconnectBgScope]
   reconnect_bg_queued : Map[String, Bool]
   mut reconnect_bg_seq : Int64
   mut active_reconnect_bg : Option[ReconnectBgScope]
-  /// Cross-station archived-chat page concurrency cap (`MAX_CONCURRENT_ARCHIVE = 3`).
+  /// Cross-station archived-chat page read slots by bytes (`read_slots.pion`, `ARCHIVE_BUDGET`).
   pub archive_slots : ReadSlots
   archive_waiting : Map[String, ArchivePending]
   archive_slot_token : Map[String, Int64]
@@ -316,6 +316,8 @@ pub struct ClientCore {
   /// Single deadline wakeup generation and target timestamp for snoozed inbox items (`cc_inbox_state.pion`).
   mut inbox_wake_gen : Int64
   mut inbox_wake_at : Option[Int64]
+  /// What the inbox's overlay on `workspaceMarks` made last, held in memory alone (`cc_inbox_memo.pion`).
+  inbox_memo : InboxMemo
   /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
   board_going : Map[String, Bool]
   /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
@@ -451,6 +453,8 @@ pub struct ClientCore {
   station_workloads_inflight : Map[String, WorkloadInflight]
   /// `/usage/workload` reads out at once across stations (by window key), the rest waiting their turn (`read_slots.pion`).
   workload_places : ReadSlots
+  /// The workload windows' reads out, by `<station>\n<path>`: whose read slot an answer's bytes weigh (`slots_heard`).
+  workload_out : Map[String, String]
   /// The windows waiting a workload place, by window key: `(station, from, to, step, force)`.
   workload_waiting : Map[String, (String, Int64, Int64, Int, Bool)]
   /// Each window's ETag as its station answered it (by window key), asked with it again (`sync.ts` `#workloadTags`).
@@ -505,6 +509,8 @@ pub struct ClientCore {
   overview_readings : OverviewReadings
   /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
   opened_kept : OpenedKeptState
+  /// The chats jobs named, kept while `chat` and `chat_agent` stand as read (`cc_job_chats.pion`).
+  job_chats_memo : JobChatsMemo
   /// Cumulative per-part durations in µs (`spent.ts` `timed`, e.g. `"pick.make"`), read in ms (`spent_part_ms`).
   spent_us : Map[String, Int64]
   /// Cumulative per-part statements asked of the account's database (`spent_end`), beside `spent_us`.
@@ -696,14 +702,14 @@ pub fn ClientCore::new(
     station_contacts: Map::new(),
     software_batches: Map::new(),
     profile_pace: Map::new(),
-    pace_slots: ReadSlots::new(MAX_CONCURRENT_PACE),
+    pace_slots: ReadSlots::new(PACE_BUDGET),
     etag_cache: GetEtagCache::new(),
-    reconnect_bg_slots: ReadSlots::new(MAX_CONCURRENT_RECONNECT_BG),
+    reconnect_bg_slots: ReadSlots::new(RECONNECT_BG_BUDGET, most=RECONNECT_BG_MOST),
     reconnect_bg_scopes: Map::new(),
     reconnect_bg_queued: Map::new(),
     reconnect_bg_seq: 0L,
     active_reconnect_bg: None,
-    archive_slots: ReadSlots::new(MAX_CONCURRENT_ARCHIVE),
+    archive_slots: ReadSlots::new(ARCHIVE_BUDGET, most=ARCHIVE_MOST, cold=ARCHIVE_COLD),
     archive_waiting: Map::new(),
     archive_slot_token: Map::new(),
     archive_slot_seq: 0L,
@@ -770,6 +776,7 @@ pub fn ClientCore::new(
     progress_seq: 1L,
     inbox_wake_gen: 0L,
     inbox_wake_at: None,
+    inbox_memo: InboxMemo::new(),
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,
@@ -859,7 +866,8 @@ pub fn ClientCore::new(
     station_workloads_deferred: Map::new(),
     station_usage_http_inflight: Map::new(),
     station_workloads_inflight: Map::new(),
-    workload_places: ReadSlots::new(MAX_CONCURRENT_WORKLOAD),
+    workload_places: ReadSlots::new(WORKLOAD_BUDGET),
+    workload_out: Map::new(),
     workload_waiting: Map::new(),
     workload_tags: Map::new(),
     workload_nearest: Map::new(),
@@ -899,6 +907,7 @@ pub fn ClientCore::new(
     overview_cache: OverviewCache::new(),
     overview_readings: OverviewReadings::new(),
     opened_kept: OpenedKeptState::new(),
+    job_chats_memo: JobChatsMemo::new(),
     spent_us: Map::new(),
     spent_sql: Map::new(),
     md_in_parts_us: 0L,
@@ -970,6 +979,8 @@ pub fn ClientCore::new(
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.arm_pending_made_hook()
+  // (every station answer, as it came over the link, weighs its kind's next read: `read_slots.pion`)
+  core.client_reports.slot_bytes = Some(fn(st : String, path : String, bytes : Int) -> Unit { core.slots_heard(st, path, bytes) })
   core.wire_station_hooks(station, events, sync)
   core.arm_jobs_prune()
   core.restore_lock_state()
@@ -1015,7 +1026,7 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
       }
     }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-      (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats") &&
+      (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatGpus" || t.name == "chatSubchats") &&
       topic_text(t, "station") == st &&
       topic_text(t, "session") == want_sess
     })

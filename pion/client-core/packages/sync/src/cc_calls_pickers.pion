@@ -239,24 +239,39 @@ fn ClientCore::picker_commands(self : ClientCore, params : base_codec::Json) -> 
 
 // ── chat.tabs.* ──
 
-/// The agents of the chat a tabs' key names (`#chatOf`: by its agent's key, or by its thread), as the chat view has
-/// them (each its session's key and its jobs), and the session it names; none where it is not listed or not readable.
-fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_codec::Json], Option[String]) {
+/// The agents of the chat a tabs' key names (`#chatOf`: by its agent's key, or by its thread, including archived
+/// and moved chats), as the chat view has them (each its session's key and its jobs), the session it names, and
+/// whether it has no thread (`noChat`); none where it is not listed or not readable.
+fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_codec::Json], Option[String], Bool) {
   let at = key.index_of(":")
   if at <= 0 {
-    return ([], None)
+    return ([], None, false)
   }
   let st = key.slice(0, at)
   if !st.contains("/") {
-    return ([], None)
+    return ([], None, false)
   }
   let rest = key.slice(at + 1, key.length())
   if !self.can_read_station(st) {
-    return ([], None)
+    return ([], None, false)
   }
-  let by_session = match store::get_chat_by_session(self.db, st, rest) {
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    _ => None
+  let resolved_st = match store::resolve_chat_now(self.db, st, rest) {
+    sql::SqlResult::Ok(Some(loc)) if loc.station.length() > 0 => loc.station
+    _ => st
+  }
+  let by_session = if resolved_st != st && self.can_read_station(resolved_st) {
+    match store::get_chat_by_session_any(self.db, resolved_st, rest) {
+      sql::SqlResult::Ok(Some(r)) => Some(r)
+      _ => match store::get_chat_by_session_any(self.db, st, rest) {
+        sql::SqlResult::Ok(Some(r)) => Some(r)
+        _ => None
+      }
+    }
+  } else {
+    match store::get_chat_by_session_any(self.db, st, rest) {
+      sql::SqlResult::Ok(Some(r)) => Some(r)
+      _ => None
+    }
   }
   let (row, session) = match by_session {
     Some(r) => (Some(r), Some(rest))
@@ -270,20 +285,44 @@ fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_code
       }
       let n = match base_codec::parse_int64_str(rest) { Some(n) => n.to_int(); None => -1 }
       if digits && n >= 0 {
-        match store::get_chat_by_thread(self.db, st, n) {
-          sql::SqlResult::Ok(Some(r)) => (Some(r), None)
-          _ => (None, None)
+        let (target_st, target_th) = match store::resolve_chat_now_by_thread(self.db, st, n) {
+          sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+            Some(t) => (loc.station, t)
+            None => (st, n)
+          }
+          _ => (st, n)
         }
+        let found = if self.can_read_station(target_st) {
+          match store::get_chat_by_thread_any(self.db, target_st, target_th) {
+            sql::SqlResult::Ok(Some(r)) => Some(r)
+            _ => if target_st != st || target_th != n {
+              match store::get_chat_by_thread_any(self.db, st, n) {
+                sql::SqlResult::Ok(Some(r)) => Some(r)
+                _ => None
+              }
+            } else {
+              None
+            }
+          }
+        } else {
+          None
+        }
+        (found, None)
       } else {
         (None, None)
       }
     }
   }
   let agents : Array[base_codec::Json] = []
+  let mut no_chat = false
   match row {
     Some(r) =>
     match base_codec::json_parse(r.json) {
       base_codec::JsonParseResult::Ok(doc) => {
+        no_chat = match base_codec::json_get(doc, "thread") {
+          Some(base_codec::Json::Num(_, _)) => false
+          _ => session.is_some()
+        }
         for a in present::cj_arr(doc, "agents") {
           agents.push(base_codec::json_obj([
             ("session", base_codec::json_obj([("key", match base_codec::json_get(a, "key") { Some(k) => k; None => base_codec::json_null() })])),
@@ -295,7 +334,7 @@ fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_code
     }
     None => ()
   }
-  (agents, session)
+  (agents, session, no_chat)
 }
 
 /// `chat.tabs.<action> {chat, tab, was?, to?, auto?}`: what the chat's tabs are after the change, kept in the prefs'
@@ -330,7 +369,7 @@ fn ClientCore::call_chat_tabs(self : ClientCore, action : String, params : base_
     Some(m) => base_codec::json_get(m, chat)
     None => None
   }
-  let (agents, session) = self.tabs_chat_of(chat)
+  let (agents, session, no_chat) = self.tabs_chat_of(chat)
   let change = views::TabsChange::{
     action,
     tab: if needs_tab { param_opt_str(p, "tab") } else { None },
@@ -338,15 +377,16 @@ fn ClientCore::call_chat_tabs(self : ClientCore, action : String, params : base_
     was: if action == "replace" { param_opt_str(p, "was") } else { None },
     to: if action == "move" { pk_num_of(p.get("to")) } else { None },
   }
-  match views::tabs_changed(kept, agents, false, session, change) {
+  match views::tabs_changed(kept, agents, no_chat, session, change) {
     Some(next) => {
       match self.patch_prefs_doc(base_codec::json_obj([("chatTabs", base_codec::json_obj([(chat, next)]))]), false) {
         Err((code, msg)) => return Err(protocol::CoreError::{ code, message: msg })
         Ok(_) => ()
       }
-      // (the prefs and the chat its tabs are of told again: the device's, whatever station the key names)
+      // (the prefs and the chat its tabs are of told again: the device's and direct subs, whatever station the key names)
       self.device_touch("prefs")
-      self.device_touch("chat")
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
+      self.chat_told_again()
     }
     None => ()
   }

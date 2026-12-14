@@ -561,6 +561,22 @@ fn ov_open_account(core : settings::Core, open_profile : Option[(String, String)
 }
 
 ///|
+/// The ink of an hour foreseen in `额度与恢复`: a refill's jump green (the quota comes back there), an hour it goes
+/// without red, any other hour's fall green while the pool lasts the week at its pace and amber (the theme's warning
+/// ink) while it runs over it (`over_pace`), so a pool already short never draws its falls in the healthy green.
+fn ov_traj_ink(t : sf::Theme, over_pace : Bool, is_jump : Bool, starve : Bool) -> Int64 {
+  if is_jump {
+    t.p.green
+  } else if starve {
+    t.p.red
+  } else if over_pace {
+    t.p.warn_ink
+  } else {
+    t.p.green
+  }
+}
+
+///|
 fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint::Rect], Array[paint::Shape], Array[paint::Line]) {
   if w <= 10.0 || pool.traj.length() < 217 {
     return ([], [], [])
@@ -646,12 +662,13 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
     let y1 = y_of(v1)
     let is_jump = v1 > v0 + 1.8
     let starve = pool.will_starve[step]
-    let seg_ink = if is_jump || !starve { t.p.green } else { t.p.red }
+    let seg_ink = ov_traj_ink(t, pool.over_pace, is_jump, starve)
 
     if v0 > 0.2 || v1 > 0.2 {
-      if run_pts.is_empty() || run_ink != seg_ink || run_starve != starve {
+      let area_ink = if is_jump { ov_traj_ink(t, pool.over_pace, false, false) } else { seg_ink }
+      if run_pts.is_empty() || run_ink != area_ink || run_starve != starve {
         flush_run()
-        run_ink = seg_ink
+        run_ink = area_ink
         run_starve = starve
         run_x0 = x0
         run_pts.push(x0)
@@ -678,7 +695,7 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
         let v2 = pool.traj[i2]
         let is_jump2 = v2 > v1 + 1.8
         let starve2 = pool.will_starve[step + 1]
-        let seg_ink2 = if is_jump2 || !starve2 { t.p.green } else { t.p.red }
+        let seg_ink2 = ov_traj_ink(t, pool.over_pace, is_jump2, starve2)
         if !is_jump2 && !(v1 <= 0.4 && v2 <= 0.4) && seg_ink2 == seg_ink {
           let x2 = x_of(i2)
           let y2 = y_of(v2)

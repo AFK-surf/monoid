@@ -26,6 +26,13 @@ fn tmb_insert(n : Int) -> String {
   "INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES " + groups.join(", ")
 }
 
+fn tmb_upsert(n : Int) -> String {
+  if n == 1 { return sql_thread_upsert() }
+  let groups : Array[String] = []
+  for _ in 0..<n { groups.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)") }
+  "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES " + groups.join(", ")
+}
+
 fn tmb_delete(n : Int) -> String {
   if n == 1 { return "DELETE FROM thread_member WHERE station = ? AND thread = ?" }
   "DELETE FROM thread_member WHERE station = ? AND thread IN (" + sql::placeholders(n) + ")"
@@ -48,14 +55,18 @@ test "member batch replaces two listed threads in two statements" {
   sh.dispose()
 }
 
-fn tmb_large() -> Array[base_codec::Json] {
+fn tmb_list(max_id : Int) -> Array[base_codec::Json] {
   let many = ["", "shared", "shared"]
   for i in 1..<130 { many.push("s" + i.to_string()) }
   many.push("shared")
   let rows = [tmb_row(1, many), tmb_row(2, [])]
-  for i in 3..=33 { rows.push(tmb_row(i, ["shared", "", "shared"])) }
+  for i in 3..=max_id { rows.push(tmb_row(i, ["shared", "", "shared"])) }
   rows.push(tmb_row(2, ["ignored"]))
   rows
+}
+
+fn tmb_large() -> Array[base_codec::Json] {
+  tmb_list(33)
 }
 
 fn tmb_plan(db : sql::Sql, q : String) -> Unit {
@@ -90,13 +101,14 @@ test "member batch bounds both dimensions and keeps the same watches" {
   let tx : Array[String] = []
   let mut upserts = 0
   for q in sh.ran {
-    if q == sql_thread_upsert() { upserts += 1 }
+    if q == sql_thread_upsert() || q == tmb_upsert(32) { upserts += 1 }
     if q == "BEGIN IMMEDIATE" || q == "COMMIT" || q == "ROLLBACK" { tx.push(q) }
     hrb_must(!q.starts_with("SELECT") || !q.contains("thread_member"), "no member preflight")
   }
-  hrb_must(upserts == 33 && tx == ["BEGIN IMMEDIATE", "COMMIT"], "one burst")
+  // 32 rows a statement, the 33rd alone.
+  hrb_must(upserts == 2 && sh.ran.contains(tmb_upsert(32)) && tx == ["BEGIN IMMEDIATE", "COMMIT"], "one burst")
   let writes = match store::thread_since(db, DL_ST, before) { Some(w) => w; None => panic("lost member watch") }
-  hrb_must(db.table_generation("thread") == before + 33L && writes.rows.length() == 33 && writes.absent.length() == 0 && writes.water.length() == 0, "exact generation and records")
+  hrb_must(db.table_generation("thread") == before + 2L && writes.rows.length() == 33 && writes.absent.length() == 0 && writes.water.length() == 0, "exact generation and records")
   for i in 1..=33 { hrb_must(writes.rows.get(i) == Some("row"), "one write per thread") }
   hrb_must(watch.finish() && watch.held_for_reuse(), "finished watch")
   watch.release()
@@ -128,11 +140,12 @@ test "member batch leaves single writes and unverified handles alone" {
   let core = dk_open(rt, sh, FileStation::new())
   let a = tmb_row(1, ["a", "", "a", "b"])
   let b = tmb_row(2, ["c"])
-  let single = [tmb_delete(1), tmb_insert(1), tmb_insert(1)]
   sh.ran.clear()
-  hrb_must(core.events.put_thread_one(a) && tmb_sql(sh) == single, "single event")
+  // (one thread written alone puts the members it did not hold, reading those it holds first)
+  hrb_must(core.events.put_thread_one(a) && tmb_sql(sh) == [tmb_insert(1), tmb_insert(1)], "single event")
   sh.ran.clear()
-  hrb_must(core.events.put_threads_listed([a]) && tmb_sql(sh) == single, "single list")
+  // (listed now, its members as they were: none written)
+  hrb_must(core.events.put_threads_listed([a]) && tmb_sql(sh).length() == 0, "single list")
   sh.ran.clear()
   hrb_must(core.events.put_threads_listed([a, b]) && tmb_sql(sh) == [tmb_delete(1), tmb_insert(1)], "only one changed")
   let before = tl_hash(core)
@@ -142,7 +155,9 @@ test "member batch leaves single writes and unverified handles alone" {
   hrb_must(tmb_sql(sh).length() == 0 && !sh.ran.contains(sql_thread_upsert()) && tl_hash(core) == before, "skip unchanged rows")
   sh.ran.clear()
   hrb_must(core.events.put_threads_listed([tmb_row(1, ["d", "e"]), tmb_row(2, ["f"])]), "unverified changed")
-  hrb_must(tmb_sql(sh) == [tmb_delete(1), tmb_insert(1), tmb_insert(1), tmb_delete(1), tmb_insert(1)] && tl_hash(core) != before, "write changed rows individually")
+  // (each member gone deleted alone, each come put: `put_thread_members_moved`)
+  let gone = "DELETE FROM thread_member WHERE station = ? AND session = ? AND thread = ?"
+  hrb_must(tmb_sql(sh) == [gone, gone, tmb_insert(1), tmb_insert(1), gone, tmb_insert(1)] && tl_hash(core) != before, "write changed rows individually " + tmb_sql(sh).join(" | "))
   core.stop()
   sh.dispose()
 }
@@ -155,7 +170,7 @@ test "member batch rolls back on the second insert without publishing" {
   let db = core.db
   hrb_must(core.events.put_thread_one(tmb_row(2, ["old"]), listed=Some(0)), "old member")
   let _ = pcb_ok(db.exec("CREATE TEMP TRIGGER member_fail BEFORE INSERT ON thread_member WHEN new.session = 's70' BEGIN SELECT RAISE(ABORT, 'injected'); END"))
-  let body = base_codec::json_stringify(base_codec::json_arr(tmb_large())).to_bytes()
+  let body = base_codec::json_stringify(base_codec::json_arr(tmb_list(32))).to_bytes()
   let before = tl_hash(core)
   core.chat_sub_targets.set(1L, (DL_ST, None))
   let _ = core.events.heard_reading()
@@ -193,7 +208,7 @@ test "member batch rolls back on the second insert without publishing" {
     "SELECT id FROM thread WHERE station = ? AND listed = 1",
     "SAVEPOINT " + actual_sp,
   ]
-  for _ in 0..<32 { expected.push(sql_thread_upsert()) }
+  expected.push(tmb_upsert(32))
   for q in [tmb_delete(32), tmb_insert(64), tmb_insert(64), "ROLLBACK TO SAVEPOINT " + actual_sp, "RELEASE SAVEPOINT " + actual_sp] { expected.push(q) }
   hrb_must(tmb_sql(sh) == [tmb_delete(32), tmb_insert(64), tmb_insert(64)], "failed in second insert")
   hrb_must(sh.ran == expected, "list burst rolled back via savepoint while contact stays open")

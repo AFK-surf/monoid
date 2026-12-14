@@ -157,7 +157,7 @@ export const GROUP_PREVIEW_ROWS = 0;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatGpus", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1431,12 +1431,12 @@ function isMine(me: J, creator: J): boolean {
 
 /// A connect's sessions as its page shows them (ConnectView): its latest dozen, the one it delivers into, how many of
 /// its run, the ways it could change.
-function connectSessions(connect: J, sessions: J[], threads: J[]): J {
+function connectSessions(connect: J, sessions: J[], threads: J[], now: number): J {
   const id = str(get(connect, "id")) ?? "";
   const strOf = (v: J, k: string) => str(get(v, k)) ?? "";
   const at = (v: J) => (typeof get(v, "lastActiveAt") === "number" ? v.lastActiveAt : 0);
   const shown = (s: J) => {
-    const c = present.session(s);
+    const c = present.session(s, now);
     const key = strOf(c, "key");
     const thread = threads.find((th) => arr(get(th, "sessions")).some((m) => get(m, "session") === key));
     c.chat = thread !== undefined ? (get(thread, "id") ?? null) : null;
@@ -1477,7 +1477,7 @@ function connectCandidates(connect: J, connects: J[], sessions: J[], clock: pres
         format.relativeTime(at(s), clock.now, clock.offsetMin),
       ].join(" · ");
       if (others.length > 0) description += ` · ${t("core-views.connect.also_used", { names: others.join(t("core-views.list_separator")) })}`;
-      return { key: strOf(s, "key"), titleText: str(get(present.session(s), "titleText")) ?? "", description, current: strOf(s, "key") === current };
+      return { key: strOf(s, "key"), titleText: str(get(present.session(s, clock.now), "titleText")) ?? "", description, current: strOf(s, "key") === current };
     });
 }
 
@@ -1568,7 +1568,6 @@ export type ViewsEnv = {
   progressOf: (workspace: string) => ProgressChoice & { seq?: number };
   inboxStateOf?: (workspace: string) => import("../inbox-state.ts").InboxState;
   inboxCheckMoments?: () => void;
-  billedNoticesOf?: (workspace: string) => J[];
   /// Whether that account is in the beta.
   betaOf: (workspace: string) => boolean;
   /// That account's sub; none where not given.
@@ -1674,7 +1673,6 @@ export function envOf(core: Inner): ViewsEnv {
     progressOf: (workspace) => core.progress.shown(workspace),
     inboxStateOf: (workspace) => core.inboxState.shown(workspace),
     inboxCheckMoments: () => core.inboxState.checkMoments(),
-    billedNoticesOf: (workspace) => arr(get(core.attention?.notices.value(workspace), "items")),
     gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
     workspaceSettingsOf: (workspace) => core.workspaceSettings.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
@@ -2738,6 +2736,11 @@ export class Views implements Owner {
         break;
       case "chatJobs":
         return [{ topic: "chat", station, thread: view.thread ?? null, session: view.session ?? null, ...(view.compact === true ? { compact: true } : {}) }];
+      case "chatGpus":
+        scope = ofAddress(station);
+        perStation = (s) => [{ topic: "link", station: s }, { topic: "overview", station: s }];
+        topics.push({ topic: "chatRows", station });
+        break;
       // (one account: of the workspace's profiles, which follow its stations)
       case "profile":
         return [{ topic: "profilesWhole", scope: view.scope }];
@@ -3405,6 +3408,72 @@ export class Views implements Owner {
     return out;
   }
 
+  /// Active and warm-kept Google Colab pool GPUs serving a chat (`chatGpus` topic), aggregated across all readable
+  /// stations in the chat's workspace (supporting both same-station and cross-station Colab sandboxes).
+  #chatGpus(station: string, thread: number | null, session: string | null): Value {
+    const targetStation = this.stationNow(station);
+    const ws = ofAddress(targetStation);
+    const targetSessions = new Set<string>();
+    if (session !== null && session !== "" && !session.startsWith(PENDING_PREFIX)) {
+      targetSessions.add(session);
+    }
+    const parent = this.#parentRow(station, thread, session);
+    if (isObject(parent)) {
+      const pid = str(get(parent, "id"));
+      if (pid !== null && pid !== "") targetSessions.add(pid);
+      const psess = str(get(parent, "session"));
+      if (psess !== null && psess !== "") targetSessions.add(psess);
+      for (const a of arr(get(parent, "agents"))) {
+        const k = str(get(a, "key"));
+        if (k !== null && k !== "") targetSessions.add(k);
+      }
+    }
+    if (ws === "" || targetSessions.size === 0) {
+      return { ok: asShaped("ChatGpusView", present.presentChatGpus([])) };
+    }
+    const listed = this.stations(ws);
+    const stations = listed !== undefined && listed.length > 0
+      ? listed.map((s) => ({ address: s.address, name: s.name || s.id }))
+      : [{ address: targetStation, name: this.stationName(targetStation) }];
+    const entries: present.ChatGpuInput[] = [];
+    for (const s of stations) {
+      const ovVal = this.value({ topic: "overview", station: s.address });
+      const ov = (ovVal !== undefined && "ok" in ovVal ? ovVal.ok : undefined) ?? this.#core.data.overviewProfiled(s.address);
+      const profiles = arr(get(ov, "profiles"));
+      if (profiles.length === 0) continue;
+      const hostNow = this.stationNow(s.address);
+      for (const p of profiles) {
+        if (!isObject(p)) continue;
+        const quota = get(p, "quota");
+        const machines = arr(get(quota, "machines"));
+        if (machines.length === 0) continue;
+        const checkedAt = get(quota, "checkedAt");
+        const profileId = str(get(p, "id")) ?? "";
+        const account = str(get(p, "email")) || str(get(p, "name")) || profileId;
+        for (const m of machines) {
+          if (!isObject(m)) continue;
+          const c = get(get(m, "pool"), "chat");
+          const mSess = str(get(c, "session"));
+          if (mSess === null || mSess === "" || !targetSessions.has(mSess)) continue;
+          const mStationId = get(c, "station");
+          if (mStationId !== undefined && (typeof mStationId !== "string" || mStationId === "" || mStationId.includes("/"))) continue;
+          const rawChatAddr = typeof mStationId === "string" ? `${ws}/${mStationId}` : s.address;
+          if (this.stationNow(rawChatAddr) !== targetStation) continue;
+          entries.push({
+            station: s.address,
+            stationName: s.name,
+            profile: profileId,
+            account,
+            isCrossStation: hostNow !== targetStation,
+            machine: m as Record<string, unknown>,
+            checkedAt,
+          });
+        }
+      }
+    }
+    return { ok: asShaped("ChatGpusView", present.presentChatGpus(entries)) };
+  }
+
   /// A profile as an account's page shows it (`profileDetail`): each Colab machine a chat's task holds names that chat
   /// (`chat`: its station's address, its key and its title), as its station told it, which it tells a viewer of that
   /// chat's workspace alone (`pool.chat`, the chat's station by its id where it is not `address`, its own), and only
@@ -3542,7 +3611,12 @@ export class Views implements Owner {
       const fromDetail = u64(get(own, "id"));
       if (fromDetail !== null) return fromDetail;
     }
-    return data.threadOf(station, key);
+    const listed = data.threadOf(station, key);
+    if (listed !== null) return listed;
+    // (an archived chat's thread is in no list the station sends (`/threads?archived=0`): its detail, read as it is
+    // opened, names it)
+    const own = arr(get(this.ok({ topic: "session", station, key }), "threads")).find((t) => isOwnSurface(str(get(t, "surface")) ?? ""));
+    return u64(get(own, "id"));
   }
 
   /// A thread among the station's (null when it lists none such, or its threads were never read).
@@ -3957,7 +4031,7 @@ export class Views implements Owner {
         const agent = this.agent(view.station as string, view.key as string);
         if (agent === null) return undefined;
         const live = this.value({ topic: "live", station: view.station as string, key: view.key as string });
-        return { ok: brief.card(agent, live !== undefined && "ok" in live ? live.ok : null, this.stationNames(ofAddress(view.station as string))) };
+        return { ok: brief.card(agent, live !== undefined && "ok" in live ? live.ok : null, this.stationNames(ofAddress(view.station as string)), this.#clock().now) };
       }
       case "archive":
         return archive(this, this.local, view.scope as string, this.#core.host, typeof view.q === "string" ? view.q : "", typeof view.limit === "number" ? view.limit : 0, {
@@ -3973,6 +4047,8 @@ export class Views implements Owner {
         this.#againIn(next);
         return { ok: value };
       }
+      case "chatGpus":
+        return this.#chatGpus(view.station as string, u64(view.thread), str(view.session));
       case "imageNear": {
         const chat = this.value({ topic: "chat", station: view.station, thread: view.thread ?? null, session: view.session ?? null });
         if (chat === undefined || !("ok" in chat)) return chat;
@@ -4298,12 +4374,12 @@ export class Views implements Owner {
     return isObject(p) && isObject(p.experimental) && p.experimental.inbox === true;
   }
 
-  systemInboxInputs(workspace: string, stations: { address: string; name: string; online?: boolean }[]) {
-    const invs: J[] = [];
+  /// What the inbox's system items are made of (inbox-marks.ts `collectSystemInboxItems`): the lock prompts answered in
+  /// place alone, never a station's alerts, the invitations or billed notices, which lead to pages of their own.
+  systemInboxInputs(workspace: string) {
     const joined = new Set<string>();
     const orderedWs: string[] = [];
     for (const [, me] of this.#core.data.mes()) {
-      for (const inv of arr(get(me, "invitations"))) invs.push(inv);
       for (const w of arr(get(me, "workspaces"))) {
         const wid = str(get(w, "id"));
         if (wid !== null && !joined.has(wid)) {
@@ -4315,30 +4391,12 @@ export class Views implements Owner {
     const prefs = this.#core.data.shared({ topic: "prefs" });
     const notifyWs = isObject(prefs) && isObject(prefs.notify) && isObject(prefs.notify.workspaces) ? prefs.notify.workspaces : null;
     const primaryWs = orderedWs.find((wid) => notifyWs === null || notifyWs[wid] !== false) ?? orderedWs[0] ?? workspace;
-    const lockPrompts = this.ok({ topic: "lockPrompts" });
-    const enrichedStations = stations.map((s) => {
-      const link = this.link(s.address);
-      const linkState = str(link.state) ?? "connecting";
-      const downSince = typeof link.down === "number" && Number.isFinite(link.down) ? link.down : 0;
-      if (s.online === false) {
-        return { ...s, online: false, downSince, troubleReason: downWords(link, s.name) };
-      }
-      if (linkState === "offline" || linkState === "error") {
-        const reason = str(link.message) ?? (linkState === "offline" ? downWords(link, s.name) : linkState);
-        return { ...s, online: false, downSince, troubleReason: reason };
-      }
-      return { ...s, online: true };
-    });
     return {
       workspace,
       now: this.#core.host.nowMs(),
       isPrimaryWorkspace: workspace === primaryWs,
       joinedWorkspaces: joined,
-      stations: enrichedStations,
-      alertsOf: (address: string) => this.#core.data.overviewAlerts(address),
-      lockPrompts,
-      invitations: invs,
-      billedNotices: this.#core.billedNoticesOf?.(workspace) ?? [],
+      lockPrompts: this.ok({ topic: "lockPrompts" }),
     };
   }
 
@@ -5489,7 +5547,7 @@ export class Views implements Owner {
       row.watch = watch;
     } else if (watching) return null;
     row.state = present.rowState(agents);
-    if (Array.isArray(row.agents)) row.agents = row.agents.map((agent: J) => present.session(agent));
+    if (Array.isArray(row.agents)) row.agents = row.agents.map((agent: J) => present.session(agent, this.#clock().now));
     const origin = originOf(row.connect, row.origin);
     if (origin !== null) Object.assign(row, origin);
     if (isObject(row.last)) {
@@ -7563,7 +7621,7 @@ export class Views implements Owner {
     const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
       ? { hubCanResume: true } : {};
     const auto = connectAuto(connect);
-    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...connectSessions(connect, sessions, threads) } };
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...connectSessions(connect, sessions, threads, this.#clock().now) } };
   }
 
   // ── a chat ──
@@ -7622,7 +7680,9 @@ export class Views implements Owner {
       // a pause at the account cap, a missing final state or a restart interruption can offer another attempt.
       // With an account choice only an explicit retry jumps the queue. Older notices also allow a reply to do so.
       const status = present.sessionStatus(session);
-      const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
+      const chatOverview = this.#chatOverview(station);
+      const canContinue = get(chatOverview, "continueFailed") === true;
+      const canCancelRefill = get(chatOverview, "cancelRefill") === true;
       const capped = outcome === "failed" && status === "queued" && detail === "other: session_cap";
       const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
@@ -7632,12 +7692,16 @@ export class Views implements Owner {
         : outcome === "failed" && status === "failed" && detail.startsWith("limit:") ? "reassignSession"
         : outcome === "completed" && status === "unexpected" ? "againSession"
         : outcome === "aborted" && status === "aborted" && detail === "other: cut off by restart" ? "againSession" : null;
+      const cancelRefill = canCancelRefill && outcome === "failed" && status === "failed" && detail.startsWith("rate_limit:");
       const nonReportable = outcome === "failed" && (detail === "other: session_cap" || NON_REPORTABLE_DETAIL.some((p) => detail.startsWith(p)));
-      if (mark === null && !nonReportable) continue;
+      if (mark === null && !cancelRefill && !nonReportable) continue;
       const at = messages.findIndex((m) => m.system === true && m.seq === get(about, "seq") && m.ts === get(about, "ts"));
       const notice = messages[at];
       if (notice && isObject(notice.notice)) {
-        const next: J = { ...notice, ...(mark !== null ? { notice: { ...notice.notice, [mark]: key } } : {}) };
+        const marks = mark !== null || cancelRefill
+          ? { ...(mark !== null ? { [mark]: key } : {}), ...(cancelRefill ? { retrySession: key } : {}) }
+          : null;
+        const next: J = { ...notice, ...(marks !== null ? { notice: { ...notice.notice, ...marks } } : {}) };
         // Only the station's offer on this very turn authorizes switching. Read the merged entry by identity:
         // shownMessage drops its code, and blockedUnder can remove earlier rows.
         if (capped && notice.ts && typeof notice.ts === "string") {
@@ -7811,7 +7875,7 @@ export class Views implements Owner {
     const held = (a: J) => {
       const s = agents.find((b) => get(b.session, "key") === a.key)?.session;
       const status = s !== undefined ? present.shownStatus(s) : null;
-      return status === "queued" || (status === "running" && present.waiting(s) === null) ? s : present.session(a);
+      return status === "queued" || (status === "running" && present.waiting(s) === null) ? s : present.session(a, this.#clock().now);
     };
     const sentAt = messages.reduce((at: number, m) => (typeof m.outgoing === "string" ? Math.max(at, u64(m.createdAt) ?? 0) : at), 0);
     const since = (s: unknown): boolean => {
@@ -9041,7 +9105,7 @@ export class Views implements Owner {
       }
     }
     const now = this.#core.host.nowMs();
-    const session = present.session(get(detail, "session") ?? null);
+    const session = present.session(get(detail, "session") ?? null, this.#clock().now);
     const overview = forChat
       ? this.#chatOverviewFor(station, str(get(session, "profile")))
       : this.#core.store.select({ topic: "overview", station }, agentOverviewOf);

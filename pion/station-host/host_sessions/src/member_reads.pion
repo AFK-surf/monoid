@@ -393,7 +393,7 @@ fn member_waiting_tasks(db : sql_db::Db, viewer : host_mesh::Viewer, now_ms : In
   let home = if viewer.home { 1 } else { 0 }
   let mut waiting = 0
   let waiting_since = now_ms - 7L * 24L * 60L * 60L * 1000L
-  match db.all("SELECT s.key, s.title, t.ended_at, t.need FROM sessions s JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u WHERE u.session_key=s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.running=0 AND s.archived_at IS NULL AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) AND t.ended_at>=?3 AND t.declared IN ('need_human','block','need_help','need_decision') AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.session=s.key AND d.delivered_at IS NULL) ORDER BY t.ended_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home), sql_db::int64_to_json(waiting_since)]) {
+  match db.all("SELECT s.key, s.title, t.ended_at, t.need FROM sessions s JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u WHERE u.session_key=s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.running=0 AND s.archived_at IS NULL AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) AND t.ended_at>=?3 AND t.declared IN ('need_human','block','need_help','need_decision') AND NOT EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session=s.key AND d.delivered_at IS NULL) ORDER BY t.ended_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home), sql_db::int64_to_json(waiting_since)]) {
     Ok(rows) => {
       for r in rows {
         let skey = text_column(r, "key")

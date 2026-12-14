@@ -415,3 +415,27 @@ test "touch hold: a local pin moves alone even when a remote pin arrives with it
   if acted_shown(shown) != [("已固定", ["c"]), ("今天", ["a", "b"])] { panic("the remote pin moved with the local pin") }
   sfbase::acted_here_done(action, true)
 }
+
+///|
+test "touch hold: new groups go before the first shown group that ranks after them, new rows at their place in theirs" {
+  fresh_app()
+  let key = "held/ranks"
+  ignore(sfbase::held_order(key, [held_group("g1", ["a", "b"]), held_group("g3", ["c"])], false))
+  // The days now: two new groups between and before the shown ones, one after them all, and a row come in g3.
+  let next = [
+    held_group("g0", ["x"]),
+    held_group("g3", ["c", "n3"]),
+    held_group("g2", ["y"]),
+    held_group("g1", ["b", "a"]),
+    held_group("g4", ["z"]),
+  ]
+  let held = sfbase::held_order(key, next, true)
+  if held_ids(held) != ["x", "y", "a", "b", "c", "n3", "z"] { panic("a new group or row went to the wrong place") }
+  let groups = collections::arr_map(held, fn(d) { d.key })
+  if groups != ["g0", "g2", "g1", "g3", "g4"] { panic("groups out of rank") }
+  // Under a hover new groups wait at the end, and a row of a shown group that is new waits too.
+  fresh_app()
+  ignore(sfbase::held_order(key, [held_group("g1", ["a"]), held_group("g3", ["c"])], false))
+  let hovered = sfbase::held_order(key, [held_group("g0", ["x"]), held_group("g3", ["c"]), held_group("g1", ["a"])], true, hover=true)
+  if held_ids(hovered) != ["a", "c"] { panic("a hover let new groups or rows in") }
+}

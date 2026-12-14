@@ -204,13 +204,13 @@ fn decode_reader_entry(s : String) -> Option[ReaderEntry] {
 // walk currently in flight.
 pub struct WorkspaceReader {
   entries : Mutex[Map[String, String]]
-  queue : Mutex[Array[String]]
+  queue : Mutex[station_common::FifoQueue[String]]
   running : Mutex[Array[String]]
   closed : AtomicInt
 }
 
 pub fn WorkspaceReader::new() -> WorkspaceReader {
-  WorkspaceReader::{ entries: Mutex::new(Map::new()), queue: Mutex::new([]), running: Mutex::new([]), closed: AtomicInt::new(0) }
+  WorkspaceReader::{ entries: Mutex::new(Map::new()), queue: Mutex::new(station_common::FifoQueue::new()), running: Mutex::new([]), closed: AtomicInt::new(0) }
 }
 
 fn WorkspaceReader::kept(self : WorkspaceReader) -> Int {
@@ -224,7 +224,7 @@ pub fn WorkspaceReader::close(self : WorkspaceReader) -> Unit {
   self.closed.store(1)
   let es = self.entries.lock()
   let q = self.queue.lock()
-  for k in q {
+  q.each(fn(k : String) -> Unit {
     match es.get(k) {
       Some(raw) => match decode_reader_entry(raw) {
         Some(e) => es.set(k, encode_reader_entry(ReaderEntry::{ ..e, queued: false }))
@@ -232,7 +232,7 @@ pub fn WorkspaceReader::close(self : WorkspaceReader) -> Unit {
       }
       None => ()
     }
-  }
+  })
   q.clear()
   self.queue.unlock()
   self.entries.unlock()
@@ -291,18 +291,17 @@ fn WorkspaceReader::next_walk(self : WorkspaceReader) -> Option[(String, Int64)]
   let q = self.queue.lock()
   let run = self.running.lock()
   let mut out : Option[(String, Int64)] = None
-  if run.length() == 0 && q.length() > 0 {
-    let path = q[0]
-    let rest : Array[String] = []
-    for i in 1..<q.length() { rest.push(q[i]) }
-    q.clear()
-    for k in rest { q.push(k) }
-    match es.get(path) {
-      Some(raw) => match decode_reader_entry(raw) {
-        Some(e) => {
-          es.set(path, encode_reader_entry(ReaderEntry::{ ..e, queued: false, measuring: true }))
-          run.push(path)
-          out = Some((path, e.stop_after))
+  if run.length() == 0 {
+    match q.pop() {
+      Some(path) =>
+      match es.get(path) {
+        Some(raw) => match decode_reader_entry(raw) {
+          Some(e) => {
+            es.set(path, encode_reader_entry(ReaderEntry::{ ..e, queued: false, measuring: true }))
+            run.push(path)
+            out = Some((path, e.stop_after))
+          }
+          None => ()
         }
         None => ()
       }

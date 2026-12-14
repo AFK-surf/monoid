@@ -348,7 +348,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   // Only the actions the station supports. A lone Archive stays a list row.
   match item.pinned {
     Some(p) =>
-    items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon="pin", quick=true, fn() {
+    items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon=if p { "pin-off" } else { "pin" }, quick=true, fn() {
       ui::haptic(ui::Haptic::Confirm)
       let acted = sfbase::acted_here_row("pin", r, fn(x) { (x.pinned == Some(true)) == !p }, absent=p)
       sfbase::act(src, sf::t(if p { "android-chat.unpin.verb" } else { "android-chat.pin.verb" }), "", "chat.pin", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("pinned", (if (!p) { codec::Json::True } else { codec::Json::False }))])), ok=fn(_) {
@@ -871,12 +871,18 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
   let goes_on = chat_handoff_item(src, r, from=share_from)
   let items : Array[Option[sf::MenuItem]] = match found {
     Some(item) => {
-      // (going to another station as its page says, its row not yet: read only all the same)
+      // (going to another station as its page says, its row not yet: read only all the same;
+      // likewise keep the page's thread when chatRow omits it, e.g. a notice window whose main workspace is unknown)
+      let view_now = signals::untracked(fn() { sfbase::chat_view_now(src, r) })
       let moving = match item.moving {
         Some(_) => item.moving
-        Option::None => collections::opt_bind(signals::untracked(fn() { sfbase::chat_view_now(src, r) }), fn(v) { v.moving })
+        Option::None => collections::opt_bind(view_now, fn(v) { v.moving })
       }
-      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
+      let thread = match collections::opt_bind(view_now, fn(v) { v.thread }) {
+        Some(th) => Some(th)
+        Option::None => item.thread
+      }
+      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
     }
     Option::None => {
       let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))

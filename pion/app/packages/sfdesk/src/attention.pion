@@ -886,13 +886,15 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
             Option::None => false
           }
         }
-        head.show(at_once=true, fn() { ws_name() != "" || has_time() }, fn(meta) {
+        // While the hand rests on the row (a pointer's alone), what it offers takes the meta's place in the line, so the
+        // title is cut before it and never under it; neither is ever there unseen (no `alpha` 0 to press through).
+        let offering = fn() { !mobile && sf::pointer_rests() && sf::lit_in_node(r) && hover_acts(i()).length() > 0 }
+        head.show(at_once=true, fn() { !offering() && (ws_name() != "" || has_time()) }, fn(meta) {
           meta
           .row(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
           .gap(.Is(6.0), loc="src/sfdesk/attention.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfdesk/attention.pion@stillfail")
           .lines_up(.Is(Some(.Start)), loc="src/sfdesk/attention.pion@stillfail")
-          .alpha(.By(fn() { if !mobile && sf::pointer_rests() && sf::lit_in_node(r) && hover_acts(i()).length() > 0 { 0.0 } else { 1.0 } }), loc="src/sfdesk/attention.pion@stillfail")
           .padding(.By(fn() {
             let th = ui::tree_theme()
             let (t_sz, t_ln) = th.text_size(.Ui)
@@ -913,83 +915,56 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
             Option::None => ()
           }
         }, loc="src/sfdesk/attention.pion@stillfail")
+        if !mobile {
+          head.show(at_once=true, offering, fn(bar) {
+            sf::style_node(bar, fn() { att_hover_bar() }, loc="src/sfdesk/attention.pion@stillfail")
+            bar.shrink(.Is(0.0), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+            for k, a in signals::untracked(fn() { hover_acts(i()) }) {
+              let (label, icon, tip, _) = a
+              sf::action_box_node(bar, fn() { label }, fn(_) {
+                let it = signals::untracked(i)
+                match collections::arr_get(hover_acts(it), k) {
+                  Some((_, _, _, f)) =>
+                  view::transition(within=bar.transitions_root(), fn() {
+                    f()
+                    done(it)
+                  })
+                  Option::None => ()
+                }
+              }, fn(x) {
+                // (as tall as the title's line, so the row keeps its height whichever of the two is there)
+                let side = fn() {
+                  let th = ui::tree_theme()
+                  let (_, t_ln) = th.text_size(.Ui)
+                  Some(sf::node_sp(x, th.leading(.L6).unwrap_or(t_ln)))
+                }
+                x
+                .width(.By(side), loc="src/sfdesk/attention.pion@stillfail")
+                .height(.By(side), loc="src/sfdesk/attention.pion@stillfail")
+                .radius(.Is(999.0), loc="src/sfdesk/attention.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail")
+                .lies_along(.Is(.Middle), loc="src/sfdesk/attention.pion@stillfail")
+                .ground(.By(fn() { if sf::lit_node(x) { ui::tree_theme().color(.A(.Fg, .O10)) } else { 0L } }), loc="src/sfdesk/attention.pion@stillfail")
+                |> ignore
+                sf::icon_node(x, icon, att_act_icon, .By(fn() { if sf::lit_node(x) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+                x.says(.Is(Some(view::said(.Button, label=label))), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+                match tips {
+                  Some(layer) => sf::tip_node(layer, x, fn() { tip }, side=.Right) |> ignore
+                  Option::None => ()
+                }
+              }, loc="src/sfdesk/attention.pion@stillfail")
+              |> ignore
+            }
+          }, loc="src/sfdesk/attention.pion@stillfail")
+        }
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
       // Line 2: 2-line wrapped summary, left-aligned with title.
       col.show(at_once=true, fn() { attention_line(v(), now()) != "" }, fn(u) {
         sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
-      // Inline actions for Workspace invitation rows (`加入` / `忽略`).
-      col.show(at_once=true, fn() { !is_history && !is_snoozed && settings::text(v(), "source") == "invite" }, fn(inv_row) {
-        inv_row
-        .row(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
-        .gap(.Is(10.0), loc="src/sfdesk/attention.pion@stillfail")
-        .padding(.Is((0.0, 4.0, 0.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail")
-        |> ignore
-        let inv_act = fn(join : Bool) {
-          let it = signals::untracked(i)
-          let key = attention_key(it)
-          let target = settings::field(Some(it), "target")
-          let inv_id = settings::text(target, "id")
-          let inv_name = settings::text(Some(it), "title")
-          attention_hide_in_flight(key)
-          if inv_id != "" {
-            sfpages::answer_invitation(src, Option::None, inv_id, join, inv_name, fn() { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
-          }
-        }
-        attention_link_node(inv_row, fn() { sf::t("web-main.attention.invite.join") }, fn() { inv_act(true) }, primary=true)
-        attention_link_node(inv_row, fn() { sf::t("web-main.attention.invite.ignore") }, fn() { inv_act(false) })
-      }, loc="src/sfdesk/attention.pion@stillfail")
     }, loc="src/sfdesk/attention.pion@stillfail")
     |> ignore
-    // Desktop hover quick actions overlay (strictly mounted via `show`, never `alpha=0`; covers top-right timestamp
-    // without squeezing the title).
-    if !mobile {
-      r.show(at_once=true, fn() { sf::pointer_rests() && sf::lit_in_node(r) && hover_acts(i()).length() > 0 }, fn(ov) {
-        ov
-        .over(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
-        .row(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
-        .lines_up(.Is(Some(.Start)), loc="src/sfdesk/attention.pion@stillfail")
-        .lies_along(.Is(.End), loc="src/sfdesk/attention.pion@stillfail")
-        .padding(.Is((0.0, 5.0, 6.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail")
-        |> ignore
-        ov.box(fn(bar) {
-          sf::style_node(bar, fn() { att_hover_bar() }, loc="src/sfdesk/attention.pion@stillfail")
-          bar.ground(.By(fn() { sf::mix(sf::theme().p.hover, 1.0, ui::tree_theme().color(.Surface)) }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-          for k, a in signals::untracked(fn() { hover_acts(i()) }) {
-            let (label, icon, tip, _) = a
-            sf::action_box_node(bar, fn() { label }, fn(_) {
-              let it = signals::untracked(i)
-              match collections::arr_get(hover_acts(it), k) {
-                Some((_, _, _, f)) =>
-                view::transition(within=bar.transitions_root(), fn() {
-                  f()
-                  done(it)
-                })
-                Option::None => ()
-              }
-            }, fn(x) {
-              x
-              .width(.Is(Some(24.0)), loc="src/sfdesk/attention.pion@stillfail")
-              .height(.Is(Some(24.0)), loc="src/sfdesk/attention.pion@stillfail")
-              .radius(.Is(999.0), loc="src/sfdesk/attention.pion@stillfail")
-              .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail")
-              .lies_along(.Is(.Middle), loc="src/sfdesk/attention.pion@stillfail")
-              .ground(.By(fn() { if sf::lit_node(x) { ui::tree_theme().color(.A(.Fg, .O10)) } else { 0L } }), loc="src/sfdesk/attention.pion@stillfail")
-              |> ignore
-              sf::icon_node(x, icon, 14.0, .By(fn() { if sf::lit_node(x) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-              x.says(.Is(Some(view::said(.Button, label=label))), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-              match tips {
-                Some(layer) => sf::tip_node(layer, x, fn() { tip }, side=.Right) |> ignore
-                Option::None => ()
-              }
-            }, loc="src/sfdesk/attention.pion@stillfail")
-            |> ignore
-          }
-        }, loc="src/sfdesk/attention.pion@stillfail")
-        |> ignore
-      }, loc="src/sfdesk/attention.pion@stillfail")
-    }
   }, loc="src/sfdesk/attention.pion@stillfail")
   // Snooze preset menu anchored to the row (opened by desktop hover `wait` clock icon).
   let snooze_holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
@@ -1192,22 +1167,17 @@ fn attention_link_node(parent : view::View, label : () -> String, press : () -> 
 ///|
 /// A wanting chat's line without its lead (the core's `what`: 要你帮忙：, 出问题：, 待处理 · taken off; the dot before it
 /// says that), else its station's name.
-/// A login's (`loginEnds`: when it runs out of time) with how long is left as of `now`: 需要你登录 gh · 剩 12 分钟.
-/// An account's says what is wrong, its runtime and its station (登录已过期 · agy · pvg-office-1); a connect's its error
-/// and its station: the same account or connect on many stations is told apart by where it is.
+/// A login's (`loginEnds`: when it runs out of time) with how long is left as of `now`, in the words of its language
+/// (需要你登录 gh，剩 12 分钟), never parts joined by a middle dot.
 fn attention_line(v : Option[codec::Json], now : Double) -> String {
-  let line = match settings::text(v, "source") {
-    "profile" => attention_profile_line(v)
-    "connect" => attention_joined([settings::text(v, "what"), settings::text(v, "stationName")])
-    _ =>
-    match settings::text(v, "what") {
-      "" => settings::text(v, "stationName")
-      s => s
-    }
+  let line = match settings::text(v, "what") {
+    "" => settings::text(v, "stationName")
+    s => s
   }
   match attention_left(v, now) {
     "" => line
-    left => line + " · " + left
+    left if line == "" => left
+    left => sf::t("web-main.attention.lineLeft", args=[("line", line), ("left", left)])
   }
 }
 
@@ -1217,33 +1187,6 @@ fn attention_line(v : Option[codec::Json], now : Double) -> String {
 /// core's clock may say, is still one).
 fn attention_timed(v : Option[codec::Json]) -> Bool {
   settings::number(v, "at") != 0.0
-}
-
-///|
-/// An account's line in 待处理 (the core's `source` `profile`): why (its sign-in gone, `kind` `alert`, or about to go,
-/// `wait`), its runtime where the core named one (`what`, else `login` or `reauth`, which the reason already says), and
-/// its station.
-fn attention_profile_line(v : Option[codec::Json]) -> String {
-  let reason = if settings::text(v, "kind") == "wait" {
-    sf::t("web-main.attention.sys.profileReauth")
-  } else {
-    sf::t("web-main.attention.sys.profileLogin")
-  }
-  let runtime = match settings::text(v, "what") {
-    "login" | "reauth" => ""
-    s => s
-  }
-  attention_joined([reason, runtime, settings::text(v, "stationName")])
-}
-
-///|
-/// The parts that say something, joined by ` · `.
-fn attention_joined(parts : Array[String]) -> String {
-  let out : Array[String] = []
-  for p in parts {
-    if p != "" { out.push(p) }
-  }
-  out.join(" · ")
 }
 
 ///|
@@ -1466,7 +1409,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
               let n = item.get().2
               let nv = Some(n)
               let nk = settings::text(nv, "kind")
-              let mk = if nk == "alert" || nk == "failed" || nk == "connect_error" || nk == "profile_login" { "alert" } else if nk == "wait" || nk == "block" || nk == "billed" || nk == "invite" { "wait" } else { "done" }
+              let mk = if nk == "alert" || nk == "failed" { "alert" } else if nk == "wait" || nk == "block" { "wait" } else { "done" }
               codec::Json::Object(collections::ordered_map_from_array([
                 ("kind", codec::Json::String(mk)),
                 ("title", codec::Json::String(settings::text(nv, "title"))),

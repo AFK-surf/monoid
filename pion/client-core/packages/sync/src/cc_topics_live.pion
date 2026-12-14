@@ -229,7 +229,7 @@ fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : p
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
   }
   match raw {
-    base_codec::Json::Obj(_) => views::session_shown(raw, None, reads, lang=lang)
+    base_codec::Json::Obj(_) => views::session_shown(raw, None, reads, lang=lang, now=c.now.to_double())
     _ => raw
   }
 }
@@ -481,4 +481,49 @@ fn ClientCore::call_history_detail(self : ClientCore, id : Int64, params : base_
     }
   })
   None
+}
+
+/// What was kept of agents' transcripts let go of (`cache.clear` of a chat: its `sessions`; `cache.clearAll`: every one,
+/// None) on the stations `at` says: each `live` page open of them (its history, its agent's card) begun again at its
+/// latest page, its first item and the page before it forgotten, its latest read from its station as one shown is
+/// (`transcript_bring`), and told; never left on nothing. TS station/topics.ts `forgotten`'s `#lives`.
+pub fn ClientCore::live_forgotten(self : ClientCore, at : (String) -> Bool, sessions : Option[Array[String]]) -> Unit {
+  let of_it = fn(st : String, key : String) -> Bool {
+    let mine = match sessions {
+      Some(ss) => ss.contains(key)
+      None => true
+    }
+    mine && at(st)
+  }
+  let gone : Map[String, (String, String)] = Map::new()
+  let held : Array[String] = []
+  for k in self.transcripts.firsts.keys() {
+    held.push(k)
+  }
+  for k in self.transcripts.olders.keys() {
+    held.push(k)
+  }
+  for k in held {
+    let i = k.index_of("\n")
+    if i < 0 {
+      continue
+    }
+    let st = k.slice(0, i)
+    let key = k.slice(i + 1, k.length())
+    if of_it(st, key) {
+      gone.set(k, (st, key))
+    }
+  }
+  for k in gone.keys() {
+    match gone.get(k) {
+      Some(p) => {
+        self.transcripts.firsts.remove(k)
+        self.transcripts.olders.remove(k)
+        self.transcripts.timelines.remove(k)
+        self.transcript_bring(p.0, p.1, false)
+      }
+      None => ()
+    }
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { shows_transcript(t) && of_it(topic_text(t, "station"), topic_text(t, "key")) })
 }

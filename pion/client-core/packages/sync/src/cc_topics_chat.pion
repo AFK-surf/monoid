@@ -426,7 +426,9 @@ fn ClientCore::answer_chat_view(
         Some(e) if e.code == "http_404" => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(host.lang, "core-views.error.no_chat") }))
         _ => ()
       }
-      if views::archived_session_needs_threads(self.db, final_st, key) {
+      // (an archived chat's thread comes with its detail, read as it is opened: no empty chat shown before it)
+      if views::archived_session_needs_threads(self.db, final_st, key) ||
+      (views::is_archived_session_without_chat(self.db, final_st, key) && self.transcripts.detail_reading.contains(tk(final_st, key))) {
         return Some(protocol::CoreEvent::Waiting(id))
       }
     }
@@ -517,6 +519,9 @@ fn ClientCore::answer_chat_view(
   match projected {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
+      // (a tail its view names past what it shows, mended: `cc_chat_gap.pion`)
+      let row = if shown_row.length() > 0 { Some(shown_row[0]) } else { None }
+      if projection.for_sub && eff_th is Some(th) { self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), online) }
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
       let listed = if listed_rows.length() == 1 { Some(listed_rows[0]) } else { None }
       let first_items : Array[base_codec::Json] = []
@@ -880,7 +885,6 @@ fn ClientCore::answer_pending_chat_topic(
     match self.resolve_made_pending_session(st, key) {
       Some((made_key, th)) if th > 0 => {
         self.page_read_target(st, Some(th), Some(made_key))
-        self.mark_chat_cold_done(st, th)
         let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
@@ -896,32 +900,20 @@ fn ClientCore::answer_pending_chat_topic(
   match op.made {
     Some((made_key, th)) => {
       self.page_read_target(st, Some(th), Some(made_key))
-      self.mark_chat_cold_done(st, th)
       let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
       }
       match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, projection=projection, attend_session=Some(key)) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
-        other => other
+        Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
+        _ => self.answer_made_pending_chat_fallback(id, st, made_key, th, op, host)
       }
     }
     None => {
       if !self.page_chat_confirmed(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
       self.note_pending_chat_shown(st, key)
-      let view = views::project_pending_chat(
-        op.queue,
-        op.failed,
-        op.failed_code,
-        host.viewer_email,
-        host.now_ms,
-        compact=false,
-        utc_offset_min=host.utc_offset_min,
-        lang=host.lang,
-        online=self.chat_online(host, st),
-        origin=self.cloud_origin,
-      )
-      Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host, self.chat_overview(st)), None))
+      self.emit_pending_chat_view(id, st, key, op.queue, op, false, host)
     }
   }
 }

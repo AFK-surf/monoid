@@ -245,7 +245,7 @@ test "the log a pinned chain binds a member by, not kept here: asked of the plan
   }
   let asks_of = fn(p : Plane) -> Int {
     let mut n = 0
-    for f in p.queued { if f.contains("\"type\":\"person_lock.get\"") && f.contains(pg) && f.contains("\"after\":-1") { n = n + 1 } }
+    for f in p.queued.to_array() { if f.contains("\"type\":\"person_lock.get\"") && f.contains(pg) && f.contains("\"after\":-1") { n = n + 1 } }
     n
   }
   // Bound as the socket opens: asked then.

@@ -529,7 +529,10 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
     marks.push("?")
     params.push(base_codec::json_str(k))
   }
-  let q = "SELECT s.key, s.summary, s.detail IS NOT NULL, CASE WHEN json_type(s.detail, '$.turns') = 'array' THEN json_array_length(s.detail, '$.turns') ELSE 0 END, CASE WHEN json_type(s.detail, '$.turns') = 'array' AND json_array_length(s.detail, '$.turns') > 0 THEN json_quote(json_extract(s.detail, '$.turns[#-1]')) END FROM session s WHERE s.station = ? AND +s.listed = 1 AND s.key IN (" + marks.join(", ") + ") ORDER BY s.ord, s.rowid"
+  let has_sd = has_session_detail(db)
+  let join = if has_sd { " LEFT JOIN session_detail d ON d.station = s.station AND d.key = s.key" } else { "" }
+  let detail_expr = if has_sd { "coalesce(s.detail, d.detail)" } else { "s.detail" }
+  let q = "SELECT s.key, s.summary, " + detail_expr + " IS NOT NULL, CASE WHEN json_type(" + detail_expr + ", '$.turns') = 'array' THEN json_array_length(" + detail_expr + ", '$.turns') ELSE 0 END, CASE WHEN json_type(" + detail_expr + ", '$.turns') = 'array' AND json_array_length(" + detail_expr + ", '$.turns') > 0 THEN json_quote(json_extract(" + detail_expr + ", '$.turns[#-1]')) END FROM session s" + join + " WHERE s.station = ? AND +s.listed = 1 AND s.key IN (" + marks.join(", ") + ") ORDER BY s.ord, s.rowid"
   match db.all(q, params=params) {
     sql::SqlResult::Ok(rows) => {
       for r in rows {

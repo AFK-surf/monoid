@@ -328,8 +328,8 @@ fn runtime_station_get_cred_k(
     ck(effect::Exit::Interrupted)
     return
   }
-  // (the mesh asks for a credential once it holds this device's key: its id is known from here)
-  publish_mesh_device_id(sess, dev_id)
+  // (the mesh asks for a credential once it holds this device's key: its base key id is `claim.device`, never a pinned endpoint's)
+  publish_mesh_device_id(sess, if claim.device.length() > 0 { claim.device } else { dev_id })
   if !core_ref.can_read_workspace(target_ws) {
     ck(effect::Exit::Failed(mesh::MeshError::new("forbidden", "workspace access revoked").to_effect_error()))
     return
@@ -473,6 +473,7 @@ fn runtime_attach_mesh_station(
     }),
     event_stream=Some(record_station_events(wrapped.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
+    mesh_lock_wait_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.wait_ordinary_lock_k(k) }),
     hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }),
     hub_established=Some(fn() -> Unit { wrapped.note_events_established() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
@@ -481,6 +482,10 @@ fn runtime_attach_mesh_station(
         None => k(effect::Exit::Failed(effect::EffectError::Custom("mesh_not_started")))
       }
     }),
+    // (a P2P stream gone silent takes the way it came on for gone, a Hub's touching none; one open told as the link
+    // is replaced: `link.ts` `lost`, `wire.replaced`)
+    way_idle_reset=Some(fn() -> Unit { ctrl.drop_events_way() }),
+    mesh_replaced_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.events_replaced_k(k) }),
   )
   // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
   sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { wrapped.way() })

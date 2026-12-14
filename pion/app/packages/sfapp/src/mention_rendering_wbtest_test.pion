@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "motion"
 import "settings"
 import "sf"
@@ -280,7 +279,7 @@ test "mention_s11: delayed handover frame-by-frame continuity, zero bracket flic
     panic("the topic did not replace the optimistic row")
   }
   let after = layout()
-  halt::println("MENTION_LAYOUT local=\{before.2}x\{before.3} core=\{after.2}x\{after.3}")
+  ui::log("MENTION_LAYOUT local=\{before.2}x\{before.3} core=\{after.2}x\{after.3}")
   if before.2 <= 0.0 || before.3 <= 0.0 || (before.2 - after.2).abs() > 0.5 || (before.3 - after.3).abs() > 0.5 {
     panic("layout changed on handover: \{before.2} x \{before.3} -> \{after.2} x \{after.3}")
   }
@@ -767,11 +766,11 @@ test "mention_s11: UI-thread local parse/style/runs timing percentiles across le
     for j in 0..<4 {
       let xs = stages[j]
       xs.sort()
-      halt::println("MENTION_STAGE \{label} \{names[j]} p50/p95/p99 us \{xs[99]}/\{xs[189]}/\{xs[197]}")
+      ui::log("MENTION_STAGE \{label} \{names[j]} p50/p95/p99 us \{xs[99]}/\{xs[189]}/\{xs[197]}")
     }
     summary.push("\{label}(len=\{utf16::len(doc)}):p50=\{fmt(p50)},p95=\{fmt(p95)},p99=\{fmt(p99)}")
   }
-  halt::println("MENTION_PARSE_TIMING " + summary.join(" | "))
+  ui::log("MENTION_PARSE_TIMING " + summary.join(" | "))
 }
 
 ///|
@@ -2244,6 +2243,6 @@ test "mention_s11: click to first local frame with composer replies held" {
     xs.sort()
     let at = fn(pct : Int) { xs[(count * pct + 99) / 100 - 1] }
     if at(99) <= 0L { panic("missing monotonic click timing") }
-    halt::println("MENTION_CLICK_SEND mention=\{slot == 1} samples=\{count} p50=\{at(50)} p90=\{at(90)} p99=\{at(99)} max=\{at(100)} us")
+    ui::log("MENTION_CLICK_SEND mention=\{slot == 1} samples=\{count} p50=\{at(50)} p90=\{at(90)} p99=\{at(99)} max=\{at(100)} us")
   }
 }

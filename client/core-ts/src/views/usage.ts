@@ -126,7 +126,7 @@ export function profileBilling(account: J, stationProfile: J): BillingKind {
   if (access !== null && (typeof get(access, "kind") === "string" || get(access, "login") === true)) {
     const kind = typeof get(access, "kind") === "string" ? (access.kind as string) : "";
     const prov = typeof get(access, "provider") === "string" ? (access.provider as string) : "";
-    if (kind === "subscription" || kind === "opencode-go" || (kind === "api-provider" && prov === "kimi-code") || get(access, "login") === true) {
+    if (kind === "subscription" || kind === "opencode-go" || (kind === "api-provider" && (prov === "kimi-code" || prov === "kimi-code-global")) || get(access, "login") === true) {
       return "subscription";
     }
     if (kind === "service") return "other";

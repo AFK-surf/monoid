@@ -1,7 +1,7 @@
 // Windows host preferences, crash records, watchdog, UTF-8 slices and Cloud Trace details.
 // Built and run on any OS, e.g.
 // `cc -Wall -Wextra -Werror -std=c11 pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c`
-// (CI: `pion-ui-check` on Linux, `pion-app-host-windows` with clang for x86_64-pc-windows-msvc).
+// (CI: `pion-ui-check` on Linux, `pion-app-host-windows-arm64` with clang for x86_64-pc-windows-msvc).
 
 #ifndef SF_REPORTS_PURE
 #define SF_REPORTS_PURE
@@ -50,23 +50,32 @@ static void test_uuid_and_iso(void) {
 
 static void test_reports_json_roundtrip(void) {
   int reporting = -1;
+  int comma = -1;
 
-  sf_win_parse_reports_json(NULL, &reporting);
+  sf_win_parse_reports_json(NULL, &reporting, &comma);
   check("null defaults reporting=1", reporting == 1);
+  check("null defaults commaLook=0", comma == 0);
 
-  sf_win_parse_reports_json("{}", &reporting);
+  sf_win_parse_reports_json("{}", &reporting, &comma);
   check("empty obj defaults reporting=1", reporting == 1);
 
   sf_win_parse_reports_json(" { \"sent\" : [\"id1\", \"id2\"], \"reporting\" : false , \"account\" : \"user\\\"a\\\\b\" } ",
-                            &reporting);
+                            &reporting, &comma);
   check("parse reporting=false", reporting == 0);
+  check("no commaLook kept: off", comma == 0);
 
-  const char *fmt = sf_win_format_reports_json(0);
+  const char *fmt = sf_win_format_reports_json(0, 0);
   check_eq("only the preference persists", fmt, "{\"reporting\":false}");
   int r2 = 1;
-  sf_win_parse_reports_json(fmt, &r2);
+  sf_win_parse_reports_json(fmt, &r2, NULL);
   check("roundtrip reporting=0", r2 == 0);
-  check_eq("reporting enabled", sf_win_format_reports_json(1), "{\"reporting\":true}");
+  check_eq("reporting enabled", sf_win_format_reports_json(1, 0), "{\"reporting\":true}");
+
+  const char *both = sf_win_format_reports_json(1, 1);
+  check_eq("Comma's look kept beside it", both, "{\"reporting\":true,\"commaLook\":true}");
+  int r3 = 0, c3 = 0;
+  sf_win_parse_reports_json(both, &r3, &c3);
+  check("roundtrip commaLook=1", r3 == 1 && c3 == 1);
 }
 
 static void test_exception_names_and_crash_json(void) {

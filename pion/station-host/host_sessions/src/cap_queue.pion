@@ -189,13 +189,7 @@ fn CapQueue::enqueue_and_notice(
       "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5)",
       [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id)],
     )?
-    let msg = station_store::NewMessage::{
-      thread: thread, ts: None, author_kind: "station", author: "station",
-      agent_identity: None, text: Some(text), attachments: None, quotes: None,
-      declared: None, client: None, card: None, options: None, proposal: None, at: now_ms,
-    }
-    let (next_n, _) = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
-    let ts = station_store::format_message_ts(now_ms, next_n)
+    let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
     let _ = t.run(
       "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4",
       [sql_db::int64_to_json(thread), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(turn_id)],
@@ -224,7 +218,7 @@ fn is_session_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
 /// so a second notice or letter while queued never jumps the cap queue (`new-account-cap.test.ts:355`).
 fn cap_latest_person_msg(db : sql_db::Db, key : String) -> String {
   match db.first(
-    "SELECT e.ts FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
+    "SELECT e.ts FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => text_column(r, "ts")
@@ -349,12 +343,6 @@ fn cap_check_and_enqueue(
   let mut borrowed = false
   for p in values(prop(cfg, "profiles")) {
     if field(p, "id") != prof_id { continue }
-    // A pause left by Node must reach take_login's refusal without asking the pool for a slot.
-    if is_pool_copy(p) {
-      let _ = queue.remove(key)
-      owner.borrow.release_slot(key)
-      return Some(prof_id)
-    }
     borrowed = is_borrowed(p)
     break
   }
@@ -425,7 +413,7 @@ fn cap_check_and_enqueue(
   }
   if !denied && !local_full && prof.borrowed && (full || queued.is_some()) {
     // The host's cached count might be stale. A real, non-forced grant wins over it.
-    match owner.borrow.cap_slot(now_ms, key, prof_id) {
+    match owner.borrow.cap_slot(now_ms, key, prof_id, ws=text_column(row, "ws")) {
       SlotWaiting => return None
       SlotGranted => { let _ = queue.remove(key); return Some(prof_id) }
       SlotRefused => if let Some(info) = queued {

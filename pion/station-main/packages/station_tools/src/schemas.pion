@@ -589,14 +589,20 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "job_list",
-      "This session's background jobs, newest first: state (running, exited, stopped, failed), exit code, port and link.",
-      s_obj([], []),
+      "This session's jobs, newest first.",
+      s_obj(
+        [
+          ("limit", s_int_range(Some(1), Some(500), "")),
+          ("offset", s_int_range(Some(0), None, "")),
+        ],
+        [],
+      ),
     ),
   )
   out.push(
     make_tool_decl(
       "job_log",
-      "The last lines of a background job's output.",
+      "Last lines of a job's output.",
       s_obj([("id", s_str("")), ("lines", s_int_range(Some(1), Some(1000), "Default 50."))], ["id"]),
     ),
   )

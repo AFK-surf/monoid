@@ -202,9 +202,9 @@ fn handle_command(
       let _ = reply.send(body)
     }
     DeviceCommand::ReleasePhoneGrants(session, owner_filter, at_ms, reply) => { let _ = reply.send(match release_session_phone_grants(store, session, owner_filter, at_ms, event_subs, doors=Some(doors), phones=Some(phones), phone_displays=Some(phone_displays), grant_servers=Some(grant_servers)) { Ok(xs) => Ok(xs.length()); Err(e) => Err(e) }) }
-    DeviceCommand::ReaskPhoneGrant(session, owner_email, reason, at_ms, reply) => { let _ = reply.send(match store.reask_phone_request_with_card(session, owner_email, reason, at_ms) { Ok(r) => Ok(r.to_json()); Err(e) => Err(e) }) }
+    DeviceCommand::ReaskPhoneGrant(session, owner_email, reason, at_ms, reply) => { let _ = reply.send(match store.reask_phone_request_with_card(session, owner_email, reason, at_ms, words=Some(host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)))) { Ok(r) => Ok(r.to_json()); Err(e) => Err(e) }) }
     DeviceCommand::AskPhoneGrantForMcp(session, workspace, requester, device, reason, at_ms, reply) => {
-      handle_ask_phone_grant_for_mcp(w, s, actor_mailbox, actor_token, store, doors, grant_server_pids, grant_servers, phone_displays, phones, event_subs, seq, session, workspace, requester, device, reason, at_ms, reply)
+      handle_ask_phone_grant_for_mcp(w, s, cfg, actor_mailbox, actor_token, store, doors, grant_server_pids, grant_servers, phone_displays, phones, event_subs, seq, session, workspace, requester, device, reason, at_ms, reply)
     }
     DeviceCommand::AskPhoneGrant(raw_req, reply) => {
       let req = match grant_proto::PhoneRequestRecord::from_json(raw_req) {

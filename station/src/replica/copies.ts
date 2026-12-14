@@ -44,22 +44,29 @@ export const PEER_LEVEL_MIN_MS = 15_000;
 export const S3_LEVEL_MIN_MS = 60_000;
 export const PEER_LEVEL_COALESCE_BYTES = 16 * 1024;
 
-function estimatedPeerHeadBytes(head: Head): number {
-  if (head.transcriptManifest !== undefined) return PEER_LEVEL_COALESCE_BYTES;
-  const tfCount = head.transcriptFiles !== undefined ? Object.keys(head.transcriptFiles).length : 0;
-  return (
-    Object.keys(head.files).length * 76 +
-    tfCount * 76 +
-    head.batches.length * 48 +
-    head.runs.length * 48 +
-    256
-  );
+/// A head is never changed once made (a pass makes a new one), so its estimate is worked out once: each keeper's check
+/// asked it again, walking every file's key.
+const peerHeadBytes = new WeakMap<object, number>();
+
+export function estimatedPeerHeadBytes(head: Head): number {
+  const kept = peerHeadBytes.get(head);
+  if (kept !== undefined) return kept;
+  let bytes: number;
+  if (head.transcriptManifest !== undefined) bytes = PEER_LEVEL_COALESCE_BYTES;
+  else {
+    const tfCount = head.transcriptFiles !== undefined ? Object.keys(head.transcriptFiles).length : 0;
+    bytes = Object.keys(head.files).length * 76 + tfCount * 76 + head.batches.length * 48 + head.runs.length * 48 + 256;
+  }
+  peerHeadBytes.set(head, bytes);
+  return bytes;
 }
 /// Transcript scans are debounced separately so chat sync stays sub-second while active turns write transcripts.
 export const TRANSCRIPT_GATHER_MS = 30_000;
 /// A place that could not be brought level is tried again after this, twice as long each time, up to RETRY_MOST_MS.
 export const RETRY_MS = 5_000;
 export const RETRY_MOST_MS = 10 * 60_000;
+/// A station's refusal to take copies (`acceptOthers` off, or its disk low): it is left out until it says otherwise.
+const refusesCopies = (e: unknown): boolean => e instanceof Refused && /not accepting copies|disk is low/i.test(e.message);
 /// How long a station found not reached directly on the local network is left out of the places for copies
 /// (`#targets`, `#handOver`) before it is tried again: NOT_LAN_FIRST_MS the first time, twice as long each time it is
 /// still found so, up to NOT_LAN_MS; once a copy's ask goes to it, it starts over. A connection's path turns direct
@@ -69,6 +76,8 @@ export const NOT_LAN_FIRST_MS = 10_000;
 export const NOT_LAN_MS = 10 * 60_000;
 /// Quiet period after the last incoming `replica.put`/`replica.drop` before handing over and removing a non-keeper copy.
 export const HANDOVER_QUIET_MS = 15_000;
+/// How many sets of keepers a kept copy's handover retries are kept by (`#handBackoffSets`).
+const HAND_BACKOFF_SETS_CAP = 16;
 /// How often at most the station's settings are told the copies went further (a pass a second while agents work);
 /// what went wrong or came right, at once; a restore's progress, every second.
 export const TELL_MS = 30_000;
@@ -375,7 +384,14 @@ export class Copies {
   #handAgain: (() => void) | null = null;
   #handDirty = false;
   #handErrTries = 0;
-  readonly #handBackoff = new Map<string, { tries: number; nextAt: number }>();
+  /// Each kept copy's handover retry, by `ws\norigin`: kept while the same stations should keep it (`shouldKey`), so a
+  /// change elsewhere in the workspace does not start a stuck one's backoff over; other keepers are tried at once.
+  readonly #handBackoff = new Map<string, { tries: number; nextAt: number; shouldKey: string }>();
+  /// Each kept copy's handover retries by the stations that should keep it (`shouldKey`), the last HAND_BACKOFF_SETS_CAP:
+  /// a keeper let back in and out again (`#notLan`) flips who should keep it and back, and the backoff of the stations
+  /// it flips back to goes on where it was rather than from the first try. Kept while the copy is here, apart from a
+  /// station of a set saying it is up (`#resetHandBackoffForPeer`).
+  readonly #handBackoffSets = new Map<string, Map<string, { tries: number; nextAt: number }>>();
   readonly #peerZstd = new Map<string, boolean>();
   /// Which stations said they take heads as patches (`heads` in `replica.hello`/`replica.held`, peers.ts `REPLICA_HEADS`).
   readonly #peerPatch = new Map<string, boolean>();
@@ -1000,7 +1016,6 @@ export class Copies {
       if (!this.#closed && this.#passed?.empty === true) for (const ws of ins) void this.look(ws).catch(() => {});
     });
     this.#hello();
-    this.#handBackoff.clear();
     this.#handOverSoon();
   }
 
@@ -1070,6 +1085,7 @@ export class Copies {
     }
     this.#hello();
     this.#handBackoff.clear();
+    this.#handBackoffSets.clear();
     this.#handOverSoon();
     this.#changed(0);
   }
@@ -1573,7 +1589,7 @@ export class Copies {
         });
         if (span && traces) traces.endInternal(span, "replica.level", [["stillfail.target_kind", "station"], ["stillfail.missing", done.missing]], false, { alwaysKeep: false, slowMs: 500 });
       } catch (e) {
-        const refusedCopies = e instanceof Refused && /not accepting copies|disk is low/i.test(e.message);
+        const refusedCopies = refusesCopies(e);
         const wasAccepting = this.#peerAccepts.get(peer) !== false;
         if (refusedCopies) {
           this.#peerAccepts.set(peer, false);
@@ -1928,20 +1944,70 @@ export class Copies {
     const prefix = `${ws}\n`;
     if (clearWorkspace) {
       for (const k of [...this.#handBackoff.keys()]) if (k.startsWith(prefix)) this.#handBackoff.delete(k);
+      for (const k of [...this.#handBackoffSets.keys()]) if (k.startsWith(prefix)) this.#handBackoffSets.delete(k);
       return;
     }
     const here = this.#d.here();
     const roster = this.#d.roster(ws);
     if (here === null || roster === null) return;
-    const acceptOthers = this.#backup().acceptOthers;
-    const eligible = acceptOthers
-      ? roster.filter((s) => s.id === here || !this.#notLanNow(s.id)).map((s) => s.id)
-      : roster.filter((s) => s.id !== here && this.#peerAccepts.get(s.id) !== false && !this.#notLanNow(s.id)).map((s) => s.id);
+    const eligible = this.#handEligible(roster, here, this.#backup().acceptOthers);
     for (const k of [...this.#handBackoff.keys()]) {
       if (!k.startsWith(prefix)) continue;
       const origin = k.slice(prefix.length);
       if (keepers(ws, origin, eligible).includes(peer)) this.#handBackoff.delete(k);
     }
+    // (and every set of keepers it is one of, whoever should keep the copy now)
+    for (const [k, sets] of [...this.#handBackoffSets]) {
+      if (!k.startsWith(prefix)) continue;
+      if (keepers(ws, k.slice(prefix.length), eligible).includes(peer)) {
+        this.#handBackoffSets.delete(k);
+        continue;
+      }
+      for (const sk of [...sets.keys()]) if (sk.split(",").includes(peer)) sets.delete(sk);
+      if (sets.size === 0) this.#handBackoffSets.delete(k);
+    }
+  }
+
+  /// A kept copy's handover retry noted by the stations that should keep it (`#handBackoffSets`).
+  #noteHandBackoffSet(key: string, shouldKey: string, tries: number, nextAt: number): void {
+    if (shouldKey === "") return;
+    let sets = this.#handBackoffSets.get(key);
+    if (sets === undefined) this.#handBackoffSets.set(key, (sets = new Map()));
+    // (a set put anew past the cap drops the oldest put; one noted again keeps its place, as station_common's BoundedFifoMap)
+    if (!sets.has(shouldKey) && sets.size >= HAND_BACKOFF_SETS_CAP) sets.delete(sets.keys().next().value!);
+    sets.set(shouldKey, { tries, nextAt });
+  }
+
+  /// The stations a copy kept here may be handed to now, as `#targets` takes them: none refusing copies or off the
+  /// local network; this one too while it takes copies of others.
+  #handEligible(roster: readonly { id: string }[], here: string, acceptOthers: boolean): string[] {
+    return roster
+      .filter((s) => (acceptOthers && s.id === here) || (s.id !== here && this.#peerAccepts.get(s.id) !== false && !this.#notLanNow(s.id)))
+      .map((s) => s.id);
+  }
+
+  /// How long until a station of `roster` left out for being off the local network is let back in (`#foundNotLan`, whose
+  /// timer hands over again), else RETRY_MOST_MS: a copy with no station to go to waits for one, saying nothing.
+  #notLanSoonest(roster: readonly { id: string }[], now: number): number {
+    let wait = RETRY_MOST_MS;
+    for (const s of roster) {
+      const at = this.#notLan.get(s.id);
+      if (at !== undefined && at.until > now) wait = Math.min(wait, at.until - now);
+    }
+    return Math.max(1, wait);
+  }
+
+  /// A handover's ask of `peer` failed with `e`: a refusal of copies noted as `#level` notes it. Whether `peer` is now out
+  /// of the stations the copy may go to (off the local network, `#asker` noted it, or refusing copies).
+  #handOutOf(roster: readonly { id: string }[], here: string, acceptOthers: boolean, peer: string, e: unknown): boolean {
+    const refused = refusesCopies(e);
+    if (refused) {
+      this.#peerAccepts.set(peer, false);
+      this.#refusedAt.set(peer, this.#hellosAsked);
+      this.#changed(0);
+    }
+    if (!refused && !(e instanceof NotLan)) return false;
+    return !this.#handEligible(roster, here, acceptOthers).includes(peer);
   }
 
   #handOverSoon(external = true): void {
@@ -1993,158 +2059,214 @@ export class Copies {
       minWait = minWait === null ? w : Math.min(minWait, w);
     };
     const seen = new Set<string>();
+    // (the copies kept here, whoever should keep them: their retries by set of keepers kept while they are)
+    const keptOrigins = new Set<string>();
     for (const { workspace: ws } of this.#d.places().workspaces) {
       const roster = this.#d.roster(ws);
       if (roster === null) continue;
       const taking = this.#d.taking?.() ?? new Set<string>();
       const wsDir = join(keptDir(this.#d.data), ws);
-      for (const origin of await readdir(wsDir).catch(() => [] as string[])) {
+      origins: for (const origin of await readdir(wsDir).catch(() => [] as string[])) {
         if (origin.startsWith(".dropping-")) {
           await rm(join(wsDir, origin), { recursive: true, force: true }).catch(() => {});
           continue;
         }
         if (!STATION.test(origin) || origin === here || taking.has(origin)) continue;
         const acceptOthers = this.#backup().acceptOthers;
-        const eligible = acceptOthers
-          ? roster.filter((s) => s.id === here || !this.#notLanNow(s.id)).map((s) => s.id)
-          : roster.filter((s) => s.id !== here && this.#peerAccepts.get(s.id) !== false && !this.#notLanNow(s.id)).map((s) => s.id);
-        const should = keepers(ws, origin, eligible);
         const key = `${ws}\n${origin}`;
-        if (should.includes(here)) {
-          this.#handBackoff.delete(key);
-          continue;
-        }
-        seen.add(key);
-        const now = this.#d.fibers.now();
-        const prev = this.#handBackoff.get(key);
-        if (prev !== undefined && now < prev.nextAt) {
-          noteWait(prev.nextAt - now);
-          continue;
-        }
+        keptOrigins.add(key);
+        let should: string[] = [];
+        let shouldKey = "";
+        let prev: { tries: number; nextAt: number; shouldKey: string } | undefined;
         const deferQuiet = (waitMs: number) => {
           const w = Math.max(1, waitMs);
-          this.#handBackoff.set(key, { tries: prev?.tries ?? 0, nextAt: this.#d.fibers.now() + w });
+          const tries = prev?.tries ?? 0;
+          const nextAt = this.#d.fibers.now() + w;
+          this.#handBackoff.set(key, { tries, nextAt, shouldKey });
+          this.#noteHandBackoffSet(key, shouldKey, tries, nextAt);
           noteWait(w);
         };
         const deferFail = (reason: string) => {
           const tries = prev?.tries ?? 0;
           const wait = Math.min(RETRY_MS * 2 ** tries, RETRY_MOST_MS);
-          this.#handBackoff.set(key, { tries: tries + 1, nextAt: this.#d.fibers.now() + wait });
+          const nextAt = this.#d.fibers.now() + wait;
+          this.#handBackoff.set(key, { tries: tries + 1, nextAt, shouldKey });
+          this.#noteHandBackoffSet(key, shouldKey, tries + 1, nextAt);
           noteWait(wait);
           if (tries === 0 || tries % 10 === 0) {
             log.warn("copies", "handover deferred", { ws, origin, reason, tries: tries + 1, nextWaitMs: wait });
           }
         };
-        if ((this.#activeWrites.get(key) ?? 0) > 0) {
-          deferQuiet(acceptOthers ? HANDOVER_QUIET_MS : RETRY_MS);
-          continue;
-        }
-        const lastWrite = this.#lastWriteAt.get(key);
-        if (acceptOthers && lastWrite !== undefined && now - lastWrite < HANDOVER_QUIET_MS) {
-          deferQuiet(HANDOVER_QUIET_MS - (now - lastWrite));
-          continue;
-        }
-        const seqBefore = this.#writeSeq.get(key) ?? 0;
-        let mine: Held;
-        try {
-          mine = await this.kept.heldStrict(ws, origin);
-        } catch {
-          deferFail("held_strict_error");
-          continue;
-        }
-        if (mine.hasUnverifiedHead === true) {
-          deferFail("unverified_head");
-          continue;
-        }
-        // (one of them from before copies is asked nothing: the others are handed it as ever, and once they hold it, it
-        // is kept here and not tried again until that one says it is up, `heard`, which hands over again; asked on each
-        // retry, a stand-in asked it every RETRY_MOST_MS forever)
-        const waitsOld = should.some((p) => this.#old.has(p));
-        let all = should.length > 0;
-        let lastUploadedIdx = -1;
-        for (let i = 0; i < should.length; i++) {
-          const peer = should[i]!;
-          if (this.#old.has(peer)) continue;
-          let uploaded = false;
-          try {
-            const ok = await handOver(this.kept, this.#peerPlace(peer, "handover"), ws, origin, {
-              mine,
-              onUploaded: () => { uploaded = true; },
-            });
-            if (uploaded) lastUploadedIdx = i;
-            if (!ok) all = false;
-          } catch {
-            all = false;
+        let mine: Held | null = null;
+        let seqBefore = 0;
+        // (each peer found holding it all, at which ask; and the last ask that sent something: one found before that is
+        // asked again, as a later one had to be sent something)
+        const verifiedAt = new Map<string, number>();
+        let step = 0;
+        let lastUpload = -1;
+        // (a keeper found off the local network or refusing copies as it is handed the copy is out of the stations it
+        // may go to at once: who keeps it is worked out again without it, here among them again or the next station,
+        // rather than a warning and a backoff for a keeper that is not one any more; each round leaves one out)
+        for (let round = 0; round <= roster.length; round++) {
+          should = keepers(ws, origin, this.#handEligible(roster, here, acceptOthers));
+          if (should.includes(here)) {
+            this.#handBackoff.delete(key);
+            continue origins;
           }
-        }
-        if (waitsOld) {
-          if (!all) deferFail("waits_old_incomplete");
-          else this.#handBackoff.delete(key);
-          continue;
-        }
-        if (all) {
-          // `handOver` already verified `holdsAllLogical` on each peer's latest `held()`. Only re-check earlier peers
-          // if a subsequent peer had to upload (avoiding redundant double `replica.held` RPCs on every steady-state pass).
-          const toRecheck = lastUploadedIdx > 0 ? should.slice(0, lastUploadedIdx) : [];
-          const readMine = (hash: string, maxBytes: number) => this.kept.readBounded(ws, origin, null, hash, maxBytes);
-          const still = toRecheck.length === 0
-            ? []
-            : await Promise.all(
-                toRecheck.map(async (p) => {
-                  const peerPlace = this.#peerPlace(p, "handover");
-                  try {
-                    const h = await peerPlace.held(ws, origin);
-                    const readTheirs = async (hash: string, maxBytes: number) => {
-                      try {
-                        return await readBytes(await peerPlace.read(ws, origin, null, hash), Math.min(MOST, maxBytes));
-                      } catch {
-                        return null;
-                      }
-                    };
-                    return await holdsAllLogical(mine, h, { readMine, readTheirs });
-                  } catch {
-                    return false;
-                  }
-                }),
-              );
-          if (still.every((x) => x)) {
-            if ((this.#activeWrites.get(key) ?? 0) > 0 || (this.#writeSeq.get(key) ?? 0) !== seqBefore) {
-              const lw = this.#lastWriteAt.get(key);
-              const q = acceptOthers && lw !== undefined
-                ? Math.max(1, HANDOVER_QUIET_MS - (this.#d.fibers.now() - lw))
-                : (acceptOthers ? HANDOVER_QUIET_MS : RETRY_MS);
-              deferQuiet(q);
-              continue;
-            }
-            const dropping = join(wsDir, `.dropping-${origin}-${randomBytes(4).toString("hex")}`);
-            let release!: () => void;
-            this.#removing.set(key, new Promise<void>((r) => { release = r; }));
-            let renamed = false;
+          seen.add(key);
+          const now = this.#d.fibers.now();
+          shouldKey = should.join(",");
+          const had = this.#handBackoff.get(key);
+          const saved = this.#handBackoffSets.get(key)?.get(shouldKey);
+          prev = had !== undefined && had.shouldKey === shouldKey ? had : saved !== undefined ? { ...saved, shouldKey } : undefined;
+          // (no station to hand it to, not this one either: kept, said nowhere, until one is let back in or says it takes
+          // copies, `heard`)
+          if (should.length === 0) {
+            deferQuiet(this.#notLanSoonest(roster, now));
+            continue origins;
+          }
+          if (prev !== undefined && now < prev.nextAt) {
+            noteWait(prev.nextAt - now);
+            continue origins;
+          }
+          if ((this.#activeWrites.get(key) ?? 0) > 0) {
+            deferQuiet(acceptOthers ? HANDOVER_QUIET_MS : RETRY_MS);
+            continue origins;
+          }
+          const lastWrite = this.#lastWriteAt.get(key);
+          if (acceptOthers && lastWrite !== undefined && now - lastWrite < HANDOVER_QUIET_MS) {
+            deferQuiet(HANDOVER_QUIET_MS - (now - lastWrite));
+            continue origins;
+          }
+          if (mine === null) {
+            seqBefore = this.#writeSeq.get(key) ?? 0;
             try {
-              await rename(join(wsDir, origin), dropping);
-              renamed = true;
-              this.kept.forget(ws, origin);
-              this.#lastWriteAt.delete(key);
-              this.#handBackoff.delete(key);
-            } catch (e) {
-              if (!isEnoent(e)) throw e;
-            } finally {
-              this.#removing.delete(key);
-              release();
+              mine = await this.kept.heldStrict(ws, origin);
+            } catch {
+              deferFail("held_strict_error");
+              continue origins;
             }
-            if (renamed) {
-              await rm(dropping, { recursive: true, force: true }).catch((e) => {
-                log.warn("copies", "dropping directory not removed", { ws, origin, error: (e as Error).message });
-              });
+            if (mine.hasUnverifiedHead === true) {
+              deferFail("unverified_head");
+              continue origins;
             }
-            log.info("copies", "a station's copies handed over", { ws, origin, to: should });
-            continue;
           }
+          const held: Held = mine;
+          // (one of them from before copies is asked nothing: the others are handed it as ever, and once they hold it, it
+          // is kept here and not tried again until that one says it is up, `heard`, which hands over again; asked on each
+          // retry, a stand-in asked it every RETRY_MOST_MS forever)
+          const waitsOld = should.some((p) => this.#old.has(p));
+          let all = true;
+          let left = false;
+          // (one found off the local network before and let back in since asked first: found so again, it is left out
+          // at once, before a keeper not answering holds this try for its dial's whole timeout)
+          const ordered = should.some((p) => this.#notLan.has(p))
+            ? [...should.filter((p) => this.#notLan.has(p)), ...should.filter((p) => !this.#notLan.has(p))]
+            : should;
+          for (const peer of ordered) {
+            if (this.#old.has(peer) || verifiedAt.has(peer)) continue;
+            step++;
+            let uploaded = false;
+            try {
+              const ok = await handOver(this.kept, this.#peerPlace(peer, "handover"), ws, origin, {
+                mine: held,
+                onUploaded: () => { uploaded = true; },
+              });
+              if (uploaded) lastUpload = step;
+              if (ok) verifiedAt.set(peer, step);
+              else all = false;
+            } catch (e) {
+              all = false;
+              if (this.#handOutOf(roster, here, acceptOthers, peer, e)) {
+                left = true;
+                break;
+              }
+            }
+          }
+          if (left) continue;
+          if (waitsOld) {
+            if (!all) deferFail("waits_old_incomplete");
+            else {
+              this.#handBackoff.delete(key);
+              this.#handBackoffSets.delete(key);
+            }
+            continue origins;
+          }
+          if (all) {
+            // `handOver` already verified `holdsAllLogical` on each peer's latest `held()`. Only re-check peers found so
+            // before a later one had to be sent something (no second `replica.held` on every steady-state pass).
+            const toRecheck = should.filter((p) => (verifiedAt.get(p) ?? Infinity) < lastUpload);
+            const readMine = (hash: string, maxBytes: number) => this.kept.readBounded(ws, origin, null, hash, maxBytes);
+            const still = await Promise.all(
+              toRecheck.map(async (p) => {
+                const peerPlace = this.#peerPlace(p, "handover");
+                try {
+                  const h = await peerPlace.held(ws, origin);
+                  const readTheirs = async (hash: string, maxBytes: number) => {
+                    try {
+                      return await readBytes(await peerPlace.read(ws, origin, null, hash), Math.min(MOST, maxBytes));
+                    } catch {
+                      return null;
+                    }
+                  };
+                  return await holdsAllLogical(held, h, { readMine, readTheirs }) ? null : false;
+                } catch (e) {
+                  return e;
+                }
+              }),
+            );
+            let recheckLeft = false;
+            for (let i = 0; i < toRecheck.length; i++) {
+              const got = still[i];
+              if (got === null) continue;
+              verifiedAt.delete(toRecheck[i]!);
+              if (got !== false && this.#handOutOf(roster, here, acceptOthers, toRecheck[i]!, got)) recheckLeft = true;
+            }
+            if (recheckLeft) continue;
+            if (still.every((x) => x === null)) {
+              if ((this.#activeWrites.get(key) ?? 0) > 0 || (this.#writeSeq.get(key) ?? 0) !== seqBefore) {
+                const lw = this.#lastWriteAt.get(key);
+                const q = acceptOthers && lw !== undefined
+                  ? Math.max(1, HANDOVER_QUIET_MS - (this.#d.fibers.now() - lw))
+                  : (acceptOthers ? HANDOVER_QUIET_MS : RETRY_MS);
+                deferQuiet(q);
+                continue origins;
+              }
+              const dropping = join(wsDir, `.dropping-${origin}-${randomBytes(4).toString("hex")}`);
+              let release!: () => void;
+              this.#removing.set(key, new Promise<void>((r) => { release = r; }));
+              let renamed = false;
+              try {
+                await rename(join(wsDir, origin), dropping);
+                renamed = true;
+                this.kept.forget(ws, origin);
+                this.#lastWriteAt.delete(key);
+                this.#handBackoff.delete(key);
+                this.#handBackoffSets.delete(key);
+              } catch (e) {
+                if (!isEnoent(e)) throw e;
+              } finally {
+                this.#removing.delete(key);
+                release();
+              }
+              if (renamed) {
+                await rm(dropping, { recursive: true, force: true }).catch((e) => {
+                  log.warn("copies", "dropping directory not removed", { ws, origin, error: (e as Error).message });
+                });
+              }
+              log.info("copies", "a station's copies handed over", { ws, origin, to: should });
+              continue origins;
+            }
+          }
+          deferFail(all ? "recheck_failed" : "peer_incomplete");
+          continue origins;
         }
-        deferFail(all ? "recheck_failed" : "peer_incomplete");
+        // (a round for each station of the roster left out and still none: as a failed try)
+        deferFail("peer_incomplete");
       }
     }
     for (const k of [...this.#handBackoff.keys()]) if (!seen.has(k)) this.#handBackoff.delete(k);
+    for (const k of [...this.#handBackoffSets.keys()]) if (!keptOrigins.has(k)) this.#handBackoffSets.delete(k);
     return minWait;
   }
 

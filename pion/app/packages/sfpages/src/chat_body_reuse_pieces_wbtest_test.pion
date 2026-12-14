@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "sf"
 import "sfbase"
 import "signals"
@@ -465,7 +464,7 @@ test "mixed block kinds and multi-slice attachments/cards scroll cleanly under c
   let after = tree.work()
   let hot_made = after.made - before.made
   let hot_laid = after.laid - before.laid
-  halt::println("MIXED_HOT_POOL made=\{hot_made} laid=\{hot_laid}")
+  ui::log("MIXED_HOT_POOL made=\{hot_made} laid=\{hot_laid}")
   // Visual equivalence: every row wholly in sight must draw identically to a fresh whole-chat render
   if !(t.audit() == []) { panic("audit failed after mixed-block reuse scroll") }
   let foot = body_foot(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())))

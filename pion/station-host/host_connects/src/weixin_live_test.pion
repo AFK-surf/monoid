@@ -139,6 +139,7 @@ test "weixin state isolates across reused connect ids and cleans up on delete" {
     cursor: "cur-old",
     seen_ids: ["999"],
     context_tokens: [("owner@im.wechat", "ctx-old")],
+    threads: [],
   }
   debug_assert(save_weixin_state(data, cfg_old, st_old), "save old binding state")
 

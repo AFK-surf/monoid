@@ -621,9 +621,41 @@ pub fn transcript_evict_in(db : sql::Sql, st : String, key : String) -> sql::Sql
   }
 }
 
-/// A transcript let go of in a step of the register's own under `b` (account.ts `evictStep`), never in the burst.
-pub fn transcript_evict_step(db : sql::Sql, b : Option[sql::Budget], st : String, key : String) -> MaintStepped {
-  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Int] { transcript_evict_in(d, st, key) }), fn(_ : Int) -> Bool { true })
+/// The most of a transcript's items let go of in one step of `room.keep` (`transcript_evict_chunk_in`).
+pub let TRANSCRIPT_EVICT_CHUNK : Int = 256
+
+/// At most `limit` of a transcript's items deleted, lowest first, and it marked let go of first, in the caller's
+/// transaction: whether any is left. The TypeScript core lets a transcript go whole in one step (logs.ts `evictIn`); a
+/// transcript too long for one step's budget was rolled back whole each time and never let go of, so this core lets it
+/// go a bounded part a step. Marked first, a transcript left part let go of is never read as whole: opening its chat
+/// reads it again (`noteOpened` clears the mark).
+pub fn transcript_evict_chunk_in(db : sql::Sql, st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::SqlResult[Bool] {
+  let cap = if limit < 1 { 1 } else { limit }
+  let p = [base_codec::json_str(st), base_codec::json_str(key)]
+  match db.run("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", params=p) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  // (by the primary key alone: `(station, session, i)`)
+  let rows = match db.all("SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT ?", params=[p[0], p[1], base_codec::json_int(cap + 1)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(r) => r
+  }
+  if rows.length() == 0 {
+    return sql::SqlResult::Ok(false)
+  }
+  let more = rows.length() > cap
+  let hi = if more { rows[cap - 1][0] } else { rows[rows.length() - 1][0] }
+  match db.run("DELETE FROM transcript WHERE station = ? AND session = ? AND i <= ?", params=[p[0], p[1], hi]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(more)
+  }
+}
+
+/// A part of a transcript let go of in a step of the register's own under `b` (`transcript_evict_chunk_in`): `More`
+/// says whether any of it is left.
+pub fn transcript_evict_chunk_step(db : sql::Sql, b : Option[sql::Budget], st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> MaintStepped {
+  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { transcript_evict_chunk_in(d, st, key, limit=limit) }), fn(more : Bool) -> Bool { more })
 }
 
 /// `noteOpened` of a transcript: when it was last shown here, kept (its items no longer let go).

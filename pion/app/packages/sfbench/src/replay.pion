@@ -81,7 +81,7 @@ pub fn replay_mbfb_file(name : String, path : String, runs : Int) -> Option[GpuR
 pub fn replay_mbfb_dir(dir : String, filter : String, runs : Int) -> Array[GpuReplayResult] {
   host::install()
   let out : Array[GpuReplayResult] = []
-  for name in all_scenario_names() {
+  for name in every_scenario_name() {
     if filter != "" && !name.contains(filter) {
       continue
     }

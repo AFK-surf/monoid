@@ -379,7 +379,7 @@ test "parity(person-presence-sync): Plane presence open batches person_lock.get 
   p_sf.sending = -99L
   p_sf.opening = 77L
   p_sf.completed(None, host_shim::ShellDone::{ id: 77L, error: "", json: "{\"id\":5}", bytes: None }, 1000L, secs)
-  debug_assert(p_sf.queued.length() == 1 && p_sf.queued[0].contains("\"type\":\"person_lock.get\"") && p_sf.queued[0].contains(h0), "stillfail completed WS-open queues person_lock.get")
+  debug_assert(p_sf.queued.length() == 1 && p_sf.queued.to_array()[0].contains("\"type\":\"person_lock.get\"") && p_sf.queued.to_array()[0].contains(h0), "stillfail completed WS-open queues person_lock.get")
   let sf_wake = p_sf.client.on_text_frame("{\"type\":\"person_lock\",\"sub\":\"alice\"}", secs)
   debug_assert(sf_wake.outbound.length() == 1 && base_codec::json_stringify(sf_wake.outbound[0]).contains("\"type\":\"person_lock.get\"") && base_codec::json_stringify(sf_wake.outbound[0]).contains(h0), "stillfail wakeup emits person_lock.get")
 

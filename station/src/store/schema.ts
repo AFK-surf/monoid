@@ -99,14 +99,16 @@ CREATE TABLE IF NOT EXISTS sessions (
   original_runtime TEXT,
   conv TEXT
 , told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER);
+CREATE TABLE IF NOT EXISTS session_compactions (
+  session TEXT PRIMARY KEY,
+  times TEXT NOT NULL
+) WITHOUT ROWID;
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
 CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;
 -- The sessions running (store.ts ANY_RUNNING, RUNNING_SESSIONS).
 CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;
--- The sessions someone started lately (store.ts modelsUsedBy: the models they chose, as a chat is opened for them).
-CREATE INDEX IF NOT EXISTS sessions_by_creator ON sessions (created_by, created_at);
 CREATE TABLE IF NOT EXISTS threads (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   surface TEXT NOT NULL,
@@ -812,6 +814,7 @@ export function addArchiveColumns(db: DatabaseSync): void {
   for (const [column, kind] of [["archived_by", "TEXT"], ["shown_at", "INTEGER"], ["cwd", "TEXT"], ["fast", "INTEGER"], ["speed", "TEXT"], ["tui", "INTEGER"], ["afresh", "INTEGER"], ["context", "INTEGER"], ["context_before", "INTEGER"], ["profiles", "TEXT"], ["compactions", "INTEGER"]]) {
     if (!has(db, "sessions", column!)) db.exec(`ALTER TABLE sessions ADD COLUMN ${column} ${kind}`);
   }
+  db.exec("CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;");
   // Came with waiting's limit, after the turns table.
   if (!has(db, "turns", "wait_seconds")) db.exec("ALTER TABLE turns ADD COLUMN wait_seconds INTEGER");
   // Came with saying what a wait is for (chat_state waiting `for`).
@@ -1787,6 +1790,12 @@ export function addWorkspaceColumns(db: DatabaseSync): void {
   // took the join of legacy-decision-session-store.test.ts's sessions by key from its index).
   db.exec("DROP INDEX IF EXISTS sessions_by_ws");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_of_ws ON sessions (COALESCE(ws, ''), key)");
+  // Drop retired indexes only when present so clean stores do not take a write lock at open:
+  // - `sessions_by_creator` is strictly covered by `sessions_models (created_by, created_at, runtime, model)`.
+  // - `jobs_ended` is replaced by `job_workload_ended` and must never be built synchronously at open.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN ('sessions_by_creator', 'jobs_ended') LIMIT 1").get() !== undefined) {
+    db.exec("DROP INDEX IF EXISTS sessions_by_creator; DROP INDEX IF EXISTS jobs_ended;");
+  }
 }
 
 /// Conversation anchor column (`sessions.conv`) and its lookup indexes.

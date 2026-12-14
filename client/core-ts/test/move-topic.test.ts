@@ -893,7 +893,7 @@ test("stationMove targetsOnly returns local targets immediately without GET /mov
           return { ws: "ws", to: "", modules: [], moving: null, stopped: [], last: null };
         }
         if (path === "/chats") return station === "st" ? chatData["GET /chats"] : [];
-        if (path === "/threads") return station === "st" ? chatData["GET /threads"] : [];
+        if (path === "/threads?archived=0") return station === "st" ? chatData["GET /threads"] : [];
         if (path === "/sessions") return station === "st" ? chatData["GET /sessions"] : [];
         return undefined;
       });

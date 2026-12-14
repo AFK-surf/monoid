@@ -799,6 +799,107 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     assert.equal(station(updates).newer, true);
   });
 
+  /// A station whose runtimes' readings are counted (each `readRuntime`, Codex's host check, the npm registry asked),
+  /// on a cloud whose feeds say the release it runs (nothing to update to), each feed asked counted.
+  async function countedReadings(t: { after: (f: () => unknown) => void }) {
+    const dir = temp();
+    const counts = { runtimes: 0, probes: 0, registry: 0 };
+    const [origin, server, asked] = await cloudWithRelease("0.1.1300", "1300", false, undefined, {
+      "station-beta.json": () => ({ body: JSON.stringify(feedOf(1300)) }),
+    });
+    t.after(() => server.close());
+    const [registry, registryServer] = await serve(() => ((counts.registry += 1), null));
+    t.after(() => registryServer.close());
+    const bin = join(dir, "bin");
+    script(join(bin, "codex"), "#!/bin/sh\necho codex-cli 0.46.0\n");
+    const updates = installed(dir, "1300", null, { origin: () => origin, registry, env: { PATH: withSystem(bin) }, codexHostProbe: async () => ((counts.probes += 1), null) });
+    t.after(() => updates.close());
+    const own = updates as unknown as { readRuntime: (kind: string) => Promise<unknown>; readStation: (channel: string) => Promise<unknown>; lastCheck: number | null; checking: Promise<void> | null };
+    const readRuntime = own.readRuntime.bind(updates);
+    own.readRuntime = (kind) => ((counts.runtimes += 1), readRuntime(kind));
+    const feeds = () => asked.filter((p) => p.startsWith("/releases/station")).length;
+    const reset = () => Object.assign(counts, { runtimes: 0, probes: 0, registry: 0 });
+    return { dir, updates, own, counts, feeds, reset };
+  }
+
+  // Each release the cloud said was out (one a platform, six in 80 s), each change of a setting and each update's end
+  // read every runtime's version again: their commands and the npm registry each time, for the station's feed alone.
+  test("a release said to be out, a setting changed and an update's end read the station's feed alone, not the runtimes", { skip: WINDOWS && "a shell script as codex" }, async (t) => {
+    const { dir, updates, own, counts, feeds, reset } = await countedReadings(t);
+    // Asked from a page (POST /updates/check): every runtime read, the registry asked.
+    await updates.check();
+    assert.ok(counts.runtimes > 0 && counts.probes === 1, `the runtimes read as asked (${JSON.stringify(counts)})`);
+    const lastCheck = own.lastCheck;
+    assert.notEqual(lastCheck, null);
+    const stationOnly = async (what: string, f: () => Promise<unknown>) => {
+      reset();
+      const before = feeds();
+      await f();
+      await until(`${what}: its reading ended`, () => own.checking === null, t.signal);
+      assert.ok(feeds() > before, `${what}: the station's feed read`);
+      assert.deepEqual(counts, { runtimes: 0, probes: 0, registry: 0 }, `${what}: no runtime read`);
+      assert.equal(own.lastCheck, lastCheck, `${what}: the runtimes' next reading not put off`);
+    };
+    await stationOnly("a release out", () => updates.check(true, false));
+    await stationOnly("the channel set", () => updates.setChannel("beta"));
+    await stationOnly("the channel set back", () => updates.setChannel("stable"));
+    await stationOnly("updating by itself turned on", () => updates.setAuto(true));
+    const runDir = join(dir, "run");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "update.step"), "handoff\n");
+    writeFileSync(join(runDir, "update.exit"), "0\n");
+    await stationOnly("an update ended", async () => {
+      const before = feeds();
+      await updates.follow({ at: Date.now(), from: "0.1.1299" });
+      // (the reading after it is spawned)
+      await until("the feed read after the update", () => feeds() > before, t.signal);
+    });
+    // Asked from a page again: the runtimes read again.
+    reset();
+    await updates.check();
+    assert.ok(counts.runtimes > 0 && counts.probes === 1, `the runtimes read again as asked (${JSON.stringify(counts)})`);
+  });
+
+  test("a station-only reading asked while one goes on stays station-only, and one with the runtimes asked meanwhile keeps them", { skip: WINDOWS && "a shell script as codex" }, async (t) => {
+    const { own, updates, counts, feeds, reset } = await countedReadings(t);
+    const read = own.readRuntime;
+    // The runtimes' reading held until let go.
+    let letRuntimes = () => {};
+    let held: Promise<void> = new Promise((r) => (letRuntimes = r));
+    own.readRuntime = async (kind) => {
+      const got = read(kind);
+      await held;
+      return got;
+    };
+    const whole = updates.check(true, true);
+    await until("the runtimes being read", () => counts.runtimes > 0, t.signal);
+    const runtimesNow = counts.runtimes;
+    const feedsBefore = feeds();
+    const releaseOut = updates.check(true, false);
+    letRuntimes();
+    await Promise.all([whole, releaseOut]);
+    assert.equal(counts.runtimes, runtimesNow, "the reading after (a release out) reads no runtime");
+    assert.ok(feeds() > feedsBefore, "the reading after reads the feed again");
+
+    // The other way: a station-only reading under way, the station's feed held; a whole reading asked meanwhile.
+    reset();
+    own.readRuntime = read;
+    const readStation = own.readStation.bind(updates);
+    let letStation = () => {};
+    held = new Promise((r) => (letStation = r));
+    own.readStation = async (channel) => {
+      await held;
+      return readStation(channel);
+    };
+    const lastCheck = own.lastCheck;
+    const out = updates.check(true, false);
+    const asked = updates.check(true, true);
+    letStation();
+    await Promise.all([out, asked]);
+    assert.ok(counts.runtimes > 0 && counts.probes === 1, `the reading after keeps the runtimes (${JSON.stringify(counts)})`);
+    assert.notEqual(own.lastCheck, lastCheck);
+  });
+
   test("a station not installed by the installer, or not in a workspace, is not updated here", async (t) => {
     const dir = temp();
     const app = join(dir, "elsewhere");

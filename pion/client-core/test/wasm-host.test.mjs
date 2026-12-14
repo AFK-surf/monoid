@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
-import { shellAsk, heavyRead } from "./wasm-budget.mjs";
+import { shellAsk, shellAskRaw, heavyRead } from "./wasm-budget.mjs";
 import { pionShell } from "../../../web/src/core/pion-shell.ts";
 import { loadPionCore, PendingStorage } from "../../../web/src/core/pion-host.ts";
 
@@ -447,7 +447,9 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     assert.deepEqual(ask("sql.run", insert), {value:1});
     assert.match(ask("sql.run", insert).error, /unique/i);
     const read = {...db, sql:"SELECT * FROM item"};
-    assert.deepEqual(ask("sql.all.bin", read), {error:"no operation sql.all.bin"});
+    // (the frame alone, as the native shell answers it: one row of TEXT "π" and BLOB 00 ff)
+    const bin = shellAskRaw(mem, sh)("sql.all.bin", read);
+    assert.deepEqual([...bin], [0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 2, 0, 0, 0, 0xcf, 0x80, 4, 2, 0, 0, 0, 0, 255]);
     assert.deepEqual(ask("sql.all", read), {value:[["π", [0, 255]]]});
     assert.match(ask("sql.all", {...db, sql:"SELECT * FROM missing"}).error, /no such table/i);
     assert.deepEqual(ask("sql.exec", {...db, sql:"ROLLBACK"}), {value:null});

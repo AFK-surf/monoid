@@ -2,7 +2,8 @@ package dev.mbui;
 
 /** Host preferences, pending failures and bar timing for the Pion app. */
 final class Reports {
-    private static final String PREFS = "stillfail_ui", WORKSPACE_KEY = "last_workspace", LIST_QUERY_KEY = "last_list_query";
+    private static final String PREFS = "stillfail_ui", WORKSPACE_KEY = "last_workspace", LIST_QUERY_KEY = "last_list_query",
+        COMMA_LOOK_KEY = "comma_look";
     private static boolean workspaceEnvPinned, listQueryEnvPinned;
 
     private Reports() {}
@@ -118,6 +119,15 @@ final class Reports {
                 String p = Host.cachedThemePref(app);
                 return "light".equals(p) ? 1 : "dark".equals(p) ? 2 : 0;
             }
+            // Comma's look as the prefs last said it (n 1 on, 0 off), kept so the next run's first frame is made in it
+            case "set_comma_look": {
+                android.content.SharedPreferences prefs = app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE);
+                if (prefs.getBoolean(COMMA_LOOK_KEY, false) != (n != 0)) prefs.edit().putBoolean(COMMA_LOOK_KEY, n != 0).apply();
+                return 1;
+            }
+            // Comma's look kept: 1 on, 0 off or none kept
+            case "comma_look":
+                return app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(COMMA_LOOK_KEY, false) ? 1 : 0;
             // the workspace last in view, kept for frame-0 cold-start pre-subscription (Reports.saveLastWorkspace)
             case "set_last_workspace":
                 saveLastWorkspace(app, a);
@@ -126,8 +136,46 @@ final class Reports {
             case "set_last_list_query":
                 saveLastListQuery(app, a);
                 return 1;
+            // what a hang summary says of the system (reports.pion's hang_summary_metric_params), as Apple's host
+            // says it: the API level for its major version (35, 36: rising with each release, previews included),
+            // Battery Saver as Low Power Mode (2 on, 1 off, 0 not known), and the thermal state
+            case "os_major":
+                return android.os.Build.VERSION.SDK_INT;
+            case "low_power":
+                return lowPowerSaid(app);
+            case "thermal_status":
+                return thermalStatusSaid(app);
             default:
                 return 0;
+        }
+    }
+
+    /** Battery Saver as {@code low_power} answers it: 2 on, 1 off, 0 not known. */
+    private static int lowPowerSaid(android.content.Context c) {
+        try {
+            android.os.PowerManager pm =
+                (android.os.PowerManager) c.getSystemService(android.content.Context.POWER_SERVICE);
+            if (pm == null) return 0;
+            return pm.isPowerSaveMode() ? 2 : 1;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * The thermal state as {@code thermal_status} answers it: 1 more than
+     * {@code android.os.PowerManager.THERMAL_STATUS_*} (1 none .. 7 shutdown), 0 not known (before Android 10).
+     */
+    private static int thermalStatusSaid(android.content.Context c) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return 0;
+        try {
+            android.os.PowerManager pm =
+                (android.os.PowerManager) c.getSystemService(android.content.Context.POWER_SERVICE);
+            if (pm == null) return 0;
+            int st = pm.getCurrentThermalStatus();
+            return st >= 0 && st <= 6 ? st + 1 : 0;
+        } catch (Throwable t) {
+            return 0;
         }
     }
 }

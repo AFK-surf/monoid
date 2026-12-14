@@ -452,6 +452,8 @@ function run() {
         void runPeerProbe("online");
       }
     });
+    const readers = yield* Readers;
+    yield* Effect.promise(() => readers.waitWarm(2000));
     control.ready(version());
     takingOver((yield* Previous).gone, sayHealth);
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
@@ -461,7 +463,6 @@ function run() {
     void reportNodeCrash(data).catch(() => {});
     // Where the memory goes, in MB: the main thread's (and resident), and each reader's heap. Every ten minutes, or
     // every ten seconds with STILLFAIL_MEMLOG (for measuring).
-    const readers = yield* Readers;
     // `stillfail heap`: a snapshot of this thread's heap, asked for from the command line.
     answerHeapRequests(data);
     // `stillfail cpu-profile [seconds]`: a V8 CPU profile of this thread, asked for from the command line.

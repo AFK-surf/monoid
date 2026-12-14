@@ -1943,7 +1943,7 @@ test("what the station asks again and again is planned by an index, never a scan
   // turn, job or entry, never.
   const planned: [string, unknown[]][] = [
     [read.ORIGINAL_RUNTIME, ["a"]],
-    [ACTIVE_SESSIONS, [0]], [LIVE_SESSIONS, []], [ANY_RUNNING, []], [RUNNING_SESSIONS, []], [IN_USE_SESSION_PATHS, []], [JOBS_RUNNING, []], [JOBS_UP, []], [JOB_AT_PORT, [5100]], [SESSION_JOBS, ["a"]],
+    [ACTIVE_SESSIONS, [0]], [LIVE_SESSIONS, []], [ANY_RUNNING, []], [RUNNING_SESSIONS, []], [IN_USE_SESSION_PATHS, []], [JOBS_RUNNING, []], [JOBS_UP, []], [JOB_AT_PORT, [5100]], [SESSION_JOBS, ["a", 100]],
     [HAS_SESSION_ACTIVE_WATCH, ["a"]], [RUNNING_WAIT_JOBS, ["a"]], [SESSION_THREAD_BY_ID, [1, "a"]],
     [LATEST_THREAD_ATTEMPT, ["a"]], [LATEST_THREAD_SCOPE, ["a"]],
     [THREAD_INSERT_IF_ABSENT, ["slack", "C", "1", null, null, 1, null]],
@@ -2611,4 +2611,9 @@ test("unreadCount and messageCount use covering index entries_said and skip lett
   assert.equal(store.unreadCount("me@x", thread.id), 2, "skips the viewer's own, edits, and letters");
   assert.equal(store.unreadCount("me@x", thread.id), oldUnreadMe, "matches the previous unreadCount query on the same data");
   assert.equal(store.unreadCount("you@x", thread.id), 2);
+
+  // Unread count is capped at 100 while messageCount continues returning the true total.
+  for (let i = 0; i < 120; i++) say(store, thread.id, `10.${i}`, "agent", "a", `bulk ${i}`);
+  assert.equal(store.unreadCount("me@x", thread.id), 100, "unreadCount caps at 100");
+  assert.equal(store.messageCount(thread.id), 123, "messageCount remains uncapped");
 });

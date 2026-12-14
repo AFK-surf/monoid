@@ -35,7 +35,8 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false) ->
     }
     None => views::marks_prefs_cached(self.db, self.workspace_marks)
   }
-  let need_items_for_inbox = summary && self.any_inbox_state_nonempty()
+  // (only a workspace that keeps something dismissed or snoozed is made with its items for a summary, as `marks.ts`
+  // `needDetails`: the overlay takes them out of its counts, then out of the summary)
   match views::project_workspace_marks(
     self.db,
     self.viewer_marks.me,
@@ -48,10 +49,11 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false) ->
     login_at=fn(st : String, id : String) -> (String, Option[Int64]) {
       self.mark_login(st, id)
     },
-    summary=if need_items_for_inbox { false } else { summary },
+    summary=summary,
     muted=self.notify_muted,
+    summary_need_items=if summary { Some(fn(w : String) -> Bool { self.inbox_state_nonempty_of(w) }) } else { None },
   ) {
-    sql::SqlResult::Ok(j) => Ok(self.apply_inbox_phase2_marks(j, prefs_opt, summary, need_items_for_inbox))
+    sql::SqlResult::Ok(j) => Ok(self.apply_inbox_phase2_marks(j, prefs_opt, summary))
     sql::SqlResult::Err(e) => Err(e.to_string())
   }
 }

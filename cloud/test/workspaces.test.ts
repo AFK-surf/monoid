@@ -626,6 +626,30 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
   }
 });
 
+test("deleteAccount's email sweeps and createInviteCode's read of its one code search by index", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const db = directoryDb(sqlite);
+    initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+    const plan = (query: string, ...args: SQLInputValue[]) =>
+      (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...args) as { detail: string }[]).map((r) => r.detail).join(" | ");
+    for (const [table, index] of [
+      ["pending", "pending_by_lower_email"],
+      ["added", "added_by_lower_email"],
+      ["invitations", "invitations_by_lower_email"],
+      ["added_mail_retries", "added_mail_retries_by_lower_email"],
+    ] as const) {
+      const detail = plan(`DELETE FROM ${table} WHERE lower(email) = lower(?)`, "A@B.c");
+      assert.match(detail, new RegExp(`SEARCH ${table} USING (?:COVERING )?INDEX ${index}`), `${table}: ${detail}`);
+    }
+    const one = plan("SELECT c.code FROM invite_codes c WHERE c.code IN (SELECT value FROM json_each(?))", JSON.stringify(["abc"]));
+    assert.match(one, /SEARCH c USING (?:COVERING )?INDEX sqlite_autoindex_invite_codes_1/, one);
+    assert.doesNotMatch(one, /SCAN c\b/, one);
+  } finally {
+    sqlite.close();
+  }
+});
+
 test("initSchema notes the station identities and whole-station beginnings from before referrals, once", () => {
   const sqlite = new DatabaseSync(":memory:");
   try {

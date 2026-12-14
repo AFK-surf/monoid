@@ -596,15 +596,18 @@ test "profile foreground: a change and a station down while the list is being ma
   pf_close(f, "changed while made")
 }
 
-test "profile foreground: a making rolled back tells the list nothing, the next to ask it makes it" {
+test "profile foreground: a making whose deferred commit is lost is made again, and the list says what is kept" {
   let f = pf_open(2)
   pion_rt_test_emitted_clear()
   pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + IT_WS1 + "\"}}")
   f.s.fail_commits = 1
+  pf_quiet(f, "made")
+  // (its writes in the account's deferred transaction: the commit refused as it comes due, all of it rolled back)
+  let _ = f.h.rt.advance(2000)
   pf_quiet(f, "rolled back")
-  pf_must(f.s.fail_commits == 0 && pf_int(f.sess, "SELECT count(*) FROM pc_dirty") > 0, "its commit failed, its marks kept")
-  pf_must(pf_frames(71) == 1, "nothing told of what was rolled back: " + pf_frames(71).to_string() + " frames")
-  pf_shows(f, 71L, "rolled back")
+  pf_must(f.s.fail_commits == 0, "its commit failed")
+  pf_settle(f, "made again")
+  pf_shows(f, 71L, "made again")
   pf_send("{\"id\":72,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + IT_WS1 + "\"}}")
   pf_settle(f, "made after")
   pf_shows(f, 71L, "made after")

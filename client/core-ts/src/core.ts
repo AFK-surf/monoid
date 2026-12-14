@@ -25,7 +25,7 @@ import { DriveKept } from "./drive-kept.ts";
 import { CoreError, HostError, asCoreError, failedIn, hostFailedLine } from "./error.ts";
 import { HEDGE, type Host } from "./host.ts";
 import { t } from "./i18n.ts";
-import { markdown, mdForOrigin } from "./markdown.ts";
+import { forgetMarkdown, markdown, mdForOrigin } from "./markdown.ts";
 import { AHEAD_AFTER_MS, MdAhead } from "./md-ahead.ts";
 import * as prefs from "./prefs.ts";
 import { Beside, parseClientMessage, topicKey, type CallAuth, type ClientId, type ClientMessage, type CoreMessage, type RequestId, type Topic, type WireGen } from "./protocol.ts";
@@ -548,6 +548,10 @@ export class Core {
       // What agents said lately read ahead, kept on the device: a chat opens with its Markdown read (md-ahead.ts).
       const ahead = new MdAhead(inner.data, inner.runner, () => inner.host.nowMs(), (station, of) => inner.data.mdChanged(station, of), () => inner.store.turn());
       inner.data.onOldMd = (station, of, text) => ahead.refresh(station, of, text);
+      inner.data.onClearedAll(() => {
+        ahead.forgetAll();
+        forgetMarkdown();
+      });
       // (what reading and showing them notes of the trees written after what pages wait for: data.ts `flushMd`)
       inner.data.mdTurn = () => inner.store.turn();
       // (whether the device is idle for what a database keeps up of one statement, and that told: db/maintenance.ts)

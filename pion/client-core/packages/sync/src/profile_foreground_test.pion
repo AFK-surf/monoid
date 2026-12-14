@@ -150,6 +150,8 @@ test "profile foreground: a making rolled back keeps its marks and asks nothing 
   s.fail_commits = 1
   let from = s.ran.length()
   pcs_turns(rt)
+  // (made in the account's deferred transaction: its commit, as that is due, refused and all of it rolled back)
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
   let mut rollbacks = 0
   for i in from..<s.ran.length() {
     if s.ran[i].trim() == "ROLLBACK" {
@@ -158,6 +160,8 @@ test "profile foreground: a making rolled back keeps its marks and asks nothing 
   }
   pcs_must(s.fail_commits == 0 && rollbacks == 1, "its commit failed, rolled back once: " + rollbacks.to_string())
   pcs_must(pcs_kept(core) == kept && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 2, "kept as it stood, its marks kept")
+  // (its commit's timer let go of with it)
+  let _ = rt.run_ready()
   pcs_must(!core.pc.scheduled.contains(OPS_WS) && rt.idle(), "asks nothing again by itself")
   // (the next to ask it makes it)
   let _ = core.evaluate_view_topic(0L, protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS))] })
@@ -381,8 +385,11 @@ test "profile foreground: the list whole takes up what no making touched, and is
   pcs_turns(rt)
   let _ = pf_reused_as_whole(core, "many at once")
   // (a making rolled back: the list before let go of, made whole again)
-  s.fail_commits = 1
+  let _ = core.db.flush_soon()
   pf_station_profiles_unmade(core, rt, 10, ps[9])
+  s.fail_commits = 1
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
+  core.pc_sync_losses()
   pcs_must(core.pc.whole.get(OPS_WS).is_none(), "rolled back: the list before let go of")
   pcs_turns(rt)
   let _ = pf_reused_as_whole(core, "rolled back")

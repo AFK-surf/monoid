@@ -16,7 +16,7 @@ import { test } from "node:test";
 import { Store } from "../../../../station/src/store/store.ts";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
-import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, promptsIn } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -635,11 +635,14 @@ test("blackbox HTTP: managed MCP across stations: shared tools over the mesh, li
     await given("approved: written", () => readJson(join(a.data, "config.json"))?.mcpServers?.docs ?? null, detail);
     const docs = readJson(join(a.data, "config.json")).mcpServers.docs;
     assert.deepEqual([docs.shared, docs.headers.Authorization], [true, "Bearer super-secret-token-1234"]);
-    const said = () => {
+    // (its agent told as a station notice, managed-mcp-tool.ts `#d.notify`: hub.notify; never an entry of its chat)
+    const said = () => promptsIn(outA).flatMap((p) => [...p.matchAll(/<message via="station"[^>]*>\n([\s\S]*?)\n<\/message>/g)].map((m) => m[1]!)).filter((t) => t.includes("MCP server"));
+    const inChat = () => {
       const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
-      try { return (db.prepare("SELECT text FROM entries WHERE author_kind = 'station' AND thread = ? ORDER BY n").all(chatA.thread) as { text: string }[]).map((r) => r.text); } finally { db.close(); }
+      try { return (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE author_kind = 'station' AND thread = ? AND text LIKE '%MCP server%'").get(chatA.thread) as { n: number }).n; } finally { db.close(); }
     };
-    await given("its chat told it was approved", () => said().some((t) => t.includes("approved")) || null, detail);
+    await given("its agent told it was approved", () => said().some((t) => t.includes("approved")) || null, detail);
+    assert.equal(inChat(), 0, "nothing in its chat");
     // Nested args, a stdio argv.
     await chatA.call("tools/call", { name: "mcp_servers", arguments: { action: "upsert", args: { name: "stdio_nested", command: "node", args: ["-e", "console.log(1)"], shared: true, enabled: false, reason: "Add stdio server via nested args" } } });
     const c2 = await given("its card", () => cards()[1] ?? null, detail);

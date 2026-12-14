@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
-  defaults, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, targetsOf, tree,
+  defaults, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, PION_GIT_EXTRAHEADER_KEY,
+  pionGitAuthEnv, rustEnv, targetsOf, tree,
 } from "../scripts/native.ts";
 
 // What plan's natives step (pipeline.yml) leans on: native.ts reads the checkout's keys off one git listing as git
@@ -1879,5 +1880,71 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
       assert.equal(lines[i + 2]?.trim(), expectedRef, `${name}:${i + 1} actions/checkout@v7 must pin PR ref to head.sha`);
     }
     assert.ok(count >= minCount, `${name}: expected >= ${minCount} actions/checkout@v7 steps, got ${count}`);
+  }
+});
+
+// The Pion builders' git credentials (pion.lock's private checkouts): PION_TOKEN as one more `GIT_CONFIG_*` header.
+test("pionGitAuthEnv: no token, the environment as it was", () => {
+  for (const env of [{}, { PION_TOKEN: "" }, { PION_TOKEN: "  \n" }, { PION_TOKEN: "", GIT_CONFIG_COUNT: "1" }]) {
+    assert.equal(pionGitAuthEnv(env), env);
+  }
+});
+
+test("pionGitAuthEnv: a token with no git config: the header as key 0, the token trimmed", () => {
+  const env = { PION_TOKEN: " ghs_abc\n", PATH: "/bin" };
+  const out = pionGitAuthEnv(env);
+  assert.deepEqual(out, {
+    PION_TOKEN: " ghs_abc\n", PATH: "/bin", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: PION_GIT_EXTRAHEADER_KEY,
+    GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from("x-access-token:ghs_abc").toString("base64")}`,
+  });
+  assert.equal(PION_GIT_EXTRAHEADER_KEY, "http.https://github.com/.extraheader");
+  assert.deepEqual(env, { PION_TOKEN: " ghs_abc\n", PATH: "/bin" }, "the given environment is not changed");
+  // A count that is no count is none.
+  for (const bad of ["", "-1", "x", "1.5"]) {
+    const o = pionGitAuthEnv({ PION_TOKEN: "t", GIT_CONFIG_COUNT: bad });
+    assert.equal(o.GIT_CONFIG_COUNT, "1", `GIT_CONFIG_COUNT=${JSON.stringify(bad)}`);
+    assert.equal(o.GIT_CONFIG_KEY_0, PION_GIT_EXTRAHEADER_KEY);
+  }
+});
+
+test("pionGitAuthEnv: after git config already set, appended, never written over", () => {
+  const env = { PION_TOKEN: "t", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
+  assert.deepEqual(pionGitAuthEnv(env), {
+    ...env, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_1: PION_GIT_EXTRAHEADER_KEY,
+    GIT_CONFIG_VALUE_1: `Authorization: Basic ${Buffer.from("x-access-token:t").toString("base64")}`,
+  });
+});
+
+test("pionGitAuthEnv: a github.com header already set is kept, never sent twice", () => {
+  const env = {
+    PION_TOKEN: "t", GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*",
+    GIT_CONFIG_KEY_1: PION_GIT_EXTRAHEADER_KEY, GIT_CONFIG_VALUE_1: "Authorization: Basic b3RoZXI=",
+  };
+  assert.equal(pionGitAuthEnv(env), env);
+});
+
+test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to Cargo's", () => {
+  const src = readFileSync(join(root, "scripts/native.ts"), "utf8");
+  const calls = [...src.matchAll(/run\("bash", \[join\(ROOT, "([^"]+)"\)[^\n]*\{ env: pionGitAuthEnv\(env\) \}\);/g)].map((m) => m[1]);
+  assert.deepEqual(calls.sort(), [
+    "pion/cli/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station-test-harness/build.sh",
+    "pion/station/scripts/build.sh",
+  ]);
+  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 5, "the definition and the four Pion builders' calls");
+});
+
+test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {
+  const had = Object.hasOwn(process.env, "PION_TOKEN");
+  const before = process.env.PION_TOKEN;
+  try {
+    process.env.PION_TOKEN = "ghs_secret";
+    const env = rustEnv({ CARGO_TARGET_DIR: "/tmp/t" });
+    assert.equal("PION_TOKEN" in env, false);
+    assert.equal(env.CARGO_TARGET_DIR, "/tmp/t");
+    assert.equal(env.CARGO_INCREMENTAL, "0");
+    assert.equal(process.env.PION_TOKEN, "ghs_secret", "the process keeps its own");
+  } finally {
+    if (had) process.env.PION_TOKEN = before;
+    else delete process.env.PION_TOKEN;
   }
 });

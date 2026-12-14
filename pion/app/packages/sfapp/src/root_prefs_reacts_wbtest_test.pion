@@ -42,7 +42,7 @@ fn rpr_json(raw : String) -> codec::Json {
 ///|
 fn rpr_base_prefs() -> collections::OrderedMap[String, codec::Json] {
   match rpr_json(
-    "{\"appearance\":\"light\",\"accent\":\"orange\",\"groundTint\":\"on\",\"glass\":\"\",\"glassFrost\":\"0\",\"motion\":\"\",\"haptics\":\"on\",\"lang\":\"zh\",\"product\":\"still.fail\",\"testChannel\":false,\"staleBuild\":false,\"features\":{\"board\":false,\"cmdQuote\":false,\"rateOverlay\":false,\"commaLook\":false,\"plugins\":false},\"fonts\":{},\"faces\":{\"list\":[]},\"typography\":{\"textSize\":100,\"codeScale\":100,\"lineHeight\":\"normal\",\"cjkAutoSpace\":true,\"codeLigatures\":true},\"keymap\":{\"actions\":[{\"action\":\"nav.search\",\"group\":\"global\",\"typing\":\"always\",\"keys\":[\"Mod+K\"],\"labels\":[\"⌘K\"],\"text\":\"⌘K\",\"name\":\"Search\",\"listed\":true}]},\"webPartitions\":{}}",
+    "{\"appearance\":\"light\",\"accent\":\"orange\",\"groundTint\":\"on\",\"glass\":\"\",\"glassFrost\":\"0\",\"motion\":\"\",\"haptics\":\"on\",\"lang\":\"zh\",\"product\":\"still.fail\",\"testChannel\":false,\"staleBuild\":false,\"features\":{\"board\":false,\"cmdQuote\":false,\"commaLook\":false,\"plugins\":false},\"fonts\":{},\"faces\":{\"list\":[]},\"typography\":{\"textSize\":100,\"codeScale\":100,\"lineHeight\":\"normal\",\"cjkAutoSpace\":true,\"codeLigatures\":true},\"keymap\":{\"actions\":[{\"action\":\"nav.search\",\"group\":\"global\",\"typing\":\"always\",\"keys\":[\"Mod+K\"],\"labels\":[\"⌘K\"],\"text\":\"⌘K\",\"name\":\"Search\",\"listed\":true}]},\"webPartitions\":{}}",
   ) {
     codec::Json::Object(m) => m
     _ => panic("root_prefs_reacts_wbtest: base prefs must be object")
@@ -255,7 +255,7 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
     "lang/staleBuild changes must not trigger other reactions",
   )
 
-  // 11. features: board, cmdQuote, rateOverlay, commaLook, plugins
+  // 11. features: board, cmdQuote, commaLook, plugins
   cur = rpr_with_feature(cur, "board", true)
   push(cur)
   t.frame()
@@ -268,22 +268,16 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
   rpr_must(root_prefs_features_runs.v == x0 + 2, "features.cmdQuote triggers features reaction")
   rpr_must(sfbase::cmd_quote_feature.untracked(), "features.cmdQuote took effect")
 
-  cur = rpr_with_feature(cur, "rateOverlay", true)
-  push(cur)
-  t.frame()
-  rpr_must(root_prefs_features_runs.v == x0 + 3, "features.rateOverlay triggers features reaction")
-  rpr_must(sfbase::rate_overlay_feature.untracked(), "features.rateOverlay took effect")
-
   cur = rpr_with_feature(cur, "commaLook", true)
   push(cur)
   t.frame()
-  rpr_must(root_prefs_features_runs.v == x0 + 4, "features.commaLook triggers features reaction")
+  rpr_must(root_prefs_features_runs.v == x0 + 3, "features.commaLook triggers features reaction")
   rpr_must(sf::comma_look_now(), "features.commaLook took effect")
 
   cur = rpr_with_feature(cur, "plugins", true)
   push(cur)
   t.frame()
-  rpr_must(root_prefs_features_runs.v == x0 + 5, "features.plugins triggers features reaction")
+  rpr_must(root_prefs_features_runs.v == x0 + 4, "features.plugins triggers features reaction")
   rpr_must(sfbase::plugins_feature.untracked(), "features.plugins took effect")
   rpr_must(
     root_prefs_web_runs.v == w0 &&
@@ -308,7 +302,7 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
     root_prefs_web_runs.v == w0 &&
     root_prefs_faces_runs.v == f0 + 3 &&
     root_prefs_lang_runs.v == l0 + 2 &&
-    root_prefs_features_runs.v == x0 + 5,
+    root_prefs_features_runs.v == x0 + 4,
     "keymap change must not trigger other reactions",
   )
 
@@ -321,7 +315,7 @@ test "root prefs reactions: unrelated prefs updates trigger zero re-runs; releva
     root_prefs_appearance_runs.v == a_after_features &&
     root_prefs_faces_runs.v == f0 + 3 &&
     root_prefs_lang_runs.v == l0 + 2 &&
-    root_prefs_features_runs.v == x0 + 5 &&
+    root_prefs_features_runs.v == x0 + 4 &&
     root_prefs_keymap_runs.v == k0 + 1,
     "webPartitions change must not trigger other reactions",
   )

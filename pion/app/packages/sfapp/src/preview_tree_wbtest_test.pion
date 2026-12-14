@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "hostapi"
 import "motion"
 import "paint"
@@ -3943,7 +3942,7 @@ fn check_zoom_decode(large : Bool) -> Unit {
   if !(drawn == before) { panic("the previous decode must stay on screen at zoom") }
   if !large {
     if !sharper.is_empty() || t.image_loads().length() != loads { panic("zoom requested a second decode of a whole picture") }
-    halt::println("whole picture: request \{first}, drawn \{before[0]} -> \{drawn[0]}")
+    ui::log("whole picture: request \{first}, drawn \{before[0]} -> \{drawn[0]}")
     return
   }
   if !(sharper.length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:3948: a sharper decode asked for, one") }
@@ -3955,7 +3954,7 @@ fn check_zoom_decode(large : Bool) -> Unit {
   t.finish(1, sharper[0].1)
   t.draw()
   if !(decodes_drawn(t, 300.0) == [sharper[0].1]) { panic("assert_eq failed at preview_tree_wbtest.mbt:3954: drawn from the sharper one in the frame after") }
-  halt::println("large picture: width \{width}, requests \{first} -> \{next_px}, drawn \{before[0]} -> \{drawn[0]} -> \{sharper[0].1}")
+  ui::log("large picture: width \{width}, requests \{first} -> \{next_px}, drawn \{before[0]} -> \{drawn[0]} -> \{sharper[0].1}")
 }
 
 ///|

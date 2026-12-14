@@ -157,7 +157,11 @@ test "profile foreground: a failure inside the second account insert rolls back 
   let members = "INSERT OR REPLACE INTO pc_account_member "
   let accounts = "INSERT OR REPLACE INTO pc_account "
   pcs_must(pcs_asked(s, start, end, profiles) == 3 && pcs_asked(s, start, end, members) == 3, "129 profiles and members")
-  pcs_must(pcs_asked(s, start, end, accounts) == 2 && pcs_asked(s, start, end, "ROLLBACK") == 1, "second account insert failed")
+  let mut rollbacks = 0
+  for i in start..<end {
+    if s.ran[i].trim() == "ROLLBACK" { rollbacks += 1 }
+  }
+  pcs_must(pcs_asked(s, start, end, accounts) == 2 && rollbacks == 1, "second account insert failed")
   pcs_must(pcs_kept(core) == kept && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, "all rows and generation rolled back")
   pcs_must(core.pc.made.get(OPS_WS) == made && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1 && !core.pc.scheduled.contains(OPS_WS), "still marked, no automatic retry")
   pcb_ok(core.db.exec("DROP TRIGGER stop_batch"))

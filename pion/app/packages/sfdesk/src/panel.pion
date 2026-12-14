@@ -152,9 +152,9 @@ pub fn side_front_pressed(src : sfbase::Source, r : sfbase::ChatRef, tab : Strin
         Option::None => true
       }
     }
-    sfbase::show_answered_with(src, side_tab_reads(r, tab), placed, at, front)
+    sfbase::show_answered_with(src, side_tab_reads(r, tab), placed, at, front, most=sf::open_hold_ms)
   } else {
-    sfbase::show_answered_wait(src, sfbase::decision_open(side_tab_reads(r, tab)), at, front)
+    sfbase::show_answered_wait(src, sfbase::decision_open(side_tab_reads(r, tab)), at, front, most=sf::open_hold_ms)
   }
   if w.waiting() {
     side_front_wait.v = Some(w)

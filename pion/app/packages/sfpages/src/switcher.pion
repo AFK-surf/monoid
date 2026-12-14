@@ -1100,7 +1100,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         }
       }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
       let icon = fn(name : () -> String) {
-        sf::icon_node(m, "", sf::theme().chat_list.found.icon, .By(fn() { sf::theme().p.muted }), name_now=name, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        sf::icon_node(m, "", signals::untracked(fn() { sf::theme().chat_list.found.icon }), .By(fn() { sf::theme().p.muted }), name_now=name, loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
       // a chat's picture: its first agent's maker's mark, as the line now says it (the agent changed while it shows)
       let picture = fn() {
@@ -1117,8 +1117,8 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         }
         m.pick(at_once=true, made, fn(p, mk) {
           match mk {
-            Some((maker, runtime)) => sf::maker_mark_node(p, maker, runtime, sf::theme().chat_list.found.logo, loc="src/sfpages/switcher.pion@stillfail") |> ignore
-            None => sf::icon_node(p, "chat", sf::theme().chat_list.found.icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            Some((maker, runtime)) => sf::maker_mark_node(p, maker, runtime, signals::untracked(fn() { sf::theme().chat_list.found.logo }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            None => sf::icon_node(p, "chat", signals::untracked(fn() { sf::theme().chat_list.found.icon }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
           }
         }, loc="src/sfpages/switcher.pion@stillfail")
       }
@@ -1145,7 +1145,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
                 _ => it
               }
             }
-            sf::station_mark_node(m, fn() { station().station_emoji }, fn() { station().station_icon }, sf::theme().chat_list.found.icon, fn() {
+            sf::station_mark_node(m, fn() { station().station_emoji }, fn() { station().station_icon }, signals::untracked(fn() { sf::theme().chat_list.found.icon }), fn() {
               sf::theme().p.muted
             }, fn() { 0 }, loc="src/sfpages/switcher.pion@stillfail")
           } else {
