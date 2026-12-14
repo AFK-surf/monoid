@@ -771,7 +771,7 @@ fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit) ->
 }
 
 ///|
-test "comma look: a picture is cut within its 1 pt rim, the rim cut by nothing of the same corner, so nothing of the picture shows past the rim's arc" {
+test "comma look: a picture is cut within its rim (a surface's half-point line), the rim cut by nothing of the same corner, so nothing of the picture shows past the rim's arc" {
   let cases = [
     ("a message's", fn(col : view::View, tips : sf::TipLayer, src : sfbase::Source) {
       message_files_node(col, src, tips, files_place(), fn() { [media_one()] }, fn() { true }, fn() { Option::None }, fn() { "" })
@@ -783,9 +783,10 @@ test "comma look: a picture is cut within its 1 pt rim, the rim cut by nothing o
   ]
   for c in cases {
     let (p, r) = comma_rim_drawn(c.1)
-    // (the picture's own cut: in from the rim's box by half the 1 pt rim, its corner as far in)
-    let inset = 0.5
-    let cut_in = (p[60] - r[0] - inset).abs() < 0.01 && (p[61] - r[1] - inset).abs() < 0.01 && (r[0] + r[2] - p[62] - inset).abs() < 0.01 && (r[1] + r[3] - p[63] - inset).abs() < 0.01
+    // (the picture's own cut: within the rim's box, in by the same at each side and by no more than half the rim (a
+    // half-point rim at 2x is a device pixel, its inner rim the box's own), its corner as far in)
+    let inset = p[60] - r[0]
+    let cut_in = inset >= -0.01 && inset <= sf::comma_surface_edge_w / 2.0 + 0.01 && (p[61] - r[1] - inset).abs() < 0.01 && (r[0] + r[2] - p[62] - inset).abs() < 0.01 && (r[1] + r[3] - p[63] - inset).abs() < 0.01
     let corner_in = (p[24] - (r[36] - inset)).abs() < 0.01
     // (the rim itself cut by no box of its own corner: its soft edge never faded twice)
     let rim_free = r[16] > 1.0e8 || r[18] > 1.0e8
