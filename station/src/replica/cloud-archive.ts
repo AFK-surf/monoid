@@ -45,7 +45,10 @@ export const CHUNK_BYTES = 4 * 1024 * 1024;
 /// Conversations looked at, sealed and let go in one round of archive upkeep (lifecycle.ts `runArchiveUpkeepIfDue`).
 export const CHECK_MOST = 64;
 export const SEAL_MOST = 64;
-export const EVICT_MOST = 8;
+export const EVICT_MOST = 64;
+/// How long after a round that let conversations go the next round may let any go (`evictNow` aside): each one let go
+/// makes the copies fold their whole generation again, so they go together, a round's worth at a time.
+export const EVICT_EVERY_MS = 2 * 60 * 60_000;
 /// The most bytes one manifest may hold (a conversation's file list): past it the archive is refused as read.
 export const MANIFEST_MOST = 32 * 1024 * 1024;
 /// The most manifests a station restored from a copy reads to find its receipts again (`#recover`).
@@ -105,7 +108,7 @@ export type CloudArchiveDeps = {
   client?: (target: NormalizedS3Target) => ArchiveClient;
   s3?: S3ClientOptions;
   /// A test can set smaller limits for one round.
-  most?: { recover?: number; check?: number; seal?: number; evict?: number };
+  most?: { recover?: number; check?: number; seal?: number; evict?: number; evictEveryMs?: number };
   /// Optional provider of live replica `head.files` SHA-256 hashes for a workspace, used to protect live blobs in `RootSet`.
   liveHeadFiles?: (ws: string) => Promise<Iterable<string>> | Iterable<string>;
 };
@@ -149,6 +152,8 @@ export class CloudArchive {
   #cursor: { archivedAt: number; key: string } | null = null;
   /// Where the last round of `#derivedOnly` stopped.
   #derivedCursor: { archivedAt: number; key: string } | null = null;
+  /// When a round of upkeep last let a conversation go (`EVICT_EVERY_MS`); none since the station started.
+  #lastEvictAt: number | null = null;
 
   constructor(d: CloudArchiveDeps) {
     this.#d = d;
@@ -293,6 +298,9 @@ export class CloudArchive {
     }
     if (this.#stopping) return done;
     if (toSeal) done.sealed = await this.#sealGroups(anchors);
+    const evictEvery = this.#d.most?.evictEveryMs ?? EVICT_EVERY_MS;
+    // (a clock set back holds back nothing)
+    if (evictEvery > 0 && this.#lastEvictAt !== null && now >= this.#lastEvictAt && now - this.#lastEvictAt < evictEvery) return done;
     for (const anchor of anchors) {
       if (days <= 0 || done.evicted >= evictMost || this.#stopping) break;
       try {
@@ -301,6 +309,8 @@ export class CloudArchive {
         log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
       }
     }
+    // (a round letting none go keeps the next free to)
+    if (done.evicted > 0) this.#lastEvictAt = now;
     return done;
   }
 

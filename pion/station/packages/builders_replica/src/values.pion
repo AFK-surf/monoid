@@ -701,6 +701,29 @@ pub fn jval_set_all(
   js_json::JValue::Obj(out)
 }
 
+/// `o` with its `name` said as `to` with `v`, where it was (the rest as they are); `o` itself without `name`.
+pub fn jval_renamed(o : js_json::JValue, name : String, to : String, v : js_json::JValue) -> js_json::JValue {
+  let ku = js_json::utf16_units(name)
+  match o {
+    js_json::JValue::Obj(entries) => {
+      let tu = js_json::utf16_units(to)
+      let out : Array[(Array[Int], js_json::JValue)] = []
+      let mut found = false
+      for i in 0..<entries.length() {
+        let (ek, ev) = entries[i]
+        if js_json::units_eq(ek, ku) {
+          out.push((tu, v))
+          found = true
+        } else {
+          out.push((ek, ev))
+        }
+      }
+      if found { js_json::JValue::Obj(out) } else { o }
+    }
+    _ => o
+  }
+}
+
 pub fn jval_without(o : js_json::JValue, name : String) -> js_json::JValue {
   let ku = js_json::utf16_units(name)
   match o {

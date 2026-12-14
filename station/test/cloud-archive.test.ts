@@ -20,7 +20,7 @@ import { ArchiveRead } from "../src/replica/archive-read.ts";
 import { sfb1Seal } from "../src/replica/crypto.ts";
 import { sessionReplays } from "../src/replica/cloud-deletes.ts";
 import { catalogAccess, deleteRoutes } from "../src/replica/catalog-access.ts";
-import { AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS } from "../src/replica/cloud-archive.ts";
+import { AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS, EVICT_EVERY_MS, EVICT_MOST } from "../src/replica/cloud-archive.ts";
 import { packed } from "../src/sessions/archive.ts";
 import { ColdRooms } from "../src/sessions/cold.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
@@ -47,7 +47,7 @@ function rig(o: Opts = {}, clock?: ReturnType<typeof testClock>["clock"]) {
   r = new Rig({ cold, ...(clock ? { clock } : {}) });
   const bucket = new Bucket();
   let now = 0;
-  const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; most?: { check?: number; seal?: number } } = {}) => {
+  const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; most?: { check?: number; seal?: number; evict?: number; evictEveryMs?: number } } = {}) => {
     const backup = () => readBackupConfig(o.s3 === false
       ? { backup: { evictArchivedAfterDays: o.days } }
       : targetConfig({ includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket, prefix: o.prefix }));
@@ -925,6 +925,88 @@ test("a round that stops at its bound goes on next round from the first conversa
   assert.equal((await cloud.upkeep(later)).sealed, 1);
   assert.equal((await cloud.upkeep(later)).sealed, 1, "the other one, not skipped");
   assert.equal(receipts(r, one.key).length + receipts(r, two.key).length, 2);
+  await r.close();
+});
+
+test("conversations are let go a round's worth at a time, the rounds between sealing as before; a round letting none go holds back none after it", async () => {
+  assert.equal(EVICT_MOST, 64);
+  assert.equal(EVICT_EVERY_MS, 2 * 60 * 60_000);
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { seal: 1, evict: 1 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 16 * DAY_MS;
+  at(t);
+  assert.deepEqual(await cloud.upkeep(t), { sealed: 1, evicted: 1 }, "the first round lets go at once");
+  assert.equal(r.store.cloudEvictedSession(one.key), true);
+  // Ten minutes on: the other is sealed, but none let go until the round's time has passed.
+  at(t + 10 * 60_000);
+  assert.deepEqual(await cloud.upkeep(t + 10 * 60_000), { sealed: 1, evicted: 0 });
+  assert.equal(receipts(r, two.key).length, 1, "sealed as before");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  at(t + EVICT_EVERY_MS - 1);
+  assert.equal((await cloud.upkeep(t + EVICT_EVERY_MS - 1)).evicted, 0, "not yet");
+  at(t + EVICT_EVERY_MS);
+  assert.equal((await cloud.upkeep(t + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("a round letting none go holds back no round after it", async () => {
+  const { r, cloud, at } = rig();
+  const { key } = await archivedSession(r);
+  const archivedAt = r.session(key).archivedAt!;
+  // (sealed, not yet due: none let go)
+  at(archivedAt + 15 * DAY_MS - 30 * 60_000);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 15 * DAY_MS - 30 * 60_000), { sealed: 1, evicted: 0 });
+  at(archivedAt + 15 * DAY_MS + 30 * 60_000);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 15 * DAY_MS + 30 * 60_000), { sealed: 0, evicted: 1 }, "due within the hour, let go");
+  await r.close();
+});
+
+test("evictNow lets a conversation go while upkeep's rounds wait to", async () => {
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 16 * DAY_MS;
+  at(t);
+  assert.deepEqual(await cloud.upkeep(t), { sealed: 2, evicted: 1 });
+  const left = r.store.cloudEvictedSession(one.key) ? two.key : one.key;
+  at(t + 10 * 60_000);
+  assert.deepEqual(await cloud.upkeep(t + 10 * 60_000), { sealed: 0, evicted: 0 }, "the round waits");
+  assert.equal(await cloud.evictNow(r.store.conversationOf(left)), true, "asked by hand, at once");
+  assert.equal(r.store.cloudEvictedSession(left), true);
+  await r.close();
+});
+
+test("a clock set back holds back no round's letting go", async () => {
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 17 * DAY_MS;
+  at(t);
+  assert.equal((await cloud.upkeep(t)).evicted, 1);
+  at(t - 60 * 60_000);
+  assert.equal((await cloud.upkeep(t - 60 * 60_000)).evicted, 1, "an hour back: not held back");
+  await r.close();
+});
+
+test("evictEveryMs 0: every round may let conversations go", async () => {
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { evict: 1, evictEveryMs: 0 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 16 * DAY_MS;
+  at(t);
+  assert.equal((await cloud.upkeep(t)).evicted, 1);
+  at(t + 10 * 60_000);
+  assert.equal((await cloud.upkeep(t + 10 * 60_000)).evicted, 1);
   await r.close();
 });
 

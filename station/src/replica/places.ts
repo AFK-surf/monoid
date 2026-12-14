@@ -1200,6 +1200,7 @@ function sameBatches(a: readonly string[], b: readonly string[]): boolean {
 }
 
 function sameFileMap(a: Record<string, number> | undefined, b: Record<string, number> | undefined): boolean {
+  if (a === b) return true;
   let countA = 0;
   if (a !== undefined) {
     for (const k in a) {
@@ -1223,6 +1224,7 @@ function hasAllBatches(present: readonly string[], needed: readonly string[]): b
 }
 
 function isSubsetFileMap(sub: Record<string, number> | undefined, sup: Record<string, number> | undefined): boolean {
+  if (sub === sup) return true;
   if (sub === undefined) return true;
   for (const k in sub) {
     if (!Object.hasOwn(sub, k)) continue;

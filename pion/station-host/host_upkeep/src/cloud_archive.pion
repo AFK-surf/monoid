@@ -22,7 +22,10 @@ let CLOUD_STREAM_SLICE : Int64 = 65536L
 let CLOUD_BLOB_MOST : Int64 = 1073741824L
 let CLOUD_CHECK_MOST : Int = 64
 let CLOUD_SEAL_MOST : Int = 64
-let CLOUD_EVICT_MOST : Int = 8
+let CLOUD_EVICT_MOST : Int = 64
+/// How long after a round that let conversations go the next round may let any go (`evict_now` aside): each one let go
+/// makes the copies fold their whole generation again, so they go together (cloud-archive.ts `EVICT_EVERY_MS`).
+let CLOUD_EVICT_EVERY_MS : Int64 = 7200000L
 let CLOUD_RECOVER_MOST : Int = 20000
 let CLOUD_RECOVER_AGAIN_MS : Int64 = 600000L
 
@@ -124,6 +127,8 @@ struct CloudArchiveConfig {
   check_most : Int
   seal_most : Int
   evict_most : Int
+  /// `CLOUD_EVICT_EVERY_MS`; 0 or less: every round may let conversations go.
+  evict_every_ms : Int64
 }
 
 struct CloudArchive {
@@ -139,6 +144,8 @@ struct CloudArchive {
   mut active_anchor : String
   recover_most : Int
   mut recovering : Bool
+  /// When a round of upkeep last let a conversation go (`evict_every_ms`); none since the station started.
+  mut last_evict_at : Option[Int64]
 }
 
 fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
@@ -152,6 +159,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     active_anchor: "",
     recover_most: if recover_most>0 && recover_most<CLOUD_RECOVER_MOST { recover_most } else { CLOUD_RECOVER_MOST },
     recovering: false,
+    last_evict_at: None,
   }
 }
 

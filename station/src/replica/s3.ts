@@ -1019,11 +1019,14 @@ export class S3Place implements Place {
     }
     const prev = this.#lastOrphanHead.get(scopeKey);
     const incremental = prev !== undefined && prev.gen === head.gen && prev.transcriptManifest === head.transcriptManifest;
-    for (const h in head.files) {
-      if (!Object.hasOwn(head.files, h)) continue;
-      if (incremental && Object.hasOwn(prev.files, h)) continue;
-      orphans.delete(this.fileTag(h));
-      if (orphans.size === 0) break;
+    // (the very files as before, as the copies' process gives them back unchanged: none new to look at)
+    if (!(incremental && prev.files === head.files)) {
+      for (const h in head.files) {
+        if (!Object.hasOwn(head.files, h)) continue;
+        if (incremental && Object.hasOwn(prev.files, h)) continue;
+        orphans.delete(this.fileTag(h));
+        if (orphans.size === 0) break;
+      }
     }
     if (orphans.size > 0 && head.transcriptFiles !== undefined) {
       const prevTf = incremental ? prev.transcriptFiles : undefined;

@@ -148,6 +148,8 @@ pub struct TestFaults {
   pub other_kind_nonempty : Bool
   /// The most a pass's transcript finder may ask the shell (`Finder::asked`): more fails the pass.
   pub finder_asked_most : Option[Int]
+  /// Whether the station has no chat cannot be read (`Exporter::empty`), as after a pass committed.
+  pub empty_err : Bool
 }
 
 fn map_from_jval_list(v : js_json::JValue, k : String) -> (Map[String, Bool], Array[String]) {
@@ -194,6 +196,10 @@ pub fn TestFaults::from_jvalue(v : js_json::JValue) -> Option[TestFaults] {
           other_kind: other_kind,
           other_kind_nonempty: ok_keys.length() > 0,
           finder_asked_most: finder_asked_most,
+          empty_err: match jval_get(v, "empty_err") {
+            Some(js_json::JValue::Bool(b)) => b
+            _ => false
+          },
         },
       )
     }
@@ -286,6 +292,11 @@ pub struct Exporter {
   chunk_gc_grace_ms : Double
   fold : Bool
   compact_heads : Bool
+  // `--ipc-reuse-files`: a head whose `files` are the very value the last pass answered for its workspace says
+  // `"filesSame": true` in their place (`Exporter::reuse_ipc_files`); its runner puts back the ones it kept.
+  ipc_reuse_files : Bool
+  // Each workspace's `files` as the last pass answered them (`ipc_reuse_files`); the workspaces of that pass alone.
+  mut ipc_files_sent : Map[String, Array[(Array[Int], js_json::JValue)]]
   now : () -> Double
   mut places : Places
   mut known : Bool
@@ -358,6 +369,7 @@ pub fn Exporter::new(
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
   fold : Bool = true,
   compact_heads : Bool = false,
+  ipc_reuse_files : Bool = false,
   test_faults : Option[TestFaults] = None,
 ) -> Result[Exporter, String] {
   let files = Files::new(client, sep)
@@ -425,6 +437,8 @@ pub fn Exporter::new(
     chunk_gc_grace_ms: if chunk_gc_grace_ms >= 0.0 { chunk_gc_grace_ms } else { CHUNK_GC_GRACE_MS },
     fold: fold,
     compact_heads: compact_heads,
+    ipc_reuse_files: ipc_reuse_files,
+    ipc_files_sent: Map::new(),
     now: now,
     places: Places::{ home: None, workspaces: [] },
     known: false,
@@ -569,6 +583,7 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.manifest_superseded_at = Map::new()
   self.manifest_superseded_keys = []
   self.manifest_gc_listed = false
+  self.ipc_files_sent = Map::new()
   Ok(())
 }
 
@@ -1074,6 +1089,10 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
 }
 
 pub fn Exporter::empty(self : Exporter) -> Result[Bool, String] {
+  match self.test_faults {
+    Some(f) if f.empty_err => return Err("test fault: the station's chats cannot be read")
+    _ => ()
+  }
   let s_rows = match self.db.all("SELECT 1 FROM sessions LIMIT 1", []) {
     Ok(r) => r
     Err(e) => return Err(e.message)
@@ -1088,7 +1107,20 @@ pub fn Exporter::empty(self : Exporter) -> Result[Bool, String] {
   Ok(t_rows.length() == 0)
 }
 
+/// A pass as answered (`pass_whole`): with `ipc_reuse_files`, its heads as `ipc_files_said` says them, of what was
+/// answered last, once nothing after can fail (an answer with no heads keeps none); a pass failed keeps none either, so
+/// what is kept is always what the runner was last given.
 pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json::JValue, String] {
+  match self.pass_whole(told) {
+    Ok(passed) => if self.ipc_reuse_files { Ok(self.reuse_ipc_files(passed)) } else { Ok(passed) }
+    Err(e) => {
+      self.ipc_files_sent = Map::new()
+      Err(e)
+    }
+  }
+}
+
+fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_json::JValue, String] {
   let home = match self.places.home {
     Some(h) => {
       if self.places.workspaces.length() == 0 {
@@ -3187,6 +3219,56 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       ("read", jval_num(self.read.to_double())),
     ]),
   )
+}
+
+/// `passed` with its heads as said to the runner (`ipc_reuse_files`): `ipc_files_said` of them, their files kept.
+fn Exporter::reuse_ipc_files(self : Exporter, passed : js_json::JValue) -> js_json::JValue {
+  let entries = match jval_get(passed, "heads") {
+    Some(js_json::JValue::Obj(es)) => es
+    _ => []
+  }
+  let heads : Array[(String, js_json::JValue)] = []
+  for i in 0..<entries.length() {
+    heads.push((units_text(entries[i].0), entries[i].1))
+  }
+  let (out, next) = ipc_files_said(self.ipc_files_sent, heads)
+  self.ipc_files_sent = next
+  let said : Array[(Array[Int], js_json::JValue)] = []
+  for i in 0..<out.length() {
+    said.push((entries[i].0, out[i].1))
+  }
+  jval_set(passed, "heads", js_json::JValue::Obj(said))
+}
+
+/// `heads` with each one whose `files` are the very value `sent` holds for its workspace (the last pass's) saying
+/// `"filesSame": true` in their place, the rest as they are; and the files said now, of these workspaces alone, so one
+/// away for a pass (or a pass failed, a `forget`) is said whole again.
+pub fn ipc_files_said(
+  sent : Map[String, Array[(Array[Int], js_json::JValue)]],
+  heads : Array[(String, js_json::JValue)],
+) -> (Array[(String, js_json::JValue)], Map[String, Array[(Array[Int], js_json::JValue)]]) {
+  let next : Map[String, Array[(Array[Int], js_json::JValue)]] = Map::new()
+  let out : Array[(String, js_json::JValue)] = []
+  for i in 0..<heads.length() {
+    let (ws, head) = heads[i]
+    match jval_get(head, "files") {
+      Some(js_json::JValue::Obj(entries)) => {
+        let same = match sent.get(ws) {
+          Some(prev) => physical_equal(prev, entries)
+          None => false
+        }
+        next.set(ws, entries)
+        if same {
+          // (a new value, `filesSame` where `files` was: `head` itself is the generation's, kept and written as it is)
+          out.push((ws, jval_renamed(head, "files", "filesSame", jval_bool(true))))
+          continue
+        }
+      }
+      _ => ()
+    }
+    out.push((ws, head))
+  }
+  (out, next)
 }
 
 /// The workspaces a row of `table` belongs to by its session. `cache` holds the pass's answers by session key (None: no
