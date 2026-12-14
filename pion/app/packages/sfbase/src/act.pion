@@ -85,6 +85,10 @@ pub fn copy_out(text : String, said? : String) -> Unit {
 /// Says `words` in the toast from the next frame on (from a call's answer, between frames), with a button of
 /// `action`'s words on it doing `run` ("" none).
 pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit {
+  // (an answer of a window closed since: what it says was that window's)
+  if answer_window_gone.v {
+    return
+  }
   toast_to(app.toast, words, action?=action, run?=run)
 }
 

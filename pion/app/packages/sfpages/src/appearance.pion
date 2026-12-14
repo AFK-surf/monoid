@@ -120,10 +120,19 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
       let cur = now()
       collections::arr_search_by(options, fn(o) { o.0 == cur }).unwrap_or(0)
     }, fn(i) {
-      // another theme picked: it spreads from where it was picked (mbui reveal.mbt)
+      // another theme picked: it spreads from where it was picked (mbui reveal.mbt); one drawn as the window is now
+      // (the one shown picked again, 跟随系统 where the system's is the one shown) spreads nothing and lets go of none
+      // spreading
       if key == "theme" {
-        let (x, y) = signals::untracked(fn() { v.window_down_point() })
-        ui::reveal_from(x, y, dark=fn() { sf::theme().dark })
+        let next_dark = match options[i].0 {
+          "dark" => true
+          "light" => false
+          _ => signals::untracked(fn() { ui::system_dark() })
+        }
+        if next_dark != signals::untracked(fn() { sf::theme().dark }) {
+          let (x, y) = signals::untracked(fn() { v.window_down_point() })
+          ui::reveal_from(x, y, dark=fn() { sf::theme().dark })
+        }
       }
       let pref = match key {
         "theme" => "appearance"

@@ -609,6 +609,9 @@ pub fn reset() -> Unit {
   connects_mine.v = false
   chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
   chosen_seq.clear()
+  chosen_pending.clear()
+  chosen_settled_rev.set(0)
+  chosen_epoch.v = chosen_epoch.v + 1
   typo_chosen.clear()
   typo_seq.clear()
   features_reset()
