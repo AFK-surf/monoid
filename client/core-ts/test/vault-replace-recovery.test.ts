@@ -1988,3 +1988,71 @@ test("vault.recover surfaces secure-storage key-read error during distinct-key p
     dA.s.core.close();
   }
 });
+
+test("FB-164: two vaults re-anchored in one recovery, the certificate made for the first: the vault locked while it is published again for the second, the recovery stale, never recovered", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const oldDevId = edKey(fill(171)).hex;
+  const oldSignerSeed = fill(172);
+  const oldPersonalSeed = fill(173);
+  const rootA = makePersonalChain(sub, oldDevId, oldPersonalSeed, edKey(oldSignerSeed).id, 1000);
+  const newDevId = edKey(fill(181)).hex;
+  const newSignerSeed = fill(182);
+  const newPersonalSeed = fill(183);
+  const rootB = makePersonalChain(sub, newDevId, newPersonalSeed, edKey(newSignerSeed).id, 2000);
+  const st = makeRealNodeStation("ws", sub);
+  st.addChain(rootA.genesis, rootA.entries);
+  const dOld = await bootDevice({ sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st });
+  let words = "";
+  let snaps: { took: unknown; vault: unknown };
+  try {
+    await dOld.sync();
+    words = (await dOld.ask("vault.setup")).words;
+    // (a second vault of theirs, nothing in it: nothing carried on that could see the lock)
+    await dOld.ask("vault.create", { name: "second" });
+    snaps = {
+      took: structuredClone(dOld.s.core.inner.data.record("vaultTook", "ws")),
+      vault: structuredClone(dOld.s.core.inner.data.record("vault", "ws")),
+    };
+  } finally {
+    dOld.s.core.close();
+  }
+  const d = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st,
+    persistVault: snaps.vault, persistTook: snaps.took,
+  });
+  try {
+    await d.sync();
+    // The first `PUT /vault/boxes` (the certificate made for the first vault) goes; every one after is held.
+    const held: (() => void)[] = [];
+    let puts = 0;
+    stationLater(d.s.host, (req: HttpRequest) => {
+      if (req.method === "PUT" && req.url.includes("/vault/boxes") && ++puts > 1) {
+        return new Promise<HttpResponse>((res) => {
+          held.push(() => void Promise.resolve(st.handler(newDevId, sub)(req)).then((r) => res(r!)));
+        });
+      }
+      return st.handler(newDevId, sub)(req);
+    });
+    const id = 9001;
+    d.s.host.takeEmitted();
+    const ui = d.s.core.connect();
+    call(d.s.core, ui, id, "vault.recover", { workspace: "ws", words });
+    for (let i = 0; i < 80 && held.length === 0; i++) await d.s.host.time.pass(50);
+    assert.ok(held.length > 0, "the certificate on its way again");
+    await d.ask("vault.lock");
+    for (const go of held.splice(0)) go();
+    let found: any;
+    for (let i = 0; i < 80 && found === undefined; i++) {
+      await d.s.host.time.pass(50);
+      for (const go of held.splice(0)) go();
+      for (const [, m] of d.s.host.takeEmitted()) {
+        const r = m as any;
+        if (r.id === id && ("ok" in r || "error" in r)) found = r;
+      }
+    }
+    assert.equal(found?.error?.code, "auth_stale", `never recovered: ${JSON.stringify(found)}`);
+  } finally {
+    d.s.core.close();
+  }
+});

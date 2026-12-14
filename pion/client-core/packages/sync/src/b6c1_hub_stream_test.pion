@@ -47,6 +47,20 @@ test "b6c1 #10279-1: hub_iroh_only matches exact /lock, /lock/*, and /mesh/leaf*
   b6c1_must(!hub_iroh_only("/chats?shared=1", []), "/chats goes over hub")
 }
 
+test "hub_iroh_only: device-proved vault writes go on P2P alone, their reads on the Hub" {
+  for path in ["/vault/boxes", "/vault/asks", "/vault/joins", "/vault/joins/dismiss", "/admin/api/vault/boxes?x=1", "/admin/api/vault/joins/dismiss"] {
+    b6c1_must(hub_iroh_only(path, [], method_name="PUT"), "PUT " + path + " is iroh-only")
+    b6c1_must(hub_iroh_only(path, [], method_name="put"), "put " + path + " is iroh-only")
+    b6c1_must(!hub_iroh_only(path, [], method_name="GET"), "GET " + path + " goes over hub")
+    b6c1_must(!hub_iroh_only(path, [], method_name="HEAD"), "HEAD " + path + " goes over hub")
+    b6c1_must(!hub_iroh_only(path, []), path + " without a method goes over hub")
+  }
+  b6c1_must(!hub_iroh_only("/vault/vaults", [], method_name="PUT"), "PUT /vault/vaults goes over hub")
+  b6c1_must(!hub_iroh_only("/vault/vaults", [], method_name="GET"), "GET /vault/vaults goes over hub")
+  b6c1_must(!hub_iroh_only("/vault/boxesx", [], method_name="PUT"), "PUT /vault/boxesx goes over hub")
+  b6c1_must(!hub_iroh_only("/vault/joins/dismissed", [], method_name="PUT"), "PUT /vault/joins/dismissed goes over hub")
+}
+
 test "b6c1 #10279-2: via==hub disables STREAM_IDLE_MS, mesh healthChange, and mesh replaced" {
   let rt = effect::Runtime::new()
   let db = b6c1_make_db(rt, "b6c1-hub-1")
