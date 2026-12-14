@@ -74,27 +74,27 @@ fn Sse::append(self : Sse, chunk : Bytes) -> Unit {
     if kept + clen > room {
       let next_size = grown(room, kept + clen)
       let to = Bytes::new(next_size)
-      for i in 0..<kept {
-        to[i] = self.held[self.start + i]
-      }
+      if kept > 0 { self.held.blit_to(to, self.start, 0, kept) }
       self.held = to
-    } else {
-      for i in 0..<kept {
-        self.held[i] = self.held[self.start + i]
-      }
+    } else if kept > 0 {
+      self.held.blit_to(self.held, self.start, 0, kept)
     }
     self.looked = self.looked - self.start
     self.start = 0
     self.end = kept
   }
+  // (each run between CRs copied whole, the CRs left out)
   let mut dst = self.end
+  let mut run = 0
   for i in 0..<clen {
-    let b = chunk[i]
-    if b.to_int() != 13 {
-      self.held[dst] = b
-      dst += 1
+    if chunk[i].to_int() == 13 {
+      if i > run { chunk.blit_to(self.held, run, dst, i - run) }
+      dst += i - run
+      run = i + 1
     }
   }
+  if clen > run { chunk.blit_to(self.held, run, dst, clen - run) }
+  dst += clen - run
   self.end = dst
 }
 
@@ -191,36 +191,65 @@ fn js_trim(s : String) -> String {
   s.slice(from, to)
 }
 
-fn event_of(block : String) -> Option[Event] {
+fn bytes_start(buf : Bytes, at : Int, end : Int, prefix : String) -> Bool {
+  let m = prefix.length()
+  if end - at < m { return false }
+  for k in 0..<m {
+    if buf[at + k].to_int() != prefix.code_unit_at(k) { return false }
+  }
+  true
+}
+
+// The event of the block `buf[from..end)` (no CR, its blank line not in it), read where it stands: as
+// `utf8_decode_lossy` of the block whole (its BOM dropped) split at each LF, since LF is never inside a UTF-8
+// sequence and the bad parts a decode finds end at a line's end as at the block's. Only the values are decoded.
+fn event_at(buf : Bytes, from : Int, end : Int) -> Option[Event] {
   let mut name = "message"
   let mut id : Option[String] = None
-  let data_lines : Array[String] = []
-  let n = block.length()
-  let mut pos = 0
+  // (the data lines' values as byte ranges: one is decoded alone, several joined with LF as they are decoded)
+  let mut data_count = 0
+  let mut first_from = 0
+  let mut first_to = 0
+  let more : Array[(Int, Int)] = []
+  let mut pos = from
+  if end - from >= 3 && buf[from].to_int() == 0xEF && buf[from + 1].to_int() == 0xBB &&
+  buf[from + 2].to_int() == 0xBF {
+    pos = from + 3
+  }
   while true {
-    let mut nl = -1
-    for i in pos..<n {
-      if block.code_unit_at(i) == 10 {
-        nl = i
-        break
+    let nl = find_newline(buf, pos, end)
+    let line_end = if nl >= 0 { nl } else { end }
+    if bytes_start(buf, pos, line_end, "data:") {
+      let at = if line_end - pos > 5 && buf[pos + 5].to_int() == 32 { pos + 6 } else { pos + 5 }
+      if data_count == 0 {
+        first_from = at
+        first_to = line_end
+      } else {
+        more.push((at, line_end))
       }
-    }
-    let line = if nl >= 0 { block.slice(pos, nl) } else { block.slice(pos, n) }
-    if line.starts_with("data:") {
-      let from = if line.length() > 5 && line.code_unit_at(5) == 32 { 6 } else { 5 }
-      data_lines.push(line.slice(from, line.length()))
-    } else if line.starts_with("event:") {
-      name = js_trim(line.slice(6, line.length()))
-    } else if line.starts_with("id:") {
-      id = Some(js_trim(line.slice(3, line.length())))
+      data_count += 1
+    } else if bytes_start(buf, pos, line_end, "event:") {
+      name = js_trim(utf8_decode_lossy_slice(buf, pos + 6, line_end))
+    } else if bytes_start(buf, pos, line_end, "id:") {
+      id = Some(js_trim(utf8_decode_lossy_slice(buf, pos + 3, line_end)))
     }
     if nl < 0 {
       break
     }
     pos = nl + 1
   }
-  if data_lines.length() > 0 {
-    Some(Event::{ name: name, data: data_lines.join("\n"), id: id })
+  if data_count == 1 {
+    Some(Event::{ name: name, data: utf8_decode_lossy_slice(buf, first_from, first_to), id: id })
+  } else if data_count > 1 {
+    let mut room = first_to - first_from
+    for r in more { room += r.1 - r.0 + 1 }
+    let out = StringBuilder::with_capacity(room + 16)
+    out.write_string(utf8_decode_lossy_slice(buf, first_from, first_to))
+    for r in more {
+      out.write_byte(10 as Byte)
+      out.write_string(utf8_decode_lossy_slice(buf, r.0, r.1))
+    }
+    Some(Event::{ name: name, data: out.to_string(), id: id })
   } else {
     match id {
       Some(_) => Some(Event::{ name: "", data: "", id: id })
@@ -243,10 +272,10 @@ pub fn Sse::feed(self : Sse, chunk : Bytes) -> FeedResult {
           self.over = true
           break
         }
-        let block = utf8_decode_lossy(self.held.slice(self.start, end), ignore_bom=true)
+        let ev = event_at(self.held, self.start, end)
         self.start = end + 2
         self.looked = self.start
-        match event_of(block) {
+        match ev {
           Some(ev) => events.push(ev)
           None => ()
         }

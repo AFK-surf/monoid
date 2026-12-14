@@ -226,7 +226,7 @@ fn pick_targeted_chat_update(
   state : Option[String],
   watched : Bool,
   waiting : Bool,
-) -> Option[(String, Array[base_codec::Json])] {
+) -> Option[(String, Array[sql::SqlParam])] {
   let r = match existing {
     Some(row) if row.length() >= 25 => row
     _ => return None
@@ -319,23 +319,24 @@ fn pick_targeted_chat_update(
   if status_changed && unread_changed {
     return None
   }
-  let j_raw = base_codec::json_str(raw)
-  let j_st = base_codec::json_str(station)
-  let j_arch = base_codec::json_int(archived)
-  let j_cid = base_codec::json_str(cid)
-  let j_sess = opt_str_json(session)
+  // (bound as typed, as `run` binds the same JSON: text, integers, null)
+  let p_raw = sql::SqlParam::Text(raw)
+  let p_st = sql::SqlParam::Text(station)
+  let p_arch = sql::SqlParam::Int(archived)
+  let p_cid = sql::SqlParam::Text(cid)
+  let p_sess = opt_str_p(session)
   if !active_changed && !status_changed && !unread_changed {
-    Some((sql_chat_update_json, [j_raw, j_st, j_arch, j_cid, j_sess]))
+    Some((sql_chat_update_json, [p_raw, p_st, p_arch, p_cid, p_sess]))
   } else if active_changed && !status_changed && !unread_changed {
-    Some((sql_chat_update_json_active, [j_raw, base_codec::json_int64(last_active), j_st, j_arch, j_cid, j_sess]))
+    Some((sql_chat_update_json_active, [p_raw, sql::SqlParam::Int64(last_active), p_st, p_arch, p_cid, p_sess]))
   } else if !active_changed && status_changed && !unread_changed {
-    Some((sql_chat_update_json_status, [j_raw, opt_str_json(state), base_codec::json_int(running), base_codec::json_int(waiting_int), opt_str_json(tone), base_codec::json_int(asks), j_st, j_arch, j_cid, j_sess]))
+    Some((sql_chat_update_json_status, [p_raw, opt_str_p(state), sql::SqlParam::Int(running), sql::SqlParam::Int(waiting_int), opt_str_p(tone), sql::SqlParam::Int(asks), p_st, p_arch, p_cid, p_sess]))
   } else if active_changed && status_changed && !unread_changed {
-    Some((sql_chat_update_json_active_status, [j_raw, base_codec::json_int64(last_active), opt_str_json(state), base_codec::json_int(running), base_codec::json_int(waiting_int), opt_str_json(tone), base_codec::json_int(asks), j_st, j_arch, j_cid, j_sess]))
+    Some((sql_chat_update_json_active_status, [p_raw, sql::SqlParam::Int64(last_active), opt_str_p(state), sql::SqlParam::Int(running), sql::SqlParam::Int(waiting_int), opt_str_p(tone), sql::SqlParam::Int(asks), p_st, p_arch, p_cid, p_sess]))
   } else if !active_changed && !status_changed && unread_changed {
-    Some((sql_chat_update_json_unread, [j_raw, opt_i64_json(unread), j_st, j_arch, j_cid, j_sess]))
+    Some((sql_chat_update_json_unread, [p_raw, opt_i64_p(unread), p_st, p_arch, p_cid, p_sess]))
   } else {
-    Some((sql_chat_update_json_active_unread, [j_raw, base_codec::json_int64(last_active), opt_i64_json(unread), j_st, j_arch, j_cid, j_sess]))
+    Some((sql_chat_update_json_active_unread, [p_raw, sql::SqlParam::Int64(last_active), opt_i64_p(unread), p_st, p_arch, p_cid, p_sess]))
   }
 }
 
@@ -829,7 +830,7 @@ fn upsert_chat_change_in_burst(
     existing, station, archived, cid, merged, raw, ord, thread, session, client_key,
     last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting,
   ) {
-    Some((stmt, params)) => b.run(stmt, params=params)
+    Some((stmt, params)) => b.run_typed(stmt, params=params)
     None => b.run_typed(sql_chat_upsert(), params=[
       sql::SqlParam::Text(station),
       sql::SqlParam::Text(cid),

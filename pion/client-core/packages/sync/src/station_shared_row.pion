@@ -569,11 +569,11 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     Some(value) => value
     None => protocol::digest(payload)
   }
-  match b.run(
+  match b.run_typed(
     "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?) " +
     "ON CONFLICT(station, id) DO UPDATE SET digest=excluded.digest, said=excluded.said, named=excluded.named, quoted_only=excluded.quoted_only, local_admin=excluded.local_admin " +
     "WHERE digest IS NOT excluded.digest OR said IS NOT excluded.said OR named IS NOT excluded.named OR quoted_only IS NOT excluded.quoted_only OR local_admin IS NOT excluded.local_admin",
-    params=[base_codec::json_str(self.station), base_codec::json_str(cid), base_codec::json_str(digest), shared_object_column(said), shared_object_column(named), base_codec::json_int(if quoted_only { 1 } else { 0 }), base_codec::json_int(if local_admin { 1 } else { 0 })],
+    params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(cid), sql::SqlParam::Text(digest), sql::param_of_json(shared_object_column(said)), sql::param_of_json(shared_object_column(named)), sql::SqlParam::Int(if quoted_only { 1 } else { 0 }), sql::SqlParam::Int(if local_admin { 1 } else { 0 })],
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()

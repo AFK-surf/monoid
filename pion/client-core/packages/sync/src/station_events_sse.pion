@@ -926,7 +926,10 @@ fn StationEvents::write_overview(
     base_codec::Json::Obj(fs) => serialize_overview_fields(fs, self.overview_json_kept(b.db), text_edits)
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
-  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert()) {
+  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(), pre=match value {
+    base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
+    _ => None
+  }) {
     sql::SqlResult::Err(e) => { self.rd.kept_json = None; sql::SqlResult::Err(e) }
     sql::SqlResult::Ok(n) => {
       match (match overview_tag { Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag); None => self.overview_tag_let_go(b) }) {
