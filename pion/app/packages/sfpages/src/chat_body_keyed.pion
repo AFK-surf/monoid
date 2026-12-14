@@ -353,7 +353,9 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
         Option::None => ()
       }
     }
-    let row = if l.row.joined && j + 1 < still.length() && still[j + 1].row.joined {
+    // (followed where the next on its way goes close under it, whether or not it joins the one before it:
+    // chat_body_rows')
+    let row = if j + 1 < still.length() && still[j + 1].row.joined {
       sfbase::Outgoing::{ ..l.row, followed: true }
     } else {
       l.row

@@ -1304,3 +1304,410 @@ test "comma look: its agents yet to take it said beside a wide column's bubble, 
     }
   }
 }
+
+///|
+/// The viewer's message `m` in Comma's look as mine_said_node draws it in its row, `w` wide (as `width` says where it
+/// is given) on `platform`: on its way while `out` says so, sent at `since`; the row made told to `made`.
+fn comma_under_new(w : Double, m : () -> sfbase::Message, platform? : Int, width? : signals::Signal[Double], out? : () -> Option[sfbase::Outgoing], since? : () -> Double, made? : signals::Ref[Option[MessageRowNode]]) -> ui::Tester {
+  let platform = platform.unwrap_or(0)
+  let out = match out { Some(x) => x, None => fn() { Option::None } }
+  let since = match since { Some(x) => x, None => fn() { 0.0 } }
+  let made = match made { Some(x) => x, None => signals::ref_new(Option::None) }
+  said_new(w, platform=platform, width_now?=width, h=400.0, fn(v, src, here) {
+    sf::set_comma_look(true)
+    made.v = Some(mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, m, out=out, since=since))
+  })
+}
+
+///|
+/// How tall the row `made` is laid out.
+fn comma_under_row_h(made : signals::Ref[Option[MessageRowNode]]) -> Double {
+  match made.v {
+    Some(r) => r.node.rect().3
+    Option::None => {
+      sf::set_comma_look(false)
+      panic("no row made")
+    }
+  }
+}
+
+///|
+/// Fails, the look put back first.
+fn comma_under_fail(s : String) -> Unit {
+  sf::set_comma_look(false)
+  panic(s)
+}
+
+///|
+/// Whether `words` are drawn seen (more than 0.99 opaque) where they are drawn: their place, or none.
+fn comma_under_seen(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double)] {
+  match comma_side_words(t, words) {
+    Some((x, y, w, h, a)) if a > 0.99 => Some((x, y, w, h))
+    _ => Option::None
+  }
+}
+
+///|
+test "comma look: what is said of the viewer's message is off the flow at every width: beside the bubble past chat_narrow_w, under it at or below, the row as tall either way" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  // (720: once between 701 and 739, where the room counted both side margins and it fell under the bubble)
+  for case in [(1280.0, 0), (760.0, 0), (720.0, 0), (701.0, 0), (700.0, 0), (660.0, 0), (420.0, 0), (390.0, 2), (320.0, 2)] {
+    let (w, platform) = case
+    for long in [false, true] {
+      let state = signals::signal(true)
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, fn() { said_msg(mine=true, long=long, waiting=state.get()) })
+      t.run_for(ui::move_most_ms)
+      let b = comma_side_bubble(t)
+      let h_wait = comma_under_row_h(made)
+      match comma_under_seen(t, waiting) {
+        Some((x, y, ww, _)) =>
+        if w > chat_narrow_w {
+          if !(x + ww <= b.0 + 0.5 && x >= 16.0 && y < b.1 + b.3) {
+            comma_under_fail("\{w} wide, long \{long}: waiting not beside the bubble on the screen: \{x},\{y} \{ww}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+          }
+        } else if !(y >= b.1 + b.3 && x >= 0.0 && x + ww <= w + 0.5) {
+          comma_under_fail("\{w} wide, long \{long}: waiting not under the bubble on the screen: \{x},\{y} \{ww}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+        Option::None => comma_under_fail("\{w} wide, long \{long}: waiting not seen")
+      }
+      // (as tall as the bubble alone: nothing of it in the column's flow)
+      if (h_wait - b.3).abs() > 0.5 {
+        comma_under_fail("\{w} wide, long \{long}: the row \{h_wait} tall, its bubble \{b.3}: what is said of it takes room")
+      }
+      state.set(false)
+      t.run_for(ui::move_most_ms)
+      let b2 = comma_side_bubble(t)
+      if comma_under_row_h(made) != h_wait || b2 != b {
+        comma_under_fail("\{w} wide, long \{long}: taken, the row went \{h_wait} to \{comma_under_row_h(made)}, the bubble \{b.0},\{b.1} \{b.2}x\{b.3} to \{b2.0},\{b2.1} \{b2.2}x\{b2.3}")
+      }
+      if platform == 0 {
+        // (its time at rest unseen, taking no pointer; shown under a pointer on the bubble, gone as it leaves)
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, long \{long}: its time seen at rest")
+        }
+        // (the pointer come straight to where it would be said, beside the bubble or under it, never over the
+        // bubble on its way: nothing there unseen takes it, nothing shown)
+        let (px, py) = if w > chat_narrow_w { (b.0 - 30.0, b.1 + b.3 - 8.0) } else { (b.0 + b.2 - 30.0, b.1 + b.3 + 18.0) }
+        t.move_to(px, py)
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, long \{long}: its time shown by the pointer where it is unseen, \{px},\{py}")
+        }
+        t.move_to(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Option::None {
+          comma_under_fail("\{w} wide, long \{long}: its time not shown under a pointer on the bubble")
+        }
+        if comma_under_row_h(made) != h_wait {
+          comma_under_fail("\{w} wide, long \{long}: its time shown made the row \{comma_under_row_h(made)} tall")
+        }
+        t.leave()
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, long \{long}: its time still seen with the pointer gone")
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: a file or a picture sent with no words: what is said of it under it, off the flow, wide and on a phone" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("notes.txt")), ("path", codec::Json::String("/w/uploads/notes.txt")), ("size", codec::Json::Number(1200.0, Option::None)), ("owner", codec::Json::String("ag"))])))
+  let picture = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("here.png")), ("path", codec::Json::String("/w/uploads/here.png")), ("size", codec::Json::Number(54000.0, Option::None)), ("width", codec::Json::Number(800.0, Option::None)), ("height", codec::Json::Number(600.0, Option::None)), ("owner", codec::Json::String("ag"))])))
+  for case in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = case
+    for a in [file, picture] {
+      let state = signals::signal(true)
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, fn() { sfbase::Message::{ ..said_msg(mine=true, waiting=state.get()), text: "", words: Option::None, attachments: [a] } })
+      t.run_for(ui::move_most_ms)
+      let h_wait = comma_under_row_h(made)
+      if comma_under_seen(t, waiting) is Option::None {
+        comma_under_fail("\{w} wide, \{a.name}: waiting not seen")
+      }
+      state.set(false)
+      t.run_for(ui::move_most_ms)
+      if comma_under_row_h(made) != h_wait {
+        comma_under_fail("\{w} wide, \{a.name}: taken, the row went \{h_wait} to \{comma_under_row_h(made)}")
+      }
+      if platform == 0 {
+        // (at rest unseen; the pointer over the column's room left of what it holds shows nothing)
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, \{a.name}: its time seen at rest")
+        }
+        t.move_to(40.0, 20.0)
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, \{a.name}: its time shown with the pointer on the room beside it")
+        }
+        // (on the file or the picture itself: its time shown under it)
+        let (px, py) = match t.rect_of(a.name) {
+          Some(r) if a.name == "notes.txt" => (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+          _ =>
+          match made.v {
+            Some(r) => {
+              let (x, y, rw, rh) = r.node.rect()
+              (x + rw - row_side(w) - 40.0, y + rh / 2.0)
+            }
+            Option::None => (0.0, 0.0)
+          }
+        }
+        t.move_to(px, py)
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Option::None {
+          comma_under_fail("\{w} wide, \{a.name}: its time not shown with the pointer on it, \{px},\{py}; row \{collections::opt_map(made.v, fn(r) { let (x, y, rw, rh) = r.node.rect(); "\{x},\{y} \{rw}x\{rh}" }).unwrap_or("")}")
+        }
+        if comma_under_row_h(made) != h_wait {
+          comma_under_fail("\{w} wide, \{a.name}: its time shown made the row \{comma_under_row_h(made)} tall")
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: on its way, 正在发送, its agents yet to take it, its time, followed: the row and its bubble never move, at a narrow pane's width and a phone's" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  let sending = sf::t("web-main.chat.sending")
+  for case in [(660.0, 0), (390.0, 2)] {
+    let (w, platform) = case
+    let entry = out_entry("sending")
+    let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(entry))
+    let said : signals::Signal[sfbase::Message] = signals::signal(outgoing_row(entry))
+    let since = signals::signal(1.0e15)
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = comma_under_new(w, platform=platform, made=made, out=fn() { out.get() }, since=fn() { since.get() }, fn() { said.get() })
+    since.set(t.time())
+    t.run_for(sending_shows_ms / 2.0)
+    let b0 = comma_side_bubble(t)
+    let h0 = comma_under_row_h(made)
+    let check = fn(step : String) {
+      let b = comma_side_bubble(t)
+      let h = comma_under_row_h(made)
+      if h != h0 || b != b0 {
+        comma_under_fail("\{w} wide, \{step}: the row went \{h0} to \{h}, the bubble \{b0.0},\{b0.1} \{b0.2}x\{b0.3} to \{b.0},\{b.1} \{b.2}x\{b.3}")
+      }
+    }
+    // (on its way under sending_shows_ms: nothing said, nothing turning unseen)
+    if comma_side_words(t, sending) is Some(_) {
+      comma_under_fail("\{w} wide: 正在发送 made before sending_shows_ms")
+    }
+    t.run_for(sending_shows_ms)
+    check("正在发送")
+    if comma_under_seen(t, sending) is Option::None {
+      comma_under_fail("\{w} wide: 正在发送 not seen past sending_shows_ms")
+    }
+    // (the core's: its agents yet to take it)
+    out.set(Option::None)
+    said.set(sfbase::Message::{ ..outgoing_row(entry), said: true, waiting: true, time: said_msg().time })
+    t.run_for(ui::move_most_ms)
+    check("waiting")
+    if comma_under_seen(t, waiting) is Option::None || comma_side_words(t, sending) is Some(_) {
+      comma_under_fail("\{w} wide: waiting not seen in 正在发送's place")
+    }
+    // (taken: its time; unseen at rest under a mouse, said under it where there is no pointer to rest on it)
+    said.set(sfbase::Message::{ ..said.get(), waiting: false })
+    t.run_for(ui::move_most_ms)
+    check("its time")
+    let time_seen = comma_under_seen(t, "2 分钟前") is Some(_)
+    if time_seen != sf::more_held() {
+      comma_under_fail("\{w} wide: its time seen \{time_seen} at rest, a finger's \{sf::more_held()}")
+    }
+    // (followed by the viewer's next: nothing under it, nothing moved)
+    said.set(sfbase::Message::{ ..said.get(), followed: true })
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    if comma_under_row_h(made) != h0 || b.0 != b0.0 || b.1 != b0.1 || b.2 != b0.2 {
+      comma_under_fail("\{w} wide, followed: the row went \{h0} to \{comma_under_row_h(made)}, the bubble \{b0.0},\{b0.1} \{b0.2} to \{b.0},\{b.1} \{b.2}")
+    }
+    if comma_under_seen(t, "2 分钟前") is Some(_) || comma_side_words(t, waiting) is Some(_) {
+      comma_under_fail("\{w} wide, followed: something still said under it")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: across chat_narrow_w as the pane narrows and widens, what is said moves between beside and under the bubble, the row never taller" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  for pair in [(760.0, 660.0), (720.0, 660.0)] {
+    let (wide, narrow) = pair
+    let width = signals::signal(wide)
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = comma_under_new(wide, width=width, made=made, fn() { said_msg(mine=true, waiting=true) })
+    t.run_for(ui::move_most_ms)
+    let h = comma_under_row_h(made)
+    for step in [narrow, wide, narrow] {
+      width.set(step)
+      t.run_for(ui::move_most_ms)
+      let b = comma_side_bubble(t)
+      match comma_under_seen(t, waiting) {
+        Some((x, y, ww, _)) => {
+          let beside = x + ww <= b.0 + 0.5 && y < b.1 + b.3
+          let under = y >= b.1 + b.3
+          if step > chat_narrow_w && !beside || step <= chat_narrow_w && !under {
+            comma_under_fail("\{wide}↔\{narrow} at \{step}: waiting at \{x},\{y}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+          }
+        }
+        Option::None => comma_under_fail("\{wide}↔\{narrow} at \{step}: waiting not seen")
+      }
+      if comma_under_row_h(made) != h {
+        comma_under_fail("\{wide}↔\{narrow} at \{step}: the row went \{h} to \{comma_under_row_h(made)}")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: what asks something of the viewer (the runtime it waits for, a hold, what did not go) stays in the column under it, taking its room" {
+  sf::set_words(sfbase::fill)
+  for w in [660.0, 1280.0] {
+    let plain_made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t0 = comma_under_new(w, made=plain_made, fn() { said_msg(mine=true) })
+    t0.run_for(ui::move_most_ms)
+    let plain = comma_under_row_h(plain_made)
+    sf::set_comma_look(false)
+    let blocked_made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t1 = comma_under_new(w, made=blocked_made, fn() { said_msg(mine=true, blocked="missing") })
+    t1.run_for(ui::move_most_ms)
+    if !(comma_under_row_h(blocked_made) > plain + 10.0) {
+      comma_under_fail("\{w} wide: the runtime it waits for not in the column (\{comma_under_row_h(blocked_made)} vs \{plain})")
+    }
+    sf::set_comma_look(false)
+    for e in [out_entry("failed"), sfbase::Outgoing::{ ..out_entry("sending"), held: true }] {
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, made=made, out=fn() { Some(e) }, fn() { outgoing_row(e) })
+      t.run_for(ui::move_most_ms + sending_shows_ms)
+      let b = comma_side_bubble(t)
+      if !(comma_under_row_h(made) > b.3 + 10.0) {
+        comma_under_fail("\{w} wide, \{e.state} held \{e.held}: what is said of it not in the column (row \{comma_under_row_h(made)}, bubble \{b.3})")
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: English words at 1.3 just past chat_narrow_w go under the bubble rather than off the pane's left; beside it where there is room" {
+  for w in [701.0, 720.0, 1280.0] {
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = said_new(w, h=400.0, fn(v, src, here) {
+      sf::set_language(Some("en"))
+      sf::set_comma_look(true)
+      made.v = Some(mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true, waiting=true) }))
+    })
+    t.set_font_scale(1.3)
+    t.run_for(ui::move_most_ms)
+    let waiting = sf::t("web-main.chat.waitingAgent")
+    let b = comma_side_bubble(t)
+    match comma_under_seen(t, waiting) {
+      Some((x, y, ww, _)) => {
+        if x < 0.0 || x + ww > w + 0.5 {
+          sf::set_language(Option::None)
+          comma_under_fail("\{w} wide at 1.3: \{waiting} off the pane at \{x}, \{ww} wide")
+        }
+        if w >= 1280.0 && !(x + ww <= b.0 + 0.5 && y < b.1 + b.3) {
+          sf::set_language(Option::None)
+          comma_under_fail("\{w} wide at 1.3: \{waiting} not beside the bubble where there is room: \{x},\{y}")
+        }
+      }
+      Option::None => {
+        sf::set_language(Option::None)
+        comma_under_fail("\{w} wide at 1.3: \{waiting} not seen")
+      }
+    }
+    sf::set_language(Option::None)
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: what is said of it unseen at rest takes no press: a press where it would be, beside or under the bubble, goes to what is under it" {
+  sf::set_words(sfbase::fill)
+  for w in [1280.0, 660.0] {
+    let pressed = signals::ref_new(0)
+    let t = said_new(w, h=400.0, fn(v, src, here) {
+      sf::set_comma_look(true)
+      v.min_height(.Is(Some(300.0)), loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail") |> ignore
+      v.box(fn(under) {
+        under.over(.Is(true), loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail").on_press(fn() { pressed.v = pressed.v + 1 }) |> ignore
+      }, loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail")
+      |> ignore
+      mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true) }) |> ignore
+    })
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    let (px, py) = if w > chat_narrow_w { (b.0 - 30.0, b.1 + b.3 - 8.0) } else { (b.0 + b.2 - 30.0, b.1 + b.3 + 18.0) }
+    t.tap(px, py)
+    t.run_for(ui::move_most_ms)
+    if pressed.v != 1 {
+      comma_under_fail("\{w} wide: a press at \{px},\{py} where its time would be reached what is under it \{pressed.v} times")
+    }
+    if comma_under_seen(t, "2 分钟前") is Some(_) {
+      comma_under_fail("\{w} wide: its time shown by a press where it would be")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: in a share's picture of the chat its time under a phone's or a narrow pane's bubble is said in the column, over what was hidden, never across it" {
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  for case in [(390.0, 2, 1.0), (390.0, 2, 1.3), (660.0, 0, 1.0)] {
+    let (w, platform, scale) = case
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      sf::set_comma_look(true)
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      let here = publish_here(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "发布", station_name: "Willow" }, fn() { w }, false, Some(tips))
+      let m = said_msg(mine=true)
+      let hidden : collections::OrderedMap[Double, String] = collections::ordered_map_from_array([(m.seq, "已隐藏 1 处")])
+      root.box(fn(f) {
+        // (in from the window's edges as the share's page has it: its band across the paper runs out past the column)
+        f.padding(.Is((publish_edge(w), 24.0, publish_edge(w), 24.0)), loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail") |> ignore
+        signals::untracked(fn() { publish_message_block(f, sffixture::fixture("history"), here, fn() { w }, m, hidden, true) })
+      }, loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail")
+      |> ignore
+    }, w=w, h=400.0, platform=platform, loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail")
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    if platform == 0 {
+      t.move_to(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let note = match t.rect_of("已隐藏 1 处") {
+      Some(r) => r
+      Option::None => {
+        comma_under_fail("\{w} wide at \{scale}: what was hidden not said")
+        (0.0, 0.0, 0.0, 0.0)
+      }
+    }
+    match comma_under_seen(t, "2 分钟前") {
+      Some((_, y, _, h)) =>
+      if y + h > note.1 + 0.5 || y < b.1 + b.3 {
+        comma_under_fail("\{w} wide at \{scale}: its time at \{y}..\{y + h}, the bubble's foot \{b.1 + b.3}, what was hidden at \{note.1}")
+      }
+      Option::None => comma_under_fail("\{w} wide at \{scale}: its time not said")
+    }
+    let faults = t.audit()
+    if !faults.is_empty() {
+      comma_under_fail("\{w} wide at \{scale}: " + faults.join(" | "))
+    }
+    sf::set_comma_look(false)
+  }
+}
