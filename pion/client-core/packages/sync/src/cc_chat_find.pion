@@ -1090,32 +1090,105 @@ fn ClientCore::chat_find_outside(
   }
 }
 
-/// The most recent `limit` chats of `briefs`' stations leaving out `leave_out` flags, read of `chat_find` in
-/// `last_active DESC` order (for empty-query pickers such as `shareIn`); None where `chat_find` is not kept here.
+/// The most recent `limit` chats of `briefs`' stations leaving out `leave_out` flags and those `exclude` excludes,
+/// those `opened` names first (`views::listed_search_opened_places`), read of `chat_find` in `last_active DESC` order:
+/// `ChatFind.recent` (`client/core-ts/src/db/chat-find.ts`), for empty-query `search`, `chatSearch` and `shareIn`. What
+/// it found is kept as `chat_find_ranked`'s is (`find_kept`), only while no row is left to make. None where `chat_find`
+/// is not kept here, or, with `fallback_if_incomplete`, while rows are left to make (the caller then reads `chat`'s
+/// `chat_recent` order, never half a list).
 fn ClientCore::chat_find_recent(
   self : ClientCore,
   briefs : Array[views::StationBrief],
   leave_out : Int,
   limit : Int,
+  exclude : String = "",
+  opened : Array[(String, String)] = [],
+  fallback_if_incomplete : Bool = false,
 ) -> Option[sql::SqlResult[Array[store::SearchChatHit]]] {
   if !self.chat_find_kept() {
     return None
   }
   self.chat_find_settle()
+  let left = self.chat_find_left()
+  if fallback_if_incomplete && left {
+    return None
+  }
   if limit <= 0 || briefs.length() == 0 {
     return Some(sql::SqlResult::Ok([]))
   }
   let key = self.chat_find_key()
   let stations : Array[String] = []
-  for b in briefs { stations.push(b.address) }
+  let st_set : Map[String, Bool] = Map::new()
+  let parts = ["recent", key, exclude, leave_out.to_string(), limit.to_string()]
+  for b in briefs {
+    stations.push(b.address)
+    st_set.set(b.address, true)
+    parts.push(b.address)
+  }
+  parts.push("")
+  for o in opened {
+    parts.push(o.0)
+    parts.push(o.1)
+  }
+  let asked = chat_find_asked(parts)
+  let takes = fn(m : store::ChatFindMade) -> Bool {
+    st_set.get(m.station).is_some() && (m.flags & leave_out) == 0 && !views::listed_found_excluded(m.id, m.session, m.agents, exclude)
+  }
+  let s = self.station_searches
+  if !left {
+    match s.find_kept.get(asked) {
+      Some(k) if k.gen == s.find_gen => return Some(sql::SqlResult::Ok(k.hits))
+      _ => ()
+    }
+    match self.chat_find_standing(asked, takes) {
+      Some(k) => return Some(sql::SqlResult::Ok(k.hits))
+      None => ()
+    }
+  }
+  let gen = s.find_gen
   match store::chat_find_has_any(self.db, stations) {
     sql::SqlResult::Ok(false) => return Some(sql::SqlResult::Ok([]))
     sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
     sql::SqlResult::Ok(true) => ()
   }
-  match store::chat_find_walk(self.db, store::ChatFindWhich::Titled, key, stations, [], "", leave_out, limit) {
+  let places = views::listed_search_opened_places(opened)
+  let max_open = opened.length()
+  let pool : Array[(Int, Int, store::ChatFound)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(f : store::ChatFound) -> Unit {
+    let k = f.station + "\u{1}" + f.id
+    if seen.get(k).is_some() || st_set.get(f.station).is_none() || (f.flags & leave_out) != 0 || views::listed_found_excluded(f.id, f.session, f.agents, exclude) {
+      return
+    }
+    seen.set(k, true)
+    pool.push(chat_found_ranked(f, 1, places, max_open))
+  }
+  // (those opened here first: by their keys; then the latest, as many as could be shown past them)
+  if opened.length() > 0 {
+    match store::chat_find_opened(self.db, key, opened) {
+      sql::SqlResult::Ok(rows) => { for f in rows { add(f) } }
+      sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
+    }
+  }
+  match store::chat_find_walk(self.db, store::ChatFindWhich::Titled, key, stations, [], exclude, leave_out, limit + pool.length()) {
+    sql::SqlResult::Ok(rows) => { for f in rows { add(f) } }
+    sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
+  }
+  let sorted = views::js_sort(pool, chat_found_cmp)
+  let rows : Array[store::ChatFound] = []
+  for i in 0..<sorted.length() {
+    if i >= limit { break }
+    rows.push(sorted[i].2)
+  }
+  match self.chat_find_hits(rows, Map::new()) {
     sql::SqlResult::Err(e) => Some(sql::SqlResult::Err(e))
-    sql::SqlResult::Ok(rows) => Some(self.chat_find_hits(rows, Map::new()))
+    sql::SqlResult::Ok(hits) => {
+      // (half a list, read while rows are left to make, is never kept)
+      if !left && !self.chat_find_left() {
+        self.chat_find_keep(asked, gen, rows, hits, hits.length())
+      }
+      Some(sql::SqlResult::Ok(hits))
+    }
   }
 }
 
