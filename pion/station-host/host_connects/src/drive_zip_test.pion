@@ -281,7 +281,7 @@ test "parity(zip-time): multi-chunk 256 KiB streaming deflate/store, distinct mt
     },
   }
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
-  let place = HelperPlace::{ root_scope: root, found: folder, entry: folder, top_real: path_realpath_opt(root).unwrap_or(root), clean_rel: "pack", asked: "pack" }
+  let place = HelperPlace::{ root_scope: root, found: folder, entry: folder, top_real: path_realpath_opt(root).unwrap_or(root), clean_rel: "pack", asked: "pack", data: "", allow_ws: false, data_real: "" }
   let hres = match helper_drive_zip(tracking_backend, prot, true, place, folder, 1717766055000L, hf, words) {
     Ok(v) => v
     Err(e) => panic("helper_drive_zip failed: " + e.message)

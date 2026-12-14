@@ -175,6 +175,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_connects/src/drive.pion",
             "pion/station-host/host_connects/src/drive_http.pion",
             "pion/station-host/host_connects/src/drive_http_ops.pion",
+            "pion/station-host/host_connects/src/drive_protect.pion",
             "pion/station-host/host_connects/src/drive_view.pion",
             "pion/station-host/host_connects/src/drive_zip.pion",
         ],

@@ -368,10 +368,16 @@ pub fn resolve_drive_watch_dir(
       Err(rep) => return Err(rep)
     }
   }
-  match resolve_drive_target(w, data, viewer, root, rel, viewer.allow_anywhere, true) {
-    Ok((_, _, full)) => if is_sse { Ok(full) } else { Err(reply_drive_err(d_err(400, "invalid_request", "use Accept: text/event-stream"))) }
+  match drive_watch_dir_with_prot(data, protected_dirs(w, data), viewer, root, rel, is_sse) {
+    Ok(full) => Ok(full)
     Err(e) => Err(reply_drive_err(e))
   }
+}
+
+// The folder `/drive/watch` follows for `viewer`, as the member reads it (`resolve_drive_target`).
+fn drive_watch_dir_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, is_sse : Bool) -> Result[String, DriveErr] {
+  let (_, _, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, viewer.allow_anywhere, true)?
+  if is_sse { Ok(full) } else { Err(d_err(400, "invalid_request", "use Accept: text/event-stream")) }
 }
 
 pub fn execute_drive_http(
