@@ -299,3 +299,71 @@ test "words sent in Comma's look soon after words sent: what moves goes steady" 
     }
   }
 }
+
+///|
+test "comma look: the next words sent while the agent's answer to the last is held back: nothing said under the last in the gap joining them, the answer let in between them after" {
+  // (a phone's, the narrowest and the widest: under the bubble off the flow there)
+  for w in [320.0, 430.0] {
+    new_run()
+    // (taken at once, answered 150 ms after: while the first's words still fly, so its answer is held back)
+    sffixture::fix_pace.v = (0.0, 150.0, sffixture::fix_turn_end_ms)
+    let made = csm_source()
+    let platform = 2
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=844.0, platform=platform, stable=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/comma_send_motion_wbtest.pion:0@stillfail")
+    csm_look_is(true)
+    t.run_for(ui::move_most_ms)
+    // (the composer's field as it asks for words: a phone's, a desktop's)
+    t.tap_text(if t.rect_of("发消息") is Some(_) { "发消息" } else { "按空格输入" })
+    t.type_text("再看一下")
+    tap_send(t)
+    t.run_for(300.0)
+    t.type_text("看一下列表")
+    tap_send(t)
+    let said = [sf::t("web-main.chat.sending"), sf::t("web-main.chat.waitingAgent"), "刚刚"]
+    let mut held_seen = 0
+    let mut answer_seen = false
+    for _ in 0..<150 {
+      t.run_for(1000.0 / 60.0)
+      let mut answered = false
+      for x in t.words() {
+        if x.0.starts_with("收到：「再看一下") && x.5 > 0.01 {
+          answered = true
+        }
+      }
+      if answered {
+        answer_seen = true
+        break
+      }
+      match csm_words_at(t, "再看一下") {
+        Some(first) => {
+          held_seen += 1
+          // (under the first, in the room joining the next to it: nothing said of the first while the next is joined)
+          for x in t.words() {
+            if x.5 > 0.01 && said.contains(x.0) && x.2 >= first.1 + first.3 && x.2 < first.1 + first.3 + 40.0 {
+              sf::set_comma_look(false)
+              panic("\{w} wide: 「\{x.0}」 said at \{x.2} under the first (its words' foot \{first.1 + first.3}) while the answer is held")
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
+    if held_seen < 10 || !answer_seen {
+      sf::set_comma_look(false)
+      panic("\{w} wide: the answer not held back while the next flew (\{held_seen} frames held, answered \{answer_seen})")
+    }
+    t.run_for(1500.0)
+    match (csm_words_at(t, "再看一下"), csm_words_at(t, "看一下列表")) {
+      (Some(a), Some(b)) =>
+      if !(a.1 < b.1) {
+        sf::set_comma_look(false)
+        panic("\{w} wide: the two out of order once let in")
+      }
+      _ => {
+        sf::set_comma_look(false)
+        panic("\{w} wide: the two not drawn once let in")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
