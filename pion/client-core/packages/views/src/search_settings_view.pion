@@ -1208,6 +1208,28 @@ pub fn can_update_station(sw : base_codec::Json) -> Bool {
   j_bool(sw, "updatable") && !j_bool(sw, "overridden")
 }
 
+/// Whether a station's software waits on conditions of its own before it updates itself (`autoWhen`, `looks.ts`
+/// `hasAutoWhen`): auto-update is the station's own then, not off, so neither its newer release nor `software.auto` is
+/// offered for it.
+pub fn has_auto_when(sw : base_codec::Json) -> Bool {
+  match sw {
+    base_codec::Json::Obj(_) =>
+    match base_codec::json_get(sw, "autoWhen") {
+      Some(base_codec::Json::Arr(ws)) => {
+        for w in ws {
+          match w {
+            base_codec::Json::Str(s) => if s.length() > 0 { return true }
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+    _ => false
+  }
+}
+
 /// Earliest future `builtAt + STALE_BUILD_MS` (`> now_ms`) among `updatable` stations in `ws_scope`.
 pub fn next_station_updates_stale_at(
   db : sql::Sql,
@@ -1251,9 +1273,9 @@ pub fn next_station_updates_stale_at(
 }
 
 /// Project `stationUpdates` topic (`station-updates.ts`):
-/// lists stations waiting for a person to update them (omitting auto-updated unless stale >7d,
-/// omitting offline unless currently updating, omitting dismissed non-stale releases), each saying whether its
-/// auto-update can be turned on from here (`canAuto`: up, `auto` false, not overridden).
+/// lists stations waiting for a person to update them (omitting auto-updated or waiting on `autoWhen` unless stale
+/// >7d, omitting offline unless currently updating, omitting dismissed non-stale releases), each saying whether its
+/// auto-update can be turned on from here (`canAuto`: up, `auto` false, no `autoWhen`, not overridden).
 /// For a local build, show only restore progress here. Retry a failed restore in Settings.
 pub fn project_station_updates(
   db : sql::Sql,
@@ -1310,7 +1332,8 @@ pub fn project_station_updates(
       Some(bt) => !overridden && is_build_stale(bt, now_ms)
       None => false
     }
-    if !overridden && j_bool(sw, "auto") && !stale {
+    let waits = has_auto_when(sw)
+    if !overridden && (j_bool(sw, "auto") || waits) && !stale {
       continue
     }
     let state = if raw_state == "updating" {
@@ -1390,7 +1413,7 @@ pub fn project_station_updates(
       Some(base_codec::Json::Bool(false)) => true
       _ => false
     }
-    let can_auto = online && !overridden && auto_off
+    let can_auto = online && !overridden && auto_off && !waits
     let row : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(r.address)),
       ("name", base_codec::json_str(sname)),
