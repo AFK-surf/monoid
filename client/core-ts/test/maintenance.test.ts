@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Effect } from "effect";
 import { Data, dbName } from "../src/data.ts";
-import { IDLE_HIDDEN_MS, IDLE_MS, Maint, type MaintDb, type MaintEvent, OPENS, type Quiet, SPEC, Size, type StepCtx, type Stepped, TRIES, type Task, WHOLE_MS, budgetOf, nextOf, wholeMay } from "../src/db/maintenance.ts";
+import { IDLE_HIDDEN_MS, IDLE_MS, Maint, type MaintDb, type MaintEvent, OPENS, type Quiet, SPEC, Size, type StepCtx, type Stepped, TRIES, type Task, WHOLE_MS, budgetOf, nextOf, specOf, wholeMay } from "../src/db/maintenance.ts";
 import { type WasmDb, WasmSql, wasmCapiOf } from "../src/hosts/wasm-sql.ts";
 import { LOG_CURSOR_TABLES, LOG_RECOUNT, ROOM_BACK_PAGES, VACUUM_AGAIN_MOST, VACUUM_AGAIN_OF, VACUUM_AGAIN_WEB_MOST, vacuumAgainWorthOf, VACUUM_FREE_OF, ensureFilesKept, ensureMdKept, vacuumAgainWorth, vacuumWorth } from "../src/db/schema.ts";
 import { SqlMeter } from "../src/hosts/sql-meter.ts";
@@ -42,6 +42,39 @@ test("a_whole_task_runs_only_in_a_quiet_is_forced_after_tries_or_opens_where_rea
   assert.equal(wholeMay(vacuum, 99, 99, at(1000), 1000 + 10 * IDLE_MS), "budget");
   assert.equal(wholeMay(vacuum, 99, 99, at(1000), 1000 + IDLE_MS - 1), "no");
   assert.equal(wholeMay(vacuum, 99, 99, at(1000, true), 1000 + IDLE_HIDDEN_MS), "force");
+  // Where the host's budget gives way (`yields`), hidden and quiet it keeps its budget: coming back interrupts it.
+  assert.equal(wholeMay(vacuum, 99, 99, at(1000, true), 1000 + IDLE_HIDDEN_MS, true), "budget");
+  assert.equal(wholeMay(vacuum, 99, 99, at(1000, true), 1000 + IDLE_HIDDEN_MS - 1, true), "no");
+  // An index of readers (`index`) is forced natively as on the web.
+  assert.equal(wholeMay(index, 0, OPENS, at(1000), 1000, true), "force");
+  assert.equal(wholeMay(index, TRIES, 1, at(1000), 1000 + IDLE_HIDDEN_MS, true), "force");
+});
+
+test("a_large_log_s_index_is_never_forced_however_often_interrupted_or_left_and_natively_never_has_its_budget_taken", () => {
+  const log = spec("log.index");
+  assert.equal(log.force, "never");
+  assert.equal(log.tier, "whole");
+  assert.deepEqual(log.after, [], "after nothing: the lists never wait on it");
+  const at = (since: number, hidden = false): Quiet => ({ since, hidden, firstPending: false });
+  for (const name of ["log.index:entry_edit", "log.index:entry_n"]) {
+    const s = specOf(name);
+    assert.equal(s, log, name);
+    for (const tries of [0, TRIES, 99]) {
+      for (const opens of [1, OPENS, 99]) {
+        const what = `${name} tries ${tries} opens ${opens}`;
+        // Native (the budget gives way): a page shown and quiet IDLE_MS, or hidden and quiet IDLE_HIDDEN_MS, under it.
+        assert.equal(wholeMay(s, tries, opens, at(1000), 1000 + IDLE_MS, true), "budget", `${what}: shown, quiet`);
+        assert.equal(wholeMay(s, tries, opens, at(1000, true), 1000 + IDLE_HIDDEN_MS, true), "budget", `${what}: hidden, quiet`);
+        assert.equal(wholeMay(s, tries, opens, at(1000, true), 1000 + 100 * IDLE_MS, true), "budget", `${what}: hidden long`);
+        assert.equal(wholeMay(s, tries, opens, at(1000), 1000 + IDLE_MS - 1, true), "no", `${what}: asked`);
+        assert.equal(wholeMay(s, tries, opens, at(1000), 1000, true), "no", `${what}: just after the first views`);
+        // The web's worker (a short timer its budget): shown, under it; hidden and quiet, with none, lest it starve.
+        assert.equal(wholeMay(s, tries, opens, at(1000), 1000 + IDLE_MS), "budget", `${what}: web shown`);
+        assert.equal(wholeMay(s, tries, opens, at(1000, true), 1000 + IDLE_HIDDEN_MS), "force", `${what}: web hidden`);
+        assert.equal(wholeMay(s, tries, opens, at(1000), 1000), "no", `${what}: web, just after the first views`);
+      }
+    }
+  }
 });
 
 test("a_step_out_of_its_budget_is_halved_to_its_least_and_doubled_again_after_steps_that_held", () => {
@@ -72,6 +105,12 @@ test("a_task_runs_once_those_it_is_after_are_done", () => {
   assert.equal(nextOf([t("slack.bot"), t("chat.remake")])?.name, "chat.remake");
   assert.equal(nextOf([t("room.trim"), t("jobs.prune")])?.name, "jobs.prune");
   assert.equal(nextOf([t("room.trim")])?.name, "room.trim");
+  // A large log's index waits for nothing and holds back none of what the lists wait on.
+  for (const name of ["chat.derive", "chat.counts", "chat.remake", "slack.bot"]) {
+    assert.equal(nextOf([t("log.index:entry_edit"), t("log.index:entry_n"), t(name)], new Set(["log.index:entry_edit", "log.index:entry_n"]))?.name, name, name);
+  }
+  assert.equal(nextOf([t("log.index:entry_edit"), t("index:chat_recent"), t("chat.derive")], new Set(["log.index:entry_edit"]))?.name, "index:chat_recent", "a chat index still goes first");
+  assert.equal(nextOf([t("log.index:entry_edit"), t("index:thread_unread"), t("chat.derive")], new Set(["log.index:entry_edit", "index:thread_unread"])), undefined, "a small index pending holds them back");
 });
 
 /// A database for the executor alone: what it keeps of whole tasks (across "opens"), whether its burst's commit fails.
@@ -107,10 +146,10 @@ class FakeDb implements MaintDb {
   }
 }
 
-function executor(db: FakeDb, quiet: () => Quiet, now: () => number) {
+function executor(db: FakeDb, quiet: () => Quiet, now: () => number, yields = true) {
   const told: MaintEvent[] = [];
   const failed: [string, Error][] = [];
-  const m = new Maint(db, { firstValues: () => Effect.void, turn: () => Effect.yieldNow, quiet, now, yields: true, told: (e) => told.push(e), failed: (t, e) => failed.push([t, e]) });
+  const m = new Maint(db, { firstValues: () => Effect.void, turn: () => Effect.yieldNow, quiet, now, yields, told: (e) => told.push(e), failed: (t, e) => failed.push([t, e]) });
   const fiber = Effect.runFork(m.run());
   return { m, told, failed, fiber };
 }
@@ -195,12 +234,140 @@ test("vacuum_is_never_run_without_a_budget_while_a_page_is_shown_however_many_op
     e.m.stop();
   }
   assert.equal(ran.length, 0, "asked all along: never run");
-  // Hidden and quiet IDLE_HIDDEN_MS: run with no budget (put away or killed, SQLite rolls it back).
+  // Hidden and quiet IDLE_HIDDEN_MS: natively under a budget that gives way alone (coming back interrupts it); on the
+  // web with none (put away or killed, SQLite rolls it back).
   now = 100_000;
-  const e = executor(db, () => ({ since: now - IDLE_HIDDEN_MS, hidden: true, firstPending: false }), () => now);
-  e.m.add({ name: "room.vacuum", step: (ctx) => (ran.push((ctx as unknown as { budget: unknown }).budget), { more: false }) });
+  for (const yields of [true, false]) {
+    const e = executor(db, () => ({ since: now - IDLE_HIDDEN_MS, hidden: true, firstPending: false }), () => now, yields);
+    e.m.add({ name: "room.vacuum", step: (ctx) => (ran.push((ctx as unknown as { budget: unknown }).budget), { more: false }) });
+    await run(e.m.until());
+    assert.equal(e.told.at(-1)?.forced, !yields);
+    e.m.stop();
+  }
+  assert.deepEqual(ran, [{ yield: true }, null]);
+});
+
+/// A database whose steps run on real SQLite, a step a transaction of its own: one under a budget that gives way while
+/// the app's messages wait (`waiting`, as the native shell sees them: `client/shell/src/sql_meter.rs`) is rolled back as
+/// the shell rolls it back, whatever it wrote; one with no budget runs to its end however long (`forced` counts them).
+class RealStepDb extends FakeDb {
+  readonly sql = new DatabaseSync(":memory:");
+  waiting = false;
+  forced = 0;
+  rolledBack = 0;
+  override ctx(n: number, budget: SqlBudget | null): StepCtx {
+    const run = <T>(fn: () => T) => {
+      if (budget === null) this.forced++;
+      this.sql.exec("BEGIN IMMEDIATE");
+      const done = fn();
+      if (budget !== null && budget.yield === true && this.waiting) {
+        this.sql.exec("ROLLBACK");
+        this.rolledBack++;
+        return { preempted: { by: "yield" as const, steps: 1000, ms: 1 } };
+      }
+      this.sql.exec("COMMIT");
+      return { done };
+    };
+    const alone = (q: string) => {
+      if (budget === null) this.forced++;
+      if (budget !== null && budget.yield === true && this.waiting) return (this.rolledBack++, { preempted: { by: "yield" as const, steps: 1000, ms: 1 } });
+      this.sql.exec(q);
+      return { done: 0 };
+    };
+    return { n, budget, within: run, alone } as unknown as StepCtx;
+  }
+  has(name: string): boolean {
+    return this.sql.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").all(name).length > 0;
+  }
+}
+
+test("natively_a_large_log_s_index_interrupted_again_and_again_across_opens_is_never_forced_gives_way_shown_or_hidden_and_is_made_once_nothing_waits", async () => {
+  const db = new RealStepDb();
+  db.sql.exec("CREATE TABLE entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, edit INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID");
+  db.sql.exec("WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3000) INSERT INTO entry SELECT 'w/a', 1, i, i % 7, '{}' FROM r");
+  const index = (name: string, cols: string): Task => ({
+    name: `log.index:${name}`,
+    step: (ctx) => {
+      const w = ctx.within(() => db.sql.exec(`CREATE INDEX IF NOT EXISTS ${name} ON entry (${cols})`));
+      return "done" in w ? { more: false } : w;
+    },
+  });
+  let now = 1_000_000;
+  let asked = now;
+  let hidden = false;
+  const quiet = () => ({ since: asked, hidden, firstPending: false });
+  db.waiting = true;
+  const told: MaintEvent[] = [];
+  // Four cold opens, each tried in quiets shown and hidden, someone coming back between: the app's messages wait each
+  // time, so each try gives way and is rolled back, never forced, however many before.
+  for (let open = 1; open <= 4; open++) {
+    const e = executor(db, quiet, () => now);
+    e.m.add(index("entry_edit", "station, thread, edit"));
+    e.m.add(index("entry_n", "station, n"));
+    for (const h of [false, true, false, true]) {
+      hidden = h;
+      asked = now;
+      now += h ? IDLE_HIDDEN_MS : IDLE_MS;
+      e.m.wake();
+      await turns();
+      assert.equal(e.m.has("log.index:entry_edit"), true, `open ${open}: still pending`);
+    }
+    told.push(...e.told);
+    e.m.stop();
+  }
+  assert.equal(db.forced, 0, "never run with no budget");
+  assert.ok(told.length >= 16, `interrupted each quiet: ${told.length}`);
+  assert.ok(told.every((t) => t.outcome === "preempted" && !t.forced), JSON.stringify(told));
+  assert.ok(told.filter((t) => t.task === "log.index:entry_edit").length >= 3 * 4, "entry_edit interrupted 3 times and more an open");
+  assert.equal(db.rolledBack, told.length, "every try rolled back");
+  assert.equal(db.has("entry_edit") || db.has("entry_n"), false, "nothing of them kept");
+  assert.deepEqual([...db.kept0.keys()], [], "nothing of them in the register");
+  // Nothing waiting, hidden and quiet: made in one step each, under a budget.
+  db.waiting = false;
+  const e = executor(db, quiet, () => now);
+  e.m.add(index("entry_edit", "station, thread, edit"));
+  e.m.add(index("entry_n", "station, n"));
+  hidden = true;
+  asked = now;
+  now += IDLE_HIDDEN_MS;
+  e.m.wake();
   await run(e.m.until());
-  assert.deepEqual(ran, [null]);
+  assert.deepEqual(e.told.map((t) => [t.task, t.outcome, t.forced, t.steps]), [["log.index:entry_edit", "done", false, 1], ["log.index:entry_n", "done", false, 1]]);
+  assert.equal(db.has("entry_edit") && db.has("entry_n"), true);
+  assert.equal(db.forced, 0);
+  e.m.stop();
+});
+
+test("natively_vacuum_hidden_and_quiet_gives_way_while_the_app_s_messages_wait_and_is_made_once_none_does", async () => {
+  const db = new RealStepDb();
+  db.sql.exec("CREATE TABLE pad (x); WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 400) INSERT INTO pad SELECT zeroblob(4096) FROM r; DROP TABLE pad");
+  const pages = () => (db.sql.prepare("PRAGMA page_count").get() as { page_count: number }).page_count;
+  const before = pages();
+  let now = 1_000_000;
+  let asked = now;
+  const quiet = () => ({ since: asked, hidden: true, firstPending: false });
+  db.waiting = true;
+  const e = executor(db, quiet, () => now);
+  e.m.add({ name: "room.vacuum", step: (ctx) => {
+    const w = ctx.alone("VACUUM");
+    return "done" in w ? { more: false } : w;
+  } });
+  for (let i = 0; i < 4; i++) {
+    asked = now;
+    now += IDLE_HIDDEN_MS;
+    e.m.wake();
+    await turns();
+  }
+  assert.equal(db.forced, 0, "never with no budget");
+  assert.ok(e.told.length >= 4 && e.told.every((t) => t.task === "room.vacuum" && t.outcome === "preempted" && !t.forced), JSON.stringify(e.told));
+  assert.equal(pages(), before, "not rewritten");
+  db.waiting = false;
+  asked = now;
+  now += IDLE_HIDDEN_MS;
+  e.m.wake();
+  await run(e.m.until());
+  assert.deepEqual([e.told.at(-1)?.outcome, e.told.at(-1)?.forced], ["done", false]);
+  assert.ok(pages() < before, `rewritten: ${pages()} of ${before}`);
   e.m.stop();
 });
 

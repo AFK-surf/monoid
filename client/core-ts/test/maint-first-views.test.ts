@@ -1,6 +1,6 @@
 // What an account's database keeps up waits for the first views through a real core (core.ts, store.ts `firstViews`,
 // db/maintenance.ts `firstValues`): with nothing subscribed no step runs however long the core runs, though a whole
-// task is due to be forced (an index at its third open); a page's first value goes out before the first step, of a
+// task is due to be forced (an index of what the lists read, `index:thread_unread`, at its third open); a page's first value goes out before the first step, of a
 // database open before it was asked and of one this page's first value opened (an account deferred till then).
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -17,7 +17,8 @@ import { run } from "./run.ts";
 const account = (sub: string, expires: number): StoredAccount => ({ sub, email: `${sub}@example.com`, name: sub, picture: "", access: `access-${sub}`, refresh: `refresh-${sub}`, access_expires: expires });
 
 /// Two accounts, the workspace in view `ws2`'s (s2), s1 deferred till its first chats are out; each database holding an
-/// entry with no `entry_n`, which this open leaves to after the first views and, its third, forces.
+/// listed thread with no `thread_unread`, which this open leaves to after the first views and, its third, forces (a large
+/// log's index, `log.index`, is never forced).
 async function seeded(): Promise<FakeHost> {
   const host = new FakeHost();
   const expires = host.nowMs() / 1000 + 3600;
@@ -46,9 +47,9 @@ async function seeded(): Promise<FakeHost> {
   await seed.close();
   for (const sub of ["s1", "s2"]) {
     const sql = host.sqls.get(dbName(sub))!;
-    sql.exec("DROP INDEX IF EXISTS entry_n");
-    sql.run("INSERT INTO entry (station, thread, n, json) VALUES ('ws/st', 1, 1, '{}')");
-    sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [keptKey("index:entry_n"), JSON.stringify({ n: 0, o: 2 })]);
+    sql.exec("DROP INDEX IF EXISTS thread_unread");
+    sql.run("INSERT INTO thread (station, id, listed, unread, json) VALUES ('ws/st', 1, 1, 1, '{}')");
+    sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [keptKey("index:thread_unread"), JSON.stringify({ n: 0, o: 2 })]);
   }
   return host;
 }
@@ -65,14 +66,14 @@ function watched(host: FakeHost): string[] {
     const sql = host.sqls.get(dbName(sub)) as NodeSql;
     const exec = sql.exec.bind(sql);
     sql.exec = (q: string) => {
-      if (/CREATE INDEX IF NOT EXISTS entry_n\b/.test(q)) seen.push(`made ${sub}`);
+      if (/CREATE INDEX IF NOT EXISTS thread_unread\b/.test(q)) seen.push(`made ${sub}`);
       exec(q);
     };
   }
   return seen;
 }
 
-const built = (host: FakeHost, sub: string) => host.sqls.get(dbName(sub))!.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_n'").length > 0;
+const built = (host: FakeHost, sub: string) => host.sqls.get(dbName(sub))!.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_unread'").length > 0;
 
 test("a_core_with_nothing_subscribed_runs_no_step_of_what_its_databases_keep_up_though_a_whole_task_is_due_to_be_forced", async () => {
   const host = await seeded();

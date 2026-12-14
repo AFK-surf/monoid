@@ -11,8 +11,9 @@
 // is idle (`Quiet`: nothing asked for `IDLE_MS`, `IDLE_HIDDEN_MS` while no page is shown), under a budget; after
 // `TRIES` interruptions, at the first quiet of `IDLE_HIDDEN_MS` whatever; and one whose readers wait for it
 // (`force: "afterFirstValues"`) at the third open it is still left at, right after the first views, as before there
-// was a register (`forced`, said in `core.maint`). One no reader waits for (`force: "never"`: `VACUUM`) is never run
-// so while a page is shown. What a task has done is the database's own (its table or index, a `meta` cursor, the rows
+// was a register (`forced`, said in `core.maint`). One no reader waits for (`force: "never"`: `VACUUM`, the large logs'
+// indexes, `log.index`) is never run so while a page is shown, and where the host's budget gives way (`yields`) not
+// while none is either: it gives way alone there, so coming back to the app interrupts it. What a task has done is the database's own (its table or index, a `meta` cursor, the rows
 // a predicate finds): the register keeps only how often a whole task was interrupted and how many opens it is left at
 // (`meta` `task <name>`), and a task is registered at an open by what the database is, never by a mark of its own.
 
@@ -99,15 +100,17 @@ export interface Task {
 export type Quiet = { since: number; hidden: boolean; firstPending: boolean } | null;
 
 /// What a whole task that is next needs to run now: `no` (wait for a quiet), `budget` (in a quiet, interruptible),
-/// `force` (no budget).
-export function wholeMay(spec: TaskSpec, tries: number, opens: number, quiet: Quiet, now: number): "no" | "budget" | "force" {
+/// `force` (no budget). `yields`: whether the host's budget gives way (host-of.ts `sqlYields`; not the web's worker).
+export function wholeMay(spec: TaskSpec, tries: number, opens: number, quiet: Quiet, now: number, yields = false): "no" | "budget" | "force" {
   if (quiet === null) return "budget";
   if (spec.force === "afterFirstValues" && opens >= OPENS) return "force";
   if (quiet.firstPending) return "no";
   const idle = now - quiet.since;
   if (spec.force === "never") {
-    // (never forced while a page is shown; while none is, with no budget: put away or killed, SQLite rolls it back)
-    if (quiet.hidden && idle >= IDLE_HIDDEN_MS) return "force";
+    // (never forced while a page is shown; while none is, a host whose budget gives way keeps `{ yield: true }` so
+    // returning to the app still interrupts a long index build or VACUUM, while a web worker whose budget is a short
+    // timer runs without that cap: put away or killed, SQLite rolls it back)
+    if (quiet.hidden && idle >= IDLE_HIDDEN_MS) return yields ? "budget" : "force";
     return idle >= IDLE_MS ? "budget" : "no";
   }
   if (tries >= TRIES && idle >= IDLE_HIDDEN_MS) return "force";
@@ -391,7 +394,7 @@ export class Maint {
           const spec = specOf(task.name);
           if (spec.tier === "steps") break;
           const k = this.#keptOf(task);
-          const may = wholeMay(spec, k.n, k.o, quiet, now);
+          const may = wholeMay(spec, k.n, k.o, quiet, now, this.#env.yields);
           if (may === "force" || (may === "budget" && !this.#cooling(task, quiet))) {
             force = may === "force";
             break;

@@ -4424,7 +4424,7 @@ export class Data {
   /// Resolves once what the opens left to after the first views is made in every open database: the chat indexes,
   /// `chat_agent`, `chat_tag` and `chat_counts` made again, the large tables' indexes, the `slack_said` backfill.
   get logNumbersEnsured(): Effect.Effect<void> {
-    return this.#maintUntil(["index", "entry.things", "chat.remake", "chat.counts", "slack.bot"]);
+    return this.#maintUntil(["index", "log.index", "entry.things", "chat.remake", "chat.counts", "slack.bot"]);
   }
 
   /// Resolves once the room every open database no longer uses is given back to the device (`room.vacuum`,

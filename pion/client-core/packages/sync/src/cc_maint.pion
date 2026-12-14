@@ -205,7 +205,7 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     self.maint_add(maint_task("chat.remake", MaintJob::Remake))
   }
   for name in store::maint_log_indexes_left(db) {
-    self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+    self.maint_add_log_index(name)
   }
   if store::maint_entry_thing_pending(db) {
     self.maint_add(maint_task("entry.things", MaintJob::EntryThings))
@@ -333,9 +333,11 @@ pub fn ClientCore::maint_names(self : ClientCore) -> Array[String] {
   out
 }
 
-/// The log index `name` registered as an open leaves it (a test's: `index:<name>`, its kept opens as the database says).
+/// The log index `name` registered as an open leaves it: a small table's `index:<name>` (its kept opens as the
+/// database says), a large log's `log.index:<name>` (never forced, nothing kept: `store::maint_is_small_index`).
 pub fn ClientCore::maint_add_log_index(self : ClientCore, name : String) -> Unit {
-  self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+  let prefix = if store::maint_is_small_index(name) { "index:" } else { "log.index:" }
+  self.maint_add(maint_task(prefix + name, MaintJob::LogIndex(name)))
 }
 
 /// The room the chats took given back after they were let go of (data.ts `#roomBack`, `cache.clear`,
@@ -585,7 +587,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       break
     }
     let k = self.maint_kept_of(t, spec)
-    let may = store::maint_whole_may(spec, k.0, k.1, quiet, now)
+    let may = store::maint_whole_may(spec, k.0, k.1, quiet, now, web=web)
     if may == 2 || (may == 1 && !self.maint_cooling(t.name, quiet)) {
       force = may == 2
       pick = Some(t)
