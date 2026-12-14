@@ -742,10 +742,10 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
     made.v = Some(b)
     on.keeps_focus("station", b)
     sf::tip_node(on.tips, b, label, repeats=true) |> ignore
-    // (its mark as a small label's, as in its pick: never a bare chevron; 自动分配's sparks)
+    // (its mark as a small label's, as in its pick: never a bare chevron; 自动分配's dispatch tree)
     b.pick(fn() { auto_on() }, fn(m, auto) {
       if auto {
-        sf::icon_node(m, "sparks", new_mark, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        sf::icon_node(m, "agent", new_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       } else {
         sfbase::station_mark_at_node(m, fn() { settings::text(station(), "station") }, fn() { settings::text(station(), "emoji") }, fn() {
           settings::text(station(), "icon")
@@ -779,8 +779,18 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
 }
 
 ///|
-/// What a new chat is opened with (new_preset_control's, presets.mbt): its folders' marks (or a mark of what it adds),
-/// the preset's name (预设 while none is picked), a chevron; pressed, the menu of the station's presets.
+#derive(Eq)
+enum PresetControlMark {
+  None
+  Marks
+  Maker(String, String)
+  Sparks
+}
+
+///|
+/// What a new chat is opened with (new_preset_control's, presets.mbt): its folders' marks, its bound model's maker
+/// mark (matching `preset_picker_mark_node`), or a mark of what it adds; the preset's name (预设 while none is
+/// picked), a chevron; pressed, the menu of the station's presets.
 fn new_preset_control_node(parent : view::View, on : NewOn, address : String, floating : Bool) -> Unit {
   guard address != "" && !parent.in_bones() else { return }
   let v = on.view
@@ -796,10 +806,23 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
   }, fn(b) {
     made.v = Some(b)
     on.keeps_focus("preset", b)
-    // (picked: its folders' marks, as they are shown where they are picked; none: a quiet mark of what it adds)
-    b.pick(fn() { if name() == "" { 0 } else if marks().length() > 0 { 2 } else { 1 } }, fn(m, k) {
+    // (picked: folders -> model maker -> sparks, matching preset_picker_mark_node; none: folder-plus)
+    b.pick(fn() {
+      let cur = v()
+      if settings::text(cur, "preset") == "" || settings::text(cur, "presetName") == "" {
+        PresetControlMark::None
+      } else if settings::items(cur, "presetMarks").length() > 0 {
+        PresetControlMark::Marks
+      } else {
+        let (mk, rt) = preset_picked_maker(cur)
+        match preset_mark_kind(false, mk, rt) {
+          .Maker(id, r) => PresetControlMark::Maker(id, r)
+          _ => PresetControlMark::Sparks
+        }
+      }
+    }, fn(m, k) {
       match k {
-        2 => {
+        .Marks => {
           sf::style_node(m, fn() { preset_marks_row() }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
           m.each(marks, fn(x) { settings::text(Some(x), "name") + "\u{1}" + settings::text(Some(x), "repo") }, fn(t, x) {
             let x = fn() { Some(x.get()) }
@@ -808,8 +831,9 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
             }, fn() { settings::text(x(), "icon") }, new_mark, corner=sf::small_corner, loc="src/sfpages/new_chat_node.pion@stillfail")
           }, loc="src/sfpages/new_chat_node.pion@stillfail")
         }
-        1 => sf::icon_node(m, "sparks", new_mark, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-        _ => sf::icon_node(m, "folder-plus", new_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        .Maker(mk, rt) => sf::maker_mark_node(m, mk, rt, new_mark, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        .Sparks => sf::icon_node(m, "sparks", new_mark, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        .None => sf::icon_node(m, "folder-plus", new_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
     // (its name cut short past 128: new_station_name; short of room, left out with the model's first parts, then its

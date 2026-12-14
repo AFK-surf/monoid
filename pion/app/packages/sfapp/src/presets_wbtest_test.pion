@@ -1441,3 +1441,21 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
   let toast_hits = collections::arr_filter(te.words(), fn(w) { w.5 > 0.5 && w.0 == "删除失败：权限不足" }).length()
   if !(toast_hits == 1) { panic("assert_eq failed at presets_wbtest.mbt:1469: toast shown exactly once on delete error: \{toast_hits}") }
 }
+
+///|
+test "composer preset control follows the picked model preset mark and autoStation uses the dispatch mark" {
+  new_run()
+  let t = (match preset_mode("newchat-preset-many", wide=true) { Ok(x) => x, Err(e) => panic((e).to_string()) })
+  // Switch from 架构师 (Gemini) to 微操 (Anthropic) via the open picker and ensure the composer button stays clean.
+  (match press(t, "微操") { Ok(x) => x, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(t.query(view::Role::Button, label="微操") is Some(_)) { panic("composer preset button updated to 微操: " + t.semantics_dump()) }
+  // Switch station to 自动分配 and check composer button label & audit cleanliness.
+  (match press(t, "Willow") { Ok(x) => x, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  (match press(t, "自动分配") { Ok(x) => x, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(t.query(view::Role::Button, label="自动") is Some(_)) { panic("composer station button switched to 自动: " + t.semantics_dump()) }
+  if !(t.corner_faults() == []) { panic("unexpected corner faults after preset+auto switch: " + t.corner_faults().join("; ")) }
+  if !(t.squeeze_faults() == []) { panic("unexpected squeeze faults after preset+auto switch: " + t.squeeze_faults().join("; ")) }
+}

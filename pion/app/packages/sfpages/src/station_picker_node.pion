@@ -479,7 +479,7 @@ fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Works
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfpages/station_picker_node.pion@stillfail")
       |> ignore
-      sf::icon_node(m, "sparks", sp_mark_size, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+      sf::icon_node(m, "agent", sp_mark_size, .By(fn() { sf::theme().p.text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail")
     |> ignore
     row.box(fn(col) {
@@ -745,7 +745,7 @@ fn station_many_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wo
 ///|
 /// The wide table's "Auto (N)" pill beside its search: a new chat's automatic assignment.
 fn sp_auto_pill_node(top : view::View, src : sfbase::Source, w : sfbase::Workspace, pool : Int, is_auto : Bool, close : () -> Unit) -> Unit {
-  sp_pill_node(top, fn() { sf::t("web-main.newChat.stationAutoCount", args=[("n", pool.to_string())]) }, "sparks", fn() {
+  sp_pill_node(top, fn() { sf::t("web-main.newChat.stationAutoCount", args=[("n", pool.to_string())]) }, "agent", fn() {
     is_auto
   }, fn() {
     sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("autoStation", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
@@ -764,7 +764,7 @@ fn sp_pill_node(top : view::View, label : () -> String, icon : String, on : () -
     btn.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::hover_ground_node(btn, lit=Some(fn() { !on() && (sf::hovered_in_node(btn) || btn.focus_shown()) }))
     sf::rippled_node(btn, press, sf::menu_row_min / 2.0, label, loc="src/sfpages/station_picker_node.pion@stillfail")
-    sf::icon_node(btn, icon, 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+    sf::icon_node(btn, icon, 14.0, .By(fn() { if on() { sf::theme().p.accent_text } else { sf::theme().p.text } }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::words_node(btn, label, fn() { if on() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     btn.show(at_once=true, on, fn(c) {
       c.row(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
