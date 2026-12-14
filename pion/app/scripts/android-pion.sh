@@ -194,7 +194,7 @@ fi
 grep -q 'dev\.invar\.\*\*' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep nothing of dev.mbui.**" >&2; exit 1; }
 node - "$A/android" "$OUT" "$INVAR/android/app/src/main/java/dev/invar" "$STILLFAIL_CORE" << 'NODE'
 const fs = require("fs"), path = require("path");
-const [android, out, invarJava, coreMode] = process.argv.slice(2);
+const [android, out, invarJava, stillfailCore] = process.argv.slice(2);
 const rel = p => path.relative(out, path.resolve(android, p));
 const cfg = JSON.parse(fs.readFileSync(path.join(android, "apk.json"), "utf8"));
 // (dev.mbui.env, .ground, .edge said again for invar's MainActivity, which reads dev.invar.*; the app's own Java reads
@@ -230,7 +230,7 @@ if (/android:name="\.[A-Za-z]/.test(man)) throw new Error("android-pion.sh: a co
 for (const n of ["dev.mbui.StillfailApp", "dev.invar.MainActivity", "dev.mbui.MainActivity"])
   if (!man.includes(`"${n}"`)) throw new Error(`android-pion.sh: the manifest has no ${n}`);
 fs.writeFileSync(path.join(out, "AndroidManifest.xml"), man);
-cfg["//"] = `made by scripts/android-pion.sh from android/apk.json (STILLFAIL_UI=pion STILLFAIL_CORE=${coreMode}): do not edit`;
+cfg["//"] = `made by scripts/android-pion.sh from android/apk.json (STILLFAIL_UI=pion STILLFAIL_CORE=${stillfailCore}): do not edit`;
 cfg.namespace = "dev.invar";
 cfg.manifest = "AndroidManifest.xml";
 cfg.java = ["java"];

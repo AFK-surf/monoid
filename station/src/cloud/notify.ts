@@ -17,6 +17,49 @@ import { STATION_AUTHOR } from "../store/rows.ts";
 /// Notices wait this long to go out together; at most this many in one post (the cloud takes no more).
 const GATHER_MS = 1_000;
 const MAX_BATCH = 50;
+/// The chats whose notifications reached someone's phones kept at most, and for how long: a read on another device
+/// takes them off again (`seen`); one not kept asks the cloud nothing.
+export const PUSHED_KEPT = 500;
+export const PUSHED_TTL_MS = 24 * 60 * 60 * 1000;
+
+/// A chat read, archived or put aside on one device: its notifications taken off the person's other devices
+/// (`cloud/src/push.ts` `dismiss`, said apart from `notices` so a plane from before shows none of it).
+export type Dismiss = { to: string[]; session: string; at: number };
+
+/// The chats pushed to people lately, `(workspace, session)` to whom, least recently pushed first out: bounded
+/// (PUSHED_KEPT) and forgetting after PUSHED_TTL_MS. Kept in memory alone; a station started again asks nothing.
+export class PushedRecently {
+  private kept = new Map<string, { to: Set<string>; at: number }>();
+
+  pushed(ws: string, session: string, to: string[], at: number): void {
+    const key = `${ws}\0${session}`;
+    const was = this.kept.get(key);
+    this.kept.delete(key);
+    const all = new Set(was && at - was.at < PUSHED_TTL_MS ? was.to : []);
+    for (const email of to) all.add(email.toLowerCase());
+    this.kept.set(key, { to: all, at });
+    while (this.kept.size > PUSHED_KEPT) this.kept.delete(this.kept.keys().next().value!);
+  }
+
+  /// Whether `email` was pushed `(ws, session)` within PUSHED_TTL_MS; taken off as it is asked (one dismissal a push).
+  take(ws: string, session: string, email: string, at: number): boolean {
+    const key = `${ws}\0${session}`;
+    const was = this.kept.get(key);
+    if (!was) return false;
+    if (at - was.at >= PUSHED_TTL_MS) {
+      this.kept.delete(key);
+      return false;
+    }
+    if (!was.to.delete(email.toLowerCase())) return false;
+    if (was.to.size === 0) this.kept.delete(key);
+    return true;
+  }
+
+  get size(): number {
+    return this.kept.size;
+  }
+}
+
 /// Minimum interval between pay-as-you-go fallback alerts for the same workspace and runtime.
 export const BILLED_NOTIFY_COOLDOWN_MS = 4 * 60 * 60 * 1000;
 
@@ -64,6 +107,10 @@ export class Notifier {
   private ended = new Map<string, number>();
   private billedCooldown: BilledCooldown;
   private waiting: Notice[] = [];
+  /// Dismissals waiting to go with the next batch, each with its workspace.
+  private waitingDismiss: (Dismiss & { ws: string })[] = [];
+  /// Whose phones were pushed which chats (`seen`).
+  readonly pushedRecently = new PushedRecently();
   /// A batch is being gathered (its wait is running).
   private gathering = false;
   /// Runs an effect as a fiber of the notifier's (the wait while a batch gathers): they end at `close`.
@@ -75,7 +122,7 @@ export class Notifier {
   private cloud: Cloud;
   /// Where a batch goes (tests give their own); the control plane's by default (`send`). `workspace`: a joined
   /// workspace's batch (its sessions' notices); absent, the home one's.
-  post: (notices: Notice[], workspace?: string) => Promise<void>;
+  post: (notices: Notice[], workspace?: string, dismiss?: Dismiss[]) => Promise<void>;
 
   /// When a login under way runs out of time (logins/module.ts, through the hub): what a notice of its card says.
   private deadline: (login: string) => number | null;
@@ -83,7 +130,7 @@ export class Notifier {
 
   /// `send`: a batch to the control plane; `clock`: the clock a batch gathers on (a TestClock in tests); `deadline`:
   /// when a login of this station's under way runs out of time; `now`, the time it is told by (the hub's clock).
-  constructor(store: Store, readers: Readers, cloud: Cloud, send: (notices: Notice[], workspace?: string) => Promise<void>, options: { clock?: Clock.Clock; now?: () => number; deadline?: (login: string) => number | null; billedCooldown?: BilledCooldown } = {}) {
+  constructor(store: Store, readers: Readers, cloud: Cloud, send: (notices: Notice[], workspace?: string, dismiss?: Dismiss[]) => Promise<void>, options: { clock?: Clock.Clock; now?: () => number; deadline?: (login: string) => number | null; billedCooldown?: BilledCooldown } = {}) {
     this.scope = Effect.runSync(Scope.make());
     const runtime = Scope.provide(FiberSet.makeRuntimePromise<never, void, never>(), this.scope);
     this.run = Effect.runSync(options.clock ? runtime.pipe(Effect.provideService(Clock.Clock, options.clock)) : runtime);
@@ -99,6 +146,8 @@ export class Notifier {
     this.stop = store.subscribe((change) => {
       if (change.type === "session") this.sessionChanged(change.key);
       else if (change.type === "thread") this.said(change.id, change.entries);
+      // (a person read a chat on some device: its notifications go from their others)
+      else if (change.type === "read") this.threadSeen(change.thread, change.viewer);
     });
   }
 
@@ -122,6 +171,31 @@ export class Notifier {
   private said(thread: number, entries: { n: number; kind: string; authorKind: string; text: string | null; at: number }[]) {
     const worth = entries.some((e) => e.kind === "message" && e.at >= this.since && (e.authorKind === "person" || (e.authorKind === STATION_AUTHOR && (e.text ?? "").startsWith("⚠️"))));
     if (worth) this.ask("saidNotices", { thread, entries, since: this.since, lang: stationLang() });
+  }
+
+  /// A person saw a chat's thread on one device (read, archived): each of its sessions pushed to them lately is
+  /// dismissed on their others. Nothing pushed, nothing asked of the cloud.
+  threadSeen(thread: number, email: string) {
+    if (this.pushedRecently.size === 0 || !email) return;
+    let sessions: string[];
+    try {
+      sessions = this.store.threadSessions(thread).map((m) => m.session);
+    } catch {
+      return;
+    }
+    for (const session of sessions) this.seen(session, email);
+  }
+
+  /// A person saw a session's chat on one device (read, archived, dismissed or snoozed in 待处理): taken off their
+  /// other devices where it was pushed to them lately (PushedRecently), else nothing.
+  seen(session: string, email: string) {
+    if (this.pushedRecently.size === 0 || !email) return;
+    const ws = this.store.sessionWs(session) ?? this.cloud.home();
+    if (ws === null || ws === undefined) return;
+    const at = this.now();
+    if (!this.pushedRecently.take(ws, session, email, at)) return;
+    this.waitingDismiss.push({ ws, to: [email], session, at });
+    this.arm();
   }
 
   private ask(op: string, args: unknown) {
@@ -203,6 +277,10 @@ export class Notifier {
   private queue(notices: Notice[]) {
     if (notices.length === 0) return;
     this.waiting.push(...notices);
+    this.arm();
+  }
+
+  private arm() {
     if (this.gathering) return;
     this.gathering = true;
     void this.run(Effect.sleep(GATHER_MS).pipe(Effect.andThen(Effect.sync(() => this.gathered())))).catch(() => {});
@@ -211,7 +289,8 @@ export class Notifier {
   private gathered() {
     this.gathering = false;
     const batch = this.waiting.splice(0, MAX_BATCH);
-    if (this.waiting.length > 0) this.queue(this.waiting.splice(0));
+    const dismissing = this.waitingDismiss.splice(0, MAX_BATCH);
+    if (this.waiting.length > 0 || this.waitingDismiss.length > 0) this.arm();
     if (this.cloud.removed() || this.cloud.state === null) return;
     // Each workspace's people hear of its own chats: one post a workspace, those of a
     // workspace the station is no longer in dropped.
@@ -224,9 +303,26 @@ export class Notifier {
       const { ws: _ws, ...wire } = notice;
       by.set(of, [...(by.get(of) ?? []), wire]);
     }
+    // Dismissals only to still.fail's plane: Comma's takes none.
+    const dismissBy = new Map<string | undefined, Dismiss[]>();
+    if (this.cloud.provider() === "stillfail") {
+      for (const { ws, ...d } of dismissing) {
+        if (this.cloud.membership(ws) === null) continue;
+        const of = ws === home ? undefined : ws;
+        dismissBy.set(of, [...(dismissBy.get(of) ?? []), d]);
+        if (!by.has(of)) by.set(of, []);
+      }
+    }
     for (const [ws, notices] of by) {
-      this.post(notices, ws).then(
-        () => log.info("notify", "notices sent", { n: notices.length, ...(ws ? { workspace: ws } : {}) }),
+      const dismiss = dismissBy.get(ws);
+      this.post(notices, ws, dismiss).then(
+        () => {
+          // (what reached the plane: the chats its people's phones may show, taken off them as they are read elsewhere)
+          const at = this.now();
+          const wsOf = ws ?? home;
+          if (wsOf !== null) for (const n of notices) if (n.audience !== "managers" && n.to.length > 0 && n.session && !n.session.startsWith("billed:") && !n.session.startsWith("profile:")) this.pushedRecently.pushed(wsOf, n.session, n.to, at);
+          log.info("notify", "notices sent", { n: notices.length, ...(dismiss?.length ? { dismissed: dismiss.length } : {}), ...(ws ? { workspace: ws } : {}) });
+        },
         (error) => log.warn("notify", "notices dropped", { n: notices.length, error: (error as Error).message }),
       );
     }

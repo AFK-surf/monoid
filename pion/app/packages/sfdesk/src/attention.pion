@@ -1245,9 +1245,11 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   match bar_actions {
     Some(set_acts) =>
     set_acts(fn(k) {
-      k.show(at_once=true, fn() { sfbase::inbox_on(src) && (attention_spaces(src, w).length() > 1 || unread().length() > 0) }, fn(slot) {
+      // (临时免打扰's key is there whatever else is: a workspace alone and nothing unread keep it)
+      k.show(at_once=true, fn() { sfbase::inbox_on(src) && (!src.read_only || attention_spaces(src, w).length() > 1 || unread().length() > 0) }, fn(slot) {
         sf::bar_pill_group_node(slot, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
           attention_space_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
+          attention_rest_key_node(pill, src, tips?=tips, size=34.0, icon_size=18.0)
           pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
             sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
               attention_read_all(src, signals::untracked(unread))
@@ -1331,6 +1333,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
     Some(fn(a) {
       sf::bar_pill_group_node(a, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
         attention_space_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
+        attention_rest_key_node(pill, src, tips?=tips, size=34.0, icon_size=18.0)
         pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
             attention_read_all(src, signals::untracked(unread))

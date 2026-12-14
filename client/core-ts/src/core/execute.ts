@@ -42,6 +42,9 @@ export const hooks: {
   /// A member about to be taken out of a workspace or given another role, or a station taken out: so in its lock
   /// first, by this device's signature where it signs there (views/lock.ts).
   roster?: (inner: Inner, sub: string, workspace: string, what: Roster) => Effect.Effect<unknown, CoreError>;
+  /// Before people are added to a workspace or a station enrolled there: refused where its lock is on and this device
+  /// may not sign what follows (views/lock.ts `rosterGate`), nothing sent then.
+  rosterGate?: (inner: Inner, sub: string, workspace: string) => Effect.Effect<void, CoreError>;
   /// People added to a workspace (the cloud's answer): so in its lock too, with the role given (views/lock.ts).
   added?: (inner: Inner, sub: string, workspace: string, role: string, answer: unknown) => Effect.Effect<unknown, CoreError>;
   /// A new device's connection, met face to face (views/pair.ts).
@@ -270,6 +273,8 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
             if (roster && hooks.roster) yield* hooks.roster(inner, sub, roster.ws, roster.what);
             const adding = op.method === "POST" ? /^\/v1\/workspaces\/([^/]+)\/members$/.exec(op.path) : null;
             const enrolling = op.method === "POST" ? /^\/v1\/workspaces\/([^/]+)\/(?:enrollments|provision-keys)$/.exec(op.path) : null;
+            const gated = adding ?? enrolling;
+            if (gated && hooks.rosterGate) yield* hooks.rosterGate(inner, sub, decodeURIComponent(gated[1]!));
             const wsMatch = /^\/v1\/workspaces\/([^/]+)/.exec(op.path.split("?")[0]!);
             const wsId = wsMatch ? decodeURIComponent(wsMatch[1]!) : null;
             const preReadGen = wsId !== null ? inner.store.authGen.workspaceAuthGen(wsId) : undefined;

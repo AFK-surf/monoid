@@ -387,7 +387,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/client-core/pion.lock",
             "pion/base/packages/shell/src/net_ops.pion",
             "pion/base/packages/mesh/src/link.pion",
-            "client/hermes-host/core_api.h",
+            "pion/client-core/packages/core_abi/native/core_api.h",
             "pion/station-host/tests/e2e/core-station.test.ts",
             "pion/station-host/tests/e2e/core-station-harness.ts",
         ):

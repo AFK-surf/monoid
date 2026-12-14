@@ -5,6 +5,7 @@
 // use, so a station enrolled elsewhere while it runs follows without a restart.
 import { Effect, Stream, SubscriptionRef } from "effect";
 import type { Notice } from "../read/notices.ts";
+import type { Dismiss } from "./notify.ts";
 import { otlpBody } from "../mesh/traces.ts";
 import { nowSecs } from "../ops/files.ts";
 import { type StationKey, sha256hex } from "./key.ts";
@@ -23,7 +24,8 @@ export type ControlPlaneShape = {
   readonly presence: Effect.Effect<never>;
   /// Notices for people's devices, split to at most 20 recipients per notice and 50 notices per post.
   /// `workspace`: a joined one's notices; absent, the home one's, as planes before that read.
-  readonly notify: (notices: Notice[], workspace?: string) => Effect.Effect<void, Error>;
+  /// `dismiss`: chats read elsewhere, their notifications taken off people's phones (still.fail's plane alone reads it).
+  readonly notify: (notices: Notice[], workspace?: string, dismiss?: Dismiss[]) => Effect.Effect<void, Error>;
   /// Obtains a Cloud-signed post-quantum ML-DSA-87 `monoid-hub+jwt` bound to this station's ML-DSA-87 `pkSha256`.
   readonly hubToken: (pkSha256: string) => Effect.Effect<{ hub_url: string; token: string; expires_at: number; workspaces: string[] }, Error>;
   /// A batch of the mesh's spans; dropped where the provider takes none.
@@ -140,16 +142,21 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
       if (handover) handedOver = true;
       Effect.runFork(SubscriptionRef.set(presenceRetired, true));
     },
-    notify: (notices, workspace) =>
+    notify: (notices, workspace, dismiss) =>
       Effect.tryPromise({
         try: async () => {
-          const batches = splitNotifyBatches(notices);
-          if (batches.length === 0) return;
           const plane = spec();
+          const dismissing = plane.provider === "stillfail" && dismiss !== undefined && dismiss.length > 0 ? dismiss.slice(0, NOTIFY_MAX_NOTICES) : [];
+          const batches = splitNotifyBatches(notices);
+          if (batches.length === 0 && dismissing.length === 0) return;
+          if (batches.length === 0) batches.push([]);
           const transport = plane.provider === "stillfail" ? state.request : fetch;
-          // Signed over "<tag>:<origin>:<station>:<ts>:<sha256 of the body, hex>".
-          for (const batch of batches) {
-            await signedPost(state, key, plane.notifyPath, plane.notifyTag, workspace === undefined ? { notices: batch } : { notices: batch, workspace }, plane.name, transport);
+          // Signed over "<tag>:<origin>:<station>:<ts>:<sha256 of the body, hex>"; dismissals with the first batch.
+          for (const [i, batch] of batches.entries()) {
+            const body: Record<string, unknown> = { notices: batch };
+            if (workspace !== undefined) body.workspace = workspace;
+            if (i === 0 && dismissing.length > 0) body.dismiss = dismissing;
+            await signedPost(state, key, plane.notifyPath, plane.notifyTag, body, plane.name, transport);
           }
         },
         catch: (e) => e as Error,

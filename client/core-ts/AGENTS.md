@@ -1,6 +1,6 @@
 # Working on the client core (for agents)
 
-The client core holds all client logic, running in Hermes for the app (`client/hermes-host/engine`, `client/hermes-host/apple_core.mm`) and in a tab worker on the web (`client/core-ts/src/hosts/web.ts`). UIs send named calls, subscribe to topics, and render pushed values. UIs never contact stations or cloud directly.
+The client core holds all client logic, running in a tab worker on the web (`client/core-ts/src/hosts/web.ts`), and is the reference `pion/client-core` is held 1:1 to (the apps run that core alone). UIs send named calls, subscribe to topics, and render pushed values. UIs never contact stations or cloud directly.
 
 Subsystem rules live in narrower `AGENTS.md` files loaded when touching those directories:
 

@@ -1,0 +1,79 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "ui"
+
+// 临时免打扰 (the core's `notify` `dndUntil`, `notify.set {dndUntil}`): until when nothing pops up, sounds or is pushed
+// to this device, what comes kept in 待处理 all the same. Chosen as 1 or 3 hours from now or until 9:00 the next
+// morning in the device's time zone (as 待处理's 稍后提醒 is), said as the time of day it ends.
+
+///|
+let REST_HOUR_MS : Double = 3600000.0
+
+///|
+let REST_DAY_MS : Double = 86400000.0
+
+///|
+/// 9:00 the next morning in the device's time zone, from `now_ms` (待处理's 明早 9:00 too).
+pub fn rest_morning(now_ms : Double) -> Double {
+  let offset_ms = hostapi::utc_offset_min(now_ms).to_double() * 60000.0
+  let local_now = now_ms + offset_ms
+  ((local_now / REST_DAY_MS).floor() + 1.0) * REST_DAY_MS + 9.0 * REST_HOUR_MS - offset_ms
+}
+
+///|
+/// The three ways to rest from `now_ms`, each (`0` an hour, `1` three hours, `2` till the next morning; until when).
+pub fn rest_presets(now_ms : Double) -> Array[(Int, Double)] {
+  [(0, now_ms + REST_HOUR_MS), (1, now_ms + 3.0 * REST_HOUR_MS), (2, rest_morning(now_ms))]
+}
+
+///|
+/// Until when the core says this device rests (`notify` `dndUntil`), 0 when it does not now.
+pub fn rest_until_of(notify : Option[codec::Json], now_ms : Double) -> Double {
+  match settings::field(notify, "dndUntil") {
+    Some(codec::Json::Number(n, _)) if n > now_ms => n
+    _ => 0.0
+  }
+}
+
+///|
+/// When a rest ends as a person reads it: its time of day (09:00), the next day's said so (明天 09:00).
+pub fn rest_time_words(until_ms : Double, now_ms : Double) -> String {
+  let (hm, later) = rest_time_of(until_ms, now_ms)
+  if later { sf::t("web-pages.notifications.rest.tomorrowAt", args=[("time", hm)]) } else { hm }
+}
+
+///|
+/// Its time of day (09:00) and whether that is a day after `now_ms`'s, in the device's time zone.
+fn rest_time_of(until_ms : Double, now_ms : Double) -> (String, Bool) {
+  let offset_ms = hostapi::utc_offset_min(until_ms).to_double() * 60000.0
+  let local = until_ms + offset_ms
+  let day = (local / REST_DAY_MS).floor()
+  let minutes = ((local - day * REST_DAY_MS) / 60000.0).floor().to_int()
+  let two = fn(n : Int) { if n < 10 { "0" + n.to_string() } else { n.to_string() } }
+  let now_day = ((now_ms + hostapi::utc_offset_min(now_ms).to_double() * 60000.0) / REST_DAY_MS).floor()
+  (two(minutes / 60) + ":" + two(minutes % 60), day > now_day)
+}
+
+///|
+/// The same, short for a key in a bar: its time of day (09:00), the next day's marked so (明 09:00).
+pub fn rest_time_short(until_ms : Double, now_ms : Double) -> String {
+  let (hm, later) = rest_time_of(until_ms, now_ms)
+  if later { sf::t("web-main.attention.rest.tomorrowShort", args=[("time", hm)]) } else { hm }
+}
+
+///|
+/// Rests until `until_ms` (0 or less: not any more), as the core keeps it (`notify.set {dndUntil}`); `answer` told how
+/// it went.
+pub fn rest_set(call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, until_ms : Double, answer : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  let until = if until_ms > 0.0 { until_ms.floor() } else { -1.0 }
+  call("notify.set", codec::Json::Object(collections::ordered_map_from_array([("dndUntil", codec::Json::Number(until, Option::None))])), answer)
+}
+
+///|
+/// The wall clock a rest is told against (the host's, a Tester's own under one).
+pub fn src_clock() -> Double {
+  ui::wall_ms()
+}

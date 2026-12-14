@@ -357,6 +357,7 @@ fn ClientCore::focus_windows_summed(self : ClientCore) -> Unit {
   }
   self.attend_visible = visible
   self.attend_focus_seen = self.notices.windows.length() > 0
+  self.presence_moved()
 }
 
 /// The chat of this core's station the sync raises (`SyncScheduler::focus_thread`): of a window in view and in front

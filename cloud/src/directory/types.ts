@@ -113,7 +113,7 @@ export type PushDevice =
   | { kind: "fcm"; token: string; app?: string }
   | { kind: "apns"; token: string; sandbox: boolean; app?: string };
 /** A device registered, with the language its notifications are said in (Chinese for one registered before languages). */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null };
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string };
 
 /** What the console shows of the directory's own load (adminLoad). */
 export type DirectoryLoad = {

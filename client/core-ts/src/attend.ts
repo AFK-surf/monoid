@@ -86,8 +86,22 @@ export type Kinds = { wait: boolean; failed: boolean; done: "off" | "away" | "al
 export const ALL_KINDS: Kinds = { wait: true, failed: true, done: "away", message: true, billed: false };
 
 /// `preview`: a notice says what was said; off, only what kind of thing happened (as a phone's 「显示预览」). `muted`:
-/// the workspaces not heard of (each one is unless turned off, those joined later too).
-type Settings = { on: boolean; asked: boolean; kinds: Kinds; preview: boolean; muted: string[] };
+/// the workspaces not heard of (each one is unless turned off, those joined later too). `dndUntil`: until when
+/// (epoch ms) nothing pops up or sounds (临时免打扰; 0: not resting), what comes kept all the same in 待处理 and the
+/// notices. `suppressWhenActive`: a push to this device waits while its person is at a desktop or the web (cloud
+/// push.ts `quieted`), as its registration says.
+type Settings = { on: boolean; asked: boolean; kinds: Kinds; preview: boolean; muted: string[]; dndUntil: number; suppressWhenActive: boolean };
+
+/// What this device shows of notices, as its push registration says it.
+export type Shows = { kinds: Kinds; preview: boolean; muted: string[]; dndUntil: number; suppressWhenActive: boolean };
+
+/// A `dndUntil` as given or kept: a whole epoch ms, or 0 for none (one at or below 0 clears it).
+export function dndOf(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+}
+
+/// How many chats' notifications taken off are said at once (`withdraw`): the latest, the app catching up by `seq`.
+export const WITHDRAW_KEPT = 16;
 
 /// The workspaces turned off, as kept or given: `changes` (a workspace's id → heard of) on top of `base`.
 function mutedOf(base: string[], changes: J): string[] {
@@ -184,7 +198,9 @@ export class Attend {
   static load(host: Host): Effect.Effect<Attend> {
     return Effect.map(Effect.orElseSucceed(host.storageGet(KEY), () => null), (bytes) => {
       const kept = parseJson(bytes) as J;
-      const settings = kept && typeof kept.on === "boolean" ? { on: kept.on, asked: kept.asked === true, kinds: kindsOf(kept.kinds), preview: kept.preview !== false, muted: Array.isArray(kept.muted) ? mutedOf(kept.muted, null) : [] } : { on: true, asked: false, kinds: { ...ALL_KINDS }, preview: true, muted: [] };
+      const settings: Settings = kept && typeof kept.on === "boolean"
+        ? { on: kept.on, asked: kept.asked === true, kinds: kindsOf(kept.kinds), preview: kept.preview !== false, muted: Array.isArray(kept.muted) ? mutedOf(kept.muted, null) : [], dndUntil: dndOf(kept.dndUntil), suppressWhenActive: kept.suppressWhenActive !== false }
+        : { on: true, asked: false, kinds: { ...ALL_KINDS }, preview: true, muted: [], dndUntil: 0, suppressWhenActive: true };
       return new Attend(host, settings);
     });
   }
@@ -195,9 +211,43 @@ export class Attend {
   }
 
   /// What this device shows of notices, as its push registration says it (the cloud makes a push to it so).
-  shows(): { kinds: Kinds; preview: boolean; muted: string[] } {
+  shows(): Shows {
     this.#seen.read("settings");
-    return { kinds: { ...this.#settings.kinds }, preview: this.#settings.preview, muted: [...this.#settings.muted] };
+    const s = this.#settings;
+    return { kinds: { ...s.kinds }, preview: s.preview, muted: [...s.muted], dndUntil: s.dndUntil, suppressWhenActive: s.suppressWhenActive };
+  }
+
+  /// Until when it rests (epoch ms), 0 when it does not.
+  restUntil(): number {
+    return this.#settings.dndUntil;
+  }
+
+  /// A rest over (its deadline come, attention.ts): what reads the settings made again, so `notify` says it no more.
+  restEnded(): void {
+    this.#seen.touch("settings");
+  }
+
+  /// Whether nothing pops up or sounds now (临时免打扰 until `dndUntil`).
+  resting(): boolean {
+    return this.#settings.dndUntil > 0 && this.#host.nowMs() < this.#settings.dndUntil;
+  }
+
+  /// Chats whose notifications are to be taken off (read, archived, put aside on another device: `withdrew`), the
+  /// latest WITHDRAW_KEPT with the count of all so far, which the app keeps to take each off once.
+  #withdrawn: string[] = [];
+  #withdrawSeq = 0;
+
+  /// A chat read, archived, dismissed or snoozed elsewhere: its notifications (both of its tags, sfbase
+  /// `cancel_chat_tags`) are to be taken off by the app; what it shows of the notice now goes too.
+  withdrew(tag: string): void {
+    if (tag === "") return;
+    const at = this.#withdrawn.indexOf(tag);
+    if (at >= 0) this.#withdrawn.splice(at, 1);
+    this.#withdrawn.push(tag);
+    while (this.#withdrawn.length > WITHDRAW_KEPT) this.#withdrawn.shift();
+    this.#withdrawSeq++;
+    this.#show = this.#show.filter(([n]) => n.tag !== tag && n.tag !== `${tag}#urgent`);
+    this.#seen.touch("settings");
   }
 
   /// Whether a workspace's notices are heard of on this device.
@@ -215,7 +265,20 @@ export class Attend {
       const out = this.#settings.preview ? structuredClone(n) : { ...structuredClone(n), body: hidden(n.kind) };
       return { ...out, title: this.titled(of(n), out.title, nameOf) };
     });
-    return { on: this.#settings.on, asked: this.#settings.asked, push: this.#settings.on, kinds: { ...this.#settings.kinds }, preview: this.#settings.preview, muted: [...this.#settings.muted], permission: this.#permission, show };
+    const s = this.#settings;
+    return {
+      on: s.on,
+      asked: s.asked,
+      push: s.on,
+      kinds: { ...s.kinds },
+      preview: s.preview,
+      muted: [...s.muted],
+      dndUntil: s.dndUntil > now ? s.dndUntil : 0,
+      suppressWhenActive: s.suppressWhenActive,
+      permission: this.#permission,
+      show,
+      withdraw: { seq: this.#withdrawSeq, tags: [...this.#withdrawn] },
+    };
   }
 
   /// A notice's title as shown: of a workspace the viewer is not in, that workspace's name first.
@@ -226,8 +289,18 @@ export class Attend {
   }
 
   /// Changes the settings and keeps them; `workspaces`: a workspace's id → heard of, each given changing.
-  set(on: boolean | null, asked: boolean | null, kinds: J = null, preview: boolean | null = null, workspaces: J = null): Effect.Effect<void> {
-    const s = { on: on ?? this.#settings.on, asked: asked ?? this.#settings.asked, kinds: kinds === null ? this.#settings.kinds : kindsOf(kinds, this.#settings.kinds), preview: preview ?? this.#settings.preview, muted: mutedOf(this.#settings.muted, workspaces) };
+  /// `dndUntil`: at or below 0 clears it; `suppressWhenActive`: whether a push here waits while at a desktop or the web.
+  set(on: boolean | null, asked: boolean | null, kinds: J = null, preview: boolean | null = null, workspaces: J = null, dndUntil: number | null = null, suppressWhenActive: boolean | null = null): Effect.Effect<void> {
+    const was = this.#settings;
+    const s: Settings = {
+      on: on ?? was.on,
+      asked: asked ?? was.asked,
+      kinds: kinds === null ? was.kinds : kindsOf(kinds, was.kinds),
+      preview: preview ?? was.preview,
+      muted: mutedOf(was.muted, workspaces),
+      dndUntil: dndUntil === null ? was.dndUntil : dndOf(dndUntil),
+      suppressWhenActive: suppressWhenActive ?? was.suppressWhenActive,
+    };
     this.#settings = s;
     if (!s.on) this.#show = [];
     else this.#show = this.#show.filter(([n]) => this.heard(of(n)));
@@ -309,6 +382,23 @@ export class Attend {
     if (kind === "message") return k.message;
     if (kind === "billed") return k.billed;
     return k.done === "always" || (k.done === "away" && !inFront);
+  }
+
+  /// Whether this device says its person is here while a window is in front (`suppressWhenActive`), with no reactive
+  /// read: presence.ts says nothing while it is off.
+  suppressingActive(): boolean {
+    return this.#settings.suppressWhenActive;
+  }
+
+  /// Where the person is in the app now (a window shown and focused): the workspace it shows and the chat
+  /// (`<workspace>/<station>/<session>`, a notice's base tag); null with none in front. What the cloud is told
+  /// (presence.ts), with no reactive read.
+  front(): { workspace: string | null; chat: string | null } | null {
+    const f = this.#windows().find((w) => w.visible && w.focused);
+    if (f === undefined) return null;
+    const session = f.chat?.session ?? null;
+    const chat = f.chat !== null && session !== null && session !== "" && !session.startsWith("new:") ? `${f.chat.station}/${session}` : null;
+    return { workspace: workspaceOf(f), chat };
   }
 
   /// Any page in front: shown and focused.
@@ -576,6 +666,8 @@ export class Attend {
   /// Notices new since the last look: whether any is to be shown now. `listened`: a page takes what is shown.
   noticed(added: J[], listened: boolean): boolean {
     if (!this.on() || !listened) return false;
+    // (临时免打扰: nothing pops up; the notices and 待处理 keep it)
+    if (this.resting()) return false;
     if (this.#pushing && !this.seen()) return false;
     const now = this.#host.nowMs();
     this.#show = this.#show.filter(([, at]) => now - at < SHOW_FOR_MS);
@@ -602,7 +694,7 @@ export class Attend {
 
   /// A push came: shown unless notifications are off, a page is in view, its kind is off, or its workspace is.
   pushed(workspace: string | null, kind: string | null = null): boolean {
-    return this.on() && !this.seen() && (kind === null || this.wants(kind, false)) && (workspace === null || this.heard(workspace));
+    return this.on() && !this.resting() && !this.seen() && (kind === null || this.wants(kind, false)) && (workspace === null || this.heard(workspace));
   }
 }
 

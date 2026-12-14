@@ -190,7 +190,7 @@ fn post_profile_login_notices(
   let mut sent = 0
   for item in batches {
     let (ws_opt, notice) = item
-    post_cloud_notify_batch(w, stop, data, ws_opt, [notice])?
+    post_cloud_notify_batch(w, stop, data, ws_opt, [notice], [])?
     sent += 1
   }
   Ok(sent)

@@ -355,14 +355,21 @@ export class DirectoryStations {
     return this.#host.view(sub, workspace);
   }
 
-  /** Takes a station out of this workspace only; it stays in the others it is in. A rig: its person may too. */
-  async removeStation(sub: string, workspace: string, station: string): Promise<void> {
+  /**
+   * Takes a station out of this workspace only; it stays in the others it is in. A rig: its person may too. `gone`: a
+   * managed station whose sandbox its provider already deleted (directory/l4es.ts `deleted`), let go whatever the lock
+   * says (it can never come back to say otherwise).
+   */
+  async removeStation(sub: string, workspace: string, station: string, gone = false): Promise<void> {
     const mine = this.#db.role(sub, workspace);
     const row = this.#db.one("SELECT rig, enrolled_by FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
     if (!MANAGERS.includes(mine) && !(row?.rig === 1 && row.enrolled_by === sub)) fail(403, "forbidden");
     const was = this.#db.memberships(station);
     const home = was[0];
     if (!row) return;
+    // (a whole station a linear lock on holds is taken out of it first, by a manager's device there: else the cloud's
+    // list would part from the lock's; a rig is no station of the lock)
+    if (!gone && row.rig !== 1 && this.#host.lockStations(workspace)?.has(station)) fail(409, "lock_station_required");
     const shared = was.length > 1;
     this.#db.run("DELETE FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
     const now = this.#db.memberships(station);
@@ -545,14 +552,14 @@ export class DirectoryStations {
     if (emails.length > 0) this.#db.lowerEmails();
     for (const email of new Set(emails.map((e) => e.toLowerCase()))) {
       devices[email] = this.#db.rows(
-        `SELECT p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
+        `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
          WHERE u.email_lower = ? ORDER BY p.id LIMIT ?`,
         workspace, email, LIMITS.pushPerUser,
       ).map(registration);
     }
     const managers = includeManagers
       ? this.#db.rows(
-          `SELECT p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
+          `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
            WHERE m.role IN ('owner', 'admin') ORDER BY p.id LIMIT ?`,
           workspace, 200,
         ).map(registration)
@@ -566,14 +573,16 @@ export function pushRegistration(r: Record<string, unknown>): PushRegistration {
   const lang = langOf(r.lang as string | null);
   const shows = typeof r.shows === "string" ? showsOf(JSON.parse(r.shows) as Record<string, unknown>) : null;
   const id = r.id as string;
-  if (r.kind === "web") return { id, lang, shows, kind: "web", endpoint: r.endpoint as string, p256dh: r.p256dh as string, auth: r.auth as string };
+  // (whose it is and the sign-in that registered it: the account a push asks whether its person is at another device, push.ts `quieted`)
+  const who = { ...(typeof r.sub === "string" ? { sub: r.sub } : {}), ...(typeof r.sid === "string" ? { sid: r.sid } : {}) };
+  if (r.kind === "web") return { id, lang, shows, ...who, kind: "web", endpoint: r.endpoint as string, p256dh: r.p256dh as string, auth: r.auth as string };
   const app = typeof r.app === "string" ? { app: r.app } : {};
-  if (r.kind === "apns") return { id, lang, shows, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
-  return { id, lang, shows, kind: "fcm", token: r.token as string, ...app };
+  if (r.kind === "apns") return { id, lang, shows, ...who, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
+  return { id, lang, shows, ...who, kind: "fcm", token: r.token as string, ...app };
 }
 
 /** The columns of `push` a registration is made of (`pushRegistration`), as `p`. */
-export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app";
+export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app, p.sub, p.sid";
 
 function provisionView(r: Row): ProvisionKeyView {
   return {

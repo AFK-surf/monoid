@@ -66,7 +66,7 @@ function providerToken(key: ApnsKey): Promise<string> {
 }
 
 /** APNs' collapse id (at most 64 bytes) for a notice's tag: a newer push of the same chat replaces the one shown. */
-async function collapseId(tag: string): Promise<string> {
+export async function collapseId(tag: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(tag)));
   return Array.from(digest.subarray(0, 24), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -77,21 +77,32 @@ async function collapseId(tag: string): Promise<string> {
  * the message onto the device (ios_app.m); an app without that background mode shows the alert alone. The token is gone when APNs says so (410, or a token it
  * does not know); "other" when it is another app's (DeviceTokenNotForTopic).
  */
-export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, data: Record<string, string>, told?: PushFailed): Promise<Outcome | "other"> {
+export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, data: Record<string, string>, told?: PushFailed, silent = false): Promise<Outcome | "other"> {
   const jwt = await providerToken(key);
   const tag = data.tag ?? "";
+  // (a notice's own slot, `#urgent` apart from the chat's done and messages, is its collapse id; the chat's notices
+  // stay one group in Notification Center by its base tag, `groupTag`)
+  const thread = data.groupTag ?? tag;
   const host = sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
   const response = await fetch(`https://${host}/3/device/${token}`, {
     method: "POST",
     headers: {
       authorization: `bearer ${jwt}`,
       "apns-topic": key.topic,
-      "apns-push-type": "alert",
-      "apns-priority": "10",
-      ...(tag ? { "apns-collapse-id": await collapseId(tag) } : {}),
+      // (a dismissal is a background push: shown nothing, it wakes the app to take the chat's notifications off, ios's
+      // stillfail_host_pushed_apple.m; Apple wants priority 5 for one)
+      "apns-push-type": silent ? "background" : "alert",
+      "apns-priority": silent ? "5" : "10",
+      ...(tag && !silent ? { "apns-collapse-id": await collapseId(tag) } : {}),
       "content-type": "application/json",
     },
-    body: JSON.stringify({ aps: { alert: { title: data.title ?? "", body: data.body ?? "" }, sound: "default", "content-available": 1, ...(tag ? { "thread-id": tag } : {}) }, ...data }),
+    body: JSON.stringify(
+      silent
+        // (`type` "notice": invar's ios_app.m hands the app only a notice's background push, `mb_core_pushed`; the
+        // app tells a dismissal by its `seq`, and one from before brings the chat, as for any notice)
+        ? { aps: { "content-available": 1 }, type: "notice", workspace: data.workspace, station: data.station, session: data.session, seq: "dismiss" }
+        : { aps: { alert: { title: data.title ?? "", body: data.body ?? "" }, sound: "default", "content-available": 1, ...(thread ? { "thread-id": thread } : {}) }, ...data },
+    ),
   });
   if (response.ok) {
     await response.body?.cancel();
@@ -110,12 +121,12 @@ export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, da
  * `apnsPush` with each of `keys` in turn, the topic it was last sent to (`known`) first, till one takes it: what came
  * of it, and the topic that took it. Gone only when none took it and one said gone.
  */
-export async function apnsPushAny(keys: ApnsKey[], token: string, sandbox: boolean, known: string | undefined, data: Record<string, string>, told?: PushFailed): Promise<{ outcome: Outcome; app?: string }> {
+export async function apnsPushAny(keys: ApnsKey[], token: string, sandbox: boolean, known: string | undefined, data: Record<string, string>, told?: PushFailed, silent = false): Promise<{ outcome: Outcome; app?: string }> {
   const order = [...keys.filter((k) => k.topic === known), ...keys.filter((k) => k.topic !== known)];
   let failed = false, gone = false;
   for (const key of order) {
     // A transport or signing failure for one app must still let the token reach its own app.
-    const outcome = await apnsPush(key, token, sandbox, data, told).catch((error) => {
+    const outcome = await apnsPush(key, token, sandbox, data, told, silent).catch((error) => {
       console.warn(`apns push: ${error}`);
       told?.({ error: errorText(error) });
       return "failed" as const;

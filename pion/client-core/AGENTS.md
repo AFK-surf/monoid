@@ -3,7 +3,7 @@
 Pure-Pion client core workspace (`pion.toml`) on top of `pion/base` and official `AFK-surf/pion-packages` Git tags, built for two goals at once:
 
 1. Strongly typed, immutable internal domain structures, zero-write cold chat open, and zero-serialization `FrameOutbox[T]` ready to feed the Invar render thread directly.
-2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing all 6 functions of `client/hermes-host/core_api.h`, so an app built on that header mounts it in the TypeScript core's place without changing a line.
+2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing all 6 functions of `packages/core_abi/native/core_api.h`, so an app built on that header mounts it in the TypeScript core's place without changing a line.
 
 Rules only: what each source does, and the `client/core-ts` functions it is 1:1 with, is in its head comment (`grep` the package).
 

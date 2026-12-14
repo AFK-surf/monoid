@@ -276,7 +276,7 @@ test("notices_show_unless_off_looked_at_or_left_to_a_push_and_each_once", async 
   assert.ok(!attend.noticed([n("n6")], true));
   assert.deepEqual(shown(attend), []);
   const again = await run(Attend.load(host));
-  assert.deepEqual(again.value(), { on: false, asked: true, push: false, kinds: { wait: true, failed: true, done: "away", message: true, billed: false }, preview: true, muted: [], permission: "unknown", show: [] });
+  assert.deepEqual(again.value(), { on: false, asked: true, push: false, kinds: { wait: true, failed: true, done: "away", message: true, billed: false }, preview: true, muted: [], dndUntil: 0, suppressWhenActive: true, permission: "unknown", show: [], withdraw: { seq: 0, tags: [] } });
   attend.gone(2);
   assert.ok(!attend.seen());
 });
@@ -709,4 +709,58 @@ test("review R7 a live message first projected on an older page keeps its classi
   attend.chat("ws/st", null, { ...chat(1, true, [[4, at - 1000, false]]), told: [4] });
   const page = { ...chat(4, false, [[1, at - 5000, false], [2, at - 1000, false], [3, at - 1000, false]]), told: [2, 3] };
   assert.equal(attend.chat("ws/st", null, page).value.unreadLine, null);
+});
+
+test("临时免打扰 pops nothing up and answers a push not shown till it ends; the notices keep it; the settings are kept and pushed", async () => {
+  const host = new FakeHost();
+  const attend = await run(Attend.load(host));
+  const n = { id: "n1", kind: "failed", station: "ws/st", workspace: "ws", session: "k", thread: 7, title: "t", body: "b", tag: "ws/st/k#urgent" };
+  assert.equal(attend.value().dndUntil, 0);
+  assert.equal(attend.value().suppressWhenActive, true);
+  const set = parseAttend("notify.set", { dndUntil: host.nowMs() + 3_600_000, suppressWhenActive: false }) as J;
+  await run(attend.set(set.on, set.asked, set.kinds, set.preview, set.workspaces, set.dndUntil, set.suppressWhenActive));
+  assert.equal(attend.value().dndUntil, host.nowMs() + 3_600_000);
+  assert.deepEqual([attend.shows().dndUntil > 0, attend.shows().suppressWhenActive], [true, false], "as the registration says it");
+  assert.equal(attend.noticed([n], true), false, "nothing pops up");
+  assert.equal(attend.pushed("ws", "failed"), false, "a push not shown");
+  // kept on the device
+  const again = await run(Attend.load(host));
+  assert.equal(again.shows().dndUntil, host.nowMs() + 3_600_000);
+  assert.equal(again.shows().suppressWhenActive, false);
+  // over: as before
+  await host.time.pass(3_600_000);
+  assert.equal(attend.value().dndUntil, 0, "no longer said once over");
+  assert.equal(attend.noticed([n], true), true);
+  // 立即恢复: at or below 0 clears it
+  await run(attend.set(null, null, null, null, null, host.nowMs() + 60_000, null));
+  await run(attend.set(null, null, null, null, null, 0, null));
+  assert.equal(attend.shows().dndUntil, 0);
+});
+
+test("a chat read or put aside elsewhere is said to be taken off, the latest few with a count, and what shows of it goes", async () => {
+  const host = new FakeHost();
+  const attend = await run(Attend.load(host));
+  attend.noticed([{ id: "n1", kind: "message", station: "ws/st", workspace: "ws", session: "k", thread: 7, title: "t", body: "b", tag: "ws/st/k" }], true);
+  assert.equal(attend.value().show.length, 1);
+  attend.withdrew("ws/st/k");
+  assert.deepEqual(attend.value().withdraw, { seq: 1, tags: ["ws/st/k"] });
+  assert.equal(attend.value().show.length, 0, "what showed of it gone");
+  for (let i = 0; i < 20; i++) attend.withdrew(`ws/st/s${i}`);
+  attend.withdrew("ws/st/s19");
+  const w = attend.value().withdraw;
+  assert.equal(w.seq, 22);
+  assert.equal(w.tags.length, 16);
+  assert.equal(w.tags.at(-1), "ws/st/s19");
+});
+
+test("where the person is: the window in front, its workspace and chat; none behind", async () => {
+  const host = new FakeHost();
+  const attend = await run(Attend.load(host));
+  assert.equal(attend.front(), null);
+  attend.focus(1, focus({ visible: true, focused: true, workspace: "ws", chat: { station: "ws/st", session: "chat:c-1", thread: 7 } }));
+  assert.deepEqual(attend.front(), { workspace: "ws", chat: "ws/st/chat:c-1" });
+  attend.focus(1, focus({ chat: { station: "ws/st", session: "new:x" } }));
+  assert.deepEqual(attend.front(), { workspace: "ws", chat: null }, "a chat being made is none yet");
+  attend.focus(1, focus({ focused: false }));
+  assert.equal(attend.front(), null);
 });

@@ -379,8 +379,15 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["muted", vec("String"), { default: true, doc: "The workspaces not heard of on this device (`notify.set {workspaces}`): no notice of theirs\nshown or pushed, nothing of theirs on the app's badge. Each one is heard of unless turned off." }],
     ["workspaces", vec("NotifyWorkspace"), { default: true, doc: "The workspaces the accounts are in, in the order their `/v1/me` list them, each heard of or not." }],
     ["permission", "String", { default: true, doc: "Whether the system lets this device show them, as its app found (`notify.permission`): granted | denied |\ndefault (not asked yet) | unknown (none said, or no way to tell)." }],
+    ["dndUntil", "i64", { default: true, client: "I54", doc: "Until when (epoch ms) nothing pops up, sounds or is pushed (the temporary do-not-disturb, `notify.set {dndUntil}`); 0\nwhen not resting. What comes is kept in the inbox and the notices all the same." }],
+    ["suppressWhenActive", "bool", { default: true, doc: "A push to this device waits while its person is at a desktop or the web (on by default)." }],
+    ["withdraw", "NotifyWithdraw", { default: true, doc: "Chats read, archived or put aside (on any device): their notifications to be taken off." }],
     ["show", vec("Notice")],
   ], { doc: "Notifications on this device (the `notify` topic; `notify.set`, `notice.claim`): whether they are on, whether the\nsystem was asked to allow them, whether the device should hold a push registration, and the notices a page is to\nshow now, each taken by one page (`notice.claim`).", keepNone: true }),
+  NotifyWithdraw: struct([
+    ["seq", "i64", { client: "I54", doc: "How many were said so far: the app takes off those after the count it last took." }],
+    ["tags", vec("String"), { doc: "The latest chats' base tags (`<workspace>/<station>/<session>`), oldest first; each taken off with its\n`#urgent` slot (sfbase `cancel_chat_tags`)." }],
+  ], { doc: "Chats whose notifications are to be taken off (`notify` `withdraw`), the latest 16." }),
   NotifyWorkspace: struct([
     ["id", "String"],
     ["name", "String"],

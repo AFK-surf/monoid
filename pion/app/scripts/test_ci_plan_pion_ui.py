@@ -317,8 +317,8 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(plan_paths(["client/shell/src/net.rs"]), {k: (k == "ui_check") for k in ALL_KEYS})
         self.assertTrue(plan_paths(["client/core-ts/src/hosts/bridge.ts"])["client_core_test"])
 
-    def test_hermes_host_runs_hosts_and_contract_not_ui_suites(self) -> None:
-        res = plan_paths(["client/hermes-host/core_api.h"])
+    def test_core_api_header_runs_hosts_and_core_not_ui_suites(self) -> None:
+        res = plan_paths(["pion/client-core/packages/core_abi/native/core_api.h"])
         self.assertEqual(
             res,
             {
@@ -327,9 +327,9 @@ class PlanPionUiTest(unittest.TestCase):
                 "ui_suites": False,
                 "host": True,
                 "host_win": True,
-                "client_core_test": False,
+                "client_core_test": True,
                 "client_core_contract": True,
-                "fullstack": False,
+                "fullstack": True,
             },
         )
 
@@ -419,7 +419,7 @@ class PlanPionUiTest(unittest.TestCase):
             ".github/win-warm.py",
             "pion/app/scripts/win.sh",
             "pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c",
-            "client/hermes-host/win_stub.c",
+            "pion/app/native/win_hello_test.c",
         ):
             r = plan_paths([p], event="pull_request")
             self.assertTrue(r["host_win"], msg=p)

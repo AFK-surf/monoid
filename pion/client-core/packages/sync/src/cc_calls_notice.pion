@@ -93,7 +93,7 @@ fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_c
     Some(w) => !self.notify_muted.contains(w)
     None => true
   }
-  let show = self.notify_on && !self.attend_visible && wanted && heard
+  let show = self.notify_on && !self.notify_resting() && !self.attend_visible && wanted && heard
   let fields = [("show", base_codec::json_bool(show))]
   match (ws, param_opt_str(p, "title")) {
     (Some(w), Some(t)) => fields.push(("title", base_codec::json_str(self.notice_titled(w, t))))

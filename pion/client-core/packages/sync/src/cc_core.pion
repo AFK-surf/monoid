@@ -413,6 +413,9 @@ pub struct ClientCore {
   git_identity : GitIdentityRun
   pub notify_muted : Array[String]
   pub mut notify_kinds : views::NotifyKindsInput
+  /// 临时免打扰, whether a push waits while at a desktop, what the app takes off, and the word to the cloud that the
+  /// person is here (`cc_notify_rest.pion`).
+  pub notify_rest : NotifyRest
   pub mut lang : String
   pub mut device_app : String
   pub mut device_os : String
@@ -823,6 +826,7 @@ pub fn ClientCore::new(
     notify_asked: false,
     notify_push: true,
     notify_preview: true,
+    notify_rest: NotifyRest::new(),
     notify_permission: "unknown",
     notify_in_front: false,
     attend_visible: false,

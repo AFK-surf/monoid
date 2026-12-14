@@ -54,10 +54,7 @@ fn attention_dismiss_key(i : codec::Json) -> String {
 fn attention_snooze_presets(now_ms : Double) -> Array[(String, Double)] {
   let one_h = now_ms + 3600000.0
   let three_h = now_ms + 10800000.0
-  let day_ms = 86400000.0
-  let offset_ms = hostapi::utc_offset_min(now_ms).to_double() * 60000.0
-  let local_now = now_ms + offset_ms
-  let next_day = ((local_now / day_ms).floor() + 1.0) * day_ms + 9.0 * 3600000.0 - offset_ms
+  let next_day = sfbase::rest_morning(now_ms)
   [
     (sf::t("web-main.attention.snooze.1h"), one_h),
     (sf::t("web-main.attention.snooze.3h"), three_h),

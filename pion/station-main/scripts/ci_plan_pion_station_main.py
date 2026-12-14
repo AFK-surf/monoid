@@ -201,7 +201,7 @@ CORE_E2E_EXACT = frozenset({
     "pion/station-host/tests/e2e/core-station-harness.ts",
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
-    "client/hermes-host/core_api.h",
+    "pion/client-core/packages/core_abi/native/core_api.h",
 })
 
 CORE_E2E_PREFIXES = (

@@ -874,6 +874,9 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.history.clear_thread_lists()
   // (the account's gates and what waits for them: nothing read again on a core stopped)
   self.limited_forget()
+  // (presence's settle and heartbeat, and a rest's wake at its end: none says anything after a stop)
+  self.presence_let_go()
+  self.notify_rest.rest_gen = self.notify_rest.rest_gen + 1L
   self.restore_check_seqs.clear()
   self.status_reset()
   self.clear_client_spans()

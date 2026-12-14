@@ -97,8 +97,7 @@ static int marked_deleted(NSString *sdir, NSString *key, BOOL user, NSString **e
 // but macOS's legacy keychain ignores it for an item whose ACL names another build and asks the person anyway: its user
 // interaction is off around each call instead, so such an item is refused (errSecAuthFailed / errSecInteractionNotAllowed),
 // never asked about. iOS has no legacy keychain: called through.
-// A leaf lock around the single call, never held while the person is asked. (In a STILLFAIL_CORE=dual build only one core
-// runs per process, so the other file's own lock does not matter.)
+// A leaf lock around the single call, never held while the person is asked.
 #if TARGET_OS_OSX
 static pthread_mutex_t kc_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
@@ -748,7 +747,7 @@ void pion_core_picked_release(int64_t id, int32_t file) {
   });
 }
 
-#import "../../../../../client/hermes-host/apple_collate.h"
+#import "apple_collate.h"
 
 void *pion_core_collate_names(const char *ask, int64_t ask_len, int64_t *out_len) {
   *out_len = 0;
