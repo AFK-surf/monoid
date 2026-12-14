@@ -102,6 +102,7 @@ export function adminRouteScope(method: string, path: string): AdminRouteScope |
       path === "/v1/admin/audit" ||
       path === "/v1/admin/workspaces" ||
       path === "/v1/admin/overview" ||
+      path === "/v1/admin/locks" ||
       RE_USER_ITEM.test(path) ||
       RE_WS_ITEM.test(path) ||
       path === "/v1/admin/hub/load" ||
@@ -198,6 +199,7 @@ export function adminRouteTemplate(path: string): string {
     path === "/v1/admin/audit" ||
     path === "/v1/admin/workspaces" ||
     path === "/v1/admin/overview" ||
+    path === "/v1/admin/locks" ||
     path === "/v1/admin/hub" ||
     path === "/v1/admin/hub/rotate-key" ||
     path === "/v1/admin/hub/load" ||

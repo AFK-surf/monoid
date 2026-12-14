@@ -97,6 +97,7 @@ test("pillar 1: admin_keys orthogonal scopes, fail-least-privilege defaults, val
       "/v1/admin/hub",
       "/v1/admin/hub/load",
       "/v1/admin/client-metrics",
+      "/v1/admin/locks",
       "/v1/admin/invite-codes",
       "/v1/admin/feedback",
       `/v1/admin/feedback/FB-${fb.number}`,

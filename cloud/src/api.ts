@@ -1118,6 +1118,8 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     const fixes = await changelogFixesNow(env).catch(() => undefined);
     return directory(() => dir.adminOverview(fixes));
   }
+  // How many workspaces' locks are linear, moved or turned off, and the moved ones (directory/admin.ts adminLocks).
+  if (path === "/v1/admin/locks" && method === "GET") return directory(() => dir.adminLocks());
   // Gives an email the test channel or the standard plan, signed in with or not: { email, beta?: boolean, may_create?: boolean }.
   const by = actor.auditBy;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
