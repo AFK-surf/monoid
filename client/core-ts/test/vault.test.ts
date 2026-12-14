@@ -4755,6 +4755,110 @@ test("FB-51: the box key ended with no screen lock set again yet: no box key kep
   r.core.close();
 });
 
+/// FB-164: set up, an item put, the key locked away; then this device's certificate and box key gone everywhere (as a
+/// device let in whose own was never published), the vault keyed to a box key it no longer has.
+async function noCertYet() {
+  const r = await rig();
+  r.putLock();
+  const { words, made: id } = await r.ask("vault.setup", {});
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_x" } } });
+  await r.ask("vault.lock", {});
+  const me = "ab".repeat(32);
+  r.st.boxes.delete(me);
+  const h = r.core.inner.data.record("vault", "ws") as { boxes: Record<string, BoxCert> };
+  r.core.inner.data.put("vault", "ws", { ...h, boxes: Object.fromEntries(Object.entries(h.boxes).filter(([d]) => d !== me)) } as never);
+  r.host.secure.delete(BOX_KEY);
+  r.host.storage.delete(BOX_PUB);
+  const heldBox = () => (r.core.inner.data.record("vault", "ws") as { boxes: Record<string, BoxCert> }).boxes[me];
+  return Object.assign(r, { words, id, item: put.id as string, me, heldBox });
+}
+
+test("FB-164: the stations refusing the certificate the recovery words made: that refusal said, none kept here; the words again, once they take it, publish it and recover", async () => {
+  const r = await noCertYet();
+  stationLater(r.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/boxes")) return Promise.resolve(jsonResponse(403, { error: "not trusted", code: "lock_unconfirmed" }));
+    return undefined;
+  });
+  await fails(r.ask("vault.recover", { words: r.words }), "lock_unconfirmed");
+  assert.equal(r.heldBox(), undefined, "no certificate kept here");
+  assert.equal(r.st.boxes.get(r.me), undefined);
+  stationLater(r.host, () => undefined);
+  assert.deepEqual(await r.ask("vault.recover", { words: r.words }), { recovered: 1, others: 0 });
+  const cert = r.st.boxes.get(r.me)!;
+  assert.ok(cert !== undefined && cert.box === boxPub(r), "published on the try after");
+  assert.equal(r.heldBox()?.box, cert.box);
+  await r.ask("vault.lock", {});
+  assert.equal((await r.ask("vault.open", { item: r.item })).plain.fields.value, "ghp_x");
+  r.core.close();
+});
+
+test("FB-164: the vault locked while the certificate the recovery words made is on its way: the recovery stale, the late answer keeps nothing here", async () => {
+  const r = await noCertYet();
+  const held: { go: (() => void) | null } = { go: null };
+  stationLater(r.host, (req) => {
+    if (req.method !== "PUT" || !req.url.includes("/vault/boxes")) return undefined;
+    const cert = JSON.parse(new TextDecoder().decode(req.body!)) as BoxCert;
+    return new Promise((res) => {
+      held.go = () => res(jsonResponse(200, { box: cert }));
+    });
+  });
+  const answer = r.ask("vault.recover", { words: r.words }).then(() => "", (e: { code?: string }) => e.code ?? "");
+  for (let i = 0; i < 20 && held.go === null; i++) await r.host.time.pass(50);
+  assert.ok(held.go !== null, "the certificate on its way");
+  await r.ask("vault.lock", {});
+  held.go!();
+  await r.host.time.pass(200);
+  assert.equal(await answer, "auth_stale");
+  assert.equal(r.heldBox(), undefined, "the late answer keeps nothing here");
+  r.core.close();
+});
+
+test("FB-164: a device the lock trusts with no box certificate yet is keyed into its person's vault by the recovery words, its certificate made and published only once they open it; wrong words make none, and with no vault of theirs it is still 请先开启", async () => {
+  const r = await rig();
+  r.putLock();
+  const { words, made: id } = await r.ask("vault.setup", {});
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_x" } } });
+  await r.ask("vault.lock", {});
+  // This device's certificate and box key gone (as a device let in whose own was never published): the vault keyed to
+  // a box key it no longer has.
+  const me = "ab".repeat(32);
+  const old = r.st.boxes.get(me)!.box;
+  r.st.boxes.delete(me);
+  const h = r.core.inner.data.record("vault", "ws") as { boxes: Record<string, BoxCert> };
+  const others = Object.fromEntries(Object.entries(h.boxes).filter(([d]) => d !== me));
+  r.core.inner.data.put("vault", "ws", { ...h, boxes: others } as never);
+  r.host.secure.delete(BOX_KEY);
+  r.host.storage.delete(BOX_PUB);
+  const seq = r.st.vaults.get(id)!.seq;
+  // Wrong words: no box key asked for or made, no certificate published, nothing written; never 请先开启.
+  const wrong = toWords(fill(3));
+  assert.notEqual(wrong, words);
+  assert.deepEqual(await r.ask("vault.recover", { words: wrong }), { recovered: 0, others: 0 });
+  assert.equal(r.host.secure.get(BOX_KEY), undefined, "no box key made");
+  assert.equal(r.host.storage.get(BOX_PUB), undefined);
+  assert.equal(r.st.boxes.get(me), undefined, "no certificate published");
+  assert.equal(r.st.vaults.get(id)!.seq, seq, "the vault not written");
+  // The right words: a box key made, its certificate published, this device keyed into the vault, the item opened.
+  assert.deepEqual(await r.ask("vault.recover", { words }), { recovered: 1, others: 0 });
+  const fresh = boxPub(r);
+  assert.ok(fresh !== null && fresh !== old, "a new box key");
+  const cert = r.st.boxes.get(me)!;
+  assert.ok(cert !== undefined && signedOk(cert, TAG.box), "its certificate published, signed");
+  assert.equal(cert.box, fresh);
+  const v = r.st.vaults.get(id)!;
+  assert.equal(v.seq, seq + 1);
+  assert.ok(v.keys.some((k) => k.cert.device === me && k.cert.box === fresh), "keyed to the new box key");
+  await r.ask("vault.lock", {});
+  assert.equal((await r.ask("vault.open", { item: put.id })).plain.fields.value, "ghp_x");
+  r.core.close();
+  // No vault of theirs and no certificate: nothing the words could open, so still 请先开启.
+  const none = await rig();
+  none.putLock();
+  await fails(none.ask("vault.recover", { words: toWords(fill(3)) }), "vault_not_set_up");
+  assert.equal(none.host.secure.get(BOX_KEY), undefined);
+  none.core.close();
+});
+
 for (const held of [["box"], ["signer"], ["box", "signer"]] as string[][]) {
 test(`restarted, this device's ${held.join(" and ")} key${held.length > 1 ? "s" : ""} not read yet: its vaults and cards say keyed as the run before read them, never 未获此库授权 for the moment`, async () => {
   const r = await rig();

@@ -270,6 +270,15 @@ test "streams-v1 client signature message and direct iroh paths" {
   check(hub_client_iroh_only_path("/admin/api/lock/person"), "lock stays on iroh")
   check(hub_client_iroh_only_path("/admin/api/drive/read?path=a"), "bulk remains on iroh")
   check(!hub_client_iroh_only_path("/admin/api/chats?shared=1"), "Hub carries chats")
+  for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks?x=1", "/vault/joins", "/admin/api/vault/joins/dismiss"] {
+    check(hub_client_iroh_only_path(path, method="PUT"), "a device-proved vault write stays on iroh: " + path)
+    check(hub_client_iroh_only_path(path, method="put"), "a lower-case write stays on iroh: " + path)
+    check(!hub_client_iroh_only_path(path, method="GET"), "Hub carries the vault read: " + path)
+    check(!hub_client_iroh_only_path(path, method="HEAD"), "Hub carries the vault head: " + path)
+    check(!hub_client_iroh_only_path(path), "no method named is no write: " + path)
+  }
+  check(!hub_client_iroh_only_path("/admin/api/vault/vaults", method="PUT"), "Hub carries vault versions")
+  check(!hub_client_iroh_only_path("/admin/api/vault/boxesx", method="PUT"), "no prefix match")
 
 }
 

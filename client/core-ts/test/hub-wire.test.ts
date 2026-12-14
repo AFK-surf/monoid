@@ -338,6 +338,18 @@ test("streams-v1 aborts live SSE on revocation and lock, and falls back on absen
   }))), "revocation and lock reset the actual stream");
 });
 
+test("device-proved vault writes go on P2P alone behind a Hub, their reads on the Hub", () => {
+  // (`head` puts each under `/admin/api`, as the client asks)
+  for (const path of ["/vault/boxes", "/vault/asks", "/vault/joins", "/vault/joins/dismiss", "/vault/boxes?x=1", "/vault/joins/dismiss?y=2"]) {
+    assert.ok(isClientHubIrohOnly(head(path, "PUT")), `PUT ${path}`);
+    assert.ok(!isClientHubIrohOnly(head(path, "GET")), `GET ${path}`);
+    assert.ok(!isClientHubIrohOnly(head(path, "HEAD")), `HEAD ${path}`);
+  }
+  assert.ok(!isClientHubIrohOnly(head("/vault/vaults", "PUT")));
+  assert.ok(!isClientHubIrohOnly(head("/vault/vaults", "GET")));
+  assert.ok(!isClientHubIrohOnly(head("/vault/boxesx", "PUT")));
+});
+
 test("an idle Hub event stream closes at the member credential expiry", (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date("2026-12-05T00:00:00Z") });
   const f = fixture(t);
