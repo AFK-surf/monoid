@@ -546,7 +546,7 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
         }
       }
     }
-    let _ = drain_and_emit(dev)
+    drain_wake_call(dev)
     return
   }
   if name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
