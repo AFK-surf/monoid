@@ -5880,6 +5880,203 @@ test("Hub model candidates follow the live route, bound accounts and permission 
   assert.equal(choices.value.hubModels, undefined);
 });
 
+test("Hub candidates offer a new connect's route its runtimes in order, and the chosen runtime's models", async () => {
+  const row = signal<J>({ connectId: "bot", kind: "feishu", revision: 2, autoStation: false, allowlist: ["a"], mode: "multi-session",
+    settings: { threads: true }, bind: { runtime: "claude", profiles: ["p1"] } });
+  const t = setup({ env: () => ({
+    hubConnectorsOf: () => ({ hubConnectorsAvailable: true, hubCanManage: true, rows: [row.get()] }),
+  }) });
+  t.set(workspace(), { id: "ws", role: "owner", stations: ["a", "b"].map((id) => ({ id, name: id, last_seen: null, version: null })) });
+  // (a runs Claude Code on p1 and Codex on p2, b Claude Code alone, on another account)
+  t.set(overview("ws/a"), { ...overviewOf([], [profile("p1", { models: ["opus"] }), profile("p2", { runtime: "codex", runtimes: ["codex"], models: ["sol"] })]), autoChats: { enabled: true, canEdit: true } });
+  t.set(overview("ws/b"), { ...overviewOf([], [profile("p3", { models: ["sonnet"] })]), autoChats: { enabled: true, canEdit: true } });
+  for (const id of ["a", "b"]) t.set(link("ws/" + id), { state: "online" });
+  const u = ui();
+  const ask = async (n: number, params: J) => {
+    t.subscribe(n, { topic: "connectCandidates", station: "hub", scope: "ws", ...params });
+    await t.read(u, n);
+    return u.value as J;
+  };
+  // (a new one following the allowlist: both stations; Codex on one alone, the first runtime chosen)
+  const auto = await ask(1, { id: "" });
+  assert.deepEqual(auto.hubRuntimes, [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex", partial: true }]);
+  assert.deepEqual(auto.hubModels.map((m: J) => [m.id, m.partial === true]).sort(), [["opus", true], ["sonnet", true]]);
+  // (routed to b alone, Codex asked: none there)
+  const only = await ask(2, { id: "", stations: "b", runtime: "codex" });
+  assert.deepEqual(only.hubRuntimes, [{ id: "claude", name: "Claude Code" }]);
+  assert.deepEqual(only.hubModels, []);
+  // (the connect's own: its route, its runtime kept to its accounts; another runtime not kept to them)
+  const own = await ask(3, { id: "bot" });
+  assert.deepEqual(own.hubModels.map((m: J) => m.id), ["opus"]);
+  const codex = await ask(4, { id: "bot", runtime: "codex" });
+  assert.deepEqual(codex.hubModels.map((m: J) => m.id), ["sol"]);
+  assert.ok(!JSON.stringify([auto, only, own, codex]).includes("p1"), "no account goes out");
+  // (its page: its runtime may change, and its ways of a session are said, a Feishu one's threads among them)
+  t.subscribe(5, { topic: "connect", station: "hub", scope: "ws", id: "bot" });
+  await t.read(u, 5);
+  const page = u.value as J;
+  assert.equal(page.runtimeChanges, true);
+  assert.deepEqual(page.changes.map((c: J) => [c.mode, c.threads === true, c.changed]), [
+    ["multi-session", false, true], ["multi-session", true, false], ["single-session", false, true], ["single-session", false, true],
+  ]);
+});
+
+test("a Hub connect's model control: its route's models, every runtime of each, no account, written through the Hub", async () => {
+  const row = signal<J>({ connectId: "bot", kind: "slack", revision: 2, autoStation: false, allowlist: ["a"], mode: "multi-session",
+    bind: { runtime: "claude", profiles: ["p1"], model: "opus" } });
+  const admin = signal(true);
+  let choose: Choose | undefined;
+  const t = setup({
+    env: () => ({ hubConnectorsOf: () => ({ hubConnectorsAvailable: true, hubCanManage: admin.get(), rows: [row.get()] }) }),
+    owners: ({ host, store, data, views }) => [(choose = new Choose({
+      store, data, now: () => host.nowMs(), agent: (s, k) => views.agent(s, k),
+      hubPickPool: (scope, id, route) => views.hubPickPool(scope, id, route),
+    }))],
+  });
+  t.set(workspace(), { id: "ws", role: "owner", stations: ["a", "b"].map((id) => ({ id, name: id, last_seen: null, version: null })) });
+  // (a: Opus on Claude Code by p1, Sol on Codex by p2; b: Sonnet and Opus on Claude Code by p3)
+  t.set(overview("ws/a"), { ...overviewOf([], [profile("p1", { models: ["opus"] }), profile("p2", { runtime: "codex", runtimes: ["codex"], models: ["sol"] })]), autoChats: { enabled: true, canEdit: true } });
+  t.set(overview("ws/b"), { ...overviewOf([], [profile("p3", { models: ["sonnet", "opus"] })]), autoChats: { enabled: true, canEdit: true } });
+  for (const id of ["a", "b"]) t.set(link("ws/" + id), { state: "online" });
+  const u = ui();
+  const ask = async (n: number, of: string) => {
+    t.subscribe(n, { topic: "pick", station: "ws/hub", of });
+    await t.read(u, n);
+    return u;
+  };
+  // (a new one on the allowlist: both stations' models, none of their accounts; Opus on one of them alone? no: on both)
+  const fresh = (await ask(1, "connect-new:auto")).value as J;
+  assert.deepEqual(fresh.options.map((o: J) => o.model).sort(), ["opus", "sol", "sonnet"]);
+  assert.deepEqual(fresh.accounts, []);
+  assert.ok(!JSON.stringify(fresh).includes("p1") && !JSON.stringify(fresh).includes("p3"), "no account goes out");
+  assert.equal((choose!.save("ws/hub", "connect-new:auto", { model: "sonnet", runtime: "claude" }) as J).done?.saved, true);
+  const sonnet = (await ask(2, "connect-new:auto")).value as J;
+  assert.equal(sonnet.value.model, "sonnet");
+  assert.equal(sonnet.partial, true, "Sonnet on b alone");
+  // (routed to b alone: Codex none there)
+  const onB = (await ask(3, "connect-new:b")).value as J;
+  assert.deepEqual(onB.options.map((o: J) => o.model).sort(), ["opus", "sonnet"]);
+  assert.equal(onB.partial, undefined);
+  // (its own: its route a alone, its own runtime kept to its account, another runtime not)
+  const own = (await ask(4, "connect:bot")).value as J;
+  assert.deepEqual(own.options.map((o: J) => o.model).sort(), ["opus", "sol"]);
+  assert.equal(own.value.model, "opus");
+  const codex = choose!.save("ws/hub", "connect:bot", { model: "sol", runtime: "codex" }) as J;
+  assert.deepEqual(codex.hub, { workspace: "ws", action: "upsert", id: "bot", revision: 2, config: { bind: { runtime: "codex", model: "sol" } } });
+  choose!.unsaved("ws/hub", "connect:bot");
+  // (a member: none of it)
+  admin.set(false);
+  t.subscribe(5, { topic: "pick", station: "ws/hub", of: "connect:bot" });
+  await t.read(u, 5);
+  assert.equal(u.error?.code, "http_404");
+});
+
+/// A workspace whose connect `bot` the Hub runs, its admin's model control of it at hand.
+function hubPickRig(rowAt: J) {
+  const row = signal<J>(rowAt);
+  let choose: Choose | undefined;
+  const t = setup({
+    env: () => ({ hubConnectorsOf: () => ({ hubConnectorsAvailable: true, hubCanManage: true, rows: [row.get()] }) }),
+    owners: ({ host, store, data, views }) => [(choose = new Choose({
+      store, data, now: () => host.nowMs(), agent: (s, k) => views.agent(s, k),
+      hubPickPool: (scope, id, route) => views.hubPickPool(scope, id, route),
+    }))],
+  });
+  t.set(workspace(), { id: "ws", role: "owner", stations: ["a", "b"].map((id) => ({ id, name: id, last_seen: null, version: null })) });
+  for (const id of ["a", "b"]) t.set(link("ws/" + id), { state: "online" });
+  return { t, row, choose: () => choose! };
+}
+
+test("a Hub connect's control is the workspace's: its stars, never another station's lent models, no safe mode's block", async () => {
+  const { t, choose } = hubPickRig({ connectId: "bot", kind: "slack", revision: 1, autoStation: true, bind: { runtime: "claude" } });
+  t.set(overview("ws/a"), { ...overviewOf([], [profile("p1", { models: ["opus"] })]), autoChats: { enabled: true, canEdit: true } });
+  t.set(overview("ws/b"), { ...overviewOf([], [profile("p3", { models: ["sonnet"] })]), autoChats: { enabled: false, canEdit: true }, sharing: true });
+  const u = ui();
+  t.subscribe(1, { topic: "pick", station: "ws/hub", of: "connect-new:auto#h1" });
+  await t.read(u, 1);
+  const v = u.value as J;
+  assert.deepEqual(v.options.map((o: J) => o.model), ["opus"], "its route's alone, b's not lent");
+  assert.equal(v.otherStations, undefined);
+  assert.equal(v.safeModeBlock, undefined);
+  assert.deepEqual(v.contexts, []);
+  choose().like("ws/hub", "opus", true);
+  assert.ok(Object.keys(t.data.record("choice", "ws:ws:liked") as J).includes("opus"), "starred in the workspace's own");
+});
+
+test("a Hub connect's control: told as the Hub's list moves, a save read at a revision moved past refused, its own write kept", async () => {
+  const { t, row, choose } = hubPickRig({ connectId: "bot", kind: "slack", revision: 2, autoStation: true, bind: { runtime: "claude", model: "opus" } });
+  t.set(overview("ws/a"), { ...overviewOf([], [profile("p1", { models: ["opus", "sonnet"] })]), autoChats: { enabled: true, canEdit: true } });
+  const u = ui();
+  t.subscribe(1, { topic: "pick", station: "ws/hub", of: "connect:bot" });
+  await t.read(u, 1);
+  assert.equal(u.value.value.model, "opus");
+  choose().set("ws/hub", "connect:bot", { open: true });
+  await t.read(u, 1);
+  // (another admin's write: told, and a save of the panel read before it refused)
+  row.set({ ...row.get(), revision: 3, bind: { runtime: "claude", model: "sonnet" } });
+  await t.read(u, 1);
+  assert.equal(u.value.value.model, "sonnet", "told as it moved");
+  assert.throws(() => choose().save("ws/hub", "connect:bot", { model: "opus", runtime: "claude" }), (e: J) => e.code === "hub_connector_changed");
+  // (opened again: saved at its revision now, and again before its own write is read back)
+  choose().set("ws/hub", "connect:bot", { open: true });
+  await t.read(u, 1);
+  const first = choose().save("ws/hub", "connect:bot", { model: "opus", runtime: "claude" }) as J;
+  assert.equal(first.hub.revision, 3);
+  choose().settled("ws/hub", "connect:bot", 4);
+  row.set({ ...row.get(), revision: 4, bind: { runtime: "claude", model: "opus" } });
+  await t.read(u, 1);
+  assert.equal(u.value.value.model, "opus", "its own write read back");
+  const again = choose().save("ws/hub", "connect:bot", { model: "sonnet", runtime: "claude" }) as J;
+  assert.equal(again.hub.revision, 4);
+});
+
+for (const listFirst of [false, true]) {
+  test(`a Hub connect's control: its own write answered at a revision the list skipped past is never taken as read (${listFirst ? "list first" : "answer first"})`, async () => {
+    const { t, row, choose } = hubPickRig({ connectId: "bot", kind: "slack", revision: 3, autoStation: true, bind: { runtime: "claude", model: "opus" } });
+    t.set(overview("ws/a"), { ...overviewOf([], [profile("p1", { models: ["opus", "sonnet"] })]), autoChats: { enabled: true, canEdit: true } });
+    const u = ui();
+    t.subscribe(1, { topic: "pick", station: "ws/hub", of: "connect:bot" });
+    await t.read(u, 1);
+    choose().set("ws/hub", "connect:bot", { open: true });
+    await t.read(u, 1);
+    const sent = choose().save("ws/hub", "connect:bot", { model: "sonnet", runtime: "claude" }) as J;
+    assert.equal(sent.hub.revision, 3);
+    // (its write made v4; another's made v5 before the list was read again)
+    const jump = async () => {
+      row.set({ ...row.get(), revision: 5, bind: { runtime: "claude", model: "opus" } });
+      await t.read(u, 1);
+    };
+    if (listFirst) await jump();
+    choose().settled("ws/hub", "connect:bot", 4);
+    if (!listFirst) await jump();
+    assert.throws(() => choose().save("ws/hub", "connect:bot", { model: "sonnet", runtime: "claude" }), (e: J) => e.code === "hub_connector_changed");
+  });
+}
+
+test("a Hub connect bound to an ACP model: a runtime's model of the same name keeps its own id", async () => {
+  const { t, choose } = hubPickRig({ connectId: "bot", kind: "slack", revision: 1, autoStation: true, bind: { runtime: "acp", model: "one/foo" } });
+  t.set(overview("ws/a"), { ...overviewOf([], [profile("x", { runtime: "acp", runtimes: ["acp"], models: ["one/foo"] })]), autoChats: { enabled: true, canEdit: true } });
+  t.set(overview("ws/b"), { ...overviewOf([], [profile("y", { models: ["foo"] })]), autoChats: { enabled: true, canEdit: true } });
+  const pool = t.views.hubPickPool("ws", "bot")!;
+  assert.deepEqual(pool.options.map((o: J) => o.model).sort(), ["foo", "one/foo"]);
+  const u = ui();
+  t.subscribe(1, { topic: "pick", station: "ws/hub", of: "connect:bot" });
+  await t.read(u, 1);
+  const saved = choose().save("ws/hub", "connect:bot", { model: "foo", runtime: "claude" }) as J;
+  assert.equal(saved.hub.config.bind.model, "foo");
+  assert.equal(saved.hub.config.bind.runtime, "claude");
+});
+
+test("a Hub connect's control: two agents' ACP models of one name are two, each its own station's", async () => {
+  const { t } = hubPickRig({ connectId: "bot", kind: "slack", revision: 1, autoStation: true, bind: { runtime: "acp" } });
+  const acp = (model: string): J => profile("x", { runtime: "acp", runtimes: ["acp"], models: [model] });
+  t.set(overview("ws/a"), { ...overviewOf([], [acp("one/foo")]), autoChats: { enabled: true, canEdit: true } });
+  t.set(overview("ws/b"), { ...overviewOf([], [acp("two/foo")]), autoChats: { enabled: true, canEdit: true } });
+  const pool = t.views.hubPickPool("ws", "", "auto")!;
+  assert.deepEqual(pool.options.map((o: J) => o.model).sort(), ["one/foo", "two/foo"]);
+  assert.ok(pool.options.every((o: J) => o.stationsOn.acp === 1 && o.targets === 2), "each on one of two");
+});
+
 test("stationPart checks the current roster, authorization and pending edits on every read", async () => {
   const t = setup({ all: true });
   const part: Topic = { topic: "stationPart", scope: "ws", station: "ws/a", part: "profiles" };

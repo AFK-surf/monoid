@@ -218,7 +218,11 @@ export class HubConnectors {
           config = mergeHubConnectSettings(config, previous);
         }
         return hub("connect.upsert", { connectId, config, expectedRev: op.revision }).pipe(
-          Effect.map(() => ({ id: connectId })), Effect.ensuring(refresh),
+          // (the revision it made, where the Hub says it)
+          Effect.map((reply) => {
+            const made = get(reply, "revision");
+            return typeof made === "number" && made > 0 ? { id: connectId, revision: made } : { id: connectId };
+          }), Effect.ensuring(refresh),
         );
       }
       if (op.action === "delete") {
@@ -285,6 +289,6 @@ export function hubConnectShown(row: Summary): Summary {
     sessions: 0,
   });
   if (!haveRuntime) Object.assign(shown, { runtimeText: "", runText: "" });
-  if (row.mode === undefined) Object.assign(shown, { modeText: "", modeShort: "" });
+  if (row.mode === undefined) Object.assign(shown, { modeText: "", modeShort: "", modeLabel: "", modeSentence: "" });
   return shown;
 }

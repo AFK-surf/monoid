@@ -41,6 +41,13 @@ struct ChooseState {
   hand_was : Map[String, base_codec::Json]
   hand_was_none : Map[String, Bool]
   saving : Map[String, Int]
+  /// A Hub connect's control (`<ws>/hub`, `connect:<id>`): the revision of the connect what it shows was read at (as
+  /// its panel opened, or first shown), a save of it refused once the connect moved past it; the revision a save of its
+  /// own was sent at, till the Hub answers it; and the revision the Hub answered it made, till the list is read at it or
+  /// past it (choose.ts `#hubRev`, `#hubSent`, `#hubSaved`).
+  hub_rev : Map[String, Int64]
+  hub_sent : Map[String, Int64]
+  hub_saved : Map[String, Int64]
   next : Map[String, ChooseNext]
   auto_recent : Map[String, String]
   auto_shown : Map[String, String]
@@ -143,6 +150,9 @@ fn ChooseState::new() -> ChooseState {
     hand_was: Map::new(),
     hand_was_none: Map::new(),
     saving: Map::new(),
+    hub_rev: Map::new(),
+    hub_sent: Map::new(),
+    hub_saved: Map::new(),
     next: Map::new(),
     auto_recent: Map::new(),
     auto_shown: Map::new(),
@@ -182,6 +192,9 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.pending_me_unpersisted.clear()
   self.drafts.clear()
   self.other_stations.clear()
+  self.hub_rev.clear()
+  self.hub_sent.clear()
+  self.hub_saved.clear()
   self.lent.clear()
   self.lent_keys.clear()
   self.adding.clear()
@@ -241,6 +254,9 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.hand_was, pick_of), fn(k : String) -> Unit { self.hand_was.remove(k) })
   maps_drop(choose_keys_where(self.hand_was_none, pick_of), fn(k : String) -> Unit { self.hand_was_none.remove(k) })
   maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
+  maps_drop(choose_keys_where(self.hub_rev, pick_of), fn(k : String) -> Unit { self.hub_rev.remove(k) })
+  maps_drop(choose_keys_where(self.hub_sent, pick_of), fn(k : String) -> Unit { self.hub_sent.remove(k) })
+  maps_drop(choose_keys_where(self.hub_saved, pick_of), fn(k : String) -> Unit { self.hub_saved.remove(k) })
   maps_drop(choose_keys_where(self.lent, pick_of), fn(k : String) -> Unit { self.lent.remove(k) })
   let left : Array[String] = []
   for i in 0..<self.lent_keys.length() {
