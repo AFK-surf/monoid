@@ -147,7 +147,7 @@ for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", 
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
   "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
   "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminRotateHubWakeToken",
-  "adminOverview", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
+  "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
 FAMILIES.hubKeys = "me";
 FAMILIES.hubWakeTarget = "stations";
 FAMILIES.hubTokenContextForUser = "me";

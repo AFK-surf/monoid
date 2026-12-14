@@ -23,7 +23,7 @@ import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
+import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
 import { DirectoryAdmin } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
@@ -703,6 +703,10 @@ export class Directory extends DurableObject<Env> {
   adminOverview(fixes?: { number: number; version: number; parts: string[] }[]): AdminOverview {
     if (fixes) this.#feedback.markFixed(fixes);
     return this.#pages.adminOverview();
+  }
+
+  adminLocks(): AdminLocksInventory {
+    return this.#admin.adminLocks();
   }
 
   adminUsersPage(ask: PageAsk): PageOf<"users", AdminUser> & { pending: AdminPending[] } {

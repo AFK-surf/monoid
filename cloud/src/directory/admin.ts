@@ -2,13 +2,19 @@ import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
+import { workspaceLatestSeen } from "./schema";
 import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps } from "./types";
 
 const ADMIN_KEYS_MAX = 50;
+/** How many moved workspaces adminLocks lists. */
+const MOVED_LISTED = 200;
+/** Each existing workspace's kept chain's last entry (`l`) with the workspace (`w`): a FROM clause, then WHERE. */
+const LOCK_HEADS = `FROM (SELECT workspace, MAX(seq) AS seq FROM lock_entries GROUP BY workspace) h
+  JOIN lock_entries l ON l.workspace = h.workspace AND l.seq = h.seq JOIN workspaces w ON w.id = h.workspace WHERE 1`;
 /** How often the cron's minute keeps what this object counted (keepCounts), in seconds: the console's read keeps it at once. */
 const KEEP_COUNTS_INTERVAL = 600;
 
@@ -481,6 +487,39 @@ export class DirectoryAdmin {
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
     }));
+  }
+
+  /**
+   * How many workspaces' kept lock chains end in `moved`, in `disable` or in anything else (linear), and the moved ones
+   * themselves (at most MOVED_LISTED): what deciding how moved chains retire needs. Each chain's head read by its
+   * primary key, two aggregates of SQLite's; nothing of a lock's body, nor any member's email, is read out.
+   */
+  adminLocks(): AdminLocksInventory {
+    const now = nowSeconds();
+    workspaceLatestSeen(this.#db);
+    const since = Math.max(0, now - 7 * 86_400);
+    const c = this.#db.one(`SELECT COALESCE(SUM(kind = 'moved'), 0) AS moved, COALESCE(SUM(kind = 'disable'), 0) AS disabled,
+      COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable'), 0) AS linear,
+      COALESCE(SUM(kind = 'moved' AND active), 0) AS active_moved, COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable' AND active), 0) AS active_linear
+      FROM (SELECT json_extract(l.entry, '$.kind') AS kind, (w.latest_seen > ?) AS active ${LOCK_HEADS})`, since)!;
+    const moved = this.#db.rows(`SELECT w.id, w.name, w.latest_seen, json_extract(l.entry, '$.at') AS moved_at,
+      (SELECT COUNT(*) FROM members m WHERE m.workspace = w.id) AS members,
+      (SELECT COUNT(*) FROM station_members sm WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)) AS stations
+      ${LOCK_HEADS} AND json_extract(l.entry, '$.kind') = 'moved'
+      ORDER BY w.latest_seen DESC, moved_at DESC, w.id ASC LIMIT ${MOVED_LISTED}`);
+    return {
+      now,
+      linear: c.linear as number, moved: c.moved as number, disabled: c.disabled as number,
+      active7d_linear: c.active_linear as number, active7d_moved: c.active_moved as number,
+      moved_workspaces: moved.map((r) => {
+        const seen = (r.latest_seen as number | null) ?? 0;
+        const at = r.moved_at;
+        return {
+          id: r.id as string, name: r.name as string, active7d: seen > since, latest_seen: seen > 0 ? seen : null,
+          members: r.members as number, stations: r.stations as number, moved_at: typeof at === "number" ? at : null,
+        };
+      }),
+    };
   }
 
   /**

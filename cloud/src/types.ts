@@ -235,6 +235,32 @@ export interface AdminWorkspace {
   hub_enabled?: boolean;
   l4es?: WorkspaceL4es;
 }
+/** A workspace whose kept lock chain ended in `moved` (`GET /v1/admin/locks`): no member, email or lock body said. */
+export type AdminMovedWorkspace = {
+  id: string;
+  name: string;
+  /** A machine of it seen within the last seven days (its `latest_seen`). */
+  active7d: boolean;
+  /** When a machine of it was last seen, null none ever. */
+  latest_seen: number | null;
+  members: number;
+  /** Its machines: whole stations and rigs. */
+  stations: number;
+  /** The `moved` entry's own `at`, as its signer wrote it. */
+  moved_at: number | null;
+};
+/** How many workspaces' kept locks end in each way (`GET /v1/admin/locks`), deleted workspaces left out. */
+export type AdminLocksInventory = {
+  now: number;
+  /** Last entry neither `moved` nor `disable`: the lock on, coordinated linearly. */
+  linear: number;
+  moved: number;
+  disabled: number;
+  active7d_linear: number;
+  active7d_moved: number;
+  /** Up to 200 moved workspaces, most recently active first (latest_seen DESC, moved_at DESC, id ASC). */
+  moved_workspaces: AdminMovedWorkspace[];
+};
 /** What a bug report is about (feedback.ts). */
 export type FeedbackArea = "station" | "web" | "android" | "desktop" | "slack" | "cloud" | "unknown";
 export type FeedbackStatus = "new" | "triaged" | "fixed" | "wontfix";
