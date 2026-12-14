@@ -837,7 +837,8 @@ function rowIsPriority(row: J, raw?: J): boolean {
   if (get(row, "pinned") === true || get(row, "unsent") === true) return true;
   const st = get(row, "state");
   if (st === "run" || st === "block" || st === "failed") return true;
-  return rowGroupFlags(row, raw).asking;
+  const f = rowGroupFlags(row, raw);
+  return f.asking || f.unread;
 }
 
 function addRowToGroupTotals(totals: Map<string, GroupCounts>, row: J, raw?: J): void {
@@ -953,6 +954,7 @@ type GroupPaging = {
   collapsed: (key: string) => boolean;
   rows: (key: string) => number;
   open: { station: string; thread: number | null; session: string | null } | null;
+  expandAll: boolean;
 };
 
 /// The keys of a list's project groups in the order they are shown: the unclassified first (where a new chat lands),
@@ -1022,7 +1024,7 @@ function projectGroupsPaged(days: readonly J[], totals: ReadonlyMap<string, Grou
       groups.push(pagedEntries(made ?? headerOnly(key, totals), kept < 0 ? [] : [ordered[kept]!]));
       continue;
     }
-    const cap = Math.min(count, Math.max(active, paging.rows(key)));
+    const cap = paging.expandAll ? count : Math.min(count, Math.max(active, paging.rows(key)));
     if (stopped) {
       more += cap;
       continue;
@@ -4761,7 +4763,7 @@ export class Views implements Owner {
         const thread = key.startsWith("thread:") && /^\d+$/.test(key.slice(7)) ? Number(key.slice(7)) : null;
         if (known.some((s) => s.address === station)) open = { station, thread, session: thread === null ? key : null };
       }
-      paging = { collapsed, rows: (k) => groupRows?.get(k) ?? GROUP_PREVIEW_ROWS, open };
+      paging = { collapsed, rows: (k) => groupRows?.get(k) ?? GROUP_PREVIEW_ROWS, open, expandAll: mine === true || filter.unread === true };
     }
     const win = this.#window(known, mine, watching, visibility, first, watching ? new Map() : new Map(known.map((s) => [s.address, keyOf(s)])), filter, paging);
     // (what the window shows of each station, and which stations' rows run: those overlaid and asked here added below)
@@ -5191,8 +5193,9 @@ export class Views implements Owner {
     let shown: ChatFound[];
     if (paging === undefined) shown = read(projectMode, filter.project, first);
     else {
-      // Dynamic active-first grouped paging: fetch priority rows via `windowGroups*Active` and ONLY fetch stopped rows
-      // via `windowGroups*` (with LIMIT take; pigeonhole guarantees >= needStopped stopped rows) when expanded past active.
+      // Dynamic active-first grouped paging: whole-group fast path (`take >= chatCount`) fetches the group in one
+      // `windowGroups*` pass; partial truncation fetches priority rows (pinned / non-stopped / asking / viewer unread)
+      // in one `windowGroups*Active` pass and only fetches stopped rows when expanded past active (`needStopped > 0`).
       const activeBuckets = new Map<number, string[]>();
       const stoppedBuckets = new Map<number, string[]>();
       const takeActiveOf = new Map<string, number>();
@@ -5201,16 +5204,21 @@ export class Views implements Owner {
       for (const key of groupOrderOf([...groupTotals].filter(([, c]) => c.chatCount > 0).map(([k]) => k), (names) => this.#core.host.collate?.(names) ?? null)) {
         if (paging.collapsed(key)) continue;
         const tot = groupTotals.get(key)!;
-        const cap = Math.min(tot.chatCount, Math.max(tot.activeCount, paging.rows(key)));
+        const cap = paging.expandAll ? tot.chatCount : Math.min(tot.chatCount, Math.max(tot.activeCount, paging.rows(key)));
         if (cap <= 0) continue;
         const take = Math.min(cap, rem);
         if (take > 0) {
-          const takeActive = Math.min(take, tot.activeCount);
-          const needStopped = take - takeActive;
-          if (takeActive > 0) activeBuckets.set(takeActive, [...(activeBuckets.get(takeActive) ?? []), key]);
-          if (needStopped > 0) stoppedBuckets.set(take, [...(stoppedBuckets.get(take) ?? []), key]);
-          takeActiveOf.set(key, takeActive);
-          takeTotalOf.set(key, take);
+          if (take >= tot.chatCount) {
+            stoppedBuckets.set(take, [...(stoppedBuckets.get(take) ?? []), key]);
+            takeTotalOf.set(key, take);
+          } else {
+            const takeActive = Math.min(take, tot.activeCount);
+            const needStopped = take - takeActive;
+            if (takeActive > 0) activeBuckets.set(takeActive, [...(activeBuckets.get(takeActive) ?? []), key]);
+            if (needStopped > 0) stoppedBuckets.set(take, [...(stoppedBuckets.get(take) ?? []), key]);
+            takeActiveOf.set(key, takeActive);
+            takeTotalOf.set(key, take);
+          }
           rem -= take;
         }
         if (take < cap) break;

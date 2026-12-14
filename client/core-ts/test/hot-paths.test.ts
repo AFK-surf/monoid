@@ -1093,14 +1093,17 @@ test("chats_mine_isolation_group_latest_streaming_and_quiet_settle_skip_redundan
   t.set(rows("ws/a"), baseA);
   t.set(rows("ws/b"), baseB);
   const MINE = { topic: "chats", scope: "ws", mine: true, groupBy: "project" as const };
+  const MINE_FLAT = { topic: "chats", scope: "ws", mine: true };
   t.window(MINE, 30);
   t.subscribe(2, MINE);
-  await t.read(u, 1);
+  t.window(MINE_FLAT, 30);
+  t.subscribe(3, MINE_FLAT);
+  await t.read(u, 2);
 
   const runs = statements(t, ids.map((id) => `ws/${id}`));
   runs.clear();
 
-  // 1) Updating a non-mine chat must run ZERO SQL for a mine=true grouped list.
+  // 1) Updating a non-mine chat must run ZERO SQL for mine=true lists (grouped & flat).
   const listedBefore = work.listed;
   const nonMineEdit = [...baseA];
   nonMineEdit[12] = { ...nonMineEdit[12], lastActiveAt: Math.trunc(now + 2000), title: "teammate update" };
@@ -1111,8 +1114,9 @@ test("chats_mine_isolation_group_latest_streaming_and_quiet_settle_skip_redundan
   assert.equal(countOf("$chat-group-summary"), 0, "non-mine edit must not re-run groupSummary");
   assert.equal(countOf("$chat-group-latest"), 0, "non-mine edit must not re-run groupLatest");
   assert.equal(countOf("$chat-counts"), 0, "non-mine edit must not re-run counts");
+  assert.equal(countOf("$chat-window"), 0, "non-mine edit must not re-run chat windows");
 
-  // 2) Streaming lastActiveAt tick on a mine=true chat must run ZERO groupSummary SQL (only groupLatest) and update latestActiveAt.
+  // 2) Streaming lastActiveAt tick on a mine=true chat must run ZERO groupSummary/groupLatest/flat-window SQL.
   let listRevReads = 0;
   const db = t.data.of("ws/a") as J;
   const origAll = db.sql.all.bind(db.sql);
@@ -1123,10 +1127,11 @@ test("chats_mine_isolation_group_latest_streaming_and_quiet_settle_skip_redundan
   try {
     const nextAt = Math.trunc(now + 90_000);
     t.data.putChat("ws/a", { ...baseA[0], lastActiveAt: nextAt });
-    await t.read(u, 1);
+    await t.read(u, 2);
     assert.equal(countOf("$chat-group-summary"), 0, "streaming lastActiveAt tick must run 0 groupSummary SQL");
     assert.equal(countOf("$chat-group-latest"), 0, "streaming monotonic lastActiveAt tick updates groupLatest in RAM with 0 SQL");
-    assert.equal(countOf("$chat-window"), 0, "streaming monotonic lastActiveAt tick updates window in RAM with 0 SQL");
+    assert.equal(countOf("$chat-window") - countOf("$chat-window-groups"), 0, "streaming monotonic lastActiveAt tick updates flat window in RAM with 0 SQL");
+    assert.ok(countOf("$chat-window-groups") <= 1, "expanded mine=true grouped list runs at most 1 windowGroups SQL");
     assert.equal(listRevReads, 0, "quiet local.settle must run 0 SELECT rev FROM list queries");
     const v = value(t, MINE);
     const alpha = v.groups.find((g: J) => g.key === "project:alpha");

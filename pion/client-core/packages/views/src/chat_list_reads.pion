@@ -707,6 +707,8 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
     let gkey_of = fn(r : ListCountRow) -> String {
       match r.project { Some(p) if p.length() > 0 => "project:" + p; _ => "unclassified" }
     }
+    let expand_all = q.mine || f.unread
+    let group_expanded = fn(gk : String) -> Bool { expand_all || list.expanded_groups.contains(gk) }
     let mut keep_body = false
     let mut keep_window = false
     if list.emitted_groups.length() > 0 && !list.has_pending && !list.has_changing {
@@ -718,7 +720,7 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
             if !list.emitted_groups.contains(ga) {
               keep_window = true
               keep_body = true
-            } else if !a.active && !b.active && !list.expanded_groups.contains(ga) && !matches_open(a) && !matches_open(b) {
+            } else if !a.active && !b.active && !group_expanded(ga) && !matches_open(a) && !matches_open(b) {
               // Stopped-to-stopped update in an emitted unexpanded non-openChat group cannot change visible rows,
               // but must still rebuild `list.body` when any group header aggregate (unread/alert/latest/etc.) moves.
               keep_window = true
@@ -727,10 +729,10 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
           }
         }
         (Some(a), None) => {
-          keep_window = !a.active && !list.expanded_groups.contains(gkey_of(a)) && !matches_open(a)
+          keep_window = !a.active && !group_expanded(gkey_of(a)) && !matches_open(a)
         }
         (None, Some(b)) => {
-          keep_window = !b.active && !list.expanded_groups.contains(gkey_of(b)) && !matches_open(b)
+          keep_window = !b.active && !group_expanded(gkey_of(b)) && !matches_open(b)
         }
         _ => ()
       }

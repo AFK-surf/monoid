@@ -7,8 +7,12 @@
 export const KNOWN_RUN = {
   "archive | stations | 3cf891224572cdc2 | calls": 15,
   "archive | stations | cbf769503e95152e | calls": 15,
+  "chats grouped | chats | 9a60ec23cfb52af3 | steps": 4027,
+  "chats grouped | chats | 9a60ec23cfb52af3 | stepsMax": 4027,
   "chats grouped | stations | 67fabeb8c86340ff | steps": 138,
   "chats grouped | stations | 67fabeb8c86340ff | stepsMax": 138,
+  "chats grouped | stations | 9a60ec23cfb52af3 | steps": 10164,
+  "chats grouped | stations | 9a60ec23cfb52af3 | stepsMax": 10164,
   "chats grouped | stations | c27b1b70758d45ad | steps": 137,
   "chats grouped | stations | c27b1b70758d45ad | stepsMax": 137,
   "chats grouped | stations | c8b32b2cb609ee07 | steps": 138,
@@ -153,6 +157,8 @@ export const WHY = {
     "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "9a60ec23cfb52af3":
+    "Grouped chat list counts aggregated from chat_counts per (station, project) bucket across all stations in the workspace: scales with workspace stations (3440 -> 10164 at 3x stations) and sparse bucket fill (3440 -> 4027 at 3x chats), previously masked when chats grouped output grew above G_EDGE at 3x. Mender: the database performance line.",
   "a011e9354ec6a5d1":
     "Per-station overview and kept profile row scan for fleet (`kept_stations_for_profiles`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "bbab11d12e271074":

@@ -195,7 +195,7 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
     sql::SqlResult::Err(_) => base_codec::Json::Null
   }
   let (collapsed, open) = chats_collapsed_of(prefs, ws)
-  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic)))
+  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread))
 }
 
 /// A workspace's `groupCollapsed` as written ("" none) and the chat open in it (`openChat`'s station and key).

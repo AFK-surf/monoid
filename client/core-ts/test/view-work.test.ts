@@ -48,9 +48,7 @@ const OVER_SHOWN: Over = {
   "agent": ["reads", "shared", "diffed", "copied", "fitted"],
   "line": ["diffed", "fitted"],
   "thing": ["reads", "shared", "equaled"],
-  // (dynamic priority-first has no 5-row cap on `unclassified`: `CARD_ROW=6` is outside `SHOWN=1` (26) and inside
-  // `SHOWN=3` (78), so a card turning it priority builds the newly visible row at `SHOWN=3`, 9 -> 11)
-  "card": ["reads", "shared", "equaled", "diffed", "built", "fitted"],
+  "card": ["reads", "shared", "equaled", "diffed", "fitted"],
   "archived": ["reads", "shared", "built", "fitted"],
   "renamed": ["reads", "shared", "diffed"],
   // (grown's shared joined as share came to take a source's own objects handed again by a lookup: 206 and 202 before, of

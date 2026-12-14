@@ -89,7 +89,7 @@ const OVER_SHOWN = {
 const OVER_HELD = {
   quota: ["rows", "bytes"],
   minute: ["rows", "bytes"],
-  renamed: ["rows", "bytes"],
+  renamed: ["rows"],
   file: ["rows", "bytes"],
   device: ["rows", "bytes"],
   approved: ["rows", "bytes"],

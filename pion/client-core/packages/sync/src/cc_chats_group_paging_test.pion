@@ -102,7 +102,7 @@ fn gp_default_chats() -> Array[base_codec::Json] {
   for i in 8..<20 {
     let t = next_th()
     let at = if i == 8 { now + 5000L } else { now - 20000L - i.to_int64() * 1000L }
-    chats.push(gp_chat("a" + i.to_string(), t, "alpha", at, mine=t % 2 == 1, unread=t % 3 == 1, tags=if t % 2 == 1 { ["bug"] } else { [] }))
+    chats.push(gp_chat("a" + i.to_string(), t, "alpha", at, mine=t % 2 == 1, unread=false, tags=if t % 2 == 1 { ["bug"] } else { [] }))
   }
   for i in 0..<2 {
     let t = next_th()
@@ -110,11 +110,11 @@ fn gp_default_chats() -> Array[base_codec::Json] {
   }
   for i in 2..<8 {
     let t = next_th()
-    chats.push(gp_chat("b" + i.to_string(), t, "beta", now - 100000L - i.to_int64() * 1000L, mine=t % 2 == 1, unread=t % 3 == 1, tags=if t % 2 == 1 { ["bug"] } else { [] }))
+    chats.push(gp_chat("b" + i.to_string(), t, "beta", now - 100000L - i.to_int64() * 1000L, mine=t % 2 == 1, unread=false, tags=if t % 2 == 1 { ["bug"] } else { [] }))
   }
   for i in 0..<7 {
     let t = next_th()
-    chats.push(gp_chat("g" + i.to_string(), t, "gamma", now - 200000L - i.to_int64() * 1000L, mine=t % 2 == 1, unread=t % 3 == 1, tags=if t % 2 == 1 { ["bug"] } else { [] }))
+    chats.push(gp_chat("g" + i.to_string(), t, "gamma", now - 200000L - i.to_int64() * 1000L, mine=t % 2 == 1, unread=false, tags=if t % 2 == 1 { ["bug"] } else { [] }))
   }
   chats
 }
@@ -349,20 +349,22 @@ test "chats.window validates group and groupRows" {
   gp_must(gp_code(gp_call(core, 3, "chats.window", "{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\",\"rows\":30,\"group\":\"project:a\",\"groupRows\":20}")) == "", "valid groupRows")
 }
 
-test "fallback groupSummary without chat_counts counts pinned-stopped rows in activeCount" {
+test "fallback groupSummary without chat_counts counts pinned-stopped and viewer-unread rows in activeCount" {
   let rt = effect::Runtime::new()
   let now = 1790000000000L
   let chats = [
     gp_chat("p-pin", 1, "alpha", now - 50000L, pinned=Some(now - 1000L)),
     gp_chat("p-r1", 2, "alpha", now - 10000L, running=true),
     gp_chat("p-r2", 3, "alpha", now - 20000L, running=true),
-    gp_chat("p-stop", 4, "alpha", now + 5000L),
+    gp_chat("p-um", 4, "alpha", now - 15000L, mine=true, unread=true),
+    gp_chat("p-uo", 5, "alpha", now - 5000L, mine=false, unread=true),
+    gp_chat("p-stop", 6, "alpha", now + 5000L),
   ]
   let core = gp_core_with(rt, FileStation::new(), chats)
   core.db.verified_tables.remove("chat_counts")
   let _ = gp_window(core, 1, "", 30)
   let (s, m) = gp_groups(core, 2, "")
-  gp_must(s == "project:alpha=p-pin,p-r1,p-r2" && m == 0, "fallback SQL keeps all 3 priority rows: got " + s + " more " + m.to_string())
+  gp_must(s == "project:alpha=p-pin,p-r1,p-um,p-r2" && m == 0, "fallback SQL keeps all 4 priority rows: got " + s + " more " + m.to_string())
 }
 
 test "tone=wait without decision card is treated as priority (Tier 1) above newer stopped rows" {
@@ -459,8 +461,134 @@ test "stopped chat unread or lastActiveAt update in emitted unexpanded group ref
     if ev.0.contains("\"id\":2") { pushed = pushed + ev.0 + "\n" }
   }
   gp_must(
-    pushed.contains("\"unreadCount\"],\"set\":1") && pushed.contains("\"latestActiveAt\"],\"set\":" + (now + 5000L).to_string()),
-    "live subscription must push updated unreadCount=1 and latestActiveAt=" + (now + 5000L).to_string() + ", got: " + pushed,
+    pushed.contains("\"unreadCount\"],\"set\":1") && pushed.contains("\"latestActiveAt\"],\"set\":" + (now + 5000L).to_string()) && pushed.contains("\"id\":\"h-stop\""),
+    "live subscription must push updated unreadCount=1, latestActiveAt=" + (now + 5000L).to_string() + ", and expand h-stop, got: " + pushed,
   )
   let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
+}
+
+test "mine=false expands viewer unread by default while keeping others' unread folded, and updates on read/unread toggle" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let mk = fn(u_mine_unread : Bool, s_mine_unread : Bool) -> Array[base_codec::Json] {
+    [
+      gp_chat("r1", 1, "alpha", now - 20000L, running=true, mine=true, unread=false),
+      gp_chat("u-mine", 2, "alpha", now - 10000L, mine=true, unread=u_mine_unread),
+      gp_chat("u-other", 3, "alpha", now - 5000L, mine=false, unread=true),
+      gp_chat("s-mine", 4, "alpha", now + 5000L, mine=true, unread=s_mine_unread),
+    ]
+  }
+  let core = gp_core_with(rt, FileStation::new(), mk(true, false))
+  let _ = gp_window(core, 1, "", 30)
+  let (s1, m1) = gp_groups(core, 2, "")
+  gp_must(s1 == "project:alpha=u-mine,r1" && m1 == 0, "viewer unread expanded, others' unread folded: got " + s1)
+
+  // Mark u-mine as read -> collapses out of default view
+  match core.station_events(DL_ST) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(gp_chat("u-mine", 2, "alpha", now - 10000L, mine=true, unread=false)) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let (s2, _) = gp_groups(core, 3, "")
+  gp_must(s2 == "project:alpha=r1", "marking u-mine read collapses it: got " + s2)
+
+  // Mark s-mine as unread -> expands immediately above older r1
+  match core.station_events(DL_ST) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(gp_chat("s-mine", 4, "alpha", now + 5000L, mine=true, unread=true)) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let (s3, _) = gp_groups(core, 4, "")
+  gp_must(s3 == "project:alpha=s-mine,r1", "marking s-mine unread expands it immediately: got " + s3)
+}
+
+test "mine=true expands all uncollapsed groups by default with 3-tier order, respects collapse, window truncation, and live stopped updates" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let base = [
+    gp_chat("a-pin", 1, "alpha", now - 50000L, pinned=Some(now - 1000L), mine=true, unread=false),
+    gp_chat("a-run", 2, "alpha", now - 20000L, running=true, mine=true, unread=false),
+    gp_chat("a-unread", 3, "alpha", now - 15000L, mine=true, unread=true),
+    gp_chat("a-stop-new", 4, "alpha", now + 5000L, mine=true, unread=false),
+    gp_chat("a-stop-old", 5, "alpha", now - 30000L, mine=true, unread=false),
+    gp_chat("a-other", 6, "alpha", now + 9000L, mine=false, unread=true),
+    gp_chat("b-stop1", 7, "beta", now - 10000L, mine=true, unread=false),
+    gp_chat("b-stop2", 8, "beta", now - 20000L, mine=true, unread=false),
+  ]
+  let core = gp_core_with(rt, FileStation::new(), base)
+  // Window truncation: first=4 takes 4 of alpha, more = 1 + 2 = 3
+  let _ = gp_window(core, 1, ",\"mine\":true", 4)
+  let (s1, m1) = gp_groups(core, 2, ",\"mine\":true")
+  gp_must(s1 == "project:alpha=a-pin,a-unread,a-run,a-stop-new" && m1 == 3, "mine=true first=4: got " + s1 + " more " + m1.to_string())
+
+  // Growing window expands all uncollapsed groups including 0-active beta
+  let _ = gp_window(core, 3, ",\"mine\":true", 30)
+  let (s2, m2) = gp_groups(core, 4, ",\"mine\":true")
+  gp_must(s2 == "project:alpha=a-pin,a-unread,a-run,a-stop-new,a-stop-old project:beta=b-stop1,b-stop2" && m2 == 0, "mine=true full: got " + s2 + " more " + m2.to_string())
+
+  // Collapsing alpha zeroes its quota and keeps only openChat
+  let _ = gp_call(core, 5, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"project:alpha\\\"]}\"}}")
+  let _ = gp_call(core, 6, "client.focus", "{\"visible\":true,\"chat\":{\"station\":\"" + DL_ST + "\",\"session\":\"a-stop-old\"}}")
+  let (s3, m3) = gp_groups(core, 7, ",\"mine\":true")
+  gp_must(s3 == "project:alpha=a-stop-old project:beta=b-stop1,b-stop2" && m3 == 0, "mine=true collapsed alpha: got " + s3 + " more " + m3.to_string())
+
+  // Uncollapse and keep a live subscription while adding a new stopped row to beta -> row_told must NOT skip window refresh!
+  let _ = gp_call(core, 8, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"\"}}")
+  let _ = core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"mine\":true,\"groupBy\":\"project\"}}")
+  let _ = core.drain_pending_wire_events()
+  let _ = core.drain_frame()
+  match core.station_events(DL_ST) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(gp_chat("b-stop3", 9, "beta", now - 5000L, mine=true, unread=false)) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let mut pushed = ""
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":9") { pushed = pushed + ev.0 + "\n" }
+  }
+  gp_must(pushed.contains("\"id\":\"b-stop3\""), "live mine=true subscription must refresh on new stopped row, got: " + pushed)
+  let _ = core.handle_wire("{\"id\":9,\"unsubscribe\":true}")
+  let (s4, _) = gp_groups(core, 10, ",\"mine\":true")
+  gp_must(s4.contains("project:beta=b-stop3,b-stop1,b-stop2"), "beta includes b-stop3: got " + s4)
+}
+
+test "unread=true expands all matching unread rows (including mine=false) and respects groupCollapsed" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let chats = [
+    gp_chat("u-mine", 1, "alpha", now - 10000L, mine=true, unread=true),
+    gp_chat("u-other", 2, "alpha", now - 5000L, mine=false, unread=true),
+    gp_chat("r-mine", 3, "alpha", now + 1000L, mine=true, unread=false),
+    gp_chat("b-other", 4, "beta", now - 10000L, mine=false, unread=true),
+  ]
+  let core = gp_core_with(rt, FileStation::new(), chats)
+  let _ = gp_window(core, 1, ",\"unread\":true", 30)
+  let (s1, m1) = gp_groups(core, 2, ",\"unread\":true")
+  gp_must(s1 == "project:alpha=u-mine,u-other project:beta=b-other" && m1 == 0, "unread=true expands all: got " + s1 + " more " + m1.to_string())
+
+  let _ = gp_call(core, 3, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"project:alpha\\\"]}\"}}")
+  let (s2, m2) = gp_groups(core, 4, ",\"unread\":true")
+  gp_must(s2 == "project:alpha= project:beta=b-other" && m2 == 0, "unread=true collapsed alpha: got " + s2 + " more " + m2.to_string())
+}
+
+test "mixed active + viewer-unread partial truncation selects exact top-K (with and without tag filter)" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let chats = [
+    gp_chat("r1", 1, "alpha", now - 10000L, running=true, mine=true, unread=false, tags=["bug"]),
+    gp_chat("r2", 2, "alpha", now - 30000L, running=true, mine=true, unread=false, tags=["bug"]),
+    gp_chat("u1", 3, "alpha", now - 5000L, mine=true, unread=true, tags=["bug"]),
+    gp_chat("u2", 4, "alpha", now - 20000L, mine=true, unread=true, tags=["bug"]),
+    gp_chat("s1", 5, "alpha", now + 5000L, mine=true, unread=false, tags=["bug"]),
+    gp_chat("s2", 6, "alpha", now - 40000L, mine=true, unread=false, tags=["bug"]),
+  ]
+  let core = gp_core_with(rt, FileStation::new(), chats)
+  let _ = gp_window(core, 1, "", 3)
+  let (s1, m1) = gp_groups(core, 2, "")
+  gp_must(s1 == "project:alpha=u1,r1,u2" && m1 == 1, "mixed top-3: got " + s1 + " more " + m1.to_string())
+
+  let _ = gp_window(core, 3, ",\"tag\":\"bug\"", 3)
+  let (s2, m2) = gp_groups(core, 4, ",\"tag\":\"bug\"")
+  gp_must(s2 == "project:alpha=u1,r1,u2" && m2 == 1, "mixed tag top-3: got " + s2 + " more " + m2.to_string())
 }

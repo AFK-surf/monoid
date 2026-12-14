@@ -43,7 +43,15 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatLetters | stations | 5306d5b9a61ceec4 | calls": 14,
   "chatThings q | stations | 5306d5b9a61ceec4 | calls": 14,
   "chatThings | stations | 5306d5b9a61ceec4 | calls": 14,
+  "chats grouped again | chats | 4d4da046fdd7b979 | steps": 2825,
+  "chats grouped again | chats | 4d4da046fdd7b979 | stepsMax": 2825,
+  "chats grouped again | stations | 4d4da046fdd7b979 | steps": 6992,
+  "chats grouped again | stations | 4d4da046fdd7b979 | stepsMax": 6992,
   "chats grouped again | stations | 7a38cfa86c5761eb | calls": 15,
+  "chats grouped | chats | 4d4da046fdd7b979 | steps": 2825,
+  "chats grouped | chats | 4d4da046fdd7b979 | stepsMax": 2825,
+  "chats grouped | stations | 4d4da046fdd7b979 | steps": 6992,
+  "chats grouped | stations | 4d4da046fdd7b979 | stepsMax": 6992,
   "chats grouped | stations | 76e1f09bac7a53fb | calls": 15,
   "chats grouped | stations | 7a38cfa86c5761eb | calls": 15,
   "chats mine | stations | * | perOutCalls": 49,
@@ -514,6 +522,8 @@ export const WHY: Record<string, string> = {
     "Run once a station: a station's part (station_part.part), read again for each of the workspace's stations, so its runs grow with them. Ten times: chatSearch reads it once a station its hits name (views.ts `#hitsToRows`, `#wholeStationCtx`: 5 at one time the stations, 8 of fifty at ten, bounded by the hits' page); A core started anew reads it once, in the first cause that needs it, and that cause moves with the size: `message alone` at one time the chats or stations, `renamed alone` (views.ts's station part `Derived`) at ten." + " " + CACHE_TEN,
   "3df1c3b9f5a72a7e":
     "A station list's revision (list)." + " " + CACHE_TEN,
+  "4d4da046fdd7b979":
+    "Grouped chat list counts aggregated from chat_counts per (station, project) bucket across all stations in the workspace: scales with workspace stations (2378 -> 6992 at 3x stations) and sparse bucket fill (2378 -> 2825 at 3x chats), previously masked when chats grouped output grew above G_EDGE at 3x. Mender: the database performance line.",
   "5306d5b9a61ceec4":
     "Run once a station: a station's former names (station_part.formerly), read again for each of the workspace's stations, so its runs grow with them." + " " + CACHE_TEN,
   "5509d7d2c9e9154c":

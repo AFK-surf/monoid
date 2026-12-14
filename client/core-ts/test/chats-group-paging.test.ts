@@ -60,12 +60,12 @@ function rows(): J[] {
   for (let i = 2; i < 6; i++) push(`a${i}`, "alpha", NOW - 10_000 - i * 1000, { agents: runningAgent(`a${i}`) });
   for (let i = 6; i < 8; i++) push(`a${i}`, "alpha", NOW - 10_000 - i * 1000, askingCard(`a${i}`));
   // stopped rows in alpha: a8 has the NEWEST lastActiveAt overall, yet must sort AFTER priority tier 1 when expanded!
-  for (let i = 8; i < 20; i++) push(`a${i}`, "alpha", NOW + (i === 8 ? 5000 : -20_000 - i * 1000));
+  for (let i = 8; i < 20; i++) push(`a${i}`, "alpha", NOW + (i === 8 ? 5000 : -20_000 - i * 1000), { unread: false });
   // beta: 2 running + 6 stopped
   for (let i = 0; i < 2; i++) push(`b${i}`, "beta", NOW - 100_000 - i * 1000, { agents: runningAgent(`b${i}`) });
-  for (let i = 2; i < 8; i++) push(`b${i}`, "beta", NOW - 100_000 - i * 1000);
+  for (let i = 2; i < 8; i++) push(`b${i}`, "beta", NOW - 100_000 - i * 1000, { unread: false });
   // gamma: 0 active + 7 stopped
-  for (let i = 0; i < 7; i++) push(`g${i}`, "gamma", NOW - 200_000 - i * 1000);
+  for (let i = 0; i < 7; i++) push(`g${i}`, "gamma", NOW - 200_000 - i * 1000, { unread: false });
   return out;
 }
 
@@ -184,7 +184,7 @@ test("collapsed group takes 0 quota and openChat stays kept alive in both collap
     t.set(prefs(), { openChat: { ws: { station: ST, key: "b0" } } });
     t.views.setChatsWindow(parseTopic(GROUPED)!, 30);
     await t.read(u, 1);
-    const nextRows = rows().map((r) => (r.id === "b0" || r.id === "b1" ? { ...r, agents: [] } : r));
+    const nextRows = rows().map((r) => (r.id === "b0" || r.id === "b1" ? { ...r, agents: [], unread: false } : r));
     t.set({ topic: "chatRows", station: ST }, nextRows);
     await t.read(u, 1);
     assert.deepEqual((u.value.groups as J[]).find((g) => g.key === "project:beta").items.map((r: J) => r.id), ["b0"]);
@@ -306,12 +306,14 @@ test("chats.window validates group and groupRows", () => {
   assert.ok(parseCall("chats.window", { scope: "ws", groupBy: "project", rows: 30, group: "project:a", groupRows: 20 }));
 });
 
-test("fallback groupSummary without chat_counts counts pinned-stopped rows in activeCount", async () => {
+test("fallback groupSummary without chat_counts counts pinned-stopped and viewer-unread rows in activeCount", async () => {
   const custom: J[] = [
     { id: "p-pin", session: "p-pin", thread: 1, title: "p-pin", lastActiveAt: NOW - 50_000, pinned: NOW - 1000, mine: true, unread: false, project: "alpha", agents: [] },
     { id: "p-r1", session: "p-r1", thread: 2, title: "p-r1", lastActiveAt: NOW - 10_000, mine: true, unread: false, project: "alpha", agents: runningAgent("p-r1") },
     { id: "p-r2", session: "p-r2", thread: 3, title: "p-r2", lastActiveAt: NOW - 20_000, mine: true, unread: false, project: "alpha", agents: runningAgent("p-r2") },
-    { id: "p-stop", session: "p-stop", thread: 4, title: "p-stop", lastActiveAt: NOW + 5000, mine: true, unread: false, project: "alpha", agents: [] },
+    { id: "p-um", session: "p-um", thread: 4, title: "p-um", lastActiveAt: NOW - 15_000, mine: true, unread: true, project: "alpha", agents: [] },
+    { id: "p-uo", session: "p-uo", thread: 5, title: "p-uo", lastActiveAt: NOW - 5_000, mine: false, unread: true, project: "alpha", agents: [] },
+    { id: "p-stop", session: "p-stop", thread: 6, title: "p-stop", lastActiveAt: NOW + 5000, mine: true, unread: false, project: "alpha", agents: [] },
   ];
   const raw = new DatabaseSync(":memory:");
   const sql = new NodeSql(raw, true);
@@ -342,8 +344,8 @@ test("fallback groupSummary without chat_counts counts pinned-stopped rows in ac
     const alpha = (u.value.groups as J[]).find((g) => g.key === "project:alpha");
     assert.ok(queries.some((q) => /FROM chat AS c INDEXED BY chat_group/.test(q)), "must run fallback groupSummary SQL");
     assert.ok(!queries.some((q) => /FROM chat_counts/.test(q)), "must not query chat_counts when chatCountsReady=false");
-    assert.deepEqual(ids(alpha), ["p-pin", "p-r1", "p-r2"], "all 3 priority rows (1 pinned-stopped + 2 running) shown on fallback SQL");
-    assert.equal(alpha.chatCount, 4);
+    assert.deepEqual(ids(alpha), ["p-pin", "p-r1", "p-um", "p-r2"], "all 4 priority rows (1 pinned + 2 running + 1 viewer-unread) shown on fallback SQL");
+    assert.equal(alpha.chatCount, 6);
   } finally {
     t2.store.runner.shutdown();
   }
@@ -361,6 +363,134 @@ test("tone=wait without decision card is treated as priority (Tier 1) above newe
     t.views.setChatsWindow(parseTopic(GROUPED)!, 30, "project:alpha", 20);
     await t.read(u, 1);
     assert.deepEqual(ids((u.value.groups as J[])[0]), ["w-wait", "w-stop"], "tone=wait stays above newer stopped row on expand");
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("mine=false expands viewer unread by default while keeping others' unread folded, and updates on read/unread toggle", async () => {
+  const mk = (uMineUnread: boolean, sMineUnread: boolean): J[] => [
+    { id: "r1", session: "r1", thread: 1, title: "r1", lastActiveAt: NOW - 20_000, mine: true, unread: false, project: "alpha", agents: runningAgent("r1") },
+    { id: "u-mine", session: "u-mine", thread: 2, title: "u-mine", lastActiveAt: NOW - 10_000, mine: true, unread: uMineUnread, project: "alpha", agents: [] },
+    { id: "u-other", session: "u-other", thread: 3, title: "u-other", lastActiveAt: NOW - 5_000, mine: false, unread: true, project: "alpha", agents: [] },
+    { id: "s-mine", session: "s-mine", thread: 4, title: "s-mine", lastActiveAt: NOW + 5_000, mine: true, unread: sMineUnread, project: "alpha", agents: [] },
+  ];
+  const t = rig(mk(true, false));
+  try {
+    const u = await list(t, 1, GROUPED, 30);
+    assert.deepEqual(shape(u.value), [["project:alpha", ["u-mine", "r1"]]]);
+    // Mark u-mine as read -> collapses out of default view
+    t.set({ topic: "chatRows", station: ST }, mk(false, false));
+    await t.read(u, 1);
+    assert.deepEqual(shape(u.value), [["project:alpha", ["r1"]]]);
+    // Mark s-mine as unread -> expands immediately above older r1
+    t.set({ topic: "chatRows", station: ST }, mk(false, true));
+    await t.read(u, 1);
+    assert.deepEqual(shape(u.value), [["project:alpha", ["s-mine", "r1"]]]);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("mine=true expands all uncollapsed groups by default with 3-tier order, respects collapse, window truncation, and live stopped updates", async () => {
+  const base: J[] = [
+    { id: "a-pin", session: "a-pin", thread: 1, title: "a-pin", lastActiveAt: NOW - 50_000, pinned: NOW - 1000, mine: true, unread: false, project: "alpha", agents: [] },
+    { id: "a-run", session: "a-run", thread: 2, title: "a-run", lastActiveAt: NOW - 20_000, mine: true, unread: false, project: "alpha", agents: runningAgent("a-run") },
+    { id: "a-unread", session: "a-unread", thread: 3, title: "a-unread", lastActiveAt: NOW - 15_000, mine: true, unread: true, project: "alpha", agents: [] },
+    { id: "a-stop-new", session: "a-stop-new", thread: 4, title: "a-stop-new", lastActiveAt: NOW + 5_000, mine: true, unread: false, project: "alpha", agents: [] },
+    { id: "a-stop-old", session: "a-stop-old", thread: 5, title: "a-stop-old", lastActiveAt: NOW - 30_000, mine: true, unread: false, project: "alpha", agents: [] },
+    { id: "a-other", session: "a-other", thread: 6, title: "a-other", lastActiveAt: NOW + 9_000, mine: false, unread: true, project: "alpha", agents: [] },
+    { id: "b-stop1", session: "b-stop1", thread: 7, title: "b-stop1", lastActiveAt: NOW - 10_000, mine: true, unread: false, project: "beta", agents: [] },
+    { id: "b-stop2", session: "b-stop2", thread: 8, title: "b-stop2", lastActiveAt: NOW - 20_000, mine: true, unread: false, project: "beta", agents: [] },
+  ];
+  const t = rig(base);
+  const MINE = { ...GROUPED, mine: true } as const;
+  try {
+    // Window truncation: first=4 takes 4 of alpha (pinned -> priority -> stopped), more = 1 + 2 = 3
+    const u = await list(t, 1, MINE, 4);
+    assert.deepEqual(shape(u.value), [["project:alpha", ["a-pin", "a-unread", "a-run", "a-stop-new"]]]);
+    assert.equal(u.value.more, 3);
+
+    // Growing window expands all uncollapsed groups including 0-active beta
+    t.views.setChatsWindow(parseTopic(MINE)!, 30);
+    await t.read(u, 1);
+    assert.deepEqual(shape(u.value), [
+      ["project:alpha", ["a-pin", "a-unread", "a-run", "a-stop-new", "a-stop-old"]],
+      ["project:beta", ["b-stop1", "b-stop2"]],
+    ]);
+    assert.equal(u.value.more ?? 0, 0);
+
+    // Collapsing alpha zeroes its quota and keeps only openChat
+    t.set(prefs(), {
+      groupCollapsed: { ws: JSON.stringify({ d: false, x: ["project:alpha"] }) },
+      openChat: { ws: { station: ST, key: "a-stop-old" } },
+    });
+    await t.read(u, 1);
+    assert.deepEqual(shape(u.value), [
+      ["project:alpha", ["a-stop-old"]],
+      ["project:beta", ["b-stop1", "b-stop2"]],
+    ]);
+
+    // Uncollapse and add a new stopped row to beta -> refreshes immediately
+    t.set(prefs(), {});
+    await t.read(u, 1);
+    t.set({ topic: "chatRows", station: ST }, [
+      ...base,
+      { id: "b-stop3", session: "b-stop3", thread: 9, title: "b-stop3", lastActiveAt: NOW - 5_000, mine: true, unread: false, project: "beta", agents: [] },
+    ]);
+    await t.read(u, 1);
+    assert.deepEqual(shape(u.value)[1], ["project:beta", ["b-stop3", "b-stop1", "b-stop2"]]);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("unread=true expands all matching unread rows (including mine=false) and respects groupCollapsed", async () => {
+  const custom: J[] = [
+    { id: "u-mine", session: "u-mine", thread: 1, title: "u-mine", lastActiveAt: NOW - 10_000, mine: true, unread: true, project: "alpha", agents: [] },
+    { id: "u-other", session: "u-other", thread: 2, title: "u-other", lastActiveAt: NOW - 5_000, mine: false, unread: true, project: "alpha", agents: [] },
+    { id: "r-mine", session: "r-mine", thread: 3, title: "r-mine", lastActiveAt: NOW + 1_000, mine: true, unread: false, project: "alpha", agents: [] },
+    { id: "b-other", session: "b-other", thread: 4, title: "b-other", lastActiveAt: NOW - 10_000, mine: false, unread: true, project: "beta", agents: [] },
+  ];
+  const t = rig(custom);
+  const UNREAD = { ...GROUPED, unread: true } as const;
+  try {
+    const u = await list(t, 1, UNREAD, 30);
+    assert.deepEqual(shape(u.value), [
+      ["project:alpha", ["u-mine", "u-other"]],
+      ["project:beta", ["b-other"]],
+    ]);
+    assert.equal(u.value.more ?? 0, 0);
+
+    t.set(prefs(), { groupCollapsed: { ws: JSON.stringify({ d: false, x: ["project:alpha"] }) } });
+    await t.read(u, 1);
+    assert.deepEqual(shape(u.value), [
+      ["project:alpha", []],
+      ["project:beta", ["b-other"]],
+    ]);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("mixed active + viewer-unread partial truncation selects exact top-K (with and without tag filter)", async () => {
+  const custom: J[] = [
+    { id: "r1", session: "r1", thread: 1, title: "r1", lastActiveAt: NOW - 10_000, mine: true, unread: false, project: "alpha", tags: ["bug"], agents: runningAgent("r1") },
+    { id: "r2", session: "r2", thread: 2, title: "r2", lastActiveAt: NOW - 30_000, mine: true, unread: false, project: "alpha", tags: ["bug"], agents: runningAgent("r2") },
+    { id: "u1", session: "u1", thread: 3, title: "u1", lastActiveAt: NOW - 5_000, mine: true, unread: true, project: "alpha", tags: ["bug"], agents: [] },
+    { id: "u2", session: "u2", thread: 4, title: "u2", lastActiveAt: NOW - 20_000, mine: true, unread: true, project: "alpha", tags: ["bug"], agents: [] },
+    { id: "s1", session: "s1", thread: 5, title: "s1", lastActiveAt: NOW + 5_000, mine: true, unread: false, project: "alpha", tags: ["bug"], agents: [] },
+    { id: "s2", session: "s2", thread: 6, title: "s2", lastActiveAt: NOW - 40_000, mine: true, unread: false, project: "alpha", tags: ["bug"], agents: [] },
+  ];
+  const t = rig(custom);
+  try {
+    const uAll = await list(t, 1, GROUPED, 3);
+    assert.deepEqual(shape(uAll.value), [["project:alpha", ["u1", "r1", "u2"]]]);
+    assert.equal(uAll.value.more, 1);
+
+    const uTag = await list(t, 2, { ...GROUPED, tag: "bug" }, 3);
+    assert.deepEqual(shape(uTag.value), [["project:alpha", ["u1", "r1", "u2"]]]);
+    assert.equal(uTag.value.more, 1);
   } finally {
     t.store.runner.shutdown();
   }
