@@ -268,7 +268,7 @@ fn handle_model_server_ready_with(
           Ok(Some(tid)) => post_notice_fn(key, tid, err_msg)
           _ => ()
         }
-        match db.first("SELECT thread, n FROM deliveries WHERE session=?1 AND delivered_at IS NULL ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+        match db.first("SELECT thread, n FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
           Ok(Some(r)) => match (r.get("thread"), r.get("n")) {
             (Some(th), Some(nn)) => {
               let newest = base_codec::json_stringify(base_codec::json_arr([

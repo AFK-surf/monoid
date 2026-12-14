@@ -346,7 +346,7 @@ fn row_int(r : Map[String, base_codec::Json], name : String) -> Int64 { match sq
 /// Whether an already-recorded `cloud_channel_inbound` message still has an undelivered pending delivery (cmft.ts:1562-1567).
 fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String) -> Bool {
   match db.first(
-    "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND (e.ts=?2 OR e.client=?2) AND (t.home=?1 OR (t.surface='chat' AND t.channel='CHAT' AND t.thread_ts=?1)) LIMIT 1",
+    "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND (e.ts=?2 OR e.client=?2) AND (t.home=?1 OR (t.surface='chat' AND t.channel='CHAT' AND t.thread_ts=?1)) LIMIT 1",
     [base_codec::json_str(key), base_codec::json_str(msg_id)],
   ) {
     Ok(Some(_)) => true

@@ -580,7 +580,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
 // which the station alone keeps: actor.ts `notices`).
 fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None) -> Bool {
   match notices { Some(n) => match n.pending.get(key) { Some(b) if b.length() > 0 => return true; _ => () }; None => () }
-  match db.first("SELECT 1 FROM (SELECT session, thread FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT 1 FROM (SELECT session, thread FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     _ => false
   }
