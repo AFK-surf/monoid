@@ -40,9 +40,9 @@ export const TRANSCRIPT_PASS_DELETES = 2000;
 /// Keys or paths a statement when the transcripts of the sessions told are read by them (`#exportTranscriptSessions`).
 const TR_KEYS_CHUNK = 200;
 
-/// What a workspace's sessions were found to have: each path with its room (`paths` sorted by code units), and what could
-/// not be read.
-type WsFound = { found: Map<string, string | null>; paths: string[]; unreadableDirs: Set<string>; unreadablePaths: Set<string> };
+/// What a workspace's sessions were found to have: each path with its room (`paths` sorted by code units), what could
+/// not be read, and what could not be packed whole this sweep (`packFailed`: never a twin kept in place).
+type WsFound = { found: Map<string, string | null>; paths: string[]; unreadableDirs: Set<string>; unreadablePaths: Set<string>; packFailed: Set<string> };
 
 /// The first of `sorted` (by code units) not before `k`.
 function sortedAt(sorted: string[], k: string): number {
@@ -70,7 +70,9 @@ function isPrunedBrainRel(relParts: readonly string[]): boolean {
   return (
     (relParts.length === 1 && relParts[0] === "scratch") ||
     (relParts.length === 2 && relParts[0] === ".system_generated" && relParts[1] === "steps") ||
-    (relParts.length === 3 && relParts[0] === ".system_generated" && relParts[1] === "logs" && relParts[2] === "chunks")
+    (relParts.length === 3 && relParts[0] === ".system_generated" && relParts[1] === "logs" && relParts[2] === "chunks") ||
+    // (messages not yet delivered to the agent: each gone a moment after it is, never one to keep)
+    (relParts.length === 3 && relParts[0] === ".system_generated" && relParts[1] === "messages" && relParts[2] === "undelivered")
   );
 }
 
@@ -93,6 +95,7 @@ function isPrunedBrainPath(dataDir: string, p: string): boolean {
   if (parts[7] === "scratch") return true;
   if (parts.length >= 9 && parts[7] === ".system_generated" && parts[8] === "steps") return true;
   if (parts.length >= 10 && parts[7] === ".system_generated" && parts[8] === "logs" && parts[9] === "chunks") return true;
+  if (parts.length >= 10 && parts[7] === ".system_generated" && parts[8] === "messages" && parts[9] === "undelivered") return true;
   return false;
 }
 
@@ -1734,7 +1737,7 @@ export class Exporter {
       if (fromCache) {
         st = this.#sweepWsCache!.st;
       } else {
-        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set() };
+        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set(), packFailed: new Set() };
         // (sessions of one workspace sharing a brain walk it once)
         const walked = new Set<string>();
         const found = st;
@@ -1746,6 +1749,7 @@ export class Exporter {
       const foundMap = st.found;
       const unreadableDirs = st.unreadableDirs;
       const unreadablePaths = st.unreadablePaths;
+      const packFailed = st.packFailed;
       const paths = st.paths;
       const existingByPath = new Map<string, { room: string | null; size: number; mtime: number }>();
       for (const row of this.#state.prepare("SELECT path, room, size, mtime FROM transcript_files WHERE ws = ?").all(ws) as { path: string; room: string | null; size: number; mtime: number }[]) {
@@ -1788,6 +1792,7 @@ export class Exporter {
         const packed = this.#packTranscript(ws, path, room, size, mtime, mode, say);
         if (packed === null) {
           unreadablePaths.add(path);
+          packFailed.add(path);
           continue;
         }
         active.add(path);
@@ -1911,7 +1916,7 @@ export class Exporter {
           }
           this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, oldPath);
           deletedInWs = true;
-          say(ws, { tr_del: oldPath }, !this.#walCheckpointed(oldPath, active));
+          say(ws, { tr_del: oldPath }, !this.#transcriptKeptInPlace(oldPath, active, packFailed));
           doneDeletes++;
         }
         if (deletedInWs) {
@@ -2004,6 +2009,21 @@ export class Exporter {
     }
   }
 
+  /// A transcript gone while its packed or unpacked twin was found and packed this sweep (`active`, not `packFailed`):
+  /// cold storage packed `.jsonl` into `.jsonl.zst` where it lay, or unpacked it back, which takes nothing away, so its
+  /// `tr_del` needs no fold whole, as a `.db-wal` checkpointed into its database (`#walCheckpointed`). A twin only on
+  /// disk (unread, or the transcripts not packed at all), or any other path, and it was deleted.
+  #transcriptKeptInPlace(path: string, active: Set<string>, packFailed: Set<string>): boolean {
+    if (this.#noTranscripts) return false;
+    if (this.#walCheckpointed(path, active)) return true;
+    if (isPrunedBrainPath(this.#o.dataDir, path)) return false;
+    let twin: string;
+    if (path.endsWith(".jsonl")) twin = path + ".zst";
+    else if (path.endsWith(".jsonl.zst")) twin = path.slice(0, -".zst".length);
+    else return false;
+    return active.has(twin) && !packFailed.has(twin);
+  }
+
   /// The transcripts of the sessions told (`Told.transcriptSessions`) alone, between whole sweeps: those sessions and
   /// their runtime sessions read by key, their files found as a sweep finds them (`#findSessionTranscripts`), the rows
   /// of those paths read by path, the new or changed ones packed within a pass's budget, and a `.db-wal` SQLite
@@ -2066,7 +2086,7 @@ export class Exporter {
         agy = resume.agy;
         start = sortedAt(st.paths, resume.cursor);
       } else {
-        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set() };
+        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set(), packFailed: new Set() };
         const found = st;
         const walked = new Set<string>();
         agy = [];
@@ -2077,6 +2097,7 @@ export class Exporter {
       }
       const foundMap = st.found;
       const unreadablePaths = st.unreadablePaths;
+      const packFailed = st.packFailed;
       const paths = st.paths;
       // The rows of those paths not looked at before, and of the `.db-wal`s (each found or not), read by path.
       const asked = [...paths.slice(start), ...agy.map(([, wal]) => wal).filter((wal) => !foundMap.has(wal) || sortedAt(paths, wal) < start)];
@@ -2116,6 +2137,7 @@ export class Exporter {
         const packed = this.#packTranscript(ws, path, room, size, mtime, mode, say);
         if (packed === null) {
           unreadablePaths.add(path);
+          packFailed.add(path);
           continue;
         }
         active.add(path);

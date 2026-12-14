@@ -43,7 +43,7 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L,last_pass_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
@@ -113,7 +113,7 @@ test "replica-low-disk: an answer of accepting to a hello asked before a refusal
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L,last_pass_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
@@ -261,7 +261,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L,last_pass_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
@@ -554,7 +554,7 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L,last_pass_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
@@ -634,7 +634,7 @@ test "a station found off the local network is left out a while, longer each tim
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L,last_pass_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
@@ -687,7 +687,7 @@ test "parity(replica-stations): NotLan exclusion does not log level warning whil
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at: -1L,last_pass_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }

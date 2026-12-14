@@ -4481,6 +4481,30 @@ fn Exporter::wal_checkpointed(self : Exporter, path : String, active : Map[Strin
   }
 }
 
+/// A transcript gone while its packed or unpacked twin was found and packed this sweep (`active`, not `pack_failed`):
+/// cold storage packed `.jsonl` into `.jsonl.zst` where it lay, or unpacked it back, which takes nothing away, so its
+/// `tr_del` needs no fold whole, as a `.db-wal` checkpointed into its database (`wal_checkpointed`). A twin only on disk
+/// (unread, or the transcripts not packed at all), or any other path, and it was deleted.
+fn Exporter::transcript_kept_in_place(self : Exporter, path : String, active : Map[String, Bool], pack_failed : Map[String, Bool]) -> Bool {
+  if self.no_transcripts {
+    return false
+  }
+  if self.wal_checkpointed(path, active) {
+    return true
+  }
+  if self.files.is_pruned_brain_path(self.data_dir, path) {
+    return false
+  }
+  let twin = if path.ends_with(".jsonl") {
+    path + ".zst"
+  } else if path.ends_with(".jsonl.zst") {
+    str_slice(path, 0, path.to_bytes().length() - 4)
+  } else {
+    return false
+  }
+  map_has(active, twin) && !map_has(pack_failed, twin)
+}
+
 fn Exporter::add_pending_tr(self : Exporter, keys : Array[String]) -> Unit {
   for i in 0..<keys.length() {
     if !map_has(self.pending_tr_set, keys[i]) {
@@ -4677,7 +4701,7 @@ fn Exporter::export_transcript_sessions(
     let (ws_st, agy, start) = match resumed {
       Some(r) => (r.ws_st, r.agy, sorted_at(r.ws_st.found_keys, r.cursor))
       None => {
-        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
+        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
         let walked : Map[String, Bool] = Map::new()
         let found_agy : Array[(String, String)] = []
         for si in 0..<ws_sessions.length() {
@@ -4778,7 +4802,10 @@ fn Exporter::export_transcript_sessions(
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
-        Ok(None) => ws_st.unreadable_paths.set(path, true)
+        Ok(None) => {
+          ws_st.unreadable_paths.set(path, true)
+          ws_st.pack_failed.set(path, true)
+        }
         Err(e) => return Err(e)
       }
     }
@@ -5041,6 +5068,8 @@ struct WsTrState {
   found_keys : Array[String]
   unreadable_dirs : Array[String]
   unreadable_paths : Map[String, Bool]
+  // What could not be packed whole this sweep: never a twin kept in place (`transcript_kept_in_place`).
+  pack_failed : Map[String, Bool]
 }
 
 /// Where a look at the sessions told was cut short (`export_transcript_sessions`): the workspaces it finished, and the
@@ -5183,7 +5212,7 @@ fn Exporter::export_transcripts(
           Ok(()) => ()
           Err(e) => return Err(e)
         }
-        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new() }
+        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
         let ws_sessions = match sess_by_ws.get(ws) {
           Some(xs) => xs
           None => []
@@ -5296,7 +5325,10 @@ fn Exporter::export_transcripts(
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
-        Ok(None) => ws_st.unreadable_paths.set(path, true)
+        Ok(None) => {
+          ws_st.unreadable_paths.set(path, true)
+          ws_st.pack_failed.set(path, true)
+        }
         Err(e) => return Err(e)
       }
     }
@@ -5487,7 +5519,7 @@ fn Exporter::export_transcripts(
           Err(e) => return Err(e.message)
         }
         self.row_chunks_now(ws, gone_chunks, [])
-        if self.wal_checkpointed(old_path, active) {
+        if self.transcript_kept_in_place(old_path, active, ws_st.pack_failed) {
           say_kept(ws, jval_obj([("tr_del", jval_str(old_path))]))
         } else {
           say(ws, jval_obj([("tr_del", jval_str(old_path))]))
