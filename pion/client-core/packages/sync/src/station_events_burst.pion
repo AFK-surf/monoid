@@ -1065,25 +1065,82 @@ fn thread_row_held(b : sql::Burst, station : String, id : Int) -> sql::SqlResult
   })
 }
 
-/// 1:1 with `SessionsThreadsStore.putSummary` (`sessions-threads.ts:154-196`).
+/// The `session` rows a run of summaries will write over, read once for them all (`SessionsKnown::read`): each row by
+/// key as `put_summary_in_burst` reads it alone (none where it is not held), whether the station's sessions are listed,
+/// and the least `ord` listed, read as a summary first needs it and held as each listed one is put. A run writes
+/// `session` only through `put_summary_in_burst`, which keeps all three as SQLite then holds them.
+struct SessionsKnown {
+  rows : Map[String, (Double, String, Int)]
+  /// `sessions_list_known_in_burst` as the run began: a run moves it from neither side (where it is not listed, no row
+  /// is listed, and none a summary puts becomes so).
+  list_known : Bool
+  /// `SELECT min(ord)` of the listed rows (1 where none is) as now held; `None` where not read, or let go of as a
+  /// listed row stops being listed.
+  mut least : Option[Double]
+}
+
+/// `summaries`' rows of `session`, in one statement, and whether the station's sessions are listed (`None`: no summary
+/// names a key, so none reads anything).
+fn StationEvents::sessions_known_in_burst(self : StationEvents, b : sql::Burst, summaries : Array[base_codec::Json]) -> sql::SqlResult[Option[SessionsKnown]] {
+  let keys : Array[base_codec::Json] = []
+  let asked : Map[String, Bool] = Map::new()
+  for s in summaries {
+    match j_opt_str(s, "key") {
+      Some(k) if k.length() > 0 && !asked.contains(k) => {
+        asked.set(k, true)
+        keys.push(base_codec::json_str(k))
+      }
+      _ => ()
+    }
+  }
+  if keys.length() == 0 { return sql::SqlResult::Ok(None) }
+  let rows : Map[String, (Double, String, Int)] = Map::new()
+  match b.query_each("SELECT key, ord, summary, listed FROM session WHERE station = ? AND key IN (SELECT value FROM json_each(?))", [
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))),
+  ], fn(r : sql::SqlRow) -> Bool {
+    rows.set(r.col_text(0), (r.col_double(1), r.col_text(2), r.col_int(3)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match store::sessions_list_known_in_burst(b, self.station) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(list_known) => sql::SqlResult::Ok(Some(SessionsKnown::{ rows, list_known, least: None }))
+  }
+}
+
+/// 1:1 with `SessionsThreadsStore.putSummary` (`sessions-threads.ts:154-196`). Its row, whether the sessions are listed
+/// and their least `ord` are read alone, or taken of `known` (`sessions_known_in_burst`, kept as it writes); `held` is
+/// its row as just read (`apply_sse_session_pending`), `Some(None)` where there is none.
 fn StationEvents::put_summary_in_burst(
   self : StationEvents,
   b : sql::Burst,
   summary : base_codec::Json,
+  known : Option[SessionsKnown] = None,
+  held : Option[Option[(Double, String, Int)]] = None,
 ) -> sql::SqlResult[Option[(String, Bool)]] {
   let key = match j_opt_str(summary, "key") {
     Some(k) => if k.length() > 0 { k } else { return sql::SqlResult::Ok(None) }
     None => return sql::SqlResult::Ok(None)
   }
-  let existing = match store::row_typed(b.db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (Double, String, Int) {
-    (r.col_double(0), r.col_text(1), r.col_int(2))
-  }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(found) => found
+  let existing = match (known, held) {
+    (Some(k), _) => k.rows.get(key)
+    (None, Some(row)) => row
+    (None, None) => match store::row_typed(b.db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (Double, String, Int) {
+      (r.col_double(0), r.col_text(1), r.col_int(2))
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(found) => found
+    }
   }
-  let list_known = match store::sessions_list_known_in_burst(b, self.station) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(k) => k
+  let list_known = match known {
+    Some(k) => k.list_known
+    None => match store::sessions_list_known_in_burst(b, self.station) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(k) => k
+    }
   }
   let shown = j_is_null_or_absent(summary, "archivedAt")
   let old_listed = match existing { Some(r) => r.2; None => 0 }
@@ -1096,13 +1153,18 @@ fn StationEvents::put_summary_in_burst(
   }
   let mut ord = match existing { Some(r) => r.0; None => 0.0 }
   if listed == 1 && (existing.is_none() || old_listed != 1) {
-    // (a number as it is read, 1 where none is)
-    match store::row_typed(b.db, "SELECT min(ord) FROM session WHERE station = ? AND listed = 1", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Double {
-      match r.col_opt_int64(0) { Some(_) => r.col_double(0); None => 1.0 }
-    }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(min_ord) => ord = min_ord.unwrap_or(1.0) - 1.0
+    let held_least = match known { Some(k) => k.least; None => None }
+    let least = match held_least {
+      Some(v) => v
+      // (a number as it is read, 1 where none is)
+      None => match store::row_typed(b.db, "SELECT min(ord) FROM session WHERE station = ? AND listed = 1", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Double {
+        match r.col_opt_int64(0) { Some(_) => r.col_double(0); None => 1.0 }
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(min_ord) => min_ord.unwrap_or(1.0)
+      }
     }
+    ord = least - 1.0
   }
   let raw_json = base_codec::json_stringify(summary)
   let unchanged = match existing {
@@ -1133,6 +1195,18 @@ fn StationEvents::put_summary_in_burst(
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
+    }
+    match known {
+      Some(k) => {
+        k.rows.set(key, (ord, raw_json, listed))
+        if listed == 1 && (existing.is_none() || old_listed != 1) {
+          // (the row just listed is the least now: below every other)
+          k.least = Some(ord)
+        } else if old_listed == 1 && listed != 1 {
+          k.least = None
+        }
+      }
+      None => ()
     }
   }
   self.track_session(SessionStatus::{

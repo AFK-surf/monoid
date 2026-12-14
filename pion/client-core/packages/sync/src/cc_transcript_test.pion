@@ -48,6 +48,21 @@ fn tr_rows_of(db : SimAccountDb, st : String, key : String) -> Array[(Int, Strin
 
 /// What the stand-in database answers of `store`'s `transcript.pion` (a transcript by number, a session's detail and
 /// its place among the listed); none for any other statement.
+/// A session's row as `put_summary_in_burst` reads it (`ord, summary, listed`, its key first where asked): listed
+/// and placed where the list holds it.
+fn tr_session_row(self : SimAccountDb, rk : String, summary : String, key : Option[String]) -> base_codec::Json {
+  let (ord, listed) = match self.tr_listed.get(rk) { Some(o) => (o, 1); None => (0, 0) }
+  let cols : Array[base_codec::Json] = []
+  match key {
+    Some(x) => cols.push(base_codec::json_str(x))
+    None => ()
+  }
+  cols.push(base_codec::json_int(ord))
+  cols.push(base_codec::json_str(summary))
+  cols.push(base_codec::json_int(listed))
+  base_codec::json_arr(cols)
+}
+
 fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : Array[base_codec::Json]) -> Option[shell::AskResult] {
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
@@ -134,6 +149,24 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
     self.transcripts.clear()
     for r in kept {
       self.transcripts.push(r)
+    }
+  } else if stmt == "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?" {
+    match self.sessions.get(k) {
+      Some(s) => rows.push(tr_session_row(self, k, s, None))
+      None => ()
+    }
+  } else if stmt == "SELECT key, ord, summary, listed FROM session WHERE station = ? AND key IN (SELECT value FROM json_each(?))" {
+    let keys = match base_codec::json_parse(p_str(p, 1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    for kj in keys {
+      let key = match kj { base_codec::Json::Str(x) => x; _ => continue }
+      let rk = p_str(p, 0) + ":" + key
+      match self.sessions.get(rk) {
+        Some(s) => rows.push(tr_session_row(self, rk, s, Some(key)))
+        None => ()
+      }
     }
   } else if stmt == "SELECT summary FROM session WHERE station = ? AND key = ?" ||
   stmt == "SELECT summary FROM session WHERE station = ? AND key = ? AND listed = 1" {

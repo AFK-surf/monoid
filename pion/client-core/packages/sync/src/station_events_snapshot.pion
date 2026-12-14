@@ -705,8 +705,13 @@ pub fn StationEvents::apply_snapshot(
     }
     match base_codec::json_get(snapshot, "sessions") {
       Some(base_codec::Json::Arr(sessions)) => {
+        // (their rows, whether they are listed and their least place read once for them all, as `jobs` below)
+        let known = match self.sessions_known_in_burst(b, sessions) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(k) => k
+        }
         for i in 0..<sessions.length() {
-          match self.put_summary_in_burst(b, sessions[i]) {
+          match self.put_summary_in_burst(b, sessions[i], known=known) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(Some((skey, running))) => {
               snap_events.push(CoreEvent::SessionChanged(self.station, skey, running))

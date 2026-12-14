@@ -218,10 +218,12 @@ fn StationEvents::apply_sse_session_pending(
 ) -> sql::SqlResult[Int] {
   let key = match j_opt_str(payload, "key") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let pending = match j_opt_u64(payload, "pending") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
-  match store::row_typed(b.db, "SELECT summary FROM session WHERE station = ? AND key = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+  match store::row_typed(b.db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (Double, String, Int) {
+    (r.col_double(0), r.col_text(1), r.col_int(2))
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
-      if found is Some(summary) {
+      if found is Some((_, summary, _)) {
         match base_codec::json_parse(summary) {
           base_codec::JsonParseResult::Ok(held) => {
             let prev_pending = j_opt_u64(held, "pending")
@@ -237,7 +239,9 @@ fn StationEvents::apply_sse_session_pending(
                 now_j = j_set_field(now_j, "process", base_codec::json_str("running"))
               }
               now_j = j_set_field(now_j, "startFailed", base_codec::json_bool(false))
-              match self.put_summary_in_burst(b, now_j) {
+              // (its row as just read, where the summary names it)
+              let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(found) } else { None }
+              match self.put_summary_in_burst(b, now_j, held=held_row) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(Some((skey, running))) => {
                   pending_events.push(CoreEvent::SessionChanged(self.station, skey, running))
