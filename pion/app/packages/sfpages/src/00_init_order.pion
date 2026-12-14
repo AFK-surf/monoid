@@ -17584,6 +17584,58 @@ let sp_meta_warn : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color
 // origin: station_picker_node.mbt:1160:1:38:38
 let sp_meta_danger : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, wrap=false, w=.Hug)
 
+// (stations_overview.pion) the status strip: a figure's least width (two by two under four across), its look and
+// words
+let so_figure_min_w : Double = 120.0
+
+fn so_figure() -> ui::Style {
+  css_kept("gap=S0_5 py=S1_5 px=S3")
+}
+
+let so_figure_label : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Cut)
+
+let so_figure_sub : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full, wrap=true)
+
+// (stations_overview.pion) the tasks and resources board: its bars' height; a row's words as far in as a row's, its
+// columns' gap; wide from 700, the machine's column's least, the work's, CPU's, memory's and disk's, the chevron's;
+// a pressed row's least height (round as its card's corner less 8, never a capsule); the room under a card of the
+// page's before what follows; its head, a machine's name, the figures (the text's, amber, red, quiet) and its notes
+let so_bar_h : Double = 4.0
+
+let so_board_px : Double = 8.0
+
+let so_board_py : Double = 8.0
+
+let so_board_gap : Double = 16.0
+
+let so_board_wide_from : Double = 700.0
+
+let so_board_name_min : Double = 120.0
+
+let so_board_work_w : Double = 164.0
+
+let so_board_cpu_w : Double = 84.0
+
+let so_board_room_w : Double = 94.0
+
+let so_board_chevron_w : Double = 16.0
+
+let so_board_row_min_h : Double = 40.0
+
+let so_section_foot : Double = 24.0
+
+let so_board_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+let so_board_fig : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, wrap=false, w=.Hug, tabular=true)
+
+let so_board_fig_warn : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.WarnInk, wrap=false, w=.Hug, tabular=true)
+
+let so_board_fig_bad : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25))), wrap=false, w=.Hug, tabular=true)
+
+let so_board_fig_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, w=.Hug, tabular=true)
+
+let so_board_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true, w=ui::Len::Full)
+
 // origin: station_picker_node.mbt:1164:1:34:34
 let sp_cell_fg : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, wrap=false, w=.Hug, tabular=true)
 

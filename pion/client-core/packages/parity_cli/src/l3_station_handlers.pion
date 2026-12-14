@@ -66,6 +66,9 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
       ("lineOff", base_codec::json_str(present::station_line(false, present::host_shaped(h, lang, get_str(args, "name")), lang))),
     ])))
   }
+  if op == "present.rigHostRow" {
+    return Some(ok_resp(present::rig_host_row(get_json(args, "load"), get_str(args, "lang"), get_str(args, "name"))))
+  }
   if op == "present.way" {
     let names = get_json(args, "names")
     let relay_name = fn(h : String) -> Option[String] {

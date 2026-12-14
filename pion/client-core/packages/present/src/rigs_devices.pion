@@ -207,7 +207,7 @@ fn rd_latest(said : Array[RigsSaid], id : base_codec::Json) -> Option[base_codec
 }
 
 /// The rigs as `value` makes them before they are shaped: each row, and its listed id (`RigRow` fields).
-fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[RigsSaid]) -> Array[base_codec::Json] {
+fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[RigsSaid], words : Option[(String, String)]) -> Array[base_codec::Json] {
   let names = rd_station_names(view)
   // (a station taken out of the workspace says nothing more of its rigs)
   let said : Array[RigsSaid] = []
@@ -274,7 +274,13 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
       }
       None => ()
     }
-    rows.push(base_codec::json_obj([
+    // Its machine as it last said it to the station that heard it last (none where that one did not reach it since).
+    // (the devices' page reads none of it: `words` none)
+    let host = match (latest, words) {
+      (Some(r), Some((lang, name))) => rig_host_row(rd_at_or_null(r, "load"), lang, name)
+      _ => base_codec::Json::Null
+    }
+    let row : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(rd_str(rd_get(l, "name")))),
       ("owner", base_codec::json_str(rd_str(rd_get(l, "owner")))),
@@ -289,19 +295,32 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
       ("known", base_codec::json_bool(known)),
       ("grants", base_codec::json_arr(grants)),
       ("requests", base_codec::json_arr(requests)),
-    ]))
+    ]
+    if !(host is base_codec::Json::Null) {
+      row.push(("host", host))
+    }
+    rows.push(base_codec::json_obj(row))
   }
   rows
 }
 
+/// `r.load`, JSON null where it is not there.
+fn rd_at_or_null(r : base_codec::Json, k : String) -> base_codec::Json {
+  match rd_get(r, k) {
+    Some(v) => v
+    None => base_codec::Json::Null
+  }
+}
+
 /// The `rigs` topic of a workspace (`value`), shaped as `RigsView`.
-pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid], own_device_count : Option[Int] = None) -> base_codec::Json {
+/// `lang` and `name` (the product's, `brand.name()`) word each rig's machine (`present_host`).
+pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid], own_device_count : Option[Int] = None, lang : String = "zh", name : String = "still.fail") -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("locked", base_codec::json_bool(viewer.locked)),
     // Whether this device signs as its person: an app's (a web page keeps no key of their own lock), on that lock.
     ("app", base_codec::json_bool(viewer.app)),
     ("personal", base_codec::json_str(match viewer.sub { Some(_) => viewer.personal; None => "none" })),
-    ("rigs", base_codec::json_arr(rd_rig_rows(viewer, view, said))),
+    ("rigs", base_codec::json_arr(rd_rig_rows(viewer, view, said, Some((lang, name))))),
   ]
   match own_device_count {
     Some(n) if viewer.sub.is_some() && viewer.personal == "member" => fields.push(("ownDeviceCount", base_codec::json_int(n)))
@@ -315,7 +334,7 @@ pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[Rig
 /// each (a grant of the rig itself counts for its devices: `whole`).
 fn rd_rig_devices(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid]) -> Array[base_codec::Json] {
   let names = rd_station_names(view)
-  let rigs = rd_rig_rows(viewer, view, said)
+  let rigs = rd_rig_rows(viewer, view, said, None)
   let out : Array[base_codec::Json] = []
   for i in 0..<rigs.length() {
     let rig = rigs[i]

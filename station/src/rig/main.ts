@@ -75,6 +75,8 @@ export const MixedRigLive = Layer.effectDiscard(
         }
       },
       running: () => store.jobsRunning().flatMap((j) => owned(j.sessionKey) ?? []),
+      // (how busy the machine is, as its `describe` says it: the stations show it on its rig's card)
+      ...(agents !== null ? { load: () => agents.remote.measured() } : {}),
     });
     side.current = rig;
     agents?.remote.setDescribed((_peer, ws) => rig.described(ws));
@@ -133,6 +135,8 @@ export const RigLive = (control: Control) =>
           }
         },
         running: () => store.jobsRunning().flatMap((j) => owned(j.sessionKey) ?? []),
+        // (how busy the machine is, as its `describe` says it: the stations show it on its rig's card)
+        load: () => remote.measured(),
       });
       side.current = rig;
       remote.setDescribed((_peer, ws) => rig.described(ws));

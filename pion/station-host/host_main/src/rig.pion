@@ -403,6 +403,9 @@ fn serve_rig(
             spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, data, assets, station_id, move duplex_devices, duplex_queue) })
             spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
             spawn(owners, fn() -> Unit { run_rig_release_watcher(w, data, plane, token) })
+            // (the machine sampled as a station's is, rig/main.ts `remote.setLoad`: what `describe`, `rig.describe`,
+            // `rig.hello` and `rig.changed` say of how busy it is; none before this, `first sample pending`)
+            spawn(owners, fn() -> Unit { host_sessions::run_host_load(w, data, plane, token) })
             let rig_status_events = boxes[2]
             let rig_status_roster = host_mesh::RosterLatch::new()
             if plane.watch_rosters_latch(rig_status_roster) {

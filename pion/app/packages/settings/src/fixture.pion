@@ -1854,6 +1854,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
+    "settings-stations-overview-fleet" => "stations-overview"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
     "settings-connect-hub-hosted" | "settings-connect-hub-codex" => "connect:hub#k1"
@@ -3256,7 +3257,10 @@ fn fx_wl_two(n : Int) -> String {
 }
 
 ///|
-fn fx_usage_workload(days : Int, day? : String, station? : String, details_pending? : Bool) -> codec::Json {
+fn fx_usage_workload(days : Int, day? : String, station? : String, details_pending? : Bool, fleet? : Bool) -> codec::Json {
+  // (`fleet`: the stations' overview's workspace of real size (fleet_fixture's nineteen machines): about four times the
+  // work, CPU and memory of the three, with what all of them have as the lines the charts are drawn against)
+  let fleet = match fleet { Some(x) => x, None => false }
   let day = match day { Some(x) => x, None => "" }
   let station = match station { Some(x) => x, None => "" }
   let details_pending = match details_pending { Some(x) => x, None => false }
@@ -3317,19 +3321,19 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
     }
     let ripple = 0.72 + ((idx * 17 + 5) % 9).to_double() * 0.08
     let burst = if (idx + 3) % 19 == 0 { 1.38 } else if (idx + 7) % 13 == 0 { 1.18 } else { 1.0 }
-    let load = diurnal * ripple * burst * (sk / 1.86)
+    let load = diurnal * ripple * burst * (sk / 1.86) * (if fleet && !single_mode { 4.2 } else { 1.0 })
     let agent_m = dmath::round_half_up((load * 2650.0)).to_int()
     let job_m = dmath::round_half_up((load * (if (idx + 2) % 5 == 0 { 1550.0 } else { 920.0 }))).to_int()
     let task_m = if (idx + 4) % 4 == 0 { dmath::round_half_up((load * 780.0)).to_int() } else { dmath::round_half_up((load * 220.0)).to_int() }
     let tot_m = agent_m + job_m + task_m
     let pk = collections::cmp_maximum(1, ((tot_m.to_double() / 1000.0) * 1.45 + 0.8).to_int())
-    let cpu_cap_m = if single_mode { scpus * 1000 } else { 48000 }
+    let cpu_cap_m = if single_mode { scpus * 1000 } else if fleet { 236000 } else { 48000 }
     let cpu_m = collections::cmp_minimum(cpu_cap_m, dmath::round_half_up((tot_m.to_double() * 3.4 + 1400.0 * (sk / 1.86))).to_int())
     let cpu_pk_m = collections::cmp_minimum(cpu_cap_m, dmath::round_half_up((cpu_m.to_double() * 1.36 + 900.0)).to_int())
-    let mem_base_gb = if single_mode { smem_gb * 0.46 } else { 104.0 }
-    let mem_swing_gb = (if single_mode { smem_gb * 0.32 } else { 58.0 }) * collections::cmp_minimum(1.25, load)
-    let mem_gb = collections::cmp_minimum(if single_mode { smem_gb * 0.94 } else { 208.0 }, mem_base_gb + mem_swing_gb)
-    let mem_pk_gb = collections::cmp_minimum(if single_mode { smem_gb * 0.97 } else { 216.0 }, mem_gb * 1.12)
+    let mem_base_gb = if single_mode { smem_gb * 0.46 } else if fleet { 560.0 } else { 104.0 }
+    let mem_swing_gb = (if single_mode { smem_gb * 0.32 } else if fleet { 70.0 } else { 58.0 }) * collections::cmp_minimum(if fleet && !single_mode { 5.2 } else { 1.25 }, load)
+    let mem_gb = collections::cmp_minimum(if single_mode { smem_gb * 0.94 } else if fleet { 1280.0 } else { 208.0 }, mem_base_gb + mem_swing_gb)
+    let mem_pk_gb = collections::cmp_minimum(if single_mode { smem_gb * 0.97 } else if fleet { 1340.0 } else { 216.0 }, mem_gb * 1.12)
     (agent_m, job_m, task_m, pk, cpu_m, cpu_pk_m, dmath::round_half_up((mem_gb * 1048576.0)), dmath::round_half_up((mem_pk_gb * 1048576.0)))
   }
   let base_ms = 1790812800000.0
@@ -3479,28 +3483,38 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
   } else {
     max_conc_milli.to_double()
   }
-  let conc_ceil = if conc_top <= 4000.0 { 4000.0 } else if conc_top <= 6000.0 { 6000.0 } else if conc_top <= 8000.0 { 8000.0 } else { 10000.0 }
+  let conc_ceil = if conc_top <= 4000.0 { 4000.0 } else if conc_top <= 6000.0 { 6000.0 } else if conc_top <= 8000.0 { 8000.0 } else if conc_top <= 10000.0 || !fleet { 10000.0 } else { (conc_top / 10000.0).ceil() * 10000.0 }
   let conc_avg = conc_sum / bucket_count.to_double() / 1000.0
   let cpu_ceil = if is_single {
     (sel_cpus * 1000).to_double()
   } else if max_cpu_milli <= 16000 {
     16000.0
+  } else if fleet {
+    240000.0
   } else if max_cpu_milli <= 24000 {
     24000.0
   } else {
     32000.0
   }
   let cpu_avg = if cpu_cnt > 0 { cpu_sum / cpu_cnt.to_double() / 1000.0 } else { 0.0 }
-  let mem_ceil_gb = if is_single { sel_mem_gb } else { 200.0 }
+  let mem_ceil_gb = if is_single { sel_mem_gb } else if fleet { 1400.0 } else { 200.0 }
   let mem_ceil_kib = mem_ceil_gb * 1048576.0
   let mem_avg_gb = if mem_cnt > 0 { mem_sum_kib / mem_cnt.to_double() / 1048576.0 } else { 0.0 }
   let conc_row = obj([("title", str(sf::t("core-views.usage.workload.concurrent"))), ("peakLabel", str(if is_single { sf::t("core-views.usage.workload.peak") } else { busiest_label })), ("peakValue", str(if is_single { max_single_peak.to_string() } else { fx_wl_one_dec(max_conc_milli.to_double() / 1000.0) })), ("avgLabel", str(sf::t("core-views.usage.workload.avg"))), ("avgValue", str(fx_wl_one_dec(conc_avg))), ("top", codec::Json::Number(conc_ceil, Option::None)), ("topLabel", str(fx_wl_one_dec(conc_ceil / 1000.0))), ("midLabel", str(fx_wl_one_dec(conc_ceil / 2000.0))), ("zeroLabel", str("0")), ("empty", codec::Json::False)])
   let cpu_fields : Array[(String, codec::Json)] = [("title", str(sf::t("core-views.usage.workload.cpu"))), ("peakLabel", str(if is_single { sf::t("core-views.usage.workload.peak") } else { busiest_label })), ("peakValue", str(sf::t("core-views.usage.workload.cores", args=[("n", fx_wl_one_dec((if is_single { max_cpu_peak_milli } else { max_cpu_milli }).to_double() / 1000.0))]))), ("avgLabel", str(sf::t("core-views.usage.workload.avg"))), ("avgValue", str(sf::t("core-views.usage.workload.cores", args=[("n", fx_wl_one_dec(cpu_avg))]))), ("top", codec::Json::Number(cpu_ceil, Option::None)), ("topLabel", str(sf::t("core-views.usage.workload.cores", args=[("n", dmath::round_half_up((cpu_ceil / 1000.0)).to_int().to_string())]))), ("midLabel", str(sf::t("core-views.usage.workload.cores", args=[("n", dmath::round_half_up((cpu_ceil / 2000.0)).to_int().to_string())]))), ("zeroLabel", str("0")), ("empty", codec::Json::False)]
+  if fleet && !is_single {
+    cpu_fields.push(("cap", codec::Json::Number(236000.0, Option::None)))
+    cpu_fields.push(("capValue", str(sf::t("core-views.usage.workload.cores", args=[("n", "236")]))))
+  }
   if is_single {
     cpu_fields.push(("cap", codec::Json::Number((sel_cpus * 1000).to_double(), Option::None)))
     cpu_fields.push(("capValue", str(sf::t("core-views.usage.workload.cores", args=[("n", sel_cpus.to_string())]))))
   }
   let mem_fields : Array[(String, codec::Json)] = [("title", str(sf::t("core-views.usage.workload.memory"))), ("peakLabel", str(if is_single { sf::t("core-views.usage.workload.peak") } else { busiest_label })), ("peakValue", str(fx_wl_one_dec((if is_single { max_mem_peak_kib } else { max_mem_kib }) / 1048576.0) + " GB")), ("avgLabel", str(sf::t("core-views.usage.workload.avg"))), ("avgValue", str(fx_wl_one_dec(mem_avg_gb) + " GB")), ("top", codec::Json::Number(mem_ceil_kib, Option::None)), ("topLabel", str(dmath::round_half_up(mem_ceil_gb).to_int().to_string() + " GB")), ("midLabel", str(dmath::round_half_up((mem_ceil_gb / 2.0)).to_int().to_string() + " GB")), ("zeroLabel", str("0")), ("empty", codec::Json::False)]
+  if fleet && !is_single {
+    mem_fields.push(("cap", codec::Json::Number(1400.0 * 1048576.0, Option::None)))
+    mem_fields.push(("capValue", str("1400 GB")))
+  }
   if is_single {
     mem_fields.push(("cap", codec::Json::Number(sel_mem_gb * 1048576.0, Option::None)))
     mem_fields.push(("capValue", str(dmath::round_half_up(sel_mem_gb).to_int().to_string() + " GB")))
@@ -3633,7 +3647,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       if personal {
         Some(obj([("id", str("ws2")), ("name", str("个人")), ("role", str("owner")), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner"))])])), ("stations", codec::Json::Array([obj([("id", str("st9")), ("name", str("家里的 mini"))])])), ("rigs", codec::Json::Array([])), ("invitations", codec::Json::Array([])), ("added", codec::Json::Array([])), ("relays", codec::Json::Array([]))]),)
       } else {
-        let view = obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str("owner")), ("members", fx_members(me)), ("stations", if rigs_fixture_made() {
+        let view = obj([("id", str("ws1")), ("name", str("星火工作室")), ("role", str("owner")), ("members", fx_members(me)), ("stations", if fleet_mode(mode) {
+          fleet_workspace_stations()
+        } else if rigs_fixture_made() {
           codec::Json::Array([obj([("id", str("st2")), ("name", str("Maple"))])])
         } else {
           codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow"))]), obj([("id", str("st2")), ("name", str("Maple"))])])
@@ -3642,7 +3658,17 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
           let host = if h.ends_with("/") { utf16::substr(h, start=0, end=utf16::len(h) - 1) } else { h }
           obj([("url", str(u)), ("host", str(host)), ("by", str("林"))])
         })))])
-        if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" {
+        if fleet_mode(mode) {
+          // (a manager's view: the fleet's stations in more than one workspace, fleet_fixture.pion)
+          match view {
+            codec::Json::Object(fields) => {
+              let next = fields.copy()
+              let _ = next.set("station_memberships", fleet_station_memberships())
+              Some(codec::Json::Object(next))
+            }
+            _ => Some(view)
+          }
+        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -3670,6 +3696,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }
     // the workspace's stations that only run tasks (rigs_fixture.mbt)
     // the workspace's stations that only run tasks (rigs_fixture.mbt)
+    "rigs" if fleet_mode(mode) => Some(fleet_rigs_topic())
     "rigs" if rigs_fixture_mode(mode) => Some(rigs_fixture_topic(mode))
     // the workspace's devices (devices_fixture.mbt)
     // the workspace's devices (devices_fixture.mbt)
@@ -3702,6 +3729,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       let off = if fx.ours_off { 3 } else { 1 }
       Some(obj([("ways", codec::Json::Array(ways)), ("off", codec::Json::Number(off.to_double(), Option::None)), ("offLabel", str("已关闭 \{off} 项")), ("gitIdentity", fx_git_identity_json(ws_id)), ("agyFileInput", (if fx_agy_file_input.get(ws_id).unwrap_or(false) { codec::Json::True } else { codec::Json::False }))]),)
     }
+    // (the stations' overview of a workspace of real size: fleet_fixture.pion)
+    "stations" if fleet_mode(mode) => Some(fleet_stations_topic())
     "stations" =>
     if fx.none {
       Some(codec::Json::Array([]))
@@ -3777,6 +3806,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     })]),)
     // (远程's Maple, online beside Willow: its display, its browser to make a tab of)
     // (远程's Maple, online beside Willow: its display, its browser to make a tab of)
+    // (the fleet's others: none of their screens known, Willow's alone said as everywhere else)
+    "screens" if fleet_mode(mode) && text(Some(codec::Json::Object(params)), "station") != "ws1/st1" =>
+    Some(obj([("screens", codec::Json::Array([])), ("outdated", codec::Json::False), ("control", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" && mode.starts_with("place-remote") =>
     Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),)
     // (Willow's: Maple is away, none of its own known)
@@ -3802,6 +3834,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "adbShare" => Some(fx_adb_share())
     "joinable" =>
     Some(obj([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([obj([("station", str("ws2/st9")), ("id", str("st9")), ("name", str("家里的 mini")), ("icon", str("glyph:mini:green")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("个人 · 在线"))]), obj([("station", str("ws2/r1")), ("id", str("r1")), ("name", str("build-box")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::True), ("canFull", codec::Json::False), ("line", str("个人 · 只执行任务 · 在线"))]), obj([("station", str("ws3/st7")), ("id", str("st7")), ("name", str("实验机")), ("workspace", str("ws3")), ("workspaceName", str("实验室")), ("online", codec::Json::False), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加")), ("needsLock", codec::Json::True)])]))]),)
+    "memberships" if fleet_mode(mode) => Some(fleet_memberships(text(Some(codec::Json::Object(params)), "station")))
     "memberships" => {
       let st_addr = match params.get("station") {
         Some(codec::Json::String(s)) => s
@@ -4074,7 +4107,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }, station=match params.get("station") {
       Some(codec::Json::String(s)) => s
       _ => ""
-    }, details_pending=mode == "settings-usage-details-pending"),)
+    }, details_pending=mode == "settings-usage-details-pending", fleet=mode.contains("stations-overview-fleet")),)
     "archive" =>
     Some(fx_archive(q=match params.get("q") {
       Some(codec::Json::String(q)) => q
@@ -4647,6 +4680,18 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     }
     "autoChats.save" => {
       fx.accept_auto_chats = flag(p, "enabled")
+      // (a station of the fleet's paused or taking new chats again)
+      let station = text(p, "station")
+      fx_rigs.fleet_paused = collections::arr_filter(fx_rigs.fleet_paused, fn(s) { s != station })
+      if !flag(p, "enabled") {
+        fx_rigs.fleet_paused.push(station)
+      }
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    // (a station of the fleet's asked to update: under way from then)
+    "software.update" if text(p, "id") == "station" => {
+      fx_rigs.fleet_updating.push(text(p, "station"))
       fx_changed()
       Some(Ok(obj([])))
     }

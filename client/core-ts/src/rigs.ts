@@ -15,6 +15,7 @@ import { current, t } from "./i18n.ts";
 import { shortCode } from "./lock.ts";
 import { keptCode } from "./notice-code.ts";
 import type { PersonalLock } from "./personal-lock.ts";
+import { rigHostRow } from "./present.ts";
 import { type AddBody, type Device, type DeviceBody, type FullBody, type GrantBody, type JoinBody, type RevokeBody, type SettingsBody, type Signed, type Timeout, TIMEOUT_DEFAULT, latest, signedBytes, timeoutRefusal } from "./rig-form.ts";
 import { StationAddr } from "./station/addr.ts";
 import type { Store } from "./store.ts";
@@ -200,6 +201,8 @@ export class Rigs {
       const told = said.flatMap(([station, s]) => s.rigs.filter((r) => r?.id === id).map((r) => ({ station, r })));
       const latest = told.reduce<J | null>((best, x) => (best === null || (x.r.at ?? 0) > (best.at ?? 0) ? x.r : best), null);
       const mine = sub !== null && listed.owner === sub;
+      // Its machine as it last said it to the station that heard it last (none where that one did not reach it since).
+      const host = latest === null ? null : rigHostRow(latest.load);
       return {
         id,
         name: str(listed?.name),
@@ -220,6 +223,7 @@ export class Rigs {
           timeoutKind: str(q?.timeout?.kind), timeoutSeconds: Number(q?.timeout?.seconds ?? 0), at: Number(q?.at ?? 0), status: str(q?.status),
           ...(str(q?.targetStation) !== "" ? { targetStation: str(q?.targetStation) } : {}),
         }))),
+        ...(host !== null ? { host } : {}),
       };
     });
     return {

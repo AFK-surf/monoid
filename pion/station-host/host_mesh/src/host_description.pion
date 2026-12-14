@@ -160,6 +160,20 @@ pub fn PlaneInbox::host_load(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"load").unwrap_or(load_pending())
 }
 
+// How busy the machine is as the sampler last said it, for a rig to say beside how it is (`rig.describe`, `rig.hello`,
+// `rig.changed`: Node rig/module.ts `RigDeps.load`): none before its first sample or where it says it is unavailable.
+pub fn PlaneInbox::host_load_said(self : PlaneInbox) -> Option[base_codec::Json] {
+  load_said(self.host_load())
+}
+
+// A load that says the machine (an object, not `{ unavailable }`), else none.
+pub fn load_said(load : base_codec::Json) -> Option[base_codec::Json] {
+  match load {
+    Obj(_) if base_codec::json_get(load,"unavailable").is_none() => Some(load)
+    _ => None
+  }
+}
+
 // The machine as members read it, as the sampler last made it: null before its first.
 pub fn PlaneInbox::host_info(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"host").unwrap_or(base_codec::json_null())

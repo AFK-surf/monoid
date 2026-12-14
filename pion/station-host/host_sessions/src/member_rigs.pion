@@ -180,6 +180,15 @@ fn enrich_rig_grants_with_names(roster_j : base_codec::Json, grants_val : base_c
   }
 }
 
+/// What a rig last said of how busy its machine is (`load` beside `rig.describe`, `rig.hello`, `rig.changed`), as a
+/// member is told it with the rig (rigs/module.ts `heardLoad`): an object it said, else none.
+pub fn rig_heard_load(described : base_codec::Json) -> Option[base_codec::Json] {
+  match base_codec::json_get(described, "load") {
+    Some(Obj(fs)) => Some(base_codec::json_obj(fs))
+    _ => None
+  }
+}
+
 pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
   match plane {
     Some(p) => {
@@ -235,6 +244,11 @@ pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : h
         fs.push(("online", base_codec::json_bool(reached_v is Bool(true))))
         match base_codec::json_get(s_entry, "describe") {
           Some(dj_raw) => {
+            // How busy its machine was as it last said, beside how it is (rigs/module.ts `heardLoad`); one not reached
+            // since says none.
+            if reached_v is Bool(true) {
+              match rig_heard_load(dj_raw) { Some(l) => fs.push(("load", l)); None => () }
+            }
             let dj = match base_codec::json_get(dj_raw, "rig") { Some(Obj(rfs)) => base_codec::json_obj(rfs); _ => dj_raw }
             match base_codec::json_get(dj, "open") { Some(Bool(b)) => fs.push(("open", base_codec::json_bool(b))); _ => () }
             match base_codec::json_get(dj, "settings") { Some(sv) => fs.push(("settings", sv)); None => () }

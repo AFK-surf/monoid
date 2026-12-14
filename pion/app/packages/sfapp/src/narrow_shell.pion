@@ -898,7 +898,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(p, core, here, frame, _stint, acts) {
-      sfpages::stations_overview_node(p, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
+      sfpages::stations_overview_node(p, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
     })
     .Setting(.Hub) =>
     made("hub", fn(p, core, here, frame, _stint, _acts) {

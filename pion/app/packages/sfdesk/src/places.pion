@@ -275,7 +275,10 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         let ws = here().workspace
         sfbase::place_pick.put(sfbase::place_key(ws, "stations"), settings::Route::Station(address))
         sfbase::show_chosen()
-      }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
+      }, open_scheduling=fn() {
+        sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Scheduling)
+        sfbase::show_chosen()
+      }, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::Hub => sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=frame, said?=said, width=width, open_station=fn(address) {
         sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Station(address))
         sfbase::show_chosen()

@@ -102,6 +102,14 @@ type Described = {
 /// A rig as this station last heard it (`rig`: null, it answered as no rig), and whether it was reached then.
 type Heard = { workspace: string; rig: Described | null; load?: Json; at: number; reached: boolean };
 
+/// How busy a rig's machine was as it last said (`load` beside `rig.describe`, `rig.hello`, `rig.changed`: rig/module.ts),
+/// as members are told it with the rig (`GET /rigs`, the `rigs` event): an object it said, else none. One not reached
+/// since says none (`onUnreached`): what it said before is not shown as now.
+export function heardLoad(h: { load?: Json } | undefined): Json | undefined {
+  const load = h?.load;
+  return load !== null && typeof load === "object" && !Array.isArray(load) ? load : undefined;
+}
+
 /// How a rig said a grant ended (its `why`), in the chat's words: the station's language.
 const ENDED = new Set(["expired", "idle", "revoked", "released", "closed"]);
 const endedWords = (why: unknown): string => endedWhy(ENDED.has(String(why)) ? (String(why) as "expired") : "over");
@@ -409,10 +417,12 @@ export const RigsLive = Layer.effectDiscard(
         const vouched = cloud.locked(ws === cloud.home() ? null : ws) === null ? undefined : adds.holds(ws, rig);
         const h = heard.get(key(ws, rig.id));
         const d = h?.rig ?? null;
+        const load = heardLoad(h);
         return {
           id: rig.id, name: rig.name, owner: rig.owner, owner_email: rig.owner_email, owner_name: rig.owner_name, code: shortCode(rig.id),
           ...(vouched === undefined ? {} : { vouched }),
           reached: h === undefined ? null : h.reached, at: h?.at ?? null,
+          ...(load === undefined ? {} : { load }),
           ...(d === null ? {} : { open: d.open, settings: d.settings, person: d.person, grants: d.grants.map((g) => ({ ...g, stationName: nameOf(cloud, g.station) })), devices: d.devices ?? [] }),
           requests: requests.ofRig(ws, rig.id).filter((r) => r.status === "pending" || r.delivered !== true)
             .map((r) => ({
