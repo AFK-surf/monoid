@@ -1924,10 +1924,11 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          # All 60/60 sfapp_realsize tests run on every push with 0 known-red.
+          # All sfapp_realsize tests run on every push with 0 known-red, one a batch: the sweep's eight parts
+          # (real_size_test.pion) are each a third or more of the step, so none waits behind another in a batch.
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
             --shard 1/1 \
-            --chunk-size 4 --jobs 4 \
+            --chunk-size 1 --jobs 4 \
             --save-testbin "$RUNNER_TEMP/sfapp_realsize.testbin"
           echo "Phase sfapp_realsize (1/1): $(( $(date +%s) - T0 ))s"
 
