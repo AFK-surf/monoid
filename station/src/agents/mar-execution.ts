@@ -66,7 +66,7 @@ export async function marBinding(data: string, o: OpenOptions, subscription?: Ma
     ...p, profile_id: o.profile.id, model, execution_revision: uuid(),
     limits: { context_window: context, max_output_tokens: output },
     thinking: !o.effort || o.effort === "off" ? { mode: "off" } : { mode: "effort", value: o.effort },
-    capabilities: { image: entry?.input?.includes("image") === true, streaming: true },
+    capabilities: { image: entry?.input?.includes("image") === true, streaming: true, parallel_tool_calls: true },
   };
   const mcp_servers = [];
   if (!o.textOnly) {
