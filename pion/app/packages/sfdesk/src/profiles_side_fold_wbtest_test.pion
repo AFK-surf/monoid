@@ -1,0 +1,109 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "ui"
+
+// The accounts' sidebar (profiles_side_node's): the collection and 添加 held over the list while it scrolls, and the
+// accounts spent whole folded away by the switch (kept per workspace in the prefs), a group's press showing them again.
+
+///|
+fn fold_json(a : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(a))
+}
+
+///|
+fn fold_s(x : String) -> codec::Json {
+  codec::Json::String(x)
+}
+
+///|
+/// An account of a group `claude` whose only window `left` says what is left of it.
+fn fold_item(key : String, name : String, left : Int) -> codec::Json {
+  let window = fold_json([("label", fold_s("5h")), ("mark", fold_s("5h")), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", fold_s(if left == 0 { "red" } else { "ok" }))])
+  fold_json([
+    ("key", fold_s(key)),
+    ("station", fold_s("st1")),
+    ("group", fold_s("claude")),
+    ("groupTitle", fold_s("Claude 订阅")),
+    ("title", fold_s(name)),
+    ("usable", codec::Json::True),
+    ("profile", fold_json([("id", fold_s(key)), ("name", fold_s(name)), ("runtime", fold_s("claude")), ("planText", fold_s("Max")), ("access", fold_json([("kind", fold_s("subscription"))])), ("quota", fold_json([("state", fold_s("ok")), ("windows", codec::Json::Array([window]))]))])),
+  ])
+}
+
+///|
+/// The sidebar over `items`, the workspace's prefs saying `closed` of the switch or nothing, in a window `h` high.
+fn fold_tester(items : Array[codec::Json], closed : Bool, h : Double) -> ui::Tester {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-side-fold"
+  let prefs = fold_json([("workspace", fold_s(ws)), ("sidebars", if closed { fold_json([(profiles_spent_key(ws), fold_s("closed"))]) } else { fold_json([]) })])
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaces" =>
+      Some(codec::Json::Array([fold_json([("loaded", codec::Json::True), ("account", fold_json([("email", fold_s("a@b.c"))])), ("workspaces", codec::Json::Array([fold_json([("id", fold_s(ws)), ("name", fold_s("W"))])]))])]))
+      "prefs" => Some(prefs)
+      "profiles" => Some(fold_json([("items", codec::Json::Array(items)), ("manages", codec::Json::True)]))
+      "stations" => Some(codec::Json::Array([fold_json([("station", fold_s("st1")), ("name", fold_s("g1")), ("emoji", fold_s("")), ("icon", fold_s("")), ("online", codec::Json::True)])]))
+      _ => Option::None
+    }
+  })
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=280.0, h=h, platform=0, loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail") |> ignore }, loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(b) {
+      b.width(.Is(Some(280.0)), loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail").height(.Is(Some(h)), loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail") |> ignore
+      profiles_side_node(b, src, tips, fn() { test_side_at(280.0, false) })
+    }, loc="src/sfdesk/profiles_side_fold_wbtest_test.pion:fold@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+test "profiles_side_node: the accounts spent whole are folded away under the switch, a group's press shows them again" {
+  let items = [fold_item("a1", "ann@example.com", 60), fold_item("a2", "bob@example.com", 0), fold_item("a3", "cat@example.com", 35)]
+  // (no preference: every account shows, the switch over them)
+  let t = fold_tester(items, false, 700.0)
+  for who in ["ann@example.com", "bob@example.com", "cat@example.com"] {
+    if t.find(who) is Option::None { panic("\{who} wanted with the spent not folded") }
+  }
+  if t.find("自动折叠已耗尽的账号") is Option::None { panic("the switch wanted while an account is spent") }
+  // (the preference says closed: the spent one is gone, its group says how many, and a press brings it back)
+  let t = fold_tester(items, true, 700.0)
+  if !(t.find("bob@example.com") is Option::None) { panic("bob@example.com shown with the spent folded away") }
+  for who in ["ann@example.com", "cat@example.com"] {
+    if t.find(who) is Option::None { panic("\{who} wanted with the spent folded away") }
+  }
+  // (its press says how many it holds back, as its label)
+  let said = "Claude 订阅，1 个已耗尽的账号"
+  t.click(.Button, label=said)
+  t.run_for(ui::move_most_ms)
+  if t.find("bob@example.com") is Option::None { panic("the press wanted bob@example.com shown again") }
+  // (none spent: no switch to offer)
+  let t = fold_tester([fold_item("a1", "ann@example.com", 60)], false, 700.0)
+  if !(t.find("自动折叠已耗尽的账号") is Option::None) { panic("no switch wanted where no account is spent") }
+}
+
+///|
+test "profiles_side_node: the collection and 添加 stay where they are as the accounts scroll" {
+  let items : Array[codec::Json] = []
+  for i in 0..<30 {
+    items.push(fold_item("a\{i}", "acc\{i}@example.com", 50))
+  }
+  let t = fold_tester(items, false, 400.0)
+  let before = collections::arr_map(["概览", "批量管理", "添加 Profile"], fn(w) { t.rect_of(w) })
+  for b in before {
+    if b is Option::None { panic("a pinned row not shown before scrolling") }
+  }
+  t.wheel(100.0, 300.0, 600.0)
+  t.run_for(ui::move_most_ms)
+  let after = collections::arr_map(["概览", "批量管理", "添加 Profile"], fn(w) { t.rect_of(w) })
+  if after != before { panic("the pinned rows moved as the list scrolled") }
+  if !(t.find("acc0@example.com") is Option::None) { panic("the list did not scroll") }
+}

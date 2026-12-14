@@ -525,7 +525,7 @@ pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], 
       // (its window as it is now, told on only as it comes out otherwise: another's changing runs none of this one's)
       let held = signals::computed(fn(_) { collections::arr_get(ws(), k) }, loc="src/sfbase/quota_node.pion@stillfail")
       let w = fn() { held.get() }
-      sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() { quota_part_mark(group(), w()) }, fn() { quota_figure(w()) }, small=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
+      sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_tone_level(w()) }, fn() { quota_part_mark(group(), w()) }, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/quota_node.pion@stillfail")
   }
@@ -960,7 +960,7 @@ fn quota_compact_mark_text(mark : String) -> String {
 /// One equal-width ultra-compact quota micro-capsule (`@sf.fill_chip_node(small=true)`).
 fn quota_compact_slot_node(s : view::View, w : () -> Option[codec::Json], mark : () -> String, min_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   let shown_mark = fn() { quota_compact_mark_text(mark()) }
-  let chip = sf::fill_chip_node(s, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, shown_mark, fn() { quota_figure(w()) }, small=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=true, loc="src/sfbase/quota_node.pion@stillfail")
+  let chip = sf::fill_chip_node(s, fn() { sf::chip_left(w()) }, fn() { sf::chip_tone_level(w()) }, shown_mark, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=true, loc="src/sfbase/quota_node.pion@stillfail")
   chip
   .min_width(.By(fn() { Some(min_w()) }), loc="src/sfbase/quota_node.pion@stillfail")
   .shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail")
@@ -982,7 +982,7 @@ fn quota_absent_slot_node(c : view::View, mark : () -> String, col_w : () -> Dou
     let look = ui::style_words(sf::chip_text)
     let scale = c.words_scale()
     let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
-    quota_absent_slot().then(ui::style(h=.Fixed(sf::dmax(sf::fill_chip_small_h, line))))
+    quota_absent_slot().then(ui::style(h=.Fixed(sf::dmax(sf::fill_chip_small_h, line)), radius=.Exact(sf::fill_chip_corner)))
   }, loc="src/sfbase/quota_node.pion@stillfail")
   c
   .min_width(.By(fn() {
@@ -1057,7 +1057,7 @@ fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Optio
       let held = signals::computed(fn(_) { collections::opt_bind(collections::arr_get(aligned(), k), fn(s) { s.1 }) }, same=fn(a, b) { a == b }, loc="src/sfbase/quota_node.pion@stillfail")
       let w = fn() { held.get() }
       let col_w = fn() { collections::arr_get(col_widths(), k).unwrap_or(0.0) }
-      let chip = sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() { quota_compact_mark_text(mark_of(w())) }, fn() { quota_figure(w()) }, small=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=tips_within, in_place=in_place, loc="src/sfbase/quota_node.pion@stillfail")
+      let chip = sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_tone_level(w()) }, fn() { quota_compact_mark_text(mark_of(w())) }, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=tips_within, in_place=in_place, loc="src/sfbase/quota_node.pion@stillfail")
       chip.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
       if with_says {
         chip.sets_together(fn() {
@@ -1099,7 +1099,7 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json]
       let k = i.untracked()
       let held = signals::computed(fn(_) { collections::arr_get(ws(), k) }, loc="src/sfbase/quota_node.pion@stillfail")
       let w = fn() { held.get() }
-      sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() { quota_part_mark(grp_name(), w()) }, fn() { quota_figure(w()) }, small=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
+      sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_tone_level(w()) }, fn() { quota_part_mark(grp_name(), w()) }, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/quota_node.pion@stillfail")
   }
