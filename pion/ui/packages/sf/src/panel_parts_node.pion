@@ -459,7 +459,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     // (a sheet's list's: a sheet's row's corner, as a pick's rows are (pick_row_node), its words a row's padding in; a
     // card's corner there made a capsule of it, its words in the curve of its ends)
     let corner = if at.small || at.col is Option::None {
-      small_panel_inner(r_menu)
+      menu_item_corner()
     } else if sheet_listed {
       row_corner
     } else if across > 0.0 || drawer_out > 0.0 {

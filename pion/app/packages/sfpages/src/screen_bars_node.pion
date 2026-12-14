@@ -36,7 +36,7 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
       .By(fn() {
         match sf::bar_keys_link() {
           Some(link) => link.radius(ui::tree_corner_roots_now())
-          Option::None => side / 2.0
+          Option::None => if sf::comma_look_now() { sf::comma_icon_key_corner } else { side / 2.0 }
         }
       })
     } else {

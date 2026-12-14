@@ -301,9 +301,16 @@ fn font_preview_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
 }
 
 ///|
-/// The page's cards' corner: narrow, a group's card's, as every settings page's there.
+/// The page's cards' corner: narrow, a group's card's, as every settings page's there; in Comma's look Comma's settings
+/// card's (rounded-2xl), as every settings card's there (sf::page_list_corner).
 fn fp_card_corner(ctx : FontPageCtx) -> Double {
-  if (ctx.wide)() { 18.0 } else { sf::group_corner }
+  if sf::comma_look_now() {
+    sf::comma_card_corner
+  } else if (ctx.wide)() {
+    18.0
+  } else {
+    sf::group_corner
+  }
 }
 
 ///|

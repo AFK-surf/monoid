@@ -268,12 +268,12 @@ let wide_subchats_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, 
 
 // origin: chat_info_node.mbt:361:1:34:34
 fn info_row_round() -> ui::Style {
-  style_kept("info_row_round", fn() { ui::style(radius=sf::panel_in) })
+  style_kept("info_row_round", fn() { ui::style(radius=sf::menu_item_radius()) })
 }
 
 // origin: chat_info_node.mbt:365:1:40:40
 fn info_row_round_sheet() -> ui::Style {
-  style_kept("info_row_round_sheet", fn() { ui::style(radius=sf::radius_between(sf::quiet_row_corner)) })
+  style_kept("info_row_round_sheet", fn() { ui::style(radius=sf::radius_between(if sf::comma_look_now() { sf::comma_menu_row_corner } else { sf::quiet_row_corner })) })
 }
 
 // origin: chat_layers.mbt:27:1:33:33
@@ -1070,7 +1070,7 @@ let job_output_none : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted
 
 // origin: jobs_pop_node.mbt:306:1:34:34
 fn jobs_pop_round() -> ui::Style {
-  style_kept("jobs_pop_round", fn() { ui::style(radius=sf::panel_in) })
+  style_kept("jobs_pop_round", fn() { ui::style(radius=sf::menu_item_radius()) })
 }
 
 // origin: jobs_tab_node.mbt:396:1:37:37

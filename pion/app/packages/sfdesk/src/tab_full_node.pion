@@ -152,7 +152,7 @@ fn tab_held_beside(n : view::View, r : sfbase::ChatRef, tab : String) -> Unit {
 ///|
 /// 全屏 in a panel's bar, in `e`: chat `r`'s tab in front (`front()`, as it is at the press) over the whole window.
 fn tab_full_key_node(e : view::View, r : sfbase::ChatRef, front : () -> String, tips : sf::TipLayer, linked~ : () -> Option[paint::CornerOf]) -> Unit {
-  sf::icon_button_node(e, "expand", fn() { sf::t("web-main.preview.fullWindow") }, fn() { sfbase::tab_full_open(r, front()) }, tips=tips, linked=linked, loc="src/sfdesk/tab_full_node.pion@stillfail")
+  sf::icon_button_node(e, "expand", fn() { sf::t("web-main.preview.fullWindow") }, fn() { sfbase::tab_full_open(r, front()) }, tips=tips, size=sf::bar_key_side(), linked=linked, loc="src/sfdesk/tab_full_node.pion@stillfail")
   |> ignore
 }
 

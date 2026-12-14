@@ -137,7 +137,7 @@ fn new_side_bar_node(n : view::View, close : () -> Unit, tips : sf::TipLayer, ta
     |> ignore
     bar.box(fn(e) {
       e.shrink(.Is(0.0), loc="src/sfdesk/new_side_node.pion@stillfail") |> ignore
-      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, close, tips=tips, linked=fn() { if tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/new_side_node.pion@stillfail")
+      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, close, tips=tips, size=sf::bar_key_side(), linked=fn() { if tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/new_side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/new_side_node.pion@stillfail")
     |> ignore

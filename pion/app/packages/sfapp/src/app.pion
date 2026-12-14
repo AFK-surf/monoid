@@ -1704,11 +1704,12 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
         None => ()
       }
     })
-    root.box(fn(v) {
-      v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+    // (made again as Comma's look is turned on or off, as the first window's tree is (window_shell_tree): what is made
+    // reads the look once as it is made)
+    root.pick(fn() { sf::comma_look() }, fn(v, _) {
+      v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
-    |> ignore
     if sfbase::window_here_page(wid) is Some(.Chat(_)) {
       sfpages::publish_layer_node(root, src)
       sfbase::viz_full_layer_node(root, src)

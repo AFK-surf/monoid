@@ -128,7 +128,7 @@ fn new_bar_of(b : view::View, src : sfbase::Source, w : sfbase::Workspace, ends 
     // (drawn in the page where the system's bars are not the app's: there, handed them, above)
     bar.show(fn() { !sf::native_on() && new_drive_station(src, w) is Some(_) }, fn(e) {
       e.shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      sf::icon_button_node(e, "folder", fn() { sf::t("web-pages.chat.files") }, fn() { new_files_set(src, w.id, !new_files_open(src, w.id)) }, tips=tips, linked=ends.linked, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      sf::icon_button_node(e, "folder", fn() { sf::t("web-pages.chat.files") }, fn() { new_files_set(src, w.id, !new_files_open(src, w.id)) }, tips=tips, size=sf::bar_key_side(), linked=ends.linked, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     bar_room_node(bar, fn() { (ends.end)(beside(), false) })

@@ -31,7 +31,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
   parent.box(made_for=loc, fn(card) {
     if is_comma_pill {
       // Comma .comma-chat-attachment-pill: single-line compact pill above user bubbles
-      // (padding 5px 8px, radius 8px, gap 6px, max-width 280px, 1px border, secondary bg).
+      // (padding 5px 8px, radius 8px, gap 6px, max-width 280px, 1px border: a control's outline, secondary bg).
       card
       .row(.Is(true), loc="src/controls/file_card_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/file_card_node.pion@ui")
@@ -40,7 +40,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
       .max_width(.Is(Some(280.0)), loc="src/controls/file_card_node.pion@ui")
       .radius(.Is(8.0), loc="src/controls/file_card_node.pion@ui")
       .ground(.By(fn() { theme().p.sidebar }), loc="src/controls/file_card_node.pion@ui")
-      .edge(.By(fn() { (comma_surface_edge_w, theme().p.line) }), loc="src/controls/file_card_node.pion@ui")
+      .edge(.By(fn() { (comma_control_edge_w, theme().p.line) }), loc="src/controls/file_card_node.pion@ui")
       |> ignore
       hover_ground_node(card, on=open)
     } else if embedded {

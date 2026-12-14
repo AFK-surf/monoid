@@ -268,7 +268,7 @@ fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::Chat
           Option::None
         }
       }
-      sf::icon_button_node(e, "close", fn() { sf::t("web-pages.chat.closePanel") }, close, tips=tips, linked=linked, loc="src/sfdesk/window_side.pion@stillfail") |> ignore
+      sf::icon_button_node(e, "close", fn() { sf::t("web-pages.chat.closePanel") }, close, tips=tips, size=sf::bar_key_side(), linked=linked, loc="src/sfdesk/window_side.pion@stillfail") |> ignore
     }, loc="src/sfdesk/window_side.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/window_side.pion@stillfail")

@@ -783,10 +783,10 @@ test "comma look: a picture is cut within its rim (a surface's half-point line),
   ]
   for c in cases {
     let (p, r) = comma_rim_drawn(c.1)
-    // (the picture's own cut: within the rim's box, in by the same at each side and by no more than half the rim (a
-    // half-point rim at 2x is a device pixel, its inner rim the box's own), its corner as far in)
+    // (the picture's own cut: the rim's box exactly, at each side (a half-point rim at 2x is a device pixel, its inner
+    // rim the box's own, so the picture is in by none), its corner the rim's)
     let inset = p[60] - r[0]
-    let cut_in = inset >= -0.01 && inset <= sf::comma_surface_edge_w / 2.0 + 0.01 && (p[61] - r[1] - inset).abs() < 0.01 && (r[0] + r[2] - p[62] - inset).abs() < 0.01 && (r[1] + r[3] - p[63] - inset).abs() < 0.01
+    let cut_in = inset == 0.0 && p[61] - r[1] == 0.0 && r[0] + r[2] - p[62] == 0.0 && r[1] + r[3] - p[63] == 0.0
     let corner_in = (p[24] - (r[36] - inset)).abs() < 0.01
     // (the rim itself cut by no box of its own corner: its soft edge never faded twice)
     let rim_free = r[16] > 1.0e8 || r[18] > 1.0e8

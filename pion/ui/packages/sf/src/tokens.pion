@@ -855,10 +855,17 @@ pub fn row_tile_side_node(parent : view::View, t : view::View) -> () -> Option[D
 // moved to 00_init_order.pion: r_menu
 
 ///|
-/// Corner radius for a menu or pick row inside `r_menu`: Comma's `radius-sm` (6 pt, concentric with 12 pt menu
-/// container + 6 pt `panel_pad`), or `small_panel_inner(r_menu)` in the default look.
-fn menu_item_corner() -> Double {
-  if comma_look_set.untracked() { 6.0 } else { small_panel_inner(r_menu) }
+/// Corner radius for a menu or pick row inside `r_menu` (any row of a small panel: a menu's, a chat's info's, a
+/// picker's): Comma's `radius-sm` (comma_menu_row_corner, concentric with 12 pt menu container + 6 pt `panel_pad`),
+/// or `small_panel_inner(r_menu)` in the default look. Read as it is made, as look_corner.
+pub fn menu_item_corner() -> Double {
+  if comma_look_set.untracked() { comma_menu_row_corner } else { small_panel_inner(r_menu) }
+}
+
+///|
+/// menu_item_corner as a style's corner (a kept style's: made again as the look changes).
+pub fn menu_item_radius() -> ui::Radius {
+  rounded(menu_item_corner())
 }
 
 ///|
@@ -2338,17 +2345,20 @@ pub fn line_end_in(corner : Double, alone : Double, side? : Double) -> Double {
 /// How far in from the window's side a bar's last button stands at the window's top corner in a window's whole: where
 /// the bar's buttons can follow the window's corner (bar_keys_link: a Mac's 16), as far as from the bar's top, so
 /// concentric with it; else past the arc where needed. `roots`: what the window's corner is worked out from (the old
-/// views', as they ask it; a node's, followed: @ui.tree_corner_roots_now).
-pub fn window_end_in(alone : Double, roots? : paint::CornerRoots) -> Double {
+/// views', as they ask it; a node's, followed: @ui.tree_corner_roots_now). `bare`: the bar's last is a key of its own,
+/// not a group of keys (bar_pill_group_node's) whose edge stands bar_group_pad out from its keys.
+pub fn window_end_in(alone : Double, roots? : paint::CornerRoots, bare? : Bool) -> Double {
   let roots = match roots { Some(v) => v, None => ui::corner_roots() }
+  let bare = match bare { Some(v) => v, None => false }
 
   // (the window's own buttons there where the app draws them: the bar's last before them, alone: window_keys)
   if ui::window_keys_own_now() {
     return window_keys_room(roots=roots) + alone
   }
-  // (in Comma's look its window bar's last group of keys as far in from the window's side as from its top)
+  // (in Comma's look its window bar's last key, or the edge of its last group of keys, as far in from the window's side
+  // as from its top)
   if comma_look_set.untracked() {
-    return bar_keys_top() - bar_group_pad
+    return if bare { bar_keys_top() } else { bar_keys_top() - bar_group_pad }
   }
   match bar_keys_link() {
     Some(_) => window_key_in(alone, roots=roots)
@@ -2414,8 +2424,10 @@ pub fn window_corner_clear(alone : Double) -> Double {
 /// 8). Not a circle beside an arc it could never follow (the user, 2026-10-25: as the settings' ground is). None in a
 /// panel of its own on the tape, where the bar's buttons are round on the tape's line, concentric with its corner.
 pub fn bar_keys_link() -> Option[paint::CornerOf] {
-  // (not in the window's corner where its own buttons are there, the app's: window_keys)
-  if in_pane() || ui::window_keys_own_now() {
+  // (not in the window's corner where its own buttons are there, the app's: window_keys; nor in Comma's look, where a
+  // bar's keys are its icon keys' radius-sm wherever they stand (ShellIconButton), as far in from the window's side as
+  // from its top: window_end_in)
+  if in_pane() || ui::window_keys_own_now() || comma_look_set.untracked() {
     return Option::None
   }
   Some(window_corner_key())
@@ -3102,6 +3114,27 @@ pub fn page_card_corner() -> Double {
     comma_card_corner
   } else {
     ui::tree_theme().corner(.Xl3)
+  }
+}
+
+///|
+/// A control's corner where it is a capsule in still.fail's look (a button of words, a chip, a key to record a
+/// shortcut): in Comma's look its controls' (Button's rounded-md: comma_control_corner). Read as it is made.
+pub fn capsule_control_corner() -> Double {
+  if comma_look_set.untracked() { comma_control_corner } else { 1.0e6 }
+}
+
+///|
+/// The corner a card of a page's rows is drawn with (a group's card, a list card, a card cut into pieces: `own`, its
+/// corner in still.fail's look, list_card_in's): in Comma's look on a page (in no pane nor panel) Comma's settings
+/// card's (SettingsPanel's rounded-2xl: comma_card_corner) whatever its own, as round as page_card_corner's whole cards
+/// beside it, so every card of a settings page is one shell; in a pane or a panel, or in still.fail's own look, the
+/// look's step for its own (look_corner). Read once as the card is made, as look_corner.
+pub fn page_list_corner(v : view::View, own : Double) -> Double {
+  if comma_look_set.untracked() && !in_pane_node(v) && !(v.lent(panel_in_lent) is Some(_)) {
+    comma_card_corner
+  } else {
+    look_corner(own)
   }
 }
 

@@ -27,6 +27,9 @@ pub let comma_float_corner : Double = comma_tokens::radius_xl
 pub let comma_card_corner : Double = comma_tokens::radius_2xl
 pub let comma_composer_corner : Double = comma_tokens::radius_3xl
 
+/// The Comma look's corner of a key of an icon alone (Button's iconOnly, a bar's keys: radius-sm, 6 pt).
+pub let comma_icon_key_corner : Double = 6.0
+
 /// The Comma look's corner of a group of controls round them (a segmented control's track: radius-lg, 10 pt), what it
 /// holds concentric with it.
 pub let comma_group_corner : Double = comma_tokens::radius_lg
@@ -1305,7 +1308,7 @@ let filter_pill_words_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading
 
 // origin: filter_pill_node.mbt:410:1:36:36
 fn count_chip_small() -> ui::Style {
-  css_kept(90, "row min_h=S6 px=S2 py=S0_5 gap=S1_5 align=ACenter bg=Hover radius=Full")
+  style_kept(90, fn() { ui::css("row min_h=S6 px=S2 py=S0_5 gap=S1_5 align=ACenter bg=Hover").then(ui::style(radius=rounded(capsule_control_corner()))) })
 }
 
 // origin: filter_pill_node.mbt:419:1:40:40
@@ -7118,7 +7121,7 @@ pub let tools_apart : Double = 6.0
 let keys_row_look : ui::Style = ui::css("row align=ACenter")
 
 // origin: tokens.mbt:2598:1:27:27
-let hairline_h : Double = 1.0
+pub let hairline_h : Double = 1.0
 
 // origin: tokens.mbt:2603:5:34:34
 pub let hover_card_w : ui::Len = .Fixed(320.0)
@@ -8008,7 +8011,8 @@ let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_colo
 
 // origin: skeleton_node.mbt:113:1:33:33
 fn skeleton_card() -> ui::Style {
-  style_kept(420, fn() { ui::css("w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border").then(ui::style(radius=look_radius(row_radius))) })
+  // (a card's stand-in: its line a point; in Comma's look a surface's half point, as the card it stands for)
+  style_kept(420, fn() { ui::css(if comma_look_set.untracked() { "w=Full p=S5 gap=S3 bg=Surface border=B0_5 border_color=Border" } else { "w=Full p=S5 gap=S3 bg=Surface border=B1 border_color=Border" }).then(ui::style(radius=look_radius(row_radius))) })
 }
 
 // origin: tiles_node.mbt:167:1:29:29
@@ -8064,7 +8068,7 @@ fn panel_step_line() -> ui::Style {
 
 // origin: panel_row_in_node.mbt:29:1:43:43
 fn small_panel_row_in_node() -> ui::Style {
-  style_kept(428, fn() { ui::style(px=room(text_in), radius=rounded(small_panel_inner(r_menu))) })
+  style_kept(428, fn() { ui::style(px=room(text_in), radius=menu_item_radius()) })
 }
 
 // origin: presenters.mbt:2181:1:33:33
