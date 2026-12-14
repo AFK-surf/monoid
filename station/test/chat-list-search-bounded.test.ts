@@ -9,7 +9,7 @@ import type { Hub } from "../src/sessions/hub.ts";
 import { chatList } from "../src/sessions/others.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { readersOf } from "./reference.ts";
-import { type ChatListFilter, type RecentChatList, searchChats, RECENT_CHAT_LIST, SEARCH_CHAT_LIST, SEARCH_CHAT_LIST_KEYS } from "../src/store/chat-list.ts";
+import { type ChatListFilter, type RecentChatList, searchChats, RECENT_CHAT_LIST, SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
 import { Store } from "../src/store/store.ts";
 
 for (const reader of [false, true]) test(`searching chats does not read people or other unused details (reader ${reader})`, async () => {
@@ -59,12 +59,12 @@ for (const reader of [false, true]) test(`searching chats does not read people o
 test("chat selection seeks each chat's messages and edits by their existing indexes", () => {
   const store = Store.open(":memory:");
   try {
-    for (const [sql, args] of [[RECENT_CHAT_LIST, [null, null, 5]], [SEARCH_CHAT_LIST, [null, null]], [SEARCH_CHAT_LIST_KEYS, [null, null]]] as const) {
+    for (const [sql, args] of [[RECENT_CHAT_LIST, [null, null, 5]], [SEARCH_SCAN_LIST, [null, null]], [SEARCH_SCAN_LIST_KEYS, [null, null]]] as const) {
       const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail));
       assert.ok(plan.some((p) => /SEARCH e USING INDEX .*entries.*thread=\? AND n=\?/.test(p)), plan.join("\n"));
       assert.ok(!plan.some((p) => /^SCAN [me](?:\s|$)/.test(p)), plan.join("\n"));
-      if (sql === SEARCH_CHAT_LIST) assert.ok(plan.some((p) => /SEARCH x USING COVERING INDEX entries_edits \(thread=\? AND target=\?\)/.test(p)), plan.join("\n"));
-      if (sql === SEARCH_CHAT_LIST_KEYS) assert.ok(!plan.some((p) => p.includes("entries_edits")), plan.join("\n"));
+      if (sql === SEARCH_SCAN_LIST) assert.ok(plan.some((p) => /SEARCH x USING COVERING INDEX entries_edits \(thread=\? AND target=\?\)/.test(p)), plan.join("\n"));
+      if (sql === SEARCH_SCAN_LIST_KEYS) assert.ok(!plan.some((p) => p.includes("entries_edits")), plan.join("\n"));
     }
   } finally { store.close(); }
 });
@@ -198,7 +198,9 @@ test("nonstandard page arguments keep the original search and its coercions", ()
         },
       });
       searchChats(instrumented, null, null, limit as number, "", () => null, undefined, filter as ChatListFilter);
-      assert.deepEqual(seen, [SEARCH_CHAT_LIST_KEYS]);
+      // A filter SQL cannot take as the page read does is applied to the whole rows, as before.
+      const f = filter as ChatListFilter;
+      assert.deepEqual(seen, [f.archived !== undefined || f.project !== undefined ? SEARCH_SCAN_LIST_WIDE : SEARCH_SCAN_LIST_KEYS]);
     }
   } finally { store.close(); }
 });
