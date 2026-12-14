@@ -45,8 +45,10 @@ export const threadPut = (set: readonly string[]): string =>
 const THREAD_MEMBERS = "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session";
 const LOWEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)";
 const HIGHEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)";
-/// `entriesFillBatch`'s statement (Pion `sql_history_entries_batch`, byte for byte).
-export const ENTRIES_FILL_BATCH = `SELECT k.value, COALESCE(t.last, 0), CASE WHEN COALESCE(${LOWEST}, 0) >= 0 AND COALESCE(${HIGHEST}, 0) <= ${COUNTED_MOST} THEN (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = k.value) ELSE -1 END, COALESCE(${LOWEST}, 0), COALESCE(${HIGHEST}, 0) FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid`;
+/// `entriesFillBatch`'s statement (Pion `sql_history_entries_batch`, byte for byte): each thread's lowest and highest
+/// held looked up once (`MATERIALIZED`), and a thread holding none or one number (`lo = hi`, the key unique) counted
+/// without a third look.
+export const ENTRIES_FILL_BATCH = `WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ${LOWEST} AS lo, ${HIGHEST} AS hi FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.lo IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= ${COUNTED_MOST} THEN CASE WHEN s.lo = s.hi THEN 1 ELSE (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) END ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s`;
 
 export class SessionsThreadsStore {
   readonly #env: DbEnv;

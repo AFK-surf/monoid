@@ -2,6 +2,7 @@
 // other thread and session a page at a time by its key, never the station's whole list; a long thread (past
 // COUNTED_MOST) summed without counting it (`count` -1) and its holes looked for a 512-number window at a time.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Core } from "../src/core.ts";
@@ -94,7 +95,9 @@ test("a 5,000-entry thread is summed without counting it and its hole found a 51
     assert.deepEqual(long, { id: 1, last: 5000, count: -1, min: 1, max: 5000 }, "a long thread never counted");
     assert.deepEqual(small, { id: 2, last: 300, count: 300, min: 1, max: 300 }, "a small one counted");
     const plan = t.sql.all(`EXPLAIN QUERY PLAN ${ENTRIES_FILL_BATCH}`, ["[1,2]", ST]).map((r) => String(r[3]));
-    assert.ok(plan.every((d) => !d.includes("TEMP B-TREE") && (d.startsWith("SEARCH ") || d.startsWith("CORRELATED") || d === "SCAN k VIRTUAL TABLE INDEX 1:")), JSON.stringify(plan));
+    assert.ok(plan.every((d) => !d.includes("TEMP B-TREE") && (d.startsWith("SEARCH ") || d.startsWith("CORRELATED") || d === "MATERIALIZE s" || d === "SCAN s" || d === "SCAN k VIRTUAL TABLE INDEX 1:")), JSON.stringify(plan));
+    assert.equal(plan.filter((d) => d.startsWith("CORRELATED SCALAR SUBQUERY")).length, 3, JSON.stringify(plan));
+    assert.ok(plan.some((d) => d.includes("sqlite_autoindex_thread_1")) && plan.some((d) => d.includes("COVERING INDEX entry_n")), JSON.stringify(plan));
     // (each window as `#holeWindow` reads it, from its highest down)
     let top = 5000;
     let windows = 0;
@@ -263,5 +266,39 @@ test("two long threads share one window in their batch answer and resume on focu
     assert.equal(link.idleHistoryOwed, false);
   } finally {
     core.close();
+  }
+});
+
+test("a thread holding none or one number is summed without counting it, every other as counted, as Pion's statement says", () => {
+  // [id, lowest, highest, left out]: none held where highest < lowest
+  const seeds: [number, number, number, number | null][] = [
+    [1, 1, 0, null], [2, 0, 0, null], [3, 1, 1, null], [4, 512, 512, null], [5, -1, -1, null], [6, 600, 600, null],
+    [7, 1, 10, null], [8, 1, 600, 300], [9, 0, 512, null], [10, 3, 9, 5], [11, -2, 4, null],
+  ];
+  const t = opened((sql) => {
+    for (const [id, lo, hi, out] of seeds) {
+      sql.run("INSERT INTO thread (station, id, listed, last, json) VALUES (?, ?, 1, ?, '{}')", [ST, id, id * 100]);
+      for (let n = lo; n <= hi; n++) if (n !== out) sql.run("INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, '{}')", [ST, id, n]);
+    }
+  });
+  try {
+    const got = t.db.entriesFillBatch(ST, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99]);
+    const want = [
+      [1, 100, 0, 0, 0], [2, 200, 1, 0, 0], [3, 300, 1, 1, 1], [4, 400, 1, 512, 512], [5, 500, -1, -1, -1], [6, 600, -1, 600, 600],
+      [7, 700, 10, 1, 10], [8, 800, -1, 1, 600], [9, 900, 513, 0, 512], [10, 1000, 6, 3, 9], [11, 1100, -1, -2, 4], [99, 0, 0, 0, 0],
+    ].map(([id, last, count, min, max]) => ({ id, last, count, min, max }));
+    assert.deepEqual(got, want);
+    for (const g of got) {
+      if (g.count < 0) continue;
+      const [[counted]] = t.sql.all("SELECT COUNT(n) FROM entry WHERE station = ? AND thread = ?", [ST, g.id]) as unknown as [[number]];
+      assert.equal(counted, g.count, `thread ${g.id} as counted`);
+    }
+    // (Pion's `sql_history_entries_batch`, byte for byte)
+    const pion = readFileSync(new URL("../../../pion/client-core/packages/store/src/history_reads.pion", import.meta.url), "utf8");
+    const body = /pub fn sql_history_entries_batch\(\) -> String \{\n  let lo = "([^"]*)"\n  let hi = "([^"]*)"\n  "([^"]*)" \+ lo \+ "([^"]*)" \+ hi \+ "([^"]*)"\n\}/.exec(pion);
+    assert.ok(body, "Pion's statement found");
+    assert.equal(body[3] + body[1] + body[4] + body[2] + body[5], ENTRIES_FILL_BATCH);
+  } finally {
+    t.close();
   }
 });

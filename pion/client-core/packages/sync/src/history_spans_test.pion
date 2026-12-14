@@ -335,3 +335,47 @@ test "covering listed indexes and deduplicated history_entries_batch EXPLAIN and
   hrb_must(batch[4].id == 2 && batch[4].last == 2 && batch[4].cnt == 0, "duplicate id preserved in order")
   core.stop()
 }
+
+test "history_entries_batch counts none and one number without a third look and every other span as counted" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  let st = [base_codec::json_str(DL_ST)]
+  // (thread id, its numbers' low and high (none where high < low), the one left out (-9 none))
+  let seeds : Array[(Int, Int, Int, Int)] = [
+    (1, 1, 0, -9), (2, 0, 0, -9), (3, 1, 1, -9), (4, 512, 512, -9), (5, -1, -1, -9), (6, 600, 600, -9),
+    (7, 1, 10, -9), (8, 1, 600, 300), (9, 0, 512, -9), (10, 3, 9, 5), (11, -2, 4, -9),
+  ]
+  for sd in seeds {
+    hrb_must(core.db.run("INSERT INTO thread (station, id, listed, last, json) VALUES (?, ?, 1, ?, '{}')", params=[st[0], base_codec::json_int(sd.0), base_codec::json_int(sd.0 * 100)]) is sql::SqlResult::Ok(1), "seed thread")
+    if sd.2 >= sd.1 {
+      hrb_must(core.db.run("WITH RECURSIVE ns(n) AS (VALUES(?3) UNION ALL SELECT n + 1 FROM ns WHERE n < ?4) INSERT INTO entry (station, thread, n, json) SELECT ?1, ?2, n, '{}' FROM ns WHERE n <> ?5", params=[st[0], base_codec::json_int(sd.0), base_codec::json_int(sd.1), base_codec::json_int(sd.2), base_codec::json_int(sd.3)]) is sql::SqlResult::Ok(_), "seed entries")
+    }
+  }
+  let ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99]
+  let got = match store::history_entries_batch(core.db, DL_ST, ids) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("batch: " + e.message)
+  }
+  // (id, last, cnt, min, max)
+  let want : Array[(Int, Int, Int, Int, Int)] = [
+    (1, 100, 0, 0, 0), (2, 200, 1, 0, 0), (3, 300, 1, 1, 1), (4, 400, 1, 512, 512), (5, 500, -1, -1, -1), (6, 600, -1, 600, 600),
+    (7, 700, 10, 1, 10), (8, 800, -1, 1, 600), (9, 900, 513, 0, 512), (10, 1000, 6, 3, 9), (11, 1100, -1, -2, 4), (99, 0, 0, 0, 0),
+  ]
+  hrb_must(got.length() == want.length(), "one summary an id")
+  for i in 0..<want.length() {
+    let g = got[i]
+    let w = want[i]
+    hrb_must(g.id == w.0 && g.last == w.1 && g.cnt == w.2 && g.min_n == w.3 && g.max_n == w.4, "thread " + w.0.to_string() + ": " + g.id.to_string() + " " + g.last.to_string() + " " + g.cnt.to_string() + " " + g.min_n.to_string() + " " + g.max_n.to_string())
+  }
+  // (as counting each would say, where it is counted)
+  for g in got {
+    if g.cnt < 0 { continue }
+    let counted = match core.db.all("SELECT COUNT(n) FROM entry WHERE station = ? AND thread = ?", params=[st[0], base_codec::json_int(g.id)]) {
+      sql::SqlResult::Ok(rs) => sql::col_int(rs[0], 0)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    hrb_must(counted == g.cnt, "thread " + g.id.to_string() + " counted " + counted.to_string())
+  }
+  core.stop()
+}

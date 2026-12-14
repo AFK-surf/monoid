@@ -179,21 +179,35 @@ fn kept_stations_for_profiles(
   "json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',p.profiled->'$.sharing'," +
   "'shareAllowAuto',p.profiled->'$.shareAllowAuto','autoChats',p.profiled->'$.autoChats','mesh',p.profiled->'$.mesh'," +
   "'machineLogins',p.profiled->'$.machineLogins') END,"
+  // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`, `?2` and `?3`: none of another's read; what
+  // the memo holds follows them)
+  let ranged = ws.length() > 0
   let stmt_tail = " FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
-  "LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
-  // (the rows of a station the memo holds as they are kept now are not asked for: `?3`, what it holds; unmemoized callers keep the lean query)
+  "LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE " + (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) +
+  "s.kind='overview' ORDER BY s.address"
+  let params : Array[base_codec::Json] = [base_codec::json_str(key)]
+  if ranged {
+    params.push(base_codec::json_str(ws + "/"))
+    params.push(base_codec::json_str(ws + "0"))
+  }
+  let known = if ranged { "?4" } else { "?2" }
+  // (the rows of a station the memo holds as they are kept now are not asked for: `known`, what it holds; unmemoized callers keep the lean query)
   let rows_res = match memo {
-    Some(_) =>
-    db.all(
-      stmt_head +
-      "CASE WHEN instr(?3,char(1)||s.address||char(2)||p.profiled_rev||char(2)||r.profiled||char(1))>0 THEN NULL ELSE r.rows END," +
-      "CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev,r.profiled" + stmt_tail,
-      params=[base_codec::json_str(key), base_codec::json_str(ws), base_codec::json_str(ppm_known(memo, ws))],
-    )
+    Some(_) => {
+      let memo_params : Array[base_codec::Json] = []
+      for p in params { memo_params.push(p) }
+      memo_params.push(base_codec::json_str(ppm_known(memo, ws)))
+      db.all(
+        stmt_head +
+        "CASE WHEN instr(" + known + ",char(1)||s.address||char(2)||p.profiled_rev||char(2)||r.profiled||char(1))>0 THEN NULL ELSE r.rows END," +
+        "CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev,r.profiled" + stmt_tail,
+        params=memo_params,
+      )
+    }
     None =>
     db.all(
       stmt_head + "r.rows,CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev" + stmt_tail,
-      params=[base_codec::json_str(key), base_codec::json_str(ws)],
+      params=params,
     )
   }
   let rows = match rows_res {
