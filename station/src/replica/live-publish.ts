@@ -8,6 +8,10 @@ import { LiveView, collectLiveRefs, liveKey, liveObjectsOf, type LiveHead } from
 import { behind, type Known, type Levelled, type Own } from "./places.ts";
 import { S3HttpError, type S3Client } from "./s3.ts";
 
+// Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
+// so a first upload of every chunk never makes them all again on disk at once.
+export const CHUNK_SOURCE_BATCH = 8;
+
 // The remaining heads keep their logs. Only this generation can repair a missing batch.
 async function publishLogs(view: LiveView, own: Own, current: LiveHead | undefined,
     retained: Iterable<LiveHead>, hot: boolean) {
@@ -129,6 +133,8 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
   }
   const tf = !client.target.includeTranscripts ? {} : head.transcriptManifest ? await own.loadTranscriptFiles!() : head.transcriptFiles ?? {};
   const files = Object.keys(head.files);
+  // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
+  if (files.some((hash) => Object.hasOwn(tf, hash) && head.files[hash] !== tf[hash])) throw new Error("Missing local transcript chunk");
   for (let pass = 0; ; pass++) {
     const cat = await open();
     const view = new LiveView(client, ws, origin, cat);
@@ -159,16 +165,24 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     });
     const pending = chunks.filter((hash) => !inventory.present.has(hash));
     const partial = !pass && !!pending.length && !current;
-    const request = partial ? need : need.concat(pending);
-    const paths = request.length ? await own.sources(request) : new Map<string, string>();
+    // An attachment that is also a transcript chunk can come from the chunk cache: asked for like the chunks.
+    const shared = need.filter((hash) => Object.hasOwn(tf, hash));
+    const local = need.filter((hash) => !Object.hasOwn(tf, hash));
+    const paths = local.length ? await own.sources(local) : new Map<string, string>();
+    const remake = (hash: string) => async () => (await own.sources([hash])).get(hash);
     if (base && need.length) cat.trackUnpublished();
     let missing = 0;
+    let sharedAt = 0;
     for (const hash of need) {
+      const chunk = Object.hasOwn(tf, hash);
+      if (chunk && sharedAt++ % CHUNK_SOURCE_BATCH === 0) {
+        for (const [h, p] of await own.sources(shared.slice(sharedAt - 1, sharedAt - 1 + CHUNK_SOURCE_BATCH))) paths.set(h, p);
+      }
       const path = paths.get(hash);
       const size = head.files[hash]!;
       if (path) {
         try {
-          meta[hash] = await sendLiveFile(view, inventory, path, hash, size, true);
+          meta[hash] = await sendLiveFile(view, inventory, path, hash, size, true, false, chunk ? remake(hash) : undefined);
           continue;
         } catch (e) {
           if (!(e instanceof MissingLocalFile)) throw e;
@@ -192,11 +206,16 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
         if (inventory.present.has(hash) || !bundleEligible(tf[hash]!)) continue;
         if (++small === 2) break;
       }
-      for (const hash of pending) {
-        if (inventory.present.has(hash)) continue;
-        const path = paths.get(hash);
-        if (!path) throw new Error("Missing local transcript chunk");
-        await sendLiveFile(view, inventory, path, hash, tf[hash]!, false, small >= 2);
+      for (let i = 0; i < pending.length; i += CHUNK_SOURCE_BATCH) {
+        const batch = pending.slice(i, i + CHUNK_SOURCE_BATCH).filter((hash) => !inventory.present.has(hash));
+        if (!batch.length) continue;
+        const found = await own.sources(batch);
+        for (const hash of batch) {
+          if (inventory.present.has(hash)) continue;
+          const path = found.get(hash);
+          if (!path) throw new Error("Missing local transcript chunk");
+          await sendLiveFile(view, inventory, path, hash, tf[hash]!, false, small >= 2, remake(hash));
+        }
       }
     }
     const transcriptFiles: Record<string, number> = {};
