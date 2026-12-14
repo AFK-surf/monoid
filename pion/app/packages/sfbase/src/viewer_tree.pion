@@ -1942,7 +1942,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // beside 预览 / 源码 (a table, a page) or for a `.mbui` mini-program: a phone's floating bar has no room for both with the name (words at 1.3)
   row.show(fn() { !is_mini_app() && shares_out() && !vw.coming() && !downloading(dl()) && (whole() || vw.told_of()) && !(whole() && vf_has_source(vw)) }, fn(r) {
     watch_focus(sf::tool_node(r, fn() {
-      let here = vw.bytes.get() is Some(_) || (vw.told_of() && !vw.asked_now())
+      let here = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "share", label: sf::t("android-misc.drive.share"), on: false, disabled: !here }
     }, ink, corner, fn() { vw.ask_share() }, tip=tips, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
@@ -1973,7 +1973,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // download: what is here saved at once; one told of, read whole first; a ring while the core downloads it (none for a `.mbui` mini-program)
   row.show(fn() { !is_mini_app() && !vw.coming() }, fn(r) {
     watch_focus(sf::tool_node(r, fn() {
-      let saving = vw.bytes.get() is Some(_) || (vw.told_of() && !vw.asked_now())
+      let saving = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving }
     }, ink, corner, fn() { vw.save_tree() }, tip=tips, progress=fn() { if downloading(dl()) { Some(settings::number(dl(), "progress")) } else { Option::None } }, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
