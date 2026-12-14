@@ -25,7 +25,8 @@ pub struct ActorsHost {
   active_by_key : Map[String, Int]
   targets : Map[Int, TargetKind]
   retired_by_key : Map[String, Array[Int]]
-  retired_idle_order : Array[Int]
+  /// Idle retired actors kept for a late answer, by id, least lately idle first (at most `MAX_IDLE_RETIRED_ACTORS`).
+  retired_idle_order : station_common::BoundedFifoMap[Int]
   retired_retain_if_idle : Map[Int, Bool]
   pub handle_owners : Map[Int, Int]
   pub state_write_owners : Map[Int, Int]
@@ -40,9 +41,8 @@ pub struct ActorsHost {
   pending_calls : Map[Int, PendingCall]
   pending_calls_by_actor : Map[Int, Int]
   answering_by_actor : Map[Int, Int]
-  /// Structured error registry keyed by `id` (`cause.id` lossless recovery, capped at `MAX_ERROR_REGISTRY`).
-  error_registry : Map[Int, RpcError]
-  error_order : Array[Int]
+  /// Structured error registry keyed by `id` (`cause.id` lossless recovery, the oldest let go past `MAX_ERROR_REGISTRY`).
+  error_registry : station_common::BoundedFifoMap[RpcError]
   /// Last structured error recovered from a `returned` frame's `cause.id`.
   pub mut last_recovered_error : Option[RpcError]
   pub timers : Map[Int, PendingTimer]
@@ -80,7 +80,7 @@ pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> Act
     active_by_key: Map::new(),
     targets: Map::new(),
     retired_by_key: Map::new(),
-    retired_idle_order: [],
+    retired_idle_order: station_common::BoundedFifoMap::unbounded(),
     retired_retain_if_idle: Map::new(),
     handle_owners: Map::new(),
     state_write_owners: Map::new(),
@@ -93,8 +93,7 @@ pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> Act
     pending_calls: Map::new(),
     pending_calls_by_actor: Map::new(),
     answering_by_actor: Map::new(),
-    error_registry: Map::new(),
-    error_order: [],
+    error_registry: station_common::BoundedFifoMap::new(MAX_ERROR_REGISTRY),
     last_recovered_error: None,
     timers: Map::new(),
     timer_heap: [],
@@ -154,13 +153,7 @@ pub fn ActorsHost::now(self : ActorsHost) -> Int64 {
 fn ActorsHost::record_error(self : ActorsHost, err : RpcError) -> Int {
   self.next_error_id = self.next_error_id + 1
   let id = self.next_error_id
-  self.error_registry.set(id, err)
-  self.error_order.push(id)
-  if self.error_order.length() > MAX_ERROR_REGISTRY {
-    let oldest = self.error_order[0]
-    remove_int_first(self.error_order, oldest)
-    let _ = self.error_registry.remove(oldest)
-  }
+  let _ = self.error_registry.put(id.to_string(), err)
   id
 }
 
@@ -404,7 +397,7 @@ pub fn ActorsHost::call_raw(
     Some(oid) => {
       let n = self.pending_calls_by_actor.get(oid).unwrap_or(0)
       self.pending_calls_by_actor.set(oid, n + 1)
-      remove_int_first(self.retired_idle_order, oid)
+      let _ = self.retired_idle_order.remove(oid.to_string())
     }
     None => ()
   }

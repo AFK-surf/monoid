@@ -332,7 +332,9 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   // Register an AcceptingPeer waiter on conn=42.
   plane.forwards.conns.set(42L, "peer-x")
   plane.forwards.calls.set(-20L, AcceptingPeer(42L))
-  fl.takers.set(42L, [-20L])
+  let waiting : station_common::FifoQueue[Int64] = station_common::FifoQueue::new()
+  waiting.push(-20L)
+  fl.takers.set(42L, waiting)
   // Simulate front notifying `conn.closed` for conn=42 -> front_forget wakes waiter and cleans maps.
   let closed_ask_id = fl.closed_asks.keys()[0]
   plane.front_line("{\"id\":" + closed_ask_id.to_string() + ",\"ok\":{\"kind\":\"peer\",\"reason\":\"gone\"}}")

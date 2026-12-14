@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_sys"
 
@@ -377,7 +378,7 @@ test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short back
   // 1) peer_failed busy streak: 1st (100 ms silent) -> 2nd (200 ms silent) -> 3rd (sanitized peer warning, 5000 ms) -> 4th (10000 ms).
   let jp = DirJob::{
     key: sid + ":" + peer, sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
-    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
   }
 
   st.dir.active = 1
@@ -410,7 +411,7 @@ test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short back
   // 2) Non-busy own error right after a transient busy warns immediately, resets busy_streak, and jumps to >= 1000 ms backoff.
   let jo = DirJob::{
     key: sid + ":own-err", sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
-    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
   }
   st.dir.active = 1
   st.dir.exchange_failed(jo, "database is locked", false, 2000L)
@@ -425,7 +426,7 @@ test "parity(mesh-announcements): peer_failed SQLITE_BUSY uses silent short back
   // 3) Non-busy peer error right after a transient peer busy warns immediately, resets busy_streak, and jumps to PEER_RETRY_MS.
   let jp2 = DirJob::{
     key: sid + ":peer-err", sid, workspace: MD_WS, peer, done: None, running: true, wait: 0L, due: 0L, word: "w",
-    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: [], gives: [], asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
+    phase: 1, stage: 1, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), gives: station_common::FifoQueue::new(), asked: [], run: 1, hub_gen: 0, run_hub_gen: 0, busy_streak: 0,
   }
   st.dir.active = 1
   st.dir.exchange_failed(jp2, "database is locked", true, 3000L)

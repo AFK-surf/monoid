@@ -486,9 +486,7 @@ pub struct GroupConnector {
   mut device_state : Map[String, SpaceDeviceState]
   by_id : station_common::BoundedFifoMap[GroupSaid]
   mut own_asks : Map[String, Bool]
-  mut own_asks_order : Array[String]
   mut closed_asks : Map[String, Bool]
-  mut closed_asks_order : Array[String]
   mut left_streams : Map[String, Bool]
   mut pending_commit : Option[GroupPendingCommit]
 }
@@ -532,9 +530,7 @@ pub fn GroupConnector::new(
       device_state: Map::new(),
       by_id: station_common::BoundedFifoMap::new(GROUP_TAIL_MOST),
       own_asks: Map::new(),
-      own_asks_order: [],
       closed_asks: Map::new(),
-      closed_asks_order: [],
       left_streams: Map::new(),
       pending_commit: None,
     },

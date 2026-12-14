@@ -410,3 +410,30 @@ test "parity(device-keys): persistence rollback on disk write failure and live s
   let _ = station_sys::rmdir(dk_dir + "/mesh")
   let _ = station_sys::rmdir(dk_dir)
 }
+
+test "SeenDevices at its bound: a device seen again moves to the tail, the least lately seen go, expired rows swept" {
+  let seen = SeenDevices::new()
+  let at = 1000000L
+  let key_of = fn(i : Int) -> String { seen_key("ws1", "u" + i.to_string(), "ep-" + i.to_string(), None) }
+  for i in 0..<SEEN_DEVICES_MOST {
+    seen.saw("", at + i.to_int64(), test_viewer("ws1", "u" + i.to_string(), "member", "ep-" + i.to_string()), None, sync_persist=false)
+  }
+  debug_assert(seen.rows.length() == SEEN_DEVICES_MOST, "full")
+  // u0 seen again (past SEEN_DEVICES_AGAIN_SECS): its row moves to the tail, so the next new device drops u1.
+  seen.saw("", at + 5000L, test_viewer("ws1", "u0", "member", "ep-0"), None, sync_persist=false)
+  seen.saw("", at + 5001L, test_viewer("ws1", "new1", "member", "ep-new1"), None, sync_persist=false)
+  debug_assert(seen.rows.length() == SEEN_DEVICES_MOST, "still at the bound")
+  debug_assert(seen.rows.contains(key_of(0)) && !seen.rows.contains(key_of(1)) && seen.rows.contains(key_of(2)), "u1 went, not u0")
+  // Past the TTL of u2..u1999: one sweep drops them all, keeping the order of the rest.
+  seen.saw("", at + SEEN_DEVICES_TTL_SECS + 2000L, test_viewer("ws1", "new2", "member", "ep-new2"), None, sync_persist=false)
+  debug_assert(seen.rows.length() == SEEN_DEVICES_MOST + 1 - 1998, "expired rows swept")
+  debug_assert(!seen.rows.contains(key_of(1999)) && seen.rows.contains(key_of(2000)) && seen.rows.contains(key_of(0)), "expired only")
+  let order : Array[String] = []
+  seen.rows.each(fn(_k : String, r : SeenDevice) -> Unit { order.push(r.sub) })
+  debug_assert(order.length() == seen.rows.length(), "each sees every row once")
+  debug_assert(order[0] == "u2000" && order[order.length() - 3] == "u0" && order[order.length() - 2] == "new1" && order[order.length() - 1] == "new2", "least lately seen first")
+  match seen.of_json("", "ws1", at + SEEN_DEVICES_TTL_SECS + 2000L, "", true) {
+    form::Json::Arr(rows) => debug_assert(rows.length() == seen.rows.length(), "all listed")
+    _ => panic("expected array")
+  }
+}

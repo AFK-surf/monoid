@@ -114,6 +114,11 @@ pub fn BoundedFifoMap::new[V](max_entries : Int) -> BoundedFifoMap[V] {
   BoundedFifoMap::{ entries: Map::new(), order: FifoQueue::new(), next_gen: 1L, max_entries }
 }
 
+/// A map that drops no key of itself: its holder bounds it, taking the oldest with `pop_oldest`.
+pub fn BoundedFifoMap::unbounded[V]() -> BoundedFifoMap[V] {
+  BoundedFifoMap::new(2147483647)
+}
+
 /// How many keys are held.
 pub fn BoundedFifoMap::length[V](self : BoundedFifoMap[V]) -> Int {
   self.entries.length()
@@ -147,6 +152,21 @@ pub fn BoundedFifoMap::put[V](self : BoundedFifoMap[V], key : String, value : V)
     }
     None => ()
   }
+  self.put_new(key, value)
+}
+
+/// Hold `value` under `key` as the newest key (one held already moves to the tail), returning the oldest key and its
+/// value when a new key dropped them.
+pub fn BoundedFifoMap::put_last[V](self : BoundedFifoMap[V], key : String, value : V) -> Option[(String, V)] {
+  if self.entries.contains(key) {
+    self.entries.remove(key)
+    self.drop_stale()
+  }
+  self.put_new(key, value)
+}
+
+/// Hold `value` under `key`, not held, at the tail.
+fn BoundedFifoMap::put_new[V](self : BoundedFifoMap[V], key : String, value : V) -> Option[(String, V)] {
   if self.max_entries <= 0 { return None }
   let mut evicted : Option[(String, V)] = None
   while evicted.is_none() && self.entries.length() >= self.max_entries {
@@ -176,10 +196,43 @@ pub fn BoundedFifoMap::remove[V](self : BoundedFifoMap[V], key : String) -> Opti
     None => return None
   }
   self.entries.remove(key)
-  if self.order.length() > self.max_entries * 2 {
+  self.drop_stale()
+  Some(held)
+}
+
+/// Drop the stale entries of `order` once they outnumber the live ones, so each is dropped amortised O(1).
+fn BoundedFifoMap::drop_stale[V](self : BoundedFifoMap[V]) -> Unit {
+  if self.order.length() > self.entries.length() * 2 + FIFO_COMPACT_MIN {
     self.order.retain(fn(e : (String, Int64)) -> Bool { self.is_live(e) })
   }
-  Some(held)
+}
+
+/// Take the oldest key and its value.
+pub fn BoundedFifoMap::pop_oldest[V](self : BoundedFifoMap[V]) -> Option[(String, V)] {
+  while true {
+    match self.order.pop() {
+      Some(e) =>
+      match self.entries.get(e.0) {
+        Some((v, g)) if g == e.1 => {
+          self.entries.remove(e.0)
+          return Some((e.0, v))
+        }
+        _ => ()
+      }
+      None => return None
+    }
+  }
+  None
+}
+
+/// Call `f` on each key and its value, oldest first.
+pub fn BoundedFifoMap::each[V](self : BoundedFifoMap[V], f : (String, V) -> Unit) -> Unit {
+  self.order.each(fn(e : (String, Int64)) -> Unit {
+    match self.entries.get(e.0) {
+      Some((v, g)) if g == e.1 => f(e.0, v)
+      _ => ()
+    }
+  })
 }
 
 /// Keep only the keys `pred` holds, asking it once a key.

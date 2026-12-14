@@ -477,6 +477,8 @@ pub fn InboundDedupe::remember(self : InboundDedupe, key : String, now_ms : Int6
     return
   }
   // Keys are remembered in time order, so the expired ones lead the live ones: drop the stale and expired head.
+  // (this head sweep leans on `now_ms` moving forward; after a clock step back it may keep an expired key a while longer,
+  // never take a live one, and `is_duplicate` still judges each key by its own TTL)
   while true {
     match self.order.peek() {
       Some((k, g)) =>
