@@ -371,3 +371,60 @@ test "the values every frame shares (null, true, false, an empty string, array a
   }
   disable()
 }
+
+test "JSON is read and written on four threads at once, each value its own, with nothing shared between them" (w : World) {
+  let threads = 4
+  let rounds = 400
+  let said : Channel[String] = Channel::new(threads)
+  scope(w, fn(s : Scope) -> Unit {
+    for t in 0..<threads {
+      spawn(s, fn() -> Unit {
+        let mut wrong = ""
+        for r in 0..<rounds {
+          let n = t * 100000 + r
+          // (several objects of the same keys, so a parse keeps them; escapes, CJK and emoji in keys and strings; a
+          // string long enough that a shared builder would be seen half written)
+          let long = "line " + n.to_string() + "\n" + cb_many("长", r % 50) + "😀"
+          let text = "[{\"type\":\"p\",\"text\":\"t" + n.to_string() + "\\n\",\"children\":[]}," +
+          "{\"type\":\"code\",\"text\":\"" + long.replace("\n", "\\n") + "\",\"n\":" + n.to_string() + "}," +
+          "{\"k\\u0065y\":0,\"\":\"\",\"名字\":" + (r % 3).to_string() + ",\"type\":null,\"type\":true}]"
+          let want = "[{\"type\":\"p\",\"text\":\"t" + n.to_string() + "\\n\",\"children\":[]}," +
+          "{\"type\":\"code\",\"text\":\"" + long.replace("\n", "\\n") + "\",\"n\":" + n.to_string() + "}," +
+          "{\"key\":0,\"\":\"\",\"名字\":" + (r % 3).to_string() + ",\"type\":true}]"
+          let got = match base_codec::json_parse(text) {
+            base_codec::JsonParseResult::Ok(v) => base_codec::json_stringify(v)
+            base_codec::JsonParseResult::Err(e) => "refused: " + e
+          }
+          let made = base_codec::json_stringify(base_codec::json_arr([
+            base_codec::json_null(), base_codec::json_bool(r % 2 == 0), base_codec::json_int(n), base_codec::json_num(-0.0),
+            base_codec::json_str(long), base_codec::json_str(""),
+          ]))
+          let made_want = "[null," + (if r % 2 == 0 { "true" } else { "false" }) + "," + n.to_string() + ",0," +
+          base_codec::json_stringify(base_codec::Json::Str(long)) + ",\"\"]"
+          if wrong == "" && got != want {
+            wrong = "thread " + t.to_string() + " round " + r.to_string() + " read " + got
+          }
+          if wrong == "" && made != made_want {
+            wrong = "thread " + t.to_string() + " round " + r.to_string() + " made " + made
+          }
+        }
+        let _ = said.send(wrong)
+      })
+    }
+  })
+  for _ in 0..<threads {
+    match said.recv() {
+      Some(m) => if m != "" { panic(m) }
+      None => panic("a thread said nothing")
+    }
+  }
+}
+
+/// (test-only) `s` said `n` times.
+fn cb_many(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
