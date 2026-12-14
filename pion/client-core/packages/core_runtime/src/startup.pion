@@ -181,6 +181,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
   wire_asks_host(core, sh, beta)
+  wire_stt_device(core, sh)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }

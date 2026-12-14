@@ -5496,6 +5496,8 @@ let init_app_frame : Unit = {
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
   // own and posts only a change): what it says now heard, so every page that shows it reads it anew
   ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
+  // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
+  ui::on_message("speech", speech_heard)
 }
 
 // origin: source_owner.mbt:32:1:61:73
@@ -6764,6 +6766,17 @@ let words_keys : String =
 "web-main.composer.retryPaste\u{1e}" +
 "web-main.composer.retryUpload\u{1e}" +
 "web-main.composer.send\u{1e}" +
+"web-main.composer.speech.cancel\u{1e}" +
+"web-main.composer.speech.deniedHint\u{1e}" +
+"web-main.composer.speech.done\u{1e}" +
+"web-main.composer.speech.failed\u{1e}" +
+"web-main.composer.speech.finishing\u{1e}" +
+"web-main.composer.speech.label\u{1e}" +
+"web-main.composer.speech.noDictation\u{1e}" +
+"web-main.composer.speech.releaseCancel\u{1e}" +
+"web-main.composer.speech.settings\u{1e}" +
+"web-main.composer.speech.unavailable\u{1e}" +
+"web-main.composer.speech.unconfigured\u{1e}" +
 "web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismiss\u{1e}" +
@@ -8931,6 +8944,14 @@ let words_keys : String =
 "web-pages.plugins.section.builtin\u{1e}" +
 "web-pages.plugins.section.workspace\u{1e}" +
 "web-pages.plugins.sectionVault\u{1e}" +
+"web-pages.plugins.speechDictation.enableLabel\u{1e}" +
+"web-pages.plugins.speechDictation.lead\u{1e}" +
+"web-pages.plugins.speechDictation.name\u{1e}" +
+"web-pages.plugins.speechDictation.note\u{1e}" +
+"web-pages.plugins.speechDictation.off\u{1e}" +
+"web-pages.plugins.speechDictation.on\u{1e}" +
+"web-pages.plugins.speechDictation.summary\u{1e}" +
+"web-pages.plugins.speechDictation.unavailable\u{1e}" +
 "web-pages.plugins.state.disconnected\u{1e}" +
 "web-pages.plugins.state.locked\u{1e}" +
 "web-pages.plugins.state.off\u{1e}" +
@@ -9006,6 +9027,29 @@ let words_keys : String =
 "web-pages.plugins.ws.readonly.role\u{1e}" +
 "web-pages.plugins.ws.rowNote\u{1e}" +
 "web-pages.plugins.ws.sep\u{1e}" +
+"web-pages.plugins.ws.speech.clear\u{1e}" +
+"web-pages.plugins.ws.speech.clearWhat\u{1e}" +
+"web-pages.plugins.ws.speech.enableFirst\u{1e}" +
+"web-pages.plugins.ws.speech.hosts\u{1e}" +
+"web-pages.plugins.ws.speech.inUse\u{1e}" +
+"web-pages.plugins.ws.speech.keyBad\u{1e}" +
+"web-pages.plugins.ws.speech.keyPlaceholder\u{1e}" +
+"web-pages.plugins.ws.speech.keys\u{1e}" +
+"web-pages.plugins.ws.speech.keysNote\u{1e}" +
+"web-pages.plugins.ws.speech.keysStation\u{1e}" +
+"web-pages.plugins.ws.speech.notSet\u{1e}" +
+"web-pages.plugins.ws.speech.ports\u{1e}" +
+"web-pages.plugins.ws.speech.portsBad\u{1e}" +
+"web-pages.plugins.ws.speech.save\u{1e}" +
+"web-pages.plugins.ws.speech.saveWhat\u{1e}" +
+"web-pages.plugins.ws.speech.saved\u{1e}" +
+"web-pages.plugins.ws.speech.statusWhat\u{1e}" +
+"web-pages.plugins.ws.speech.title\u{1e}" +
+"web-pages.plugins.ws.speech.use\u{1e}" +
+"web-pages.plugins.ws.speech.where\u{1e}" +
+"web-pages.plugins.ws.speech.whereDevice\u{1e}" +
+"web-pages.plugins.ws.speech.whereStation\u{1e}" +
+"web-pages.plugins.ws.speech.whereWeb\u{1e}" +
 "web-pages.plugins.ws.state.disabled\u{1e}" +
 "web-pages.plugins.ws.state.invalid\u{1e}" +
 "web-pages.plugins.ws.state.needsReapproval\u{1e}" +
@@ -11867,6 +11911,17 @@ let en_packed : String =
 "Retry upload\u{1e}" +
 "Retry upload\u{1e}" +
 "Send\u{1e}" +
+"Discard voice input\u{1e}" +
+"No microphone access: turn it on in your system settings, or choose another way in Settings › Plugins\u{1e}" +
+"Done\u{1e}" +
+"Voice input stopped\u{1e}" +
+"Transcribing…\u{1e}" +
+"Voice input: hold to talk\u{1e}" +
+"No dictation on this device: choose a plugin\u{1e}" +
+"Release to cancel\u{1e}" +
+"Plugin settings\u{1e}" +
+"Voice input isn't available here\u{1e}" +
+"Turn on voice input in Settings › Plugins first\u{1e}" +
 "Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "Dismiss\u{1e}" +
@@ -14034,6 +14089,14 @@ let en_packed : String =
 "Built-in\u{1e}" +
 "Workspace plugins\u{1e}" +
 "Built-in\u{1e}" +
+"Enable system dictation\u{1e}" +
+"Hold the microphone in the composer to talk: the words land in your draft for you to check, never sent for you.\u{1e}" +
+"System dictation\u{1e}" +
+"Your device's own speech recognition does it, on the device where it can; the audio never goes through our servers. Turning it on makes it the composer's voice input in place of a workspace's speech plugin chosen before.\u{1e}" +
+"Off\u{1e}" +
+"On\u{1e}" +
+"Hold the composer's microphone to talk; your device's own recognition types it\u{1e}" +
+"This device has no speech recognition of its own: turn on a workspace's speech-to-text plugin for voice input instead.\u{1e}" +
 "Not connected\u{1e}" +
 "Locked\u{1e}" +
 "Off\u{1e}" +
@@ -14109,6 +14172,29 @@ let en_packed : String =
 "Only the workspace's owners and admins can change plugins.\u{1e}" +
 "Version {version}, {tier}\u{1e}" +
 ", \u{1e}" +
+"Clear\u{1e}" +
+"clear the key\u{1e}" +
+"Turn this plugin on above first\u{1e}" +
+"Sent only to {hosts}\u{1e}" +
+"Voice input\u{1e}" +
+"A key is at least 4 bytes, on one line\u{1e}" +
+"Paste the key\u{1e}" +
+"Keys on this device\u{1e}" +
+"Kept only in this device's secure storage (Keychain, Keystore, DPAPI or libsecret). The app adds a key itself to requests to the HTTPS/WSS hosts the plugin names; neither the plugin nor the cloud ever sees it.\u{1e}" +
+"On a station it uses that station's workspace vault: nothing needs to be entered here.\u{1e}" +
+"Not set\u{1e}" +
+"Local services allowed\u{1e}" +
+"Ports are numbers from 1 to 65535, separated by commas, eight at most\u{1e}" +
+"Save\u{1e}" +
+"save the key\u{1e}" +
+"Saved\u{1e}" +
+"read the keys' status\u{1e}" +
+"Voice input\u{1e}" +
+"Use for voice input\u{1e}" +
+"Runs\u{1e}" +
+"On this device\u{1e}" +
+"On a station\u{1e}" +
+"In a browser it runs on a station only.\u{1e}" +
 "Off\u{1e}" +
 "Can't run\u{1e}" +
 "Needs approval\u{1e}" +
@@ -16958,6 +17044,17 @@ let ja_packed : String =
 "再アップロード\u{1e}" +
 "再アップロード\u{1e}" +
 "送信\u{1e}" +
+"音声入力を破棄\u{1e}" +
+"マイクの権限がありません。システム設定か「設定 › プラグイン」で有効にしてください\u{1e}" +
+"完了\u{1e}" +
+"音声入力が止まりました\u{1e}" +
+"文字に変換中…\u{1e}" +
+"音声入力：押したまま話す\u{1e}" +
+"この端末には音声入力がありません。プラグインを選んでください\u{1e}" +
+"指を離すとキャンセル\u{1e}" +
+"プラグイン設定\u{1e}" +
+"ここでは音声入力を使えません\u{1e}" +
+"先に「設定 › プラグイン」で音声入力をオンにしてください\u{1e}" +
 "選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示\u{1e}" +
@@ -19125,6 +19222,14 @@ let ja_packed : String =
 "組み込み\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
 "組み込みプラグイン\u{1e}" +
+"システムの音声入力を使う\u{1e}" +
+"入力欄のマイクを押したまま話すと、文字が下書きに入ります。確認してから送信でき、自動では送信されません。\u{1e}" +
+"システムの音声入力\u{1e}" +
+"端末に組み込まれた音声認識が行い、可能な場合は端末内で処理します。音声が当社のサーバーを経由することはありません。オンにすると、入力欄の音声入力は以前選んだワークスペースの音声プラグインに代わってシステムの音声入力になります。\u{1e}" +
+"オフ\u{1e}" +
+"オン\u{1e}" +
+"入力欄のマイクを押したまま話すと、端末の音声認識が文字にします\u{1e}" +
+"この端末には音声認識が組み込まれていません。代わりにワークスペースの音声認識プラグインを使ってください。\u{1e}" +
 "未接続\u{1e}" +
 "ロック中\u{1e}" +
 "オフ\u{1e}" +
@@ -19200,6 +19305,29 @@ let ja_packed : String =
 "プラグインを変更できるのはワークスペースのオーナーと管理者だけです。\u{1e}" +
 "バージョン {version}、{tier}\u{1e}" +
 "、\u{1e}" +
+"削除\u{1e}" +
+"鍵を削除\u{1e}" +
+"先に上でこのプラグインをオンにしてください\u{1e}" +
+"{hosts} にのみ送信\u{1e}" +
+"音声入力\u{1e}" +
+"鍵は 4 バイト以上で、改行を含められません\u{1e}" +
+"鍵を貼り付け\u{1e}" +
+"この端末の鍵\u{1e}" +
+"この端末の安全な保管場所（キーチェーン、Keystore、DPAPI、libsecret）にだけ保存されます。プラグインが宣言した HTTPS/WSS の宛先への要求にアプリが直接付け加え、プラグイン自身もクラウドも見ることはありません。\u{1e}" +
+"Station で実行する場合はその Station のワークスペースの鍵を使うので、ここで入力する必要はありません。\u{1e}" +
+"未設定\u{1e}" +
+"許可するローカルサービス\u{1e}" +
+"ポートは 1〜65535 の数字をカンマ区切りで最大 8 個です\u{1e}" +
+"保存\u{1e}" +
+"鍵を保存\u{1e}" +
+"保存済み\u{1e}" +
+"鍵の状態を読み込む\u{1e}" +
+"音声入力\u{1e}" +
+"音声入力に使う\u{1e}" +
+"実行する場所\u{1e}" +
+"この端末\u{1e}" +
+"Station\u{1e}" +
+"ブラウザでは Station でのみ実行できます。\u{1e}" +
 "無効\u{1e}" +
 "実行できません\u{1e}" +
 "再承認待ち\u{1e}" +
@@ -22049,6 +22177,17 @@ let ko_packed : String =
 "다시 업로드\u{1e}" +
 "다시 업로드\u{1e}" +
 "전송\u{1e}" +
+"음성 입력 취소\u{1e}" +
+"마이크 권한이 없습니다. 시스템 설정이나 「설정 › 플러그인」에서 켜세요\u{1e}" +
+"완료\u{1e}" +
+"음성 입력이 멈췄습니다\u{1e}" +
+"변환 중…\u{1e}" +
+"음성 입력: 길게 눌러 말하기\u{1e}" +
+"이 기기에는 받아쓰기가 없습니다. 플러그인을 고르세요\u{1e}" +
+"손을 떼면 취소\u{1e}" +
+"플러그인 설정\u{1e}" +
+"여기서는 음성 입력을 쓸 수 없습니다\u{1e}" +
+"먼저 「설정 › 플러그인」에서 음성 입력을 켜세요\u{1e}" +
 "선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "다시 알리지 않음\u{1e}" +
@@ -24216,6 +24355,14 @@ let ko_packed : String =
 "기본 제공\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
 "내장 플러그인\u{1e}" +
+"시스템 받아쓰기 사용\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 텍스트가 초안에 들어갑니다. 확인한 뒤 보내며, 자동으로 보내지 않습니다.\u{1e}" +
+"시스템 받아쓰기\u{1e}" +
+"기기 자체 음성 인식이 처리하며, 가능하면 기기 안에서 인식합니다. 음성은 저희 서버를 거치지 않습니다. 켜면 입력창의 음성 입력이 이전에 고른 워크스페이스 음성 플러그인 대신 시스템 받아쓰기를 사용합니다.\u{1e}" +
+"꺼짐\u{1e}" +
+"켜짐\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 기기 자체 음성 인식이 글자로 바꿉니다\u{1e}" +
+"이 기기에는 자체 음성 인식이 없습니다. 대신 워크스페이스의 음성 변환 플러그인을 사용하세요.\u{1e}" +
 "연결 안 됨\u{1e}" +
 "잠김\u{1e}" +
 "꺼짐\u{1e}" +
@@ -24291,6 +24438,29 @@ let ko_packed : String =
 "워크스페이스 소유자와 관리자만 플러그인을 변경할 수 있습니다.\u{1e}" +
 "버전 {version}, {tier}\u{1e}" +
 ", \u{1e}" +
+"삭제\u{1e}" +
+"키 삭제\u{1e}" +
+"먼저 위에서 이 플러그인을 켜세요\u{1e}" +
+"{hosts}에만 전송\u{1e}" +
+"음성 입력\u{1e}" +
+"키는 4바이트 이상이어야 하며 줄바꿈을 넣을 수 없습니다\u{1e}" +
+"키 붙여넣기\u{1e}" +
+"이 기기의 키\u{1e}" +
+"이 기기의 보안 저장소(키체인, Keystore, DPAPI, libsecret)에만 보관됩니다. 플러그인이 선언한 HTTPS/WSS 주소로 보내는 요청에 앱이 직접 붙이며, 플러그인도 클라우드도 볼 수 없습니다.\u{1e}" +
+"Station에서 실행하면 그 Station의 워크스페이스 키를 사용하므로 여기서 입력할 필요가 없습니다.\u{1e}" +
+"설정 안 됨\u{1e}" +
+"허용할 로컬 서비스\u{1e}" +
+"포트는 1~65535 사이 숫자를 쉼표로 구분해 최대 8개까지 입력합니다\u{1e}" +
+"저장\u{1e}" +
+"키 저장\u{1e}" +
+"저장됨\u{1e}" +
+"키 상태 읽기\u{1e}" +
+"음성 입력\u{1e}" +
+"음성 입력에 사용\u{1e}" +
+"실행 위치\u{1e}" +
+"이 기기\u{1e}" +
+"Station\u{1e}" +
+"브라우저에서는 Station에서만 실행됩니다.\u{1e}" +
 "꺼짐\u{1e}" +
 "실행할 수 없음\u{1e}" +
 "재승인 필요\u{1e}" +
@@ -27140,6 +27310,17 @@ let zh_packed : String =
 "重试上传\u{1e}" +
 "重试上传\u{1e}" +
 "发送\u{1e}" +
+"放弃语音输入\u{1e}" +
+"没有麦克风权限，请在系统设置或「设置 › 插件」中开启\u{1e}" +
+"完成\u{1e}" +
+"语音输入中断了\u{1e}" +
+"正在转写…\u{1e}" +
+"语音输入：按住说话\u{1e}" +
+"这台设备没有系统听写，请选一个插件\u{1e}" +
+"松手取消\u{1e}" +
+"前往插件设置\u{1e}" +
+"这里用不了语音输入\u{1e}" +
+"请先在「设置 › 插件」里开启语音输入\u{1e}" +
 "回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
@@ -29307,6 +29488,14 @@ let zh_packed : String =
 "内置插件\u{1e}" +
 "工作区插件\u{1e}" +
 "内置插件\u{1e}" +
+"启用系统听写\u{1e}" +
+"在输入框按住麦克风说话：文字会落进草稿供你核对，不会自动发送。\u{1e}" +
+"系统听写\u{1e}" +
+"由设备自带的语音识别完成，能在本机识别时优先在本机，音频不经过我们的服务器。开启后，输入框的语音输入改用系统听写，此前选用的工作区语音插件不再使用。\u{1e}" +
+"未启用\u{1e}" +
+"已开启\u{1e}" +
+"按住输入框里的麦克风说话，由设备自带的语音识别转成文字\u{1e}" +
+"这台设备没有自带的语音识别：请改用工作区的语音转文字插件。\u{1e}" +
 "未连接\u{1e}" +
 "已锁定\u{1e}" +
 "未启用\u{1e}" +
@@ -29382,6 +29571,29 @@ let zh_packed : String =
 "只有工作区的所有者和管理员可以更改插件。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
 "、\u{1e}" +
+"清除\u{1e}" +
+"清除密钥\u{1e}" +
+"请先在上方启用此插件\u{1e}" +
+"只发往 {hosts}\u{1e}" +
+"语音输入\u{1e}" +
+"密钥至少 4 个字节，且不能有换行\u{1e}" +
+"粘贴密钥\u{1e}" +
+"本机密钥\u{1e}" +
+"只存在这台设备的系统安全存储里（钥匙串、Keystore、DPAPI 或 libsecret）。请求时由应用直接加到插件声明的 HTTPS/WSS 地址上，插件本身和云端都看不到。\u{1e}" +
+"经 Station 运行时使用该 Station 上工作区的密钥库，无需在此填写本机密钥。\u{1e}" +
+"未设置\u{1e}" +
+"允许访问的本机服务\u{1e}" +
+"端口是 1 到 65535 的数字，用逗号分隔，最多 8 个\u{1e}" +
+"保存\u{1e}" +
+"保存密钥\u{1e}" +
+"已保存\u{1e}" +
+"读取密钥状态\u{1e}" +
+"语音输入\u{1e}" +
+"设为语音输入\u{1e}" +
+"运行位置\u{1e}" +
+"本机运行\u{1e}" +
+"经 Station 运行\u{1e}" +
+"浏览器里只能经 Station 运行。\u{1e}" +
 "已停用\u{1e}" +
 "无法运行\u{1e}" +
 "待重新批准\u{1e}" +
@@ -32231,6 +32443,17 @@ let zh_tw_packed : String =
 "重試上傳\u{1e}" +
 "重試上傳\u{1e}" +
 "傳送\u{1e}" +
+"放棄語音輸入\u{1e}" +
+"沒有麥克風權限，請在系統設定或「設定 › 外掛」中開啟\u{1e}" +
+"完成\u{1e}" +
+"語音輸入中斷了\u{1e}" +
+"正在轉寫…\u{1e}" +
+"語音輸入：按住說話\u{1e}" +
+"這台裝置沒有系統聽寫，請選一個外掛\u{1e}" +
+"放開取消\u{1e}" +
+"前往外掛設定\u{1e}" +
+"這裡無法使用語音輸入\u{1e}" +
+"請先在「設定 › 外掛」裡開啟語音輸入\u{1e}" +
 "回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
@@ -34398,6 +34621,14 @@ let zh_tw_packed : String =
 "內建外掛\u{1e}" +
 "工作區外掛\u{1e}" +
 "內建外掛\u{1e}" +
+"啟用系統聽寫\u{1e}" +
+"在輸入框按住麥克風說話：文字會落進草稿供你核對，不會自動傳送。\u{1e}" +
+"系統聽寫\u{1e}" +
+"由裝置內建的語音辨識完成，能在本機辨識時優先在本機，音訊不經過我們的伺服器。開啟後，輸入框的語音輸入改用系統聽寫，先前選用的工作區語音外掛不再使用。\u{1e}" +
+"未啟用\u{1e}" +
+"已開啟\u{1e}" +
+"按住輸入框裡的麥克風說話，由裝置內建的語音辨識轉成文字\u{1e}" +
+"這台裝置沒有內建的語音辨識：請改用工作區的語音轉文字外掛。\u{1e}" +
 "未連線\u{1e}" +
 "已鎖定\u{1e}" +
 "未啟用\u{1e}" +
@@ -34473,6 +34704,29 @@ let zh_tw_packed : String =
 "只有工作區的擁有者和管理員可以變更外掛。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
 "、\u{1e}" +
+"清除\u{1e}" +
+"清除金鑰\u{1e}" +
+"請先在上方啟用此外掛\u{1e}" +
+"只傳往 {hosts}\u{1e}" +
+"語音輸入\u{1e}" +
+"金鑰至少 4 個位元組，且不能有換行\u{1e}" +
+"貼上金鑰\u{1e}" +
+"本機金鑰\u{1e}" +
+"只存在這台裝置的系統安全儲存裡（鑰匙圈、Keystore、DPAPI 或 libsecret）。請求時由應用程式直接加到外掛宣告的 HTTPS/WSS 位址上，外掛本身和雲端都看不到。\u{1e}" +
+"經 Station 執行時使用該 Station 上工作區的金鑰庫，無需在此填寫本機金鑰。\u{1e}" +
+"未設定\u{1e}" +
+"允許存取的本機服務\u{1e}" +
+"連接埠是 1 到 65535 的數字，用逗號分隔，最多 8 個\u{1e}" +
+"儲存\u{1e}" +
+"儲存金鑰\u{1e}" +
+"已儲存\u{1e}" +
+"讀取金鑰狀態\u{1e}" +
+"語音輸入\u{1e}" +
+"設為語音輸入\u{1e}" +
+"執行位置\u{1e}" +
+"本機執行\u{1e}" +
+"經 Station 執行\u{1e}" +
+"瀏覽器裡只能經 Station 執行。\u{1e}" +
 "已停用\u{1e}" +
 "無法執行\u{1e}" +
 "待重新批准\u{1e}" +

@@ -329,7 +329,14 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
               r.title()
               r.note(fn() {
                 let x = it()
-                sf::t("web-pages.plugins.ws.rowNote", args=[("version", settings::text(x, "version")), ("tier", plugin_tier_words(settings::text(x, "tier")))])
+                let line = sf::t("web-pages.plugins.ws.rowNote", args=[("version", settings::text(x, "version")), ("tier", plugin_tier_words(settings::text(x, "tier")))])
+                // (the one voice input is heard by, said on its row)
+                let m = settings::pref(core, "speechMode")
+                if (m == "device" || m == "station") && settings::pref(core, "speechPlugin") == settings::text(x, "id") && settings::pref(core, "speechStation") == here().workspace + "/" + p.station() {
+                  settings::join([line, sf::t("web-pages.plugins.ws.speech.inUse")], sf::t("web-pages.plugins.ws.sep"))
+                } else {
+                  line
+                }
               })
               r.value(fn() { plugin_state_words(settings::text(it(), "state")) }, tone=plugin_state_tone(settings::text(signals::untracked(it), "state")))
               r.chevron()
@@ -391,6 +398,10 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         // (its sidebar applets, each a page of its own here: on a wide screen the rail has them too)
         if settings::flag(pv(), "enabled") && state() == "ready" && settings::items(pv(), "views").length() > 0 {
           out.push("views")
+        }
+        // (a speech-to-text provider: voice input by it, plugin_workspace_speech.pion)
+        if settings::field(pv(), "stt") is Some(_) {
+          out.push("speech")
         }
         out.push("grants")
         if can_write() {
@@ -493,6 +504,7 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
           }, loc="src/sfpages/plugin_workspace.pion@stillfail")
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      "speech" => plugin_workspace_speech_node(b, core, here, station, id, pv)
       "grants" => {
         let grants = fn() { settings::items(pv(), "permissions") }
         sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.grants") }, note=fn() {

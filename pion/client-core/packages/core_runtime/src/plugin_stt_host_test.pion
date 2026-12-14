@@ -1,5 +1,5 @@
 // A speech-to-text provider on this device (plugin_stt_host.pion) with `pion/plugin_sdk`'s two real examples
-// (sfplugin_fixture): a stream over a WebSocket and a batch upload to an OpenAI-compatible endpoint, the network a
+// (core_runtime's `stt_fixture_*_test.pion`): a stream over a WebSocket and a batch upload to an OpenAI-compatible endpoint, the network a
 // simulated one whose answers the test gives when it chooses (`SthNet`), the clock the test's.
 
 import "base_codec"
@@ -7,7 +7,6 @@ import "crypto"
 import "effect"
 import "plugin_proto" as proto
 import "shell"
-import "sfplugin_fixture" as fx
 
 fn sth_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -16,7 +15,12 @@ fn sth_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn sth_wasm(b64 : String) -> Bytes {
-  match viz_base64_decode(b64) {
+  // (the fixture's lines joined again: its base64 is one text cut every 116 characters)
+  let mut joined = ""
+  for part in b64.split("\n") {
+    joined = joined + part
+  }
+  match base_codec::base64_decode_strict(joined) {
     Some(b) => b
     None => panic("the fixture's base64")
   }
@@ -117,28 +121,28 @@ fn sth_pcm(n : Int, salt : Int) -> String {
 }
 
 test "stt host: the fixtures are the examples' modules, as their committed manifests name them" {
-  sth_must(fx::stt_stream_manifest.contains("\"sha256\": \"" + crypto::sha256_hex(sth_wasm(fx::stt_stream_wasm_b64)) + "\""), "stamp the examples and write sfplugin_fixture again")
-  sth_must(fx::stt_batch_manifest.contains("\"sha256\": \"" + crypto::sha256_hex(sth_wasm(fx::stt_batch_wasm_b64)) + "\""), "stamp the examples and write sfplugin_fixture again")
+  sth_must(stt_stream_manifest.contains("\"sha256\": \"" + crypto::sha256_hex(sth_wasm(stt_stream_wasm_b64)) + "\""), "stamp the examples and write core_runtime's stt fixtures again")
+  sth_must(stt_batch_manifest.contains("\"sha256\": \"" + crypto::sha256_hex(sth_wasm(stt_batch_wasm_b64)) + "\""), "stamp the examples and write core_runtime's stt fixtures again")
 }
 
 test "stt host: another module, a provider not granted, or experiments off: nothing compiled" {
-  let bytes = sth_wasm(fx::stt_stream_wasm_b64)
-  let m = sth_manifest(fx::stt_stream_manifest)
+  let bytes = sth_wasm(stt_stream_wasm_b64)
+  let m = sth_manifest(stt_stream_manifest)
   let sha = crypto::sha256_hex(bytes)
-  sth_must(plugin_stt_check(crypto::sha256_hex(sth_wasm(fx::stt_batch_wasm_b64)), fx::stt_stream_manifest, proto::full_grants(m), bytes, true) is Err(_), "another module's hash")
-  match plugin_stt_check(sha, fx::stt_stream_manifest, proto::full_grants(m), bytes, false) {
+  sth_must(plugin_stt_check(crypto::sha256_hex(sth_wasm(stt_batch_wasm_b64)), stt_stream_manifest, proto::full_grants(m), bytes, true) is Err(_), "another module's hash")
+  match plugin_stt_check(sha, stt_stream_manifest, proto::full_grants(m), bytes, false) {
     Err(code) => sth_must(code == "api_alpha_disabled", "experiments off: " + code)
     Ok(_) => panic("ran with experiments off")
   }
-  sth_must(plugin_stt_check(sha, fx::stt_stream_manifest, "[]", bytes, true) is Err(_), "a provider not granted")
-  sth_must(plugin_stt_check(sha, fx::stt_stream_manifest, proto::full_grants(m), bytes, true) is Ok(_), "granted")
+  sth_must(plugin_stt_check(sha, stt_stream_manifest, "[]", bytes, true) is Err(_), "a provider not granted")
+  sth_must(plugin_stt_check(sha, stt_stream_manifest, proto::full_grants(m), bytes, true) is Ok(_), "granted")
 }
 
 test "stt host: a stream dials with the device's key, streams binary audio, says partials and finals, flushes on commit" {
   let net = SthNet::new()
   let said = SthSaid::{ heard: [], ends: [] }
-  let h = sth_host(fx::stt_stream_manifest, fx::stt_stream_wasm_b64, net, said)
-  h.start("pcm_s16le", 16000L, 1L, "en-US", [])
+  let h = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net, said)
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
   sth_must(net.opened.length() == 1, "one socket asked")
   let (url, hs) = net.opened[0]
   sth_must(url == "wss://stt.example.com/v1/listen?encoding=pcm_s16le&sample_rate=16000&language=en-US", "url: " + url)
@@ -163,31 +167,33 @@ test "stt host: a stream dials with the device's key, streams binary audio, says
 test "stt host: cancel closes at once; a name resolving to the loopback is refused" {
   let net = SthNet::new()
   let said = SthSaid::{ heard: [], ends: [] }
-  let h = sth_host(fx::stt_stream_manifest, fx::stt_stream_wasm_b64, net, said)
-  h.start("pcm_s16le", 16000L, 1L, "", [])
+  let h = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net, said)
+  h.begin("pcm_s16le", 16000L, 1L, "", [])
   (net.opens[0])(Ok(3L))
   h.end("cancel", "")
   sth_must(net.closed == [3L] && said.ends == ["cancel"], "cancelled")
   let net2 = SthNet::new()
   net2.dns.set("stt.example.com", ["127.0.0.1"])
   let said2 = SthSaid::{ heard: [], ends: [] }
-  let h2 = sth_host(fx::stt_stream_manifest, fx::stt_stream_wasm_b64, net2, said2, ports=[443, 8080])
-  h2.start("pcm_s16le", 16000L, 1L, "", [])
+  let h2 = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net2, said2, ports=[443, 8080])
+  h2.begin("pcm_s16le", 16000L, 1L, "", [])
   sth_must(net2.opened.length() == 0 && said2.ends == ["error:stt_unavailable"], "rebinding refused, ports named or not: " + said2.ends.length().to_string())
 }
 
 test "stt host: a cancel while a commit flushes ends it at once, its socket closed; a second commit changes nothing" {
   let net = SthNet::new()
   let said = SthSaid::{ heard: [], ends: [] }
-  let h = sth_host(fx::stt_stream_manifest, fx::stt_stream_wasm_b64, net, said)
-  h.start("pcm_s16le", 16000L, 1L, "", [])
+  let h = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net, said)
+  h.begin("pcm_s16le", 16000L, 1L, "", [])
   (net.opens[0])(Ok(5L))
+  sth_must(h.given == [STH_KEY], "its key given as it dialled")
   h.end("commit", "")
   sth_must(net.sent.length() == 1 && net.sent[0].1 == "{\"type\":\"finalize\"}" && said.ends.length() == 0 && !h.ended(), "flushing")
   h.end("commit", "")
   sth_must(net.sent.length() == 1 && said.ends.length() == 0, "a second commit while flushing changes nothing")
   h.end("cancel", "")
   sth_must(net.closed == [5L] && said.ends == ["cancel"] && h.ended() && h.memory() == 0L, "cancelled mid-flush: closed, said once, memory let go of")
+  sth_must(h.given.length() == 0, "the key it was given let go of as it ended")
   h.ws_frame(5L, "{\"type\":\"done\"}", false)
   h.end("cancel", "")
   sth_must(said.ends == ["cancel"], "nothing said after its end")
@@ -198,8 +204,8 @@ test "stt host: a batch to a local service the person named, sent no key; refuse
   let cfg = proto::obj([("endpoint", proto::js(local)), ("model", proto::js("whisper-large-v3"))])
   let net = SthNet::new()
   let said = SthSaid::{ heard: [], ends: [] }
-  let h = sth_host(fx::stt_batch_manifest, fx::stt_batch_wasm_b64, net, said, ports=[8080], config=cfg)
-  h.start("wav", 16000L, 1L, "zh-CN", [])
+  let h = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net, said, ports=[8080], config=cfg)
+  h.begin("wav", 16000L, 1L, "zh-CN", [])
   let rec = sth_pcm(600 * 1024, 5)
   h.audio(rec.slice(0, 300 * 1024), 9000L)
   h.audio(rec.slice(300 * 1024, rec.length()), 9000L)
@@ -219,8 +225,8 @@ test "stt host: a batch to a local service the person named, sent no key; refuse
   // (no port named: the loopback is out of reach as on a station)
   let net2 = SthNet::new()
   let said2 = SthSaid::{ heard: [], ends: [] }
-  let h2 = sth_host(fx::stt_batch_manifest, fx::stt_batch_wasm_b64, net2, said2, config=cfg)
-  h2.start("wav", 16000L, 1L, "", [])
+  let h2 = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net2, said2, config=cfg)
+  h2.begin("wav", 16000L, 1L, "", [])
   h2.audio(sth_pcm(100, 1), 10L)
   h2.end("commit", "audio/wav")
   sth_must(net2.asked.length() == 0 && said2.ends == ["error:stt_unavailable"], "refused: " + said2.ends.length().to_string())
@@ -230,15 +236,15 @@ test "stt host: a batch to a local service the person named, sent no key; refuse
 test "stt host: a batch past the bound is cancelled, never cut; a reflected key never reaches the person" {
   let net = SthNet::new()
   let said = SthSaid::{ heard: [], ends: [] }
-  let h = sth_host(fx::stt_batch_manifest, fx::stt_batch_wasm_b64, net, said)
-  h.start("wav", 16000L, 1L, "", [])
+  let h = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net, said)
+  h.begin("wav", 16000L, 1L, "", [])
   h.audio(sth_pcm(proto::MAX_STT_BATCH_AUDIO, 1), 1000L)
   h.audio("x", 1L)
   sth_must(said.ends == ["error:too_long"] && net.asked.length() == 0, "cancelled")
   let net2 = SthNet::new()
   let said2 = SthSaid::{ heard: [], ends: [] }
-  let h2 = sth_host(fx::stt_batch_manifest, fx::stt_batch_wasm_b64, net2, said2)
-  h2.start("wav", 16000L, 1L, "", [])
+  let h2 = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net2, said2)
+  h2.begin("wav", 16000L, 1L, "", [])
   h2.audio(sth_pcm(64, 1), 10L)
   h2.end("commit", "audio/wav")
   sth_must(net2.asked.length() == 1, "uploaded to the cloud with the key")
@@ -257,8 +263,8 @@ test "stt host: a name is resolved once and the request goes to the address chec
   net.turns.push(["93.184.216.34"])
   net.turns.push(["127.0.0.1"])
   let said = SthSaid::{ heard: [], ends: [] }
-  let h = sth_host(fx::stt_batch_manifest, fx::stt_batch_wasm_b64, net, said, ports=[443])
-  h.start("wav", 16000L, 1L, "", [])
+  let h = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net, said, ports=[443])
+  h.begin("wav", 16000L, 1L, "", [])
   h.audio(sth_pcm(64, 2), 10L)
   h.end("commit", "")
   sth_must(net.resolves.length() == 1 && net.asked.length() == 1, "resolved once: " + net.resolves.length().to_string())
@@ -267,8 +273,8 @@ test "stt host: a name is resolved once and the request goes to the address chec
   let net2 = SthNet::new()
   net2.turns.push(["93.184.216.34", "127.0.0.1"])
   let said2 = SthSaid::{ heard: [], ends: [] }
-  let h2 = sth_host(fx::stt_stream_manifest, fx::stt_stream_wasm_b64, net2, said2, ports=[443])
-  h2.start("pcm_s16le", 16000L, 1L, "", [])
+  let h2 = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net2, said2, ports=[443])
+  h2.begin("pcm_s16le", 16000L, 1L, "", [])
   sth_must(net2.opened.length() == 0 && said2.ends == ["error:stt_unavailable"], "one loopback answer among public ones: refused whole")
 }
 
@@ -276,8 +282,8 @@ test "stt host: a session ended while its name resolves sends nothing" {
   let net = SthNet::new()
   net.hold = true
   let said = SthSaid::{ heard: [], ends: [] }
-  let h = sth_host(fx::stt_batch_manifest, fx::stt_batch_wasm_b64, net, said)
-  h.start("wav", 16000L, 1L, "", [])
+  let h = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net, said)
+  h.begin("wav", 16000L, 1L, "", [])
   h.audio(sth_pcm(64, 2), 10L)
   h.end("commit", "audio/wav")
   sth_must(net.held.length() == 1 && net.asked.length() == 0, "resolving")
@@ -306,9 +312,9 @@ fn sth_shell(rt : effect::Runtime) -> SthShell {
 
 // A batch session on the shell's network, its recording ended, the name answered: the upload's stream asked.
 fn sth_shell_upload(rt : effect::Runtime, s : SthShell, said : SthSaid) -> Unit {
-  let bytes = sth_wasm(fx::stt_batch_wasm_b64)
-  let m = sth_manifest(fx::stt_batch_manifest)
-  let eff = match plugin_stt_check(crypto::sha256_hex(bytes), fx::stt_batch_manifest, proto::full_grants(m), bytes, true) {
+  let bytes = sth_wasm(stt_batch_wasm_b64)
+  let m = sth_manifest(stt_batch_manifest)
+  let eff = match plugin_stt_check(crypto::sha256_hex(bytes), stt_batch_manifest, proto::full_grants(m), bytes, true) {
     Ok(e) => e
     Err(e) => panic(e)
   }
@@ -317,7 +323,7 @@ fn sth_shell_upload(rt : effect::Runtime, s : SthShell, said : SthSaid) -> Unit 
     Ok(h) => h
     Err(e) => panic(e)
   }
-  h.start("wav", 16000L, 1L, "", [])
+  h.begin("wav", 16000L, 1L, "", [])
   h.audio(sth_pcm(300, 4), 10L)
   h.end("commit", "audio/wav")
   let _ = rt.run_ready()
@@ -385,4 +391,56 @@ test "stt host: an answer past what a plugin may be handed is refused, its strea
   let _ = rt.run_ready()
   sth_must(s.asked.length() == 6 && s.asked[5].0 == "stream.close", "closed past the bound, nothing more read: " + s.asked.length().to_string())
   sth_must(said.heard.length() == 0 && said.ends.length() == 1 && said.ends[0].starts_with("error:"), "the session told it failed: " + said.ends.join(","))
+}
+
+// A WAV file as the app makes one of what it recorded (sfbase's `speech_wav`: RIFF, 16 kHz mono 16-bit), `n` bytes of
+// samples.
+fn sth_wav(n : Int) -> String {
+  let sb = StringBuilder::new()
+  let le = fn(v : Int, k : Int) {
+    let mut x = v
+    for _ in 0..<k {
+      sb.write_byte((x & 0xFF) as Byte)
+      x = x / 256
+    }
+  }
+  sb.write_string("RIFF")
+  le(36 + n, 4)
+  sb.write_string("WAVEfmt ")
+  le(16, 4)
+  le(1, 2)
+  le(1, 2)
+  le(16000, 4)
+  le(32000, 4)
+  le(2, 2)
+  le(16, 2)
+  sb.write_string("data")
+  le(n, 4)
+  sb.write_string(sth_pcm(n, 3))
+  sb.to_string()
+}
+
+test "stt host: the app's WAV of a recording, in 16 KiB pieces, reaches the batch example whole as one file" {
+  let local = "http://127.0.0.1:8080/v1/audio/transcriptions"
+  let cfg = proto::obj([("endpoint", proto::js(local)), ("model", proto::js("whisper-large-v3"))])
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let h = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net, said, ports=[8080], config=cfg)
+  h.begin("wav", 16000L, 1L, "en-US", [])
+  // (the most the app records: what a batch takes, its head aside)
+  let wav = sth_wav(proto::MAX_STT_BATCH_AUDIO - 44)
+  sth_must(wav.length() == proto::MAX_STT_BATCH_AUDIO, "the most a batch takes: " + wav.length().to_string())
+  let mut at = 0
+  while at < wav.length() {
+    let k = if wav.length() - at < 16384 { wav.length() - at } else { 16384 }
+    h.audio(wav.slice(at, at + k), (k / 32).to_int64())
+    at += k
+  }
+  sth_must(!h.ended() && net.asked.length() == 0, "kept whole, never cancelled as too long")
+  h.end("commit", stt_host_mime_of(h.encoding_said()))
+  sth_must(net.asked.length() == 1, "one upload")
+  sth_must(net.asked[0].body.contains("Content-Type: audio/wav\r\n\r\nRIFF"), "a WAV file, its head first")
+  sth_must(net.asked[0].body.contains(wav + "\r\n--"), "the file whole")
+  (net.answers[0])(Ok((200, [], "{\"text\":\"hello there\"}")))
+  sth_must(said.heard == ["0F:hello there"] && said.ends == ["commit"], "heard and ended")
 }

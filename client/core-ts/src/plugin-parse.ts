@@ -29,9 +29,36 @@ export type PluginCall =
   /// (`stt.end`, `commit` or `cancel`, a batch recording's MIME type).
   | { kind: "sttStart"; workspace: string; station: string; id: string; encoding: string; sampleRate: number; channels: number; locale: string; hints: string[] }
   | { kind: "sttAudio"; workspace: string; station: string; session: string; seq: number; audioBase64: string; durationMs: number }
-  | { kind: "sttEnd"; workspace: string; station: string; session: string; reason: "commit" | "cancel"; mimeType: string };
+  | { kind: "sttEnd"; workspace: string; station: string; session: string; reason: "commit" | "cancel"; mimeType: string }
+  /// The same three run on this device (`plugin.stt.device.*`: the module of plugin `id` the registry on `station`
+  /// names, `sha256`, run by the Pion core's own host), and this person's keys of plugin `id` on this device
+  /// (`secretStatus` of `keys`, `setSecret` of `key` to `value`, `clearSecret` of `key`): this core runs none and keeps
+  /// none, and refuses all six as `unsupported`.
+  | { kind: "sttDevice"; op: "start" | "audio" | "end" | "secretStatus" | "setSecret" | "clearSecret"; workspace: string; station: string };
 
-export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine", "inspectAsk", "approveInstall", "rejectInstall", "module", "stt.start", "stt.audio", "stt.end"];
+export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine", "inspectAsk", "approveInstall", "rejectInstall", "module", "stt.start", "stt.audio", "stt.end", "stt.device.start", "stt.device.audio", "stt.device.end", "stt.device.secretStatus", "stt.device.setSecret", "stt.device.clearSecret"];
+
+/// A provider's secret's key as a manifest names one; how many a status asks of; the most and least a value is (UTF-8
+/// bytes).
+const SECRET_KEY = /^[a-z][a-z0-9_]{0,63}$/;
+const SECRET_KEYS_MOST = 16;
+const SECRET_BYTES_MOST = 8192;
+const SECRET_BYTES_LEAST = 4;
+
+/// `s`'s length in UTF-8 bytes.
+function utf8Bytes(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
 
 /// A speech-to-text session's id as the station spells it (host_plugins `is_stt_session`).
 const STT_SESSION = /^stt-[0-9a-f]{24}$/;
@@ -62,8 +89,33 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
     return v;
   };
   const workspace = text("workspace");
+  if (name === "plugin.stt.device.secretStatus" || name === "plugin.stt.device.setSecret" || name === "plugin.stt.device.clearSecret") {
+    if (!isPluginId(text("id"))) throw missing("id");
+    const op = name.slice(18) as "secretStatus" | "setSecret" | "clearSecret";
+    if (op === "secretStatus") {
+      const keys = get(params, "keys");
+      if (!Array.isArray(keys) || keys.length < 1 || keys.length > SECRET_KEYS_MOST || keys.some((k) => typeof k !== "string" || !SECRET_KEY.test(k))) throw missing("keys");
+    } else {
+      const key = get(params, "key");
+      if (typeof key !== "string" || !SECRET_KEY.test(key)) throw missing("key");
+      if (op === "setSecret") {
+        const value = get(params, "value");
+        // (as plugin_proto's check_secret_value holds a secret: 4 bytes at least, no CR, LF or NUL)
+        if (typeof value !== "string" || utf8Bytes(value) < SECRET_BYTES_LEAST || utf8Bytes(value) > SECRET_BYTES_MOST || /[\r\n\0]/.test(value)) throw missing("value");
+      }
+    }
+    return { kind: "sttDevice", op, workspace, station: "" };
+  }
   const station = text("station");
   if (station.includes("/")) throw missing("station");
+  if (name.startsWith("plugin.stt.device.")) {
+    const op = name.slice(18) as "start" | "audio" | "end";
+    if (op === "start") {
+      if (!isPluginId(text("id"))) throw missing("id");
+      sha("sha256");
+    } else if (!STT_SESSION.test(text("sessionId"))) throw missing("sessionId");
+    return { kind: "sttDevice", op, workspace, station };
+  }
   if (name === "plugin.stt.start") {
     const id = text("id");
     if (!isPluginId(id)) throw missing("id");

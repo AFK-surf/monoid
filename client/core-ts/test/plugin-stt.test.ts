@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
 import { counts } from "../src/core/calls.ts";
+import { callAuthTarget } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
 import { parsePlugin } from "../src/plugin-parse.ts";
+import { runPlugin } from "../src/views/plugins.ts";
 import { StationAddr } from "../src/station/addr.ts";
 import { STT_HELD, STT_TEXT_BYTES, type SttEnv, runStt, sttBegun, sttHeard, sttState, sttValue } from "../src/views/plugin-stt.ts";
 
@@ -128,4 +130,61 @@ test("stt: a start answered with an empty session id is a bad answer, nothing he
   const r = await Effect.runPromise(Effect.result(runStt(env, start as never)));
   assert.equal(r._tag === "Failure" && r.failure.code, "bad_response");
   assert.deepEqual(begun, []);
+});
+
+test("stt on this device: read as a station session's calls are, refused as unsupported by this core, its audio never on `doing`", async () => {
+  const SHA = "3b5c07cf5e9fed3a49660ab37e591f482fe75583f2910eed8e0e22b4e9233b25";
+  const start = parsePlugin("plugin.stt.device.start", { workspace: WS, station: "st1", id: "monoid.example.stt-stream", sha256: SHA, encoding: "pcm_s16le" })!;
+  assert.deepEqual(start, { kind: "sttDevice", op: "start", workspace: WS, station: "st1" });
+  const audio = parsePlugin("plugin.stt.device.audio", { workspace: WS, station: "st1", sessionId: SESSION, seq: 0, audioBase64: "AAAA", durationMs: 20 })!;
+  const end = parsePlugin("plugin.stt.device.end", { workspace: WS, station: "st1", sessionId: SESSION, reason: "commit" })!;
+  for (const [name, p] of [
+    ["plugin.stt.device.start", { id: "monoid.example.stt-stream", sha256: "xyz", encoding: "pcm_s16le" }],
+    ["plugin.stt.device.audio", { sessionId: "nope" }],
+  ] as [string, Record<string, unknown>][]) {
+    assert.throws(() => parsePlugin(name, { workspace: WS, station: "st1", ...p }), name);
+  }
+  const of = (call: NonNullable<ReturnType<typeof parsePlugin>>) => ({ kind: "plugin" as const, call });
+  assert.equal(counts(of(start) as never, "plugin.stt.device.start"), true);
+  assert.equal(counts(of(audio) as never, "plugin.stt.device.audio"), false);
+  assert.equal(counts(of(end) as never, "plugin.stt.device.end"), true);
+  for (const c of [start, audio, end]) {
+    const r = await Effect.runPromise(Effect.result(runPlugin({} as never, c)));
+    assert.ok(r._tag === "Failure" && r.failure.code === "unsupported", JSON.stringify(c));
+  }
+});
+
+test("a provider's keys on this device: read as the Pion core reads them, refused as unsupported by this core, never on `doing`", async () => {
+  const ID = "monoid.example.stt-stream";
+  const status = parsePlugin("plugin.stt.device.secretStatus", { workspace: WS, id: ID, keys: ["api_key", "org"] })!;
+  assert.deepEqual(status, { kind: "sttDevice", op: "secretStatus", workspace: WS, station: "" });
+  const set = parsePlugin("plugin.stt.device.setSecret", { workspace: WS, id: ID, key: "api_key", value: "sk-test-1234567890" })!;
+  const clear = parsePlugin("plugin.stt.device.clearSecret", { workspace: WS, id: ID, key: "api_key" })!;
+  for (const [name, p] of [
+    ["plugin.stt.device.secretStatus", { id: ID, keys: [] }],
+    ["plugin.stt.device.secretStatus", { id: ID, keys: Array.from({ length: 17 }, (_, i) => `k${i}`) }],
+    ["plugin.stt.device.secretStatus", { id: ID, keys: ["Api"] }],
+    ["plugin.stt.device.secretStatus", { id: "nope", keys: ["api_key"] }],
+    ["plugin.stt.device.setSecret", { id: ID, key: "api_key", value: "" }],
+    ["plugin.stt.device.setSecret", { id: ID, key: "api_key", value: "密".repeat(2731) }],
+    ["plugin.stt.device.setSecret", { id: ID, key: "9key", value: "x" }],
+    ["plugin.stt.device.setSecret", { id: ID, key: "api_key", value: "abc" }],
+    ["plugin.stt.device.setSecret", { id: ID, key: "api_key", value: "sk-test\n0123" }],
+    ["plugin.stt.device.setSecret", { id: ID, key: "api_key", value: "sk-test\r0123" }],
+    ["plugin.stt.device.setSecret", { id: ID, key: "api_key", value: "sk-test\u00000123" }],
+    ["plugin.stt.device.clearSecret", { id: ID }],
+  ] as [string, Record<string, unknown>][]) {
+    assert.throws(() => parsePlugin(name, { workspace: WS, ...p }), `${name} ${JSON.stringify(p).slice(0, 60)}`);
+  }
+  assert.ok(parsePlugin("plugin.stt.device.setSecret", { workspace: WS, id: ID, key: "api_key", value: "密".repeat(2730) }), "8190 bytes fit");
+  const of = (call: NonNullable<ReturnType<typeof parsePlugin>>) => ({ kind: "plugin" as const, call });
+  // (the status a read, the others writes, each held to the workspace it names, as the Pion core's cc_call_auth)
+  assert.deepEqual(callAuthTarget({} as never, 0 as never, of(status) as never, "plugin.stt.device.secretStatus"), { protectedWrite: false, workspace: WS });
+  assert.deepEqual(callAuthTarget({} as never, 0 as never, of(set) as never, "plugin.stt.device.setSecret"), { protectedWrite: true, workspace: WS });
+  assert.deepEqual(callAuthTarget({} as never, 0 as never, of(clear) as never, "plugin.stt.device.clearSecret"), { protectedWrite: true, workspace: WS });
+  for (const [c, name] of [[status, "plugin.stt.device.secretStatus"], [set, "plugin.stt.device.setSecret"], [clear, "plugin.stt.device.clearSecret"]] as const) {
+    assert.equal(counts(of(c) as never, name), false, name);
+    const r = await Effect.runPromise(Effect.result(runPlugin({} as never, c)));
+    assert.ok(r._tag === "Failure" && r.failure.code === "unsupported", name);
+  }
 });

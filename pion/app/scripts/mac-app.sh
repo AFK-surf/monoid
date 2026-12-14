@@ -370,7 +370,10 @@ p = {
     "NSLocalNetworkUsageDescription": e["NAME"] + " connects straight to your stations on the local network when it can.",
     # a remote screen's 麦克风: this Mac's microphone shared into the screen's virtual one while an app there records it
     # (without it the system ends an app that opens the microphone)
-    "NSMicrophoneUsageDescription": e["NAME"] + " shares your microphone with a remote screen you control, only while an app there is recording and you turned it on.",
+    # and what is said into the composer while its microphone is held (voice input: sfbase's speech_input.pion), turned
+    # into words by the system's own dictation where that is the way chosen
+    "NSMicrophoneUsageDescription": e["NAME"] + " hears what you say into the composer while you hold the microphone, and shares your microphone with a remote screen you control while you turn it on.",
+    "NSSpeechRecognitionUsageDescription": e["NAME"] + " turns what you say into text in the composer, on your Mac, while you hold the microphone.",
 }
 # where its newer builds come from (MBUI_UPDATE_FEED; the host installs them: invar host's mac_app.m Updates),
 # the feed beta.sh mac publishes; built in still.fail's desktop app's place, still.fail's own (the device named as that

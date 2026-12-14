@@ -197,8 +197,9 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))
   work_rows.push(settings_row(.McpServers, "mcp", "plug", sf::t("web-pages.stations.mcp"), words="MCP mcp server tool 服务 工具"))
   work_rows.push(settings_row(.Jobs, "jobs", "watch", sf::t("web-pages.jobs.title"), words=sf::t("web-pages.jobs.title") + " 定时任务 定时监控 后台作业 网页服务 cron watch schedule background job service"))
-  // (a browser has no built-in plugin, Bitwarden's CLI being a machine's: there, the workspace's own alone, where on)
-  if ui::platform() != 4 || settings::experimental_on(core, "plugins") {
+  // (a browser has no Bitwarden, its CLI being a machine's: there, the system's dictation where it has one, and the
+  // workspace's own, where on)
+  if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
   // (自动决策 is 归档's: its one decision, whether a chat is done, is what archiving and its hint go by)
@@ -668,11 +669,18 @@ fn settings_search_children(row : SettingsRow, core : settings::Core, here : set
 }
 
 ///|
+/// What finds 插件 by voice input (设置 › 插件 › 系统听写, a workspace's speech-to-text plugin).
+let settings_words_voice : String = "语音 听写 麦克风 语音输入 speech voice dictation microphone stt"
+
+///|
 /// Every word must be present, case independently, in what the row is called and found by, or its line. A child must
 /// match one word itself: searching a parent's name alone shows that row, not every setting under it. Its parent may
 /// supply the other words.
 fn settings_search_matches(row : SettingsRow, words : Array[String], child : Bool) -> Bool {
-  let own = utf16::to_lower((row.title + " " + row.words))
+  // (插件 found by voice input's words too, its built-in 系统听写 and the workspace's speech plugins being there: on
+  // the list's own search alone, ⌘K's offers kept as they were)
+  let more = if row.key == "plugins" { " " + settings_words_voice } else { "" }
+  let own = utf16::to_lower((row.title + " " + row.words + more))
   let all = utf16::to_lower((own + " " + row.line))
   let mut own_match = false
   for word in words {
