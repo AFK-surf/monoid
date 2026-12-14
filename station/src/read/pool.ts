@@ -324,7 +324,7 @@ export class Readers {
   /// The reader each session's history was last read in (`timeline`).
   private homes = new Map<string, Slot>();
   private next = 0;
-  /// Waiters for `waitWarm` on `moved.slots[0]` becoming ready (or exiting/closing).
+  /// Waiters for `waitWarm` on the kept `moved` slots (`0..<warmMovedTarget()`) becoming ready (or exiting/trimming/closing).
   private warmWaiters: (() => void)[] = [];
   private closed = false;
   private minutes: MinuteReader | null = null;
@@ -406,8 +406,9 @@ export class Readers {
   clientKeys: () => Map<string, string> = () => new Map();
 
   /// For what devices ask, at most three by default in production (`STILLFAIL_READERS` says otherwise; reference test
-  /// mode defaults to two): bulk, bounded, and a third slot strictly reserved for interactive reads (lazy-started and
-  /// idle-reclaimed; only slots[0] is kept). For what is told, `tellers`.
+  /// mode defaults to two): bulk, bounded, and a third slot strictly reserved for interactive reads (`mbReader` pre-warms
+  /// and keeps `Math.min(2, size)` `moved` slots warm; `slots[2]` is lazy-started and idle-reclaimed after `IDLE_MS`,
+  /// while `trimIdle()` still reclaims all idle slots under memory pressure). For what is told, `tellers`.
   constructor(data: string, size?: number, reference?: (data: string) => ReaderLike, tellers = 1, backfill: BackfillOptions = {}) {
     const resolvedSize = size ?? (Number(process.env.STILLFAIL_READERS) || (reference !== undefined ? 2 : 3));
     this.data = data;
@@ -497,7 +498,7 @@ export class Readers {
           if (Object.keys(answer).length === 1 && !Array.isArray(ready) && wholeDuration(loadedMs) &&
               wholeDuration(openedMs) && ready?.slowUs === DATA_SLOW_US) slot.slowUs = DATA_SLOW_US;
           if (slot.held?.givenMono !== undefined) slot.held.giveToReadyMs = wall.mono() - slot.held.givenMono;
-          if (line === this.moved && slot === line.slots[0]) this.settleWarmWaiters();
+          if (line === this.moved && this.warmSlotsReady()) this.settleWarmWaiters();
         }
         if (ms >= 1_000) log.warn("readers", "a reader started slowly", { ...(engine !== null ? { engine } : {}), mode: "data", ms, line: line === this.asked ? "asked" : line === this.pages ? "pages" : line === this.tail ? "tail" : line === this.places ? "places" : line === this.log ? "log" : line === this.moved ? "moved" : "told", ...(wholeDuration(loadedMs) ? { loadedMs } : {}), ...(wholeDuration(openedMs) ? { openedMs } : {}) });
         return;
@@ -563,7 +564,8 @@ export class Readers {
     });
     worker.on("exit", (code) => {
       slot.idle?.();
-      const wasWarmSlot = line === this.moved && line.slots[0] === slot;
+      const idx = line.slots.indexOf(slot);
+      const wasWarmSlot = line === this.moved && idx >= 0 && idx < this.warmMovedTarget();
       line.slots = line.slots.filter((s) => s !== slot);
       if (slot.held !== null) {
         if (!slot.retiring && !this.closed) {
@@ -594,23 +596,44 @@ export class Readers {
     });
   }
 
-  /// Whether an idle reader stays: only the first of its readers (`moved`), a process of a few MB started again in
-  /// milliseconds (a test's reference: those of what devices ask and what streams tell, threads each a V8 of its own).
-  /// `trimIdle` lets it go when the station is short of memory.
+  private warmMovedTarget(): number {
+    return Math.min(2, this.moved.size);
+  }
+
+  private warmSlotsReady(): boolean {
+    if (this.moved.slots.length === 0) return true;
+    const limit = Math.min(this.warmMovedTarget(), this.moved.slots.length);
+    for (let i = 0; i < limit; i++) {
+      if (this.moved.slots[i]!.ready !== true) return false;
+    }
+    return true;
+  }
+
+  /// Whether an idle reader stays: `mbReader` keeps `Math.min(2, size)` `moved` readers warm (~11 MB RSS each) so two
+  /// concurrent steady-state reads never block the Node event loop on synchronous `spawn()`, while `slots[2]` stays lazy
+  /// and idle-reclaimed after `IDLE_MS` (a test's reference: those of what devices ask and what streams tell, threads
+  /// each a V8 of its own). `trimIdle` still lets all idle slots go when the station is short of memory.
   private kept(slot: Slot, line: Line): boolean {
-    if (this.mbReader !== null) return line === this.moved && line.slots[0] === slot;
+    if (this.mbReader !== null) {
+      const idx = line.slots.indexOf(slot);
+      return line === this.moved && idx >= 0 && idx < this.warmMovedTarget();
+    }
     return line === this.asked || line === this.told;
   }
 
-  /// The readers kept (`kept`), started before anything is asked: the first reads after the station starts (an
-  /// update), and one beside a slow one, need not wait on them. One of the program's readers: three threads were kept
-  /// before (2026-11-15, ~150–200 MB of the station's 412–570 MB), one of which was never asked anything.
+  /// The readers kept (`kept`), started before anything is asked: `mbReader` pre-warms `Math.min(2, size)` `moved` slots
+  /// so the first reads after start and two concurrent steady-state reads never wait on synchronous `spawn()` (while
+  /// `slots[2]` stays lazy and `trimIdle()` still reclaims all idle slots under memory pressure).
   warm() {
     if (this.closed) return;
     if (this.mbReader !== null) {
-      if (this.moved.slots.length === 0) {
+      const target = this.warmMovedTarget();
+      while (!this.closed && this.moved.slots.length < target) {
         const started = this.start(this.moved);
-        if ("error" in started) log.warn("readers", "warm reader start failed", { mode: "data", error: started.error.message });
+        if ("error" in started) {
+          log.warn("readers", "warm reader start failed", { mode: "data", error: started.error.message });
+          break;
+        }
       }
       return;
     }
@@ -625,19 +648,18 @@ export class Readers {
     }
   }
 
-  /// Wait until the first kept `moved` reader completes its startup `ready` handshake (or exits, closes, or times out).
-  /// Fail-open: never rejects and always clears its deadline timer.
+  /// Wait until all kept `moved` readers (`Math.min(2, size)`) complete their startup `ready` handshake (or any exits,
+  /// is trimmed by `trimIdle`, closes, or times out). Fail-open: never rejects and always clears its deadline timer.
   waitWarm(timeoutMs = 2_000): Promise<void> {
     if (this.closed || this.mbReader === null) return Promise.resolve();
-    if (this.moved.slots.length === 0) {
+    if (this.moved.slots.length < this.warmMovedTarget()) {
       try {
         this.warm();
       } catch {
         return Promise.resolve();
       }
     }
-    const slot = this.moved.slots[0];
-    if (slot === undefined || slot.ready === true) return Promise.resolve();
+    if (this.moved.slots.length === 0 || this.warmSlotsReady()) return Promise.resolve();
     if (timeoutMs <= 0) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
@@ -1458,6 +1480,7 @@ export class Readers {
   trimIdle(): number {
     if (this.closed) return 0;
     let trimmed = 0;
+    let trimmedMoved = false;
     for (const line of this.mbReader !== null ? [this.asked, this.told, this.pages, this.tail, this.places, this.log, this.moved] : [this.pages, this.tail, this.places, this.log, this.moved]) {
       if (line.waiting.length > 0) continue;
       for (const slot of line.slots.filter((s) => s.held === null && !s.retiring)) {
@@ -1468,8 +1491,10 @@ export class Readers {
         line.slots = line.slots.filter((s) => s !== slot);
         void slot.worker.terminate();
         trimmed++;
+        if (line === this.moved) trimmedMoved = true;
       }
     }
+    if (trimmedMoved) this.settleWarmWaiters();
     const builders = [this.said, this.archiveLast, this.legacyEdits, this.legacySaid, this.jobEndedTime, this.pageLetters, this.turns, this.recentChats, this.sessionList,
       this.sessionBindings, this.archiveMarks, this.sessionUpJobs, this.workspaceUpJobs, this.jobNameFirst, this.widgetSources, this.cardPosts,
       this.closedCards, this.peopleSince, this.ccIndex];
