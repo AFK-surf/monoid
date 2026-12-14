@@ -282,7 +282,9 @@ test "Drive rename and non-replacing publish refuse existing targets without clo
 // A home holding a station's data directory with a chat's working folder in it (`<data>/sessions/chat/c-1/workspace`)
 // beside what is the station's own around it, and links out of the working folder into the rest of the data.
 fn ws_station(tag : String) -> (String, String, String, String) {
-  let base = make_temp_dir(tag)
+  let raw_base = make_temp_dir(tag)
+  // (canonicalized so symlinks under macOS `/tmp -> /private/tmp` resolve to the same prefix as `target`)
+  let base = path_realpath_opt(raw_base).unwrap_or(raw_base)
   let home = base + "/home"
   let data = home + "/.stillfail"
   let session = data + "/sessions/chat/c-1"
