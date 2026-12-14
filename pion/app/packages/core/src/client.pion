@@ -233,10 +233,13 @@ struct Later {
 /// What it holds as the core has it: its messages read and applied, as Client::take applies them to one let go of.
 /// Read once: what it read is its base after. If any queued frame fails to parse or is malformed (e.g. a lone UTF-16
 /// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
-fn Later::now(self : Later, chat : Bool = false) -> Option[codec::Json] {
+/// `topic` is the name of the topic it is of (a chat's read as one: preview_frame): what its frames read are counted
+/// as where the subscription they came for is let go of (bus_counted's `topic`).
+fn Later::now(self : Later, topic : String = "") -> Option[codec::Json] {
+  let chat = topic == "chat"
   let mut v = self.base
   for i, item in self.items {
-    let msg = match later_item_msg(item) { Some(x) => x, Option::None => {
+    let msg = match later_item_msg(item, topic=topic) { Some(x) => x, Option::None => {
       self.base = Option::None
       later_items_clear(self.items, from=i + 1)
       self.whole = false
@@ -293,7 +296,7 @@ fn Sub::catch_up(self : Sub) -> Unit {
   match self.later {
     Some(l) => {
       self.later = Option::None
-      self.value = l.now(chat=topic_name(self.topic) == "chat")
+      self.value = l.now(topic=topic_name(self.topic))
     }
     Option::None => ()
   }
@@ -2601,7 +2604,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
 /// kept read as nothing (forgotten then).
 fn Client::kept_of(self : Client, look : String) -> Option[(codec::Json, String, String)] {
   guard collections::ordered_map_get_mapkey(self.kept, look) is Some((l, v, name, _)) else { return Option::None }
-  match l.now(chat=name == "chat") {
+  match l.now(topic=name) {
     Some(value) => Some((value, v, name))
     None => {
       self.kept.remove(look)
@@ -3291,7 +3294,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       let kept = fn() -> Option[codec::Json] {
         match held {
           Some(h) => Some(h)
-          Option::None => collections::opt_bind(entry, fn(e) { e.0.now(chat=e.2 == "chat") })
+          Option::None => collections::opt_bind(entry, fn(e) { e.0.now(topic=e.2) })
         }
       }
       s.held = Option::None
@@ -3545,22 +3548,7 @@ pub fn Client::perf_name(self : Client, msg : codec::Json, forget~ : Bool = true
     _ => return if collections::ordered_map_contains_mapkey(m, "fatal") { "fatal" } else { "?" }
   }
   match collections::ordered_map_get_mapkey(self.subs, id) {
-    Some(s) => {
-      let how = if collections::ordered_map_contains_mapkey(m, "error") {
-        "error"
-      } else if collections::ordered_map_contains_mapkey(m, "value") {
-        "value"
-      } else if collections::ordered_map_contains_mapkey(m, "waiting") {
-        "waiting"
-      } else if collections::ordered_map_contains_mapkey(m, "same") {
-        "same"
-      } else if collections::ordered_map_contains_mapkey(m, "v") {
-        "kept"
-      } else {
-        "delta"
-      }
-      "topic \{topic_name(s.topic)} \{how}"
-    }
+    Some(s) => "topic \{topic_name(s.topic)} \{perf_how(m)}"
     Option::None => {
       let name = collections::ordered_map_get_mapkey(self.perf_calls, id).unwrap_or("?")
       if collections::ordered_map_contains_mapkey(m, "ok") || collections::ordered_map_contains_mapkey(m, "error") {
@@ -3579,6 +3567,37 @@ pub fn Client::perf_name(self : Client, msg : codec::Json, forget~ : Bool = true
 /// What a message of the core's is (perf_name), the name of the call it answers kept: for a message taken after.
 pub fn Client::perf_name_seen(self : Client, msg : codec::Json) -> String {
   self.perf_name(msg, forget=false)
+}
+
+///|
+/// What a message of the core's is (perf_name_seen), or where that says nothing of it (its id no subscription's nor
+/// call's held now: what waited for one let go of, read as it is kept again) a message of topic `topic` (none: "").
+fn Client::perf_name_seen_of(self : Client, msg : codec::Json, topic : String) -> String {
+  let what = self.perf_name_seen(msg)
+  guard topic != "" && msg is codec::Json::Object(m) else { return what }
+  let (said, fallback) = note_kind(what)
+  if said != fallback {
+    return what
+  }
+  "topic \{topic} \{perf_how(m)}"
+}
+
+///|
+/// How a topic's message `m` came (note_hows): an error, a whole value, a wait, the same, kept, or else a delta.
+fn perf_how(m : collections::OrderedMap[String, codec::Json]) -> String {
+  if collections::ordered_map_contains_mapkey(m, "error") {
+    "error"
+  } else if collections::ordered_map_contains_mapkey(m, "value") {
+    "value"
+  } else if collections::ordered_map_contains_mapkey(m, "waiting") {
+    "waiting"
+  } else if collections::ordered_map_contains_mapkey(m, "same") {
+    "same"
+  } else if collections::ordered_map_contains_mapkey(m, "v") {
+    "kept"
+  } else {
+    "delta"
+  }
 }
 
 ///|
@@ -3850,7 +3869,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
     return
   }
   let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" {
-    match value.now() {
+    match value.now(topic=name) {
       Some(j) => Later::{ base: Some((self.kept_sanitizer)(name, j)), items: [], whole: false }
       Option::None => return
     }

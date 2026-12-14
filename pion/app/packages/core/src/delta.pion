@@ -36,15 +36,44 @@ fn json_same(a : codec::Json, b : codec::Json) -> Bool {
       if physical_equal(a, b) || physical_equal(x, y) {
         return true
       }
-      if x.length() != y.length() {
+      if collections::ordered_map_size(x) != collections::ordered_map_size(y) {
         return false
       }
-      { let it = collections::ordered_map_iter_lazy(x); while true { match (it.next)() { Some((k, v)) => {
-        match collections::ordered_map_get_mapkey(y, k) {
-          Some(w) => if !json_same(v, w) { return false }
-          Option::None => return false
+      // (their live slots side by side while their keys are in the same order, as the core writes an object again;
+      // from the first key apart on, each of the rest of `x` found in `y` by its key: nothing made to walk them)
+      let n = x.slot_len()
+      let m = y.slot_len()
+      let mut i = 0
+      let mut j = 0
+      while true {
+        while i < n && !x.slot_live(i) {
+          i += 1
         }
-      }, None => break } } }
+        while j < m && !y.slot_live(j) {
+          j += 1
+        }
+        if i >= n || j >= m {
+          return true
+        }
+        let k = x.slot_key(i)
+        if k != y.slot_key(j) {
+          break
+        }
+        if !json_same(x.slot_val(i), y.slot_val(j)) {
+          return false
+        }
+        i += 1
+        j += 1
+      }
+      while i < n {
+        if x.slot_live(i) {
+          match collections::ordered_map_get_mapkey(y, x.slot_key(i)) {
+            Some(w) => if !json_same(x.slot_val(i), w) { return false }
+            Option::None => return false
+          }
+        }
+        i += 1
+      }
       true
     }
     _ => false

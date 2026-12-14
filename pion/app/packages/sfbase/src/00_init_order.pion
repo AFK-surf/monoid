@@ -4712,12 +4712,9 @@ pub let app : App = App::{
 }
 
 // origin: chat_keyed.mbt:287:1:42:42
+// (made from nothing, a source's first: from the head read of this chat as a page of it was left, chat_head_seeds:
+// Derived::seeded)
 let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
-  // (made from nothing, a source's first: from the head read of this chat as a page of it was left: chat_head_seeds)
-  let was = match was {
-    Some(_) => was
-    Option::None => chat_head_seed(v)
-  }
   let view = chat_view_of(v, [], match was {
     Some(w) => Some((w.raw, w.view))
     Option::None => Option::None
@@ -4726,7 +4723,7 @@ let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
     Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: v, view: w.view }
     _ => ChatHead::{ raw: v, view: view }
   }
-}, same=fn(a, b) { physical_equal(a.view, b.view) })
+}, same=fn(a, b) { physical_equal(a.view, b.view) }).seeded(fn(params, v) { chat_head_seed(chat_params_key(params), v) })
 
 // origin: chat_list.mbt:914:1:37:37
 // origin-probes: mbt_val_set_probe=915:18
@@ -4734,11 +4731,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
   chat_read_made.v += 1
   let message_json = settings::items(Some(v), "messages")
   // (made from nothing, a source's first: from what was read of this chat as a page of it was left, where it is the
-  // same chat's, as from the read before: chat_read_seeds)
-  let was = match was {
-    Some(_) => was
-    Option::None => chat_read_seed(v, message_json)
-  }
+  // same chat's, as from the read before: chat_read_seeds, Derived::seeded)
   let (read, messages) = match was {
     Some(w) if physical_equal(w.message_json, message_json) && same_chat_messages(message_json, w.read) =>
     (w.read, w.view.messages)
@@ -4773,7 +4766,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
     Option::None => chat_entries(view)
   }
   ChatRead::{ raw: v, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
-})
+}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, settings::items(Some(v), "messages")) })
 
 // origin: pick.mbt:59:1:30:42
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)

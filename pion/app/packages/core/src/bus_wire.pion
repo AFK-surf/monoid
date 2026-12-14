@@ -67,13 +67,14 @@ fn bus_take_sized(text : String) -> Option[(codec::Json, Int)] {
 ///|
 /// Frame `frame` read as the core's JSON of it reads with the length its JSON text would have had (bus_frame_sized)
 /// and let go of on the core's thread: counted as a message read (bus_counted), its time said apart from JSON parsed
-/// (bus_billed: bus_decode_ms_total, never decode_ms_total). Each frame once, wherever it is read.
-fn bus_frame_read(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
+/// (bus_billed: bus_decode_ms_total, never decode_ms_total). Each frame once, wherever it is read. `topic`: the name of
+/// the topic it came for where what reads it knows it (what waited for a subscription let go of: Later::now).
+fn bus_frame_read(frame : core_bus::CoreBusFrame, topic : String = "") -> (codec::Json, Int) {
   let t0 = decode_now_ms()
   let (out, n) = bus_frame_sized(frame)
   bus_billed(t0)
   core_bus::release(frame)
-  bus_counted(out, n)
+  bus_counted(out, n, topic=topic)
   (out, n)
 }
 
@@ -117,11 +118,12 @@ fn is_bus_mark(text : String) -> Bool {
 }
 
 ///|
-/// A message kept unread, read: its JSON parsed, or its frame read (None: neither reads).
-fn later_item_msg(item : LaterItem) -> Option[codec::Json] {
+/// A message kept unread, read: its JSON parsed, or its frame read (None: neither reads). `topic`: the name of the
+/// topic it came for (Later::now's), what it is counted as where its subscription is let go of.
+fn later_item_msg(item : LaterItem, topic : String = "") -> Option[codec::Json] {
   match item {
-    LaterItem::Raw(text) => parse_wire_json(text)
-    LaterItem::Frame(frame) => Some(bus_frame_read(frame).0)
+    LaterItem::Raw(text) => parse_wire_json(text, topic=topic)
+    LaterItem::Frame(frame) => Some(bus_frame_read(frame, topic=topic).0)
   }
 }
 
