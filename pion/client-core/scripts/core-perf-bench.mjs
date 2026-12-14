@@ -1,11 +1,10 @@
-// The two cores measured head to head, each a real process of its own: the TypeScript core (`client/core-ts` on Node,
-// real `NodeSql` SQLite WAL; `core-perf-ts-host.mjs`) and the Pion core built `--release` (`core_runtime_stdio`:
-// `core_runtime` + the real Rust `libstillfail_shell`, rusqlite WAL), against one loopback cloud and station
-// (`core-perf-station.mjs`) holding the same workspace, made of one seed. Wall clock and RSS are this machine's and
-// Node's V8 (not a phone's Hermes); the bytes each core sends its UI, what it asks of the station and what it keeps on
-// the disk are the core's own and hold anywhere.
+// The Pion core measured, a real process of its own: built `--release` (`core_runtime_stdio`: `core_runtime` + the
+// real Rust `libstillfail_shell`, rusqlite WAL), against one loopback cloud and station (`core-perf-station.mjs`)
+// holding a workspace made of one seed. Wall clock and RSS are this machine's; the bytes the core sends its UI, what it
+// asks of the station and what it keeps on the disk are the core's own and hold anywhere. (A `--json` report from
+// before the TypeScript core was deleted may hold a `ts` side too; `--from` still reads it.)
 //
-//   node pion/client-core/scripts/core-perf-bench.mjs [--mode=pion|both|ts] [--runs=5] [--json] [--big]
+//   node pion/client-core/scripts/core-perf-bench.mjs [--runs=5] [--json] [--big]
 //        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small] [--st] [--sqlite=shell|direct]
 //   node pion/client-core/scripts/core-perf-bench.mjs --from=<report.json>   (a `--json` report as Markdown)
 //   node pion/client-core/scripts/core-perf-bench.mjs --self-test           (its own checks; no core is run)
@@ -22,12 +21,9 @@
 // waited for, a line of the core's that is not JSON, a delta that does not apply, a value with no rows or messages
 // where they were waited for. Each is listed under the report and the bench exits 1, whatever the medians say.
 //
-// The Pion core alone runs unless `--mode=both|ts` asks for the TypeScript core beside it (its host process is all of it
-// the bench reads, started only then).
-//
-// Each core first syncs the workspace from cold once (its data directory then the template every run starts from, so
+// The core first syncs the workspace from cold once (its data directory then the template every run starts from, so
 // every run opens a database already holding the workspace: what a phone opening the app again has). Then `--runs`
-// rounds, the two cores taking turns (ts, pion, then pion, ts, ...), each run a fresh copy of its template, measure:
+// rounds, each run a fresh copy of its template, measure:
 //   app.first_page   process start → `chats` with rows; and from the subscription alone
 //   chat.open cold   the big chat (long Markdown, code, formulas, edits, links): first value with messages, its bytes
 //   chat.open hot    ten other chats one after another, then back to the big one
@@ -57,6 +53,10 @@ const arg = (name, dflt) => {
   return hit.includes("=") ? hit.slice(hit.indexOf("=") + 1) : true;
 };
 const MODE = arg("mode", "pion");
+if (MODE !== "pion") {
+  console.error(`core-perf-bench: --mode=${MODE}: only the Pion core is left to measure`);
+  process.exit(2);
+}
 const RUNS = Number(arg("runs", 5));
 const BIG_SIZE = arg("big", false) === true;
 const JSON_OUT = arg("json", false) === true;
@@ -125,7 +125,7 @@ const now = () => performance.now();
 /// (`--mt` / `--st` and `PION_CORE_MT`), so a `PION_CORE_MT` this bench was started under never changes it.
 function spawnOf(kind, dir, origin, pion, base = process.env) {
   const env = { ...base, LD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.LD_LIBRARY_PATH ?? ""}`, DYLD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.DYLD_LIBRARY_PATH ?? ""}` };
-  if (kind !== "pion") return { cmd: process.execPath, args: [path.join(repoRoot, "pion/client-core/scripts/core-perf-ts-host.mjs"), dir, origin], env };
+  if (kind !== "pion") throw new Error(`core-perf-bench: no core ${kind}`);
   return { cmd: pion.bin, args: [pion.mt ? "--mt" : "--st", dir, origin], env: { ...env, PION_CORE_MT: pion.mt ? "1" : "0", PION_DIRECT_SQLITE: pion.sqlite === "direct" ? "1" : "0" } };
 }
 
@@ -816,7 +816,7 @@ async function main() {
   ({ BIG, ST, WS, makeWorkspace, overviewOf, startLoopback } = await import("./core-perf-station.mjs"));
   const root = OUT ? path.resolve(OUT) : fs.mkdtempSync(path.join(os.tmpdir(), "core-perf-bench-"));
   fs.mkdirSync(root, { recursive: true });
-  const kinds = MODE === "both" ? ["ts", "pion"] : [MODE];
+  const kinds = [MODE];
   const data = makeWorkspace(SIZE);
   log(`workspace: ${data.threads.length} chats, ${data.entriesTotal} entries; out ${root}`);
   let pion = null;

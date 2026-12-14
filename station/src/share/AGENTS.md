@@ -20,12 +20,12 @@
 
 ## Presets and starred models
 
-- Each person's presets and starred models stay identical across all their devices and workspace stations, carried by their devices (`GET /presets/kept`, `PUT /presets/kept`, `GET /stars`, `PUT /stars`) using shared merge rules (`client/core-ts/src/preset-records.ts`: `rev` counts changes, deletions are records).
+- Each person's presets and starred models stay identical across all their devices and workspace stations, carried by their devices (`GET /presets/kept`, `PUT /presets/kept`, `GET /stars`, `PUT /stars`) using shared merge rules (`shared/preset-records.ts`: `rev` counts changes, deletions are records).
 - Stations never sync presets or stars with each other, send nothing about them to cloud, and never rewrite bytes a device brought. Legacy endpoints (`POST`, `PUT`, `DELETE /presets`) edit only local `home` records for older apps.
-- Cap kept deletions per owner using `goneKept` (`client/core-ts/src/preset-records.ts`, grouping ownerless deletions together). `Presets.carry` ignores PUTs whose deletions would drop immediately so deletions do not loop. Include ownerless deletions in every `GET /presets/kept` so the creator's device claims them.
+- Cap kept deletions per owner using `goneKept` (`shared/preset-records.ts`, grouping ownerless deletions together). `Presets.carry` ignores PUTs whose deletions would drop immediately so deletions do not loop. Include ownerless deletions in every `GET /presets/kept` so the creator's device claims them.
 - Agents see all presets on the station (`chat_create`). People see their own by default and others on demand (`GET /presets/others`). That is a UI filter, not a permission boundary.
-- A person's drafts of the board's 待派发 are carried the same way (`station/src/sessions/board-drafts.ts`, the rule `client/core-ts/src/board-drafts.ts`; `GET` and `PUT /board/drafts`), their files kept only by the station each draft is to run on and given to that person's devices alone (`GET /board/files`).
-- How a person's agents are asked for progress (设置 › 进度汇报, `GET` and `PUT /progress`, `client/core-ts/src/progress-prefs.ts`) is carried the same way, to every workspace of theirs. It goes by who started the session (`Store.progressOf`), read as a silent wait is woken (and between tool calls during a long turn when `duringTurn` is enabled), and never wakes a session itself.
+- A person's drafts of the board's 待派发 are carried the same way (`station/src/sessions/board-drafts.ts`, the rule `shared/board-drafts.ts`; `GET` and `PUT /board/drafts`), their files kept only by the station each draft is to run on and given to that person's devices alone (`GET /board/files`).
+- How a person's agents are asked for progress (设置 › 进度汇报, `GET` and `PUT /progress`, `shared/progress-prefs.ts`) is carried the same way, to every workspace of theirs. It goes by who started the session (`Store.progressOf`), read as a silent wait is woken (and between tool calls during a long turn when `duringTurn` is enabled), and never wakes a session itself.
 
 ## Profiles following the workspace's whitelist
 

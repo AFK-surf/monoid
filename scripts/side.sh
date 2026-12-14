@@ -1,26 +1,20 @@
 #!/bin/sh
 # The side run (docs/development.md, "Tests"): the tests CI does not run because they are not the same every run (real
 # time, real processes and sockets, networks made up at random), run every few hours, blocking nothing. Branch PRs
-# touching core-ts auth/host/protocol/lock/vault paths, station lock paths, or e2e harnesses also run `rigs` and
+# touching the shared client auth/delta paths, station lock paths, or e2e harnesses also run `rigs` and
 # `locks-moved` non-blockingly in `.github/workflows/pipeline.yml` (`check-side-core`, outside `gate`). A failure here
 # is for an agent to reproduce as a test CI runs, one that fails the same way every time, and to fix; one it cannot
 # reproduce is let be.
 #
 #   sh scripts/side.sh           every part's
-#   sh scripts/side.sh core-ts   one part's
+#   sh scripts/side.sh rigs      one part's
 set -u
 cd "$(dirname "$0")/.."
-parts=${*:-core-ts core-abi station station-pion pion-scale rust locks locks-moved locks-as-moved rigs rigs-as-moved move cloud}
+parts=${*:-core-abi station station-pion pion-scale rust locks locks-moved locks-as-moved rigs rigs-as-moved move cloud}
 status=0
 for part in $parts; do
   echo "· side: $part"
   case $part in
-    # The mesh on the real addon and iroh-relay (side/mesh-real.test.ts), and on simulated networks made up at random
-    # (side/mesh-explore.test.ts, SIM_EXPLORE of them); a new device approved face to face over two real endpoints
-    # (side/lock-pair-iroh.test.ts).
-    core-ts) (cd client/core-ts && pnpm side) || status=1 ;;
-    # Real browser/WASM mesh, on a machine with Chrome (CHROME_BIN can name it).
-    browser-mesh) (cd client/core-ts && pnpm side:browser) || status=1 ;;
     # The station's of real processes and the file system as they take their time (station/side): a lock across
     # processes, logs followed by fs.watch, two endpoints on one station's key at a real iroh-relay, and iOS Simulators.
     # The full Pion station E2E and scale files run separately under `station-pion` and `pion-scale` below so side-mac stays within its budget.

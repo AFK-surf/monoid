@@ -20,10 +20,10 @@ import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { dropOneFails, held, judge, said, wouldBe } from "../../../scripts/scale-gate.ts";
-import { Pion } from "./parity-b6d2-budgets-support.mjs";
+import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
 import { FACTOR, KNOBS, SIZES, corpusDir, corpusFaults, corpusIn, firstFrameFault } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
-import { Replay, loadRealSize, seedOf } from "./real-size-replay.mjs";
+import { Replay, heldAfter, loadRealSize, seedOf } from "./real-size-replay.mjs";
 import { listCounts, projectCounts } from "../scripts/maint-sql.mjs";
 import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
@@ -231,5 +231,32 @@ test("the Pion core's count statements stay flat at 200 and 2,000 chats in the s
   } finally {
     await pion.finished();
     sql.close();
+  }
+});
+
+test("a fresh search reads no messages until the turns after its first frame", async () => {
+  // (the workspace at its first size, the first page's run: its seed opened alone, so no earlier answer is reused)
+  const at = path.join(dir, "search");
+  await corpusAt({}, at);
+  const seeds = pathToFileURL(`${at}/`);
+  const run = loadRealSize(seeds).runs["first-page"];
+  const client = new Pion(bin);
+  const replay = new Replay(client, seedOf("first-page", at, seeds), nodeSql);
+  try {
+    await replay.step(run.steps.find(({ op }) => op === "budget.open"));
+    const { id, subscribe } = run.asked.find(({ name }) => name === "search");
+    client.log = [];
+    const reads = () => client.log.filter(({ sql }) => /\b(?:FROM|JOIN)\s+said\b/i.test(sql));
+    const first = await replay.wire({ id, subscribe, keyed: true });
+    assert.deepEqual(reads(), []);
+    assert.deepEqual(first.value.messages, []);
+    assert.equal(first.value.wait.reading, true);
+    const frames = (await replay.drained()).filter((frame) => frame.id === id);
+    const settled = await heldAfter(client, first.value, frames);
+    assert.ok(reads().length > 1);
+    assert.ok(settled.messages.length > 0);
+  } finally {
+    replay.close();
+    client.close();
   }
 });

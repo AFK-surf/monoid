@@ -8,17 +8,14 @@ import { pathToFileURL } from "node:url";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
 import { WasmSql, wasmCapiOf } from "../../../web/src/core/wasm-sql.ts";
 
-// (the build the root package declares, else the one `client/core-ts` installs: some CI jobs install that package's
-// dependencies alone)
+// (the build the root package declares)
 function sqliteWasm() {
-  for (const pkg of ["../../../package.json", "../../../client/core-ts/package.json"]) {
-    try {
-      return createRequire(new URL(pkg, import.meta.url)).resolve("@sqlite.org/sqlite-wasm");
-    } catch (e) {
-      if (e?.code !== "MODULE_NOT_FOUND") throw e;
-    }
+  try {
+    return createRequire(new URL("../../../package.json", import.meta.url)).resolve("@sqlite.org/sqlite-wasm");
+  } catch (e) {
+    if (e?.code !== "MODULE_NOT_FOUND") throw e;
+    throw new Error("@sqlite.org/sqlite-wasm is not installed at the root: run pnpm install there");
   }
-  throw new Error("@sqlite.org/sqlite-wasm is installed neither at the root nor in client/core-ts: run pnpm install");
 }
 const sqlite3 = await (await import(pathToFileURL(sqliteWasm()).href)).default();
 const capi = wasmCapiOf(sqlite3);

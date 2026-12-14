@@ -12,7 +12,7 @@ const plan = (file: string, env: Record<string, string> = {}): Record<string, st
 test("the queue reruns Linux checks and adds platform checks without changing the station release", () => {
   const files = [
     ".github/workflows/pipeline.yml", "client/shell/src/lib.rs", "station/native/helper/main.swift",
-    "station/test/runner-windows.test.ts", "cloud/test/install-windows.test.ts", "client/core-ts/src/core.ts",
+    "station/test/runner-windows.test.ts", "cloud/test/install-windows.test.ts", "client/delta-apply.ts",
   ].join("\n");
   const pr = plan(files, { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" });
   const queue = plan(files, { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" });
@@ -20,7 +20,7 @@ test("the queue reruns Linux checks and adds platform checks without changing th
     assert.equal(pr[flag], "false", flag);
     assert.equal(queue[flag], "true", flag);
   }
-  for (const flag of ["station_host_sessions", "check_rust", "station_tests", "core_tests", "pion_scale", "cold_start", "side_core"]) {
+  for (const flag of ["station_host_sessions", "check_rust", "station_tests", "pion_scale", "cold_start", "side_core"]) {
     assert.equal(pr[flag], "true", flag);
     assert.equal(queue[flag], "true", flag);
   }
@@ -45,23 +45,15 @@ test("the iOS app's own files run the Mac's checks", () => {
   assert.equal(plan("pion/app/ios/Info.plist").check_mac, "true");
 });
 
-test("the usage fixture the core writes runs the core's tests", () => {
-  assert.equal(plan("pion/app/packages/settings/src/usage_real.pion").core_tests, "true");
-  // (and the real-size values real-size-app.ts holds to what the core sends)
-  assert.equal(plan("pion/app/packages/sfrealsize/src/00_init_order.pion").core_tests, "true");
-  assert.equal(plan("pion/app/packages/sfrealsize/src/v_workspace.pion").core_tests, "true");
-});
-
 test("the app's and the core's sources cold start them together on a branch", () => {
   assert.equal(plan("pion/app/packages/sfbase/src/sign_in.pion").cold_start, "true");
   assert.equal(plan("web/src/core/pion-worker.ts").cold_start, "true");
   assert.equal(plan("pion/app/scripts/memory-idb.mjs").cold_start, "true");
-  assert.equal(plan("client/core-ts/src/core.ts").cold_start, "false");
   assert.equal(plan("pion/app/scripts/cold-start-web.mjs").cold_start, "true");
   assert.equal(plan("pion/client-core/packages/sync/src/client.pion").cold_start, "true");
   assert.equal(plan("pion/client-core/pion.toml").cold_start, "true");
   assert.equal(plan("pion/client-core/pion.lock").cold_start, "true");
-  assert.equal(plan("pion/client-core/test/parity-stateful.test.mjs").cold_start, "false");
+  assert.equal(plan("pion/client-core/test/pc-scale-gate.test.mjs").cold_start, "false");
   assert.equal(plan("docs/development.md").cold_start, "false");
 });
 
@@ -137,10 +129,6 @@ test("the web beta includes changes to the static build, the packer and its file
 
 test("changes to the SQLite WASM build or its hosts run the Pion scale gate on branches", () => {
   for (const file of [
-    "client/core-ts/pnpm-lock.yaml",
-    "client/core-ts/package.json",
-    "client/core-ts/src/hosts/sql-meter.ts",
-    "client/core-ts/src/hosts/wasm-sql.ts",
     "web/src/core/sql-meter.ts",
     "web/src/core/wasm-sql.ts",
     "pion/client-core/test/chat-counts-scale.ts",
@@ -154,7 +142,7 @@ test("changes to the SQLite WASM build or its hosts run the Pion scale gate on b
     assert.equal(plan(file).pion_scale, "true", file);
     assert.equal(plan(file, { GITHUB_REF: "refs/heads/main" }).pion_scale, "false", file);
   }
-  assert.equal(plan("client/core-ts/src/core.ts").pion_scale, "false");
+  assert.equal(plan("client/i18n/brand.ts").pion_scale, "false");
 });
 
 test("shared client helpers cold start the app only on branches and do not select side-core", () => {

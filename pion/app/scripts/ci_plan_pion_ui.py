@@ -12,9 +12,9 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
-  client_core_test     pion-client-core-test (pion/client-core, schema/perf/math-font parity)
+  client_core_test     pion-client-core-test (pion/client-core, its budgets, perf and math-font checks)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station;
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; the 3-scale view work and replay audit;
                        the client core's web packages to wasm32)
   fullstack            pion-app-realsize's full-stack steps (`pion/fullstack`: the app over the real core
                        over the station's own store and reads), run where any of them changes
@@ -124,7 +124,7 @@ APP_PLUGIN_PREFIXES = (
     "pion/plugin_sdk/packages/plugin_proto/",
 )
 
-# Modules shared by the TS core and its web callers, outside client/core-ts/src/.
+# Modules the core's web callers share, beside client/i18n and shared.
 CORE_SHARED = frozenset({
     "client/base64.ts", "client/calendar.ts", "client/client-auth.ts", "client/collate.ts", "client/delta-apply.ts",
     "client/device-topics.ts", "client/format.ts", "client/host-sql.ts", "client/json.ts", "client/whitespace.ts",
@@ -133,23 +133,11 @@ CORE_SHARED = frozenset({
 CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
-    "client/core-ts/src/station/",
-    # (the TypeScript core's own database layer, which writes and reads the account databases the cross-core test
-    # opens: `pion/client-core/test/ts-account-db.mjs`)
-    "client/core-ts/src/db/",
-    # (the TypeScript core whole, its tests' station and what it reads beside it: both cores fed one station in
-    # `pion/client-core/test/parity-stateful.test.mjs`)
-    "client/core-ts/src/",
     "client/i18n/",
     "shared/",
 )
 
 CONTRACT_EXACT = frozenset({
-    "client/core-ts/test/station-fixture.ts",
-    "client/core-ts/test/helpers.ts",
-    "client/core-ts/test/views-rig.ts",
-    "client/core-ts/package.json",
-    "client/core-ts/pnpm-lock.yaml",
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
     "station/test/fixtures/vault-vectors.json",
@@ -157,12 +145,6 @@ CONTRACT_EXACT = frozenset({
     "pion/station-host/host_sessions/src/plugins_door.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
-    "client/core-ts/src/titles.ts",
-    "client/core-ts/src/util.ts",
-    "client/core-ts/src/whitespace.ts",
-    "client/core-ts/src/work.ts",
-    # (the TypeScript core's plugin module request, pinned beside the Pion core's)
-    "client/core-ts/src/views/plugin-module.ts",
 })
 
 
@@ -203,12 +185,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("scripts/delta.ts",), ("client_core_contract",)),
     # The Windows host and client-core tests prune their Git caches before each save.
     (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win", "client_core_test")),
-    # (only pion-client-core-contract calls ./.github/actions/setup, which reads root package.json and pnpm-lock.yaml)
+    # (the root's package.json and pnpm-lock.yaml)
     (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
-    # (the contract's own action, what its pnpm-workspace.yaml links, and what the live contract reads beside the API)
-    ((".github/actions/setup/", "client/core-ts/pnpm-workspace.yaml", "client/core-ts/no-cssom/",
-      "client/core-ts/no-default-font/", "station/src/mesh/serve.ts",
-      "pion/station-host/host_sessions/src/scheduling_door.pion"),
+    # (what the live contract reads beside the API)
+    (("station/src/mesh/serve.ts", "pion/station-host/host_sessions/src/scheduling_door.pion"),
      ("client_core_contract",)),
     # (the native shell the live contract links, `scripts/native.ts`'s `shell` part, made of these: native.ts reads
     # them by git whatever the checkout holds)
@@ -426,19 +406,17 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p.startswith(".github/actions/node/"):
             out["client_core_test"] = True
             out["client_core_contract"] = True
-        elif p.startswith("client/shell/src/") or p == "client/core-ts/src/hosts/bridge.ts":
-            # (the shell's ops and the TypeScript core's calls of them: pion-ui-check's three-way shell contract,
-            # `pion/client-core/test/shell-contract-parity.test.mjs`, beside net_ops.pion's own core changes above)
+        elif p.startswith("client/shell/src/"):
+            # (the shell's ops: pion-ui-check's shell contract, `pion/client-core/test/shell-contract-parity.test.mjs`,
+            # beside net_ops.pion's own core changes above)
             out["ui_check"] = True
-            if p.startswith("client/core-ts/src/"):
-                out["client_core_test"] = True
         elif p == "scripts/native.ts":
             out["client_core_contract"] = True
         elif p == "shared/ops.ts" or p.startswith("shared/shapes/"):
             # (pion-ui-check's check-structure.mjs reads the operations' contracts and the clients' runtimes there)
             out["ui_check"] = True
             out["client_core_test"] = True
-        elif p.startswith(("client/core-ts/src/", "client/i18n/", "shared/")) or p in CORE_SHARED:
+        elif p.startswith(("client/i18n/", "shared/")) or p in CORE_SHARED:
             out["client_core_test"] = True
 
         if (

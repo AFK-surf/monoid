@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The faces still.fail offers beside the system's (client/core-ts/src/fonts.ts, sf/faces.mbt), made from where each is
+"""The faces still.fail offers beside the system's (pion/client-core/packages/present/src/fonts_files.pion), made from where each is
 published into what the apps take, under fonts/<id>/<version>/ in the releases bucket (served at /releases/fonts/…):
 
 - for pages, font.css and its woff2 files: a Chinese face cut by unicode-range into the slices Google Fonts cuts Noto
@@ -11,7 +11,7 @@ published into what the apps take, under fonts/<id>/<version>/ in the releases b
   python3 scripts/fonts.py [--put [--previews]]     (needs fontTools and brotli: pip install fonttools brotli)
   python3 scripts/fonts.py --share                  the share card's face, written into the app (below)
 
-Prints the catalogue's files (sizes and hashes) to put in fonts.ts. --put puts what it made in the bucket with wrangler
+Prints the catalogue's files (sizes and hashes) to put in fonts_files.pion. --put puts what it made in the bucket with wrangler
 (cloud/'s, logged in); --previews only the previews (the pages' words changed: each is named by its hash, the
 rest stays). A face's files never change once put: a new version of it is a new <version>."""
 import concurrent.futures

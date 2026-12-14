@@ -1,0 +1,91 @@
+# Working in `pion/client-core/packages/store` (for agents)
+
+The account's SQLite: what is read of it, what is kept beside a record, and what an open costs. Rules only; the root
+`pion/client-core/AGENTS.md` holds the rest.
+
+## The chat table is read by what a view shows
+
+- Never read a station's `chat` table whole: a list reads an index window (`window.pion`, `chat_list.pion`), a count a
+  covering index, a record by key, word search `chat_find`. Every path keeps the whole window's keys, invalidation and
+  order; local overlays (pending edits, unsent messages) are read apart by key, and a link's status stays out of the
+  rows, so a link catching up remakes no row, window or count.
+- Bounds hold for SQLite's work, not just the rows returned: `one` reads by an index key, `first` walks index order so
+  `LIMIT` stops it, `count` uses covering indexes alone (`pion/client-core/test/core-perf-gate.test.mjs` asks every
+  plan). A read runs again only when invalidated, and says which row properties it depends on, so an agent's state
+  changing wakes no list window.
+- An index an open needs is made at once where its table is empty, else after the first views as a task of the register
+  (below), never on a cold start; a read naming it by `INDEXED BY` runs without it till then. `chat_agent` and
+  `chat_tag` made again whole wait the same way, marked in `meta` (`CHAT_REMAKE`) in the transaction that changed their
+  triggers, so an app stopped first does it at its next open.
+- Indexed columns are made on write (`chat_tag.pion` `chat_columns`; `state`, `watched`, `waiting`). `chat_unmade` is a
+  partial index `WHERE made IS NULL`, never rebuilt on a `CHAT_MADE` bump; unmade rows are filled a page a step
+  (`chat.derive`, at most one page before the first views).
+  - A published derived column is never redefined in place (`pion/client-core/scripts/open-o1-guard.mjs`): a new
+    meaning is a new column, the old kept for the compat window, chosen by readiness.
+  - Every new derived column reads `NULL` as the feature absent (`coalesce(col, <default>)`), so rows not derived yet
+    answer as before.
+- What finds each chat (`chat_find`) is marked by its triggers, never dropped by them: whatever writes, archives or
+  deletes a record leaves its row keyed '' so the core finds what to make or drop by index, never by comparing tables.
+
+## A log's numbers are read apart from its items
+
+- Each `entry`, `letter` and `transcript` row holds its item's JSON beside its number (WITHOUT ROWID), so reading a
+  log's numbers, span or count by the primary key reads every leaf page of it: read them of the covering indexes
+  (`LOG_NUMBERS`, made on open for empty tables, a register task for ones holding rows), and say what a channel lacks
+  from its span where it has no hole, its every number only where it has one.
+
+## What is made of a record is kept beside it
+
+- A view made of one record is kept beside it through one mechanism (`kept_rows.pion`): its source table, made on
+  first read or on every write, and its making version. Triggers drop a kept row whenever any writer changes its source;
+  a hit reads no source record. A maker reads only its record and key; bump the making version whenever what it makes
+  changes. Reader-specific overlays (pending edits, unsent messages, cross-chat opens, cross-station account merges)
+  never go in a kept row.
+
+## Cold opens
+
+- Opening a chat writes nothing before its first view is built (`open_chat`: 0 SQL writes, `md_kept` preloaded in 1
+  statement, a statement count constant as the account's chats grow 5×); pending `log_use` / `md_kept` writes flush
+  after in one `Burst` transaction (`MdStore::flush_turn`). Replies read ahead are not read again on open.
+- A settings page opened first reads only the station parts it shows, its statements constant at 5× chat logs, but
+  `cache.usage`'s pages (`cache_usage.pion`: one statement of at most `CACHE_ROWS_STEP` rows a turn). `cache.usage`
+  reads trigger-kept `log_bytes` and kept files' bytes, never summing raw rows. The room counts agents' transcripts
+  alone (`log_bytes`, characters of their JSON); letting one go drops only its own cached items.
+- An empty account database is made whole in one outer transaction, each install a savepoint of it so an optional one
+  fails alone: no install begins a transaction of its own (a nested `BEGIN` fails).
+
+## Writes that may wait
+
+- A write that need not commit by itself (a station's event cursor, a transcript nothing reads) runs in SQLite at once
+  in the burst's deferred transaction (`Sql::run_soon`, `in_soon_tx`); only its commit waits. Never hold such a value in
+  memory beside the database to write later: every read, delete, account change and rollback would have to know of the
+  copy, and a cursor must be in the transaction of what its events changed.
+- A failed write rolls the burst back and holds its stations' cursors; once SQLite takes a write again, the affected
+  streams reopen from their last committed cursors, with a backoff. The device's own writes are retried apart.
+- A budget runs only outside any transaction or in a step of its own (a `SELECT`/`WITH` read alone also inside one):
+  SQLite rolls a whole transaction back when a write in it is interrupted. Settle the burst first; what is refused is
+  refused, never run unbudgeted.
+
+## What grows with the database is a task of its register
+
+- Work after an open that grows with what the database holds (an index of a table with rows, a table made again, a
+  backfill, logs counted, rows let go of, room given back, trees read again) is a task of
+  `pion/client-core/scripts/maintenance.json` (`maint.pion`, `maint_gen.pion`), run a step a turn after the first views
+  by the one executor, never a loop of its own: each step after what pages wait for, the burst settled, under a
+  budget (`within_step`), cut smaller as it is interrupted; a statement that cannot be cut waits for the device idle.
+- Only a whole task a list waits for (`index`) is ever forced; one no list waits for (`log.index`, `room.vacuum`,
+  `md.swap`) keeps a budget that gives way however often interrupted, hidden too (a forced `entry_edit` held the core's
+  thread 115 s).
+- What a task has done is the database's own (an index, a table, a `meta` cursor, the rows a predicate finds), so an
+  open finds what is left whichever core opens it: never a done mark of the register's alone. A step never writes into
+  another's burst; only a step bounded by its size whose writes are those a page makes the same way (`md.upgrade`)
+  writes into the burst, one item at a time.
+
+## Jobs over are kept few
+
+- Keep at most `CLOSED_JOBS_KEPT` closed jobs per account database (`jobs_kept.pion`), the latest by `rowid`, never one
+  whose `job` topic is shown; a job over that was never held is written only while shown, its card read of the station
+  (`GET /jobs/:id`). Hundreds of stations' short jobs, each kept, made one device's `job` table 297,000 rows and 848 MB.
+- Let them go in steps of at most `CLOSED_JOBS_STEP` rows (`jobs.prune`), walking by `rowid` (no index scan, new index or
+  schema version), at open and once as many more were written, then give the pages back (`room.trim`). Never tell
+  `jobs`: only rows of no open list go.

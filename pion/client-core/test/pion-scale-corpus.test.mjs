@@ -38,7 +38,7 @@ function imported(from) {
 
 const covered = (f) => MADE_OF.files.includes(f) || MADE_OF.dirs.some((d) => f.startsWith(`${d}/`));
 
-test("every file the corpus script imports, as far as its imports go, is in what the corpus is made of, none of client/core-ts", () => {
+test("every file the corpus script imports, as far as its imports go, is in what the corpus is made of, none of client/", () => {
   const files = imported(fileURLToPath(CORPUS));
   assert.ok(files.includes("pion/client-core/test/scale/real-size.ts"), files.join(", "));
   assert.deepEqual(files.filter((f) => f.startsWith("client/")), []);

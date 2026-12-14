@@ -886,7 +886,6 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");
-  assert.equal(out.core_tests, "false");
   assert.equal(out.launcher_windows, "false");
   assert.equal(out.station_host_macos, "false");
   assert.equal(out.check_mac, "false");
@@ -998,28 +997,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(out.check_base, "false", `check_base false for ${p}`);
     assert.equal(out.check_linux, "false", `check_linux false for ${p}`);
   }
-  // Core-tests precision: non-closure station-main/station packages and test/doc files skip core_tests,
-  // while closure packages keep core_tests enabled.
-  for (const p of [
-    "pion/station-main/packages/station_cli/src/cli.pion",
-    "pion/station-main/packages/station_ops/src/ops_test.pion",
-    "pion/station-main/packages/station_ops/README.md",
-    "pion/station/packages/builders_core/src/mux.pion",
-    "pion/station/packages/host_shim/src/host_shim_test.pion",
-    "pion/rules/packages/usage_summary/src/rollup.pion",
-  ]) {
-    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).core_tests, "false", `core_tests false for ${p}`);
-  }
-  for (const p of [
-    "pion/station-main/packages/station_ops/src/config.pion",
-    "pion/station/packages/host_shim/src/host_shim.pion",
-    "pion/station/packages/sql_db/src/sql_db.pion",
-    "pion/station/packages/builders_replica/native/carry_fs.c",
-    "pion/rules/packages/lock/src/lock.pion",
-    "pion/base/packages/base_codec/src/codec.pion",
-  ]) {
-    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).core_tests, "true", `core_tests true for ${p}`);
-  }
   {
     const hostTest = runPlan(["pion/station-host/host_sessions/src/foo_test.pion"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(hostTest.check_base, "false");
@@ -1033,7 +1010,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     const mainPlan = runPlan(["pion/station-main/scripts/ci_plan_pion_station_main.py"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(mainPlan.check_base, "false");
     assert.equal(mainPlan.check_linux, "false");
-    assert.equal(mainPlan.core_tests, "false");
     const mainPlanQueue = runPlan(["pion/station-main/scripts/ci_plan_pion_station_main.py"]);
     assert.equal(mainPlanQueue.station_host_macos, "false");
     assert.equal(mainPlanQueue.station_host_sessions, "false");
@@ -1045,7 +1021,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     ]) {
       const wfQueue = runPlan([wf]);
       assert.equal(wfQueue.station_tests, "false", `${wf} skips station_tests`);
-      assert.equal(wfQueue.core_tests, "false", `${wf} skips core_tests`);
       assert.equal(wfQueue.launcher_windows, "false", `${wf} skips launcher_windows`);
       assert.equal(wfQueue.win_installer_test, "false", `${wf} skips win_installer_test`);
       assert.equal(wfQueue.check_mac, "false", `${wf} skips check_mac`);
@@ -1138,7 +1113,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(mq.station_tests, "false", `station_tests false for ${p}`);
     assert.equal(mq.station, "false", `station false for ${p}`);
     assert.equal(mq.api, "false", `api false for ${p}`);
-    assert.equal(mq.core_tests, "true", `core_tests true for ${p}`);
     assert.equal(mq.bundle, "true", `merge_group bundle true for ${p}`);
   }
   for (const p of [

@@ -42,12 +42,11 @@ jobs:
           languages: javascript-typescript
           build-mode: none
           queries: security-extended
-          # Left out: tests and side tests, vendor/ (patched upstream code, its README), the frozen
-          # TypeScript client rules. With them extraction alone took 3 minutes.
+          # Left out: tests and side tests, vendor/ (patched upstream code, its README). With them extraction alone
+          # took 3 minutes.
           config: |
             paths-ignore:
               - vendor
-              - client/core-ts/src/rules-frozen.js
               - "**/node_modules"
               - "**/test"
               - "**/tests"

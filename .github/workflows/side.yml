@@ -24,7 +24,7 @@ jobs:
       # One at a time: the mesh's tests compare real round trips, and locks/rigs start local clouds, relays and stations.
       max-parallel: 1
       matrix:
-        part: [core-ts, core-abi, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
+        part: [core-abi, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -43,8 +43,6 @@ jobs:
       - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'move'
         uses: ./.github/actions/pion-ui
         with: { slot: side-pion-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
-      - if: matrix.part == 'core-ts'
-        run: pnpm install --frozen-lockfile && cd client/core-ts && pnpm install --frozen-lockfile
       - if: matrix.part == 'station-pion' || matrix.part == 'pion-scale'
         run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       - if: matrix.part == 'cloud'

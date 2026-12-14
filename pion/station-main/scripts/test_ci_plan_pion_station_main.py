@@ -95,15 +95,12 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pnpm-lock.yaml",
             "cloud/package.json",
             "cloud/pnpm-lock.yaml",
-            "client/core-ts/package.json",
-            "client/core-ts/pnpm-lock.yaml",
         ):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
 
-        # Unmapped non-doc paths (incl. unmapped client/core-ts/, cloud/, and station/test/ helpers) fail open to ALL_WORK_KEYS on push: main.
+        # Unmapped non-doc paths (incl. unmapped cloud/ and station/test/ helpers) fail open to ALL_WORK_KEYS on push: main.
         for p in (
             "scripts/unknown-helper.mjs",
-            "client/core-ts/unknown.ts",
             "cloud/wrangler.jsonc",
             "station/test/setup-env.mjs",
             "station/test/fake-control-plane.ts",
@@ -121,8 +118,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             set(planner._input_changes(["station/test/mb-harness.ts"])),
             {"host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity"},
         )
-        # client/core-ts/src/** is mapped (never ignored) and enables host_portable_x64 + host_token.
-        self.assertEqual(set(planner._input_changes(["client/core-ts/src/a.ts"])), {"host_portable_x64", "host_token"})
+        # cloud/src/** is mapped (never ignored) and enables host_portable_x64 + host_token.
+        self.assertEqual(set(planner._input_changes(["cloud/src/a.ts"])), {"host_portable_x64", "host_token"})
         # The Pion core the side scripts drive (e2e/pion-core-driver.ts, what it imports and builds) runs the real-binary
         # gate and the token check, never ignored as pion/client-core/scripts/ or e2e/ are.
         for p in ("e2e/pion-core-driver.ts", "client/client-auth.ts", "client/delta-apply.ts",
@@ -142,7 +139,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "pion/app/packages/sfapp/src/x.pion",
                 "pion/ui/src/y.pion",
                 "web/src/z.ts",
-                "client/core-ts/test/core.test.ts",
                 "pion/client-core/test/foo.test.mjs",
                 "pion/client-core/scripts/check.mjs",
                 "e2e/locks.ts",
@@ -221,10 +217,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 set(planner.ALL_WORK_KEYS),
                 i18n_path,
             )
-        self.assertEqual(
-            set(planner._input_changes(["client/core-ts/src/prefs.ts"])),
-            {"host_portable_x64", "host_token"},
-        )
         for cloud_dep in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"):
             self.assertEqual(
                 set(planner._input_changes([cloud_dep])),
