@@ -307,6 +307,8 @@ fn kimi_waiting_core(owner : TurnOwner, profile : String, home : String, base : 
 // start (`resume_login_starts`), a retry, compaction or resume kept (`replay_parked`) - and reads the file as it is now.
 // One that could not be made current goes on too, failing in `plan` with the words to sign in again.
 fn kimi_handed_arrived(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String, settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  // Stamp the arrival time too so a slow/timed-out renewal (>KIMI_ASK_AGAIN_MS) never re-queues held starts immediately.
+  owner.failover.kimi_asked.set(profile, clock_now_ms(w))
   kimi_handed_arrived_with(owner, profile, fn() { resume_login_starts(w, s, e, db, owner, Some(profile), settle) }, fn() { replay_parked(w, s, e, db, owner, profile) })
 }
 

@@ -29,8 +29,8 @@ fn kl_login(access : String, refresh : String, expires_at : Int64) -> KimiLogin 
 
 fn kl_queue_empty(pool : WaitPool) -> Bool {
   match pool.queue.try_recv() {
-    Ok(None) => true
-    _ => false
+    Ok(Some(_)) => false
+    _ => true
   }
 }
 
