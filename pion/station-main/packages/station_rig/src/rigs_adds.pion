@@ -95,9 +95,14 @@ pub fn add_refusal(
     }
   }
   let own = own_by_signer || own_in_all
-  let bound_ok = match lock_state.persons.get(b.sub) {
-    Some(genesis) => person_has_key(genesis, b.sub, s.sig.key)
-    None => false
+  // (a key the lock knows as the member's own needs no fold of their person's chain)
+  let bound_ok = if own {
+    false
+  } else {
+    match lock_state.persons.get(b.sub) {
+      Some(genesis) => person_has_key(genesis, b.sub, s.sig.key)
+      None => false
+    }
   }
   if !own && !bound_ok {
     return Some("signed by a key the workspace's lock does not know as that member's own")

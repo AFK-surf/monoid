@@ -133,8 +133,9 @@ fn rig_vouched_in_ws(store : station_cloud::CloudStore, ws : String, peer : Stri
       Some(rs) => {
         for r in rs {
           if r.id == peer {
-            let adds = make_mesh_rig_adds(store, secs)
-            return adds.holds(ws, r.id, r.owner)
+            let (ls, word) = match rig_lock_of(store, ws, secs) { Some(l) => l; None => return false }
+            let raw = match read_persisted_rig_adds_for_ws(store, ws) { Ok(m) => m.get(r.id); Err(_) => None }
+            return rig_holds_cached(store, ws, r.id, r.owner, ls, word, secs, raw)
           }
         }
       }
@@ -156,9 +157,10 @@ fn vouched_rigs_in_ws(store : station_cloud::CloudStore, ws : String, ws_opt : O
     if m.rig.is_some() { return out }
     match m.rigs {
       Some(rs) if rs.length() > 0 => {
-        let adds = make_mesh_rig_adds(store, secs)
+        let (ls, word) = match rig_lock_of(store, ws, secs) { Some(l) => l; None => return out }
+        let kept = match read_persisted_rig_adds_for_ws(store, ws) { Ok(m) => m; Err(_) => Map::new() }
         for r in rs {
-          if r.id != "" && r.id != self_id && adds.holds(ws, r.id, r.owner) {
+          if r.id != "" && r.id != self_id && rig_holds_cached(store, ws, r.id, r.owner, ls, word, secs, kept.get(r.id)) {
             out.push(r.id)
           }
         }
