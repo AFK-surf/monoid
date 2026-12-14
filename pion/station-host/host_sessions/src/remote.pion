@@ -527,7 +527,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     return
   }
   if req.method().starts_with("rig.") {
-    handle_rig_rpc_request(self.devices, req)
+    handle_rig_rpc_request(self.devices, self.plane, req)
     return
   }
   if req.method() == "devices.list" {

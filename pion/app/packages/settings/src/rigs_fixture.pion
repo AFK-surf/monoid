@@ -12,7 +12,8 @@ import "utf16"
 
 ///|
 /// What was changed here: build-box's 免批准, its grant taken back, its request answered, its code compared, and
-/// whether the workspace's view lists it at all (taken out).
+/// whether the workspace's view lists it at all (taken out); and of the fleet's (fleet_fixture.pion), the stations
+/// whose new chats were paused and those whose update was asked.
 struct RigsFixture {
   mut open : Bool
   mut revoked : Bool
@@ -22,6 +23,8 @@ struct RigsFixture {
   mut outside : Bool
   mut mode_doing : Bool
   mut made : Bool
+  mut fleet_paused : Array[String]
+  mut fleet_updating : Array[String]
 }
 
 ///|
@@ -44,6 +47,8 @@ fn rigs_fixture_reset() -> Unit {
   fx_rigs.outside = false
   fx_rigs.mode_doing = false
   fx_rigs.made = false
+  fx_rigs.fleet_paused = []
+  fx_rigs.fleet_updating = []
 }
 
 ///|
@@ -76,6 +81,9 @@ fn rigs_fixture_name(id : String, name : String) -> String {
 /// The made-up rigs as the workspace's view lists them (the settings' row counts them), by the fixture's mode.
 fn rigs_fixture_listed(mode : String) -> codec::Json {
   fx_rigs.outside = mode == "settings-stations-tasks-outside"
+  if fleet_mode(mode) {
+    return fleet_rigs_listed()
+  }
   if !rigs_fixture_mode(mode) {
     return codec::Json::Array([])
   }

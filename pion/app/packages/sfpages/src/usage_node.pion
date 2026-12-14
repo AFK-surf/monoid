@@ -1081,452 +1081,489 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[codec::Json], hidd
   }, fn(at) {
     at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     ug_card_node(at, fn(k) {
-      let title_c = signals::computed(fn(_) { settings::text(wl(), "title") }, loc="src/sfpages/usage_node.pion@stillfail")
-      let station_sel_c = signals::computed(fn(_) { (settings::text(wl(), "station"), settings::text(wl(), "stationName")) }, loc="src/sfpages/usage_node.pion@stillfail")
-      let series_c = signals::computed(fn(_) { settings::strings(wl(), "series") }, loc="src/sfpages/usage_node.pion@stillfail")
-      let conc_c = signals::computed(fn(_) { settings::field(wl(), "concurrent") }, loc="src/sfpages/usage_node.pion@stillfail")
-      let cpu_c = signals::computed(fn(_) { settings::field(wl(), "cpu") }, loc="src/sfpages/usage_node.pion@stillfail")
-      let mem_c = signals::computed(fn(_) { settings::field(wl(), "memory") }, loc="src/sfpages/usage_node.pion@stillfail")
-      let buckets_c = signals::computed(fn(_) { settings::items(wl(), "buckets") }, loc="src/sfpages/usage_node.pion@stillfail")
-      let stations_c = signals::computed(fn(_) { settings::items(wl(), "stations") }, loc="src/sfpages/usage_node.pion@stillfail")
-      let chart_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      let scale_col_w = fn() { wl_scale_w_of(page_w()) }
-      let piece_fn = fn(px : Double, py : Double) -> Int {
-        match chart_ref.v {
-          Some(ca) => {
-            let (_, _, aw, ah) = ca.rect()
-            if py < 0.0 || py > ah {
-              return -1
-            }
-            let lw = signals::untracked(scale_col_w) * ca.words_scale() + wl_scale_gap
-            wl_bucket_at_x(px, lw, aw, signals::untracked(fn() { buckets_c.get().length() }))
-          }
-          Option::None => -1
-        }
-      }
-      let active_idx = fn() -> Int {
-        let h = match chart_ref.v {
-          Some(ca) => ca.pointer_piece(piece_fn)
-          Option::None => -1
-        }
-        let s_at = usage_pick.scrub.get()
-        if h < 0 && s_at < 0.0 {
-          return -1
-        }
-        let bs = buckets_c.get()
-        let n = bs.length()
-        if n <= 0 {
-          return -1
-        }
-        if h >= 0 && h < n {
-          return h
-        }
-        if s_at < 0.0 {
-          return -1
-        }
-        match collections::arr_search_by(bs, fn(b) { (settings::number(Some(b), "at") - s_at).abs() < 1.0 }) {
-          Some(idx) => idx
-          None => -1
-        }
-      }
-      let active_bucket_c = signals::computed(fn(_) -> Option[codec::Json] {
-        let idx = active_idx()
-        if idx < 0 {
-          return Option::None
-        }
-        let bs = buckets_c.get()
-        if idx < bs.length() { Some(bs[idx]) } else { Option::None }
-      }, loc="src/sfpages/usage_node.pion@stillfail")
-      let active_bucket = fn() -> Option[codec::Json] { active_bucket_c.get() }
-      k.owns(fn() {
-        chart_ref.v = Option::None
-        active_bucket_c.dispose()
-        stations_c.dispose()
-        buckets_c.dispose()
-        mem_c.dispose()
-        cpu_c.dispose()
-        conc_c.dispose()
-        series_c.dispose()
-        station_sel_c.dispose()
-        title_c.dispose()
-      })
-      |> ignore
-      // Reserve header slot before chart_area in flex order, then populate once chart_ref is bound so hover pointer_piece updates header too.
-      let head = k.box(fn(_) { () }, loc="src/sfpages/usage_node.pion@stillfail")
-      // Unified 3-row synchronized scrub chart area + shared X-axis ticks.
-      k.box(fn(chart_area) {
-        chart_ref.v = Some(chart_area)
-        head.gap(.Is(10.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-        head.box(fn(line) {
-          line.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          ug_grow_words(line, fn() { title_c.get() }, ug_named_title) |> ignore
-          sf::words_node(line, fn() {
-            match active_bucket() {
-              Some(b) => settings::text(Some(b), "label")
-              Option::None => ""
-            }
-          }, fn() { ug_wl_scrub_time }, loc="src/sfpages/usage_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/usage_node.pion@stillfail")
-        |> ignore
-        // Header line 2: series color legend + optional active single-station filter chip.
-        head.box(fn(meta) {
-          meta.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          meta.box(fn(leg) {
-            leg.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            leg.each(fn() { collections::arr_mapi(series_c.get(), fn(i, name) { (i, name) }) }, fn(p) { p.0 }, fn(item, p) {
-              item.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              item.box(fn(dot) {
-                dot
-                .width(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail")
-                .height(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail")
-                .radius(.Is(1.0e6), loc="src/sfpages/usage_node.pion@stillfail")
-                .ground(.By(fn() { sf::usage_series(p.get().0) }), loc="src/sfpages/usage_node.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-              sf::words_node(item, fn() { p.get().1 }, fn() { ug_legend_words }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-          }, loc="src/sfpages/usage_node.pion@stillfail")
-          |> ignore
-          meta.show(fn() {
-            let (st, sn) = station_sel_c.get()
-            st != "" && sn != ""
-          }, fn(chip_slot) {
-            let sname = fn() { station_sel_c.get().1 }
-            sf::chip_node(chip_slot, fn() { sf::t("web-main.usage.only", args=[("name", sname())]) }, fn() {
-              usage_pick.scrub.set(-1.0)
-              usage_pick.station.set("")
-            }, icon="close", said=fn() { sf::t("web-main.usage.onlyOff", args=[("name", sname())]) }, tips?=tips, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/usage_node.pion@stillfail")
-        }, loc="src/sfpages/usage_node.pion@stillfail")
-        |> ignore
-        let lead_w = fn() { scale_col_w() * chart_area.words_scale() + wl_scale_gap }
-        let at_from_window_x = fn(wx : Double) -> Double {
-          let (ax, _, aw, _) = chart_area.rect()
-          let bs = signals::untracked(fn() { buckets_c.get() })
-          let idx = wl_bucket_at_x(wx - ax, signals::untracked(lead_w), aw, bs.length())
-          if idx >= 0 && idx < bs.length() { settings::number(Some(bs[idx]), "at") } else { -1.0 }
-        }
-        chart_area
-        .gap(.Is(14.0), loc="src/sfpages/usage_node.pion@stillfail")
-        .says(.By(fn() { Some(view::said(.Region, label=title_c.get())) }), loc="src/sfpages/usage_node.pion@stillfail")
-        .gesture(ui::touch_slop(), tap=fn(d) {
-          let b_at = at_from_window_x(d.wx)
-          if b_at >= 0.0 {
-            let cur = usage_pick.scrub.untracked()
-            usage_pick.scrub.set(if (cur - b_at).abs() < 1.0 { -1.0 } else { b_at })
-          }
-        }, drag=fn(d) {
-          let b_at = at_from_window_x(d.wx)
-          if b_at >= 0.0 {
-            usage_pick.scrub.set(b_at)
-          }
-        })
-        |> ignore
-        let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (codec::Json) -> String, scrub_short : (codec::Json) -> String) {
-          row_box.box(fn(hdr) {
-            hdr.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            sf::words_node(hdr, fn() { settings::text(summary_fn(), "title") }, fn() { ug_wl_row_title }, loc="src/sfpages/usage_node.pion@stillfail")
-            .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-            hdr.box(fn(right) {
-              right
-              .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
-              .grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
-              .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
-              .lies_along(.Is(.End), loc="src/sfpages/usage_node.pion@stillfail")
-              .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-              right.box(fn(txt) {
-                txt
-                .words(.By(fn() {
-                  match active_bucket() {
-                    Some(b) => scrub_full(b)
-                    Option::None => {
-                      let s = summary_fn()
-                      let p_lbl = settings::text(s, "peakLabel")
-                      let p_val = settings::text(s, "peakValue")
-                      let a_lbl = settings::text(s, "avgLabel")
-                      let a_val = settings::text(s, "avgValue")
-                      let base = p_lbl + " " + p_val + "   " + a_lbl + " " + a_val
-                      let cap_v = settings::text(s, "capValue")
-                      if cap_v != "" { base + "   / " + cap_v } else { base }
-                    }
-                  }
-                }), loc="src/sfpages/usage_node.pion@stillfail")
-                .words_look(.Is(ui::style_words(ug_wl_stat_value)), loc="src/sfpages/usage_node.pion@stillfail")
-                .ink(.By(fn() { ui::style_ink(ug_wl_stat_value) }), loc="src/sfpages/usage_node.pion@stillfail")
-                .shorter(.By(fn() {
-                  match active_bucket() {
-                    Some(b) => [scrub_short(b)]
-                    Option::None => {
-                      let s = summary_fn()
-                      let p_val = settings::text(s, "peakValue")
-                      let p_s = settings::text(s, "peakLabel") + " " + p_val
-                      let a_s = settings::text(s, "avgLabel") + " " + settings::text(s, "avgValue")
-                      [p_s + "  " + a_s, p_val + "  " + a_s, p_val + " " + a_s, p_s]
-                    }
-                  }
-                }), loc="src/sfpages/usage_node.pion@stillfail")
-                .shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
-                .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
-                .allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/usage_node.pion@stillfail")
-          |> ignore
-        }
-        let make_scale_and_plot = fn(row_box : view::View, plot_h : Double, summary_fn : () -> Option[codec::Json], shapes_fn : (Double) -> Array[paint::Shape]) {
-          row_box.box(fn(strip) {
-            strip.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            strip.box(fn(sc) {
-              sc
-              .width(.By(fn() { Some(scale_col_w() * strip.words_scale()) }), loc="src/sfpages/usage_node.pion@stillfail")
-              .height(.Is(Some(plot_h)), loc="src/sfpages/usage_node.pion@stillfail")
-              .lies_along(.Is(.Between), loc="src/sfpages/usage_node.pion@stillfail")
-              .lines_up(.Is(Some(.End)), loc="src/sfpages/usage_node.pion@stillfail")
-              .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-              sf::words_node(sc, fn() { settings::text(summary_fn(), "topLabel") }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail")
-              .shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
-              .allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-              sf::words_node(sc, fn() { settings::text(summary_fn(), "zeroLabel") }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-            strip.box(fn(plot_holder) {
-              plot_holder.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              plot_holder.by_room(fn(canvas, room) {
-                canvas
-                .height(.Is(Some(plot_h)), loc="src/sfpages/usage_node.pion@stillfail")
-                .shapes(.By(fn() {
-                  let w = room.width()
-                  if w > 0.0 { shapes_fn(w) } else { [] }
-                }), loc="src/sfpages/usage_node.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/usage_node.pion@stillfail")
-          |> ignore
-        }
-        // Row 1: Concurrent agents + background jobs + cross-station tasks
-        let conc_sum = fn() { conc_c.get() }
-        chart_area.box(fn(r1) {
-          r1.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          make_row_head(r1, conc_sum, fn(b) {
-            if settings::flag(conc_sum(), "empty") {
-              return "—"
-            }
-            let sers = series_c.get()
-            let s0 = collections::arr_get(sers, 0).unwrap_or("Agent")
-            let s1 = collections::arr_get(sers, 1).unwrap_or("Job")
-            let s2 = collections::arr_get(sers, 2).unwrap_or("Task")
-            let a = wl_one_dec(settings::number(Some(b), "agent") / 1000.0)
-            let j = wl_one_dec(settings::number(Some(b), "job") / 1000.0)
-            let t = wl_one_dec(settings::number(Some(b), "task") / 1000.0)
-            let base = s0 + " " + a + "   " + s1 + " " + j + "   " + s2 + " " + t
-            match wl_opt_number(Some(b), "peak") {
-              Some(pk) => sf::t("core-views.usage.workload.peak") + " " + dmath::round_half_up(pk).to_int().to_string() + "   " + base
-              Option::None => base
-            }
-          }, fn(b) {
-            if settings::flag(conc_sum(), "empty") {
-              return "—"
-            }
-            let a = wl_one_dec(settings::number(Some(b), "agent") / 1000.0)
-            let j = wl_one_dec(settings::number(Some(b), "job") / 1000.0)
-            let t = wl_one_dec(settings::number(Some(b), "task") / 1000.0)
-            a + " / " + j + " / " + t
-          })
-          make_scale_and_plot(r1, wl_conc_h, conc_sum, fn(w) {
-            wl_conc_shapes(buckets_c.get(), settings::number(conc_sum(), "top"), w, wl_conc_h, active_idx())
-          })
-        }, loc="src/sfpages/usage_node.pion@stillfail")
-        |> ignore
-        // Row 2: Whole-machine CPU
-        let cpu_sum = fn() { cpu_c.get() }
-        chart_area.box(fn(r2) {
-          r2.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          make_row_head(r2, cpu_sum, fn(b) {
-            match wl_opt_number(Some(b), "cpu") {
-              Some(v) => {
-                let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_cores(v)
-                match wl_opt_number(Some(b), "cpuPeak") {
-                  Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_cores(pk) + "   " + avg_s
-                  Option::None => wl_fmt_cores(v)
-                }
-              }
-              Option::None => "—"
-            }
-          }, fn(b) {
-            match wl_opt_number(Some(b), "cpu") {
-              Some(v) => wl_fmt_cores(v)
-              Option::None => "—"
-            }
-          })
-          make_scale_and_plot(r2, wl_metric_h, cpu_sum, fn(w) {
-            wl_metric_shapes(buckets_c.get(), "cpu", "cpuPeak", settings::number(cpu_sum(), "top"), wl_opt_number(cpu_sum(), "cap"), w, wl_metric_h, sf::theme().p.accent, active_idx())
-          })
-        }, loc="src/sfpages/usage_node.pion@stillfail")
-        |> ignore
-        // Row 3: Whole-machine Memory + shared X-axis ticks
-        let mem_sum = fn() { mem_c.get() }
-        chart_area.box(fn(r3) {
-          r3.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          make_row_head(r3, mem_sum, fn(b) {
-            match wl_opt_number(Some(b), "mem") {
-              Some(v) => {
-                let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_mem(v)
-                match wl_opt_number(Some(b), "memPeak") {
-                  Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_mem(pk) + "   " + avg_s
-                  Option::None => wl_fmt_mem(v)
-                }
-              }
-              Option::None => "—"
-            }
-          }, fn(b) {
-            match wl_opt_number(Some(b), "mem") {
-              Some(v) => wl_fmt_mem(v)
-              Option::None => "—"
-            }
-          })
-          make_scale_and_plot(r3, wl_metric_h, mem_sum, fn(w) {
-            wl_metric_shapes(buckets_c.get(), "mem", "memPeak", settings::number(mem_sum(), "top"), wl_opt_number(mem_sum(), "cap"), w, wl_metric_h, sf::theme().p.blue, active_idx())
-          })
-          // Shared X-axis ticks aligned directly under the plot column
-          r3.box(fn(axis_row) {
-            axis_row.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            axis_row.box(fn(spacer) {
-              spacer.width(.By(fn() { Some(scale_col_w() * axis_row.words_scale()) }), loc="src/sfpages/usage_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-            axis_row.box(fn(ticks_holder) {
-              ticks_holder.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              ticks_holder.by_room(fn(ticks, room) {
-                ticks.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-                ticks.each(fn() { wl_tick_slots(buckets_c.get(), plot_w=room.width(), words_scale=ticks.words_scale()) }, fn(s) { s.0 }, fn(slot, s) {
-                  slot
-                  .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
-                  .grow(.By(fn() { s.get().1 }), loc="src/sfpages/usage_node.pion@stillfail")
-                  .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
-                  .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
-                  .lies_along(.By(fn() {
-                    match s.get().3 {
-                      0 => .Start
-                      2 => .End
-                      _ => .Middle
-                    }
-                  }), loc="src/sfpages/usage_node.pion@stillfail")
-                  |> ignore
-                  slot.words(.By(fn() { s.get().2 }), loc="src/sfpages/usage_node.pion@stillfail")
-                  .words_look(.Is(ui::style_words(ug_label)), loc="src/sfpages/usage_node.pion@stillfail")
-                  .ink(.By(fn() { ui::style_ink(ug_label) }), loc="src/sfpages/usage_node.pion@stillfail")
-                  .shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
-                  |> ignore
-                }, loc="src/sfpages/usage_node.pion@stillfail")
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/usage_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/usage_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/usage_node.pion@stillfail")
-      |> ignore
-      // Per-station summary & click-to-filter rows (concentric with card corners).
-      k.show(fn() { stations_c.get().length() > 0 }, fn(st_block) {
-        let out = sf::corner_inset - sf::card_pad
-        st_block.margin(.Is((out, 0.0, out, 0.0)), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-        st_block.each(fn() { collections::arr_mapi(stations_c.get(), fn(i, item) { (i, item) }) }, fn(p) { settings::text(Some(p.1), "id") }, fn(row, p) {
-          let st_idx = fn() { p.get().0 }
-          let sv = fn() { Some(p.get().1) }
-          let sid = fn() { settings::text(sv(), "id") }
-          let sname = fn() { settings::text(sv(), "name") }
-          let selected = fn() {
-            let s = sid()
-            s != "" && station_sel_c.get().0 == s
-          }
-          let row_disp = fn() -> (String, String, Bool, String, Bool) {
-            match active_bucket() {
-              Some(b) => wl_station_scrub_display(b, st_idx(), sv(), selected())
-              Option::None =>
-              (settings::text(sv(), "peakText"), settings::text(sv(), "cpuText"), settings::flag(sv(), "cpuWarn"), settings::text(sv(), "memText"), settings::flag(sv(), "memWarn"))
-            }
-          }
-          sf::action_box_node(row, fn() {
-            let word = if selected() { "web-main.usage.onlyOff" } else { "web-main.usage.only" }
-            sf::t(word, args=[("name", sname())]) + " " + settings::text(sv(), "peakText")
-          }, fn(_) {
-            signals::untracked(fn() {
-              let id = sid()
-              let cur = usage_pick.station.get()
-              usage_pick.scrub.set(-1.0)
-              usage_pick.station.set(if cur == id { "" } else { id })
-            })
-          }, fn(r) {
-            r
-            .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
-            .padding(.Is((sf::card_pad - sf::corner_inset, 8.0, sf::card_pad - sf::corner_inset, 8.0)), loc="src/sfpages/usage_node.pion@stillfail")
-            .gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail")
-            .wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.pion@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail")
-            .radius(.By(ug_row_corner), loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-            sf::hover_ground_node(r)
-            let lit = fn() { sf::lit_node(r) || selected() }
-            r.box(fn(left) {
-              left.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(96.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              left.box(fn(dot) {
-                dot
-                .width(.Is(Some(7.0)), loc="src/sfpages/usage_node.pion@stillfail")
-                .height(.Is(Some(7.0)), loc="src/sfpages/usage_node.pion@stillfail")
-                .radius(.Is(1.0e6), loc="src/sfpages/usage_node.pion@stillfail")
-                .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
-                .ground(.By(fn() {
-                  let p = sf::theme().p
-                  if settings::flag(sv(), "online") { p.green } else { p.subtle }
-                }), loc="src/sfpages/usage_node.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-              ug_grow_words(left, sname, ug_row_title)
-              .ink(.By(fn() { ui::style_ink(if lit() { ug_row_title_lit } else { ug_row_title }) }), loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-            r.box(fn(nums) {
-              let stat_look = ui::style_words(ug_wl_station_stat)
-              nums.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              nums.box(fn(n0) {
-                n0.words(.By(fn() { row_disp().0 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(stat_look), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(ug_wl_station_stat) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-              nums.box(fn(n1) {
-                n1.words(.By(fn() { row_disp().1 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(stat_look), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(if row_disp().2 { ug_wl_station_warn } else { ug_wl_station_stat }) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-              nums.box(fn(n2) {
-                n2.words(.By(fn() { row_disp().3 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(stat_look), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(if row_disp().4 { ug_wl_station_warn } else { ug_wl_station_stat }) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-              }, loc="src/sfpages/usage_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/usage_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/usage_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/usage_node.pion@stillfail")
-      }, loc="src/sfpages/usage_node.pion@stillfail")
+      workload_charts_body(k, wl, page_w, usage_pick.scrub, usage_pick.station, true, tips?=tips)
       usage_notes_node(k, wl)
     })
+  }, loc="src/sfpages/usage_node.pion@stillfail")
+}
+
+///|
+/// Whether what stands at the workload card's title's end goes on a line of its own under it: a page under 600 wide.
+fn wl_head_trailing_below(page_w : Double) -> Bool {
+  page_w < 600.0
+}
+
+///|
+/// The workload card's body (usage_workload_node's, the stations' overview's), in `k`: its title and the moment scrubbed
+/// to, the series' legend (and the one station it is narrowed to, as a chip that lets it go), then the three rows that
+/// scrub together (the chats, jobs and tasks at work; the machines' CPU; their memory) over one axis of time, and where
+/// `show_stations` each station's row that narrows it to that one. What is scrubbed to and the station narrowed to are
+/// `scrub` and `station`: the page's own, so another page's choice is never this one's. `head_trailing` makes what
+/// stands at the title's line's end (the overview's span and its way to 用量), onto a line of its own where they do not
+/// fit beside it.
+fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w : () -> Double, scrub : signals::Signal[Double], station : signals::Signal[String], show_stations : Bool, head_trailing? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
+  let title_c = signals::computed(fn(_) { settings::text(wl(), "title") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let station_sel_c = signals::computed(fn(_) { (settings::text(wl(), "station"), settings::text(wl(), "stationName")) }, loc="src/sfpages/usage_node.pion@stillfail")
+  let series_c = signals::computed(fn(_) { settings::strings(wl(), "series") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let conc_c = signals::computed(fn(_) { settings::field(wl(), "concurrent") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let cpu_c = signals::computed(fn(_) { settings::field(wl(), "cpu") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let mem_c = signals::computed(fn(_) { settings::field(wl(), "memory") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let buckets_c = signals::computed(fn(_) { settings::items(wl(), "buckets") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let stations_c = signals::computed(fn(_) { settings::items(wl(), "stations") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let chart_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let scale_col_w = fn() { wl_scale_w_of(page_w()) }
+  let piece_fn = fn(px : Double, py : Double) -> Int {
+    match chart_ref.v {
+      Some(ca) => {
+        let (_, _, aw, ah) = ca.rect()
+        if py < 0.0 || py > ah {
+          return -1
+        }
+        let lw = signals::untracked(scale_col_w) * ca.words_scale() + wl_scale_gap
+        wl_bucket_at_x(px, lw, aw, signals::untracked(fn() { buckets_c.get().length() }))
+      }
+      Option::None => -1
+    }
+  }
+  let active_idx = fn() -> Int {
+    let h = match chart_ref.v {
+      Some(ca) => ca.pointer_piece(piece_fn)
+      Option::None => -1
+    }
+    let s_at = scrub.get()
+    if h < 0 && s_at < 0.0 {
+      return -1
+    }
+    let bs = buckets_c.get()
+    let n = bs.length()
+    if n <= 0 {
+      return -1
+    }
+    if h >= 0 && h < n {
+      return h
+    }
+    if s_at < 0.0 {
+      return -1
+    }
+    match collections::arr_search_by(bs, fn(b) { (settings::number(Some(b), "at") - s_at).abs() < 1.0 }) {
+      Some(idx) => idx
+      None => -1
+    }
+  }
+  let active_bucket_c = signals::computed(fn(_) -> Option[codec::Json] {
+    let idx = active_idx()
+    if idx < 0 {
+      return Option::None
+    }
+    let bs = buckets_c.get()
+    if idx < bs.length() { Some(bs[idx]) } else { Option::None }
+  }, loc="src/sfpages/usage_node.pion@stillfail")
+  let active_bucket = fn() -> Option[codec::Json] { active_bucket_c.get() }
+  k.owns(fn() {
+    chart_ref.v = Option::None
+    active_bucket_c.dispose()
+    stations_c.dispose()
+    buckets_c.dispose()
+    mem_c.dispose()
+    cpu_c.dispose()
+    conc_c.dispose()
+    series_c.dispose()
+    station_sel_c.dispose()
+    title_c.dispose()
+  })
+  |> ignore
+  // Reserve header slot before chart_area in flex order, then populate once chart_ref is bound so hover pointer_piece updates header too.
+  let head = k.box(fn(_) { () }, loc="src/sfpages/usage_node.pion@stillfail")
+  // Unified 3-row synchronized scrub chart area + shared X-axis ticks.
+  k.box(fn(chart_area) {
+    chart_ref.v = Some(chart_area)
+    head.gap(.Is(10.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+    head.box(fn(line) {
+      line.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      ug_grow_words(line, fn() { title_c.get() }, ug_named_title) |> ignore
+      sf::words_node(line, fn() {
+        match active_bucket() {
+          Some(b) => settings::text(Some(b), "label")
+          Option::None => ""
+        }
+      }, fn() { ug_wl_scrub_time }, loc="src/sfpages/usage_node.pion@stillfail")
+      |> ignore
+      match head_trailing {
+        Some(make) =>
+        line.show(fn() { !wl_head_trailing_below(page_w()) }, fn(end) {
+          end.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          make(end)
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        Option::None => ()
+      }
+    }, loc="src/sfpages/usage_node.pion@stillfail")
+    |> ignore
+    // (narrow, what stands at the title's end a line of its own under it, always there: the moment scrubbed to never
+    // pushes it onto another line, nor squeezes the title out)
+    match head_trailing {
+      Some(make) =>
+      head.show(fn() { wl_head_trailing_below(page_w()) }, fn(end) {
+        end.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        make(end)
+      }, loc="src/sfpages/usage_node.pion@stillfail")
+      Option::None => ()
+    }
+    |> ignore
+    // Header line 2: series color legend + optional active single-station filter chip.
+    head.box(fn(meta) {
+      meta.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      meta.box(fn(leg) {
+        leg.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        leg.each(fn() { collections::arr_mapi(series_c.get(), fn(i, name) { (i, name) }) }, fn(p) { p.0 }, fn(item, p) {
+          item.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          item.box(fn(dot) {
+            dot
+            .width(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail")
+            .height(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail")
+            .radius(.Is(1.0e6), loc="src/sfpages/usage_node.pion@stillfail")
+            .ground(.By(fn() { sf::usage_series(p.get().0) }), loc="src/sfpages/usage_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+          sf::words_node(item, fn() { p.get().1 }, fn() { ug_legend_words }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+      }, loc="src/sfpages/usage_node.pion@stillfail")
+      |> ignore
+      meta.show(fn() {
+        let (st, sn) = station_sel_c.get()
+        st != "" && sn != ""
+      }, fn(chip_slot) {
+        let sname = fn() { station_sel_c.get().1 }
+        sf::chip_node(chip_slot, fn() { sf::t("web-main.usage.only", args=[("name", sname())]) }, fn() {
+          scrub.set(-1.0)
+          station.set("")
+        }, icon="close", said=fn() { sf::t("web-main.usage.onlyOff", args=[("name", sname())]) }, tips?=tips, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/usage_node.pion@stillfail")
+    }, loc="src/sfpages/usage_node.pion@stillfail")
+    |> ignore
+    let lead_w = fn() { scale_col_w() * chart_area.words_scale() + wl_scale_gap }
+    let at_from_window_x = fn(wx : Double) -> Double {
+      let (ax, _, aw, _) = chart_area.rect()
+      let bs = signals::untracked(fn() { buckets_c.get() })
+      let idx = wl_bucket_at_x(wx - ax, signals::untracked(lead_w), aw, bs.length())
+      if idx >= 0 && idx < bs.length() { settings::number(Some(bs[idx]), "at") } else { -1.0 }
+    }
+    chart_area
+    .gap(.Is(14.0), loc="src/sfpages/usage_node.pion@stillfail")
+    .says(.By(fn() { Some(view::said(.Region, label=title_c.get())) }), loc="src/sfpages/usage_node.pion@stillfail")
+    .gesture(ui::touch_slop(), tap=fn(d) {
+      let b_at = at_from_window_x(d.wx)
+      if b_at >= 0.0 {
+        let cur = scrub.untracked()
+        scrub.set(if (cur - b_at).abs() < 1.0 { -1.0 } else { b_at })
+      }
+    }, drag=fn(d) {
+      let b_at = at_from_window_x(d.wx)
+      if b_at >= 0.0 {
+        scrub.set(b_at)
+      }
+    })
+    |> ignore
+    let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (codec::Json) -> String, scrub_short : (codec::Json) -> String) {
+      row_box.box(fn(hdr) {
+        hdr.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        sf::words_node(hdr, fn() { settings::text(summary_fn(), "title") }, fn() { ug_wl_row_title }, loc="src/sfpages/usage_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+        hdr.box(fn(right) {
+          right
+          .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+          .lies_along(.Is(.End), loc="src/sfpages/usage_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+          right.box(fn(txt) {
+            txt
+            .words(.By(fn() {
+              match active_bucket() {
+                Some(b) => scrub_full(b)
+                Option::None => {
+                  let s = summary_fn()
+                  let p_lbl = settings::text(s, "peakLabel")
+                  let p_val = settings::text(s, "peakValue")
+                  let a_lbl = settings::text(s, "avgLabel")
+                  let a_val = settings::text(s, "avgValue")
+                  let base = p_lbl + " " + p_val + "   " + a_lbl + " " + a_val
+                  let cap_v = settings::text(s, "capValue")
+                  if cap_v != "" { base + "   / " + cap_v } else { base }
+                }
+              }
+            }), loc="src/sfpages/usage_node.pion@stillfail")
+            .words_look(.Is(ui::style_words(ug_wl_stat_value)), loc="src/sfpages/usage_node.pion@stillfail")
+            .ink(.By(fn() { ui::style_ink(ug_wl_stat_value) }), loc="src/sfpages/usage_node.pion@stillfail")
+            .shorter(.By(fn() {
+              match active_bucket() {
+                Some(b) => [scrub_short(b)]
+                Option::None => {
+                  let s = summary_fn()
+                  let p_val = settings::text(s, "peakValue")
+                  let p_s = settings::text(s, "peakLabel") + " " + p_val
+                  let a_s = settings::text(s, "avgLabel") + " " + settings::text(s, "avgValue")
+                  [p_s + "  " + a_s, p_val + "  " + a_s, p_val + " " + a_s, p_s]
+                }
+              }
+            }), loc="src/sfpages/usage_node.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+            .allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/usage_node.pion@stillfail")
+      |> ignore
+    }
+    let make_scale_and_plot = fn(row_box : view::View, plot_h : Double, summary_fn : () -> Option[codec::Json], shapes_fn : (Double) -> Array[paint::Shape]) {
+      row_box.box(fn(strip) {
+        strip.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        strip.box(fn(sc) {
+          sc
+          .width(.By(fn() { Some(scale_col_w() * strip.words_scale()) }), loc="src/sfpages/usage_node.pion@stillfail")
+          .height(.Is(Some(plot_h)), loc="src/sfpages/usage_node.pion@stillfail")
+          .lies_along(.Is(.Between), loc="src/sfpages/usage_node.pion@stillfail")
+          .lines_up(.Is(Some(.End)), loc="src/sfpages/usage_node.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+          sf::words_node(sc, fn() { settings::text(summary_fn(), "topLabel") }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+          sf::words_node(sc, fn() { settings::text(summary_fn(), "zeroLabel") }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+        strip.box(fn(plot_holder) {
+          plot_holder.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          plot_holder.by_room(fn(canvas, room) {
+            canvas
+            .height(.Is(Some(plot_h)), loc="src/sfpages/usage_node.pion@stillfail")
+            .shapes(.By(fn() {
+              let w = room.width()
+              if w > 0.0 { shapes_fn(w) } else { [] }
+            }), loc="src/sfpages/usage_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/usage_node.pion@stillfail")
+      |> ignore
+    }
+    // Row 1: Concurrent agents + background jobs + cross-station tasks
+    let conc_sum = fn() { conc_c.get() }
+    chart_area.box(fn(r1) {
+      r1.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      make_row_head(r1, conc_sum, fn(b) {
+        if settings::flag(conc_sum(), "empty") {
+          return "—"
+        }
+        let sers = series_c.get()
+        let s0 = collections::arr_get(sers, 0).unwrap_or("Agent")
+        let s1 = collections::arr_get(sers, 1).unwrap_or("Job")
+        let s2 = collections::arr_get(sers, 2).unwrap_or("Task")
+        let a = wl_one_dec(settings::number(Some(b), "agent") / 1000.0)
+        let j = wl_one_dec(settings::number(Some(b), "job") / 1000.0)
+        let t = wl_one_dec(settings::number(Some(b), "task") / 1000.0)
+        let base = s0 + " " + a + "   " + s1 + " " + j + "   " + s2 + " " + t
+        match wl_opt_number(Some(b), "peak") {
+          Some(pk) => sf::t("core-views.usage.workload.peak") + " " + dmath::round_half_up(pk).to_int().to_string() + "   " + base
+          Option::None => base
+        }
+      }, fn(b) {
+        if settings::flag(conc_sum(), "empty") {
+          return "—"
+        }
+        let a = wl_one_dec(settings::number(Some(b), "agent") / 1000.0)
+        let j = wl_one_dec(settings::number(Some(b), "job") / 1000.0)
+        let t = wl_one_dec(settings::number(Some(b), "task") / 1000.0)
+        a + " / " + j + " / " + t
+      })
+      make_scale_and_plot(r1, wl_conc_h, conc_sum, fn(w) {
+        wl_conc_shapes(buckets_c.get(), settings::number(conc_sum(), "top"), w, wl_conc_h, active_idx())
+      })
+    }, loc="src/sfpages/usage_node.pion@stillfail")
+    |> ignore
+    // Row 2: Whole-machine CPU
+    let cpu_sum = fn() { cpu_c.get() }
+    chart_area.box(fn(r2) {
+      r2.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      make_row_head(r2, cpu_sum, fn(b) {
+        match wl_opt_number(Some(b), "cpu") {
+          Some(v) => {
+            let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_cores(v)
+            match wl_opt_number(Some(b), "cpuPeak") {
+              Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_cores(pk) + "   " + avg_s
+              Option::None => wl_fmt_cores(v)
+            }
+          }
+          Option::None => "—"
+        }
+      }, fn(b) {
+        match wl_opt_number(Some(b), "cpu") {
+          Some(v) => wl_fmt_cores(v)
+          Option::None => "—"
+        }
+      })
+      make_scale_and_plot(r2, wl_metric_h, cpu_sum, fn(w) {
+        wl_metric_shapes(buckets_c.get(), "cpu", "cpuPeak", settings::number(cpu_sum(), "top"), wl_opt_number(cpu_sum(), "cap"), w, wl_metric_h, sf::theme().p.accent, active_idx())
+      })
+    }, loc="src/sfpages/usage_node.pion@stillfail")
+    |> ignore
+    // Row 3: Whole-machine Memory + shared X-axis ticks
+    let mem_sum = fn() { mem_c.get() }
+    chart_area.box(fn(r3) {
+      r3.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      make_row_head(r3, mem_sum, fn(b) {
+        match wl_opt_number(Some(b), "mem") {
+          Some(v) => {
+            let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_mem(v)
+            match wl_opt_number(Some(b), "memPeak") {
+              Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_mem(pk) + "   " + avg_s
+              Option::None => wl_fmt_mem(v)
+            }
+          }
+          Option::None => "—"
+        }
+      }, fn(b) {
+        match wl_opt_number(Some(b), "mem") {
+          Some(v) => wl_fmt_mem(v)
+          Option::None => "—"
+        }
+      })
+      make_scale_and_plot(r3, wl_metric_h, mem_sum, fn(w) {
+        wl_metric_shapes(buckets_c.get(), "mem", "memPeak", settings::number(mem_sum(), "top"), wl_opt_number(mem_sum(), "cap"), w, wl_metric_h, sf::theme().p.blue, active_idx())
+      })
+      // Shared X-axis ticks aligned directly under the plot column
+      r3.box(fn(axis_row) {
+        axis_row.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        axis_row.box(fn(spacer) {
+          spacer.width(.By(fn() { Some(scale_col_w() * axis_row.words_scale()) }), loc="src/sfpages/usage_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+        axis_row.box(fn(ticks_holder) {
+          ticks_holder.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          ticks_holder.by_room(fn(ticks, room) {
+            ticks.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+            ticks.each(fn() { wl_tick_slots(buckets_c.get(), plot_w=room.width(), words_scale=ticks.words_scale()) }, fn(s) { s.0 }, fn(slot, s) {
+              slot
+              .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
+              .grow(.By(fn() { s.get().1 }), loc="src/sfpages/usage_node.pion@stillfail")
+              .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
+              .lies_along(.By(fn() {
+                match s.get().3 {
+                  0 => .Start
+                  2 => .End
+                  _ => .Middle
+                }
+              }), loc="src/sfpages/usage_node.pion@stillfail")
+              |> ignore
+              slot.words(.By(fn() { s.get().2 }), loc="src/sfpages/usage_node.pion@stillfail")
+              .words_look(.Is(ui::style_words(ug_label)), loc="src/sfpages/usage_node.pion@stillfail")
+              .ink(.By(fn() { ui::style_ink(ug_label) }), loc="src/sfpages/usage_node.pion@stillfail")
+              .shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/usage_node.pion@stillfail")
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/usage_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/usage_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/usage_node.pion@stillfail")
+  |> ignore
+  // Per-station summary & click-to-filter rows (concentric with card corners).
+  k.show(fn() { show_stations && stations_c.get().length() > 0 }, fn(st_block) {
+    let out = sf::corner_inset - sf::card_pad
+    st_block.margin(.Is((out, 0.0, out, 0.0)), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+    st_block.each(fn() { collections::arr_mapi(stations_c.get(), fn(i, item) { (i, item) }) }, fn(p) { settings::text(Some(p.1), "id") }, fn(row, p) {
+      let st_idx = fn() { p.get().0 }
+      let sv = fn() { Some(p.get().1) }
+      let sid = fn() { settings::text(sv(), "id") }
+      let sname = fn() { settings::text(sv(), "name") }
+      let selected = fn() {
+        let s = sid()
+        s != "" && station_sel_c.get().0 == s
+      }
+      let row_disp = fn() -> (String, String, Bool, String, Bool) {
+        match active_bucket() {
+          Some(b) => wl_station_scrub_display(b, st_idx(), sv(), selected())
+          Option::None =>
+          (settings::text(sv(), "peakText"), settings::text(sv(), "cpuText"), settings::flag(sv(), "cpuWarn"), settings::text(sv(), "memText"), settings::flag(sv(), "memWarn"))
+        }
+      }
+      sf::action_box_node(row, fn() {
+        let word = if selected() { "web-main.usage.onlyOff" } else { "web-main.usage.only" }
+        sf::t(word, args=[("name", sname())]) + " " + settings::text(sv(), "peakText")
+      }, fn(_) {
+        signals::untracked(fn() {
+          let id = sid()
+          let cur = station.get()
+          scrub.set(-1.0)
+          station.set(if cur == id { "" } else { id })
+        })
+      }, fn(r) {
+        r
+        .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
+        .padding(.Is((sf::card_pad - sf::corner_inset, 8.0, sf::card_pad - sf::corner_inset, 8.0)), loc="src/sfpages/usage_node.pion@stillfail")
+        .gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail")
+        .wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail")
+        .radius(.By(ug_row_corner), loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+        sf::hover_ground_node(r)
+        let lit = fn() { sf::lit_node(r) || selected() }
+        r.box(fn(left) {
+          left.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(96.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          left.box(fn(dot) {
+            dot
+            .width(.Is(Some(7.0)), loc="src/sfpages/usage_node.pion@stillfail")
+            .height(.Is(Some(7.0)), loc="src/sfpages/usage_node.pion@stillfail")
+            .radius(.Is(1.0e6), loc="src/sfpages/usage_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
+            .ground(.By(fn() {
+              let p = sf::theme().p
+              if settings::flag(sv(), "online") { p.green } else { p.subtle }
+            }), loc="src/sfpages/usage_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+          ug_grow_words(left, sname, ug_row_title)
+          .ink(.By(fn() { ui::style_ink(if lit() { ug_row_title_lit } else { ug_row_title }) }), loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+        r.box(fn(nums) {
+          let stat_look = ui::style_words(ug_wl_station_stat)
+          nums.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(4.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          nums.box(fn(n0) {
+            n0.words(.By(fn() { row_disp().0 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(stat_look), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(ug_wl_station_stat) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+          nums.box(fn(n1) {
+            n1.words(.By(fn() { row_disp().1 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(stat_look), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(if row_disp().2 { ug_wl_station_warn } else { ug_wl_station_stat }) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+          nums.box(fn(n2) {
+            n2.words(.By(fn() { row_disp().3 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(stat_look), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(if row_disp().4 { ug_wl_station_warn } else { ug_wl_station_stat }) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/usage_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/usage_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/usage_node.pion@stillfail")
   }, loc="src/sfpages/usage_node.pion@stillfail")
 }
 

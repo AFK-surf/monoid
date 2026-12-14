@@ -65,6 +65,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["open", "bool", { doc: "免批准: every chat of the workspace uses it with no grant (`rig.setOpen`)." }],
     ["grants", vec("RigGrant")],
     ["requests", vec("RigRequestRow")],
+    ["host", opt("HostRow"), { doc: "Its machine and meters as it last said them to the station that heard it last; absent while none has\nsaid them or it was not reached since." }],
   ], { doc: "A rig of a workspace (the `rigs` topic's `rigs`)." }),
   DeviceGrant: struct([
     ["request", "String"],

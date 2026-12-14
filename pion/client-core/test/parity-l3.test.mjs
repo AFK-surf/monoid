@@ -1540,6 +1540,34 @@ function hostCases(now, rng, n) {
   return cases;
 }
 
+/// What rigs say of their machines (`Load`), at its edges, fuzzed, and host readings as they are.
+function rigLoadCases(now, rng, hosts) {
+  const GIB = 1024 ** 3;
+  const base = () => ({
+    os: "Linux 6.12", arch: "x64", cpus: 8, cpuModel: "Example CPU", cpuBusy: { share: 0.25, seconds: 60 }, loadAvg: [2, 1.5, 1],
+    memory: { totalBytes: 16 * GIB, availableBytes: 4 * GIB }, disk: { path: "/data", totalBytes: 500 * GIB, freeBytes: 100 * GIB },
+    gpus: null, running: { remoteTasks: 1, jobs: 0, services: 0, turns: 0 }, relay: null, checkedAt: now,
+  });
+  const cases = [null, 3, "x", [], {}, { unavailable: "first sample pending" }, { running: { jobs: 1 } }, { cpus: 0, memory: { totalBytes: null }, disk: { totalBytes: 0 } },
+    base(), { ...base(), cpuBusy: null, loadAvg: null }, { ...base(), cpuBusy: 0.9 }, { ...base(), loadAvg: [] }, { ...base(), cpus: null },
+    { os: "Windows 11", cpus: 4, cpuBusy: null, loadAvg: null, memory: { totalBytes: null, availableBytes: null }, disk: { totalBytes: null, freeBytes: null } },
+    { cpuModel: "Only a chip" }, { memory: { totalBytes: GIB } }, { disk: { totalBytes: GIB, freeBytes: 2 * GIB } }];
+  for (const used of [0.74, 0.75, 0.89, 0.9]) cases.push({ ...base(), cpuBusy: { share: used, seconds: 60 }, memory: { totalBytes: 100 * GIB, availableBytes: (1 - used) * 100 * GIB }, disk: { totalBytes: 1000, freeBytes: 1000 - used * 1000 } });
+  for (let i = 0; i < 60; i++) {
+    const l = base();
+    if (rng.next() < 0.3) l.cpuBusy = rng.pick([null, { share: rng.next() }, { share: "x" }, { seconds: 3 }, rng.next(), 1.2]);
+    if (rng.next() < 0.3) l.loadAvg = rng.pick([null, [], [rng.next() * 16], ["1"], [0, 1, 2]]);
+    if (rng.next() < 0.3) l.cpus = rng.pick([null, 0, 1, 3, 2.5, "8"]);
+    if (rng.next() < 0.3) l.memory = { totalBytes: rng.pick([null, 0, 8 * GIB, 100.04 * GIB]), availableBytes: rng.pick([null, 0, 1.15 * GIB, 9 * GIB]) };
+    if (rng.next() < 0.2) l.disk = { totalBytes: rng.pick([null, 0, 1e12]), freeBytes: rng.pick([null, 0, 99.95 * GIB, 2e12]) };
+    if (rng.next() < 0.1) l.os = rng.pick([undefined, "", 7]);
+    if (rng.next() < 0.1) l.cpuModel = rng.pick([undefined, "", 7]);
+    if (rng.next() < 0.1) l.load = rng.pick([0.3, "x"]);
+    cases.push(l);
+  }
+  return [...cases, ...hosts.slice(0, 40)];
+}
+
 test("Sub-suite 8: present.host / hostFits / hostRow / stationLine / way and format's figures TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
   const now = 1795442000000;
   const rng = makeRng(Number(process.env.L3_SEED ?? 0x4057));
@@ -1569,6 +1597,12 @@ test("Sub-suite 8: present.host / hostFits / hostRow / stationLine / way and for
       assertExact(row === null ? null : ("ok" in row ? row.ok : null), pi.row, `hostRow ${lang} #${i}`);
       assert.equal(pi.lineOn, looks.stationLine(true, tsShaped), `stationLine on ${lang} #${i}`);
       assert.equal(pi.lineOff, looks.stationLine(false, tsShaped), `stationLine off ${lang} #${i}`);
+      counts.suite8Host++;
+    }
+    // A rig's machine as it last said it (present.ts `rigHostRow`: jobs/load.ts `Load`, or a host reading itself).
+    for (const [i, load] of rigLoadCases(now, rng, cases).entries()) {
+      const name = (await import("../../../client/core-ts/src/brand.ts")).name();
+      assertExact(presentTs.rigHostRow(structuredClone(load)), await rpc.call("present.rigHostRow", { load, lang, name }), `rigHostRow ${lang} #${i}`);
       counts.suite8Host++;
     }
     const names = { "relay.example.com": "Tokyo", "r2.example.com:8443": "Paris" };
