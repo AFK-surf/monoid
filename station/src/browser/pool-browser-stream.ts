@@ -4,12 +4,12 @@ import { wall } from "../ops/fibers.ts";
 import type { TabView } from "./view.ts";
 import type { PoolBrowser } from "./pool-browser.ts";
 import type { ScreenInput } from "../screens/source.ts";
-import { PoolBrowserKind as Kind, type PoolBrowserEnd, type PoolBrowserFit, POOL_BROWSER_FRAME_MOST, poolBrowserAction, poolBrowserFrame, poolBrowserRead } from "./pool-browser-wire.ts";
+import { PoolBrowserKind as Kind, type PoolBrowserEnd, type PoolBrowserFit, POOL_BROWSER_CLIPBOARD_MOST, POOL_BROWSER_FRAME_MOST, poolBrowserAction, poolBrowserFrame, poolBrowserRead } from "./pool-browser-wire.ts";
 
 const HELD = 2;
 const BUFFER_MOST = 2 * POOL_BROWSER_FRAME_MOST + 8192;
 
-export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: PoolBrowser, allowed: () => boolean): Promise<void> {
+export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: PoolBrowser, allowed: () => boolean, options: { clipboard?: boolean } = {}): Promise<void> {
   const iter = socket[Symbol.asyncIterator]();
   const incoming = poolBrowserRead(async () => {
     const next = await iter.next();
@@ -19,7 +19,7 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
   const pendingKeys = new Map<string, Extract<ScreenInput, { t: "key" }>>();
   let pointer: Extract<ScreenInput, { t: "pointer" }> | null = null;
   let done = false;
-  const current: { view: TabView | null; wake: (() => void) | null } = { view: null, wake: null };
+  const current: { view: TabView | null; wake: (() => void) | null; clipOff: (() => void) | null } = { view: null, wake: null, clipOff: null };
   let releaseDone = Promise.resolve();
   let active = "";
   let fit: PoolBrowserFit = { width: 1280, height: 900, scale: 1 };
@@ -56,6 +56,8 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
   function release(): void {
     const old = current.view;
     current.view = null;
+    current.clipOff?.();
+    current.clipOff = null;
     current.wake?.();
     if (!old) return;
     const held: ScreenInput[] = [...pendingKeys.values()].map((key) => ({ ...key, kind: "up" }));
@@ -118,6 +120,13 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
           continue;
         }
         current.view = selected;
+        if (options.clipboard) {
+          current.clipOff = selected.watchClipboard((clip) => {
+            if (clip.type !== "text" || current.view !== selected) return;
+            const bytes = Buffer.from(clip.text, "utf8");
+            if (bytes.length > 0 && bytes.length <= POOL_BROWSER_CLIPBOARD_MOST) write(Kind.clipboard, bytes);
+          });
+        }
         previousConfig = "";
         previousState = "";
         json(Kind.config, { width: Math.round(fit.width * fit.scale), height: Math.round(fit.height * fit.scale), dpr: fit.scale });

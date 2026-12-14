@@ -15,6 +15,7 @@ pub struct PoolBrowserViewer {
   id : Int
   out : host_runtime::Mailbox[String]
   ended : Mutex[String]
+  clipboard : Bool
 }
 
 pub enum PoolBrowserCommand {
@@ -24,7 +25,11 @@ pub enum PoolBrowserCommand {
 }
 
 fn PoolBrowserHandle::new() -> Result[PoolBrowserHandle,String] {
-  Ok(PoolBrowserHandle::{commands:host_runtime::Mailbox::new(32)?,tabs:Mutex::new(""),closed:Mutex::new(""),seq:AtomicInt::new(0)})
+  Ok(PoolBrowserHandle::{commands:host_runtime::Mailbox::new(256)?,tabs:Mutex::new(""),closed:Mutex::new(""),seq:AtomicInt::new(0)})
+}
+
+fn pool_clipboard_accept(watching : Bool, gesture : Int64, now : Int64, payload : String) -> Bool {
+  watching && gesture > 0L && now >= gesture && now-gesture <= 5000000L && payload != "" && payload.length() <= POOL_BROWSER_PASTE
 }
 
 pub fn PoolBrowserHandle::summary(self : PoolBrowserHandle) -> String {
@@ -118,6 +123,9 @@ struct PoolChrome {
   mut last_cursor : String
   mut cursor_request : Option[(Int,Int64)]
   mut cursor_after : Int64
+  mut clip_watching : Bool
+  mut clip_script : String
+  mut clip_gesture : Int64
   mut dirty : Bool
 }
 
@@ -126,8 +134,8 @@ fn pool_default_fit() -> BrowserViewFit { BrowserViewFit::{width:1280,height:900
 fn PoolChrome::new(socket : Int64, wake : Int, browser : PoolBrowserHandle, life : LoginPageLife, port : Option[Int]) -> PoolChrome {
   PoolChrome::{socket,wake,browser,life,port,keys:Mutex::new(Map::new()),
     tabs:Map::new(),order:[],sessions:Map::new(),policies:PoolPolicies::new(),events:[],overflow:false,next:0,context:"",active:"",primary:"",pending:"",
-    viewer:None,pointers:None,buttons:0,click:None,held_keys:Map::new(),fit:pool_default_fit(),sent:0,picture:"",width:0,height:0,quality:78,
-    last_tabs:"",last_state:"",last_cursor:"",cursor_request:None,cursor_after:0L,dirty:true}
+    viewer:None,pointers:None,buttons:0,click:None,held_keys:Map::new(),fit:pool_default_fit(),sent:0,picture:"",width:0,height:0,quality:55,
+    last_tabs:"",last_state:"",last_cursor:"",cursor_request:None,cursor_after:0L,clip_watching:false,clip_script:"",clip_gesture:0L,dirty:true}
 }
 
 // Chromium can load a service worker's first script outside Fetch. Reject registration in pool documents.
@@ -145,7 +153,7 @@ fn PoolChrome::ask(self : PoolChrome, sid : String, method : String, fields : Ar
   self.next += 1
   chrome_cdp_exchange(self.socket,self.wake,method,base_codec::json_obj(fields),call_id=self.next,session=sid,heard=fn(doc : base_codec::Json) -> Unit {
     if !self.paused(doc) && !self.cursor_heard(doc) && tab_string(doc,"method") != "" {
-      if self.events.length() >= 256 { self.overflow = true } else { self.events.push(doc) }
+      if self.events.length() >= 1024 { self.overflow = true } else { self.events.push(doc) }
     }
   })
 }
@@ -242,6 +250,17 @@ fn PoolChrome::event(self : PoolChrome, doc : base_codec::Json) -> Result[Unit,S
     if method == "Page.frameStartedLoading" || method == "Page.frameStoppedLoading" || method == "Page.navigatedWithinDocument" {
       if method != "Page.navigatedWithinDocument" { tab.loading = method == "Page.frameStartedLoading" }
       self.dirty = true
+    }
+    if method == "Page.frameNavigated" && tab.id == self.active {
+      if let Some(frame) = base_codec::json_get(args,"frame") {
+        if base_codec::json_get(frame,"parentId").is_none() { self.clip_gesture = 0L }
+      }
+    }
+    if method == "Runtime.bindingCalled" && tab.id == self.active && tab_string(args,"name") == "__stillfailCopied" {
+      let payload = tab_string(args,"payload")
+      if pool_clipboard_accept(self.clip_watching,self.clip_gesture,clock_monotonic_us(),payload) {
+        let _ = self.send(7,payload)
+      }
     }
     notify_login_page_nav(doc,sid,self.life)
     if method == "Page.screencastFrame" {
@@ -488,9 +507,20 @@ fn PoolChrome::start_cast(self : PoolChrome) -> Result[Unit,String] {
   self.picture = ""
   self.width = (fit.width.to_double()*fit.scale+0.5).to_int()
   self.height = (fit.height.to_double()*fit.scale+0.5).to_int()
-  self.quality = 78
+  self.quality = 55
   let _ = self.ask("","Target.activateTarget",pool_tab_activate_args(tab.id))
   let _ = self.ask(tab.session,"Emulation.setDeviceMetricsOverride",[input_int("width",fit.width),input_int("height",fit.height),input_num("deviceScaleFactor",fit.scale),("mobile",base_codec::json_bool(false))])?
+  self.clip_watching = false
+  self.clip_script = ""
+  self.clip_gesture = 0L
+  let wants_clip = match self.viewer { Some(v) => v.clipboard; None => false }
+  if wants_clip && self.ask(tab.session,"Runtime.addBinding",[input_word("name","__stillfailCopied")]).is_ok() {
+    if let Ok(reply) = self.ask(tab.session,"Page.addScriptToEvaluateOnNewDocument",[input_word("source",CHROME_COPY_HOOK)]) {
+      self.clip_script = tab_string(reply,"identifier")
+    }
+    let _ = self.ask(tab.session,"Runtime.evaluate",[input_word("expression",CHROME_COPY_HOOK)])
+    self.clip_watching = true
+  }
   self.send_json(1,[input_int("width",self.width),input_int("height",self.height),input_num("dpr",fit.scale)])
   self.send_json(4,[input_word("shape","default")])
   self.last_cursor = "default"
@@ -515,9 +545,18 @@ fn PoolChrome::stop_cast(self : PoolChrome) -> Unit {
         }
       }
     }
+    if self.clip_watching {
+      let _ = self.ask(tab.session,"Runtime.removeBinding",[input_word("name","__stillfailCopied")])
+      if self.clip_script != "" {
+        let _ = self.ask(tab.session,"Page.removeScriptToEvaluateOnNewDocument",[input_word("identifier",self.clip_script)])
+      }
+    }
     let _ = self.ask(tab.session,"Page.stopScreencast",[])
     let _ = self.ask(tab.session,"Emulation.clearDeviceMetricsOverride",[])
   }
+  self.clip_watching = false
+  self.clip_script = ""
+  self.clip_gesture = 0L
   self.held_keys.clear()
   self.pointers = None
   self.buttons = 0
@@ -552,7 +591,7 @@ fn PoolChrome::action(self : PoolChrome, action : PoolBrowserAction) -> Result[U
   match action {
     PoolBrowserAction::Ack => { if self.sent > 0 { self.sent -= 1 } }
     PoolBrowserAction::Input(input) => self.screen_input(tab,input)?
-    PoolBrowserAction::Paste(text) => { if text != "" { let _ = self.ask(tab.session,"Input.insertText",[input_word("text",text)])? } }
+    PoolBrowserAction::Paste(text) => { if text != "" { self.clip_gesture = clock_monotonic_us(); let _ = self.ask(tab.session,"Input.insertText",[input_word("text",text)])? } }
     PoolBrowserAction::Nav("reload") => { let _ = self.ask(tab.session,"Page.reload",[])? }
     PoolBrowserAction::Nav(dir) => {
       let history = self.ask(tab.session,"Page.getNavigationHistory",[])?
@@ -626,6 +665,9 @@ fn PoolChrome::screen_input(self : PoolChrome, tab : PoolTab, input : base_codec
     let code = tab_string(input,"code")
     if kind == "down" { self.held_keys.set(code,input) } else { let _ = self.held_keys.remove(code) }
     base_codec::json_obj_set(clean,"mods",base_codec::json_int(station_common::json_int_field(input,"mods").unwrap_or(0) & 15))
+  }
+  if (t == "pointer" && (kind == "down" || kind == "up")) || (t == "key" && kind == "down") || (t == "text" && tab_string(input,"text") != "") {
+    self.clip_gesture = clock_monotonic_us()
   }
   self.pointers = chrome_screen_input(request,base_codec::json_obj(clean),self.fit.width,self.fit.height,self.pointers)?
   if t == "pointer" && kind == "move" {
