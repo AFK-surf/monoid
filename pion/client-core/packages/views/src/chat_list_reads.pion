@@ -52,6 +52,10 @@ struct ListReads {
   slack_users : Map[String, Array[String]]
   /// What `body` was made of, for a list asked again with no rows told (`ListMade`).
   mut made : Option[ListMade]
+  /// The rows `window` and `body` show: `window_limit` and the groups' paging key (`ListReads::shape_for`). The list's
+  /// counts and groups' sums are of its filter alone and stand as they change.
+  mut shape_limit : Int
+  mut shape_paging : Option[String]
 }
 
 fn ListReads::new() -> ListReads {
@@ -92,7 +96,35 @@ fn ListReads::new() -> ListReads {
     open_read: None,
     slack_users: Map::new(),
     made: None,
+    shape_limit: 0,
+    shape_paging: None,
   }
+}
+
+/// The list read again showing `window_limit` rows, paged as `paging_key` says (`GroupPaging::key`, `""` none): what it
+/// counts (`counts`, `group_sums`, the tag check) is kept, being of its filter alone; a window or body made for other
+/// rows is let go of. A list's window is its first rows in its order, so one of fewer rows unpaged is the first of those
+/// held (read at the generation `begin` checks them by); its body is made again of them.
+fn ListReads::shape_for(self : ListReads, window_limit : Int, paging_key : String) -> Unit {
+  if self.shape_paging == Some(paging_key) && self.shape_limit == window_limit { return }
+  let fewer = paging_key == "" && self.shape_paging == Some("") && window_limit > 0 && window_limit < self.shape_limit
+  match self.window {
+    Some(w) if fewer => {
+      let kept : Array[store::ChatWindowRow] = []
+      for i in 0..<(if w.length() < window_limit { w.length() } else { window_limit }) { kept.push(w[i]) }
+      self.body = None
+      self.window = Some(kept)
+      self.open_read = None
+      self.open_hidden = []
+      self.clear_told()
+    }
+    _ => {
+      self.drop_window()
+      self.made = None
+    }
+  }
+  self.shape_limit = window_limit
+  self.shape_paging = Some(paging_key)
 }
 
 fn ListReads::clear_told(self : ListReads) -> Unit {
@@ -163,7 +195,7 @@ fn ListReads::drop_changed_counts(self : ListReads, old : Array[String], next : 
 fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen : Int64 = -1L, tag_gen : Int64 = -1L, held : Bool = false) -> Unit {
   let was = self.filter
   let same = match self.query {
-    Some(old) => old.limit == q.limit && old.mine == q.mine && old.watching == q.watching && old.hidden == q.hidden &&
+    Some(old) => old.mine == q.mine && old.watching == q.watching && old.hidden == q.hidden &&
     same_list_args(q.stations, old.stations) && f.unread == was.unread && f.tag == was.tag &&
     f.project == was.project && f.project_mode == was.project_mode
     None => false
@@ -171,6 +203,8 @@ fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::Cha
   // The immediate commit callback and the frame drain may read the same
   // keys. Clearing the first reader's payloads does not undo its counts.
   let current = gen >= 0L && self.count_gen == gen && (f.tag.is_none() || (tag_gen >= 0L && self.tag_gen == tag_gen))
+  // (how many rows the window shows is no part of what is counted; its window was let go of or cut to them already,
+  // `shape_for`, before each read begins)
   if !same || self.tag_gen != tag_gen { self.tags_ready = false; self.tags_checked = false }
   let (threads, sessions) = match self.query {
     Some(old) => (same_list_args(old.apart_threads, q.apart_threads), same_list_args(old.apart_sessions, q.apart_sessions))
@@ -971,10 +1005,11 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
   base_codec::json_obj(view_fields)
 }
 
-fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, limit : Int, day : Int64, paging_key~ : String = "") -> String {
-  // (`paging_key`: the groups collapsed and each group's rows told (the chat open is not: `ListReads::open_holds`), `GroupPaging`)
-  let parts = [base_codec::json_str(ws_key),base_codec::json_str(paging_key),base_codec::json_bool(f.unread),base_codec::json_bool(f.unclassified),base_codec::json_bool(f.group_by_project),
-    base_codec::json_bool(mine),base_codec::json_bool(watching),base_codec::json_int(hidden),base_codec::json_int(limit),base_codec::json_int64(day)]
+fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, day : Int64) -> String {
+  // (how many rows it shows and how its groups are paged are no part of it: one list's reads a filter, its window made
+  // again as they change, `ListReads::shape_for`; a core shows one window of a filter at a time, `chats_window_key`)
+  let parts = [base_codec::json_str(ws_key),base_codec::json_bool(f.unread),base_codec::json_bool(f.unclassified),base_codec::json_bool(f.group_by_project),
+    base_codec::json_bool(mine),base_codec::json_bool(watching),base_codec::json_int(hidden),base_codec::json_int64(day)]
   for value in [f.project,f.tag] { parts.push(match value { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null }) }
   for st in stations {
     parts.push(base_codec::json_arr([base_codec::json_str(st.address),base_codec::json_str(st.name),base_codec::json_str(st.emoji.unwrap_or("")),base_codec::json_str(st.icon.unwrap_or(""))]))
