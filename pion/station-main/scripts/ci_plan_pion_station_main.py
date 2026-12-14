@@ -885,6 +885,34 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
 )
 
 
+# Unrelated repository scripts ignored on `push: main` only after MAIN_INPUTS and plan_paths() miss
+# (unknown new scripts still fail open to ALL_WORK_KEYS).
+MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
+    "scripts/plan.sh",
+    "scripts/plan-covers.ts",
+    "scripts/changelog.ts",
+    "scripts/undone.sh",
+    "scripts/scale-gate.ts",
+    "scripts/core-slice.sh",
+    "scripts/station-slice.sh",
+    "scripts/station-host-macos-cleanup.sh",
+    "scripts/release.sh",
+    "scripts/release-put.sh",
+    "scripts/release-deltas.ts",
+    "scripts/release-sign.ts",
+    "scripts/release-prune.ts",
+    "scripts/release-included.ts",
+    "scripts/tui-release.ts",
+    "scripts/delta-fast.c",
+    "scripts/mac-feeds.sh",
+    "scripts/win-feeds.sh",
+    "scripts/ci-time.ts",
+    "scripts/gate-rerun-check.mjs",
+    "scripts/agents-paths.ts",
+    "scripts/features-check.ts",
+})
+
+
 def _is_known_main_noop(path: str) -> bool:
     """Test sources under CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES) or HOST_ONLY_SHARED_PREFIXES
     are intentionally mapped to zero jobs by plan_paths() and must not fail open on push: main."""
@@ -919,7 +947,7 @@ def _input_changes(paths: list[str]) -> dict[str, str]:
                 matched = True
                 why.setdefault(k, f"changed {ascii(p)}")
         if not matched:
-            if _is_known_main_noop(p) or p.startswith(MAIN_IGNORED_PREFIXES):
+            if _is_known_main_noop(p) or p in MAIN_IGNORED_EXACT or p.startswith(MAIN_IGNORED_PREFIXES):
                 continue
             # Fail open on main for any non-doc path not explicitly mapped by branch rules or MAIN_INPUTS.
             for k in ALL_WORK_KEYS:

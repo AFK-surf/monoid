@@ -1942,7 +1942,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(quietBranch.missing_win_list, "");
   assert.equal(quietBranch.missing_mac_shell_station_list, "");
 
-  // 3. Branch with station_host_macos=true (and station=false): plans the station shell and CLI without natives-mac-main.
+  // 3. Branch with station_host_macos_sessions=true (and station=false): plans the station shell and CLI without natives-mac-main.
   const macHostBranch = runNativesPlan("refs/heads/feat/host-test", {
     station: "false",
     station_windows_test: "false",
@@ -1950,6 +1950,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     mac_build_macos: "false",
     check_mac: "false",
     station_host_macos: "true",
+    station_host_macos_sessions: "true",
     core_tests: "false",
   });
   assert.equal(macHostBranch.missing_mac_shell_station_list, "shell-apple-station:darwin-arm64");
@@ -2266,5 +2267,141 @@ test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the pr
   } finally {
     if (had) process.env.PION_TOKEN = before;
     else delete process.env.PION_TOKEN;
+  }
+});
+
+test("pipeline.yml plan natives step scopes Linux want to actual consumers and skips native.ts missing when empty", { skip: process.platform === "win32" }, (t) => {
+  const pipeline = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const m = /- id: natives\n[\s\S]*?run: \|\n([\s\S]*?)\n {6}- /.exec(pipeline);
+  assert.ok(m, "pipeline.yml has plan's natives step");
+  const script = m[1]!
+    .split("\n")
+    .map((l) => (l.startsWith("          ") ? l.slice(10) : l))
+    .join("\n")
+    .replaceAll("${{ vars.MINI1 }}", "on");
+
+  const runNatives = (eventName: string, planFlags: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "natives-plan-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "bin"), runnerTemp = join(dir, "tmp"), ghOut = join(dir, "out"), calls = join(dir, "calls");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    writeFileSync(ghOut, "");
+    writeFileSync(calls, "");
+    writeFileSync(
+      join(runnerTemp, "plan"),
+      Object.entries(planFlags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n",
+    );
+    // Fake node logs all arguments passed to `scripts/native.ts missing` and echoes every requested part as missing.
+    writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  shift 2
+  printf '%s\\n' "$*" >> "${calls}"
+  for a in "$@"; do
+    if [ "$a" = "--mac" ]; then
+      for p in $BRANCH_MAC_NATIVES $BRANCH_MAC_READER $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION; do echo "$p"; done
+    else
+      echo "$a"
+    fi
+  done | awk '!seen[$0]++'
+  exit 0
+fi
+exit 1
+`);
+    chmodSync(join(bin, "node"), 0o755);
+    const branchEnv = Object.fromEntries(
+      [...pipeline.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)].map((x) => [x[1]!, x[2]!.trim()]),
+    );
+    const res = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ...branchEnv,
+        PATH: `${bin}:${process.env.PATH}`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_OUTPUT: ghOut,
+        GITHUB_REF: "refs/heads/branch",
+        GITHUB_EVENT_NAME: eventName,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const missingCalls = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+    const out = Object.fromEntries(
+      readFileSync(ghOut, "utf8").trim().split("\n").filter(Boolean).map((l) => {
+        const i = l.indexOf("=");
+        return [l.slice(0, i), l.slice(i + 1)];
+      }),
+    );
+    return { missingCalls, out };
+  };
+
+  // Pure pion/app PR and MQ (only cold_start=true): skips native.ts missing entirely (zero Linux natives).
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, {
+      check_base: "false",
+      check_linux: "false",
+      station_tests: "false",
+      station: "false",
+      mac_build_macos: "false",
+      release_smoke: "false",
+      side_core: "false",
+      bundle: "false",
+      core_tests: "false",
+      station_host_sessions: "false",
+      cold_start: "true",
+    });
+    assert.deepEqual(r.missingCalls, [], `${ev} pure pion/app must not call native.ts missing`);
+    assert.equal(r.out.linux_host_matrix, '{"include":[]}', `${ev} pure pion/app linux_host_matrix empty`);
+    assert.equal(r.out.natives_harness, "ready", `${ev} pure pion/app natives_harness ready`);
+  }
+
+  // Only bundle=true: wants only iroh-wasm:wasm32.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { bundle: "true" });
+    assert.deepEqual(r.missingCalls, ["iroh-wasm:wasm32"], `${ev} bundle-only wants iroh-wasm:wasm32`);
+  }
+
+  // Only core_tests=true: wants mesh:linux-x64 + pion-harness:linux-x64.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { core_tests: "true" });
+    assert.equal(r.missingCalls.length, 1);
+    assert.deepEqual(r.missingCalls[0]!.trim().split(/\s+/).sort(), ["mesh:linux-x64", "pion-harness:linux-x64"]);
+    assert.equal(r.out.natives_harness, "needed");
+  }
+
+  // Only station_host_sessions=true: wants shell-station, runner, cli on linux-x64.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { station_host_sessions: "true" });
+    assert.equal(r.missingCalls.length, 1);
+    assert.deepEqual(
+      r.missingCalls[0]!.trim().split(/\s+/).sort(),
+      ["cli:linux-x64", "runner:linux-x64", "shell-station:linux-x64"],
+    );
+  }
+
+  // check_base=true and station=true still request full BRANCH_NATIVES.
+  for (const flag of ["check_base", "station"]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const r = runNatives(ev, { [flag]: "true" });
+      assert.equal(r.missingCalls.length, 1);
+      const asked = new Set(r.missingCalls[0]!.trim().split(/\s+/));
+      for (const part of BRANCH.BRANCH_NATIVES!) {
+        assert.ok(asked.has(part), `${ev} ${flag}=true must include ${part}`);
+      }
+    }
+  }
+
+  // merge_group macOS station-host shard split: unit/build alone needs shell-apple-station only; sessions adds cli.
+  {
+    const unitOnly = runNatives("merge_group", { station_host_macos: "true", station_host_macos_unit: "true", station_host_macos_sessions: "false" });
+    assert.deepEqual(unitOnly.missingCalls, ["shell-apple-station:darwin-arm64"]);
+    assert.equal(unitOnly.out.natives_mac_shell_station, "needed");
+    assert.equal(unitOnly.out.natives_mac_reader, "ready");
+
+    const sessOnly = runNatives("merge_group", { station_host_macos: "true", station_host_macos_sessions: "true" });
+    assert.deepEqual(sessOnly.missingCalls[0]!.trim().split(/\s+/).sort(), ["cli:darwin-arm64", "shell-apple-station:darwin-arm64"]);
+    assert.equal(sessOnly.out.natives_mac_shell_station, "needed");
+    assert.equal(sessOnly.out.natives_mac_reader, "needed");
   }
 });

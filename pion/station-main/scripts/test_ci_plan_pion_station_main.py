@@ -103,7 +103,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             # (a PR touching it alone runs both too: the portable job's gate drives this core directly)
             self.assertEqual({k for k, v in planner.plan_paths([p], pr=True).items() if v}, {"host_portable_x64", "host_token"}, p)
 
-        # Pure docs and non-station subpaths not matched by MAIN_INPUTS remain no-ops on push: main.
+        # Pure docs, unrelated scripts (MAIN_IGNORED_EXACT), and non-station subpaths not matched by MAIN_INPUTS remain no-ops on push: main.
         self.assertEqual(
             planner._input_changes([
                 "docs/development.md",
@@ -123,9 +123,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "pion/plugin_sdk/examples/view_main_page_demo/manifest.json",
                 "pion/plugin_sdk/packages/plugin_sdk/src/lib.pion",
                 "pion/plugin_registry/scripts/check.sh",
+                "scripts/plan.sh",
+                "scripts/plan-covers.ts",
+                "scripts/changelog.ts",
+                "scripts/release.sh",
+                "scripts/ci-time.ts",
+                "scripts/agents-paths.ts",
             ]),
             {},
         )
+        # scripts/delta.ts is imported by blackbox-http-signed.test.ts and must NOT be ignored on push: main.
+        self.assertEqual(set(planner._input_changes(["scripts/delta.ts"])), set(planner.ALL_WORK_KEYS))
         # Station-host-referenced plugin_sdk example manifests and plugin_proto/plugin_registry stay mapped.
         self.assertEqual(
             set(planner._input_changes(["pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"])),

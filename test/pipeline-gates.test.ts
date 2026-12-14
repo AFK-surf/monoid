@@ -269,7 +269,8 @@ test("main pushes skip checks but a failed or cancelled dispatch check holds dep
   const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station", "check-core"];
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
   const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", core_tests: "true", station: "true", android_beta: "true",
-    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true" };
+    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true",
+    station_host_macos_unit: "true", station_host_macos_sessions: "true", station_host_macos_build: "true" };
   for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows", "station-host-sessions",
     "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
     assert.equal(evalJob(job, {}, { outputs }), false, job);

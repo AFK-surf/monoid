@@ -18,7 +18,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
 
 Modes:
   --all    Enable every key (workflow_dispatch, or git diff fallback).
-  --main   Enable every key (`main` push keeps 100% coverage).
+  --main   Incremental planning on `main` push against latest green `main` run (fail-open to all).
   (branch) Scope jobs to the `merge-base..HEAD` diff.
 
 Which gates a JS/TS file outside `station/` feeds is derived from the repository,
@@ -31,9 +31,14 @@ names (docs, other apps) do not widen the plan.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import json
 import os
 import re
+import subprocess
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -66,6 +71,12 @@ WORKFLOW_WIDE_EXACT = frozenset({
     ".github/workflows/pion-station.yml",
     "pion/station/scripts/ci_plan_pion_station.py",
 })
+
+PASSKEY_HOOK_PION = "pion/station-host/host_connects/src/chrome_screen_passkey_hook.pion"
+PASSKEY_HOOK_TEST = "pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"
+
+MAIN_WORKFLOW_PATH = ".github/workflows/pion-station.yml"
+MAIN_INCREMENTAL_MAX_AGE_S = 24 * 3600
 
 BUILD_AND_GATES_EXACT = frozenset({
     "client/Cargo.toml",
@@ -340,6 +351,65 @@ def _cached_gate_deps(gate_tests: dict[str, set[str]], repo_root: Path) -> dict[
     return _GATE_DEPS_CACHE[key]
 
 
+def parse_workflow_push_paths(workflow_text: str) -> list[str]:
+    """Extract `on.push.paths` patterns from `.github/workflows/pion-station.yml`."""
+    patterns: list[str] = []
+    in_on = False
+    in_push = False
+    in_paths = False
+    for line in workflow_text.splitlines():
+        if line == "on:":
+            in_on = True
+            continue
+        if in_on and line and not line[0].isspace():
+            break
+        if not in_on:
+            continue
+        if line == "  push:":
+            in_push = True
+            in_paths = False
+            continue
+        if in_push and re.match(r"^  [a-zA-Z0-9_-]+:", line):
+            break
+        if not in_push:
+            continue
+        if line == "    paths:":
+            in_paths = True
+            continue
+        if in_paths:
+            if re.match(r"^    [a-zA-Z0-9_-]+:", line):
+                break
+            m = re.match(r'^      - ["\']?([^"\']+)["\']?\s*$', line)
+            if m:
+                patterns.append(m.group(1))
+    return patterns
+
+
+def _compile_workflow_glob(pattern: str) -> re.Pattern[str]:
+    parts: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if pattern[i:i + 2] == "**":
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
+def _matches_any_push_path(path: str, compiled: list[re.Pattern[str]]) -> bool:
+    return any(rx.match(path) is not None for rx in compiled)
+
+
 def plan(
     paths: list[str],
     gate_tests: dict[str, set[str]],
@@ -348,6 +418,7 @@ def plan(
     force_all: bool = False,
     gate_deps: dict[str, set[str]] | None = None,
     repo_root: Path | None = None,
+    push_patterns: list[str] | None = None,
 ) -> dict[str, bool]:
     if force_all or main:
         return _all_true()
@@ -362,15 +433,25 @@ def plan(
             # The import map could not be built: nothing may be skipped.
             return _all_true()
 
+    compiled_push = [_compile_workflow_glob(pat) for pat in push_patterns] if push_patterns else []
+
     out = {k: False for k in ALL_OUTPUT_KEYS}
     matched_any_known = False
 
     for p in cleaned:
+        p_matched = False
+
         if p in WORKFLOW_WIDE_EXACT:
             return _all_true()
 
         if p == "pion/station/scripts/test_ci_plan_pion_station.py" or _is_pion_station_doc(p):
             # Planner test runs unconditionally in pion-unit; docs do not affect binaries or tests.
+            matched_any_known = True
+            continue
+
+        if p == PASSKEY_HOOK_PION:
+            for k in gate_tests.get(PASSKEY_HOOK_TEST) or ALL_GATE_KEYS:
+                out[k] = True
             matched_any_known = True
             continue
 
@@ -382,6 +463,7 @@ def plan(
             for k in gate_deps[p]:
                 out[k] = True
             matched_any_known = True
+            p_matched = True
 
         if p.startswith("pion/base/"):
             out["run_pion_base_unit"] = True
@@ -437,11 +519,168 @@ def plan(
             matched_any_known = True
             continue
 
+        if not p_matched and compiled_push and _matches_any_push_path(p, compiled_push):
+            # A workflow-triggering path was not matched by any known rule: fail open.
+            return _all_true()
+
     if not matched_any_known:
         # Workflow triggered on a path outside our known rules: fail open.
         return _all_true()
 
     return _finalize(out)
+
+
+def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
+    ts = run.get("updated_at") or run.get("created_at")
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, now_epoch - dt.timestamp())
+    except ValueError:
+        return None
+
+
+def _default_fetch_runs(api: str, repo: str, token: str) -> list[dict]:
+    url = f"{api}/repos/{repo}/actions/workflows/pion-station.yml/runs?branch=main&event=push&status=completed&per_page=10"
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with urllib.request.urlopen(req, timeout=15.0) as r:
+        payload = json.load(r)
+    runs = payload.get("workflow_runs")
+    if not isinstance(runs, list):
+        raise ValueError("workflow_runs missing from GitHub API response")
+    return runs
+
+
+def _default_git(*args: str, cwd: Path | None = None) -> bytes:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd is not None else None,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+
+
+def plan_main_incremental(
+    gate_tests: dict[str, set[str]],
+    *,
+    workflow_text: str = "",
+    gate_deps: dict[str, set[str]] | None = None,
+    repo_root: Path | None = None,
+    env: dict[str, str] | None = None,
+    now_epoch: float | None = None,
+    fetch_runs=None,
+    git_fn=None,
+    log=None,
+) -> dict[str, bool]:
+    """Incremental planner for `push: main` against the latest green completed `main` run (fail-open)."""
+    _log = log or (lambda msg: print(f"pion-station main plan: {msg}", file=sys.stderr, flush=True))
+    environ = os.environ if env is None else env
+    now = time.time() if now_epoch is None else now_epoch
+    root = repo_root or DEFAULT_REPO_ROOT
+    run_git = git_fn or (lambda *args: _default_git(*args, cwd=root))
+    get_runs = fetch_runs or _default_fetch_runs
+
+    token = (environ.get("GH_TOKEN") or environ.get("GITHUB_TOKEN") or "").strip()
+    repo = (environ.get("GITHUB_REPOSITORY") or "").strip()
+    run_id_raw = (environ.get("GITHUB_RUN_ID") or "").strip()
+    run_number_raw = (environ.get("GITHUB_RUN_NUMBER") or "").strip()
+    head_sha = (environ.get("GITHUB_SHA") or "").strip()
+    api = (environ.get("GITHUB_API_URL") or "https://api.github.com").strip().rstrip("/")
+    if not (token and repo and run_id_raw and run_number_raw and head_sha):
+        _log("missing GitHub Actions env vars; failing open to all jobs")
+        return _all_true()
+
+    try:
+        current_run_id = int(run_id_raw)
+        current_run_number = int(run_number_raw)
+    except ValueError:
+        _log("non-integer GITHUB_RUN_ID/GITHUB_RUN_NUMBER; failing open to all jobs")
+        return _all_true()
+
+    try:
+        runs = get_runs(api, repo, token)
+    except Exception as e:
+        _log(f"failed to list recent main runs ({type(e).__name__}: {e}); failing open to all jobs")
+        return _all_true()
+
+    cands: list[dict] = []
+    for r in runs:
+        if not isinstance(r, dict):
+            continue
+        rid = r.get("id")
+        rnum = r.get("run_number")
+        if not isinstance(rid, int) or not isinstance(rnum, int):
+            continue
+        if rid == current_run_id or rnum >= current_run_number:
+            continue
+        if (
+            r.get("event") != "push"
+            or r.get("head_branch") != "main"
+            or r.get("status") != "completed"
+            or str(r.get("path") or "").split("@")[0] != MAIN_WORKFLOW_PATH
+            or (r.get("head_repository") or {}).get("full_name") != repo
+        ):
+            continue
+        if r.get("conclusion") == "cancelled":
+            continue
+        cands.append(r)
+
+    cands.sort(key=lambda r: r["run_number"], reverse=True)
+    if not cands:
+        _log("no earlier non-cancelled completed main run found; failing open to all jobs")
+        return _all_true()
+
+    baseline = cands[0]
+    if baseline.get("conclusion") != "success":
+        _log(f"latest baseline run {baseline['id']} (#{baseline['run_number']}) conclusion={baseline.get('conclusion')!r}; failing open to all jobs")
+        return _all_true()
+    if baseline.get("run_attempt") != 1:
+        _log(f"latest baseline run {baseline['id']} run_attempt={baseline.get('run_attempt')!r}; failing open to all jobs")
+        return _all_true()
+
+    age = _run_age_seconds(baseline, now)
+    if age is None or age > MAIN_INCREMENTAL_MAX_AGE_S:
+        _log(f"latest baseline run {baseline['id']} age={age}s exceeds 24h; failing open to all jobs")
+        return _all_true()
+
+    base_sha = str(baseline.get("head_sha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", base_sha) or base_sha == head_sha:
+        _log(f"invalid or identical baseline sha {base_sha!r}; failing open to all jobs")
+        return _all_true()
+
+    try:
+        actual_head = run_git("rev-parse", "HEAD").decode("utf-8", errors="replace").strip()
+        if actual_head != head_sha:
+            _log(f"HEAD {actual_head} != GITHUB_SHA {head_sha}; failing open to all jobs")
+            return _all_true()
+        run_git("merge-base", "--is-ancestor", base_sha, "HEAD")
+        raw_diff = run_git("diff", "--no-renames", "--name-only", "-z", base_sha, "HEAD")
+    except Exception as e:
+        _log(f"git ancestor/diff against {base_sha[:12]} failed ({type(e).__name__}: {e}); failing open to all jobs")
+        return _all_true()
+
+    diff_paths = [part.decode("utf-8", errors="surrogateescape") for part in raw_diff.split(b"\0") if part]
+    if not diff_paths:
+        _log(f"empty diff {base_sha[:12]}..HEAD; failing open to all jobs")
+        return _all_true()
+
+    push_patterns = parse_workflow_push_paths(workflow_text) if workflow_text else None
+    _log(f"incremental plan from green run {baseline['id']} (#{baseline['run_number']}, {base_sha[:12]}..HEAD, {len(diff_paths)} files)")
+    return plan(
+        diff_paths,
+        gate_tests,
+        gate_deps=gate_deps,
+        repo_root=root,
+        push_patterns=push_patterns,
+    )
 
 
 def read_paths_from_stream(nul: bool) -> list[str]:
@@ -469,24 +708,52 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     gate_tests: dict[str, set[str]] = {}
+    workflow_text = ""
     wf_path = Path(args.workflow)
     if wf_path.is_file():
-        gate_tests = parse_workflow_gate_tests(wf_path.read_text(encoding="utf-8"))
-    elif not (args.force_all or args.main):
+        workflow_text = wf_path.read_text(encoding="utf-8")
+        gate_tests = parse_workflow_gate_tests(workflow_text)
+    elif not args.force_all:
         res = _all_true()
         for k in ALL_OUTPUT_KEYS:
             print(f"{k}={'true' if res[k] else 'false'}")
         return 0
 
-    if args.force_all or args.main:
-        res = _all_true()
+    if args.repo_root is not None:
+        repo_root = Path(args.repo_root)
+    elif wf_path.is_file() and wf_path.resolve().parent.parent.name == ".github":
+        repo_root = wf_path.resolve().parents[2]
     else:
-        if args.repo_root is not None:
-            repo_root = Path(args.repo_root)
-        elif wf_path.resolve().parent.parent.name == ".github":
-            repo_root = wf_path.resolve().parents[2]
+        repo_root = DEFAULT_REPO_ROOT
+
+    if args.force_all:
+        res = _all_true()
+    elif args.main:
+        has_main_env = bool(
+            (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"))
+            and os.environ.get("GITHUB_REPOSITORY")
+            and os.environ.get("GITHUB_RUN_ID")
+            and os.environ.get("GITHUB_RUN_NUMBER")
+            and os.environ.get("GITHUB_SHA")
+        )
+        if has_main_env and workflow_text:
+            try:
+                gate_deps = build_gate_import_map(gate_tests, repo_root)
+                if gate_deps is None:
+                    res = _all_true()
+                else:
+                    res = plan_main_incremental(
+                        gate_tests,
+                        workflow_text=workflow_text,
+                        gate_deps=gate_deps,
+                        repo_root=repo_root,
+                    )
+            except Exception as e:
+                print(f"pion-station main plan: unexpected error ({type(e).__name__}: {e}); failing open", file=sys.stderr, flush=True)
+                res = _all_true()
         else:
-            repo_root = DEFAULT_REPO_ROOT
+            res = _all_true()
+    else:
         paths = read_paths_from_stream(args.nul)
         gate_deps = build_gate_import_map(gate_tests, repo_root)
         if gate_deps is None:
