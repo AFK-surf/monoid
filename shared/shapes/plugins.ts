@@ -17,6 +17,11 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["formats", vec("String"), { doc: "The audio encodings it takes (`pcm_s16le`, `wav`, `ogg/opus`, …), as its manifest names them: 8 at most." }],
     ["maxDurationSec", "u32", { doc: "The longest recording it takes, in seconds." }],
   ], { doc: "What a speech-to-text provider (`contributes.provider` of kind `stt`) granted here says of the audio it takes." }),
+  PluginMainPage: struct([
+    ["id", "String", { doc: "The view's id (`contributes.views[]` of slot `main_page`)." }],
+    ["title", "String", { said: true, doc: "Its title as its manifest says it (64 bytes at most); empty where none fit." }],
+    ["icon", opt("String"), { doc: "Optional built-in rail icon name (`[a-z][a-z0-9-]{0,31}`)." }],
+  ], { doc: "A granted full-width main-pane view (`contributes.views[]` of slot `main_page`)." }),
   PluginRow: struct([
     ["id", "String", { doc: "The plugin's id (reverse-domain), what `plugin` and the `plugin.*` calls name it by." }],
     ["name", "String", { said: true, doc: "Its name as its manifest says it; empty where the manifest says none fit to show (64 bytes at most)." }],
@@ -25,6 +30,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["enabled", "bool", { doc: "Turned on for the workspace (`plugin.setEnabled`)." }],
     ["state", "String", { doc: "What it is on this station, as the station says it: ready | disabled | quarantined | needs_reapproval | invalid." }],
     ["views", vec("String"), { doc: "The ids of its sidebar applets (`contributes.views[]` of slot `sidebar_applet`), as its manifest names them: 2 at most. The app's rail shows each while the `plugins` experimental feature is on." }],
+    ["mainPages", opt(vec("PluginMainPage")), { doc: "Its full-width main-pane views (`contributes.views[]` of slot `main_page`), 2 at most. Omitted where none are granted." }],
     ["stt", opt("PluginStt"), { doc: "Its speech-to-text provider, where it was granted one (`plugin.stt.start` begins a session of it)." }],
   ], { doc: "A plugin of the `plugins` topic's page." }),
   PluginsView: struct([
@@ -58,6 +64,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["enabled", "bool"],
     ["state", "String"],
     ["views", vec("String"), { doc: "Its sidebar applets' ids, as the `plugins` topic's row says them." }],
+    ["mainPages", opt(vec("PluginMainPage")), { doc: "Its full-width main-pane views, as the `plugins` topic's row says them." }],
     ["stt", opt("PluginStt"), { doc: "Its speech-to-text provider, as the `plugins` topic's row says it." }],
     ["station", "String"],
     ["epoch", "i64", { client: "I54" }],

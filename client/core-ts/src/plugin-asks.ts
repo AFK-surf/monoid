@@ -138,7 +138,7 @@ export function grantsOk(caps: string): boolean {
 /// The extension points a manifest may contribute and what each names, as this core knows them (`plugin_proto`
 /// `manifest.pion`: `contributes`' keys, `VIEW_SLOTS`, `HOOK_EVENTS`, `PROVIDER_KINDS`).
 const POINTS = ["sched", "views", "tools", "connect", "hooks", "provider"];
-const VIEW_SLOTS = ["message_card", "sidebar_applet", "settings_panel"];
+const VIEW_SLOTS = ["message_card", "sidebar_applet", "settings_panel", "main_page"];
 const HOOK_EVENTS = ["chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered"];
 const PROVIDER_KINDS = ["credentials", "signal"];
 /// A manifest's keys, its capabilities' and what `workspaceRead` names, as this core knows them (`manifest.pion`).

@@ -415,15 +415,25 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // under its own kind)
     // (a place of the rail's whose page is one of those: that page as the settings open it, at the stack's root, made
     // under its own kind)
-    // (a plugin's sidebar applet: its plugin's page beside it, of the station its views are read of)
+    // (a plugin's view: full-width main_page in the main pane, or sidebar applet with its plugin's settings page beside it;
+    // dispatched reactively via `p.pick` so cold-start / late-arriving `plugins` topic never leaves a main_page stuck on Settings)
     sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_feature.get() => Option::None
     sfbase::Page::Place(name) if name.starts_with("plugin:") =>
     match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
-      (Some((id, _)), Some(w)) =>
-      match signals::untracked(fn() { sfbase::plugin_views_station(src, w.id) }) {
-        "" => Option::None
-        st => collections::opt_map(tape_made(src, .Setting(.Plugin(sfbase::plugin_route(st, id))), tips), fn(m) { ("place/" + m.0, m.1) })
-      }
+      (Some((id, view)), Some(w)) =>
+      made("place/plugin/" + w.id + "/" + id + "/" + view, fn(p, core, here, _stint, told, _acts) {
+        p.pick(at_once=true, fn() {
+          (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_views_station(src, w.id))
+        }, fn(slot, state) {
+          slot.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+          if state.0 {
+            plugin_main_node(slot, src, w.id, id, view)
+          } else if state.1 != "" {
+            context_node(slot)
+            sfpages::plugin_detail_node(slot, core, here, sfbase::plugin_route(state.1, id), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+          }
+        }, loc="src/sfdesk/tape_page.pion@stillfail")
+      })
       _ => Option::None
     }
     // (待处理: dual-pane main prompt when `inbox` is ON; legacy page when `inbox` is OFF)

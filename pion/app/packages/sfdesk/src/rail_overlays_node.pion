@@ -195,7 +195,7 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
           wide.editing.set(true)
         },
       }
-      items.push((Some(sf::menu_item_of(label, fn() { rail_go_told(src, w, i, fn(_, f) { f() }) }, icon=rail_icon(i))), Some(end)))
+      items.push((Some(sf::menu_item_of(label, fn() { rail_go_told(src, w, i, fn(_, f) { f() }) }, icon=rail_icon(src, i))), Some(end)))
     }
     items.push((Option::None, Option::None))
   }
@@ -264,7 +264,7 @@ fn rail_adder_node(v : view::View, src : sfbase::Source) -> Unit {
                 Some(w) => rail_keep(src, w.id, collections::arr_concat(rail_items(src, w.id), [place]))
                 Option::None => ()
               }
-            }, icon=fn() { rail_icon(place) }, end="plus", loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+            }, icon=fn() { rail_icon(src, place) }, end="plus", loc="src/sfdesk/rail_overlays_node.pion@stillfail")
           }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
         }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
