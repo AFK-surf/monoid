@@ -1372,6 +1372,40 @@ test("main-natives-linux.yml push paths cover every watched native input file", 
   );
 });
 
+// The Linux host jobs link shell-station alone: every other native part (runner, mesh, cli, launcher, archive-rs, the
+// client shell, the relay) is the suites' and is acquired and ensured from an inbox of its own beside the builds, as
+// station-host-e2e's are, and read only once that subshell ended (`at "natives ready"`).
+test("pion-station-main Linux host jobs ensure their non-link natives beside the builds, read only once ready", () => {
+  const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const jobs: Record<string, string[]> = {
+    "station-host": ["runner", "mesh", "cli", "launcher"],
+    "station-host-sessions": ["runner", "cli", "archive-rs"],
+    "station-host-upkeep": ["runner", "archive-rs"],
+    "station-host-engines": ["launcher", "mesh", "runner"],
+    "station-host-rows-parity": ["launcher", "mesh", "runner"],
+    "station-host-token": ["shell", "runner", "mesh", "launcher", "iroh-relay"],
+  };
+  for (const [job, parts] of Object.entries(jobs)) {
+    const start = mainPion.indexOf(`\n  ${job}:\n`);
+    assert.ok(start >= 0, `missing ${job} job`);
+    const rest = mainPion.slice(start + job.length + 5);
+    const body = rest.slice(0, /\n  [a-z0-9_-]+:\n/.exec(rest)?.index ?? rest.length);
+    const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\) & p_other=\$!/.exec(body);
+    assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
+    assert.deepEqual(other[2]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
+    assert.doesNotMatch(body, /cp -n "\$f" "\$STILLFAIL_NATIVE_INBOX\/"/, `${job}: no inbox merged before one ensure`);
+    assert.match(body, /\n\s+node scripts\/native\.ts ensure shell-station:linux-x64 > "\$RUNNER_TEMP\/natives-shell\.log" 2>&1 /, `${job}: shell-station alone before the build`);
+    const otherAt = other.index;
+    const readyAt = body.indexOf(`at "natives ready"`);
+    const firstBuild = body.search(/pionc build /);
+    assert.ok(otherAt >= 0 && firstBuild > otherAt && readyAt > firstBuild, `${job}: the build starts beside the natives, before they are waited for`);
+    for (const m of body.matchAll(/native\.ts (?:path|file) ([a-z-]+) linux-x64/g)) {
+      if (m[1] === "shell-station") continue;
+      assert.ok(m.index! > readyAt, `${job}: ${m[0]} is read only once the natives are ready`);
+    }
+  }
+});
+
 test("main-natives-linux.yml plan partitions every --linux and --mac part without drops or duplicates", () => {
   const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const scriptMatch = /      - id: plan\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  publish:/.exec(yml);

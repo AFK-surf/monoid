@@ -63,21 +63,57 @@ const stationPionFiles = inputsIn(tree(root), inputsOf("station-pion"));
 if (!stationPionFiles) throw new Error("plan-covers: could not list station-pion inputs from native.ts");
 for (const [f] of stationPionFiles) files.set(f, [...(files.get(f) ?? []), stationPionPart]);
 
-// Start at monoid_app and follow the local production package dependencies from their manifests.
+// Start at monoid_app (whose `path` dependencies reach tui_host) and follow the local production package dependencies
+// from their manifests: by `path`, and by `{ workspace = true }` through the enclosing workspace's
+// `[workspace.dependencies]` (as test/native-missing-plan.test.ts walks pion-tui.yml's), whose manifest a change to then
+// moves what the TUI is built from too.
 const tuiPart: Part = { name: "Monoid TUI", entries: [], keys: ["tui"] };
 const tuiPackages = new Set<string>();
+const tuiWorkspaceManifests = new Set<string>();
+// Each line without its comment: a `#` outside a string to the line's end.
+const uncommented = (text: string) =>
+  text.split("\n").map((line) => line.replace(/^((?:[^#"']|"[^"]*"|'[^']*')*)#.*$/, "$1")).join("\n");
+const tomlSection = (text: string, name: string) =>
+  text.split(new RegExp(`^\\[${name.replace(".", "\\.")}\\]\\s*$`, "m"))[1]?.split(/^\s*\[/m)[0] ?? "";
+const manifestOf = (dir: string) => uncommented(readFileSync(resolve(root, dir, "pion.toml"), "utf8"));
+const pathOf = (line: string) => /\bpath\s*=\s*(?:"([^"]+)"|'([^']+)')/.exec(line)?.slice(1).find(Boolean);
+function workspaceOf(dir: string): string | undefined {
+  for (let up = dirname(dir); up !== "." && up.startsWith("pion"); up = dirname(up)) {
+    let text: string;
+    try {
+      text = manifestOf(up);
+    } catch {
+      continue;
+    }
+    if (/^\[workspace\]\s*$/m.test(text)) return up;
+  }
+  return undefined;
+}
 function visitTuiPackage(dir: string) {
   if (tuiPackages.has(dir)) return;
   tuiPackages.add(dir);
-  const manifest = readFileSync(resolve(root, dir, "pion.toml"), "utf8");
-  const dependencies = manifest.split(/^\[dependencies\]\s*$/m)[1]?.split(/^\s*\[/m)[0] ?? "";
-  for (const [, path] of dependencies.matchAll(/\bpath\s*=\s*"([^"]+)"/g)) {
-    visitTuiPackage(relative(root, resolve(root, dir, path!)));
+  for (const line of tomlSection(manifestOf(dir), "dependencies").split("\n")) {
+    const path = pathOf(line);
+    if (path) {
+      visitTuiPackage(relative(root, resolve(root, dir, path)));
+      continue;
+    }
+    const inherited = /^\s*([\w-]+)\s*=.*\bworkspace\s*=\s*true/.exec(line)?.[1];
+    if (!inherited) continue;
+    const ws = workspaceOf(dir);
+    if (!ws) throw new Error(`plan-covers: ${dir}: ${inherited} inherits from a workspace, but none encloses it`);
+    tuiWorkspaceManifests.add(`${ws}/pion.toml`);
+    const entry = tomlSection(manifestOf(ws), "workspace.dependencies").split("\n")
+      .find((l) => new RegExp(`^\\s*${inherited}\\s*=`).test(l));
+    if (!entry) throw new Error(`plan-covers: ${ws}: no [workspace.dependencies] entry for ${inherited} (${dir})`);
+    const wsPath = pathOf(entry);
+    if (wsPath) visitTuiPackage(relative(root, resolve(root, ws, wsPath)));
   }
 }
 visitTuiPackage("pion/tui/packages/monoid_app");
+if (!tuiPackages.has("pion/tui/packages/tui_host")) throw new Error("plan-covers: monoid_app no longer reaches tui_host: start the walk there too");
 const tuiInputs = [
-  ...tuiPackages,
+  ...tuiPackages, ...tuiWorkspaceManifests,
   "pion/tui/scripts/build-monoid-tui.sh", "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED",
   "pion/station/scripts/ensure-pionc.sh", "pion/client-core/packages/core_abi/native/core_api.h", "pion/client-core/packages/core_runtime/native/apple_collate.h", "pion/app/native/electron_sealed.h",
   ...inputsOf("shell-station"), ...inputsOf("shell-apple-station"),
