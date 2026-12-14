@@ -201,11 +201,11 @@ test "comma-keyed: retry only unread keys and spending alongside changes during 
   let _ = keeper_take(x, false)
   let _ = moved_note(x.moved, us_json("{\"station\":\"a\",\"threads\":[4]}"))
   let _ = moved_note(x.moved, us_json("{\"station\":\"b\",\"threads\":[5]}"))
-  keeper_keep_unread(x, Some(["b"]))
+  keeper_keep_unread(x, Some(["b"]), false)
   debug_assert(x.moved["a"].threads.length() == 1 && x.moved["a"].threads.contains("4"), moved_json(x.moved))
   debug_assert(x.moved["b"].threads.length() == 4 && x.spent.length() == 1 && x.spent.contains("b"), moved_json(x.moved))
   let _ = keeper_take(x, false)
-  keeper_keep_unread(x, None)
+  keeper_keep_unread(x, None, false)
   debug_assert(x.moved.length() == 2 && x.spent.contains("b"), "failed build keeps all")
   x.db.close()
 }
@@ -259,11 +259,11 @@ test "comma-keyed: only a complete unread list narrows retries and an overflow d
   }
   debug_assert(keeper_unread_ids(x, 2, "[\"a\",\"a\"]") is None, "duplicates")
   let _ = moved_note(x.moved, us_json("{\"station\":\"a\",\"threads\":[65]}"))
-  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"a\"]"))
+  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"a\"]"), false)
   debug_assert(x.moved.length() == 1 && x.moved["a"].whole && x.moved["a"].threads.length() == 0, moved_json(x.moved))
   x.moved_all = true
   let _ = keeper_take(x, false)
-  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"b\"]"))
+  keeper_keep_unread(x, keeper_unread_ids(x, 1, "[\"b\"]"), false)
   debug_assert(!x.moved_all && x.moved["b"].whole, "whole retry only of the failed station")
   x.db.close()
 }
