@@ -58,6 +58,8 @@ the same.
   - Without advertising (still.fail's devices: they only look stations up), the interfaces are still joined.
   - A republish (same addresses and TXT) is not a new discovery: `Peer`'s equality includes when it was seen, so
     every mDNS packet reached the endpoint as new addresses (also reported upstream-side in rayfish/rayfish#161).
+  - (Cargo.toml) iroh without its default features: they turn on `tls-ring`, which linked ring into every app beside
+    the aws-lc-rs its users choose (`libs/mesh-transport`'s provider); each user names the iroh features it needs.
 
 
 

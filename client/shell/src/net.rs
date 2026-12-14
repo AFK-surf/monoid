@@ -1847,18 +1847,24 @@ impl Inner {
                 Ok(Answer::json(json!({ "id": id })))
             }
             // The phone's own adb (adb.rs): paired once, its session held, a station's session on it read and written as a
-            // socket is.
+            // socket is. Only a phone has an adbd of its own to lend: elsewhere in the apps adb.rs and libadb are not built.
+            #[cfg(not(any(target_os = "android", feature = "station")))]
+            "adb.pair" | "adb.hold" | "adb.state" | "adb.open" => Err("adb is only supported on Android".to_string()),
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.pair" => {
                 let port = a.get("port").and_then(Value::as_u64).ok_or("missing port")? as u16;
                 self.adb.pair(port, str_of(a, "code")?).await?;
                 Ok(Answer::json(json!({})))
             }
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.hold" => {
                 let port = a.get("port").and_then(Value::as_u64).ok_or("missing port")? as u16;
                 self.adb.hold(port).await?;
                 Ok(Answer::json(json!({})))
             }
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.state" => Ok(Answer::json(json!({ "port": self.adb.state().await }))),
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.open" => {
                 let (read, write) = tokio::io::split(self.adb.open().await?);
                 let id = self.keep(Handle::tcp(read, write));
