@@ -459,7 +459,7 @@ test "on the tape 关于 made once scrolled: what it holds goes under nothing of
   match tape_page_panel(t) {
     Some(p) => {
 
-      let foot = p.y + sf::wide_bar_h + sf::tape_bar_over()
+      let foot = p.y + sf::wide_bar_h() + sf::tape_bar_over()
       let under_bar = fn() {
         // (what of a glyph is seen (its left, top, right, foot) in the bar's lowest 10, where the bar's own words are not:
         // the page's, come under it)

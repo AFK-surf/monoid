@@ -484,7 +484,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
   parent.show(at_once=true, fn() { s.driving_now() || settings::flag(s.state_now(), "debug") }, fn(row) {
     sf::style_node(row, fn() { sim_bar_tools_group() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     row.shrink(.Is(0.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-    sf::bar_pill_group_node(row, height=36.0, pad=2.0, gap=2.0, fn(pill) {
+    sf::bar_pill_group_node(row, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, fn(pill) {
       pill.show(at_once=true, fn() { s.driving_now() }, fn(k) {
         k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
         k.each(at_once=true, fn() { device_combos(s, device_case_now(k, s, s.frame_size())) }, fn(c) { c.keys }, fn(slot, c) {
@@ -516,7 +516,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
     }, loc="src/sfpages/screen_debug.pion@stillfail")
     |> ignore
     row.show(at_once=true, fn() { s.driving_now() && settings::flag(s.state_now(), "poses") }, fn(slot) {
-      sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, fn(pill) {
+      sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, fn(pill) {
         debug_poses_node(pill, pg, icons=true, pill=true)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       |> ignore
@@ -574,7 +574,7 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
   debug_said_by(bar, pg)
   if !sf::soft_keyboard() {
     bar.show(at_once=true, fn() { s.driving_now() || settings::flag(s.state_now(), "debug") }, fn(slot) {
-      sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, fn(pill) {
+      sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, fn(pill) {
         pill.show(at_once=true, fn() { s.driving_now() }, fn(k) {
           k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
           k.each(at_once=true, fn() { device_combos(s, device_case_now(k, s, s.frame_size())) }, fn(c) { c.keys }, fn(sl, c) {

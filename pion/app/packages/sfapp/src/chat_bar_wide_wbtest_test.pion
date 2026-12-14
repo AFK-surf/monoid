@@ -1707,7 +1707,7 @@ fn wide_bar_edge(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
     if a[5] == 0.0 && a[55] < 0.0 &&
     y < 40.0 &&
     w >= 300.0 &&
-    h >= sf::wide_bar_h + 16.0 - 0.01 &&
+    h >= sf::wide_bar_h() + 16.0 - 0.01 &&
     h < 140.0 &&
     (found is Option::None || x > collections::opt_unwrap(found).0) {
       found = Some((x, y, w, h))
@@ -1870,7 +1870,7 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
         match wide_bar_edge(t) {
           Some((ex, ey, ew, eh)) => {
 
-            let bar_h = sf::wide_bar_h + (if sfdesk::wide.tape.get() { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
+            let bar_h = sf::wide_bar_h() + (if sfdesk::wide.tape.get() { sf::tape_bar_over() } else { sf::window_keys_bar_over_now() })
             if (eh - (bar_h + 16.0)).abs() >= 0.01 {
               panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1859: \{msg}: expected edge height \{dmath::format_double_shortest(bar_h + 16.0)}, got \{dmath::format_double_shortest(eh)}")
             }

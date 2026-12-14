@@ -208,7 +208,7 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       w
       .row(view::Live::Is(true), loc="src/sfpages/service_node.pion@stillfail")
       .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/sfpages/service_node.pion@stillfail")
-      .height(view::Live::By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfpages/service_node.pion@stillfail")
+      .height(view::Live::By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfpages/service_node.pion@stillfail")
       .shrink(view::Live::Is(0.0), loc="src/sfpages/service_node.pion@stillfail")
       .moves_window(view::Live::By(ui::window_inset_now))
       .padding(view::Live::By(fn() {

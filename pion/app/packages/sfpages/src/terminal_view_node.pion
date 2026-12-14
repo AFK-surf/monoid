@@ -480,7 +480,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     } else if in_tab {
       let strip = if may() && !types() && !ended() { terminal_strip_h } else { 0.0 }
       let bar_h = match bar_pads {
-        Some(pads) => sf::wide_bar_h + (pads.over)()
+        Some(pads) => sf::wide_bar_h() + (pads.over)()
         Option::None => terminal_tab_bar_h
       }
       bar_h + strip
@@ -1167,7 +1167,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           .gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/terminal_view_node.pion@stillfail")
-          .height(.By(fn() { Some(sf::wide_bar_h + (pads.over)()) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .height(.By(fn() { Some(sf::wide_bar_h() + (pads.over)()) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
           // Keep left inset balanced with the bar's normal icon margin without mirroring window_keys_room to the left.
           .padding(.By(fn() {
             let s = (pads.start)()

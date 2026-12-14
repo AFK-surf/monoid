@@ -58,7 +58,7 @@ fn pane_gate_node(g : view::View, src : sfbase::Source) -> Unit {
     p.show(fn() { ui::window_inset() }, fn(t) {
       t
       .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-      .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
       .presses(.Is(true))
       .moves_window(.Is(true))
       |> ignore
@@ -629,7 +629,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
               b.show(fn() { ui::window_inset() }, fn(t) {
                 t
                 .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-                .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+                .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
                 .presses(.Is(true))
                 .moves_window(.Is(true))
                 |> ignore
@@ -797,7 +797,7 @@ fn pane_made_host(p : view::View, src : sfbase::Source, k : Int) -> Unit {
   p.show(fn() { ui::window_inset() }, fn(t) {
     t
     .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-    .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+    .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
     .presses(.Is(true))
     .moves_window(.Is(true))
     |> ignore

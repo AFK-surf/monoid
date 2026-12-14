@@ -85,7 +85,7 @@ pub fn chat_bar_wide_node(v : view::View, src : sfbase::Source, page : () -> Opt
 /// it), toggling its Station 文件 beside it (new_files_set); nothing else of it, the page's ground under it, its empty
 /// part dragging the window where the window's buttons are the app's. Its tips in `tips`.
 fn new_bar_of(b : view::View, src : sfbase::Source, w : sfbase::Workspace, ends : ChatBarEnds, tips : sf::TipLayer) -> Unit {
-  let high = fn() { sf::wide_bar_h + (ends.over)() }
+  let high = fn() { sf::wide_bar_h() + (ends.over)() }
   let beside = fn() { new_files_open(src, w.id) }
   // (its 文件 handed the system's bars where they are the app's, as a chat's actions are (chat_page.mbt's
   // chat_bar_handed_node): as the page comes on top, as the bars come or the column grows short, as a station to look in
@@ -181,7 +181,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
   // holds the place, for its room at its end (`find_shown`), as each is made
   let back_in = signals::ref_new(false)
   let find_shown = signals::signal(signals::untracked(finding), same=fn(a, b) { a == b })
-  let high = fn() { sf::wide_bar_h + (ends.over)() }
+  let high = fn() { sf::wide_bar_h() + (ends.over)() }
   b.by_room(fn(held, room) {
     held
     .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -212,7 +212,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
         let th = ui::tree_theme()
         let (_, line) = th.text_size(.Title)
         let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
-        let title_below = sf::dmax(0.0, (sf::wide_bar_h - title_h) / 2.0)
+        let title_below = sf::dmax(0.0, (sf::wide_bar_h() - title_h) / 2.0)
         let below = if ui::window_keys_own_now() {
           sf::dmin(title_below, sf::window_keys_bar_below())
         } else {
@@ -240,7 +240,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
         .grow(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         .basis(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        .height(.Is(Some(sf::wide_bar_h - 1.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+        .height(.Is(Some(sf::wide_bar_h() - 1.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         .gap(.Is(16.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
@@ -267,10 +267,12 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
         }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
-      // (the trailing action pill is a visible 38pt liquid glass capsule, so keep >= 12pt right inset to stay symmetric with the 12pt left title inset)
+      // (the trailing action pill is a visible 38pt liquid glass capsule, so keep >= 12pt right inset to stay symmetric with the 12pt left title inset;
+      // in Comma's look its last group as far in from the window's side as from its top: sf::window_end_in)
+      let comma = sf::comma_look_now()
       bar_room_node(bar, fn() {
         let end_room = (ends.end)(beside(), find_shown.get())
-        if find_shown.get() {
+        if find_shown.get() || comma {
           end_room
         } else {
           sf::dmax(12.0, end_room)
@@ -416,7 +418,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
         sf::action_box_node(p, fn() { o.chat.title }, fn(_) { sfbase::open_page(.Chat(o.chat)) }, fn(b) {
           b
           .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .height(.Is(Some(sf::bar_key_side)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .height(.Is(Some(sf::bar_key_side())), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -465,7 +467,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
         }, fn(b) {
           b
           .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .height(.Is(Some(sf::bar_key_side)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .height(.Is(Some(sf::bar_key_side())), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -859,7 +861,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         Option::None => false
       }
     }, along_row=true, fn(b) {
-      sf::bar_pill_group_node(b, height=36.0, pad=2.0, gap=0.0, adaptive=true, fn(p) {
+      sf::bar_pill_group_node(b, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(p) {
         sf::icon_button_node(p, "archive", fn() { sf::t("web-pages.chat.archive") }, fn() {
           if signals::untracked(view) is Some(v) {
             archive_asked(src, signals::untracked(scope_), r, v, signals::untracked(chat))
@@ -879,7 +881,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         }
       }
       triage.show(at_once=true, fn() { qpos() is Some(_) }, fn(holder) {
-        sf::bar_pill_group_node(holder, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(p) {
+        sf::bar_pill_group_node(holder, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
           p.box(fn(cnt) {
             cnt
             .padding(.Is((8.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -951,7 +953,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     }
     // grouped action pill: main window [info, more], standalone [pin, more, window-dock]
     // (idle remote screens live in the Station peek card; active jobs, driven screen, and led subchats live in wide_composer_bar_node)
-    sf::bar_pill_group_node(slot, height=36.0, pad=2.0, gap=2.0, adaptive=true, fn(k) {
+    sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(k) {
       // The chat may arrive while another window is current. Its frame owns these buttons.
       if standalone is Some(wid) && wid > 0 && ui::window_level_supported() {
         sf::icon_button_node(k, "pin", fn() { sf::t(if sfbase::chat_window_floating() { "web-pages.chatWindow.unpin" } else { "web-pages.chatWindow.pin" }) }, fn() {
@@ -1027,7 +1029,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       }
     }
     slot.show(panel_closed_with_switch, along_row=true, fn(b) {
-      sf::bar_pill_group_node(b, height=36.0, pad=2.0, gap=0.0, adaptive=true, fn(p) {
+      sf::bar_pill_group_node(b, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(p) {
         let me : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
         let btn = sf::icon_button_node(p, "panel-open", fn() { sf::t("web-pages.chat.openPanel") }, fn() {
           match signals::untracked(view) {

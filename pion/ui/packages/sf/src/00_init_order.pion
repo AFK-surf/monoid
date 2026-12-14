@@ -37,6 +37,17 @@ pub let comma_surface_edge_w : Double = 0.5
 
 pub let comma_control_edge_w : Double = 1.0
 
+/// The Comma look's window bar (WindowBar): 42 high, its icon keys 28 (size-7).
+pub let comma_bar_h : Double = 42.0
+
+pub let comma_bar_key_side : Double = 28.0
+
+/// How far in a bar's group of keys holds them (bar_pill_group_node's `pad`), and the side a key in such a group takes
+/// where its group says it (bar_keys_lent: bar_pill_group_node's `keys`), not icon_button_side.
+pub let bar_group_pad : Double = 2.0
+
+let bar_keys_lent : view::Lent[Double] = view::Lent::new()
+
 // origin: accent_pick.mbt:295:1:31:31
 let hue_thumb_room : Double = glass::slider_thumb_w
 
@@ -7068,10 +7079,16 @@ pub let glass_chooser_h : ui::Len = .Fixed(30.0)
 pub let glass_chooser_station_most : ui::Len = .Fixed(128.0)
 
 // origin: tokens.mbt:2422:5:31:31
-pub let wide_bar_h : Double = 45.0
+// A page's bar in the wide frame: 45 high; in Comma's look its window bar's 42 (WindowBar: pt-sm, a 32 row, pb-xs).
+pub fn wide_bar_h() -> Double {
+  if comma_look_set.untracked() { comma_bar_h } else { 45.0 }
+}
 
 // origin: tokens.mbt:2426:5:33:33
-pub let bar_key_side : Double = 32.0
+// A bar's key's side: 32; in Comma's look its window bar's icon keys' 28 (ShellIconButton: size-7).
+pub fn bar_key_side() -> Double {
+  if comma_look_set.untracked() { comma_bar_key_side } else { 32.0 }
+}
 
 // origin: tokens.mbt:2446:5:32:32
 pub let tools_apart : Double = 6.0
@@ -8708,16 +8725,24 @@ pub let way_more : String = "…"
 pub let window_keys_band : Double = 54.0
 
 // origin: window_keys.mbt:19:5:42:42
-pub let window_keys_bar_extra : Double = 5.0
+// In Comma's look none: its window bar is one height on every platform, its keys on its row's line.
+pub fn window_keys_bar_extra() -> Double {
+  if comma_look_set.untracked() { 0.0 } else { 5.0 }
+}
 
 // origin: window_keys.mbt:45:5:35:35
-pub let window_keys_in : Double = 9.0
+// In Comma's look as far in as its bar's keys stand under its top (bar_keys_top), less the keys' room in their row.
+pub fn window_keys_in() -> Double {
+  if comma_look_set.untracked() { bar_keys_top() - window_keys_pill_pad } else { 9.0 }
+}
 
 // origin: window_keys.mbt:50:1:37:37
 let window_keys_pill_pad : Double = 2.0
 
 // origin: window_keys.mbt:54:1:35:35
-let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
+fn window_keys_pill_h() -> Double {
+  bar_key_side() + 2.0 * window_keys_pill_pad
+}
 
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0

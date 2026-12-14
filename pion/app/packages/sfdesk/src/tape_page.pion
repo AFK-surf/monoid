@@ -95,7 +95,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
       }), loc="src/sfdesk/tape_page.pion@stillfail")
       .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_page.pion@stillfail")
       .height(.By(fn() {
-        let h = sf::wide_bar_h + sf::tape_bar_over()
+        let h = sf::wide_bar_h() + sf::tape_bar_over()
         Some(if is_remote() { h - 1.0 } else { h })
       }), loc="src/sfdesk/tape_page.pion@stillfail")
       |> ignore
@@ -836,7 +836,7 @@ fn tape_chat_bar_ends() -> ChatBarEnds {
       }
     },
     end: fn(_, finding) {
-      let side = if finding { sfpages::find_field_h } else { sf::bar_key_side }
+      let side = if finding { sfpages::find_field_h } else { sf::bar_key_side() }
       let base_end = tape_bar_end_room(corners(), side=side)
       if !ui::window_keys_own_now() {
         return base_end
