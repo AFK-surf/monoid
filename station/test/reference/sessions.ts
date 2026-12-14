@@ -202,6 +202,7 @@ function threadJson(t: ThreadRow): Json {
   if (t.project !== undefined) v.project = t.project;
   if (t.projectLocked === true) v.projectLocked = true;
   if (t.tags !== undefined && t.tags.length > 0) v.tags = t.tags;
+  if (t.cloudEvicted === true) v.cloudEvicted = true;
   return v;
 }
 

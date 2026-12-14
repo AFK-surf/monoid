@@ -243,6 +243,9 @@ export type ThreadRow = {
   tags?: string[];
   /// True when at least one unresolved platform file exists in `deferred_files` for this thread.
   hasDeferred?: boolean;
+  /// True while its chat is let go to the cloud archive (`cloud_evicted_at`): a device leaves it there rather than read
+  /// it back in the background. Absent when on the disk.
+  cloudEvicted?: boolean;
 };
 
 /// The name a chat's agent gave it (Store::autoTitle).
@@ -457,7 +460,10 @@ export type StoreChange =
   /// `answered`: a person's message handed to a session in a platform's thread that settled the conversational card
   /// waiting there (store/card-kinds.ts; in a still.fail chat it is settled as it is written).
   /// `proposalResolved`: entry whose inline project proposal outcome was recorded in `proposal_outcomes`.
-  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow }
+  /// `quiet`: its chat let go to the cloud archive (store.ts `cloudEvict`): what it says is unchanged, so its devices are
+  /// not told to read it again (`chat-changed`, which pulled it straight back from the archive); the station's own
+  /// indexes still hear it.
+  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow; quiet?: boolean }
   /// Letters were kept in its own log of them (schema.ts LETTERS; contiguous, in order).
   | { type: "letters"; id: number; letters: EntryRow[] }
   /// It went, with every entry it had; `ws` as its session's.
@@ -789,6 +795,7 @@ export function toThread(r: Json): ThreadRow {
     ...(r.project_locked === 1 ? { projectLocked: true } : {}),
     ...(tags !== undefined ? { tags } : {}),
     ...(r.has_deferred === 1 ? { hasDeferred: true } : {}),
+    ...(r.cloud_evicted_at != null ? { cloudEvicted: true } : {}),
   };
 }
 

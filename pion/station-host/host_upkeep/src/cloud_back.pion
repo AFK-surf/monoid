@@ -183,9 +183,11 @@ fn cloud_home_ws(w : World, data : String) -> Option[String] {
   }
 }
 
-fn cloud_evicted_changes_json(threads : Array[Int64], sessions : Array[String]) -> String {
+/// store.ts `cloudEvict`'s changes: its chats `quiet`, said as they were, so devices are not told to read them again
+/// (`chat-changed`), which brought them straight back from the archive.
+pub fn cloud_evicted_changes_json(threads : Array[Int64], sessions : Array[String]) -> String {
   let rows : Array[base_codec::Json] = []
-  for tid in threads { rows.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(tid))])) }
+  for tid in threads { rows.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(tid)), ("quiet", base_codec::json_bool(true))])) }
   for k in sessions { rows.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(k))])) }
   base_codec::json_stringify(base_codec::json_arr(rows))
 }
