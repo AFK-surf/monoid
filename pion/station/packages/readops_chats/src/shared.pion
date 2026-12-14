@@ -1273,6 +1273,13 @@ pub fn shared_rows(
       }
     }
   }
+  // A member that left the birth thread or appears on another row still takes over when its anchor is deleted.
+  let sole_session = fn(key : String) -> Bool {
+    match all.get(key) {
+      Some(x) => !archived && !grouped_anchors.contains(key) && conv_of(x) == key
+      None => false
+    }
+  }
   let home_of = fn(t : Listed) -> Option[String] {
     match readops_core::field(t.thread, "home") {
       base_codec::Json::Str(h) => Some(h)
@@ -1944,9 +1951,8 @@ pub fn shared_rows(
       ("people", base_codec::json_arr(people)),
       ("ws", ws_val),
     ]
-    // Deleting one session leaves the other members in the chat. Check every member, even those not shown.
-    if !archived && home_of(t) == Some(key) && all.contains(key) && t.sessions.length() == 1 &&
-    readops_core::js_text(readops_core::field(t.sessions[0], "session")) == key {
+    let only_member = t.sessions.length() == 1 && readops_core::js_text(readops_core::field(t.sessions[0], "session")) == key
+    if only_member && home_of(t) == Some(key) && sole_session(key) {
       row.push(("ownsSession", base_codec::json_bool(true)))
     }
     let t_locked = match readops_core::field(t.thread, "project_locked") {
@@ -2384,7 +2390,7 @@ pub fn shared_rows(
     row.push(("mineOf", base_codec::json_arr(mine_of)))
     if archived {
       row.push(("archived", archived_of(ax)))
-    } else if ms.length() == 1 && ms[0] == anchor {
+    } else if ms.length() == 1 && ms[0] == anchor && sole_session(anchor) {
       row.push(("ownsSession", base_codec::json_bool(true)))
     }
     let mkeys : Array[String] = [anchor]

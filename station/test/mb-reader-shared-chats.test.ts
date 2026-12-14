@@ -367,7 +367,7 @@ test("only a live chat that owns exactly one session offers permanent deletion",
   const program = readersOf(data, binary);
   const reference = readersOf(data, null);
   try {
-    for (const key of ["single", "first", "second", "borrowed", "old", "solo", "group", "member"]) {
+    for (const key of ["single", "first", "second", "borrowed", "old", "solo", "group", "member", "home", "left", "external", "elsewhere"]) {
       store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 2, ws: "w", createdBy: "p@x" });
     }
     const chat = (key: string, members: string[], home: string | null) => {
@@ -383,12 +383,26 @@ test("only a live chat that owns exactly one session offers permanent deletion",
     store.db.prepare("UPDATE sessions SET archived_at = 3, archived_by = 'manual' WHERE key = 'old'").run();
     store.db.prepare("UPDATE threads SET hidden_at = 3 WHERE id = ?").run(archived);
     store.db.prepare("UPDATE sessions SET conv = 'group' WHERE key = 'member'").run();
+    // A former member of the birth thread keeps its conversation even though it never joined the home chat.
+    const birth = store.openThread("slack:T1", "C1", "1000.2", null, null).id;
+    store.joinThread(birth, "home", "team");
+    store.joinThread(birth, "left", "team");
+    store.leaveThread(birth, "left");
+    store.db.prepare("UPDATE sessions SET conv = 'home' WHERE key IN ('home', 'left')").run();
+    const home = chat("home", ["home"], "home");
+    // The second member has a chat of its own and does not appear on the external row.
+    store.db.prepare("UPDATE sessions SET conv = 'external' WHERE key IN ('external', 'elsewhere')").run();
+    const elsewhere = chat("elsewhere", ["elsewhere"], "elsewhere");
     for (const r of [program, reference]) {
       const { rows } = JSON.parse(await r.read("sharedOf", { sessions: null, threads: null }, "en"));
       const row = (thread: number) => rows.find((x: any) => x.thread === thread);
       assert.equal(row(single).ownsSession, true);
       assert.equal(row(multi).ownsSession, undefined);
       assert.equal(row(borrowed).ownsSession, undefined);
+      const external = rows.find((x: any) => x.session === "external");
+      assert.equal(row(home).agents.length, 1);
+      assert.equal(external.agents.length, 1);
+      assert.deepEqual([row(home).ownsSession, external.ownsSession, row(elsewhere).ownsSession], [undefined, undefined, undefined]);
       assert.equal(rows.find((x: any) => x.session === "solo").ownsSession, true);
       assert.equal(rows.find((x: any) => x.session === "group").ownsSession, undefined);
       const old = JSON.parse(await r.read("chats", { viewer: { email: "p@x", workspace: "w", home: true }, archived: true }, "en"));
