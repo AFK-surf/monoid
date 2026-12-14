@@ -262,7 +262,7 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
   }
   // (the grant as it is now, after the wait for that station's answer: archived, revoked or run out, not sent; its use
   // renews it, so that station is told the second it lasts to as kept here now, not as it was claimed)
-  let until = match self.door.used(w,remote) { Some(t) => t; None => return Err("this grant ran out or was taken back: ask again") }
+  let until = match self.door.used(w,remote,foreground=true) { Some(t) => t; None => return Err("this grant ran out or was taken back: ask again") }
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done : Channel[String] = Channel::new(1)
   let away = self.away.lock()
