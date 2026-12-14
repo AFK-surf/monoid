@@ -408,16 +408,12 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   v.pick(fn() { side_active_draft(r) }, at_once=true, fn(holder, draft) {
     let fresh = side_fresh_of(draft)
     holder.owns(fn() {
-      let can_discard = draft != base && !signals::untracked(fn() { fresh.starting.get() }) && side_btw_can_discard(src, draft)
       match collections::ordered_map_get_mapkey(side_send_armed, draft) {
         Some(s) => s.set(Option::None)
         Option::None => ()
       }
-      if can_discard {
-        let w = signals::untracked(fn() { sfbase::writing(src, draft) })
-        let cur = sfbase::refs_serialized(w.key, w.field)
-        let txt = if cur != "" { cur } else { signals::untracked(fn() { w.text.get() }) }
-        side_btw_release(src, base, draft, clear_draft=txt != "")
+      if draft != base && !signals::untracked(fn() { fresh.starting.get() }) && side_btw_can_discard(src, draft) {
+        side_btw_release(src, base, draft, clear_draft=false)
       }
     }) |> ignore
     holder
