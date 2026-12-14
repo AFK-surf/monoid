@@ -67,13 +67,14 @@ fn part_of(column : String, j : String) -> String {
     "      'profiled', json(CASE WHEN json_type(" + j + ", '$.profiles') = 'array' AND json_type(" + j + ", '$.profiles[0]') IS NOT NULL THEN 'true' ELSE 'false' END),\n" +
     "      'connectRuntimeChange', json(CASE json_type(" + j + ", '$.connectRuntimeChange') WHEN 'true' THEN 'true' ELSE 'false' END),\n" +
     "      'directory', json(CASE json_type(" + j + ", '$.connectDirectory') WHEN 'array' THEN " + j + " -> '$.connectDirectory' ELSE '[]' END),\n" +
+    "      'telegramPairings', json(CASE json_type(" + j + ", '$.telegramPairings') WHEN 'array' THEN " + j + " -> '$.telegramPairings' ELSE '[]' END),\n" +
     "      'platforms', json('[\"slack\"' ||\n" +
     "        CASE json_type(" + j + ", '$.feishuRegistrations') WHEN 'array' THEN ',\"feishu\"' ELSE '' END ||\n" +
     "        CASE WHEN json_type(" + j + ", '$.weixin') = 'true' OR json_type(" + j + ", '$.weixinRegistrations') = 'array' THEN ',\"weixin\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.telegram') WHEN 'true' THEN ',\"telegram\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.comma') WHEN 'true' THEN ',\"comma\"' ELSE '' END ||\n" +
     "        CASE json_type(" + j + ", '$.group') WHEN 'true' THEN ',\"group\"' ELSE '' END || ']'))\n" +
-    "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'platforms', json('[\"slack\"]')) END"
+    "    ELSE json_object('connects', json('[]'), 'slackApps', json('[]'), 'profiled', json('true'), 'connectRuntimeChange', json('false'), 'directory', json('[]'), 'telegramPairings', json('[]'), 'platforms', json('[\"slack\"]')) END"
     "settings" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
     "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"automaticDecisions\",\"archiving\"]') AS k\n" +

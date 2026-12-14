@@ -519,6 +519,13 @@ fn ClientCore::call_station_read(
         fk(effect::Exit::Succeeded(()))
         return
       }
+      // (an inline `overview` of the answer, `telegram.pair`'s: kept before the answer goes out, so a page open on what
+      // it changed is told at once, as the writes' `afterWrite` does)
+      (OpEffect::Overview, protocol::CoreEvent::Ok(_, value, _)) =>
+      match inline_overview_of(value) {
+        Some(ov) => self.keep_inline_overview(canon, ov)
+        None => ()
+      }
       _ => ()
     }
     if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {

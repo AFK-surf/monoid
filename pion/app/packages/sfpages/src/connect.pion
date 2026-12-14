@@ -211,7 +211,7 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
     "feishu" => cd_feishu_node(b, core, station, cv)
     "group" => cd_group_node(b, core, station, cv)
     "weixin" => cd_weixin_node(b, src, core, here, station, cv)
-    "telegram" => cd_telegram_node(b, core, station, cv)
+    "telegram" => cd_telegram_node(b, core, station, cv, fn() { settings::field(item(), "telegramPairing") }, fn() { settings::field(item(), "telegramPairingQr") }, fn() { settings::flag(item(), "offline") })
     "app" => slack_app_node(b, core, station, id, page_w, tips)
     _ => cd_sessions_node(b, core, station, item, tips)
   }
@@ -658,8 +658,9 @@ fn cd_weixin_node(b : view::View, src : sfbase::Source, core : settings::Core, h
 
 ///|
 /// A Telegram connect's bot, who is paired with it and its token, `cv` as it is now: the bot (pressed, opened in
-/// Telegram), each paired account (pressed, removed after asking), a new pairing code and the token changed.
-fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[codec::Json]) -> Unit {
+/// Telegram), each paired account (pressed, removed after asking), a new pairing code and the token changed. `pairing`
+/// and `qr`: the code its viewer holds and its link as a QR code, as the connect's page says them now.
+fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[codec::Json], pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], offline : () -> Bool) -> Unit {
   let tg = fn() { settings::field(cv(), "telegram") }
   let id = signals::untracked(fn() { settings::text(cv(), "id") })
   sf::section_node(b, fn() { sf::t("web-pages.connect.telegram.section") }, fn(sec) {
@@ -688,31 +689,90 @@ fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv 
           })
         }, note=fn() { settings::text(Some(u.get()), "by") }, value=fn() { sf::t("web-pages.connect.telegram.unbind") }, value_lit=true, chevron=false, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
-      sf::link_row_node(g, fn() { sf::t("web-pages.connect.telegram.pair") }, fn() { cd_telegram_pair(core, station, id, fn() { settings::items(tg(), "users") }) }, busy=fn() { settings::is_doing(core, ["telegram.pair"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail")
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.telegram.pair") }, fn() { cd_telegram_pair(core, station, id, fn() { settings::items(tg(), "users") }, pairing, qr, offline) }, busy=fn() { settings::is_doing(core, ["telegram.pair"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail")
     }, loc="src/sfpages/connect.pion@stillfail")
   }, loc="src/sfpages/connect.pion@stillfail")
 }
 
 ///|
-/// A new pairing code for a Telegram connect (`telegram.pair`), shown in a dialog as the station gives it (its link as a
-/// QR code, as the wizard's step shows it; `users` those paired with the connect now); New code in the footer, beside
-/// Done, asks for another, which takes the place of the one shown (once its time is gone it is not drawn, and this is
-/// the way on).
-fn cd_telegram_pair(core : settings::Core, station : String, id : String, users : () -> Array[codec::Json]) -> Unit {
-  let ask = fn(shown : (codec::Json) -> Unit) {
+/// A new pairing code for a Telegram connect (`telegram.pair`), shown in a dialog as the connect's page says it now
+/// (`pairing`, its link as the QR code `qr`, as the wizard's step shows it; `users` those paired with the connect now):
+/// what the station tells the page, so a code made anew, let go of or used on another device changes the dialog as it
+/// does there. The call's answer opens the dialog (or says why not) and is drawn only till the page shows its code. New code
+/// in the footer, beside Done, asks for another, which takes the place of the one shown (once its time is gone it is not
+/// drawn, and this is the way on; one is never asked for unasked).
+fn cd_telegram_pair(core : settings::Core, station : String, id : String, users : () -> Array[codec::Json], pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], offline : () -> Bool) -> Unit {
+  // (the answer's code, drawn from the dialog's first frame until the page has caught up with it: the core says the
+  // answer before it tells the page what it changed, so the page may still be blank or on the code before; `open_ids`
+  // who was paired as it came; once the page shows that code, or someone paired, the page alone is drawn)
+  let fallback : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let caught_up : signals::Signal[Bool] = signals::signal(true)
+  let open_ids : signals::Signal[Array[String]] = signals::signal([])
+  // (the code the page held when the answer was asked for: a code other than it, and not the answer's, is one the station
+  // made since, on another device, which the page shows from then on)
+  let prior_code : signals::Signal[String] = signals::signal("")
+  // (the last code the page held, drawn while its station is away: no code there is not a code let go of)
+  let held : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let held_qr : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let live_code = fn() -> String { signals::untracked(fn() { settings::text(pairing(), "code") }) }
+  let ask = fn(opened : () -> Unit) {
+    let before = live_code()
     (core.call)("telegram.pair", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), fn(r) {
       match r {
-        Ok(pairing) => shown(pairing)
+        Ok(answer) => {
+          let want = settings::text(Some(answer), "code")
+          let live = live_code()
+          // (the page already shows it, or a later one: nothing is waited for)
+          let here = live != "" && (live == want || live != before)
+          prior_code.set(before)
+          open_ids.set(telegram_user_ids(signals::untracked(users)))
+          fallback.set(if here { Option::None } else { Some(answer) })
+          caught_up.set(here)
+          opened()
+        }
         Err(e) => (core.say)(settings::error_text(e))
       }
     })
   }
-  ask(fn(first) {
-    let pairing : signals::Signal[codec::Json] = signals::signal(first)
+  // (the page not caught up with the answer's code: the answer's is the latest code known, so it is drawn, never the
+  // older code the page held, also while the station is away)
+  let shown = fn() -> Option[codec::Json] {
+    if !caught_up.get() { fallback.get() } else if offline() { held.get() } else { pairing() }
+  }
+  let shown_qr = fn() -> Option[codec::Json] {
+    if !caught_up.get() { settings::field(fallback.get(), "qr") } else if offline() { held_qr.get() } else { qr() }
+  }
+  ask(fn() {
     open_dialog_nodes(sf::t("web-pages.connect.telegram.pair"), fn(v, _) {
-      telegram_pairing_node(v, core, fn() { Some(pairing.get()) }, fn() { settings::field(Some(pairing.get()), "qr") }, users)
+      v.reacts(at_start=true, fn() { settings::text(pairing(), "code") + "|" + telegram_user_ids(users()).join(",") + "|" + (if offline() { "away" } else { "here" }) }, fn(_) {
+        let live = live_code()
+        let away = signals::untracked(offline)
+        if live != "" {
+          if !away {
+            held.set(signals::untracked(pairing))
+            held_qr.set(signals::untracked(qr))
+          }
+        } else if !away && signals::untracked(fn() { caught_up.get() }) {
+          // (a code let go of is not one to bring back as the station goes away)
+          held.set(Option::None)
+          held_qr.set(Option::None)
+        }
+        if !signals::untracked(fn() { caught_up.get() }) {
+          let want = signals::untracked(fn() { settings::text(fallback.get(), "code") })
+          let ids = signals::untracked(fn() { telegram_user_ids(users()) })
+          let prior = signals::untracked(fn() { prior_code.get() })
+          // (a page that held a code when the answer came and holds none now, its station there, says it let go of: the
+          // answer's code too, which is not waited for; a page that held none is still waiting for it)
+          let let_go = live == "" && !away && prior != ""
+          if (live != "" && (live == want || live != prior)) || ids != signals::untracked(fn() { open_ids.get() }) || let_go {
+            caught_up.set(true)
+            fallback.set(Option::None)
+          }
+        }
+      })
+      telegram_pairing_node(v, core, shown, shown_qr, users, lost=true)
     }, fn(v, shut) {
-      sf::button_node(v, fn() { sf::t("web-pages.connect.telegram.newCode") }, fn() { ask(fn(next) { pairing.set(next) }) }, tone=.Ghost, icon="refresh", busy=fn() { settings::is_doing(core, ["telegram.pair"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail") |> ignore
+      sf::button_node(v, fn() { sf::t("web-pages.connect.telegram.newCode") }, fn() { ask(fn() { }) }, tone=.Ghost, icon="refresh", busy=fn() { settings::is_doing(core, ["telegram.pair"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail") |> ignore
       sf::button_node(v, fn() { sf::t("common.done") }, shut, tone=.Primary, loc="src/sfpages/connect.pion@stillfail") |> ignore
     })
   })
