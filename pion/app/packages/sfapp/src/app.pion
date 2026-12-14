@@ -1074,7 +1074,11 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   root.transitions_only() |> ignore
   // over another app (a share sheet over the app it came from: share.mbt): nothing but the sheet, an old view of its
   // own; the app's state's nodes let go meanwhile, made again as it opens
-  root.pick(fn() { sfbase::share_over.get() }, fn(o, over) {
+  // (made again as Comma's look is turned on or off: what is made reads the look once as it is made (sf's
+  // comma_look_now, look_corner, kept styles), so a page made in one look would keep it; the look kept from the last
+  // run is told before the first frame (cached_comma_look), so a run begun in it makes nothing twice)
+  root.pick(fn() { (if sfbase::share_over.get() { 1 } else { 0 }) + (if sf::comma_look() { 2 } else { 0 }) }, fn(o, which) {
+    let over = which % 2 == 1
     o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
     if over {
       over_tree(o, src)

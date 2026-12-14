@@ -55,6 +55,17 @@ pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_ne
 // origin: app_frame.mbt:101:1:38:57
 let told_theme_pref : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
+// Comma's look as the host kept it from the last run (comma_look_from_host), what the app is drawn in before the
+// prefs come; the host told it as the prefs change it (on_comma_look_pref), once each change (told_comma_look).
+// monoid-process-global: one look for the process, as the theme kept for the window's ground is
+pub let cached_comma_look : signals::Ref[Bool] = signals::ref_new(false)
+
+// monoid-process-global: the host's setter, one for the process
+pub let on_comma_look_pref : signals::Ref[Option[(Bool) -> Unit]] = signals::ref_new(Option::None)
+
+// monoid-process-global: what the host was last told, one for the process
+let told_comma_look : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+
 // origin: app_frame.mbt:106:5:42:54
 pub let cached_workspace : signals::Ref[String] = signals::ref_new("")
 

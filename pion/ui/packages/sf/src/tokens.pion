@@ -1518,6 +1518,14 @@ pub fn look_corner(own : Double) -> Double {
 }
 
 ///|
+/// The corner of what stands `inset` in from a surface round by `outer` (its own corner, still.fail's), concentric
+/// with that surface as it is drawn in the look the app is drawn in as it is made: paint::concentric of the surface's
+/// look_corner, so a row on a card of Comma's 12 stands 6 round 6 in, not on its own step of the scale.
+pub fn look_concentric(outer : Double, inset : Double) -> Double {
+  paint::concentric(look_corner(outer), inset)
+}
+
+///|
 /// Comma's palette, light or dark: its own accent and grounds, whatever colour theme is chosen.
 fn comma_palette(dark : Bool) -> Palette {
   if dark { comma_dark_palette } else { comma_light_palette }

@@ -54,8 +54,23 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     cmd_quote_told.v = cq
     cmd_quote_feature.set(cq)
   }
-  // (Comma's look: sf's own signal, the same told twice nothing)
-  sf::set_comma_look(settings::feature_from(prefs, "commaLook"))
+  // (Comma's look: sf's own signal, the same told twice nothing. Before the prefs come, the look the host kept from
+  // the last run (cached_comma_look), so what is made before them is made in it; as they say it, kept by the host for
+  // the next run)
+  match prefs {
+    Some(_) => {
+      let on = settings::feature_from(prefs, "commaLook")
+      sf::set_comma_look(on)
+      cached_comma_look.v = on
+      if told_comma_look.v != Some(on) {
+        told_comma_look.v = Some(on)
+        if on_comma_look_pref.v is Some(tell) {
+          tell(on)
+        }
+      }
+    }
+    Option::None => sf::set_comma_look(cached_comma_look.v)
+  }
   let pl = settings::feature_from(prefs, "plugins")
   if pl != plugins_told.v {
     plugins_told.v = pl
@@ -737,6 +752,9 @@ fn app_frame_reset() -> Unit {
   cached_theme_pref.v = "system"
   on_theme_pref.v = Option::None
   told_theme_pref.v = Option::None
+  cached_comma_look.v = false
+  on_comma_look_pref.v = Option::None
+  told_comma_look.v = Option::None
   cached_workspace.v = ""
   on_workspace_pref.v = Option::None
   told_workspace_pref.v = Option::None

@@ -2,7 +2,8 @@ package dev.mbui;
 
 /** Host preferences, pending failures and bar timing for the Pion app. */
 final class Reports {
-    private static final String PREFS = "stillfail_ui", WORKSPACE_KEY = "last_workspace", LIST_QUERY_KEY = "last_list_query";
+    private static final String PREFS = "stillfail_ui", WORKSPACE_KEY = "last_workspace", LIST_QUERY_KEY = "last_list_query",
+        COMMA_LOOK_KEY = "comma_look";
     private static boolean workspaceEnvPinned, listQueryEnvPinned;
 
     private Reports() {}
@@ -118,6 +119,15 @@ final class Reports {
                 String p = Host.cachedThemePref(app);
                 return "light".equals(p) ? 1 : "dark".equals(p) ? 2 : 0;
             }
+            // Comma's look as the prefs last said it (n 1 on, 0 off), kept so the next run's first frame is made in it
+            case "set_comma_look": {
+                android.content.SharedPreferences prefs = app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE);
+                if (prefs.getBoolean(COMMA_LOOK_KEY, false) != (n != 0)) prefs.edit().putBoolean(COMMA_LOOK_KEY, n != 0).apply();
+                return 1;
+            }
+            // Comma's look kept: 1 on, 0 off or none kept
+            case "comma_look":
+                return app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(COMMA_LOOK_KEY, false) ? 1 : 0;
             // the workspace last in view, kept for frame-0 cold-start pre-subscription (Reports.saveLastWorkspace)
             case "set_last_workspace":
                 saveLastWorkspace(app, a);
