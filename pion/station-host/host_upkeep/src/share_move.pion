@@ -152,6 +152,7 @@ fn Sharing::borrow(self : Sharing, w : Option[World], req : host_mesh::PeerReque
     _ => ()
   }
   let before = match self.state.borrowed.get(id) { Some(h) => Some(base_codec::json_stringify(base_codec::json_obj(h))); None => None }
+  let was_host = match self.state.borrowed.get(id) { Some(h) => jstr(base_codec::json_obj(h),"host"); None => "" }
   let had : Array[(String,base_codec::Json)] = match self.state.borrowed.get(id) { Some(h) => h; None => [("version",base_codec::json_int(-1)),("hash",base_codec::json_str(""))] }
   base_codec::json_obj_set(had,"kind",base_codec::json_str("profile"))
   base_codec::json_obj_set(had,"name",base_codec::json_str(match jget(jget(request,"profile"),"name") { Str(n) => n; _ => id }))
@@ -161,8 +162,8 @@ fn Sharing::borrow(self : Sharing, w : Option[World], req : host_mesh::PeerReque
   if jtrue(request,"allowAuto") { base_codec::json_obj_set(had,"allowAuto",base_codec::json_bool(true)) } else { remove_key(had,"allowAuto") }
   base_codec::json_obj_set(had,"stale",base_codec::json_bool(true))
   self.state.borrowed.set(id,had)
-  // (an answer asked of its host before is not placed over it)
-  self.bump(id)
+  // (an answer asked of its host before is not placed over it; a lend asked of it stands while it stays the host)
+  if was_host == req.peer { self.refresh(id) } else { self.bump(id) }
   self.place(w,id,req.peer,request)
   if jtrue(base_codec::json_obj(had),"stale") {
     // (not placed: what was had of it put back as it was, or none)

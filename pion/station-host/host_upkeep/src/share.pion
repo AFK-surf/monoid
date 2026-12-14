@@ -188,6 +188,7 @@ struct Sharing {
   // Copies asked of their host once this run and found as they are.
   checked : Map[String,Bool]
   // Each copy's generation, raised whenever its host says something of it: an answer asked before is not placed.
+  // A lend's is `lending.gens`, raised only where a login lent before may no longer be used.
   gens : Map[String,Int]
   lending : Lending
   agy : AgyRenewer
@@ -711,7 +712,12 @@ fn Sharing::ask_in(self : Sharing, w : Option[World], id : String) -> Option[Str
   None
 }
 
-fn Sharing::bump(self : Sharing, id : String) -> Unit { self.gens.set(id,self.gens.get(id).unwrap_or(0) + 1) }
+// Copy `id` changed so that neither a fetch nor a lend asked before stands (`refresh`: only a fetch's answer).
+fn Sharing::bump(self : Sharing, id : String) -> Unit { self.refresh(id); self.bump_lend(id) }
+
+// Its host told of copy `id` again as it is (a version, a lease for one more workspace): a fetch asked before is
+// not placed, a lend asked of that same host still stands.
+fn Sharing::refresh(self : Sharing, id : String) -> Unit { self.gens.set(id,self.gens.get(id).unwrap_or(0) + 1) }
 
 fn gone_request(id : String) -> base_codec::Json {
   base_codec::json_obj([("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(id)),("gone",base_codec::json_bool(true))])

@@ -256,7 +256,8 @@ fn Sharing::heard_from_pool_change(
   let pname = jstr(host, "name")
   if pname != "" { base_codec::json_obj_set(made, "poolName", base_codec::json_str(pname)) } else { remove_key(made, "poolName") }
   self.state.borrowed.set(id, made)
-  self.bump(id)
+  // (a lease told again or for one more workspace: a lend asked of its host before still stands)
+  self.refresh(id)
   let gen = self.gens.get(id).unwrap_or(0)
   match self.state.save(w, self.data) {
     Err(e) => {
