@@ -545,6 +545,42 @@ static void test_process_utils(void) {
     sth_free(info);
 }
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define STH_TEST_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define STH_TEST_SANITIZED 1
+#endif
+#endif
+#ifndef STH_TEST_SANITIZED
+#define STH_TEST_SANITIZED 0
+#endif
+
+// glibc's counts where the running C library has `mallinfo2` (a live block is counted in use), all 0 elsewhere.
+static void test_malloc_stats(void) {
+    char *held = (char *)malloc(1 << 20);
+    assert(held != NULL);
+    memset(held, 1, 1 << 20);
+    int64_t arena = -1, used = -1, freed = -1, mmapped = -1;
+    int32_t ok = sth_malloc_stats(&arena, &used, &freed, &mmapped);
+#if defined(__linux__) && defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+    // (built and run against one glibc that has it: the weak symbol is bound)
+    assert(ok == 1);
+    assert(arena >= 0 && used >= 0 && freed >= 0 && mmapped >= 0);
+#if !STH_TEST_SANITIZED
+    // (the 1 MiB block is in use, in an arena or mmap'd as the threshold stands; under ASan or TSan `malloc` is the
+    // sanitizer's, never glibc's arenas, so glibc counts none of it)
+    assert(arena > 0 && used > 0 && used + mmapped >= (1 << 20));
+#endif
+#else
+    if (ok == 0) {
+        assert(arena == 0 && used == 0 && freed == 0 && mmapped == 0);
+    }
+#endif
+    assert(sth_malloc_stats(NULL, NULL, NULL, NULL) == ok);
+    free(held);
+}
+
 static void test_read_file_slice(void) {
     char path[256];
     snprintf(path, sizeof(path), "/tmp/sth_slice_test_%d.bin", (int)sth_pid());
@@ -724,6 +760,7 @@ int main(void) {
     test_process_utils();
     sth_disable_thp();
     sth_malloc_trim();
+    test_malloc_stats();
     test_read_file_slice();
     test_sha256_hex();
     printf("host_shim_test: ALL PASSED\n");

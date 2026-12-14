@@ -79,7 +79,8 @@ void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) 
 
 int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
     (void)resetFlg;
-    *cur = op == 8 ? db->cache_misses : 0;
+    // (what it holds: its page cache, a schema of 2 KiB, no statements' worth counting)
+    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? 2048 : 0;
     *hiwtr = 0;
     return 0;
 }
@@ -726,7 +727,63 @@ static void test_release_memory(void) {
     REQUIRE(stq_db_release_memory(-1) == 21);
 }
 
+static void *sum_db_memory(void *arg) {
+    int64_t most = 0;
+    for (int i = 0; i < 2000; i++) {
+        int64_t n = stq_db_memory_used();
+        most = n > most ? n : most;
+    }
+    *(int64_t *)arg = most;
+    return NULL;
+}
+
+// What each connection holds, read by its holder thread on open, on a statement run (the first and every 64th) and
+// at once on a release, summed by any thread with no lock; a closed one counts nothing.
+static void test_db_memory(void) {
+    int64_t before = stq_db_memory_used();
+    int64_t db = stq_open("dbmem.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(stq_db_memory_used() == before + 2048);
+    mock_fill_cache(conn, 16);
+    // (not read till a statement runs)
+    REQUIRE(stq_db_memory_used() == before + 2048);
+    REQUIRE(stq_exec(db, "CREATE TABLE t(a)") == 0);
+    int64_t filled = before + 2048 + 16 * 4096;
+    REQUIRE(stq_db_memory_used() == filled);
+    REQUIRE(stq_db_memory_highwater(0) >= filled);
+    // (statements run whole read it again every 64th: 63 more leave it, the 64th reads the cache grown)
+    mock_fill_cache(conn, 16);
+    int32_t rc = 0;
+    int64_t st = stq_prepare(db, "SELECT a FROM t", -1, &rc);
+    REQUIRE(st > 0 && rc == 0);
+    pthread_t reader;
+    int64_t seen = 0;
+    REQUIRE(pthread_create(&reader, NULL, sum_db_memory, &seen) == 0);
+    for (int i = 0; i < 63; i++) {
+        REQUIRE(stq_step(st) == 101);
+        REQUIRE(stq_reset(st) == 0);
+    }
+    REQUIRE(stq_db_memory_used() == filled);
+    REQUIRE(stq_step(st) == 101);
+    int64_t grown = filled + 16 * 4096;
+    REQUIRE(stq_db_memory_used() == grown);
+    REQUIRE(pthread_join(reader, NULL) == 0);
+    REQUIRE(seen >= filled && seen <= grown);
+    REQUIRE(stq_finalize(st) == 0);
+    // (a release shown at once; the most stays till reset)
+    REQUIRE(stq_db_release_memory(db) == 0);
+    REQUIRE(stq_db_memory_used() == before + 2048);
+    REQUIRE(stq_db_memory_highwater(1) >= grown);
+    REQUIRE(stq_db_memory_highwater(0) == before + 2048);
+    REQUIRE(stq_close(db) == 0);
+    REQUIRE(stq_db_memory_used() == before);
+    // (the allocator's own count kept where it answers)
+    REQUIRE(stq_memory_used() > 0);
+}
+
 int main(void) {
+    test_db_memory();
     test_release_memory();
     test_budgets();
     test_stop_word();
