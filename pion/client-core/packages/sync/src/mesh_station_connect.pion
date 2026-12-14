@@ -160,84 +160,112 @@ fn MeshStationTransport::dial_pending_k(
           done(effect::Exit::Interrupted)
           return
         }
-        // Capture `cred_epoch` BEFORE fetching each credential; `admitted_cred_epoch` advances
-        // ONLY AFTER `Link::admitted_k` confirms real station admission (never on cred fetch!).
-        let presented_epoch_box : Array[Int64] = [0L]
-        m.link_k(
-          self.config.peer_id,
-          self.cred_source(m, presented_epoch_box),
-          fn(lex : effect::Exit[mesh::Link]) -> Unit {
-            match lex {
-              effect::Exit::Interrupted => done(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => {
-                if !p.cancelled && !self.closed {
-                  self.record_failed_admission(e)
-                }
-                done(effect::Exit::Failed(e))
-              }
-              effect::Exit::Succeeded(link) => {
-                if self.closed {
-                  link.close(reason="closed")
-                  done(closed())
-                  return
-                }
-                // (put out meanwhile: the mesh's link left as it is, for the next to ask)
-                if p.cancelled {
-                  done(effect::Exit::Interrupted)
-                  return
-                }
-                link.admitted_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-                  match aex {
-                    effect::Exit::Interrupted => {
-                      link.close(reason=if self.closed { "closed" } else { "interrupted" })
-                      done(effect::Exit::Interrupted)
-                    }
-                    effect::Exit::Failed(e) => {
-                      if !p.cancelled && !self.closed {
-                        self.record_failed_admission(e)
-                      }
-                      link.close(reason="admission_refused")
-                      done(effect::Exit::Failed(e))
-                    }
-                    effect::Exit::Succeeded(ans) => {
-                      if self.closed {
-                        link.close(reason="closed")
-                        done(closed())
-                        return
-                      }
-                      if p.cancelled {
-                        done(effect::Exit::Interrupted)
-                        return
-                      }
-                      self.note_admitted(link, ans, presented_epoch_box[0])
-                      done(effect::Exit::Succeeded(link))
-                    }
-                  }
-                })
-              }
-            }
-          },
-          link_scope=self.config.link_scope,
-          asker=asker,
-          traceparent=fn() -> Option[String] {
-            if traceparent == "" { return None }
-            Some(match trace_fence { Some(current) => current(traceparent); None => traceparent })
-          },
-          theirs=self.theirs,
-          off=self.off,
-          said=said,
-        )
+        self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, true, done)
       }
     }
   })
 }
 
+/// One dial of `p` on mesh `m`: its link and the station's admission. A refusal of the credential this device kept
+/// (`credential_refused`, not presented fresh) is dialled once more where `allow_fresh_retry`, in the same fiber, the
+/// mesh then asking its source for a fresh one (`Mesh::link_k`: a link refused for no named reason); only the last
+/// refusal is noted, as every asker of the dial is told it: a credential kept from before it was revoked is put right
+/// by the dial itself, never left for an asker that may not come.
+fn MeshStationTransport::dial_attempt_k(
+  self : MeshStationTransport,
+  m : mesh::Mesh,
+  p : PendingConnect,
+  traceparent : String,
+  trace_fence : Option[(String) -> String],
+  said : Array[(String, String)],
+  asker : String,
+  allow_fresh_retry : Bool,
+  done : (effect::Exit[mesh::Link]) -> Unit,
+) -> Unit {
+  let closed = fn() -> effect::Exit[mesh::Link] { effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")) }
+  // Capture `cred_epoch` BEFORE fetching each credential; `admitted_cred_epoch` advances
+  // ONLY AFTER `Link::admitted_k` confirms real station admission (never on cred fetch!).
+  let presented_epoch_box : Array[Int64] = [0L]
+  // (whether this dial asked its source for a fresh credential: one refused so is never dialled again)
+  let presented_fresh_box : Array[Bool] = [false]
+  m.link_k(
+    self.config.peer_id,
+    self.cred_source(m, presented_epoch_box, presented_fresh_box),
+    fn(lex : effect::Exit[mesh::Link]) -> Unit {
+      match lex {
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => {
+          if !p.cancelled && !self.closed {
+            self.record_failed_admission(e)
+          }
+          done(effect::Exit::Failed(e))
+        }
+        effect::Exit::Succeeded(link) => {
+          if self.closed {
+            link.close(reason="closed")
+            done(closed())
+            return
+          }
+          // (put out meanwhile: the mesh's link left as it is, for the next to ask)
+          if p.cancelled {
+            done(effect::Exit::Interrupted)
+            return
+          }
+          link.admitted_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+            match aex {
+              effect::Exit::Interrupted => {
+                link.close(reason=if self.closed { "closed" } else { "interrupted" })
+                done(effect::Exit::Interrupted)
+              }
+              effect::Exit::Failed(e) => {
+                link.close(reason="admission_refused")
+                if allow_fresh_retry && !presented_fresh_box[0] && !p.cancelled && !self.closed &&
+                mesh::code_of(e) == "credential_refused" {
+                  self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, false, done)
+                  return
+                }
+                if !p.cancelled && !self.closed {
+                  self.record_failed_admission(e)
+                }
+                done(effect::Exit::Failed(e))
+              }
+              effect::Exit::Succeeded(ans) => {
+                if self.closed {
+                  link.close(reason="closed")
+                  done(closed())
+                  return
+                }
+                if p.cancelled {
+                  done(effect::Exit::Interrupted)
+                  return
+                }
+                self.note_admitted(link, ans, presented_epoch_box[0])
+                done(effect::Exit::Succeeded(link))
+              }
+            }
+          })
+        }
+      }
+    },
+    link_scope=self.config.link_scope,
+    asker=asker,
+    traceparent=fn() -> Option[String] {
+      if traceparent == "" { return None }
+      Some(match trace_fence { Some(current) => current(traceparent); None => traceparent })
+    },
+    theirs=self.theirs,
+    off=self.off,
+    said=said,
+  )
+}
+
 /// What a dial presents for this device on mesh `m`: the member credential and the lock it carries, the credential
-/// epoch captured before each is fetched (`presented`).
+/// epoch captured before each is fetched (`presented`), and whether a fresh one was asked for (`presented_fresh`).
 fn MeshStationTransport::cred_source(
   self : MeshStationTransport,
   m : mesh::Mesh,
   presented : Array[Int64],
+  presented_fresh : Array[Bool],
 ) -> (String, Bool, (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
   let ws = self.config.workspace
   let dev_kind = self.config.device_kind
@@ -247,6 +275,9 @@ fn MeshStationTransport::cred_source(
   let get_cred = self.config.get_credential_k
   fn(device_id : String, fresh : Bool, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
     let captured_ep = self.current_cred_epoch()
+    if fresh {
+      presented_fresh[0] = true
+    }
     get_cred(device_id, fresh, endpoint_claim(m, ws, device_id), fn(cex : effect::Exit[String]) -> Unit {
       match cex {
         effect::Exit::Interrupted => ck(effect::Exit::Interrupted)

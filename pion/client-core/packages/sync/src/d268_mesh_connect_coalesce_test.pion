@@ -2,7 +2,8 @@
 // `link`): askers that come while a dial is under way join it and are told its one outcome at once, never queued behind
 // it to dial again one after another; one asker stopping leaves the dial to the rest, the last stopping puts it out, and
 // a link let go of or a transport closed tells them at once. A request whose link is replaced and whose next link cannot
-// be had (`mesh_station_hedge.pion` `head_race_k`) ends with that failure, never dialled for a second time.
+// be had (`mesh_station_hedge.pion` `head_race_k`) ends with that failure, never dialled for a second time. A dial refused
+// for a revoked kept credential is dialled once more on a fresh one, its askers told only how that ends.
 
 import "base_codec"
 import "effect"
@@ -314,5 +315,186 @@ test "d268 T5: a request whose link is replaced and whose next link is refused f
   match out {
     Some(effect::Exit::Failed(e)) => mc_must(effect_error_text(e).starts_with("lock_unconfirmed:"), "ended with the lock's refusal: " + mesh::said(e))
     _ => panic("d268 coalesce: the request failed")
+  }
+}
+
+/// A credential the device kept from before it was revoked: what the station answers a hello with it (`stale`), and
+/// with the one asked of the cloud afresh (`renewed`).
+struct McCred {
+  fresh_calls : Array[Bool]
+  epoch : Array[Int64]
+}
+
+/// A transport to `LF_B` whose station refuses the kept credential (`{"error":"credential revoked"}`) and answers
+/// `renewed` once a fresh one is asked for; its credential epoch moved past the kept one's as the kept one is read.
+fn mc_cred_fixture(held : Bool, renewed : String) -> (LfNet, MeshStationTransport, McProbe, McCred) {
+  let net = lf_net()
+  if held {
+    net.hold_ops.push("iroh.connect")
+  }
+  net.admits.set(LF_B, "{\"error\":\"credential revoked\"}")
+  let probe = McProbe::{ admissions: [], epochs: [] }
+  let cred = McCred::{ fresh_calls: [], epoch: [7L] }
+  let cfg = MeshStationConfig::new(LF_WS, LF_B, [], fn(_id : String, fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+    cred.fresh_calls.push(fresh)
+    if fresh {
+      net.admits.set(LF_B, renewed)
+      k(effect::Exit::Succeeded("member-renewed"))
+    } else {
+      cred.epoch[0] = 8L
+      k(effect::Exit::Succeeded("member-kept"))
+    }
+  }, link_scope=LF_WS, get_cred_epoch=Some(fn() -> Int64 { cred.epoch[0] }), on_admission=Some(fn(adm : MeshAdmission) -> Unit {
+    probe.admissions.push(adm)
+  }), on_admitted_epoch=Some(fn(ep : Int64) -> Unit { probe.epochs.push(ep) }))
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  (net, ctrl, probe, cred)
+}
+
+fn mc_fresh_said(cred : McCred) -> String {
+  let mut s = "["
+  for i in 0..<cred.fresh_calls.length() {
+    s = s + (if i > 0 { "," } else { "" }) + cred.fresh_calls[i].to_string()
+  }
+  s + "]"
+}
+
+fn mc_refused_code(c : McCall) -> String {
+  match c.out {
+    Some(effect::Exit::Failed(e)) => mesh::code_of(e)
+    _ => ""
+  }
+}
+
+test "d268 T6: two askers of one dial refused for a revoked kept credential are linked on one fresh credential, dialled once more" {
+  let (net, ctrl, probe, cred) = mc_cred_fixture(true, "{\"ok\":true}")
+  let (c0, _) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let (c1, _) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let first = net.count("iroh.connect")
+  mc_must(first >= 1, "the first dial under way")
+  mc_release(net)
+  net.settle(ms=1000)
+  let said = mc_said(c0) + " " + mc_said(c1) + " fresh=" + mc_fresh_said(cred)
+  mc_must(cred.fresh_calls == [false, true], "kept, then fresh once: " + said)
+  mc_must(net.count("iroh.connect") == first * 2, "dialled once more: " + net.count("iroh.connect").to_string() + "; " + said)
+  mc_must(mc_uid(c0) > 0 && mc_uid(c1) == mc_uid(c0), "both on the fresh credential's link: " + said)
+  mc_must(c1.at == c0.at, "told together: " + said)
+  mc_must(probe.admissions.length() == 1 && probe.admissions[0].error_code.is_none(), "only the last answer noted: " + probe.admissions.length().to_string())
+  mc_must(probe.epochs == [8L] && ctrl.admitted_cred_epoch() == 8L, "admitted under the newest epoch: " + ctrl.admitted_cred_epoch().to_string())
+  match ctrl.link() {
+    Some(l) => mc_must(l.uid == mc_uid(c0), "its link held")
+    None => panic("d268 coalesce: its link held")
+  }
+}
+
+test "d268 T6: a fresh credential the station refuses for the lock ends the dial with that refusal, told once" {
+  let (net, ctrl, probe, cred) = mc_cred_fixture(true, "{\"ok\":false,\"code\":\"lock_unconfirmed\",\"error\":\"not on lock\"}")
+  let (c0, _) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let (c1, _) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  mc_release(net)
+  net.settle(ms=1000)
+  let said = mc_said(c0) + " " + mc_said(c1) + " fresh=" + mc_fresh_said(cred)
+  mc_must(cred.fresh_calls == [false, true], "kept, then fresh once: " + said)
+  for c in [c0, c1] {
+    match c.out {
+      Some(effect::Exit::Failed(e)) => mc_must(effect_error_text(e).contains("lock_unconfirmed"), "refused for the lock: " + said)
+      _ => panic("d268 coalesce: each asker refused for the lock: " + said)
+    }
+  }
+  mc_must(c1.at == c0.at, "told together: " + said)
+  mc_must(probe.admissions.length() == 1, "the last refusal noted once: " + probe.admissions.length().to_string())
+}
+
+test "d268 T7: a fresh credential refused too ends after two dials, and the next ask dials fresh once" {
+  let (net, ctrl, probe, cred) = mc_cred_fixture(true, "{\"error\":\"credential revoked\"}")
+  let (c0, _) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let (c1, _) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let first = net.count("iroh.connect")
+  mc_release(net)
+  net.settle(ms=1000)
+  let said = mc_said(c0) + " " + mc_said(c1) + " fresh=" + mc_fresh_said(cred)
+  mc_must(cred.fresh_calls == [false, true], "kept, then fresh once, never more: " + said)
+  mc_must(net.count("iroh.connect") == first * 2, "two dials: " + net.count("iroh.connect").to_string() + "; " + said)
+  mc_must(mc_refused_code(c0) == "credential_refused" && mc_refused_code(c1) == "credential_refused", "both told the refusal: " + said)
+  mc_must(probe.admissions.length() == 1, "the refusal noted once: " + probe.admissions.length().to_string())
+  cred.fresh_calls.clear()
+  let before = net.count("iroh.connect")
+  let (c2, _) = mc_call(net, ctrl)
+  net.settle(ms=1000)
+  let said2 = mc_said(c2) + " fresh=" + mc_fresh_said(cred)
+  mc_must(cred.fresh_calls == [true], "the next ask fresh at once, dialled once: " + said2)
+  mc_must(net.count("iroh.connect") == before + first, "one dial: " + said2)
+  mc_must(mc_refused_code(c2) == "credential_refused", "told the refusal: " + said2)
+  mc_must(probe.admissions.length() == 2, "its refusal noted once: " + probe.admissions.length().to_string())
+}
+
+test "d268 T8: a refusal for the lock or an upgrade is never dialled again on a fresh credential" {
+  let answers = [
+    "{\"ok\":false,\"code\":\"lock_unconfirmed\",\"error\":\"not on lock\"}",
+    "{\"ok\":false,\"code\":\"client_upgrade_required\",\"error\":\"upgrade\"}",
+  ]
+  for answer in answers {
+    let (net, ctrl, probe, cred) = mc_cred_fixture(false, "{\"ok\":true}")
+    net.admits.set(LF_B, answer)
+    let (c0, _) = mc_call(net, ctrl)
+    net.settle(ms=1000)
+    let said = mc_said(c0) + " fresh=" + mc_fresh_said(cred) + " for " + answer
+    mc_must(cred.fresh_calls == [false], "dialled once on the kept credential: " + said)
+    mc_must(mc_failed(c0), "refused: " + said)
+    mc_must(mc_refused_code(c0) != "credential_refused", "named, not the credential: " + said)
+    mc_must(probe.admissions.length() == 1, "noted once: " + probe.admissions.length().to_string())
+  }
+}
+
+/// A dial refused for its kept credential, its second dial held under way.
+fn mc_retry_held() -> (LfNet, MeshStationTransport, McProbe, McCred, McCall, effect::Fiber[Unit], McCall, effect::Fiber[Unit], Int) {
+  let (net, ctrl, probe, cred) = mc_cred_fixture(true, "{\"ok\":true}")
+  let (c0, f0) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let (c1, f1) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let first = net.count("iroh.connect")
+  mc_release(net)
+  net.hold_ops.push("iroh.connect")
+  net.settle(ms=500)
+  let said = mc_said(c0) + " " + mc_said(c1) + " fresh=" + mc_fresh_said(cred)
+  mc_must(net.count("iroh.connect") == first * 2, "its second dial under way: " + net.count("iroh.connect").to_string() + "; " + said)
+  mc_must(c0.out.is_none() && c1.out.is_none(), "both still waiting: " + said)
+  mc_must(probe.admissions.length() == 0, "the refusal of the kept credential never noted: " + probe.admissions.length().to_string())
+  (net, ctrl, probe, cred, c0, f0, c1, f1, first)
+}
+
+test "d268 T9: every asker stopping while the fresh dial is under way puts it out, nothing noted" {
+  let (net, ctrl, probe, _, c0, f0, c1, f1, _) = mc_retry_held()
+  f0.interrupt()
+  f1.interrupt()
+  net.settle(ms=20)
+  mc_must(mc_interrupted(c0) && mc_interrupted(c1), "both told: " + mc_said(c0) + " " + mc_said(c1))
+  mc_release(net)
+  net.settle(ms=500)
+  mc_must(ctrl.link().is_none(), "no link kept")
+  mc_must(probe.admissions.length() == 0 && probe.epochs.length() == 0, "nothing noted: " + probe.admissions.length().to_string())
+}
+
+test "d268 T9: a link let go of or a transport closed while the fresh dial is under way tells its askers, nothing noted" {
+  for closing in [false, true] {
+    let (net, ctrl, probe, _, c0, _, c1, _, _) = mc_retry_held()
+    if closing {
+      let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+    } else {
+      ctrl.drop_link(reason="admission_stale")
+    }
+    net.settle(ms=20)
+    mc_must(mc_failed(c0) && mc_failed(c1), "both told: " + mc_said(c0) + " " + mc_said(c1))
+    mc_release(net)
+    net.settle(ms=500)
+    mc_must(ctrl.link().is_none(), "the late dial's link never held")
+    mc_must(probe.admissions.length() == 0 && probe.epochs.length() == 0, "nothing noted: " + probe.admissions.length().to_string())
   }
 }
