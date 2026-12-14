@@ -1074,7 +1074,8 @@ export class ReferenceUsageCounter {
       }
       return undefined;
     };
-    const claudeRoots = await distinct(ways("claude"));
+    // Claude Code's directories are looked for only when a session of its is read.
+    const claudeRoots = sessions.some((s) => s.runtime === "claude") ? await distinct(ways("claude")) : [];
     const seenFiles = new Set<string>();
     // A chat may have left a runtime while its final turn was still writing. Count each earlier segment with the
     // runtime that wrote it, even when the session now runs on another one.
@@ -1256,7 +1257,8 @@ export class ReferenceUsageCounter {
         if (kept !== undefined) this.#files!.set(name, { ...kept, speed: savedSpeed });
       }
     }
-    if (archived && !replaced && size === before.offset) return 0;
+    // Nothing new since it was read (put away or not): not opened again.
+    if (!replaced && size === before.offset) return 0;
     // A session created after the counter began can have its first call timestamped just before that boundary when
     // the runtime's clock is behind. Use the same clock-skew allowance already used to attribute calls to a session.
     const firstNewAt = session.createdAt >= since ? Math.min(since, session.createdAt - SKEW_MS) : since;
