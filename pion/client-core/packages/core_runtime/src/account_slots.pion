@@ -201,7 +201,7 @@ fn slot_of(sess : RuntimeSession, sub : String) -> Option[RuntimeSession] {
 /// Whether more than one account is (or is to be) running here: what is asked goes to its owner's slot.
 fn slots_multi(sess : RuntimeSession) -> Bool {
   let dev = slot_dev(sess)
-  dev.slots.others.length() > 0 || dev.slots.deferred.length() > 0 || dev.slots.opening.length() > 0
+  dev.slots.others.length() > 0 || dev.slots.deferred.length() > 0 || dev.slots.opening.length() > 0 || dev.slots.failed.length() > 0
 }
 
 /// The core holding account `sub`'s own reads (its pending `/v1/me`, its sign-in's): its slot's, else the primary's.
@@ -218,7 +218,7 @@ fn slots_settled(sess : RuntimeSession) -> Bool {
   let dev = slot_dev(sess)
   for a in dev.accounts {
     match slot_of(dev, a.sub) {
-      Some(s) => if !s.core.membership.cloud_me_loaded { return false }
+      Some(s) => if !s.core.membership.has_loaded_cloud_me() && s.core.membership.cloud_beta != Some((a.sub, false)) { return false }
       // (one whose slot could not be mounted this run answers nothing: never waited for)
       None => if !dev.slots.failed.contains(a.sub) { return false }
     }
@@ -278,7 +278,6 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     stopped: false,
     live_sync_enabled: false,
     desired_live_sync: dev.desired_live_sync,
-    reconcile_requeue_pending: false,
     startup_sync_pending: false,
     choice_hydrating: false,
     startup_sync_fiber: None,

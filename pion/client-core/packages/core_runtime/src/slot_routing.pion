@@ -539,6 +539,13 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
     for s in others {
       runtime_wake(s, wake, device=false)
     }
+    if (wake.suspects_connections() || wake.checks_connections()) && dev.slots.failed.length() > 0 {
+      for sub in dev.slots.failed.keys() {
+        if account_info_of(dev, sub).is_some() {
+          open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+        }
+      }
+    }
     let _ = drain_and_emit(dev)
     return
   }
@@ -547,6 +554,13 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
       match s.cloud {
         Some(cs) => cs.trigger_me_reconcile()
         None => ()
+      }
+    }
+    if dev.slots.failed.length() > 0 {
+      for sub in dev.slots.failed.keys() {
+        if account_info_of(dev, sub).is_some() {
+          open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+        }
       }
     }
     return
@@ -1100,16 +1114,27 @@ fn merge_workspaces(dev : RuntimeSession, own : base_codec::Json) -> base_codec:
     }
     let base = match entry {
       Some(e) => e
-      // (not running yet, or its core signed out of it: as signed in with nothing read this run)
-      None => base_codec::json_obj([
-        ("account", match entry_of(base_codec::json_arr(primary_entries), a.sub) {
-          Some(e) => base_codec::json_get(e, "account").unwrap_or(account_view_json(a))
-          None => account_view_json(a)
-        }),
-        ("workspaces", base_codec::json_arr([])),
-        ("invitations", base_codec::json_arr([])),
-        ("loaded", base_codec::json_bool(false)),
-      ])
+      // (not running yet, or its core signed out of it: as signed in with nothing read this run;
+      // if its slot failed to mount, attach an explicit error so UI does not stall `answered=false`)
+      None => {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("account", match entry_of(base_codec::json_arr(primary_entries), a.sub) {
+            Some(e) => base_codec::json_get(e, "account").unwrap_or(account_view_json(a))
+            None => account_view_json(a)
+          }),
+          ("workspaces", base_codec::json_arr([])),
+          ("invitations", base_codec::json_arr([])),
+          ("loaded", base_codec::json_bool(false)),
+        ]
+        if dev.slots.failed.contains(a.sub) {
+          let err = sync::host_failure(sess_lang(dev), "account database unavailable", what="account_slot")
+          fields.push(("error", base_codec::json_obj([
+            ("code", base_codec::json_str("slot_failed")),
+            ("message", base_codec::json_str(err.message)),
+          ])))
+        }
+        base_codec::json_obj(fields)
+      }
     }
     let owned : Array[base_codec::Json] = []
     let ids = owners.keys()

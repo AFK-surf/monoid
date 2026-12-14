@@ -359,7 +359,7 @@ pub fn build_merged_effective_me_json(
     }
     _ => ()
   }
-  // Preserve any surviving workspace that had a newer detail commit (`!should_apply_me_workspace`)
+  // Preserve any surviving workspace that had a newer detail/write commit (`!should_apply_me_workspace`)
   // and was therefore NOT dropped even though it was absent from the older `/v1/me`.
   for i in 0..<ws_row_order.length() {
     let wid = ws_row_order[i]

@@ -144,7 +144,7 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
       sess.sh.wake_requests(wake.request_wake())
     }
     match sess.cloud {
-      Some(cs) => cs.note_wake(wake.suspects_connections())
+      Some(cs) => cs.note_wake(wake.suspects_connections(), checks=checks)
       None => ()
     }
     if counts {
