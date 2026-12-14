@@ -995,6 +995,13 @@ test "wide and small: 14 done and none at work lead with the latest 3, 展开其
         t.click(.Button, label="展开其余 11 个")
         t.run_for(ui::move_most_ms)
         if !(faults() == []) { panic("assert_eq failed at opener_wbtest.mbt:837: \{at} open") }
+        // Expanding in place must keep the latest 3 rows at the top of the viewport instead of jumping down to 收起其余.
+        let d_open = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+        let seen_open = collections::arr_map(collections::arr_filter(t
+          .words(), fn(w) { w.5 > 0.5 && w.1 >= d_open.0 && w.1 <= d_open.0 + d_open.2 && w.2 >= d_open.1 && w.2 + w.4 <= d_open.1 + d_open.3 + 0.5 }), fn(w) { w.0 })
+        for title in done_many_first {
+          if !(seen_open.contains(title)) { panic("assertion failed: \{at}: \{title} must remain visible right after 展开其余: \{seen_open.join("|")}") }
+        }
         // (all 14 then, the press under the last: scrolled to)
         scroll(t)
         if !(t.query(.Button, label="收尾回归与变更日志核对") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:840: \{at}: the 14th shown once open") }
@@ -1002,6 +1009,18 @@ test "wide and small: 14 done and none at work lead with the latest 3, 展开其
           Some(less) => {
 
             if !(less.expanded == Some(true)) { panic("assert_eq failed at opener_wbtest.mbt:842: " + at) }
+            // After scrolling to the bottom, no stale press_room gap should remain below the last row (已归档).
+            let d_bot = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+            let foot_top = match t.query(.Button, label="在侧栏查看") {
+              Some(fb) => fb.rect.1
+              Option::None => d_bot.1 + d_bot.3
+            }
+            let last_btn = match t.query(.Button, label="已归档") {
+              Some(ab) => ab.rect
+              Option::None => less.rect
+            }
+            let gap_under = foot_top - (last_btn.1 + last_btn.3)
+            if !(gap_under <= 64.0) { panic("assertion failed: \{at}: stale empty space under bottom row: gap=\{dmath::format_double_shortest(gap_under)} last_bottom=\{dmath::format_double_shortest(last_btn.1 + last_btn.3)} foot_top=\{dmath::format_double_shortest(foot_top)}") }
             if !(faults() == []) { panic("assert_eq failed at opener_wbtest.mbt:843: \{at} scrolled") }
             t.click(.Button, label="收起其余 11 个")
             t.run_for(ui::move_most_ms)
