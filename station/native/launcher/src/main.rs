@@ -18,6 +18,7 @@ mod diagnose;
 #[cfg(unix)]
 mod front;
 mod lifecycle;
+mod line_buffer;
 mod log;
 mod ports;
 /// The entrances Windows' launcher keeps for Node (built and tested everywhere; run where Node cannot be handed sockets).
