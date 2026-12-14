@@ -99,6 +99,8 @@ test "older cloud unavailable memberships shows explicit unavailable notice inst
   if !(faults_st.is_empty()) { panic("assertion failed at stations_overview_wbtest.mbt:128: " + faults_st.join(" | ")) }
 
   let t_ov = setting_tester(.StationsOverview, 390.0, platform=2, mode="settings-stations", over=over)
+  // (the shared block stands under the workload's charts and the board: down the page, as the station page's above)
+  scrolled_to(t_ov, 390.0, msg)
   if !(t_ov.find(msg) is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:131: expected true") }
   if !(t_ov.find("Owner:") is Option::None) { panic("assertion failed at stations_overview_wbtest.mbt:132: expected true") }
   let faults_ov = t_ov.audit()
