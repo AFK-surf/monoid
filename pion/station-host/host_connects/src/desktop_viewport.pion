@@ -96,8 +96,10 @@ fn DesktopViewport::update_windows(self : DesktopViewport, doc : base_codec::Jso
     for row in rows {
       if visible.length() == 60 { break }
       if let Some(id) = screen_window_id(row,"id") {
-        visible.push(base_codec::json_obj([("id",base_codec::json_int64(id)),input_word("app",screen_window_words(tab_string(row,"app"))),
-          input_word("title",screen_window_words(tab_string(row,"title")))]))
+        let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_int64(id)),input_word("app",screen_window_words(tab_string(row,"app"))),
+          input_word("title",screen_window_words(tab_string(row,"title")))]
+        if let Some(display) = screen_window_id(row,"displayId") { fields.push(("displayId",base_codec::json_int64(display))) }
+        visible.push(base_codec::json_obj(fields))
       }
     }
     self.windows = Some(visible)

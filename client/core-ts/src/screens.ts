@@ -253,7 +253,9 @@ function windowsSaid(v: unknown[]): J[] {
   for (const w of v) {
     if (out.length >= 60) break;
     if (!isObject(w) || typeof w.id !== "number" || !Number.isInteger(w.id) || w.id <= 0) continue;
-    out.push({ id: w.id, app: typeof w.app === "string" ? w.app.slice(0, 200) : "", title: typeof w.title === "string" ? w.title.slice(0, 200) : "" });
+    const row: J = { id: w.id, app: typeof w.app === "string" ? w.app.slice(0, 200) : "", title: typeof w.title === "string" ? w.title.slice(0, 200) : "" };
+    if (typeof w.displayId === "number" && Number.isInteger(w.displayId) && w.displayId > 0 && w.displayId < 2 ** 32) row.displayId = w.displayId;
+    out.push(row);
   }
   return out;
 }

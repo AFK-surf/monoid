@@ -246,6 +246,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["id", "u32", { doc: "The system's id of it (a CGWindowID)." }],
     ["app", "String", { doc: "Its app's name." }],
     ["title", "String", { doc: "Its title, empty where it has none." }],
+    ["displayId", opt("u32"), { doc: "The display that contains most of this window, when the station reports it." }],
   ], { doc: "One of a desktop's windows, which a view may show alone (`ScreenViewState.window`)." }),
   ScreenPanel: struct([
     ["width", "f64", { doc: "As wide as its mask, whose height says which panel a picture is of." }],

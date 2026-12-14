@@ -1462,13 +1462,21 @@ test "driving a browser page follows a child OAuth popup and returns when the po
 }
 
 ///|
-test "a desktop's windows as its tabs: the whole screen and each window; pressed, that window shown alone, looking or driving" {
+fn open_desktop_picker(r : ScreenRig, label : String) -> Unit {
+  r.tap_label(label)
+  r.t.run_for(sf::later_ms)
+  to_sheet_rest(r.t)
+}
+
+test "a desktop without display ids keeps the whole screen and each window in one picker" {
   let windows : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("访达")), ("title", codec::Json::String("下载"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("Google Chrome")), ("title", codec::Json::String("发布清单"))]))])
-  // with keyboard and mouse: in the bar's middle
+  // A wide desktop keeps the windows out of the bar.
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop")
   r.state("live", control=false, more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
+  if r.labelled("Google Chrome – 发布清单") is Some(_) { panic("window in toolbar") }
+  open_desktop_picker(r, tr("web-pages.screen.windows"))
   if !(r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1572: expected true") }
   if !(r.labelled("Google Chrome – 发布清单") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1573: expected true") }
   if !(r.t.audit() == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:1574") }
@@ -1477,20 +1485,23 @@ test "a desktop's windows as its tabs: the whole screen and each window; pressed
   let picks = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "window" })
   if !(picks.length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:1578") }
   if !(settings::number(Some(picks[0]), "id") == 214.0) { panic("assert_eq failed at screen_panel_wbtest.mbt:1579") }
-  // shown alone: its tab pressed; the whole screen again
+  to_sheet_rest(r.t)
+  // Show the whole screen again.
   r.state("live", control=false, more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows), ("window", codec::Json::Number(214.0, Option::None))]; collections::ordered_map_from_array(pairs) }))
+  open_desktop_picker(r, tr("web-pages.screen.windows"))
   r.tap_label(tr("web-pages.screen.wholeScreen"))
   r.t.draw()
   let again = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "window" })
   if !(again.length() == 2) { panic("assert_eq failed at screen_panel_wbtest.mbt:1585") }
   if !(settings::field(Some(again[1]), "id") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1586: expected true") }
   screen_done(r.t)
-  // upright: folded into the button counting them
+  // The same picker on a phone.
   let p = screen_rig(screen="desktop")
   p.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("windows", windows)]; collections::ordered_map_from_array(pairs) }))
   p.config()
   p.frame(1000.0)
-  if !(p.labelled(tr("web-pages.screen.windows") + " 3") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1593: expected true") }
+  open_desktop_picker(p, tr("web-pages.screen.windows"))
+  if p.labelled("Google Chrome – 发布清单") is Option::None { panic("window missing on phone") }
   if !(p.t.audit() == []) { panic("assert_eq failed at screen_panel_wbtest.mbt:1594") }
   screen_done(p.t)
 }
@@ -1797,7 +1808,7 @@ test "a browser's address bar written in (as ⌘L and a new tab give it the keys
   if !(browser_field_key_rig(ui::key_of_char('['), ui::mod_shift_key) == ("browser:u_gh", true)) { panic("⇧[ alone: the field's") }
 }
 
-test "desktop display tabs work without windows or control and follow the station selection" {
+test "the desktop picker shows whole displays even without windows or control" {
   let displays = codec::Json::Array(collections::arr_map([1.0, 2.0], fn(id) {
     codec::Json::Object(collections::ordered_map_from_array([
       ("id", codec::Json::Number(id, Option::None)),
@@ -1814,14 +1825,39 @@ test "desktop display tabs work without windows or control and follow the statio
   r.config()
   r.frame(1000.0)
   if r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_) { panic("whole screen is ambiguous") }
-  r.tap_label("External")
+  open_desktop_picker(r, tr("web-pages.screen.section") + " · " + tr("web-pages.screen.windows"))
+  let whole = collections::arr_filter(r.t.semantics(), fn(x) { !x.hidden && x.label == tr("web-pages.screen.wholeScreen") })
+  if whole.length() != 2 { panic("missing display") }
+  if r.t.audit() != [] { panic("inaccessible desktop picker") }
+  let (x, y, w, h) = whole[1].rect
+  r.t.tap(x + w / 2.0, y + h / 2.0)
   r.t.draw()
   let picks = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "display" })
   if picks.length() != 1 || settings::number(Some(picks[0]), "id") != 2.0 { panic("wrong display") }
   say(2.0)
   r.t.draw()
-  let tabs = view_tabs(r.sess()).0
-  if tabs.length() != 2 || tabs[0].current || !tabs[1].current { panic("wrong selected tab") }
-  if r.t.audit() != [] { panic("inaccessible display tabs") }
+  let tabs = desktop_groups(r.sess().state)
+  if tabs.length() != 2 || tabs[0].current || !tabs[1].current { panic("wrong display selection") }
+  if r.t.audit() != [] { panic("inaccessible display picker") }
   screen_done(r.t)
+}
+
+test "the desktop picker groups windows once and keeps unassigned windows on the main display" {
+  let display = fn(id : Double, name : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id, Option::None)), ("name", codec::Json::String(name))]))
+  }
+  let window = fn(id : Double, display : Double) {
+    let fields = collections::ordered_map_from_array([("id", codec::Json::Number(id, Option::None)), ("app", codec::Json::String("App"))])
+    if display > 0.0 { fields.set("displayId", codec::Json::Number(display, Option::None)) }
+    codec::Json::Object(fields)
+  }
+  let groups = desktop_groups(Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("displays", codec::Json::Array([display(8.0, "Main"), display(3.0, "Left")])),
+    ("displayId", codec::Json::Number(8.0, Option::None)),
+    ("windows", codec::Json::Array([window(1.0, 0.0), window(2.0, 3.0), window(3.0, 8.0), window(4.0, 999.0)])),
+    ("window", codec::Json::Number(2.0, Option::None)),
+  ]))))
+  if groups.length() != 2 || groups[0].name != "Main" || groups[1].name != "Left" { panic("display order") }
+  if collections::arr_map(groups[0].windows, fn(w) { w.id }) != [1.0, 3.0, 4.0] { panic("missing fallback windows") }
+  if groups[0].current || groups[1].current || groups[1].windows.length() != 1 || !groups[1].windows[0].current { panic("window selection") }
 }

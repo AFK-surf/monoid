@@ -716,11 +716,12 @@ each("a_view_brings_its_frames_with_their_bytes_and_takes_acks_key_frames_and_in
     { keyframe: true },
     { ack: 34_333 },
   ]);
-  v!.send(stateFrame({ displays: [{ id: 1, name: "Built-in" }, { id: 2, name: "Desk" }, { id: 0, name: "Invalid" }], displayId: 2, window: null }));
+  v!.send(stateFrame({ displays: [{ id: 1, name: "Built-in" }, { id: 2, name: "Desk" }, { id: 0, name: "Invalid" }], displayId: 2, windows: [{ id: 12, app: "Mail", title: "", displayId: 2 }], window: null }));
   await host.settle();
   said(host, log);
   const desktop = lastState(log, 1);
   assert.equal(desktop.displayId, 2);
+  assert.deepEqual(desktop.windows, [{ id: 12, app: "Mail", title: "", displayId: 2 }]);
   assert.deepEqual(desktop.displays, [{ id: 1, name: "Built-in" }, { id: 2, name: "Desk" }]);
   // Who else is on it, the viewer left out; the pointer as the station draws it.
   v!.send(stateFrame({ viewers: ["a@x.com", "Bob"], controlledBy: ["a@x.com"], cursor: { x: 0.1, y: 0.2, shape: "text" } }));

@@ -3979,6 +3979,8 @@ test("a desktop's windows: as the helper says them (its info, then as they chang
   view.display(214);
   say(4, { displayId: 214, window: null });
   assert.deepEqual(late.at(-1), { displays: [{ id: 1, name: "Built-in" }, { id: 214, name: "External" }], displayId: 214, windows: [{ id: 214, app: "Chrome", title: "t" }], window: null });
+  say(4, { windows: [{ id: 101, app: "Finder", title: "", displayId: 214 }, { id: 102, app: "Mail", title: "", displayId: -1 }] });
+  assert.deepEqual((late.at(-1) as { windows: unknown[] }).windows, [{ id: 101, app: "Finder", title: "", displayId: 214 }, { id: 102, app: "Mail", title: "" }]);
   say(4, { displays: [], displayId: 1 });
   view.display(214);
   assert.deepEqual(written.filter((b) => b[0] === TO_HELPER.window).slice(2).map((b) => JSON.parse(b.subarray(5).toString())), [{ displayId: 214 }]);

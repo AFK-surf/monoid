@@ -256,9 +256,14 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     }.sorted { $0.windowID < $1.windowID }
   }
 
-  /// The windows as they are said (`windows`): id, app, title.
-  static func said(_ windows: [SCWindow]) -> [[String: Any]] {
-    windows.map { ["id": Int($0.windowID), "app": $0.owningApplication?.applicationName ?? "", "title": String(($0.title ?? "").prefix(200))] }
+  /// A desktop with multiple displays groups windows by their location in global points.
+  static func said(_ windows: [SCWindow], on displays: [DesktopDisplay]) -> [[String: Any]] {
+    windows.map { window in
+      var row: [String: Any] = ["id": Int(window.windowID), "app": window.owningApplication?.applicationName ?? "",
+                                "title": String((window.title ?? "").prefix(200))]
+      if displays.count > 1, let id = DesktopDisplay.owner(of: window.frame, in: displays) { row["displayId"] = Int(id) }
+      return row
+    }
   }
 
   /// Change the input frame only once ScreenCaptureKit accepts the filter.
@@ -500,7 +505,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
         let filter = self.filter(content, shown, window)
         select(shown.displayID, window: window?.windowID, frame: window?.frame)
         displays = await DesktopDisplay.available(content.displays)
-        windowsSaid = ScreenView.said(ScreenView.windows(content))
+        windowsSaid = ScreenView.said(ScreenView.windows(content), on: displays)
         let (width, height) = captureSize()
         let configuration = SCStreamConfiguration()
         configuration.width = width
@@ -1034,7 +1039,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       case .refresh:
         let available = await DesktopDisplay.available(content.displays)
         guard let next = DesktopDisplay.resolve(current, in: available) else { return }
-        queue.sync { self.displays = available }
+        queue.sync {
+          self.displays = available
+          self.windowsSeen = nil
+        }
         if next == current || shownWindow().0 != nil {
           areaLock.withLock { selectedDisplay = next }
           channel.sendJSON(4, ["displays": available.map(\.info), "displayId": Int(next)])
@@ -1076,7 +1084,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// as they change (message 4 `windows`); the one shown alone followed where it moves or is resized (its capture's
   /// size with it), the whole display again where it closed. Each look is Core Graphics' list of the windows on screen
   /// (`look`: in the process, no WindowServer round trip of ScreenCaptureKit's); ScreenCaptureKit is asked for the
-  /// windows said only when that list's windows, apps or titles changed, so a still desktop wakes neither the
+  /// windows said only when a window, app, title or display changed, so a still desktop wakes neither the
   /// WindowServer nor replayd. Called on `queue` (from `start`'s `queue.sync`): a `queue.sync` here again would trap.
   func followWindows() {
     dispatchPrecondition(condition: .onQueue(queue))
@@ -1090,7 +1098,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       // nil: the view ended (`stop`), its channel closed or closing
       guard let look = self.queue.sync(execute: { () -> WindowsLook? in
         if self.ended { return nil }
-        let look = ScreenView.look(infos, own: getpid(), shown: shown, frame: frame, seen: self.windowsSeen)
+        let look = ScreenView.look(infos, own: getpid(), shown: shown, frame: frame, seen: self.windowsSeen, displays: self.displays)
         self.windowsSeen = look.seen
         return look
       }) else { return }
@@ -1109,7 +1117,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
           self.queue.sync { self.windowsSeen = nil }
           return
         }
-        let said = ScreenView.said(ScreenView.windows(content))
+        let windows = ScreenView.windows(content)
+        let said = self.queue.sync { ScreenView.said(windows, on: self.displays) }
         let changed = self.queue.sync { () -> Bool in
           if self.ended || NSArray(array: said).isEqual(to: self.windowsSaid) { return false }
           self.windowsSaid = said
@@ -1122,12 +1131,9 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     windowsTimer = timer
   }
 
-  /// What a look at Core Graphics' list of the windows on screen (`infos`) asks of the view: whether the windows said
-  /// are to be asked of ScreenCaptureKit again (the windows `ScreenView.windows` could say, by id, app and title, are
-  /// not those `seen` when they were asked last: none yet, one came or went, an app or a title changed; where they
-  /// are or how big is not said, so a window dragged asks nothing), and what became of window `shown` (its frame last
-  /// `frame`): gone from the screen, or moved or resized.
-  static func look(_ infos: [[String: Any]], own: pid_t, shown: CGWindowID?, frame: CGRect?, seen: [WindowSeen]?) -> WindowsLook {
+  /// Refresh the picker when a window appears or disappears, changes app or title, or crosses displays.
+  /// Track moves and resizes of the captured window separately so its input coordinates stay correct.
+  static func look(_ infos: [[String: Any]], own: pid_t, shown: CGWindowID?, frame: CGRect?, seen: [WindowSeen]?, displays: [DesktopDisplay] = []) -> WindowsLook {
     var now: [WindowSeen] = []
     var shownAt: CGRect?
     for info in infos {
@@ -1140,7 +1146,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       // As ScreenView.windows picks them (a superset: a window of no app there is here), so nothing said is missed.
       guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0, pid != own, rect.width >= 80, rect.height >= 60 else { continue }
       now.append(WindowSeen(
-        id: id, pid: pid, title: info[kCGWindowName as String] as? String ?? "", app: info[kCGWindowOwnerName as String] as? String ?? ""))
+        id: id, pid: pid, displayID: displays.count > 1 ? DesktopDisplay.owner(of: rect, in: displays) : nil,
+        title: info[kCGWindowName as String] as? String ?? "", app: info[kCGWindowOwnerName as String] as? String ?? ""))
     }
     now.sort { $0.id < $1.id }
     var step = ShownStep.same
@@ -1261,15 +1268,16 @@ private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChan
   guard let info, !flags.contains(.beginConfigurationFlag) else { return }
   let view = Unmanaged<ScreenView>.fromOpaque(info).takeUnretainedValue()
   if flags.contains(.setModeFlag), display == view.displayID { view.reconfigured() }
-  if !flags.intersection([.addFlag, .removeFlag, .setMainFlag, .mirrorFlag, .unMirrorFlag, .enabledFlag, .disabledFlag]).isEmpty {
+  if !flags.intersection([.addFlag, .removeFlag, .setModeFlag, .movedFlag, .setMainFlag, .mirrorFlag, .unMirrorFlag, .enabledFlag, .disabledFlag]).isEmpty {
     view.pick(.refresh)
   }
 }
 
-/// A window as Core Graphics lists it, by what is said of it (`ScreenView.said`): no frame, as where it is is not said.
+/// Moving a window within one display leaves the picker unchanged.
 struct WindowSeen: Equatable {
   let id: CGWindowID
   let pid: pid_t
+  let displayID: CGDirectDisplayID?
   let title: String
   let app: String
 }

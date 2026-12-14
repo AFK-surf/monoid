@@ -268,7 +268,7 @@ export const USER_TAB_ID = /^u_[0-9a-f]{12}$/;
 
 /// An app's window on a desktop, as a view may show it alone (`ScreenView.window`): its id (the system's), its app's
 /// name and its title.
-export type ScreenWindow = { id: number; app: string; title: string };
+export type ScreenWindow = { id: number; app: string; title: string; displayId?: number };
 /// A desktop's windows as its view says them, and the one it shows alone (null: the whole display).
 export type ScreenWindows = { windows: ScreenWindow[]; window: number | null; displays?: { id: number; name: string }[]; displayId?: number };
 
@@ -298,9 +298,11 @@ export function windowsOf(v: unknown): ScreenWindow[] {
   for (const w of v) {
     if (out.length >= WINDOWS_MOST) break;
     if (w === null || typeof w !== "object") continue;
-    const { id, app, title } = w as Record<string, unknown>;
+    const { id, app, title, displayId } = w as Record<string, unknown>;
     if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) continue;
-    out.push({ id, app: typeof app === "string" ? app.slice(0, WINDOW_WORDS_MOST) : "", title: typeof title === "string" ? title.slice(0, WINDOW_WORDS_MOST) : "" });
+    const row: ScreenWindow = { id, app: typeof app === "string" ? app.slice(0, WINDOW_WORDS_MOST) : "", title: typeof title === "string" ? title.slice(0, WINDOW_WORDS_MOST) : "" };
+    if (typeof displayId === "number" && Number.isInteger(displayId) && displayId > 0 && displayId < 2 ** 32) row.displayId = displayId;
+    out.push(row);
   }
   return out;
 }

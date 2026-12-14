@@ -61,7 +61,7 @@ fn address_shown(s : ScreenSess) -> String {
 }
 
 ///|
-/// One of a view's tabs (view_tabs): a browser page on the station, or the whole of a desktop or one of its windows;
+/// One of a view's tabs (view_tabs): a browser page on the station;
 /// its words, what its tip says, whether it is the one shown, what pressing it does, and its × (none: kept). What is
 /// done is said as a value and done by tab_do in the press's handler, never as a frame is built.
 struct ViewTab {
@@ -74,12 +74,9 @@ struct ViewTab {
 }
 
 ///|
-/// What one of the view's tabs does pressed: a browser page shown (its id, its title), a desktop's window shown alone
-/// (none: the whole display), a page closed (its id), a new tab.
+/// What one of the view's tabs does pressed: a browser page shown (its id, its title), a page closed (its id), a new tab.
 enum TabAct {
   Show(String, String)
-  Window(Option[Double])
-  Display(Double)
   Close(String)
   Add
 }
@@ -94,29 +91,13 @@ fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Uni
         switch_screen_to(s, u, id, title, false)
       }
     }
-    TabAct::Display(id) => {
-      s.input(s.src, codec::Json::Object(collections::ordered_map_from_array([
-        ("t", codec::Json::String("display")), ("id", codec::Json::Number(id, Option::None)),
-      ])))
-    }
-    TabAct::Window(window) => {
-      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("t", codec::Json::String("window"))])
-      match window {
-        Some(n) => p.set("id", codec::Json::Number(n, Option::None))
-        Option::None => ()
-      }
-      s.input(s.src, codec::Json::Object(p))
-    }
     .Close(id) => close_tab(s, u, id, browser_tabs_of(s).1, close)
     .Add => new_tab_from(s, u)
   }
 }
 
 ///|
-/// The view's tabs (the user, 2026-11-13: 「远程控制也支持按窗口查看，类似浏览器按 tab 查看」): all browser pages on
-/// the station while any browser page is shown, each closable one closed by its × (`add` then 新标签页 when allowed);
-/// a desktop's whole screen and each window its station says it has (`windows`, `window` the one shown alone), pressed
-/// shown alone; else none (a simulator: its name in their place).
+/// Browser tabs remain in the browser bar. Desktop sources have their own picker.
 fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
   if browser_shown(s) {
     let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
@@ -159,60 +140,95 @@ fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
     }
     return (tabs, can_add)
   }
-  let windows = settings::items(s.state, "windows")
-  let displays = settings::items(s.state, "displays")
-  if (windows.is_empty() && displays.length() < 2) || !s.open_now() {
-    return ([], false)
-  }
-  let shown = match settings::field(s.state, "window") {
-    Some(codec::Json::Number(n, _)) => Some(n)
-    _ => Option::None
-  }
-  let tabs : Array[ViewTab] = []
+  ([], false)
+}
+
+#derive(Eq)
+struct DesktopRow {
+  id : Double
+  words : String
+  current : Bool
+}
+
+#derive(Eq)
+struct DesktopGroup {
+  id : Double
+  name : String
+  current : Bool
+  windows : Array[DesktopRow]
+}
+
+/// The station lists the main display first. A window without a matching display stays in that first group.
+/// A single display or a station without display IDs uses the original whole-screen request.
+fn desktop_groups(state : Option[codec::Json]) -> Array[DesktopGroup] {
+  let displays = settings::items(state, "displays")
+  let shown = settings::number(state, "window")
+  let active = settings::number(state, "displayId")
+  let groups : Array[DesktopGroup] = []
   if displays.length() > 1 {
-    let selected = settings::field(s.state, "displayId")
     for d in displays {
-      guard settings::field(Some(d), "id") is Some(codec::Json::Number(id, _)) else { continue }
-      let active = match selected {
-        Some(codec::Json::Number(n, _)) => n == id
-        _ => false
-      }
-      tabs.push(ViewTab::{
-        key: "d\{dmath::format_double_shortest(id)}",
-        words: settings::text(Some(d), "name"),
-        note: sf::t("web-pages.screen.section"),
-        current: shown is Option::None && active,
-        press: TabAct::Display(id),
-        close: Option::None,
-      })
+      let id = settings::number(Some(d), "id")
+      groups.push(DesktopGroup::{ id, name: settings::text(Some(d), "name"), current: shown == 0.0 && active == id, windows: [] })
     }
   } else {
-    tabs.push(ViewTab::{
-      key: "screen",
-      words: sf::t("web-pages.screen.wholeScreen"),
-      note: "",
-      current: shown is Option::None,
-      press: TabAct::Window(Option::None),
-      close: Option::None,
-    })
+    groups.push(DesktopGroup::{ id: 0.0, name: "", current: shown == 0.0, windows: [] })
   }
-  for w in windows {
-    let id = match settings::field(Some(w), "id") {
-      Some(codec::Json::Number(n, _)) => n
-      _ => continue
-    }
+  for w in settings::items(state, "windows") {
+    let id = settings::number(Some(w), "id")
+    if id <= 0.0 { continue }
+    let display = settings::number(Some(w), "displayId")
+    let at = collections::arr_search_by(groups, fn(g) { g.id == display }).unwrap_or(0)
     let app = settings::text(Some(w), "app")
     let title = settings::text(Some(w), "title")
-    tabs.push(ViewTab::{
-      key: "w\{dmath::format_double_shortest(id)}",
-      words: if title == "" { app } else if app == "" { title } else { app + " – " + title },
-      note: app,
-      current: shown == Some(id),
-      press: TabAct::Window(Some(id)),
-      close: Option::None,
-    })
+    let words = if title == "" { app } else if app == "" { title } else { app + " – " + title }
+    groups[at].windows.push(DesktopRow::{ id, words, current: shown == id })
   }
-  (tabs, false)
+  groups
+}
+
+fn desktop_picker_shown(s : ScreenSess) -> Bool {
+  let state = s.state_now()
+  !browser_shown_now(s) && s.open_now() && (settings::items(state, "displays").length() > 1 || !settings::items(state, "windows").is_empty())
+}
+
+fn desktop_label(s : ScreenSess) -> String {
+  let windows = sf::t("web-pages.screen.windows")
+  if settings::items(s.state_now(), "displays").length() > 1 { sf::t("web-pages.screen.section") + " · " + windows } else { windows }
+}
+
+fn desktop_pick(s : ScreenSess, kind : String, id : Double) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("t", codec::Json::String(kind))])
+  if id > 0.0 { p.set("id", codec::Json::Number(id, Option::None)) }
+  s.input(s.src, codec::Json::Object(p))
+}
+
+fn desktop_picker_open(pg : ScreenPage, from : view::View) -> Unit {
+  let s = pg.s
+  screen_panel_toggle(pg.u, "tabs", fn() {
+    sf::panel_nodes(desktop_label(s), fn(v, done) {
+      v.each(at_once=true, fn() { desktop_groups(s.state_now()) }, fn(g) { dmath::format_double_shortest(g.id) }, fn(section, group) {
+        sf::panel_group_node(section, fn() { group.get().name }, fn(g) {
+          g.pick(at_once=true, fn() { group.get().current }, fn(row, current) {
+            sf::panel_row_node(row, fn() { sf::t("web-pages.screen.wholeScreen") }, fn() {
+              let id = group.untracked().id
+              done()
+              desktop_pick(s, if id == 0.0 { "window" } else { "display" }, id)
+            }, icon=fn() { "monitor" }, end=if current { "check" } else { "" }, last=fn() { group.get().windows.is_empty() }, loc="src/sfpages/screen_browser.pion:whole")
+          }, loc="src/sfpages/screen_browser.pion:display")
+          g.each(at_once=true, fn() { group.get().windows }, fn(w) { dmath::format_double_shortest(w.id) + if w.current { "-selected" } else { "" } }, fn(row, w) {
+            sf::panel_row_node(row, fn() { w.get().words }, fn() {
+              let id = w.untracked().id
+              done()
+              desktop_pick(s, "window", id)
+            }, icon=fn() { "square" }, end=if w.untracked().current { "check" } else { "" }, last=fn() {
+              let windows = group.get().windows
+              !windows.is_empty() && windows[windows.length() - 1].id == w.get().id
+            }, loc="src/sfpages/screen_browser.pion:window")
+          }, loc="src/sfpages/screen_browser.pion:windows")
+        }, loc="src/sfpages/screen_browser.pion:desktop-group")
+      }, loc="src/sfpages/screen_browser.pion:desktop-displays")
+    }, from=.Node(from), side=screen_panel_side(), focus=false)
+  })
 }
 
 ///|
@@ -222,13 +238,6 @@ fn browser_shown_now(s : ScreenSess) -> Bool {
   s.failure.get() |> ignore
   s.finished.get() |> ignore
   browser_shown(s)
-}
-
-///|
-fn tab_list_label(s : ScreenSess) -> String {
-  if browser_shown(s) { sf::t("web-pages.screen.tabs") } else if settings::items(s.state, "displays").length() > 1 {
-    sf::t("web-pages.screen.section")
-  } else { sf::t("web-pages.screen.windows") }
 }
 
 ///|
@@ -252,7 +261,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
   m.box(fn(row) {
     sf::style_node(row, fn() { browser_tabs_row() }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
     row.grow(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
-    sf::tab_bar_node(row, fn() { tab_list_label(s) }, fn() { collections::arr_map(tabs().0, fn(t) { t.key }) }, fn() {
+    sf::tab_bar_node(row, fn() { sf::t("web-pages.screen.tabs") }, fn() { collections::arr_map(tabs().0, fn(t) { t.key }) }, fn() {
       let all = tabs().0
       match collections::arr_search_by(all, fn(t) { t.current }) {
         Some(i) => all[i].key
@@ -387,7 +396,7 @@ fn tabs_button_node(k : view::View, pg : ScreenPage, side? : Double) -> Unit {
   let u = pg.u
   let label = fn() {
     s.said.get() |> ignore
-    tab_list_label(s)
+    sf::t("web-pages.screen.tabs")
   }
   let count = fn() {
     s.said.get() |> ignore
@@ -485,7 +494,7 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
           Some(i) => tab_do(s, u, signals::untracked(tabs).0[i].press, close)
           None => ()
         }
-      }, icon=fn() { if browser_shown(s) { "web" } else if t.get().0 == "screen" { "monitor" } else { "square" } }, note=fn() { if browser_shown(s) { t.get().2 } else { "" } }, end=if t.untracked().3 { "check" } else { "" }, last=fn() { last_tab.get() == t.get().0 }, loc="src/sfpages/screen_browser.pion@stillfail")
+      }, icon=fn() { "web" }, note=fn() { t.get().2 }, end=if t.untracked().3 { "check" } else { "" }, last=fn() { last_tab.get() == t.get().0 }, loc="src/sfpages/screen_browser.pion@stillfail")
     }, loc="src/sfpages/screen_browser.pion@stillfail")
   }, loc="src/sfpages/screen_browser.pion@stillfail")
   // (the page's address copied, or sent to the chat open; a closable tab closed)
