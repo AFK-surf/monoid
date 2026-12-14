@@ -821,11 +821,6 @@ if part ts; then
     prep core deps client/core-ts
     step "the app's topic policy parity data from client/core-ts" after core node pion/app/scripts/gen-topic-policy-parity.mjs --check
   fi
-  # The core's bytecode and its cache (pion/app/scripts/core.sh hermes, HBC_CACHE) held to what it is made of, on a
-  # made-up compiler and bundler.
-  if touches '^pion/app/scripts/(core|core-cache-test|env)\.sh$'; then
-    step "the core's bytecode cache follows its inputs (core.sh hermes)" bash pion/app/scripts/core-cache-test.sh
-  fi
   # The app's words (sfbase's and settings' five tables) are client/i18n/catalog's, and the web's files a page of it
   # carries (viz.css, bridge.js, components.js, design/icons, the preview's page.js) are those files as they are, and
   # the iOS share extension's words (pion/app/ios/share) the catalog's (pion/app/scripts/gen-carried.mjs: written again
@@ -1069,10 +1064,10 @@ if part ts; then
   if touches '^client/core-ts/(src|scripts)/'; then step "core keeps no counted row by an ignored insert" sh -c "node client/core-ts/scripts/counted-writes.ts --self-test && node client/core-ts/scripts/counted-writes.ts --check"; fi
   if touches '^(client/core-ts/src/db/schema\.ts|pion/client-core/packages/store/src/(schema|schema_open|chat_tag|slack_said)\.pion|client/core-ts/scripts/open-o1-guard\.ts)$'; then step "CHAT_COLUMNS append-only and ensure* O(1) guard across TS and Pion" node client/core-ts/scripts/open-o1-guard.ts --self-test --check; fi
   # The core's base (the device's mesh, what runs a client) imports nothing of what still.fail does with it; what is
-  # built into the apps with the core (the apps' core entry, client/hermes-host/core, and the web's sources) imports its words through i18n.ts;
+  # built into the web with the core (the web's sources) imports its words through i18n.ts;
   # and no code file of the repository loads the base's own words without still.fail's over them (i18n.ts): any of
   # them may come to, a station's too, so it is run for a change to any (it parses only the few that name such a file).
-  if touches '^client/core-ts/(src|scripts)/|^client/i18n/|^client/hermes-host/core/|^web/src/|\.[cm]?[jt]sx?$'; then prep core deps client/core-ts; step "core base stands apart" after core node client/core-ts/scripts/base.ts --check; fi
+  if touches '^client/core-ts/(src|scripts)/|^client/i18n/|^web/src/|\.[cm]?[jt]sx?$'; then prep core deps client/core-ts; step "core base stands apart" after core node client/core-ts/scripts/base.ts --check; fi
 
 fi
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not

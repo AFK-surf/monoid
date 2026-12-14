@@ -579,8 +579,10 @@ export class Copies {
     }
   }
 
-  close(stopArchives?: () => Promise<void>): Promise<void> {
-    return this.#closing ??= this.#close(stopArchives);
+  /// `handover`: the launcher hands over to the next process, which exports, uploads and hands copies over from where
+  /// this one stopped; waiting here held the next process's start (its events) for the whole shutdown budget.
+  close(stopArchives?: () => Promise<void>, opts?: { handover?: boolean }): Promise<void> {
+    return this.#closing ??= this.#close(stopArchives, opts);
   }
 
   #canFinishPeer(ws: string, peer: string): boolean {
@@ -620,7 +622,7 @@ export class Copies {
     await Promise.allSettled(sends);
   }
 
-  async #close(stopArchives?: () => Promise<void>): Promise<void> {
+  async #close(stopArchives?: () => Promise<void>, opts?: { handover?: boolean }): Promise<void> {
     this.#closed = true;
     const budget = 10_000;
     this.#peerUntil = this.#d.fibers.now() + budget;
@@ -636,6 +638,17 @@ export class Copies {
     for (const cancel of this.#notLanAgain.values()) cancel();
     this.#notLanAgain.clear();
     this.#handAgain?.();
+    if (opts?.handover === true) {
+      this.#s3Stop.abort();
+      if (stopArchives !== undefined) {
+        await stopArchives().catch((error) => log.warn("copies", "archive shutdown failed", { error: String(error) }));
+      }
+      // (a pass under way is killed; an idle process gets a moment to close by itself)
+      await this.#d.runner.close(this.#passing !== null ? 0 : 200).catch(() => {});
+      while (this.#savingHistory !== null) await this.#savingHistory.catch(() => {});
+      this.#sent.flush(true);
+      return;
+    }
     const s3Settled = () => Promise.all([...this.#levelling].filter(([key]) => key.includes("\ns3:")).map(([, run]) => run));
     const { signal } = this.#s3Stop;
     // The last export must read the ledger after in-flight archive deletions.

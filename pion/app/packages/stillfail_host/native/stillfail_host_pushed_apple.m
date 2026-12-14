@@ -1,4 +1,4 @@
-// iOS's silent push for the Pion core (`STILLFAIL_CORE=pion`), 1:1 with client/hermes-host/apple_core.mm
+// iOS's silent push for the Pion core (`STILLFAIL_CORE=pion`), 1:1 with the Hermes core's apple_core.mm
 // (`mb_core_start` taking a push's core, `mb_core_start_alone`, `mb_core_stop_alone`, `mb_core_ask`, `push_from_core`,
 // `asks_failed`, `mb_core_pushed`): what a push is about brought onto the device while the app is behind (invar's
 // ios_app.m `didReceiveRemoteNotification` calls `mb_core_pushed`, whose weak no-op this replaces), over the one
@@ -12,13 +12,6 @@
 // before the device's first unlock (the core's files closed), the core told how long the app was away
 // (`client.wake`), then `notice.bring`; `finish` called exactly once, on the main thread, after the core it started
 // was stopped (off the main thread: its thread joined), `PUSH_BRING_NS` at most.
-//
-// In an app carrying both cores (`STILLFAIL_CORE_DUAL`, `stillfail_host_dual.c`), a push runs the core the process
-// runs, chosen as the app's is (`stillfail_host_dual_engine`): over Hermes, `client/hermes-host/apple_core.mm`'s own
-// (`hermes_mb_core_pushed`), Pion never entered; over Pion, this, which tells the switch (`core_mode_switch.h`) what
-// its core did, 1:1 with Android's `stillfail_host_android.c`: started for a push (no hang counted), a push's answer
-// (`pending` cleared while the app has not come in front), the app's start (`pending` again, its 8 s counted),
-// `fatal`, a clean stop.
 //
 // Built for iOS (and, with `STILLFAIL_HOST_PUSHED_TEST`, on a Mac for `stillfail_host_pushed_apple_test.m`).
 #import <Foundation/Foundation.h>
@@ -35,18 +28,9 @@
 #include <string.h>
 #include <unistd.h>
 
-#ifdef STILLFAIL_CORE_DUAL
-#include "core_mode_switch.h"
-/* `stillfail_host_dual.c`: the engine this process runs (chosen once), and Pion's MT mode and driver over Pion. */
-extern core_engine stillfail_host_dual_engine(void);
-extern void stillfail_host_dual_pion_ready(void);
-/* `client/hermes-host/apple_core.mm` built `-DSTILLFAIL_CORE_DUAL`: the Hermes core's push. */
-extern void hermes_mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away,
-                                  void (^finish)(BOOL));
-#endif
 
 typedef void (*stillfail_core_message_fn)(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx);
-/* `client/hermes-host/core_api.h`, as `core_pion.c` answers it. */
+/* `pion/client-core/packages/core_abi/native/core_api.h`, as `core_pion.c` answers it. */
 extern void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, stillfail_core_message_fn on_message,
                           void *ctx);
 extern void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
@@ -128,18 +112,8 @@ static void pushed_core_said(const char *json, size_t len, const uint8_t *bytes,
   (void)ctx;
   if (json && len >= 8 && memcmp(json, "{\"fatal\"", 8) == 0) {
     atomic_store_explicit(&g_dead, 1, memory_order_release);
-#ifdef STILLFAIL_CORE_DUAL
-    /* (before it was healthy: this build falls back to Hermes from the next start) */
-    core_mode_rt_fatal();
-#endif
   }
   if (json && pushed_from_core(json, len)) {
-#ifdef STILLFAIL_CORE_DUAL
-    /* (a push's core that answers, the app not in front: no crash of the next start's, its fatal still heard) */
-    if (!atomic_load_explicit(&g_dead, memory_order_acquire) && !atomic_load_explicit(&g_app, memory_order_acquire)) {
-      core_mode_rt_background_ready();
-    }
-#endif
     return;
   }
   stillfail_core_message_fn app = atomic_load_explicit(&g_app, memory_order_acquire);
@@ -155,9 +129,6 @@ static void pushed_set_app(stillfail_core_message_fn fn, void *ctx) {
 static void pushed_stop_now_locked(void) {
   if (!g_running) return;
   mb_core_stop();
-#ifdef STILLFAIL_CORE_DUAL
-  core_mode_rt_stopped();
-#endif
   pushed_set_app(NULL, NULL);
   atomic_store_explicit(&g_dead, 0, memory_order_release);
   g_running = 0;
@@ -179,10 +150,6 @@ static void pushed_start_now_locked(const char *dir, const char *origin, int bet
  * unless it failed (it said so to no one), when one starts anew. */
 void stillfail_host_ios_core_start(const char *data_dir, const char *cloud_origin, int beta,
                                    stillfail_core_message_fn on_message, void *ctx) {
-#ifdef STILLFAIL_CORE_DUAL
-  /* (the app's own from now on: `pending` kept again where a push's answer cleared it, before the UI runs on it) */
-  core_mode_rt_foreground_enter();
-#endif
   pthread_mutex_lock(&g_alone_lock);
   if (g_running && g_alone && on_message) {
     if (atomic_load_explicit(&g_dead, memory_order_acquire)) {
@@ -193,18 +160,11 @@ void stillfail_host_ios_core_start(const char *data_dir, const char *cloud_origi
       // (the push-started core may already have said its `{ id: 0, auth }` while nobody took it: said again now)
       static const char sync_auth[] = "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}";
       mb_core_send(sync_auth, sizeof sync_auth - 1, NULL, 0);
-#ifdef STILLFAIL_CORE_DUAL
-      core_mode_rt_pion_started(1);
-#endif
       pthread_mutex_unlock(&g_alone_lock);
       return;
     }
   }
   if (!g_running) pushed_start_now_locked(data_dir, cloud_origin ? cloud_origin : "", beta, on_message, ctx);
-#ifdef STILLFAIL_CORE_DUAL
-  /* (the app's own: it says boot_ready, or its 8 s in front are a hang) */
-  if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) core_mode_rt_pion_started(1);
-#endif
   pthread_mutex_unlock(&g_alone_lock);
 }
 
@@ -227,10 +187,6 @@ static int pushed_start_alone_locked(const char *data_dir, const char *cloud_ori
   if (!g_running) {
     pushed_start_now_locked(data_dir, cloud_origin, beta, NULL, NULL);
     g_alone = g_running;
-#ifdef STILLFAIL_CORE_DUAL
-    /* (started for a push: no `boot_ready` to wait for, no hang counted) */
-    if (g_running && !atomic_load_explicit(&g_dead, memory_order_acquire)) core_mode_rt_pion_started(0);
-#endif
   }
   return g_running && !atomic_load_explicit(&g_dead, memory_order_acquire);
 }
@@ -315,17 +271,65 @@ static NSString *pushed_json_of(NSDictionary *value) {
   return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{}";
 }
 
+
+// ── a chat read on another device (cloud/src/push.ts `dismiss`; apns.ts: a background push, `seq` "dismiss") ──
+// Its notifications taken off Notification Center without starting a core. A chat has two slots (`<workspace>/<station>/<session>` for its done and messages, the same
+// with `#urgent` for what asks something: cloud/src/noticeText.ts `chatTag`); an alert APNs showed is known by its
+// collapse id (apns.ts `collapseId`: the first 24 bytes of the tag's SHA-256 in lowercase hex), one the app showed
+// itself by its tag: all four go.
+#import <CommonCrypto/CommonDigest.h>
+
+/// Whether a background push is a dismissal (its `seq` "dismiss"), not a notice to bring.
+static inline BOOL stillfail_push_is_dismiss(NSString *seq) { return [seq isEqualToString:@"dismiss"]; }
+
+/// apns.ts `collapseId`: 48 lowercase hex digits of the tag's SHA-256.
+static inline NSString *stillfail_push_collapse_id(NSString *tag) {
+  NSData *bytes = [tag dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char h[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, h);
+  NSMutableString *out = [NSMutableString stringWithCapacity:48];
+  for (int i = 0; i < 24; i++) [out appendFormat:@"%02x", h[i]];
+  return out;
+}
+
+/// The four identifiers a chat's notifications may be shown under: both slots' collapse ids and tags.
+static inline NSArray<NSString *> *stillfail_push_dismiss_ids(NSString *workspace, NSString *station, NSString *session) {
+  NSString *tag = [NSString stringWithFormat:@"%@/%@/%@", workspace ?: @"", station ?: @"", session ?: @""];
+  NSString *urgent = [tag stringByAppendingString:@"#urgent"];
+  return @[ stillfail_push_collapse_id(tag), stillfail_push_collapse_id(urgent), tag, urgent ];
+}
+
+#ifdef STILLFAIL_HOST_PUSHED_TEST
+/// (the test's stand-in for Notification Center: what was taken off)
+static NSArray<NSString *> *stillfail_push_dismissed_last;
+static int stillfail_push_dismissed_count;
+static inline void stillfail_push_remove_delivered(NSArray<NSString *> *ids) {
+  stillfail_push_dismissed_last = ids;
+  stillfail_push_dismissed_count++;
+}
+#else
+#import <UserNotifications/UserNotifications.h>
+static inline void stillfail_push_remove_delivered(NSArray<NSString *> *ids) {
+  [UNUserNotificationCenter.currentNotificationCenter removeDeliveredNotificationsWithIdentifiers:ids];
+}
+#endif
+
+/// Takes the chat's notifications off and calls `finish(YES)` at once, on the main thread: no core started.
+static inline void stillfail_push_dismiss(NSString *workspace, NSString *station, NSString *session, void (^finish)(BOOL)) {
+  stillfail_push_remove_delivered(stillfail_push_dismiss_ids(workspace, station, session));
+  if (NSThread.isMainThread) finish(YES);
+  else dispatch_async(dispatch_get_main_queue(), ^{ finish(YES); });
+}
+
+
 // What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
 // away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one.
 void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
-#ifdef STILLFAIL_CORE_DUAL
-  /* (the process's one engine, as the app's: a push never runs the other) */
-  if (stillfail_host_dual_engine() != CORE_ENGINE_PION) {
-    hermes_mb_core_pushed(workspace, station, session, seq, away, finish);
+  // (a chat read on another device: its notifications taken off, no core started)
+  if (stillfail_push_is_dismiss(seq)) {
+    stillfail_push_dismiss(workspace, station, session, finish);
     return;
   }
-  stillfail_host_dual_pion_ready();
-#endif
   const char *dir = stillfail_host_apple_data_dir();
   if (!pushed_files_open(dir)) {
     mb_perf_note("push: bring skipped, files closed");

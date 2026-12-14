@@ -17,7 +17,7 @@ export type FocusCall = { visible: boolean | null; focused: boolean | null; chat
 
 export type AttendCall =
   | { kind: "focus"; focus: FocusCall }
-  | { kind: "set"; on: boolean | null; asked: boolean | null; kinds: unknown; preview: boolean | null; workspaces: unknown }
+  | { kind: "set"; on: boolean | null; asked: boolean | null; kinds: unknown; preview: boolean | null; workspaces: unknown; dndUntil: number | null; suppressWhenActive: boolean | null }
   | { kind: "permission"; state: Permission }
   | { kind: "claim"; id: string }
   | { kind: "pushed"; workspace: string | null; notice: string | null; title: string | null }
@@ -66,10 +66,12 @@ export function parseAttend(name: string, params: unknown): AttendCall | null {
         ["kinds", "value", "opt"],
         ["preview", "bool", "opt"],
         ["workspaces", "value", "opt"],
+        ["dndUntil", "f64", "opt"],
+        ["suppressWhenActive", "bool", "opt"],
       ]);
       if (f.kinds !== null && !isObject(f.kinds)) throw CoreError.invalid(t("core-misc.params.not_object"));
       if (f.workspaces !== null && !isObject(f.workspaces)) throw CoreError.invalid(t("core-misc.params.not_object"));
-      return { kind: "set", on: f.on as boolean | null, asked: f.asked as boolean | null, kinds: f.kinds ?? null, preview: f.preview as boolean | null, workspaces: f.workspaces ?? null };
+      return { kind: "set", on: f.on as boolean | null, asked: f.asked as boolean | null, kinds: f.kinds ?? null, preview: f.preview as boolean | null, workspaces: f.workspaces ?? null, dndUntil: f.dndUntil as number | null, suppressWhenActive: f.suppressWhenActive as boolean | null };
     }
     case "notify.permission": {
       const state = read(p, [["state", "string", "req"]]).state as string;

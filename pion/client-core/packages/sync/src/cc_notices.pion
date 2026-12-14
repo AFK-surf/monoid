@@ -315,6 +315,16 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   let changes : Array[present::NoticeRow] = []
   for r in rows {
     changes.push(present::NoticeRow::{ id: r.id, before: r.before, after: r.after })
+    // (`notices.ts` `changed`: a chat read or archived, its notifications taken off by its base tag)
+    if !first && notice_row_withdrawn(r.before, r.after) {
+      match r.after {
+        Some(a) => match base_codec::json_get(a, "id") {
+          Some(base_codec::Json::Str(sess)) => self.notify_withdrew(station + "/" + sess)
+          _ => ()
+        }
+        None => ()
+      }
+    }
   }
   let slack_users : Array[String] = []
   for u in present::cj_arr(self.chat_overview_warm(station).unwrap_or(base_codec::Json::Null), "slackUsers") {
@@ -364,6 +374,10 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
     return false
   }
   if self.push_pushing && !self.attend_visible {
+    return false
+  }
+  // (临时免打扰: nothing pops up; the notices and 待处理 keep it)
+  if self.notify_resting() {
     return false
   }
   let now = self.choose_now()

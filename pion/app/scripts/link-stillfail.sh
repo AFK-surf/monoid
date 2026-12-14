@@ -1,15 +1,13 @@
 #!/bin/sh
-# Link the pure-Pion still.fail UI (`STILLFAIL_CORE=pion`, `packages/stillfail_host`, or, on iOS alone,
-# `STILLFAIL_CORE=dual`, `packages/stillfail_host_dual`) into an app's program or Android JNI library: what
-# `scripts/{mac-app,ios,linux,win,android-pion}.sh` run. It builds the static library (`build-stillfail.sh`), builds
-# Pion's runtime for the target and links the two with the system libraries the native code takes and the core's own
-# parts, given after the output path as the linker takes them (for `pion`: `-lstillfail_shell`, rpaths and an
-# allocator's object; for `dual`: the Hermes core built `-DSTILLFAIL_CORE_DUAL`, its engine and the shell). The link
-# leaves no symbol unresolved, or fails.
+# Link the pure-Pion still.fail UI (`STILLFAIL_CORE=pion`, `packages/stillfail_host`) into an app's program or Android
+# JNI library: what `scripts/{mac-app,ios,linux,win,android-pion}.sh` run. It builds the static library
+# (`build-stillfail.sh`), builds Pion's runtime for the target and links the two with the system libraries the native
+# code takes and the core's own parts, given after the output path as the linker takes them (`-lstillfail_shell`,
+# rpaths and an allocator's object). The link leaves no symbol unresolved, or fails.
 #
 # The system libraries are read, never written here: every `[link]`, `[link.<os>]` and `[link.<target>]` (`libs`,
 # `frameworks`, `objects`, `flags`, `search_paths`, `rpaths`) of the host package
-# (`stillfail_host` or `stillfail_host_dual`) and the packages it depends on (`[dependencies]`, as `pionc fetch pion/app` resolves them: invar's
+# (`stillfail_host`) and the packages it depends on (`[dependencies]`, as `pionc fetch pion/app` resolves them: invar's
 # `packages/host` at the pinned rev among them), the very lists pionc compiled the library's C for. Only what is the
 # platform's own way of linking is said below (macOS's weak MetricKit, GNU ld's archive group, Windows' stack,
 # Android's JNI library).
@@ -28,8 +26,7 @@
 # `-Bsymbolic` (QBE addresses Pion's globals PC-relatively) and `--no-undefined`.
 #
 # Environment:
-#   STILLFAIL_CORE     pion (default: the pure-Pion client core, zero Hermes) or dual (iOS alone: both cores, one
-#                      chosen a process)
+#   STILLFAIL_CORE     pion (the default and the only one: the pure-Pion client core, zero Hermes)
 #   STILLFAIL_RERECORD 1 with pion on Linux: the recording app (`packages/stillfail_host_rerecord`, build-stillfail.sh's)
 #   PIONC              pionc (as build-stillfail.sh)
 #   STILLFAIL_UI_LIB   the static library already built for this platform (default: built in STILLFAIL_UI_WORK)
@@ -67,17 +64,8 @@ case "$STILLFAIL_CORE" in
     if [ "${STILLFAIL_RERECORD:-}" = 1 ]; then HOST_PKG="$APP_DIR/packages/stillfail_host_rerecord"; LIB_TAG="_ui_rerecord"; fi
     CORE_DESC="pion/client-core (STILLFAIL_UI=pion, STILLFAIL_CORE=pion)"
     ;;
-  dual)
-    case "$PLATFORM" in
-      ios|ios-sim) ;;
-      *) echo "link-stillfail.sh: STILLFAIL_CORE=dual is iOS's alone, not $PLATFORM's" >&2; exit 2 ;;
-    esac
-    HOST_PKG="$APP_DIR/packages/stillfail_host_dual"
-    LIB_TAG="_ui_dual"
-    CORE_DESC="both pion/client-core and its core_api.h core in Hermes (STILLFAIL_UI=pion, STILLFAIL_CORE=dual)"
-    ;;
   *)
-    echo "link-stillfail.sh: STILLFAIL_CORE must be pion or dual (iOS), not $STILLFAIL_CORE" >&2
+    echo "link-stillfail.sh: STILLFAIL_CORE must be pion, not $STILLFAIL_CORE" >&2
     exit 2
     ;;
 esac

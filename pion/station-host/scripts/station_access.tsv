@@ -103,7 +103,7 @@ config	host_sessions/src/chats.pion	create_chat	read:disk_json	path	2
 config	host_sessions/src/circuit_breaker.pion	circuit_account	config.json	path	1
 config	host_sessions/src/claude_handed.pion	local_claude_login	config.json	path	1
 config	host_sessions/src/claude_handed.pion	local_claude_login	read:disk_json	path	1
-config	host_sessions/src/cloud_notify.pion	CloudNotifier::take_due_from_disk	cloud.json	path	1
+config	host_sessions/src/cloud_notify.pion	CloudNotifier::take_due_with_cloud	cloud.json	path	1
 config	host_sessions/src/cloud_notify.pion	cloud_notify_billed_fallback_for	cloud.json	path	1
 config	host_sessions/src/cloud_notify.pion	post_cloud_notify_batch_with	cloud.json	path	1
 config	host_sessions/src/cmft_dispatch.pion	cmft_dispatch	config.json	path	1
@@ -492,7 +492,7 @@ spawn	host_devices/src/rig_handlers.pion	handle_attach_rig_tunnel	bridge_rig_dev
 spawn	host_devices/src/rig_outbox.pion	spawn_rig_outbox_dispatch	let,run_rig_outbox_worker_batch	short	1
 spawn	host_http/src/server.pion	Server::answer	tcp_close,active.fetch_add	resource	1
 spawn	host_main/src/actors.pion	with_actors	host_mesh::run_mesh_actor,Err	resident	1
-spawn	host_main/src/admin_async.pion	AdminPool::start	host_sessions::session_maintenance_for_box,queue.recv	resident	1
+spawn	host_main/src/admin_async.pion	AdminPool::start	host_sessions::session_maintenance_for_box,host_runtime::recv_trim_idle	resident	1
 spawn	host_main/src/admin_ops.pion	register_host_routes	job	short	1
 spawn	host_main/src/devices_connects.pion	handle_member_duplex_open	match,share_phone_reverse	resource	1
 spawn	host_main/src/devices_connects.pion	handle_member_duplex_open	resolve_session_chat_dir,serve_terminal_view	resource	1
@@ -712,9 +712,9 @@ spawn	host_upkeep/src/actor.pion	UpkeepHandle::start	h.serve	resident	1
 spawn	host_upkeep/src/actor.pion	UpkeepHandle::start_colab_patrol	host_runtime::Reactor::open,Ok	resident	1
 spawn	host_upkeep/src/actor.pion	UpkeepHandle::start_forewarn_patrol	host_runtime::Reactor::open,Ok	resident	1
 spawn	host_upkeep/src/actor.pion	start_patrol	sql_db::Db::attach,Ok	resident	1
-spawn	host_upkeep/src/copies.pion	CopiesHandle::start	h.answers.recv,Some	resident	1
+spawn	host_upkeep/src/copies.pion	CopiesHandle::start	host_runtime::recv_trim_idle,h.answers.recv	resident	1
 spawn	host_upkeep/src/copies.pion	CopiesHandle::start	h.chats.serve	resident	1
-spawn	host_upkeep/src/copies.pion	CopiesHandle::start	h.peers.recv,Some	resident	1
+spawn	host_upkeep/src/copies.pion	CopiesHandle::start	host_runtime::recv_trim_idle,h.peers.recv	resident	1
 spawn	host_upkeep/src/copies.pion	CopiesHandle::start	h.roster_latch.wait,h.stop.load	resident	1
 spawn	host_upkeep/src/copies.pion	CopiesHandle::start	run	resident	1
 spawn	host_upkeep/src/copies_peer_close.pion	Copies::start_close_peers	close_peer_heads,sender.allowed	short	1

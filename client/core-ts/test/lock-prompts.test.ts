@@ -13,7 +13,7 @@ import { CoreError, HostError } from "../src/error.ts";
 import { t } from "../src/i18n.ts";
 import { type Entry, Signer, entryHash, next, shortCode } from "../src/lock.ts";
 import { utf8 } from "../src/util.ts";
-import { BEHIND_MS, BEHIND_TRIES, Lock, fold, held, lockSeen, pendingHeld, read, refusedAgain, signerKnown, signerOf } from "../src/views/lock.ts";
+import { BEHIND_MS, BEHIND_TRIES, Lock, fold, held, lockSeen, pendingHeld, read, refusedAgain, rosterChangeRefused, signerKnown, signerOf } from "../src/views/lock.ts";
 import { jsonResponse } from "../src/testing.ts";
 import { ME, PHONE, elsewhere, genesis, rig, unhex } from "./lock-rig.ts";
 import { stationLater, stationReplies, status } from "./station-fixture.ts";
@@ -692,7 +692,7 @@ test("turning the lock on says what it would sign in words: this device first, i
   assert.ok(d.members.every((m: { roleText: string }) => m.roleText !== ""));
 });
 
-test("a member or a station taken out of a locked workspace, or a member given another role, is so in its lock first, by this device; the cloud's word alone where it signs nothing there", async () => {
+test("a member or a station taken out of a locked workspace, or a member given another role, is so in its lock first, by this device; refused where it signs nothing there, but for leaving", async () => {
   // (the locks' end to end, 2026-11-10: bob taken out of the workspace kept his devices in its lock, so a credential
   // the cloud went on giving him, or did not say it had ended, let him in still)
   const said: string[] = [];
@@ -736,14 +736,33 @@ test("a member or a station taken out of a locked workspace, or a member given a
   assert.deepEqual(said, [`cloud DELETE /v1/workspaces/ws/stations/${OLDER}`]);
   assert.equal(r.cloud.chains.get("ws")!.length, length);
 
-  // A device the lock does not let sign: the cloud's word, as before.
+  // A device the lock does not let sign: refused here, nothing sent bare (the cloud's roster would part from the lock's,
+  // pion/client-core cc_calls_ops.pion `roster_change_refused`); nor people added, nor a station enrolled.
   said.length = 0;
-  const s = await rig(() => ({ ws: genesis("ws", elsewhere(), false, [], {}, ME, [phone]) }));
+  const RIG = "9e".repeat(32);
+  const s = await rig(() => ({ ws: genesis("ws", elsewhere(), false, [], {}, ME, [phone]) }), undefined, undefined, [], undefined, [], { rigs: [{ id: RIG, name: "box", owner: "s1" }] });
   answer(s);
   await s.watch({ topic: "lock", workspace: "ws" });
-  await s.ask("workspace.removeMember", { account: "s1", workspace: "ws", member: "s2" });
-  assert.deepEqual(said, ["cloud DELETE /v1/workspaces/ws/members/s2"]);
+  const refused = async (call: string, args: Record<string, unknown>) => {
+    await assert.rejects(s.ask(call, { account: "s1", workspace: "ws", ...args }), (e: { code?: string }) => e.code === "lock_not_signer", call);
+  };
+  await refused("workspace.removeMember", { member: "s2" });
+  await refused("workspace.setRole", { member: "s2", role: "admin" });
+  await refused("workspace.removeStation", { station: OLDER });
+  await refused("workspace.addMembers", { role: "member", emails: ["e@x.com"] });
+  await refused("workspace.enroll", { name: "studio" });
+  assert.deepEqual(said, []);
   assert.equal(s.cloud.chains.get("ws")!.length, 1);
+  // Leaving, and a rig (its person's, never a station of the lock) taken out, go bare all the same: nobody is held in a
+  // workspace for want of a trusted device.
+  await s.ask("workspace.removeMember", { account: "s1", workspace: "ws", member: "s1" });
+  await s.ask("workspace.removeStation", { account: "s1", workspace: "ws", station: RIG });
+  assert.deepEqual(said, ["cloud DELETE /v1/workspaces/ws/members/s1", `cloud DELETE /v1/workspaces/ws/stations/${RIG}`]);
+  assert.equal(s.cloud.chains.get("ws")!.length, 1);
+  // A lock kept here that cannot be read is never taken as none: refused (pion's `roster_change_refused`, `corrupt`).
+  s.core.inner.data.put("lock", "ws", { broken: true });
+  assert.equal(held(s.core.inner, "ws"), null);
+  assert.equal(rosterChangeRefused(s.core.inner, "s1", "ws"), true);
 });
 
 test("people added to a locked workspace are in its lock with the role given: by their sub, or by their email until their first device is approved", async () => {

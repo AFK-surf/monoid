@@ -29,7 +29,27 @@ export function noticeBody(kind: string, said: string, by?: string, lang: Lang =
  * (`wait` covers `block`; `done` is `off`, `away` or `always`; `billed` defaults off), whether what was said (`preview`), and the workspaces
  * it hears nothing of (`muted`; an older app says none).
  */
-export type Shows = { kinds: { wait: boolean; failed: boolean; done: "off" | "away" | "always"; message: boolean; billed: boolean }; preview: boolean; muted: string[] };
+export type Shows = {
+  kinds: { wait: boolean; failed: boolean; done: "off" | "away" | "always"; message: boolean; billed: boolean };
+  preview: boolean;
+  muted: string[];
+  /** Until when (epoch ms) it hears nothing pushed, the person's 临时免打扰; 0 (an older app's) none. */
+  dndUntil: number;
+  /** Whether a push waits while the person is at a desktop or the web (`push.ts` `quieted`); an older app's true. */
+  suppressWhenActive: boolean;
+};
+
+/** The kinds that ask something of the person: their notification keeps a slot of its own (`chatTag`), never replaced by a `done` or `message`. */
+export const URGENT_KINDS: ReadonlySet<string> = new Set(["wait", "block", "failed", "approve"]);
+
+/**
+ * A chat's notification tag for a notice of `kind`: `base` (`<workspace>/<station>/<session>`, as before) for `done`
+ * and `message`, `base#urgent` for what asks something, so a later message never replaces a wait or a failure shown.
+ * client/core-ts/src/notices.ts and pion/client-core's notices_heard.pion make the same.
+ */
+export function chatTag(base: string, kind: string): string {
+  return URGENT_KINDS.has(kind) ? `${base}#urgent` : base;
+}
 
 /** What a registration says the device shows; null when it says nothing (an older app's: every kind, in full). */
 export function showsOf(input: Record<string, unknown>): Shows | null {
@@ -39,7 +59,9 @@ export function showsOf(input: Record<string, unknown>): Shows | null {
   const flag = (name: string) => kinds[name] !== false;
   const done = kinds.done === "off" || kinds.done === "always" ? kinds.done : "away";
   const muted = Array.isArray(input.muted) ? input.muted.filter((w): w is string => typeof w === "string") : [];
-  return { kinds: { wait: flag("wait"), failed: flag("failed"), done, message: flag("message"), billed: kinds.billed === true }, preview: input.preview, muted };
+  const dndUntil = typeof input.dndUntil === "number" && Number.isFinite(input.dndUntil) && input.dndUntil > 0 ? Math.floor(input.dndUntil) : 0;
+  const suppressWhenActive = input.suppressWhenActive !== false;
+  return { kinds: { wait: flag("wait"), failed: flag("failed"), done, message: flag("message"), billed: kinds.billed === true }, preview: input.preview, muted, dndUntil, suppressWhenActive };
 }
 
 /**

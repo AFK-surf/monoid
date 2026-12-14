@@ -392,6 +392,7 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
       top.box(fn(keys) {
         keys.row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/attention_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
         attention_space_filter_key_node(keys, src, w, tips=tips, size=28.0, icon_size=15.0)
+        attention_rest_key_node(keys, src, tips=tips, size=28.0, icon_size=15.0)
         keys.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
             let list = signals::untracked(unread)

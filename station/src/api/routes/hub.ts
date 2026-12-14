@@ -723,6 +723,7 @@ export const routes = (tools: Tools): Route[] => {
             const key = segment(k!);
             session(s, key, r);
             await archive(a.hub, key, method === "POST");
+            if (method === "POST") a.hub.chatSeen?.({ session: key }, r.viewer.email);
             return read(r, "summary", { key, lang: r.lang });
           }),
       }),
@@ -988,6 +989,7 @@ export const routes = (tools: Tools): Route[] => {
           write(async (s, a) => {
             const t = thread(s, segment(rawId!));
             await as(400, () => archiveChat(a.hub, t.id, method === "POST"));
+            if (method === "POST") a.hub.chatSeen?.({ thread: t.id }, r.viewer.email);
             return threadView(r, t.id);
           }),
       }),

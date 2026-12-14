@@ -627,6 +627,8 @@ fn ClientCore::push_shows(self : ClientCore) -> base_codec::Json {
     ),
     ("preview", base_codec::json_bool(self.notify_preview)),
     ("muted", base_codec::json_arr(muted)),
+    ("dndUntil", base_codec::json_int64(self.notify_rest.dnd_until)),
+    ("suppressWhenActive", base_codec::json_bool(self.notify_rest.suppress_when_active)),
   ])
 }
 
@@ -737,7 +739,7 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
       base_codec::Json::Obj(fs) => {
         let out : Array[(String, base_codec::Json)] = []
         for f in fs {
-          if f.0 != "lang" && f.0 != "kinds" && f.0 != "preview" && f.0 != "muted" {
+          if f.0 != "lang" && f.0 != "kinds" && f.0 != "preview" && f.0 != "muted" && f.0 != "dndUntil" && f.0 != "suppressWhenActive" {
             out.push(f)
           }
         }

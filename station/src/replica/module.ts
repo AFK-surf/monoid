@@ -132,11 +132,19 @@ export const CopiesLive = Layer.effectDiscard(
       (now, force, ws, scope) => cloudArchive.compact(now, force, ws, scope));
     const offConfig = agents.config.listen(() => { deletes.kick(); compact.wake(); });
     let stoppingArchives: Promise<void> | undefined;
-    const stopArchives = () => {
+    // (handing over to the next process: the archive is told to stop and not waited for, and queued deletions are left
+    // to the next process)
+    const stopArchives = (handover = false) => {
       if (stoppingArchives === undefined) {
         offConfig();
         compact.close();
-        stoppingArchives = deletes.close(cloudArchive.stop());
+        const stopping = cloudArchive.stop();
+        if (handover) {
+          void stopping.catch(() => {});
+          stoppingArchives = deletes.close(undefined, 0);
+        } else {
+          stoppingArchives = deletes.close(stopping);
+        }
       }
       return stoppingArchives;
     };
@@ -144,7 +152,7 @@ export const CopiesLive = Layer.effectDiscard(
     deletes.kick();
     readers.cloudBack = { chats: (threads, signal) => cloudArchive.chats(threads, signal), transcripts: (sessions, signal) => cloudArchive.transcripts(sessions, signal) };
     yield* Effect.addFinalizer(() => Effect.promise(async () => {
-      await stopArchives();
+      await stopArchives(meshSide.handingOver === true);
       if (hub.cloudArchive === cloudArchive) hub.cloudArchive = null;
       readers.cloudBack = null;
       delete store.cloudReplay;
@@ -254,7 +262,10 @@ export const CopiesLive = Layer.effectDiscard(
     const asked = asks;
     parts.cardChoice("retire", { may: (viewer, card, at) => asked.may(viewer, card, at), chosen: (viewer, card, option, at, optionId) => asked.chosen(viewer, card, option, at, optionId) });
     parts.tools(retireTools(asked));
-    const closeCopies = () => copies.close(stopArchives);
+    const closeCopies = () => {
+      const handover = meshSide.handingOver === true;
+      return copies.close(() => stopArchives(handover), { handover });
+    };
     meshSide.beforePeersClose = closeCopies;
     yield* Effect.addFinalizer(() => Effect.promise(closeCopies));
     bus.on("retire.", retire.answers((peer, ws) => copies.inWorkspace(peer, ws)));

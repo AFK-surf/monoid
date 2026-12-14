@@ -1,8 +1,8 @@
-// The order people read names in, for the core (its Host.collate: client/core-ts's text.collate, a call the engine hands
-// the host to answer at once: engine.h app_sync), the system's as Windows sorts them (CompareStringEx: case, accents and
+// The order people read names in, for the core (its text.collate, answered by core_secure_win.c's app calls), the
+// system's as Windows sorts them (CompareStringEx: case, accents and
 // widths aside, digits by their value, in the person's first display language: 中文 by pinyin, zh-CN's own order),
 // each name's place in it, equal names one place, as apple_collate.h has it on Apple's systems. With none of the
-// host's, the core orders by hand. Included by win_core.c and core/collate_test_win.c (scripts/win.sh collate).
+// host's, the core orders by hand. Included by core_secure_win.c and win_collate_test.c (scripts/win.sh collate).
 #pragma once
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

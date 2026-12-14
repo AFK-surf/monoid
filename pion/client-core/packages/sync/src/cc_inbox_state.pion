@@ -375,6 +375,11 @@ fn inbox_state_made(held : Option[InboxState], gone : Option[base_codec::Json]) 
 
 fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, held : (Option[InboxState], Array[String], Array[String]), notify : Bool) -> Result[Unit, String] {
   let (st, owed, met) = held
+  // (`inbox-state.ts` `#write`: chats newly put aside, here or on another device, have their notifications taken off)
+  let aside = match st {
+    Some(now) => inbox_newly_aside_keys(self.inbox_held(ws, sub).0, now, self.choose_now())
+    None => []
+  }
   let rec = base_codec::json_obj([
     ("sub", base_codec::json_str(sub)),
     ("state", match st { Some(x) => inbox_state_json(x); None => base_codec::json_null() }),
@@ -383,6 +388,9 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, held : 
   ])
   match store::put_workspace_pref(self.db, ws, "inboxState", base_codec::json_stringify(rec)) {
     sql::SqlResult::Ok(_) => {
+      for key in aside {
+        self.notify_withdrew(key.slice(5, key.length()))
+      }
       if notify {
         self.device_touch("workspaceMarks")
         self.push_topic_changes("workspaceMarks")
@@ -694,4 +702,55 @@ fn ClientCore::call_inbox_snooze(self : ClientCore, id : Int64, params : base_co
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+}
+
+/// `inbox-state.ts` `newlyAsideKeys`: the `chat:` keys (not a thread's) a state newly put aside, dismissed or snoozed now
+/// and not before, in the order the state holds them.
+pub fn inbox_newly_aside_keys(was : Option[InboxState], now : InboxState, now_ms : Int64) -> Array[String] {
+  let out : Array[String] = []
+  let chat = fn(key : String) -> Bool {
+    if !key.starts_with("chat:") {
+      return false
+    }
+    let mut at = -1
+    let mut from = 0
+    while true {
+      let i = key.slice(from, key.length()).index_of("/thread:")
+      if i < 0 {
+        break
+      }
+      at = from + i
+      from = at + 1
+    }
+    if at < 0 {
+      return true
+    }
+    let rest = key.slice(at + 8, key.length())
+    for i in 0..<rest.length() {
+      let u = rest.code_unit_at(i)
+      if u < 48 || u > 57 {
+        return true
+      }
+    }
+    false
+  }
+  for key in now.dismissed.keys() {
+    let d = now.dismissed[key]
+    if d.deleted || !chat(key) {
+      continue
+    }
+    let before = match was { Some(w) => w.dismissed.get(key); None => None }
+    match before { Some(b) if !b.deleted => continue; _ => () }
+    if !out.contains(key) { out.push(key) }
+  }
+  for key in now.snoozed.keys() {
+    let z = now.snoozed[key]
+    if z.until <= now_ms || !chat(key) {
+      continue
+    }
+    let before = match was { Some(w) => w.snoozed.get(key); None => None }
+    match before { Some(b) if b.until > now_ms => continue; _ => () }
+    if !out.contains(key) { out.push(key) }
+  }
+  out
 }

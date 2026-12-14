@@ -2618,8 +2618,6 @@ fn column_edge_room() -> ui::Style {
 // origin: experimental.mbt:5:1:37:35
 let AGY_FILE_INPUT_KEY : String = "agyFileInput"
 
-let CORE_MODE_KEY : String = "coreMode"
-
 // origin: feedback_replies.mbt:41:1:48:67
 let feedback_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
 
@@ -5522,6 +5520,9 @@ let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, delay: 0.0, 
 
 // origin: message_words_node.mbt:1173:1:64:83
 let sent_in_field : collections::OrderedMap[String, Array[(Double, view::View)]] = collections::ordered_map_new()
+
+// monoid-process-global: a pure function of the pixel scale it was made at (comma_tail_outlines_for), never reset
+let comma_tail_kept : signals::Ref[(Double, Array[(Array[Double], Bool)])] = signals::ref_new((0.0, []))
 
 // origin: message_working_node.mbt:342:1:35:35
 fn ring_room_style() -> ui::Style {

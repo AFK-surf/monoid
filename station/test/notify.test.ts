@@ -310,6 +310,81 @@ test("billed-fallback notices cool down per workspace and runtime for 4 hours an
   notifier.close();
 });
 
+test("chats pushed lately are kept bounded and for a day; each person's taken once", async () => {
+  const { PushedRecently, PUSHED_KEPT, PUSHED_TTL_MS } = await import("../src/cloud/notify.ts");
+  const kept = new PushedRecently();
+  kept.pushed("ws", "k", ["Ada@x.com", "bob@x.com"], 0);
+  assert.equal(kept.take("ws", "k", "eve@x.com", 1), false, "not pushed to them");
+  assert.equal(kept.take("other", "k", "ada@x.com", 1), false, "another workspace's");
+  assert.equal(kept.take("ws", "k", "ada@x.com", 1), true);
+  assert.equal(kept.take("ws", "k", "ada@x.com", 2), false, "once");
+  assert.equal(kept.take("ws", "k", "bob@x.com", PUSHED_TTL_MS), false, "forgotten after a day");
+  for (let i = 0; i <= PUSHED_KEPT; i++) kept.pushed("ws", `s${i}`, ["ada@x.com"], 10);
+  assert.equal(kept.size, PUSHED_KEPT);
+  assert.equal(kept.take("ws", "s0", "ada@x.com", 11), false, "the least recent let go");
+  assert.equal(kept.take("ws", `s${PUSHED_KEPT}`, "ada@x.com", 11), true);
+});
+
+test("a chat read, archived or put aside on one device is dismissed on the person's phones only where it was pushed to them", async (t) => {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let told: ((change: any) => void) | null = null;
+  const store: any = { subscribe: (f: any) => ((told = f), () => {}), sessionWs: () => null, threadSessions: (thread: number) => (thread === 7 ? [{ session: "k" }] : []) };
+  const readers: any = { read: async () => JSON.stringify([{ to: ["ada@x.com"], kind: "message", session: "k", thread: 7, seq: 2, title: "t", by: "Bob", text: "hi", at: 1 }]) };
+  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
+    state: { origin: "http://x", station: "s", workspace: "ws", workspace_name: "ws", name: "s", peers: [], revocations: [], joined: [] },
+    lock: null,
+  });
+  const posted: { notices: any[]; ws?: string; dismiss?: any[] }[] = [];
+  const notifier = new Notifier(store, readers, cloud, async (notices, ws, dismiss) => void posted.push({ notices, ws, dismiss }), { clock });
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+  const second = async () => {
+    await settle();
+    await Effect.runPromise(clock.adjust("1 second"));
+    await settle();
+  };
+  // Nothing pushed yet: a read asks nothing.
+  told!({ type: "read", viewer: "ada@x.com", thread: 7, n: 1 });
+  notifier.seen("k", "ada@x.com");
+  await second();
+  assert.equal(posted.length, 0);
+
+  // A person's message pushed to Ada.
+  told!({ type: "thread", id: 7, entries: [{ n: 2, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await second();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0]!.dismiss, undefined);
+
+  // Bob reading asks nothing; Ada reading it on her laptop dismisses it once, gathered with nothing else.
+  told!({ type: "read", viewer: "bob@x.com", thread: 7, n: 2 });
+  told!({ type: "read", viewer: "ada@x.com", thread: 7, n: 2 });
+  told!({ type: "read", viewer: "ada@x.com", thread: 7, n: 2 });
+  await second();
+  assert.equal(posted.length, 2);
+  assert.deepEqual(posted[1]!.notices, []);
+  assert.deepEqual(posted[1]!.dismiss, [{ to: ["ada@x.com"], session: "k", at: 2000 }], "said at the clock's time of the read");
+
+  // Pushed again, then put aside in 待处理 (the route's `aside`).
+  told!({ type: "thread", id: 7, entries: [{ n: 3, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await second();
+  notifier.seen("k", "ada@x.com");
+  await second();
+  assert.deepEqual(posted.at(-1)!.dismiss?.map((d) => [d.to, d.session]), [[["ada@x.com"], "k"]]);
+
+  // Comma's plane takes no dismissals.
+  cloud.state = { ...cloud.state, provider: "comma" };
+  told!({ type: "thread", id: 7, entries: [{ n: 4, kind: "message", authorKind: "person", text: "hi", at: 5 }] });
+  await second();
+  const before = posted.length;
+  notifier.seen("k", "ada@x.com");
+  await second();
+  assert.equal(posted.length, before);
+  notifier.close();
+});
+
 test("terminal turn declarations notify before endTurn without duplicating on turn end and reset on steer", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "notify-early-"));
   let now = 10_000;

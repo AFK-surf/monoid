@@ -219,6 +219,8 @@ const SAID = [
   ]],
   ["cloud/src/api.ts", apiTs, ['if (path === "/v1/push/key" && method === "GET") return pushKey(env);', 'if (path === "/v1/me" && method === "DELETE") {', "await env.ACCOUNTS.getByName(sub).erase();", "return { deleted: true };"]],
   ["cloud/src/push.ts", read("cloud/src/push.ts"), ['return keys ? reply({ vapid: keys.publicKey }) : reply({ error: "push_not_configured" }, 404);']],
+  ["cloud/src/api.ts", apiTs, ['if (path === "/v1/presence" && method === "POST") {', 'if (status === 204) return new Response(null, { status });']],
+  ["cloud/src/account.ts", accountTs, ['if (typeof input.focused !== "boolean" || typeof input.app !== "string" || !PRESENCE_APPS.has(input.app)) return 400;']],
   ["cloud/src/auth.ts", authTs, ['export const denied = () => reply({ error: "invalid_session" }, 401);', 'request.headers.get("content-type")?.split(";")[0] !== "application/json"', 'value === `${origin}/auth/callback`', 'url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash']],
 ];
 for (const [file, source, lines] of SAID) {
@@ -271,7 +273,7 @@ before(() => {
   buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-"));
   const { lib, extra } = findShellLib();
   shellLibDir = path.dirname(lib);
-  const host = [`-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
+  const host = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
   execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
   const objs = [];
@@ -735,6 +737,19 @@ class Loopback {
       }
       return this.#json(res, 200, { accepted: true });
     }
+    // a desktop or web app in front or not (`api.ts` `/v1/presence`, `account.ts` `presence`): answered 204 alone
+    if (method === "POST" && p === "/v1/presence") {
+      let body;
+      try {
+        body = this.#readJson(req, raw);
+      } catch (error) {
+        return this.#refuse(res, `/v1/presence body refused: ${error.message}`, 400, "invalid_request");
+      }
+      if (typeof body?.focused !== "boolean" || !["desktop", "web"].includes(body?.app)) return this.#refuse(res, `/v1/presence: ${raw}`, 400, "invalid_request");
+      for (const k of ["workspace", "chat"]) if (body[k] !== null && typeof body[k] !== "string") return this.#refuse(res, `/v1/presence ${k}: ${raw}`, 400, "invalid_request");
+      res.writeHead(204);
+      return res.end();
+    }
     // the account deleted (`api.ts` `DELETE /v1/me`): every session of it ended (`erase`)
     if (method === "DELETE" && p === "/v1/me") {
       for (const [, a] of [...this.sessions]) if (a.sub === account.sub) this.revoke(a.sid);
@@ -1191,6 +1206,14 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
     const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
     assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
+    state.step = "presence";
+    // a desktop in front (`presence.ts`): said to the cloud a second after it settles, its 204 taken
+    await core.call(18, "client.device", { app: "desktop", build: BUILD, client: "still.fail mbui", userAgent: "Mac OS X" });
+    await core.call(19, "client.focus", { visible: true, focused: true, workspace: WS });
+    const here = await cloud.heard((e) => e.path === "/v1/presence");
+    assert.deepEqual(JSON.parse(here.raw), { focused: true, app: "desktop", workspace: WS, chat: null });
+    assert.equal(bearerOf(here)?.length > 0, true, "said as the account");
+    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
     state.step = "sign-out";
     // sign-out: /v1/auth/logout with the refresh token, `{ all: false }` (its session's end taken as `account.ts`
     // `logout` takes it: a session already ended signs out all the same)

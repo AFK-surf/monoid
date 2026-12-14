@@ -1,4 +1,4 @@
-// src/host/apple_collate.h: the order people read names in, as the core asks it (text.collate). Built and run by
+// apple_collate.h: the order people read names in, as the core asks it (text.collate). Built and run by
 // `scripts/core.sh collate`. Exit 0 when Chinese names come in pinyin's order in Chinese, case aside, numbers by their
 // value, equal names one place, and an ask with a name that is no string is said to be wrong.
 #import <Foundation/Foundation.h>

@@ -4237,6 +4237,7 @@ pub let notice_state : NoticeState = NoticeState::{
   synced: false,
   token: "",
   src: Option::None,
+  withdrawn_seq: 0.0,
 }
 
 // origin: open_links.mbt:73:1:36:48
@@ -5332,10 +5333,6 @@ pub let reporting_host : signals::Signal[Option[ReportingHost]] = signals::signa
 // origin: settings_core.mbt:234:1:47:54
 let reporting_said : signals::Signal[Option[Bool]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
-pub let core_mode_host : signals::Signal[Option[CoreModeHost]] = signals::signal_ref(Option::None)
-
-let core_mode_said : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-
 // origin: shell.mbt:138:1:65:84
 let back_hold : signals::Ref[Option[(Int, () -> Bool, (() -> Unit) -> Bool)]] = signals::ref_new(Option::None)
 
@@ -6274,7 +6271,10 @@ let words_keys : String =
 "android-settings.fonts.damaged\u{1e}" +
 "android-settings.machine.use\u{1e}" +
 "android-settings.members.manageTitle\u{1e}" +
+"android-settings.members.roleMismatchNote\u{1e}" +
+"android-settings.members.roleMismatchNoteReadOnly\u{1e}" +
 "android-settings.members.roleOwnerOnly\u{1e}" +
+"android-settings.members.roleValueUnsynced\u{1e}" +
 "android-settings.signIn.google\u{1e}" +
 "android-settings.signIn.many\u{1e}" +
 "android-settings.signIn.note\u{1e}" +
@@ -6538,6 +6538,14 @@ let words_keys : String =
 "web-main.attention.read\u{1e}" +
 "web-main.attention.readAll\u{1e}" +
 "web-main.attention.readAllN\u{1e}" +
+"web-main.attention.rest\u{1e}" +
+"web-main.attention.rest.hour1\u{1e}" +
+"web-main.attention.rest.hour3\u{1e}" +
+"web-main.attention.rest.morning\u{1e}" +
+"web-main.attention.rest.resume\u{1e}" +
+"web-main.attention.rest.settings\u{1e}" +
+"web-main.attention.rest.tomorrowShort\u{1e}" +
+"web-main.attention.rest.until\u{1e}" +
 "web-main.attention.reviewAt\u{1e}" +
 "web-main.attention.reviewDone\u{1e}" +
 "web-main.attention.section.action\u{1e}" +
@@ -8244,7 +8252,9 @@ let words_keys : String =
 "web-pages.chat.xshare.write\u{1e}" +
 "web-pages.chat.xshare.writeNote\u{1e}" +
 "web-pages.chatWindow.denied\u{1e}" +
+"web-pages.chatWindow.inInbox\u{1e}" +
 "web-pages.chatWindow.inWindow\u{1e}" +
+"web-pages.chatWindow.next\u{1e}" +
 "web-pages.chatWindow.open\u{1e}" +
 "web-pages.chatWindow.openTab\u{1e}" +
 "web-pages.chatWindow.pin\u{1e}" +
@@ -8584,14 +8594,6 @@ let words_keys : String =
 "web-pages.connects.wizard.platform\u{1e}" +
 "web-pages.connects.wizard.platformLead\u{1e}" +
 "web-pages.connects.wizard.stationNote\u{1e}" +
-"web-pages.coreMode.enginePion\u{1e}" +
-"web-pages.coreMode.engineTs\u{1e}" +
-"web-pages.coreMode.fellBack\u{1e}" +
-"web-pages.coreMode.note\u{1e}" +
-"web-pages.coreMode.notice\u{1e}" +
-"web-pages.coreMode.saveFailed\u{1e}" +
-"web-pages.coreMode.saved\u{1e}" +
-"web-pages.coreMode.title\u{1e}" +
 "web-pages.devices.detailTitle\u{1e}" +
 "web-pages.devices.label.name\u{1e}" +
 "web-pages.devices.revokeTitle\u{1e}" +
@@ -8844,8 +8846,22 @@ let words_keys : String =
 "web-pages.memory.noStations\u{1e}" +
 "web-pages.memory.titleWithSkills\u{1e}" +
 "web-pages.notifications.browserDenied\u{1e}" +
+"web-pages.notifications.devices.active\u{1e}" +
+"web-pages.notifications.devices.activeNote\u{1e}" +
+"web-pages.notifications.devices.title\u{1e}" +
 "web-pages.notifications.kinds.others\u{1e}" +
 "web-pages.notifications.kinds.threads\u{1e}" +
+"web-pages.notifications.kinds.urgent\u{1e}" +
+"web-pages.notifications.privacy.title\u{1e}" +
+"web-pages.notifications.rest.hour1\u{1e}" +
+"web-pages.notifications.rest.hour3\u{1e}" +
+"web-pages.notifications.rest.morning\u{1e}" +
+"web-pages.notifications.rest.note\u{1e}" +
+"web-pages.notifications.rest.on\u{1e}" +
+"web-pages.notifications.rest.resume\u{1e}" +
+"web-pages.notifications.rest.title\u{1e}" +
+"web-pages.notifications.rest.tomorrowAt\u{1e}" +
+"web-pages.notifications.sep\u{1e}" +
 "web-pages.permissions.where.android\u{1e}" +
 "web-pages.permissions.where.ios\u{1e}" +
 "web-pages.permissions.where.linux\u{1e}" +
@@ -11338,7 +11354,10 @@ let en_packed : String =
 "The file is damaged\u{1e}" +
 "Use this account\u{1e}" +
 "Manage member\u{1e}" +
+"The cloud says {cloud}, while security mode has {lock}; the lower role applies. Choosing a role signs it again and syncs it to security mode.\u{1e}" +
+"The cloud says {cloud}, while security mode has {lock}; the lower role applies.\u{1e}" +
 "Only the owner can change an existing member's role. Ask the owner if it needs to change.\u{1e}" +
+"{role} (Out of sync)\u{1e}" +
 "Sign in or sign up\u{1e}" +
 "Sign in with several accounts and switch workspaces any time.\u{1e}" +
 "After sign-in, every station and chat in your workspaces shows up here.\u{1e}" +
@@ -11602,6 +11621,14 @@ let en_packed : String =
 "Mark as read\u{1e}" +
 "Mark all read\u{1e}" +
 "Mark all as read ({n})\u{1e}" +
+"Pause notifications\u{1e}" +
+"Pause for 1 hour\u{1e}" +
+"Pause for 3 hours\u{1e}" +
+"Pause until 9:00 tomorrow\u{1e}" +
+"Resume now\u{1e}" +
+"Notification settings…\u{1e}" +
+"tmrw {time}\u{1e}" +
+"Paused until {time}\u{1e}" +
 "To do {i} of {n}\u{1e}" +
 "Done\u{1e}" +
 "Needs attention\u{1e}" +
@@ -13308,7 +13335,9 @@ let en_packed : String =
 "Can send messages\u{1e}" +
 "When off, they can only read\u{1e}" +
 "Can't view this chat now\u{1e}" +
+"View in inbox\u{1e}" +
 "In its own window\u{1e}" +
+"Next {n}\u{1e}" +
 "Open chat in new window\u{1e}" +
 "Open in New Tab\u{1e}" +
 "Keep window on top\u{1e}" +
@@ -13648,14 +13677,6 @@ let en_packed : String =
 "Choose a platform\u{1e}" +
 "Pick the platform first, then where it runs.\u{1e}" +
 "Runs on this station\u{1e}" +
-"pure Pion core\u{1e}" +
-"classic core\u{1e}" +
-"This version had a problem starting, so it switched back to the classic core. Turn this on to try again\u{1e}" +
-"Running the {engine} now. A change takes effect when the app restarts\u{1e}" +
-"The pure Pion core had a problem starting, so the app switched back to the classic core\u{1e}" +
-"Couldn't save this setting. Try again\u{1e}" +
-"Saved. Restart the app to use it\u{1e}" +
-"Pure Pion core\u{1e}" +
 "Device details\u{1e}" +
 "Name\u{1e}" +
 "Revoke access\u{1e}" +
@@ -13908,8 +13929,22 @@ let en_packed : String =
 "This workspace has no stations yet. Memory and skills are kept on stations: add one to read and edit them here.\u{1e}" +
 "Memory and skills\u{1e}" +
 "Your browser blocks notifications for this site: open the site info icon left of the address bar → Notifications → Allow, then reload the page\u{1e}" +
+"Hold phone pushes while I'm at a desktop\u{1e}" +
+"While you use a computer or the web, your phone stays quiet. Safe-mode approvals still come through.\u{1e}" +
+"Across devices\u{1e}" +
 "Chats someone else started (watching ones included) tell you only when a card or a request for help names you; in a watching chat, a failure in what you started tells you too\u{1e}" +
 "In Slack, Feishu and Comma threads you are in, the app (while open) tells you only when something waits on you or goes wrong; their platform tells you of new replies\u{1e}" +
+"Decisions waiting on you and failures keep their own notification, so a later message never replaces them\u{1e}" +
+"Muting and privacy\u{1e}" +
+"1 hour\u{1e}" +
+"3 hours\u{1e}" +
+"Until 9:00 tomorrow\u{1e}" +
+"Applies to this device only. No pop-ups, sounds, or push alerts while paused; items still appear in your inbox.\u{1e}" +
+"Notifications paused until {time}. To-dos still land in your inbox.\u{1e}" +
+"Resume now\u{1e}" +
+"Pause notifications\u{1e}" +
+"tomorrow {time}\u{1e}" +
+", \u{1e}" +
 "Settings → Apps → {name} → Notifications → Allow notifications\u{1e}" +
 "Settings → Notifications → {name} → Allow Notifications\u{1e}" +
 "System Settings → Notifications → {name}, turn notifications on (the place differs a little between desktops)\u{1e}" +
@@ -16390,7 +16425,10 @@ let ja_packed : String =
 "ファイルが破損しています\u{1e}" +
 "このアカウントを使用\u{1e}" +
 "メンバーを管理\u{1e}" +
+"クラウドでは{cloud}、セキュリティモードでは{lock}となっており、低い方の権限が適用されます。ロールを選び直すと署名して同期します。\u{1e}" +
+"クラウドでは{cloud}、セキュリティモードでは{lock}となっており、低い方の権限が適用されます。\u{1e}" +
 "既存メンバーのロールを変更できるのは Owner だけです。変更が必要な場合は Owner に連絡してください。\u{1e}" +
+"{role}（未同期）\u{1e}" +
 "サインインまたは登録\u{1e}" +
 "複数のアカウントに同時サインインし、いつでもワークスペースを切り替えられます。\u{1e}" +
 "サインインすると、参加しているワークスペースのすべての station とチャットがここに表示されます。\u{1e}" +
@@ -16654,6 +16692,14 @@ let ja_packed : String =
 "既読にする\u{1e}" +
 "すべて既読にする\u{1e}" +
 "すべて既読にする（{n}）\u{1e}" +
+"通知を一時停止\u{1e}" +
+"1 時間停止\u{1e}" +
+"3 時間停止\u{1e}" +
+"明朝 9:00 まで停止\u{1e}" +
+"今すぐ再開\u{1e}" +
+"通知設定…\u{1e}" +
+"明日 {time}\u{1e}" +
+"{time} まで停止中\u{1e}" +
 "要対応 {n} 件中 {i} 件目\u{1e}" +
 "完了\u{1e}" +
 "要対応\u{1e}" +
@@ -18360,7 +18406,9 @@ let ja_packed : String =
 "メッセージの送信を許可\u{1e}" +
 "オフの場合は閲覧のみ可能です\u{1e}" +
 "現在このチャットを表示できません\u{1e}" +
+"受信箱で見る\u{1e}" +
 "別のウィンドウで表示中\u{1e}" +
+"次へ {n}\u{1e}" +
 "チャットを新しいウィンドウで開く\u{1e}" +
 "新しいタブで開く\u{1e}" +
 "ウィンドウを常に最前面に表示\u{1e}" +
@@ -18700,14 +18748,6 @@ let ja_packed : String =
 "プラットフォームを選択\u{1e}" +
 "接続するプラットフォームを選んでから、実行場所を選びます。\u{1e}" +
 "この Station で実行\u{1e}" +
-"純 Pion コア\u{1e}" +
-"クラシックコア\u{1e}" +
-"このバージョンは起動時に問題が起きたため、クラシックコアに自動で戻しました。オンにすると再試行できます\u{1e}" +
-"現在は{engine}で動作中です。切り替えはアプリの再起動後に反映されます\u{1e}" +
-"純 Pion コアの起動で問題が起きたため、クラシックコアに自動で戻しました\u{1e}" +
-"この設定を保存できませんでした。もう一度お試しください\u{1e}" +
-"保存しました。アプリを再起動すると反映されます\u{1e}" +
-"純 Pion コア\u{1e}" +
 "デバイスの詳細\u{1e}" +
 "名前\u{1e}" +
 "アクセス権を取り消す\u{1e}" +
@@ -18960,8 +19000,22 @@ let ja_packed : String =
 "このワークスペースにはまだ Station がありません。メモリとスキルは Station に保存されます。追加するとここで表示・編集できます。\u{1e}" +
 "メモリとスキル\u{1e}" +
 "ブラウザがこのサイトの通知をブロックしています。アドレスバー左のサイト情報アイコン → 通知 → 許可 を選び、ページを再読み込みしてください\u{1e}" +
+"デスクトップ使用中はスマホへのプッシュを控える\u{1e}" +
+"パソコンや Web を使っている間はスマホに重ねて通知しません。安全モードの承認は届きます\u{1e}" +
+"デバイス間\u{1e}" +
 "他の人が始めたチャット（監視中のものを含む）では、カードや依頼があなたを名指ししたときだけ通知します。監視中のチャットでは、あなたが始めた作業のエラーも通知します\u{1e}" +
 "参加している Slack・Feishu・Comma のスレッドでは、アプリを開いている間はあなたの対応待ちかエラーのときだけ通知します。新しい返信は各プラットフォームが通知します\u{1e}" +
+"対応待ちとエラーの通知は個別に残り、後続のメッセージで上書きされません\u{1e}" +
+"ミュートとプライバシー\u{1e}" +
+"1 時間\u{1e}" +
+"3 時間\u{1e}" +
+"明朝 9:00 まで\u{1e}" +
+"このデバイスのみに適用されます。一時停止中は通知・音・プッシュはありませんが、対応待ちは引き続き受信箱に入ります\u{1e}" +
+"通知は {time} まで一時停止中です（対応待ちは受信箱に入ります）\u{1e}" +
+"今すぐ再開\u{1e}" +
+"通知を一時停止\u{1e}" +
+"明日 {time}\u{1e}" +
+"、\u{1e}" +
 "設定 → アプリ → {name} → 通知 → 通知を許可\u{1e}" +
 "設定 → 通知 → {name} → 通知を許可\u{1e}" +
 "システム設定 → 通知 → {name} で通知をオン（デスクトップ環境により場所が少し異なります）\u{1e}" +
@@ -21442,7 +21496,10 @@ let ko_packed : String =
 "파일이 손상되었습니다\u{1e}" +
 "이 계정 사용\u{1e}" +
 "멤버 관리\u{1e}" +
+"클라우드는 {cloud}, 보안 모드는 {lock}이며 더 낮은 권한이 적용됩니다. 역할을 다시 선택하면 서명하여 보안 모드에 동기화합니다.\u{1e}" +
+"클라우드는 {cloud}, 보안 모드는 {lock}이며 더 낮은 권한이 적용됩니다.\u{1e}" +
 "기존 멤버의 역할은 Owner만 변경할 수 있습니다. 변경이 필요하면 Owner에게 문의하세요.\u{1e}" +
+"{role} (동기화 대기)\u{1e}" +
 "로그인 또는 가입\u{1e}" +
 "여러 계정으로 동시에 로그인하고 언제든 워크스페이스를 전환할 수 있습니다.\u{1e}" +
 "로그인하면 속한 워크스페이스의 모든 station과 대화가 여기에 표시됩니다.\u{1e}" +
@@ -21706,6 +21763,14 @@ let ko_packed : String =
 "읽음으로 표시\u{1e}" +
 "모두 읽음 처리\u{1e}" +
 "모두 읽음으로 표시 ({n})\u{1e}" +
+"알림 일시 중지\u{1e}" +
+"1시간 중지\u{1e}" +
+"3시간 중지\u{1e}" +
+"내일 오전 9:00까지 중지\u{1e}" +
+"지금 다시 시작\u{1e}" +
+"알림 설정…\u{1e}" +
+"내일 {time}\u{1e}" +
+"{time}까지 중지\u{1e}" +
 "할 일 {n}개 중 {i}번째\u{1e}" +
 "완료\u{1e}" +
 "처리 필요\u{1e}" +
@@ -23412,7 +23477,9 @@ let ko_packed : String =
 "메시지 전송 허용\u{1e}" +
 "끄면 읽기만 가능합니다\u{1e}" +
 "지금은 이 대화를 볼 수 없습니다\u{1e}" +
+"받은편지함에서 보기\u{1e}" +
 "별도 창에서 열림\u{1e}" +
+"다음 {n}\u{1e}" +
 "대화를 새 창에서 열기\u{1e}" +
 "새 탭에서 열기\u{1e}" +
 "창을 항상 위에 표시\u{1e}" +
@@ -23752,14 +23819,6 @@ let ko_packed : String =
 "플랫폼 선택\u{1e}" +
 "연결할 플랫폼을 고른 뒤 실행 위치를 고릅니다.\u{1e}" +
 "이 Station에서 실행\u{1e}" +
-"순수 Pion 코어\u{1e}" +
-"클래식 코어\u{1e}" +
-"이 버전은 시작 중 문제가 생겨 클래식 코어로 자동 전환되었습니다. 켜서 다시 시도할 수 있습니다\u{1e}" +
-"현재 {engine}로 실행 중입니다. 변경 사항은 앱을 다시 시작하면 적용됩니다\u{1e}" +
-"순수 Pion 코어 시작 중 문제가 생겨 클래식 코어로 자동 전환되었습니다\u{1e}" +
-"이 설정을 저장하지 못했습니다. 다시 시도해 주세요\u{1e}" +
-"저장했습니다. 앱을 다시 시작하면 적용됩니다\u{1e}" +
-"순수 Pion 코어\u{1e}" +
 "기기 상세 정보\u{1e}" +
 "이름\u{1e}" +
 "접근 권한 철회\u{1e}" +
@@ -24012,8 +24071,22 @@ let ko_packed : String =
 "이 워크스페이스에는 아직 Station이 없습니다. 메모리와 스킬은 Station에 저장되므로 추가한 뒤 여기서 보고 편집하세요.\u{1e}" +
 "메모리 및 스킬\u{1e}" +
 "브라우저가 이 사이트의 알림을 차단했습니다. 주소창 왼쪽의 사이트 정보 아이콘 → 알림 → 허용을 선택한 뒤 페이지를 새로고침하세요\u{1e}" +
+"데스크톱 사용 중에는 휴대폰 푸시 보류\u{1e}" +
+"컴퓨터나 웹을 사용하는 동안에는 휴대폰에 중복 알림을 보내지 않습니다. 안전 모드 승인은 계속 전달됩니다\u{1e}" +
+"기기 간\u{1e}" +
 "다른 사람이 시작한 대화(감시 중인 대화 포함)는 카드나 도움 요청이 나를 지목할 때만 알립니다. 감시 중인 대화에서는 내가 시작한 작업의 오류도 알립니다\u{1e}" +
 "참여 중인 Slack·Feishu·Comma 스레드에서는 앱이 열려 있을 때 처리를 기다리거나 오류가 났을 때만 알립니다. 새 답글은 해당 플랫폼이 알립니다\u{1e}" +
+"결정 대기와 오류 알림은 따로 남아 이후 메시지로 덮이지 않습니다\u{1e}" +
+"음소거 및 개인정보\u{1e}" +
+"1시간\u{1e}" +
+"3시간\u{1e}" +
+"내일 오전 9:00까지\u{1e}" +
+"이 기기에만 적용됩니다. 일시 중지 중에는 알림, 소리, 푸시가 없으며 할 일은 계속 받은편지함에 들어옵니다\u{1e}" +
+"{time}까지 알림이 일시 중지되었습니다(할 일은 받은편지함에 들어옵니다)\u{1e}" +
+"지금 다시 시작\u{1e}" +
+"알림 일시 중지\u{1e}" +
+"내일 {time}\u{1e}" +
+", \u{1e}" +
 "설정 → 애플리케이션 → {name} → 알림 → 알림 허용\u{1e}" +
 "설정 → 알림 → {name} → 알림 허용\u{1e}" +
 "시스템 설정 → 알림 → {name}에서 알림 켜기(데스크톱 환경마다 위치가 조금 다릅니다)\u{1e}" +
@@ -26494,7 +26567,10 @@ let zh_packed : String =
 "文件已损坏\u{1e}" +
 "使用此账号\u{1e}" +
 "管理成员\u{1e}" +
+"云端为{cloud}，安全模式中为{lock}，当前按较低权限生效。重新选择角色将签名并同步到安全模式。\u{1e}" +
+"云端为{cloud}，安全模式中为{lock}，当前按较低权限生效。\u{1e}" +
 "只有 Owner 可以更改已有成员的角色。需要调整时，请联系 Owner。\u{1e}" +
+"{role}（待同步）\u{1e}" +
 "登录或注册\u{1e}" +
 "可同时登录多个账号，随时切换 workspace。\u{1e}" +
 "登录后，你所在 workspace 的所有 station 和会话都会显示在这里。\u{1e}" +
@@ -26758,6 +26834,14 @@ let zh_packed : String =
 "标为已读\u{1e}" +
 "全部已读\u{1e}" +
 "全部标为已读（{n}）\u{1e}" +
+"免打扰\u{1e}" +
+"暂停 1 小时\u{1e}" +
+"暂停 3 小时\u{1e}" +
+"暂停至明早 9:00\u{1e}" +
+"立即恢复\u{1e}" +
+"通知设置…\u{1e}" +
+"明 {time}\u{1e}" +
+"暂停至 {time}\u{1e}" +
 "待处理第 {i} 条，共 {n} 条\u{1e}" +
 "完成\u{1e}" +
 "需要处理\u{1e}" +
@@ -28464,7 +28548,9 @@ let zh_packed : String =
 "可发送消息\u{1e}" +
 "关闭时仅可查看\u{1e}" +
 "暂时无法查看此对话\u{1e}" +
+"在收件箱查看\u{1e}" +
 "在独立窗口中\u{1e}" +
+"下一条 {n}\u{1e}" +
 "在新窗口打开对话\u{1e}" +
 "在新标签页打开\u{1e}" +
 "窗口始终置顶\u{1e}" +
@@ -28804,14 +28890,6 @@ let zh_packed : String =
 "选择平台\u{1e}" +
 "先选要接入的平台，再选它在哪里运行。\u{1e}" +
 "在此 Station 上运行\u{1e}" +
-"纯 Pion 核心\u{1e}" +
-"经典核心\u{1e}" +
-"本版本因启动异常已自动切回经典核心，可手动重试\u{1e}" +
-"当前运行{engine}，切换后重启应用生效\u{1e}" +
-"纯 Pion 核心启动异常，已自动切回经典核心\u{1e}" +
-"没能保存这个设置，请再试一次\u{1e}" +
-"已保存，重启应用后生效\u{1e}" +
-"纯 Pion 核心\u{1e}" +
 "设备详情\u{1e}" +
 "名称\u{1e}" +
 "收回设备权限\u{1e}" +
@@ -29064,8 +29142,22 @@ let zh_packed : String =
 "工作区还没有 Station。记忆和技能保存在 Station 上，添加 Station 后在这里查看和编辑。\u{1e}" +
 "记忆与技能\u{1e}" +
 "浏览器已拒绝本站通知：点地址栏左侧的站点信息图标 → 通知 → 允许，再刷新页面\u{1e}" +
+"电脑在用时手机免扰\u{1e}" +
+"在电脑或网页上使用时，手机不再重复提醒；安全审批仍会送达\u{1e}" +
+"多端策略\u{1e}" +
 "别人发起的对话（包括监控中的）只在卡片或求助点名要你处理时提醒；监控中的对话里，你发起的任务出错也会提醒\u{1e}" +
 "你参与的 Slack、飞书、Comma 线程里，应用开着时只在等你处理或出错时提醒；线程里的新回复由对应平台通知\u{1e}" +
+"等待你决定和出错的提醒各占一条，不会被后续普通消息覆盖\u{1e}" +
+"空间静音与隐私\u{1e}" +
+"1 小时\u{1e}" +
+"3 小时\u{1e}" +
+"至明早 9:00\u{1e}" +
+"仅对此设备生效；暂停期间不弹出通知、不响铃，待办仍会收入收件箱\u{1e}" +
+"通知已暂停，将于 {time} 恢复（待办仍会收入收件箱）\u{1e}" +
+"立即恢复\u{1e}" +
+"临时免打扰\u{1e}" +
+"明天 {time}\u{1e}" +
+"、\u{1e}" +
 "设置 → 应用 → {name} → 通知 → 允许通知\u{1e}" +
 "设置 → 通知 → {name} → 允许通知\u{1e}" +
 "系统设置 → 通知 → {name}，打开通知（各桌面环境位置略有不同）\u{1e}" +
@@ -31546,7 +31638,10 @@ let zh_tw_packed : String =
 "檔案已損毀\u{1e}" +
 "使用此帳號\u{1e}" +
 "管理成員\u{1e}" +
+"雲端為{cloud}，安全模式中為{lock}，目前依較低權限生效。重新選擇角色將簽署並同步到安全模式。\u{1e}" +
+"雲端為{cloud}，安全模式中為{lock}，目前依較低權限生效。\u{1e}" +
 "只有 Owner 可以變更現有成員的角色。需要調整時，請聯絡 Owner。\u{1e}" +
+"{role}（待同步）\u{1e}" +
 "登入或註冊\u{1e}" +
 "可同時登入多個帳號，隨時切換 workspace。\u{1e}" +
 "登入後，你所在 workspace 的所有 station 和對話都會顯示在這裡。\u{1e}" +
@@ -31810,6 +31905,14 @@ let zh_tw_packed : String =
 "標為已讀\u{1e}" +
 "全部已讀\u{1e}" +
 "全部標為已讀（{n}）\u{1e}" +
+"勿擾\u{1e}" +
+"暫停 1 小時\u{1e}" +
+"暫停 3 小時\u{1e}" +
+"暫停至明早 9:00\u{1e}" +
+"立即恢復\u{1e}" +
+"通知設定…\u{1e}" +
+"明 {time}\u{1e}" +
+"暫停至 {time}\u{1e}" +
 "待處理第 {i} 條，共 {n} 條\u{1e}" +
 "完成\u{1e}" +
 "需要處理\u{1e}" +
@@ -33516,7 +33619,9 @@ let zh_tw_packed : String =
 "可傳送訊息\u{1e}" +
 "關閉時僅可查看\u{1e}" +
 "暫時無法查看此對話\u{1e}" +
+"在收件匣查看\u{1e}" +
 "在獨立視窗中\u{1e}" +
+"下一則 {n}\u{1e}" +
 "在新視窗開啟對話\u{1e}" +
 "在新分頁開啟\u{1e}" +
 "視窗保持在最上層\u{1e}" +
@@ -33856,14 +33961,6 @@ let zh_tw_packed : String =
 "選擇平台\u{1e}" +
 "先選要接入的平台，再選它在哪裡執行。\u{1e}" +
 "在此 Station 上執行\u{1e}" +
-"純 Pion 核心\u{1e}" +
-"經典核心\u{1e}" +
-"此版本因啟動異常已自動切回經典核心，可手動重試\u{1e}" +
-"目前執行{engine}，切換後重新啟動應用程式生效\u{1e}" +
-"純 Pion 核心啟動異常，已自動切回經典核心\u{1e}" +
-"無法儲存這個設定，請再試一次\u{1e}" +
-"已儲存，重新啟動應用程式後生效\u{1e}" +
-"純 Pion 核心\u{1e}" +
 "裝置詳情\u{1e}" +
 "名稱\u{1e}" +
 "收回裝置權限\u{1e}" +
@@ -34116,8 +34213,22 @@ let zh_tw_packed : String =
 "工作區還沒有 Station。記憶和技能保存在 Station 上，新增 Station 後在這裡檢視和編輯。\u{1e}" +
 "記憶與技能\u{1e}" +
 "瀏覽器已拒絕本站通知：點網址列左側的網站資訊圖示 → 通知 → 允許，再重新整理頁面\u{1e}" +
+"電腦在用時手機免擾\u{1e}" +
+"在電腦或網頁上使用時，手機不再重複提醒；安全審批仍會送達\u{1e}" +
+"多端策略\u{1e}" +
 "別人發起的對話（包括監控中的）只在卡片或求助點名要你處理時提醒；監控中的對話裡，你發起的任務出錯也會提醒\u{1e}" +
 "你參與的 Slack、飛書、Comma 討論串裡，應用開著時只在等你處理或出錯時提醒；討論串裡的新回覆由對應平台通知\u{1e}" +
+"等待你決定和出錯的提醒各占一條，不會被後續一般訊息覆蓋\u{1e}" +
+"空間靜音與隱私\u{1e}" +
+"1 小時\u{1e}" +
+"3 小時\u{1e}" +
+"至明早 9:00\u{1e}" +
+"僅對此裝置生效；暫停期間不跳出通知、不響鈴，待辦仍會收入收件匣\u{1e}" +
+"通知已暫停，將於 {time} 恢復（待辦仍會收入收件匣）\u{1e}" +
+"立即恢復\u{1e}" +
+"暫時勿擾\u{1e}" +
+"明天 {time}\u{1e}" +
+"、\u{1e}" +
 "設定 → 應用程式 → {name} → 通知 → 允許通知\u{1e}" +
 "設定 → 通知 → {name} → 允許通知\u{1e}" +
 "系統設定 → 通知 → {name}，開啟通知（各桌面環境位置略有不同）\u{1e}" +

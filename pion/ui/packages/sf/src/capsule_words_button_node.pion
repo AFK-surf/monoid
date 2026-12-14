@@ -8,30 +8,43 @@ import "view"
 ///|
 /// A capsule button in `parent`: `words` in `look` (a number's digits all one width where it says so), as high as
 /// icon_button_side and as round, `room` in at either end; named `label` (read out, its tip in `tips`); `press` done as
-/// it is pressed. The node.
+/// it is pressed. `quiet`: no ground of its own at rest, as the icon keys of a glass group beside it (its ground under
+/// the hand alone); `side`: its height, as the keys of the group it stands in (icon_button_side where none), round by
+/// half of it; `icon`: a mark before its words (`icon_size` across). The node.
 
-pub fn capsule_words_button_node(parent : view::View, words : () -> String, label : () -> String, press : () -> Unit, look : () -> ui::TextStyle, room? : Double, tips? : TipLayer, loc~ : String = "") -> view::View {
+pub fn capsule_words_button_node(parent : view::View, words : () -> String, label : () -> String, press : () -> Unit, look : () -> ui::TextStyle, room? : Double, tips? : TipLayer, quiet? : Bool, side? : Double, icon? : String, icon_size? : Double, loc~ : String = "") -> view::View {
   let room = match room { Some(x) => x, None => ui::Space::S3.px() }
+  let quiet = quiet.unwrap_or(false)
+  let side = side.unwrap_or(icon_button_side)
 
   headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(v, b) {
     let lit = fn() { b.hovered() || b.pressed() || b.focus_shown() }
     v
     .focus_ring_theme(loc="src/controls/capsule_words_button_node.pion@ui")
     .row(.Is(true), loc="src/controls/capsule_words_button_node.pion@ui")
-    .height(.Is(Some(icon_button_side)), loc="src/controls/capsule_words_button_node.pion@ui")
+    .height(.Is(Some(side)), loc="src/controls/capsule_words_button_node.pion@ui")
     .padding(.Is((room, 0.0, room, 0.0)), loc="src/controls/capsule_words_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/capsule_words_button_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/capsule_words_button_node.pion@ui")
-    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { icon_button_side / 2.0 }), loc="src/controls/capsule_words_button_node.pion@ui")
+    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { side / 2.0 }), loc="src/controls/capsule_words_button_node.pion@ui")
     .ground(.By(fn() {
       let p = theme().p
       if lit() {
         p.hover
+      } else if quiet {
+        0x00000000L
       } else {
         p.neutral_bg
       }
     }), loc="src/controls/capsule_words_button_node.pion@ui")
     |> ignore
+    match icon {
+      Some(name) => {
+        v.gap(.Is(ui::Space::px(ui::Space::S1)), loc="src/controls/capsule_words_button_node.pion@ui") |> ignore
+        icon_node(v, name, icon_size.unwrap_or(15.0), .By(fn() { if lit() { theme().p.text } else { theme().p.muted } }), weighed=true, loc="src/controls/capsule_words_button_node.pion@ui") |> ignore
+      }
+      Option::None => ()
+    }
     words_node(v, words, look, loc="src/controls/capsule_words_button_node.pion@ui") |> ignore
     match tips {
       Some(t) => tip_node(t, v, label) |> ignore

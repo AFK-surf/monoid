@@ -94,8 +94,10 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "
 security find-identity -v -p codesigning "$KEYCHAIN" | grep -i "$IOS_SIGNING_SHA1.*Apple Distribution:" >/dev/null || fail 'not an available Apple Distribution identity'
 # Known native bundle layout: fail on unexpected nested code rather than silently omit signing it.
 [ "$(find "$APPDIR" -type d -name '*.appex' | wc -l | tr -d ' ')" = 1 ] || fail 'unexpected extensions'
-[ "$(find "$APPDIR" -type d -name '*.framework' | wc -l | tr -d ' ')" = 1 ] || fail 'unexpected frameworks'
-[ -d "$APPDIR/Frameworks/hermes.framework" ] || fail 'missing Hermes'
+[ "$(find "$APPDIR" -type d -name '*.framework' | wc -l | tr -d ' ')" = 0 ] || fail 'unexpected frameworks'
+# (the Pion core alone: nothing of Hermes)
+[ ! -e "$APPDIR/core.hbc" ] || fail 'unexpected core.hbc'
+[ ! -e "$APPDIR/Frameworks/hermes.framework" ] || fail 'unexpected Hermes'
 testflight_sign_bundles
 mkdir "$T/Payload"
 cp -R "$APPDIR" "$T/Payload/"

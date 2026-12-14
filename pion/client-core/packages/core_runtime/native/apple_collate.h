@@ -1,8 +1,8 @@
-// The order people read names in, for the core (its Host.collate: client/core-ts's text.collate, a sync op through
-// apple_core.mm's callSync): the system's, as the Finder sorts them (localizedStandardCompare's: case, accents and
+// The order people read names in, for the core (its text.collate, answered by core_secure_apple.m's app calls): the
+// system's, as the Finder sorts them (localizedStandardCompare's: case, accents and
 // widths aside, digits by their value, in the person's first language: 中文 by pinyin), each name's place in it, equal
 // names one place. The web's is Intl.Collator's in the browser's language; with none here the core orders by hand.
-// Included by apple_core.mm and core/collate_test.m.
+// Included by core_secure_apple.m and apple_collate_test.m (scripts/core.sh collate).
 #pragma once
 #import <Foundation/Foundation.h>
 

@@ -141,7 +141,13 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
   match remoting.login_route(pool,owner.stop,owner.box,ask,path) { Some(r) => return r; None => () }
-  match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.personal_mark(ask,path) {
+    Some(r) => {
+      cloud_notify_read_mark(w,db,owner,ask,path,r.status)
+      return Some(r)
+    }
+    None => ()
+  }
   match remoting.personal_records(pool,ask,path) { Some(r) => return r; None => () }
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers,ask) { Some(r) => return Some(r); None => () }
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
@@ -326,8 +332,12 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       if !session_here(db,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
       cancel_waiting(owner,key)
       match archive_chat(w,db,jobs,owner,None,key) {
-        // (answered with its summary, as hub.ts `read(r, "summary", ...)`)
-        Ok(_) => op_later(owner,ask,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
+        // (answered with its summary, as hub.ts `read(r, "summary", ...)`; its notifications go from the archiver's
+        // other devices, hub.ts `chatSeen`)
+        Ok(_) => {
+          cloud_notify_chat_seen(w,db,owner,key,0L,ask.viewer.email)
+          op_later(owner,ask,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
+        }
         Err(e) => said(409,e.message)
       }
     }

@@ -79,7 +79,7 @@ visitTuiPackage("pion/tui/packages/monoid_app");
 const tuiInputs = [
   ...tuiPackages,
   "pion/tui/scripts/build-monoid-tui.sh", "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED",
-  "pion/station/scripts/ensure-pionc.sh", "client/hermes-host/core_api.h", "client/hermes-host/apple_collate.h", "pion/app/native/electron_sealed.h",
+  "pion/station/scripts/ensure-pionc.sh", "pion/client-core/packages/core_abi/native/core_api.h", "pion/client-core/packages/core_runtime/native/apple_collate.h", "pion/app/native/electron_sealed.h",
   ...inputsOf("shell-station"), ...inputsOf("shell-apple-station"),
   "scripts/native.ts", "scripts/tui-release.ts", "scripts/release-sign.ts", "scripts/release-put.sh",
   "shared/release-signed.ts", "shared/release-keys.ts",

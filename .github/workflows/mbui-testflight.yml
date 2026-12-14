@@ -102,8 +102,6 @@ jobs:
       actions: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-      # the core's bytecode as main's newest iOS build (preview.yml) kept it
-      HBC_CACHE: ${{ github.workspace }}/.ci/hbc
       RELEASE_SHA: ${{ inputs.sha }}
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_BUILD: ${{ inputs.build }}
@@ -141,22 +139,10 @@ jobs:
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
       - uses: actions/cache/restore@v6
         with:
-          path: .ci/hbc
-          key: mbui-ios-hbc-${{ github.sha }}
-          restore-keys: mbui-ios-hbc-
-      - id: hermes
-        run: echo "key=$(grep -E '^HERMES_(RN|APPLE_URL|APPLE_SHA256)=' pion/app/scripts/core.sh | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/Library/Caches/stillfail-build
-            pion/app/out/core/hermesc
-          key: mbui-hermes-apple-${{ steps.hermes.outputs.key }}
-      - uses: actions/cache/restore@v6
-        with:
           path: pion/app/out/ios-assets-*
           key: mbui-ios-icon-${{ hashFiles('pion/app/scripts/mac-icon.swift', 'pion/app/scripts/ios.sh') }}
       - uses: ./.github/actions/setup
+        with: { pnpm: 'false' }
       - run: bash pion/app/scripts/ios-product-test.sh
       - name: The iOS shell's key
         id: native-keys
@@ -166,27 +152,6 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      # (the device's engine, libmbui_core_dual.a (STILLFAIL_CORE=dual's), as preview.yml's ios job keeps it on main: the same key, so the same inputs
-      # alone; compiled here when it has none)
-      - name: The iOS engine's key
-        id: ios-engine-key
-        run: |
-          set -o pipefail
-          cc=$(xcrun --sdk iphoneos clang++ --version)
-          cc=${cc%%$'\n'*}
-          sources=$(shasum -a 256 client/hermes-host/apple_core.mm client/hermes-host/engine/ready_queue.h client/hermes-host/engine/fatal.h \
-            client/hermes-host/apple_collate.h pion/app/native/electron_sealed.h client/hermes-host/core_api.h \
-            client/hermes-host/listen_api.h pion/app/scripts/core.sh)
-          key=$(printf '%s\n' 'ios 17.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
-          echo "key=mbui-ios-engine-dual-$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
-        id: ios-engine
-        with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
-          key: ${{ steps.ios-engine-key.outputs.key }}
-      # (newer than every source and than core.sh, as engine() asks)
-      - if: steps.ios-engine.outputs.cache-hit == 'true'
-        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for ios.sh's link
       # (link-stillfail.sh ios: ios_arm64's Mach-O objects, pionc's own); a release's first, or one of a new pin, from
       # what main's newest preview.yml ios kept of the same link
@@ -198,7 +163,6 @@ jobs:
           if [ "${{ steps.shell.outputs.cache-hit }}" != true ]; then
             rustup target add aarch64-apple-ios
           fi
-          (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --ignore-scripts)
       - name: Validate identity and profiles, build, sign, validate and upload
         env:
           IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}

@@ -341,6 +341,7 @@ fn member_archive_thread(w : World, s : Scope, db : sql_db::Db, jobs : station_j
     }()
   }
   match done { Err(e) => return said(400,e); Ok(_) => () }
+  if archived { cloud_notify_chat_seen(w,db,owner,"",id,viewer.email) }
   events.changed(thread_ids_json([id]))
   op_later(owner,ask,lang,"thread",[("id",base_codec::json_str(id.to_string())),("viewer",viewer_json(viewer)),("lang",base_codec::json_str(lang))])
 }

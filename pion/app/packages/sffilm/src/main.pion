@@ -4,9 +4,11 @@
 import "film"
 import "host"
 import "hostapi"
+import "sf"
 import "sf_assets_native"
 import "sfapp"
 import "sfbase"
+import "sfdesk"
 import "sfapp_assets_native"
 import "signals"
 import "ui"
@@ -176,7 +178,20 @@ fn main() -> Unit {
     if own != "" {
       sfbase::workspace_window_drawn(own)
     }
-    (sfapp::app_tree(src))(root)
+    // (MBUI_FILM_CHAT_WINDOW=<station>|<session>: the window drawn as that chat's window of its own, its bar's keys
+    // (移回主窗口, a notice's 下一条 N) as a window beside the first has them)
+    let lone = native_env("MBUI_FILM_CHAT_WINDOW")
+    let at = lone.index_of("|")
+    if at > 0 {
+      let r = sfbase::chat_ref(lone.slice(0, at), lone.slice(at + 1, lone.length()))
+      // (its looks and words as a window beside the first has them: sfapp's lone_window_tree)
+      sfapp::app_looks_told(root, src)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sfdesk::chat_window_node(root, src, r, 1)
+    } else {
+      (sfapp::app_tree(src))(root)
+    }
     // (MBUI_FILM_DETACHED=<ws>: with MBUI_FILM_WINDOWS_HERE=1, that workspace sent to a window of its own as the run
     // begins: what the first window shows of it, its rail's mark and, all of them so, its card)
     let detached = native_env("MBUI_FILM_DETACHED")

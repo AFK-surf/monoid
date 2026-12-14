@@ -107,6 +107,8 @@ pub enum ProfileDone {
   KimiScanDone(String)
   // Off-actor `turn_notices`/`said_notices` JSON array + `now_ms` ready to apply login deadlines and enqueue.
   CloudNoticesReady(String,Int64)
+  // A gathered batch reached the plane: its workspace, its notices' JSON and when, kept as pushed (`PushedRecently`).
+  CloudPushed(String,String,Int64)
   // Interactive HTTP/OAuth login results.
   LoginDeviceStarted(String,Int64,Result[(String,String,String,Int64,Int64,String,String),String])
   LoginPolled(String,Int64,InteractivePollOutcome)
@@ -299,7 +301,8 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       }
     }
     PushCloudBatches(batches) => {
-      match post_cloud_notify_batches_json(w,self.stop,self.data,batches) {
+      let job = self
+      match post_cloud_notify_batches_json(w,self.stop,self.data,batches,told=fn(ws : String, notices : String, at : Int64) { job.told(CloudPushed(ws, notices, at)) }) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"notify: cloud batches dropped: " + e)
       }

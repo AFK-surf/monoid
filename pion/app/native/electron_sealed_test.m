@@ -1,4 +1,4 @@
-// src/host/electron_sealed.h against files made as still.fail's desktop app makes them (apps/desktop/src/secure.ts
+// electron_sealed.h against files made as still.fail's desktop app makes them (apps/desktop/src/secure.ts
 // sealBlob over Electron's safeStorage, which is Chromium's OSCrypt: made here once with Node's crypto, PBKDF2-SHA1,
 // "saltysalt", 1003 rounds, AES-128-CBC, an IV of spaces). Built and run by `scripts/core.sh sealed`. Exit 0 when each
 // file opens to its value asked with its own `user`, and to nothing asked with the other one, with its outer `user`

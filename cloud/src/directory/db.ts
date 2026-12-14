@@ -278,6 +278,10 @@ export interface DirectoryHost {
   locked(workspace: string): boolean;
   moved(workspace: string): boolean;
   lockAllowsStation(workspace: string, station: string): boolean;
+  /** A linear lock on now: its members' roles (`pending:<email>` too); null where none is on or the chain moved. */
+  lockMembers(workspace: string): Map<string, Role> | null;
+  /** A linear lock on now: its stations; null where none is on or the chain moved. */
+  lockStations(workspace: string): Set<string> | null;
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];

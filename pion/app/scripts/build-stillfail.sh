@@ -8,14 +8,9 @@
 #
 # `web` writes a directory (default out/web) ready for a browser or still.fail's web (/mbui/).
 #
-# The core the native UI runs on (`STILLFAIL_CORE`, `pion/app/packages/core/native/pion_core_engine.h`):
-#   pion (default)  `packages/stillfail_host`: `pion/client-core` (`core_runtime`) and the Rust shell linked in, zero
-#                   Hermes; macOS and Linux build an executable.
-#   dual            iOS alone: `packages/stillfail_host_dual`, the Pion core's library (as `pion`) with its host
-#                   compiled `-DSTILLFAIL_CORE_DUAL`, a static library (default out/libstillfail_ui_dual_<platform>.a),
-#                   for `ios.sh` to link beside the Hermes core (`client/hermes-host/apple_core.mm` built
-#                   `-DSTILLFAIL_CORE_DUAL`: `link-stillfail.sh`): each process runs one of them. The web has no Hermes:
-#                   it runs the page's core whatever this says.
+# The core the native UI runs on (`STILLFAIL_CORE`, `pion/app/packages/core/native/pion_core_engine.h`): pion alone,
+# `packages/stillfail_host`: `pion/client-core` (`core_runtime`) and the Rust shell linked in, zero Hermes; macOS and
+# Linux build an executable. The web runs the page's core.
 #
 # Environment overrides:
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
@@ -24,7 +19,7 @@
 #   STILLFAIL_RERECORD 1 on Linux: `packages/stillfail_host_rerecord` (the Pion core's app with scripted runs opted
 #                      into, for `scripts/rerecord.sh` alone; no release builds it)
 #   PIONC_JOBS         pionc --jobs (default: pionc's own)
-#   STILLFAIL_CORE     pion (default) or dual (iOS, above)
+#   STILLFAIL_CORE     pion (the default and the only one)
 #   STILLFAIL_STATICLIB 1: macOS and Linux build the Pion core's app as a static library too (link-stillfail.sh)
 #   PION_WASM_OPT      web: the wasm-opt pionc runs on the release wasm (else `wasm-opt`/`moon-wasm-opt` on PATH or
 #                      ~/.moon/bin). A release web build without one fails: unoptimized it is ~6 MB larger raw.
@@ -71,10 +66,7 @@ case "$STILLFAIL_CORE" in
   pion) HOST_PKG="$APP_DIR/packages/stillfail_host"; LIB_TAG=""; CORE_LINK=""
         # (STILLFAIL_RERECORD=1: the same with scripted runs opted into, packages/stillfail_host_rerecord: rerecord.sh's)
         [ "${STILLFAIL_RERECORD:-}" != 1 ] || { HOST_PKG="$APP_DIR/packages/stillfail_host_rerecord"; LIB_TAG="_ui_rerecord"; } ;;
-  dual)
-    case "$PLATFORM" in ios|ios-sim|web) ;; *) echo "build-stillfail.sh: STILLFAIL_CORE=dual is iOS's alone, not $PLATFORM's" >&2; exit 2 ;; esac
-    HOST_PKG="$APP_DIR/packages/stillfail_host_dual"; LIB_TAG="_ui_dual"; CORE_LINK="libstillfail_shell.a and the Hermes core (STILLFAIL_CORE=dual)" ;;
-  *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion or dual (iOS), not $STILLFAIL_CORE" >&2; exit 2 ;;
+  *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion, not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac
 
 # With STILLFAIL_STATICLIB=1 (link-stillfail.sh's) on macOS and Linux, the Pion core's app as a static library, which

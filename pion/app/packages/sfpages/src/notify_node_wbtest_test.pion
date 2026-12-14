@@ -519,3 +519,64 @@ test "notification window switches have separate tracks and press targets" {
     }
   }
 }
+
+///|
+test "通知's 临时免打扰: an hour, three or till the morning asked of the core; resting, until when said and 立即恢复 ends it" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls = []
+    let t = setting_tester(.Notifications, w, platform=platform, h=2600.0, over=fn(base) {
+      notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
+      notify_over(base, notify, marks, calls)
+    })
+    let now = sfbase::src_clock()
+    t.click(.Button, label=sf::t("web-pages.notifications.rest.hour1"))
+    t.draw()
+    if calls.length() != 1 || calls[0].0 != "notify.set" { panic("an hour asked: " + at) }
+    let asked = match settings::field(Some(calls[0].1), "dndUntil") { Some(codec::Json::Number(n, _)) => n; _ => -2.0 }
+    if asked < now + 3599000.0 || asked > now + 3601000.0 { panic("an hour from now: " + at + " " + asked.to_string()) }
+    t.click(.Button, label=sf::t("web-pages.notifications.rest.morning"))
+    t.draw()
+    let morning = match settings::field(Some(calls[1].1), "dndUntil") { Some(codec::Json::Number(n, _)) => n; _ => -2.0 }
+    if morning != sfbase::rest_morning(now).floor() && morning != sfbase::rest_morning(sfbase::src_clock()).floor() { panic("till 9:00 the next morning: " + at) }
+    // the core says it rests: until when, and 立即恢复
+    notify.set(notify_with(notify.get(), [("dndUntil", codec::Json::Number(asked, Option::None))]))
+    t.draw()
+    let resume = sf::t("web-pages.notifications.rest.resume")
+    t.click(.Button, label=resume)
+    t.draw()
+    if calls.length() != 3 || settings::field(Some(calls[2].1), "dndUntil") != Some(codec::Json::Number(-1.0, Option::None)) { panic("立即恢复 clears it: " + at) }
+    // not resting any more: the three ways back
+    notify.set(notify_with(notify.get(), [("dndUntil", codec::Json::Number(0.0, Option::None))]))
+    t.draw()
+    t.click(.Button, label=sf::t("web-pages.notifications.rest.hour3"))
+    t.draw()
+    if calls.length() != 4 { panic("three hours asked: " + at) }
+  }
+}
+
+///|
+test "通知's 多端策略: whether a push here waits while at a desktop turned as the core keeps it" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let notify : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let marks : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls = []
+    let t = setting_tester(.Notifications, w, platform=platform, h=2600.0, over=fn(base) {
+      notify.set(base.topic("notify", collections::ordered_map_new()).get().value)
+      notify_over(base, notify, marks, calls)
+    })
+    let label = sf::t("web-pages.notifications.devices.active")
+    if !(switch_said(t, label) == Some(view::Check::On)) { panic("on by default: " + at) }
+    t.click(.Switch, label=label)
+    t.draw()
+    if calls.length() != 1 || settings::field(Some(calls[0].1), "suppressWhenActive") != Some(codec::Json::False) { panic("asked off: " + at) }
+    notify.set(notify_with(notify.get(), [("suppressWhenActive", codec::Json::False)]))
+    t.draw()
+    if !(switch_said(t, label) == Some(.Off)) { panic("as the core says: " + at) }
+  }
+}

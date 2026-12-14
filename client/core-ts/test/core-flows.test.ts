@@ -2465,7 +2465,7 @@ test("notifications_are_on_until_turned_off_and_kept_so_with_no_pushes", async (
   apply(host, values);
   // (the workspaces the accounts are in apart: as the fixture's are)
   const settings = (x: J) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== "workspaces"));
-  assert.deepEqual(settings(v(values, 1)), { on: true, asked: false, push: true, kinds: { wait: true, failed: true, done: "away", message: true, billed: false }, preview: true, muted: [], permission: "unknown", show: [] });
+  assert.deepEqual(settings(v(values, 1)), { on: true, asked: false, push: true, kinds: { wait: true, failed: true, done: "away", message: true, billed: false }, preview: true, muted: [], dndUntil: 0, suppressWhenActive: true, permission: "unknown", show: [], withdraw: { seq: 0, tags: [] } });
   // What the system allows, as the app finds it: shown to every UI, not kept.
   call(core, ui, 4, "notify.permission", { state: "denied" });
   call(core, ui, 5, "notify.set", { preview: false });
@@ -2478,7 +2478,7 @@ test("notifications_are_on_until_turned_off_and_kept_so_with_no_pushes", async (
   call(core, ui, 3, "push.register", { kind: "fcm", token: "t" });
   await host.settle();
   apply(host, values);
-  assert.deepEqual(settings(v(values, 1)), { on: false, asked: true, push: false, kinds: { wait: true, failed: true, done: "away", message: true, billed: false }, preview: false, muted: [], permission: "denied", show: [] });
+  assert.deepEqual(settings(v(values, 1)), { on: false, asked: true, push: false, kinds: { wait: true, failed: true, done: "away", message: true, billed: false }, preview: false, muted: [], dndUntil: 0, suppressWhenActive: true, permission: "denied", show: [], withdraw: { seq: 0, tags: [] } });
   assert.equal(host.stored(PUSH_KEY), undefined);
   // Kept across a restart.
   core.close();
@@ -2520,6 +2520,143 @@ test("a_push_registration_says_what_this_device_shows_and_is_given_again_as_that
   call(core, ui, 4, "notify.set", { workspaces: { w9: false } });
   await host.settle();
   assert.deepEqual(posted.slice(2).map((p) => p.muted), [["w9"]]);
+  core.close();
+});
+
+test("a_push_registration_says_its_rest_and_whether_it_waits_while_at_a_desktop", async () => {
+  const { host, core } = await started();
+  const posted: J[] = [];
+  stationReplies(host, (req) => {
+    if (req.method !== "POST" || !req.url.endsWith("/v1/push")) return undefined;
+    posted.push(JSON.parse(new TextDecoder().decode(req.body ?? new Uint8Array())));
+    return {};
+  });
+  const ui = core.connect();
+  call(core, ui, 1, "push.register", { kind: "fcm", token: "t" });
+  await host.settle();
+  assert.deepEqual(posted.map((p) => [p.dndUntil, p.suppressWhenActive]), [[0, true]]);
+  const until = host.nowMs() + 3_600_000;
+  call(core, ui, 2, "notify.set", { dndUntil: until });
+  await host.settle();
+  call(core, ui, 3, "notify.set", { suppressWhenActive: false });
+  await host.settle();
+  call(core, ui, 4, "notify.set", { dndUntil: -1 });
+  await host.settle();
+  assert.deepEqual(posted.slice(1).map((p) => [p.dndUntil, p.suppressWhenActive]), [[until, true], [until, false], [0, false]], "each given again (the cloud pushes so)");
+  core.close();
+});
+
+test("a_rest_said_by_notify_ends_by_itself_at_its_time", async () => {
+  const { host, core } = await started();
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "notify" });
+  const until = host.nowMs() + 3_600_000;
+  call(core, ui, 2, "notify.set", { dndUntil: until });
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).dndUntil, until);
+  await host.time.pass(3_599_000);
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).dndUntil, until, "still resting a second before");
+  await host.time.pass(1_000);
+  await host.settle();
+  apply(host, values);
+  assert.equal(v(values, 1).dndUntil, 0, "said over at its time, nothing asked");
+  core.close();
+});
+
+test("a_desktop_in_front_says_so_to_the_cloud_a_second_after_it_settles_each_minute_while_and_at_once_as_it_goes_behind", async () => {
+  const { host, core } = await started();
+  const said: J[] = [];
+  let missing = false;
+  stationReplies(host, (req) => {
+    if (req.method !== "POST" || !req.url.endsWith("/v1/presence")) return undefined;
+    said.push(JSON.parse(new TextDecoder().decode(req.body ?? new Uint8Array())));
+    return missing ? status(404, { error: "not_found" }) : {};
+  });
+  const ui = core.connect();
+  call(core, ui, 1, "client.device", { app: "desktop", build: "0.1.9000", client: "still.fail mbui", userAgent: "Mac OS X" });
+  await host.settle();
+  call(core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "w1" });
+  call(core, ui, 3, "client.focus", { chat: { station: "w1/st", session: "chat:c-1", thread: 7 } });
+  await host.settle();
+  assert.equal(said.length, 0, "not before it settles");
+  await host.time.pass(1_000);
+  await host.settle();
+  assert.deepEqual(said, [{ focused: true, app: "desktop", workspace: "w1", chat: "w1/st/chat:c-1" }], "a burst says one");
+  await host.time.pass(60_000);
+  await host.settle();
+  assert.equal(said.length, 2, "again each minute in front");
+  call(core, ui, 4, "client.focus", { focused: false });
+  await host.settle();
+  assert.deepEqual(said.at(-1), { focused: false, app: "desktop", workspace: null, chat: null }, "behind: at once");
+  await host.time.pass(120_000);
+  await host.settle();
+  assert.equal(said.length, 3, "nothing while behind");
+  // A cloud from before (404): asked nothing more this run.
+  missing = true;
+  call(core, ui, 5, "client.focus", { focused: true });
+  await host.time.pass(1_000);
+  await host.settle();
+  call(core, ui, 6, "client.focus", { focused: false });
+  await host.settle();
+  assert.equal(said.length, 4);
+  core.close();
+});
+
+test("a_phone_says_nothing_of_where_its_person_is", async () => {
+  const { host, core } = await started();
+  let said = 0;
+  stationReplies(host, (req) => (req.url.endsWith("/v1/presence") ? (said++, {}) : undefined));
+  const ui = core.connect();
+  call(core, ui, 1, "client.device", { app: "android", build: "0.1.9000", client: "still.fail mbui" });
+  call(core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "w1" });
+  await host.time.pass(61_000);
+  await host.settle();
+  assert.equal(said, 0);
+  core.close();
+});
+
+test("a_desktop_whose_suppress_when_active_is_off_says_nothing_and_takes_back_what_it_said", async () => {
+  const { host, core } = await started();
+  const said: J[] = [];
+  stationReplies(host, (req) => {
+    if (req.method !== "POST" || !req.url.endsWith("/v1/presence")) return undefined;
+    said.push(JSON.parse(new TextDecoder().decode(req.body ?? new Uint8Array())));
+    return {};
+  });
+  const ui = core.connect();
+  call(core, ui, 1, "client.device", { app: "desktop", build: "0.1.9000", client: "still.fail mbui", userAgent: "Mac OS X" });
+  call(core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "w1" });
+  await host.time.pass(1_000);
+  await host.settle();
+  assert.equal(said.length, 1);
+  // Turned off: taken back at once, then nothing while in front.
+  call(core, ui, 3, "notify.set", { suppressWhenActive: false });
+  await host.settle();
+  assert.deepEqual(said.at(-1), { focused: false, app: "desktop", workspace: null, chat: null });
+  await host.time.pass(121_000);
+  call(core, ui, 4, "client.focus", { workspace: "w2" });
+  await host.time.pass(2_000);
+  await host.settle();
+  assert.equal(said.length, 2, "nothing more while off");
+  // On again: said in front a second after.
+  call(core, ui, 5, "notify.set", { suppressWhenActive: true });
+  await host.time.pass(1_000);
+  await host.settle();
+  assert.deepEqual(said.at(-1), { focused: true, app: "desktop", workspace: "w2", chat: null });
+  // A focus that goes behind before its word settled says nothing behind.
+  call(core, ui, 6, "client.focus", { focused: false });
+  await host.settle();
+  const n = said.length;
+  call(core, ui, 7, "client.focus", { focused: true });
+  await host.time.pass(500);
+  call(core, ui, 8, "client.focus", { focused: false });
+  await host.time.pass(2_000);
+  await host.settle();
+  assert.equal(said.length, n, "a flash of focus inside the settle says nothing");
   core.close();
 });
 

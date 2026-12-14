@@ -298,6 +298,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.notify_asked = false
   self.notify_push = true
   self.notify_preview = true
+  self.notify_rest.dnd_until = 0L
+  self.notify_rest.suppress_when_active = true
+  self.notify_rest.rest_gen = self.notify_rest.rest_gen + 1L
+  self.presence_let_go()
   self.notify_muted.clear()
   self.notify_kinds = default_notify_kinds()
   self.lock_pairing_prompts.clear()

@@ -129,6 +129,8 @@ export class Directory extends DurableObject<Env> {
       locked: (workspace) => this.#locks.locked(workspace),
       moved: (workspace) => this.#locks.moved(workspace),
       lockAllowsStation: (workspace, station) => this.#locks.lockAllowsStation(workspace, station),
+      lockMembers: (workspace) => this.#locks.lockMembers(workspace),
+      lockStations: (workspace) => this.#locks.lockStations(workspace),
       lockRequestCount: (workspace, sub, role) => this.#locks.lockRequestCount(workspace, sub, role),
       lockTurnedOff: (workspace, genesis, after) => this.#locks.lockTurnedOff(workspace, genesis, after),
       lockAfter: (workspace, after) => this.#locks.lockAfter(workspace, after),
@@ -150,7 +152,7 @@ export class Directory extends DurableObject<Env> {
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
-    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station), {
+    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station, true), {
       seal: async (token) => SEALED + (await seal(this.env, L4ES_TOKEN_PURPOSE, token)),
       unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
     });

@@ -608,7 +608,8 @@ fn ClientCore::roster_moved_k(self : ClientCore, ws : String, act : RosterAct, k
         let lk = match f.persons.get(m) {
           Some(l) => l
           None => {
-            k(Err(lock_moved_err()))
+            // (bound to no log of their own yet: they set up a trusted device first, `lock_moved` still as callers go by)
+            k(Err(lock_err("lock_moved", i18n::tr(self.lang, "core-misc.lock.memberNeedsTrustedDevice"))))
             return
           }
         }

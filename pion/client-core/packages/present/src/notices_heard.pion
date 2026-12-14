@@ -338,7 +338,7 @@ fn nh_add(into : Array[views::NoticeItemInput], station : String, row : base_cod
     seq: match shown_seq { Some(n) => Some(n.to_int()); None => None },
     title: nh_title(row, env.lang),
     body: body,
-    tag: workspace + "/" + id + "/" + session,
+    tag: notice_chat_tag(workspace + "/" + id + "/" + session, kind),
     url: url,
     at: env.now,
     station_name: None,
@@ -923,4 +923,10 @@ pub fn attend_noticed_in(
     }
   }
   out
+}
+
+/// `notices.ts` `chatTag` (cloud/src/noticeText.ts `chatTag`): `base` for a done or a message, `base#urgent` for what
+/// asks something (`URGENT_KINDS`), so a later message never replaces a wait or a failure shown.
+pub fn notice_chat_tag(base : String, kind : String) -> String {
+  if kind == "wait" || kind == "block" || kind == "failed" || kind == "approve" { base + "#urgent" } else { base }
 }

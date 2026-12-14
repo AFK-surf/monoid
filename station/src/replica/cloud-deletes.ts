@@ -175,13 +175,14 @@ export function cloudDeletes(fibers: Pick<Fibers, "after">, pending: () => Queue
   }
   return {
     kick,
-    async close(stopping?: Promise<void>) {
+    /// `waitMs` 0 (a process handover): return at once; what is unacknowledged stays queued for the next process.
+    async close(stopping?: Promise<void>, waitMs = 1000) {
       closed = true;
       cancel?.();
-      if (!running.size && !stopping) return;
+      if (waitMs <= 0 || (!running.size && !stopping)) return;
       // timer: bound hot handover. Unacknowledged rows stay in the store.
       let clear = () => {};
-      const deadline = new Promise<void>(resolve => { clear = fibers.after(1000, () => resolve()); });
+      const deadline = new Promise<void>(resolve => { clear = fibers.after(waitMs, () => resolve()); });
       try {
         await Promise.race([Promise.all([...running, stopping]), deadline]);
       } finally {
