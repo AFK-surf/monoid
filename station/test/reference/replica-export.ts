@@ -39,6 +39,22 @@ export const TRANSCRIPT_PASS_BYTES = 32 * 1024 * 1024;
 export const TRANSCRIPT_PASS_DELETES = 2000;
 /// Keys or paths a statement when the transcripts of the sessions told are read by them (`#exportTranscriptSessions`).
 const TR_KEYS_CHUNK = 200;
+
+/// What a workspace's sessions were found to have: each path with its room (`paths` sorted by code units), and what could
+/// not be read.
+type WsFound = { found: Map<string, string | null>; paths: string[]; unreadableDirs: Set<string>; unreadablePaths: Set<string> };
+
+/// The first of `sorted` (by code units) not before `k`.
+function sortedAt(sorted: string[], k: string): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid]! < k) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 export const CHUNK_GC_GRACE_MS = 10 * 60_000;
 /** How long export.db's connection waits for its lock: longer than the process before holds it at a handover (copies.ts `#close`'s 10 s budget + runner.ts `closeGraceMs` 2 s). */
 export const EXPORT_STATE_WAIT_MS = 15_000;
@@ -431,6 +447,12 @@ export class Exporter {
   /// Sessions told of (`Told.transcriptSessions`) while a sweep was under way or the logs came first: looked at alone
   /// once it is over (what they wrote may lie behind its cursor), never a second sweep.
   readonly #pendingTr = new Set<string>();
+  /// The workspace a sweep was cut short in (by its budget, or its `tr_del`s), as its sessions were found to have: the
+  /// passes going on with it begin at its cursor, without finding every session's transcripts again. One at most.
+  #sweepWsCache: { ws: string; st: WsFound } | null = null;
+  /// Where a look at the sessions told (`#exportTranscriptSessions`) was cut short by its budget: the workspaces it
+  /// finished, and the one it stopped in as then found, with its AGY databases and where it stopped.
+  #trSessionsResume: { doneWs: Set<string>; ws: string; st: WsFound; agy: [string, string][]; cursor: string } | null = null;
   /// Last observed `(gen, to)` per workspace (`-1` for `Fresh`): detects external exporter advancement.
   #seenHead = new Map<string, { gen: string; to: number }>();
   readonly #manifestCache = new Map<string, { rootHash: string; leafHashes: string[] }>();
@@ -521,6 +543,8 @@ export class Exporter {
 
   /// A sweep over: the next starts from each workspace's first path.
   #endSweep(): void {
+    this.#sweepWsCache = null;
+    this.#trSessionsResume = null;
     this.#transcriptCursor.clear();
     this.#transcriptScanDone.clear();
     this.#transcriptWsDone.clear();
@@ -570,6 +594,8 @@ export class Exporter {
     this.#transcriptCursor.delete(ws);
     this.#transcriptScanDone.delete(ws);
     this.#transcriptWsDone.delete(ws);
+    this.#sweepWsCache = null;
+    this.#trSessionsResume = null;
     if (dropped > 0) this.#transcriptsPending = true;
     return gen;
   }
@@ -1117,11 +1143,13 @@ export class Exporter {
         // The sessions the transcripts are found by, read only once the logs are caught up and outside the pass's row
         // budget: read before, on a station with more sessions than PASS_ROWS, they used up every pass's budget ahead
         // of the logs, so `more` never came false and nothing after them (logs, transcripts) was exported again.
-        if (!loadedTranscriptSessions && !this.#noTranscripts) this.#transcriptSessions(sessRows, runRows);
+        // (read once a workspace not found before asks for them: a sweep going on in the one it was cut short in reads
+        // none of them)
+        const loadSessions = !loadedTranscriptSessions && !this.#noTranscripts;
         // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
         const transcriptsMore = this.#noTranscripts
-          ? this.#exportTranscripts(outs, [], new Map(), wsOfSession, say)
-          : this.#exportTranscripts(outs, sessRows, runRows, wsOfSession, say);
+          ? this.#exportTranscripts(outs, [], new Map(), false, wsOfSession, say)
+          : this.#exportTranscripts(outs, sessRows, runRows, loadSessions, wsOfSession, say);
         if (transcriptsMore) {
           this.#transcriptsPending = true;
           more = true;
@@ -1139,8 +1167,11 @@ export class Exporter {
     }
     // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
     const toldTr = told.transcriptSessions ?? [];
+    // (a session told again may have written behind where a look cut short stopped, or in a workspace it finished)
+    if (toldTr.length > 0) this.#trSessionsResume = null;
     if (this.#noTranscripts) {
       this.#pendingTr.clear();
+      this.#trSessionsResume = null;
     } else if (scanTranscripts) {
       if (sweptBefore) for (const k of toldTr) this.#pendingTr.add(k);
       if (sweepCompleted && this.#pendingTr.size > 0) more = true;
@@ -1653,41 +1684,36 @@ export class Exporter {
     return agy;
   }
 
+  /// A whole sweep's pass: each workspace not done this sweep, its sessions' transcripts found (or, for the one a pass
+  /// before was cut short in, taken as then found: `#sweepWsCache`), scanned from its cursor within the pass's budget,
+  /// the rows of files no longer there let go of once its scan is through. `loadSessions`: `sessRows` and `runRows` are
+  /// read here, only once a workspace's sessions are needed. True when there is more.
   #exportTranscripts(
     outs: Map<string, Out>,
     sessRows: Row[],
     runRows: Map<string, Row[]>,
+    loadSessions: boolean,
     wsOfSession: (ws: unknown) => string,
     say: (ws: string, rec: Rec, whole?: boolean) => void,
   ): boolean {
-    const byWs = new Map<string, Map<string, string | null>>();
-    const unreadableDirsByWs = new Map<string, Set<string>>();
-    const unreadablePathsByWs = new Map<string, Set<string>>();
-    for (const ws of outs.keys()) {
-      byWs.set(ws, new Map());
-      unreadableDirsByWs.set(ws, new Set());
-      unreadablePathsByWs.set(ws, new Set());
-    }
-    // The brains walked in each workspace: sessions of one workspace sharing a brain walk it once.
-    const walkedBrains = new Map<string, Set<string>>();
-    for (const sess of sessRows) {
-      const ws = wsOfSession(sess.ws);
-      const foundMap = byWs.get(ws);
-      if (foundMap === undefined) continue;
-      // A workspace whose transcripts are all exported this sweep is not looked at again until the next one.
-      if (this.#transcriptWsDone.has(ws)) continue;
-      let walked = walkedBrains.get(ws);
-      if (walked === undefined) walkedBrains.set(ws, (walked = new Set()));
-      const unreadableDirs = unreadableDirsByWs.get(ws)!;
-      const unreadablePathsWs = unreadablePathsByWs.get(ws)!;
-      const addUnreadableDir = (d: string) => {
-        unreadableDirs.add(d);
-      };
-      const addUnreadablePath = (p: string) => {
-        unreadablePathsWs.add(p);
-      };
-      this.#findSessionTranscripts(sess, runRows, foundMap, walked, addUnreadableDir, addUnreadablePath);
-    }
+    // Each workspace's sessions, in the order read: looked through only as the scan below comes to the workspace, so a
+    // pass its budget ends early walks no directory of the workspaces after. Read and grouped only as the first
+    // workspace not taken from `#sweepWsCache` needs them.
+    let sessByWs: Map<string, Row[]> | null = null;
+    const sessionsOf = (ws: string): Row[] => {
+      if (sessByWs === null) {
+        sessByWs = new Map();
+        if (loadSessions) this.#transcriptSessions(sessRows, runRows);
+        for (const sess of sessRows) {
+          const w = wsOfSession(sess.ws);
+          if (!outs.has(w) || this.#transcriptWsDone.has(w)) continue;
+          let xs = sessByWs.get(w);
+          if (xs === undefined) sessByWs.set(w, (xs = []));
+          xs.push(sess);
+        }
+      }
+      return sessByWs.get(ws) ?? [];
+    };
     const maxFiles = this.#transcriptPassFiles;
     const maxBytes = this.#transcriptPassBytes;
     const maxDeletes = this.#transcriptPassDeletes;
@@ -1698,13 +1724,29 @@ export class Exporter {
     const parentUnreadableCache = new Map<string, boolean>();
     const ancestorLstatCache = new Map<string, "dir" | "other" | "err">();
     const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-    for (const ws of [...byWs.keys()].sort(byCodeUnits)) {
+    for (const ws of [...outs.keys()].sort(byCodeUnits)) {
       if (truncated) break;
       if (this.#transcriptWsDone.has(ws)) continue;
-      const foundMap = byWs.get(ws)!;
-      const unreadableDirs = unreadableDirsByWs.get(ws)!;
-      const unreadablePaths = unreadablePathsByWs.get(ws)!;
-      const paths = [...foundMap.keys()].sort(byCodeUnits);
+      // As a pass before found them, where it was cut short in this workspace. Files made since are found by the next
+      // sweep, or sooner where their session is told (`transcriptSessions`, after this one).
+      const fromCache = this.#sweepWsCache !== null && this.#sweepWsCache.ws === ws;
+      let st: WsFound;
+      if (fromCache) {
+        st = this.#sweepWsCache!.st;
+      } else {
+        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set() };
+        // (sessions of one workspace sharing a brain walk it once)
+        const walked = new Set<string>();
+        const found = st;
+        for (const sess of sessionsOf(ws)) {
+          this.#findSessionTranscripts(sess, runRows, found.found, walked, (d) => found.unreadableDirs.add(d), (p) => found.unreadablePaths.add(p));
+        }
+        st.paths = [...st.found.keys()].sort(byCodeUnits);
+      }
+      const foundMap = st.found;
+      const unreadableDirs = st.unreadableDirs;
+      const unreadablePaths = st.unreadablePaths;
+      const paths = st.paths;
       const existingByPath = new Map<string, { room: string | null; size: number; mtime: number }>();
       for (const row of this.#state.prepare("SELECT path, room, size, mtime FROM transcript_files WHERE ws = ?").all(ws) as { path: string; room: string | null; size: number; mtime: number }[]) {
         existingByPath.set(row.path, { room: row.room, size: row.size, mtime: row.mtime });
@@ -1713,7 +1755,12 @@ export class Exporter {
       let wsTruncated = false;
       const scanDone = this.#transcriptScanDone.has(ws);
       const cursor = this.#transcriptCursor.get(ws);
-      for (const path of paths) {
+      // Paths before `start` were gone through already in this sweep: kept as found while still files, not read again
+      // until the next sweep. Only a row's path can be among those to delete, so only it is looked at, and only after
+      // the loop where it matters (below).
+      const start = scanDone ? paths.length : cursor !== undefined ? sortedAt(paths, cursor) : 0;
+      for (let pi = start; pi < paths.length; pi++) {
+        const path = paths[pi]!;
         // A path is found whether or not it is there (a `.db-wal`, an annotation): one gone is not kept.
         let st;
         try {
@@ -1723,11 +1770,6 @@ export class Exporter {
           continue;
         }
         if (!st.isFile()) continue;
-        // Gone through already in this sweep: kept as found, not read again until the next sweep.
-        if (scanDone || (cursor !== undefined && path < cursor)) {
-          active.add(path);
-          continue;
-        }
         const room = foundMap.get(path) ?? null;
         const size = Number(st.size);
         const mtime = Number(st.mtimeNs / 1_000_000n);
@@ -1752,13 +1794,32 @@ export class Exporter {
         doneFiles++;
         doneBytes += packed;
       }
-      const oldPaths = [...existingByPath.keys()].sort(byCodeUnits);
+      // A row's path behind the cursor counts as seen while it is a file (what an earlier pass found unreadable, read
+      // now, is no longer).
+      const behind = (path: string) => {
+        try {
+          if (this.#lstatPath(path).isFile()) active.add(path);
+          if (fromCache) unreadablePaths.delete(path);
+        } catch (e) {
+          if (!isMissingError(e)) unreadablePaths.add(path);
+          else if (fromCache) unreadablePaths.delete(path);
+        }
+      };
+      let deletesCut = false;
       if (wsTruncated) {
         // The derived caches no longer exported go whatever else is found: by their path alone, so a sweep that keeps
-        // being cut short still lets them go. That path says it, not the disk: no readability check is needed.
+        // being cut short still lets them go. That path says it, not the disk: no readability check is needed. Where no
+        // row is one, nothing is looked at.
+        const prunedOld = [...existingByPath.keys()].filter((p) => isPrunedBrainPath(this.#o.dataDir, p)).sort(byCodeUnits);
+        if (prunedOld.length > 0) {
+          for (let pi = 0; pi < start; pi++) {
+            const path = paths[pi]!;
+            if (existingByPath.has(path) && isPrunedBrainPath(this.#o.dataDir, path)) behind(path);
+          }
+        }
         let deletedInWs = false;
-        for (const oldPath of oldPaths) {
-          if (active.has(oldPath) || !isPrunedBrainPath(this.#o.dataDir, oldPath)) continue;
+        for (const oldPath of prunedOld) {
+          if (active.has(oldPath)) continue;
           if (doneDeletes >= maxDeletes) break;
           this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, oldPath);
           deletedInWs = true;
@@ -1770,10 +1831,14 @@ export class Exporter {
           this.#manifestCache.delete(ws);
         }
       } else {
+        for (let pi = 0; pi < start; pi++) {
+          const path = paths[pi]!;
+          if (existingByPath.has(path)) behind(path);
+        }
+        const oldPaths = [...existingByPath.keys()].sort(byCodeUnits);
         this.#transcriptCursor.delete(ws);
         this.#transcriptScanDone.add(ws);
         let deletedInWs = false;
-        let deletesCut = false;
         for (const oldPath of oldPaths) {
           if (active.has(oldPath) || unreadablePaths.has(oldPath) || pathUnderAnyDir(oldPath, unreadableDirs)) continue;
           if (!isPrunedBrainPath(this.#o.dataDir, oldPath)) {
@@ -1853,7 +1918,13 @@ export class Exporter {
           this.#tfCache.delete(ws);
           this.#manifestCache.delete(ws);
         }
-        if (!deletesCut) this.#transcriptWsDone.add(ws);
+      }
+      if (wsTruncated || deletesCut) {
+        // (the next pass goes on in this workspace from here)
+        this.#sweepWsCache = { ws, st };
+      } else {
+        this.#sweepWsCache = null;
+        this.#transcriptWsDone.add(ws);
       }
     }
     if (!truncated) this.#endSweep();
@@ -1977,18 +2048,38 @@ export class Exporter {
     let doneBytes = 0;
     let truncated = false;
     const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    // (taken once: kept again only where this look is cut short too)
+    const resume = this.#trSessionsResume;
+    this.#trSessionsResume = null;
+    // The workspaces finished by the look a pass before cut short, those after it gone on with where it stopped.
+    const doneWs = resume?.doneWs ?? new Set<string>();
     for (const ws of [...byWs.keys()].sort(byCodeUnits)) {
       if (truncated) break;
-      const foundMap = new Map<string, string | null>();
-      const unreadablePaths = new Set<string>();
-      const walked = new Set<string>();
-      const agy: [string, string][] = [];
-      for (const sess of byWs.get(ws)!) {
-        agy.push(...this.#findSessionTranscripts(sess, runRows, foundMap, walked, () => {}, (p) => unreadablePaths.add(p)));
+      if (doneWs.has(ws)) continue;
+      // As the look before found them where it stopped in this workspace, and from where it stopped: its sessions'
+      // directories (an AGY brain of thousands of files) are not walked again each pass.
+      let st: WsFound;
+      let agy: [string, string][];
+      let start = 0;
+      if (resume !== null && resume.ws === ws) {
+        st = resume.st;
+        agy = resume.agy;
+        start = sortedAt(st.paths, resume.cursor);
+      } else {
+        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set() };
+        const found = st;
+        const walked = new Set<string>();
+        agy = [];
+        for (const sess of byWs.get(ws)!) {
+          agy.push(...this.#findSessionTranscripts(sess, runRows, found.found, walked, (d) => found.unreadableDirs.add(d), (p) => found.unreadablePaths.add(p)));
+        }
+        st.paths = [...st.found.keys()].sort(byCodeUnits);
       }
-      const paths = [...foundMap.keys()].sort(byCodeUnits);
-      // The rows of those paths, and of the `.db-wal`s not found beside their databases, read by path.
-      const asked = [...paths, ...agy.map(([, wal]) => wal).filter((wal) => !foundMap.has(wal))];
+      const foundMap = st.found;
+      const unreadablePaths = st.unreadablePaths;
+      const paths = st.paths;
+      // The rows of those paths not looked at before, and of the `.db-wal`s (each found or not), read by path.
+      const asked = [...paths.slice(start), ...agy.map(([, wal]) => wal).filter((wal) => !foundMap.has(wal) || sortedAt(paths, wal) < start)];
       const existingByPath = new Map<string, { room: string | null; size: number; mtime: number }>();
       for (let at = 0; at < asked.length; at += TR_KEYS_CHUNK) {
         const part = asked.slice(at, at + TR_KEYS_CHUNK);
@@ -1998,19 +2089,20 @@ export class Exporter {
         }
       }
       const active = new Set<string>();
-      for (const path of paths) {
-        let st;
+      for (let pi = start; pi < paths.length; pi++) {
+        const path = paths[pi]!;
+        let lst;
         try {
-          st = this.#lstatPath(path);
+          lst = this.#lstatPath(path);
         } catch (e) {
           if (!isMissingError(e)) unreadablePaths.add(path);
           continue;
         }
-        if (!st.isFile()) continue;
+        if (!lst.isFile()) continue;
         const room = foundMap.get(path) ?? null;
-        const size = Number(st.size);
-        const mtime = Number(st.mtimeNs / 1_000_000n);
-        const mode = Number(st.mode) & 0o777;
+        const size = Number(lst.size);
+        const mtime = Number(lst.mtimeNs / 1_000_000n);
+        const mode = Number(lst.mode) & 0o777;
         const existing = existingByPath.get(path);
         if (existing !== undefined && existing.size === size && existing.mtime === mtime && existing.room === room) {
           active.add(path);
@@ -2018,6 +2110,7 @@ export class Exporter {
         }
         if (doneFiles > 0 && (doneFiles >= maxFiles || doneBytes >= maxBytes)) {
           truncated = true;
+          this.#trSessionsResume = { doneWs, ws, st, agy, cursor: path };
           break;
         }
         const packed = this.#packTranscript(ws, path, room, size, mtime, mode, say);
@@ -2049,6 +2142,7 @@ export class Exporter {
         this.#tfCache.delete(ws);
         this.#manifestCache.delete(ws);
       }
+      if (!truncated) doneWs.add(ws);
     }
     return truncated;
   }

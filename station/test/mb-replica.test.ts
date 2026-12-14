@@ -43,9 +43,10 @@ class MbExport {
   #next = 0;
   now = NOW;
 
-  constructor(db: string, replica: string, data: string, options: { batchBytes?: number; fold?: boolean }) {
+  constructor(db: string, replica: string, data: string, options: { batchBytes?: number; fold?: boolean; transcriptPassFiles?: number }) {
     const args = ["--builder", "replica-export", "--db", db, "--replica", replica, "--data-dir", data, "--origin", ORIGIN, "--sep", sep];
     if (options.batchBytes !== undefined) args.push("--batch-bytes", String(options.batchBytes));
+    if (options.transcriptPassFiles !== undefined) args.push("--transcript-pass-files", String(options.transcriptPassFiles));
     if (options.fold === false) args.push("--no-fold");
     this.#p = new MbProcess(binary!, args);
     started.add(this.#p);
@@ -75,12 +76,12 @@ class Both {
   ts: Exporter;
   mb: MbExport;
   readonly made: ReturnType<typeof station>;
-  readonly options: { batchBytes?: number; fold?: boolean };
+  readonly options: { batchBytes?: number; fold?: boolean; transcriptPassFiles?: number };
   now = NOW;
   told: Told = nothingTold();
   passes = 0;
 
-  constructor(made: ReturnType<typeof station>, options: { batchBytes?: number; fold?: boolean } = {}) {
+  constructor(made: ReturnType<typeof station>, options: { batchBytes?: number; fold?: boolean; transcriptPassFiles?: number } = {}) {
     this.made = made;
     this.options = options;
     made.store.subscribe((c) => void tell(this.told, c));
@@ -1279,6 +1280,75 @@ test("transcriptSessions looks only at the sessions told, the others' changes le
     assert.ok((p.wrote as number) > 0, "what it found written");
     await both.drain(toldWhole());
     assert.equal(rows()[stale]!.size, "notes of cid-s5, changed unsaid".length, "the whole sweep finds it");
+  } finally {
+    await both.close();
+    s.close();
+  }
+});
+
+test("a sweep or a look at the sessions told cut short goes on where it stopped, as found then, by both alike (W22)", { skip }, async () => {
+  const made = station();
+  const s = made.store;
+  const cli = join(made.data, "homes", "p1", "agy", ".gemini", "antigravity-cli");
+  const brain = (i: number) => join(cli, "brain", `cid-w22-${i}`);
+  for (let i = 0; i < 12; i++) {
+    chat(s, made.data, `chat:w22-${i}`, null, 0);
+    s.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'p1', 1, 'agy')").run(`chat:w22-${i}`, `cid-w22-${i}`);
+    mkdirSync(brain(i), { recursive: true });
+    for (let f = 0; f < 8; f++) put(join(brain(i), `f${f}.md`), `file ${f} of ${i}`, 1_700_000_000);
+  }
+  chat(s, made.data, "chat:w22-agy", null, 0);
+  const agy = agyConversation(s, made.data, "chat:w22-agy", "cid-w22-agy");
+  const both = new Both(made, { transcriptPassFiles: 10 });
+  await both.start();
+  const rows = () => {
+    const ts = trRows(both.replica("ts"));
+    assert.deepEqual(trRows(both.replica("mb")), ts, "transcript_files");
+    return ts;
+  };
+  /// Passes until neither has more, compared pass by pass: how many.
+  const drain = async (told: Told) => {
+    let n = 1;
+    let p = await both.pass(told);
+    while (p.more) {
+      p = await both.pass(nothingTold());
+      n++;
+    }
+    return n;
+  };
+  try {
+    assert.ok((await drain(both.take())) >= 8, "the first sweep over passes");
+    assert.equal(rows()[join(brain(11), "f7.md")]!.size, "file 7 of 11".length);
+
+    // A whole sweep over passes: a file gone behind its cursor, one changed and one made ahead of it (in the workspace it
+    // goes on in, as found then: the made one waits for the next sweep), a wal checkpointed. (Brains sort as text:
+    // cid-w22-0, -1, -10, -11, -2 … -9, -agy.)
+    for (let i = 0; i < 12; i++) for (const f of [0, 4]) put(join(brain(i), `f${f}.md`), `changed ${f} of ${i}`, 1_700_000_100);
+    let p = await both.pass(toldWhole());
+    assert.ok(p.more);
+    p = await both.pass(nothingTold());
+    assert.ok(p.more);
+    rmSync(join(brain(0), "f1.md"));
+    put(join(brain(9), "f6.md"), "changed ahead", 1_700_000_200);
+    put(join(brain(9), "new.md"), "made mid-sweep", 1_700_000_200);
+    rmSync(agy.wal);
+    while (p.more) p = await both.pass(nothingTold());
+    assert.equal(rows()[join(brain(0), "f1.md")], undefined, "the file gone behind the cursor let go of");
+    assert.equal(rows()[join(brain(9), "f6.md")]!.size, "changed ahead".length);
+    assert.equal(rows()[agy.wal], undefined, "the checkpointed wal let go of");
+    await drain(toldWhole());
+    assert.equal(rows()[join(brain(9), "new.md")]!.size, "made mid-sweep".length, "the next sweep finds the file made mid-sweep");
+
+    // A look at the sessions told cut short goes on where it stopped; a session told meanwhile starts it again.
+    for (const i of [2, 5]) for (let f = 0; f < 8; f++) put(join(brain(i), `f${f}.md`), `told ${f} of ${i}`, 1_700_000_300);
+    p = await both.pass(toldOnly("chat:w22-2", "chat:w22-5"));
+    assert.ok(p.more, "cut short");
+    put(join(brain(7), "f0.md"), "told mid-look", 1_700_000_300);
+    p = await both.pass(toldOnly("chat:w22-7"));
+    while (p.more) p = await both.pass(nothingTold());
+    assert.equal(rows()[join(brain(5), "f7.md")]!.size, "told 7 of 5".length);
+    assert.equal(rows()[join(brain(7), "f0.md")]!.size, "told mid-look".length, "the session told mid-look looked at");
+    assert.equal(rows()[join(brain(8), "f1.md")]!.size, "file 1 of 8".length, "no other session looked at");
   } finally {
     await both.close();
     s.close();
