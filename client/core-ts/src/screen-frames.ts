@@ -18,6 +18,7 @@ export const AUDIO_CONFIG = 5;
 export const AUDIO = 6;
 export const CURSOR = 7;
 export const CURSOR_IMAGE = 8;
+export const PREVIEW = 10;
 export const PRIVATE_CLIPBOARD = 9;
 export const INPUT = 16;
 export const ACK = 17;
@@ -80,6 +81,7 @@ export type StationFrame =
   | { cursor: { x: number; y: number; shape?: string } | null }
   /// The picture of a pointer of an app's own, by the shape that names it ("custom:<id>"): its size and hot spot in
   /// points, and its PNG.
+  | { preview: { request: number; window: boolean; id: number; data: Uint8Array } }
   | { cursorImage: { shape: string; w: number; h: number; hx: number; hy: number; data: Uint8Array } }
   /// A kind this client does not know (a later station's): passed over.
   | { other: number };
@@ -147,6 +149,18 @@ export class FrameReader {
         const b = this.#take(length);
         const at = (hi: number) => Math.round((((b[hi]! << 8) | b[hi + 1]!) / 65535) * 10000) / 10000;
         return { cursor: { x: at(0), y: at(2), ...(length > 4 ? { shape: fromUtf8(b.subarray(4)) } : {}) } };
+      }
+      case PREVIEW: {
+        // One JPEG, separate from the state that is repeated whenever the desktop changes.
+        if (length < 13 || length > 9 + 24 * 1024) {
+          this.#skip(length);
+          return { other: kind };
+        }
+        const b = this.#take(length);
+        const header = new DataView(b.buffer, b.byteOffset, 9);
+        const request = header.getUint32(0), id = header.getUint32(5);
+        if (!request || !id || b[4]! > 1 || b[9] !== 255 || b[10] !== 216) return { other: kind };
+        return { preview: { request, window: b[4] === 1, id, data: b.subarray(9) } };
       }
       case CURSOR_IMAGE: {
         // (one not well made: passed over, as a kind not known)

@@ -255,20 +255,19 @@ fn screen_bar_words_node(parent : view::View, pg : ScreenPage, named : Bool) -> 
 }
 
 ///|
-/// The view's tabs folded into one button counting them in `parent`, where it has them (a desktop's windows; a browser's
-/// pages where its bar has no room for them).
-fn tabs_count_node(parent : view::View, pg : ScreenPage) -> Unit {
-  let s = pg.s
-  parent.show(at_once=true, fn() {
-    s.said.get() |> ignore
-    !view_tabs(s).0.is_empty()
-  }, fn(k) { tabs_button_node(k, pg) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+/// The same desktop picker in a touch bar and a pane's own bar.
+fn desktop_button_node(parent : view::View, pg : ScreenPage) -> Unit {
+  parent.show(at_once=true, fn() { desktop_picker_shown(pg.s) }, fn(k) {
+    let button = screen_round_node(k, pg, fn() { "monitor" }, fn() { desktop_label(pg.s) }, fn(b) {
+      desktop_picker_open(pg, b)
+    }, in_bar=true)
+    screen_asked(button, pg, ["tabs"], fn(_) { desktop_picker_open(pg, button) })
+  }, loc="src/sfpages/screen_bars_node.pion:desktop-picker")
 }
 
 ///|
 /// Upright (the user, 2026-11-13: 「连带着远程控制的 UI 一起重构」) in `p`: one row, close, then the screen's name and the
-/// core's line (only looking, who else is on it), the view's tabs folded into a button counting them where it has them
-/// (a desktop's windows), 控制中心 (只看, pasting, sending files, 全屏, how the view goes: all there); a tab of the
+/// core's line (only looking, who else is on it), the desktop picker where available, 控制中心 (只看, pasting, sending files, 全屏, how the view goes: all there); a tab of the
 /// station's browser has ← and its address bar in its name's place (screen_browser.mbt). A panel's bar of its own: the
 /// panel's close at its end, beside what it closes.
 fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
@@ -297,7 +296,7 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
       } else {
         // (among a panel's tabs, the tab in front names it)
         screen_bar_words_node(m, pg, !pg.in_tab || pg.own_bar is Some(_))
-        tabs_count_node(m, pg)
+        desktop_button_node(m, pg)
         // (driving with a finger: the trackpad or the finger itself, a press away, lit while it is the trackpad)
         m.show(at_once=true, fn() { sf::soft_keyboard() && s.driving_now() && !s.simulator() }, fn(k) {
           screen_round_node(k, pg, fn() { "trackpad" }, fn() {
@@ -539,7 +538,7 @@ fn screen_tab_bar_inner(bar : view::View, pg : ScreenPage, narrow : () -> Bool) 
       |> ignore
     } else {
       screen_bar_words_node(m, pg, pg.own_bar is Some(_))
-      tabs_count_node(m, pg)
+      desktop_button_node(m, pg)
       // 组合键 while driving a desktop
       m.show(at_once=true, fn() { s.driving_now() && !s.simulator() }, fn(k) {
         let b = screen_round_node(k, pg, fn() { "keycap" }, fn() { sf::t("web-pages.screen.combos") }, fn(b) {
@@ -612,7 +611,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   }
   let tabs_shown = fn() {
     s.said.get() |> ignore
-    !view_tabs(s).0.is_empty() && !narrow()
+    browser_shown_now(s) && !narrow() && !view_tabs(s).0.is_empty()
   }
   let sim_wide = fn() { pg.sim_wide(p) }
   let middle_shown = fn() { tabs_shown() || sim_wide() }
@@ -624,8 +623,11 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
       fn() { if pg.lone { "" } else { sf::t("common.back") } }, fn() { pg.said_title() }, line, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { p.window_w() }, ink, fn(r, corner) {
         // how the view goes, while the link is poor
         r.show(at_once=true, fn() { s.phase_now() == "live" && net_poor(s) }, fn(k) { net_chip_node(k, pg) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        // narrow, the tabs folded into the button counting them (a browser's is by its address bar)
-        r.show(at_once=true, fn() { narrow() && !browser_shown_now(s) && !view_tabs(s).0.is_empty() }, fn(k) { tabs_button_node(k, pg, side=sf::tool_side) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        r.show(at_once=true, fn() { desktop_picker_shown(s) }, fn(k) {
+          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "monitor", label: desktop_label(s), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion:desktop")
+          t.on_press(fn() { desktop_picker_open(pg, t) }) |> ignore
+          screen_asked(t, pg, ["tabs"], fn(_) { desktop_picker_open(pg, t) })
+        }, loc="src/sfpages/screen_bars_node.pion:desktop-show")
         // 调试 drawer toggle for a wide simulator
         r.show(at_once=true, fn() { sim_wide() && settings::flag(s.state_now(), "debug") }, fn(k) { sim_debug_toggle_node(k, pg, corner=corner) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (组合键 while driving: the keyboard has the rest)

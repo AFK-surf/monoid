@@ -253,7 +253,9 @@ function windowsSaid(v: unknown[]): J[] {
   for (const w of v) {
     if (out.length >= 60) break;
     if (!isObject(w) || typeof w.id !== "number" || !Number.isInteger(w.id) || w.id <= 0) continue;
-    out.push({ id: w.id, app: typeof w.app === "string" ? w.app.slice(0, 200) : "", title: typeof w.title === "string" ? w.title.slice(0, 200) : "" });
+    const row: J = { id: w.id, app: typeof w.app === "string" ? w.app.slice(0, 200) : "", title: typeof w.title === "string" ? w.title.slice(0, 200) : "" };
+    if (typeof w.displayId === "number" && Number.isInteger(w.displayId) && w.displayId > 0 && w.displayId < 2 ** 32) row.displayId = w.displayId;
+    out.push(row);
   }
   return out;
 }
@@ -315,6 +317,12 @@ export function checkInput(input: unknown): J {
       return { t: "text", text: input.text };
     // One of a desktop's windows shown alone (one its state says in `windows`), or without `id` the whole display: the
     // view's own, looking or driving.
+    case "previews":
+      if (!finite(input.request) || !Number.isInteger(input.request) || input.request < 0 || input.request >= 2 ** 31) throw bad();
+      return { t: "previews", request: input.request };
+    case "display":
+      if (!finite(input.id) || !Number.isInteger(input.id) || input.id <= 0 || input.id >= 2 ** 32) throw bad();
+      return { t: "display", id: input.id };
     case "window":
       if (input.id === undefined || input.id === null) return { t: "window" };
       if (!finite(input.id) || !Number.isInteger(input.id) || input.id <= 0) throw bad();
@@ -907,7 +915,7 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
           if (input.mouse) bounds.gamepadMouse = true;
           else delete bounds.gamepadMouse;
         }
-        if (state.control || input.t === "window") write(inputFrame(input));
+        if (state.control || input.t === "window" || input.t === "display" || input.t === "previews") write(inputFrame(input));
       },
       clipboard: (type, data, paste, privacy) => {
         if (!state.control || out === null) return new CoreError("invalid_params", t("core-misc.screen.notDriving"));
@@ -1199,6 +1207,9 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
                 else state.cursor = { x: k.x, y: k.y, ...(k.shape !== undefined ? { shape: k.shape } : {}) };
                 if (c.cursorUpdates !== true) tell();
                 else if (tapped !== "cursor") progress({ cursor: state.cursor ?? null });
+              } else if ("preview" in frame) {
+                const { request, window, id, data } = frame.preview;
+                progress({ preview: { request, window, id } }, data);
               } else if ("cursorImage" in frame) {
                 // A pointer of an app's own, before the first that names it: its picture to the page, kept there by
                 // its shape.
@@ -1225,6 +1236,17 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
                 // How a simulator's picture is turned: its case is drawn turned with it.
                 if (s.turn === 0 || s.turn === 1 || s.turn === 2 || s.turn === 3) state.turn = s.turn;
                 // A desktop's windows (the viewer's tabs), and the one shown alone (none: the whole display).
+                if (Array.isArray(s.displays)) {
+                  const displays: J[] = [];
+                  for (const d of s.displays) {
+                    if (displays.length >= 16) break;
+                    if (isObject(d) && typeof d.id === "number" && Number.isInteger(d.id) && d.id > 0 && d.id < 2 ** 32 && typeof d.name === "string" && d.name) {
+                      displays.push({ id: d.id, name: d.name.slice(0, 200) });
+                    }
+                  }
+                  state.displays = displays;
+                }
+                if (typeof s.displayId === "number" && Number.isInteger(s.displayId) && s.displayId > 0 && s.displayId < 2 ** 32) state.displayId = s.displayId;
                 if (Array.isArray(s.windows)) state.windows = windowsSaid(s.windows);
                 if (s.window === null) delete state.window;
                 else if (typeof s.window === "number" && Number.isInteger(s.window) && s.window > 0) state.window = s.window;

@@ -522,7 +522,7 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
           _ => ()
         }
       }
-      if control_now() || t == "window" {
+      if control_now() || t == "window" || t == "display" || t == "previews" {
         write(screen_input_frame(input))
       }
     },

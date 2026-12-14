@@ -130,6 +130,10 @@ test("what_a_client_sends_on_a_view_is_framed_as_the_station_reads_it", () => {
 });
 
 test("a_persons_input_is_checked_and_put_in_the_frame", () => {
+  for (const request of [undefined, -1, 1.5, 2 ** 31]) assert.throws(() => checkInput({ t: "previews", request }));
+  assert.deepEqual(checkInput({ t: "previews", request: 0 }), { t: "previews", request: 0 });
+  assert.deepEqual(checkInput({ t: "display", id: 4294967295, extra: true }), { t: "display", id: 4294967295 });
+  for (const id of [0, null, -1, 2 ** 32, 1.5]) assert.throws(() => checkInput({ t: "display", id }));
   assert.deepEqual(checkInput({ t: "pointer", kind: "down", x: 1.5, y: -0.1, buttons: 1, extra: true }), { t: "pointer", kind: "down", x: 1, y: 0, buttons: 1 });
   assert.deepEqual(checkInput({ t: "key", kind: "up", key: "Enter", code: "Enter", mods: 9 }), { t: "key", kind: "up", key: "Enter", code: "Enter", mods: 9 });
   assert.deepEqual(checkInput({ t: "wheel", x: 0.5, y: 0.5, dx: 0, dy: -120 }), { t: "wheel", x: 0.5, y: 0.5, dx: 0, dy: -120 });
@@ -714,6 +718,13 @@ each("a_view_brings_its_frames_with_their_bytes_and_takes_acks_key_frames_and_in
     { keyframe: true },
     { ack: 34_333 },
   ]);
+  v!.send(stateFrame({ displays: [{ id: 1, name: "Built-in" }, { id: 2, name: "Desk" }, { id: 0, name: "Invalid" }], displayId: 2, windows: [{ id: 12, app: "Mail", title: "", displayId: 2 }], window: null }));
+  await host.settle();
+  said(host, log);
+  const desktop = lastState(log, 1);
+  assert.equal(desktop.displayId, 2);
+  assert.deepEqual(desktop.windows, [{ id: 12, app: "Mail", title: "", displayId: 2 }]);
+  assert.deepEqual(desktop.displays, [{ id: 1, name: "Built-in" }, { id: 2, name: "Desk" }]);
   // Who else is on it, the viewer left out; the pointer as the station draws it.
   v!.send(stateFrame({ viewers: ["a@x.com", "Bob"], controlledBy: ["a@x.com"], cursor: { x: 0.1, y: 0.2, shape: "text" } }));
   await host.settle();
@@ -1045,6 +1056,17 @@ each("a_read_only_member_only_looks", async (seed) => {
   assert.deepEqual(views[0]!.got, []);
   const s = lastState(log, 1);
   assert.deepEqual([s.may, s.control, s.line], [false, false, "只看"]);
+  call(core, ui, 4, "screen.input", { view: "v", input: { t: "previews", request: 7 } });
+  await host.settle();
+  assert.deepEqual(views[0]!.got, [{ input: { t: "previews", request: 7 } }]);
+  const preview = new Uint8Array([10, 0, 0, 0, 13, 0, 0, 0, 7, 1, 0, 0, 0, 9, 255, 216, 255, 217]);
+  views[0]!.send(join([preview, stateFrame({ title: "Changed" })]));
+  await host.settle();
+  said(host, log);
+  const arrived = log.filter((m) => m.value?.preview);
+  assert.deepEqual(arrived.map((m) => m.value.preview), [{ request: 7, window: true, id: 9 }]);
+  assert.deepEqual([...arrived[0].bytes], [255, 216, 255, 217]);
+  assert.equal(lastState(log, 1).preview, undefined);
   core.close();
 });
 

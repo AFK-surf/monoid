@@ -486,6 +486,18 @@ pub fn check_screen_input(lang : String, input : Option[base_codec::Json]) -> Re
       None => Err(bad)
     }
   }
+  if t == "previews" {
+    return match n("request") {
+      Some(v) if is_int_d(v) && v >= 0.0 && v < 2147483648.0 => Ok(obj(t, [("request", base_codec::json_int64(v.to_int64()))]))
+      _ => Err(bad)
+    }
+  }
+  if t == "display" {
+    return match n("id") {
+      Some(v) if is_int_d(v) && v > 0.0 && v < 4294967296.0 => Ok(obj(t, [("id", base_codec::json_int64(v.to_int64()))]))
+      _ => Err(bad)
+    }
+  }
   if t == "window" {
     return match base_codec::json_get(i, "id") {
       None | Some(base_codec::Json::Null) => Ok(obj(t, []))
@@ -740,7 +752,11 @@ pub fn screen_windows_said(xs : Array[base_codec::Json]) -> base_codec::Json {
     let w = xs[i]
     match base_codec::json_get(w, "id") {
       Some(base_codec::Json::Num(n, _)) => if is_int_d(n) && n > 0.0 {
-        out.push(base_codec::json_obj([("id", base_codec::json_int64(n.to_int64())), ("app", base_codec::json_str(cut(base_codec::json_get(w, "app")))), ("title", base_codec::json_str(cut(base_codec::json_get(w, "title"))))]))
+        let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_int64(n.to_int64())), ("app", base_codec::json_str(cut(base_codec::json_get(w, "app")))), ("title", base_codec::json_str(cut(base_codec::json_get(w, "title"))))]
+        if let Some(id) = sj_num(w, "displayId") {
+          if is_int_d(id) && id > 0.0 && id < 4294967296.0 { fields.push(("displayId", base_codec::json_int64(id.to_int64()))) }
+        }
+        out.push(base_codec::json_obj(fields))
       }
       _ => ()
     }

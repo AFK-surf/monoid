@@ -171,6 +171,10 @@ export interface ScreenView {
   watchWindows?(heard: (windows: ScreenWindows) => void): () => void;
   /// One window shown alone from now on (one of those `watchWindows` said), or the whole display again (null).
   window?(id: number | null): void;
+  /// Show one of this view's displays, also leaving any single window.
+  display?(id: number): void;
+  /// A batch only for the open desktop picker. Zero cancels an outstanding request.
+  previews?(request: number, receive: (packet: Buffer) => void): void;
   /// Shows a file in the machine's file manager (a file dropped into the view, put on the machine): the source's
   /// `reveal` says it can.
   reveal?(path: string): Promise<void>;
@@ -266,9 +270,25 @@ export const USER_TAB_ID = /^u_[0-9a-f]{12}$/;
 
 /// An app's window on a desktop, as a view may show it alone (`ScreenView.window`): its id (the system's), its app's
 /// name and its title.
-export type ScreenWindow = { id: number; app: string; title: string };
+export type ScreenWindow = { id: number; app: string; title: string; displayId?: number };
 /// A desktop's windows as its view says them, and the one it shows alone (null: the whole display).
-export type ScreenWindows = { windows: ScreenWindow[]; window: number | null };
+export type ScreenWindows = { windows: ScreenWindow[]; window: number | null; displays?: { id: number; name: string }[]; displayId?: number };
+
+export function displayFields(info: Record<string, unknown>): Pick<ScreenWindows, "displays" | "displayId"> {
+  const fields: Pick<ScreenWindows, "displays" | "displayId"> = {};
+  if (Array.isArray(info.displays)) {
+    fields.displays = [];
+    for (const d of info.displays) {
+      if (fields.displays.length >= 16) break;
+      if (Number.isInteger(d?.id) && d.id > 0 && d.id < 2 ** 32 && typeof d.name === "string" && d.name) {
+        fields.displays.push({ id: d.id, name: d.name.slice(0, 200) });
+      }
+    }
+  }
+  const id = info.displayId;
+  if (typeof id === "number" && Number.isInteger(id) && id > 0 && id < 2 ** 32) fields.displayId = id;
+  return fields;
+}
 /// The most windows said (the rest left out), and the longest app's name or title (cut there).
 export const WINDOWS_MOST = 60;
 export const WINDOW_WORDS_MOST = 200;
@@ -280,9 +300,11 @@ export function windowsOf(v: unknown): ScreenWindow[] {
   for (const w of v) {
     if (out.length >= WINDOWS_MOST) break;
     if (w === null || typeof w !== "object") continue;
-    const { id, app, title } = w as Record<string, unknown>;
+    const { id, app, title, displayId } = w as Record<string, unknown>;
     if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) continue;
-    out.push({ id, app: typeof app === "string" ? app.slice(0, WINDOW_WORDS_MOST) : "", title: typeof title === "string" ? title.slice(0, WINDOW_WORDS_MOST) : "" });
+    const row: ScreenWindow = { id, app: typeof app === "string" ? app.slice(0, WINDOW_WORDS_MOST) : "", title: typeof title === "string" ? title.slice(0, WINDOW_WORDS_MOST) : "" };
+    if (typeof displayId === "number" && Number.isInteger(displayId) && displayId > 0 && displayId < 2 ** 32) row.displayId = displayId;
+    out.push(row);
   }
   return out;
 }
