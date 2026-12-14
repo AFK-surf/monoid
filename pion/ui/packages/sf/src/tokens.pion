@@ -3033,3 +3033,39 @@ pub fn Theme::find_active_bg(self : Theme) -> Int64 {
 pub fn Theme::flash_bg(self : Theme) -> Int64 {
   self.p.secondary_bg
 }
+
+///|
+/// A page's card's corner (page_card_node's, the settings' whole cards): the theme's Xl3, Comma's settings card
+/// (rounded-2xl) in its look.
+pub fn page_card_corner() -> Double {
+  if comma_look_set.untracked() {
+    comma_card_corner
+  } else {
+    ui::tree_theme().corner(.Xl3)
+  }
+}
+
+///|
+/// A settings card's shell on `v` (a card of rows a page holds whole: notify_node's kinds): round as a page's card,
+/// on the card's ground; in Comma's look on the raised ground with a surface's half-point line, as Comma's settings
+/// cards (rounded-2xl, border 0.5, no shadow).
+pub fn settings_card_shell_node(v : view::View) -> Unit {
+  let comma_made = comma_look_set.untracked()
+  v
+  .radius(.By(page_card_corner), loc="src/controls/tokens.pion@ui")
+  .ground(.By(fn() { if comma_made { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/tokens.pion@ui")
+  .edge(.By(fn() { if comma_made { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/tokens.pion@ui")
+  |> ignore
+}
+
+///|
+/// A standalone card's style `s` (a card of its own on a page, on the card's ground) in Comma's look as Comma's
+/// settings cards are: the raised ground, a surface's half-point line, rounded-2xl; in still.fail's own look `s` as it
+/// is. Read as it is built (the look is known by then, and a change of it builds the page again).
+pub fn comma_card_style(s : ui::Style) -> ui::Style {
+  if comma_look_set.untracked() {
+    s.then(ui::css("bg=Raised border=B0_5 border_color=Line")).then(ui::style(radius=.Exact(comma_card_corner)))
+  } else {
+    s
+  }
+}

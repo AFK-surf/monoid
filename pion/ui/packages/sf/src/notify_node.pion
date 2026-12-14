@@ -40,7 +40,8 @@ pub fn notify_preview_node(parent : view::View, look : NoticeLook, w : () -> Dou
       v
       .height(.Is(Some(notify_screen_h)), loc="src/controls/notify_node.pion@ui")
       .clips(.Is(true), loc="src/controls/notify_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Xl4) }), loc="src/controls/notify_node.pion@ui")
+      .radius(.By(fn() { if comma_look_set.untracked() { comma_card_corner } else { ui::tree_theme().corner(.Xl4) } }), loc="src/controls/notify_node.pion@ui")
+      .edge(.By(fn() { if comma_look_set.untracked() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/notify_node.pion@ui")
       .says(.By(fn() { Some(view::said(view::Role::Image, label=label())) }), loc="src/controls/notify_node.pion@ui")
       |> ignore
       match look {
@@ -122,7 +123,7 @@ fn notify_device_node(v : view::View, w : () -> Double, island : Bool, banner : 
       room
     }
   }
-  v.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/notify_node.pion@ui").row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/notify_node.pion@ui") |> ignore
+  v.ground(.By(fn() { if comma_look_set.untracked() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/notify_node.pion@ui").row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/notify_node.pion@ui") |> ignore
   v.box(made_for=loc, fn(frame) {
     frame
     .margin(.Is((0.0, notify_device_top, 0.0, 0.0)), loc="src/controls/notify_node.pion@ui")
@@ -396,17 +397,23 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
       (notify_tile_x, notify_tile_top, notify_tile_x, foot)
     }), loc="src/controls/notify_node.pion@ui")
     .gap(.Is(notify_tile_gap), loc="src/controls/notify_node.pion@ui")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/notify_node.pion@ui")
-    .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/notify_node.pion@ui")
+    |> ignore
+    // (in Comma's look a settings card's shell: raised, a surface's half-point line while neither ringed)
+    let comma_made = comma_look_set.untracked()
+    t
+    .radius(.By(fn() { if comma_made { comma_card_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/controls/notify_node.pion@ui")
+    .ground(.By(fn() { if comma_made { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/notify_node.pion@ui")
     .edge(.By(fn() {
       let th = ui::tree_theme()
-      (notify_tile_ring, if action() != "" {
-        alpha(th.color(ui::Color::Danger), 0.55)
+      if action() != "" {
+        (notify_tile_ring, alpha(th.color(ui::Color::Danger), 0.55))
       } else if lit() {
-        th.color(ui::Color::Accent)
+        (notify_tile_ring, th.color(ui::Color::Accent))
+      } else if comma_made {
+        (comma_surface_edge_w, theme().p.line)
       } else {
-        0L
-      })
+        (notify_tile_ring, 0L)
+      }
     }), loc="src/controls/notify_node.pion@ui")
     |> ignore
     // (its parts in its middle, its way to allow it across it)
@@ -566,9 +573,8 @@ pub fn kinds_card_node(parent : view::View, rows : (view::View) -> Unit, loc~ : 
   parent.box(made_for=loc, fn(k) {
     k
     .padding(.Is((card_pad, notify_kinds_y, card_pad, notify_kinds_foot)), loc="src/controls/notify_node.pion@ui")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/notify_node.pion@ui")
-    .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/notify_node.pion@ui")
     |> ignore
+    settings_card_shell_node(k)
     rows(k)
   }, loc="src/controls/notify_node.pion@ui")
   |> ignore

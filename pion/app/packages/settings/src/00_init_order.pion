@@ -1030,7 +1030,7 @@ fn first_make_line() -> ui::Style {
 
 // station_add.pion relay_card_node: the desktop app offered on a card of its own, over what else adds the first one
 fn relay_card() -> ui::Style {
-  css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")
+  sf::comma_card_style(css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card"))
 }
 
 // station_add.pion relay_card_node: its buttons along a line, under its words
