@@ -803,9 +803,9 @@ test "hang_summary_metric_params says the worst frame's CPU time, its longest pa
 ///|
 test "hang_summary_metric_params says what the core's messages were as a finger dragged, only where there was one" {
   let s = sealed_summary(3, 41.256, [present_sample_of(2, 3, 12.345, 25.004)])
-  let attrs = attrs_of(hang_summary_metric_params(s, 10.0, wire=(80, 1_060_000, 80, 1_010_000), moved_top="chat:3/586k,chats:70/39k,a:chat.read:1/900B", moved_max=600_000))
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0, wire=(80, 1_060_000, 80, 1_010_000), moved_top="chat/v:3/586k,chats/d:70/39k,a:chat.read:1/900B", moved_max=600_000))
   match collections::ordered_map_get_mapkey(attrs, "moved_core_top") {
-    Some(codec::Json::String(t)) if t == "chat:3/586k,chats:70/39k,a:chat.read:1/900B" => ()
+    Some(codec::Json::String(t)) if t == "chat/v:3/586k,chats/d:70/39k,a:chat.read:1/900B" => ()
     _ => panic("moved_core_top")
   }
   attr_is(attrs, "moved_core_max_bytes", 600_000.0)
