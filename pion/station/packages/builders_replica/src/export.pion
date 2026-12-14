@@ -1519,17 +1519,22 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   // A restored log can straddle the rowid cursor. Keep its thread until both readers catch up,
   // even if the exporter restarts between pages. Never keep paths as proof of ownership.
   let replaying : Map[String, Bool] = Map::new()
+  // The workspaces with a thread replaying: each folded whole once, as the replay ends (`replay_done`), not each pass
+  // of it (a pass of a replay folding every batch of its generation again: O(passes × history)).
+  let replaying_ws : Map[String, Bool] = Map::new()
   let pending = match self.state.all("SELECT ws, thread FROM replaying", []) {
     Ok(rs) => rs
     Err(e) => return Err(e.message)
   }
   for i in 0..<pending.length() {
     replaying.set(export_thread_key(field_text(pending[i], "ws"), field_num(pending[i], "thread")), true)
+    replaying_ws.set(field_text(pending[i], "ws"), true)
   }
   let replay = fn(ws : String, thread : Double) -> Result[Unit, String] {
     let w = base_codec::json_str(ws)
     let t = sql_db::double_to_json(thread)
     replaying.set(export_thread_key(ws, thread), true)
+    replaying_ws.set(ws, true)
     flush_entering()?
     match self.state.run("INSERT OR IGNORE INTO replaying (ws, thread) VALUES (?, ?)", [w, t]) {
       Ok(_) => ()
@@ -1701,11 +1706,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     let paths = ordered_attached_paths(cols)
     if !checking && paths.length() == 0 { return }
     let thread = ordered_col_num(cols, "thread")
+    // (its rows recounted by (thread, n), the copy's from before eviction too, by the fold whole as the replay ends)
     let again = checking && map_has(replaying, export_thread_key(ws, thread))
-    if again {
-      // Recount by (thread, n), including rows that the copy already held before eviction.
-      match outs.get(ws) { Some(o) => o.gone = true; None => () }
-    }
     if paths.length() == 0 { return }
     let roots = export_thread_roots(self.db, self.files, self.data_dir, thread_roots, thread, ws, home, checking)
     if again || historic {
@@ -1718,6 +1720,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             None => { let m : Map[String,Bool] = Map::new(); foreign_paths.set(ws,m); m }
           }
           found.set(path,true)
+          // Another workspace's file goes from the copy this pass: only a fold whole drops it.
+          match outs.get(ws) { Some(o) => o.gone = true; None => () }
         }
       }
     }
@@ -2074,6 +2078,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(())
   }
   let mut more = false
+  let mut replay_done = false
   // `meta("turns")` as the starting scan read it (the turns below read it again only without)
   let mut turns_meta : Option[Double] = None
   let want_transcripts = match jval_get(told, "transcripts") {
@@ -2678,9 +2683,11 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         }
       }
       if !more && replaying.length() > 0 {
-        match self.state.run("DELETE FROM replaying", []) {
-          Ok(_) => ()
-          Err(e) => return Err(e.message)
+        // Its rows are all said: each workspace it was of is folded whole this pass, and `replaying` emptied once the
+        // heads are written (in this pass's transaction: a pass stopped before leaves it, and the next one folds).
+        replay_done = true
+        for ws in replaying_ws.keys() {
+          match outs.get(ws) { Some(o) => o.gone = true; None => () }
         }
       }
       // Turns & ended turns, a page's digests written a chunk a statement (read through `digest_cache`).
@@ -3048,6 +3055,18 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Err(e) => return Err(e)
       }
       wrote = wrote + 1
+    } else if out.gone && strings_of(jval_get(out.head, "batches")).length() > 0 {
+      // (a replay ended by a pass with nothing to say: its fold whole all the same)
+      let dir = self.gen_dir(ws, text_or(jval_get(out.head, "gen"), ""))
+      match self.fold_gen(dir, out.head, true, ws, foreign_paths.get(ws), thread_roots) {
+        Ok(h) => out.head = h
+        Err(e) => return Err(e)
+      }
+      match self.committed_head(ws, out.head) {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+      wrote = wrote + 1
     }
     let ipc_head = if self.compact_heads {
       match self.compact_head(ws, out.head) {
@@ -3058,6 +3077,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       out.head
     }
     heads.push((ws, ipc_head))
+  }
+  if replay_done {
+    match self.state.run("DELETE FROM replaying", []) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
   }
 
   if self.compact_heads {
@@ -3327,17 +3352,22 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   match self.fold_gen(dir, next, out.gone, ws, foreign, thread_roots) {
     Ok(h) => {
       out.head = h
-      match self.save_committed_head_state(ws, h) {
-        Ok(()) => {
-          match self.seen_head.get(ws) {
-            Some(_) => ()
-            None => self.seen_head_keys.push(ws)
-          }
-          self.seen_head.set(ws, (text_or(jval_get(h, "gen"), ""), num_of(jval_get(h, "to"))))
-          Ok(())
-        }
-        Err(e) => Err(e)
+      self.committed_head(ws, h)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// A head written: kept as committed (`head_state`) and as the one this exporter saw last.
+fn Exporter::committed_head(self : Exporter, ws : String, h : js_json::JValue) -> Result[Unit, String] {
+  match self.save_committed_head_state(ws, h) {
+    Ok(()) => {
+      match self.seen_head.get(ws) {
+        Some(_) => ()
+        None => self.seen_head_keys.push(ws)
       }
+      self.seen_head.set(ws, (text_or(jval_get(h, "gen"), ""), num_of(jval_get(h, "to"))))
+      Ok(())
     }
     Err(e) => Err(e)
   }

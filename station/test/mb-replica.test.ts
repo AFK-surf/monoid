@@ -1044,3 +1044,101 @@ test("a deletion keeps its generation when a surviving thread reuses log rowids 
     s.close();
   }
 });
+
+test("a replay over many passes folds its generation whole once, as it ends; a deletion or eviction folds at once", { skip }, async () => {
+  const made = station();
+  const s = made.store;
+  const a = s.sessionThreads("chat:a")[0]!.thread.id;
+  // (more entries than five pages: a replay of them takes a pass a page at a small batch)
+  const add = s.db.prepare("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, attachments, at) VALUES (?, ?, ?, 'message', 'person', 'lin@example.com', ?, '[]', ?)");
+  const top = Number((s.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(a) as { n: number }).n);
+  s.db.exec("BEGIN");
+  for (let i = 1; i <= 3_200; i++) add.run(a, top + i, `many.${i}`, `entry ${i} ${"x".repeat(40)}`, i);
+  s.db.exec("COMMIT");
+  // A second member of the thread: its leaving replays the thread from its first entry.
+  s.db.prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, 'chat:b', 'chat', 1)").run(a);
+  const both = new Both(made, { batchBytes: 16_384 });
+  await both.start();
+  try {
+    const first = await both.drain();
+    const messages = first.heads[HOME].messages;
+    const history = first.heads[HOME].batches as string[];
+    assert.ok(history.length > 4, "a history of batches");
+    const firstBatch = history[0]!;
+    const replaying = (which: "ts" | "mb") => {
+      const d = new DatabaseSync(join(both.replica(which), "export.db"), { readOnly: true });
+      try {
+        return (d.prepare("SELECT COUNT(*) AS n FROM replaying").get() as { n: number }).n;
+      } finally {
+        d.close();
+      }
+    };
+    s.db.prepare("DELETE FROM thread_sessions WHERE thread = ? AND session = 'chat:b'").run(a);
+    let p = await both.pass({ ...both.take(), threads: [a] });
+    let passes = 0;
+    // Each pass of the replay writes its own batches and folds only their tail: the history stays as it was, its
+    // messages counted again until the fold whole recounts them.
+    while (p.more && passes < 3) {
+      passes++;
+      assert.equal(p.heads[HOME].batches[0], firstBatch, `replay pass ${passes}: the history kept`);
+      assert.ok(p.heads[HOME].messages > messages, `replay pass ${passes}: not recounted yet`);
+      assert.equal(replaying("ts"), 1);
+      p = await both.pass(nothingTold());
+    }
+    assert.ok(p.more, "still replaying");
+    // Stopped half way (a station restarted): the replay goes on where it was.
+    await both.close();
+    await both.reopen();
+    assert.equal(replaying("mb"), 1, "kept across a restart");
+    p = await both.pass(nothingTold());
+    passes++;
+    assert.ok(p.more);
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "after the restart: the history kept");
+    // A deletion during the replay folds the generation whole in its own pass.
+    s.deleteSession(made.deleted);
+    p = await both.pass();
+    passes++;
+    assert.ok(p.more, "the deletion's pass is one of the replay");
+    assert.notEqual(p.heads[HOME].batches[0], firstBatch, "the deletion folded at once");
+    let after = p.heads[HOME].batches[0];
+    // So does an eviction: the evicted thread's rows go from the copy at once.
+    const conv = s.cloudConversation("chat:b");
+    assert.ok(s.cloudEvict({ ...conv, members: ["chat:b"], targets: [] }));
+    p = await both.pass();
+    passes++;
+    assert.ok(p.more, "the eviction's pass is one of the replay");
+    assert.notEqual(p.heads[HOME].batches[0], after, "the eviction folded at once");
+    after = p.heads[HOME].batches[0];
+    while (p.more) {
+      const last = await both.pass(nothingTold());
+      passes++;
+      if (last.more) assert.equal(last.heads[HOME].batches[0], after, `replay pass ${passes}: the history kept`);
+      p = last;
+    }
+    assert.ok(passes >= 6, `${passes} passes of the replay`);
+    // The last pass folds whole once and recounts; the replay is done.
+    assert.notEqual(p.heads[HOME].batches[0], after, "the replay's end folded whole");
+    assert.equal(replaying("ts"), 0);
+    assert.equal(replaying("mb"), 0);
+    const settled = p.heads[HOME].messages;
+    assert.ok(settled < messages, "recounted: the deleted and evicted chats' messages gone, the replayed ones once");
+    // A pass that stopped after the heads were written and before `replaying` was emptied (with nothing to say then)
+    // folds whole again, its count the same.
+    await both.close();
+    for (const which of ["ts", "mb"] as const) {
+      const d = new DatabaseSync(join(both.replica(which), "export.db"));
+      d.prepare("INSERT INTO replaying (ws, thread) VALUES (?, ?)").run(HOME, a);
+      d.close();
+    }
+    await both.reopen();
+    const again = await both.drain(nothingTold());
+    assert.equal(again.wrote, 1, "folded whole with nothing to say");
+    assert.equal(again.heads[HOME].messages, settled);
+    assert.equal(replaying("ts"), 0);
+    assert.equal(replaying("mb"), 0);
+    assert.equal((await both.pass(nothingTold())).wrote, 0);
+  } finally {
+    await both.close();
+    s.close();
+  }
+});

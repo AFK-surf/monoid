@@ -722,10 +722,17 @@ export class Exporter {
       return rows;
     };
     const replaying = new Set<string>();
+    // The workspaces with a thread replaying: each folded whole once, as the replay ends (`replayDone`), not each pass
+    // of it (a pass of a replay folding every batch of its generation again: O(passes × history)).
+    const replayingWs = new Set<string>();
     const replayKey = (ws: string, thread: number) => `${ws}\0${thread}`;
-    for (const r of this.#state.prepare("SELECT ws, thread FROM replaying").all() as { ws: string; thread: number }[]) replaying.add(replayKey(r.ws, r.thread));
+    for (const r of this.#state.prepare("SELECT ws, thread FROM replaying").all() as { ws: string; thread: number }[]) {
+      replaying.add(replayKey(r.ws, r.thread));
+      replayingWs.add(r.ws);
+    }
     const replay = (ws: string, thread: number) => {
       replaying.add(replayKey(ws, thread));
+      replayingWs.add(ws);
       this.#state.prepare("INSERT OR IGNORE INTO replaying (ws, thread) VALUES (?, ?)").run(ws, thread);
       for (const table of ["entries", "letters"] as const) {
         if (cursor[table] > 0) this.#state.prepare("INSERT OR REPLACE INTO entering (ws, thread, tbl, after, upto) VALUES (?, ?, ?, 0, ?)").run(ws, thread, table, cursor[table]);
@@ -780,8 +787,8 @@ export class Exporter {
     const roots = new Map<number, string[]>();
     const attached = (ws: string, row: Row) => {
       const thread = num(row.thread);
+      // (its rows recounted by (thread, n), the copy's from before eviction too, by the fold whole as the replay ends)
       const again = replaying.size > 0 && replaying.has(replayKey(ws, thread));
-      if (again) outs.get(ws)!.gone = true;
       for (const path of attachedPaths(row)) {
         if (again) {
           if (!roots.has(thread)) {
@@ -901,6 +908,7 @@ export class Exporter {
       sessionOwn(ws, key);
     };
     let more = false;
+    let replayDone = false;
     const wantTranscripts = told.transcripts === true;
     if (typeof told.noTranscripts === "boolean" && told.noTranscripts !== this.#noTranscripts) {
       // (a sweep of their own: every transcript packed again, or every one let go of)
@@ -1046,7 +1054,15 @@ export class Exporter {
         }
         this.#setMeta(table, String(at));
       }
-      if (!more && replaying.size > 0) this.#state.exec("DELETE FROM replaying");
+      if (!more && replaying.size > 0) {
+        // Its rows are all said: each workspace it was of is folded whole this pass, and `replaying` emptied once the
+        // heads are written (in this pass's transaction: a pass stopped before leaves it, and the next one folds).
+        replayDone = true;
+        for (const ws of replayingWs) {
+          const out = outs.get(ws);
+          if (out !== undefined) out.gone = true;
+        }
+      }
       for (const [k, sql] of [["turns", READS.turns], ["ended", READS.ended]] as const) {
         let at: [number, number] = k === "turns" ? [Number(this.#meta("turns")), 0] : (JSON.parse(this.#meta("ended")!) as [number, number]);
         for (;;) {
@@ -1114,9 +1130,17 @@ export class Exporter {
       if (out.lines.length > 0) {
         this.#write(ws, out);
         wrote++;
+      } else if (out.gone && out.head.batches.length > 0) {
+        // (a replay ended by a pass with nothing to say: its fold whole all the same)
+        const dir = genDir(this.#root(), ws, out.head.gen);
+        out.head = this.#fold(dir, out.head, true);
+        this.#saveCommittedHeadState(ws, out.head);
+        this.#seenHead.set(ws, { gen: out.head.gen, to: out.head.to });
+        wrote++;
       }
       heads[ws] = this.#o.compactHeads === true ? this.#compactHead(ws, out.head) : out.head;
     }
+    if (replayDone) this.#state.exec("DELETE FROM replaying");
     if (this.#o.compactHeads === true) {
       this.#gcManifests(outs);
     }
