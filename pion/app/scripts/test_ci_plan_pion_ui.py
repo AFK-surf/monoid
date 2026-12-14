@@ -1063,6 +1063,39 @@ class MainPlanTest(unittest.TestCase):
         self.assertIn("pion/app/TOOLCHAIN ", why["ui_check"])
         self.assertIn("' x'", why["client_core_test"])
 
+    def test_plan_main_ignores_unreferenced_docs_workflows_and_github_scripts(self) -> None:
+        ok = {k: None for k in ALL_KEYS}
+        for p in (
+            ".github/AGENTS.md",
+            ".github/CLAUDE.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+            "README.md",
+            ".github/workflows/pion-station-main.yml",
+            ".github/workflows/pipeline.yml",
+            ".github/deploy.sh",
+            ".github/dependabot.yml",
+            ".github/mac_signing.py",
+        ):
+            out, _ = plan_main([p], self.sparse, ok)
+            self.assertEqual(out, {k: False for k in ALL_KEYS}, msg=p)
+
+        self.assertEqual(plan_main([".github/workflows/pion-ui.yml"], self.sparse, ok)[0], {k: True for k in ALL_KEYS})
+        self.assertEqual(
+            {k for k, v in plan_main([".github/ensure-win-unzip.sh"], self.sparse, ok)[0].items() if v},
+            {"host_win"},
+        )
+        self.assertEqual(
+            {k for k, v in plan_main([".github/win-warm.py"], self.sparse, ok)[0].items() if v},
+            {"ui_check", "host_win"},
+        )
+        self.assertEqual(
+            {k for k, v in plan_main([".github/test_win_warm.py"], self.sparse, ok)[0].items() if v},
+            {"ui_check"},
+        )
+        # Unknown new .github/* files must continue to fail open.
+        self.assertEqual(plan_main([".github/foo.sh"], self.sparse, ok)[0], {k: True for k in ALL_KEYS})
+
     def test_choose_baseline_passes_over_only_runs_cancelled_before_any_job_began(self) -> None:
         def run(i, n, **kw):
             r = {"id": i, "run_number": n, "event": "push", "head_branch": "main", "status": "completed",

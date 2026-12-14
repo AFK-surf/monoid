@@ -518,6 +518,39 @@ def _planned_skip(group: str, jobs: list[dict]) -> bool:
     return True
 
 
+_MAIN_IGNORED_DOC_RE = re.compile(r"(?:^|/)(?:AGENTS|CLAUDE|README)\.md$")
+_MAIN_IGNORED_WORKFLOW_RE = re.compile(r"^\.github/workflows/[^/]+\.yml$")
+_MAIN_IGNORED_GITHUB_FILES = frozenset({
+    ".github/action-archives.sh",
+    ".github/actionlint.yaml",
+    ".github/dependabot.yml",
+    ".github/deploy.sh",
+    ".github/mac_signing.py",
+    ".github/rcodesign.sh",
+    ".github/release-desktop-both.sh",
+    ".github/release-desktop.sh",
+    ".github/release.sh",
+    ".github/sign-station.sh",
+    ".github/sign_rcodesign.py",
+    ".github/stable-plan.py",
+    ".github/station_sign_parity.py",
+    ".github/test_ensure_win_unzip.sh",
+    ".github/test_mac_signing.py",
+    ".github/test_setup_mac_disk_floor.sh",
+    ".github/test_setup_mac_upkeep.sh",
+    ".github/test_stable_plan.py",
+})
+
+
+def _is_main_ignored(path: str) -> bool:
+    """Paths visible in cone-mode sparse checkouts (because every job checks out `.github`) that no pion-ui.yml job reads."""
+    return (
+        bool(_MAIN_IGNORED_DOC_RE.search(path))
+        or bool(_MAIN_IGNORED_WORKFLOW_RE.match(path))
+        or path in _MAIN_IGNORED_GITHUB_FILES
+    )
+
+
 def _input_changes(paths: list[str], sparse: dict[str, list[str] | None]) -> dict[str, str]:
     """The first changed input for each affected group."""
     for p in paths:
@@ -536,6 +569,8 @@ def _input_changes(paths: list[str], sparse: dict[str, list[str] | None]) -> dic
             if v and k not in why:
                 why[k] = f"changed {ascii(p)}"
         if not any(mapped.values()):
+            if _is_main_ignored(p):
+                continue
             for job, groups in groups_of.items():
                 if visible(p, sparse.get(job)):
                     for k in sorted(groups):
