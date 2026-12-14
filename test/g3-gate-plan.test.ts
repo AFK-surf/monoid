@@ -1034,6 +1034,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(mainPlanQueue.station_host_macos, "false");
     assert.equal(mainPlanQueue.station_host_sessions, "false");
     for (const wf of [
+      ".github/workflows/mq-cancel-stale.yml",
       ".github/workflows/pion-station-main.yml",
       ".github/workflows/pion-plugin-sdk.yml",
       ".github/workflows/stable.yml",
@@ -1042,6 +1043,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
       assert.equal(wfQueue.station_tests, "false", `${wf} skips station_tests`);
       assert.equal(wfQueue.core_tests, "false", `${wf} skips core_tests`);
       assert.equal(wfQueue.launcher_windows, "false", `${wf} skips launcher_windows`);
+      assert.equal(wfQueue.win_installer_test, "false", `${wf} skips win_installer_test`);
       assert.equal(wfQueue.check_mac, "false", `${wf} skips check_mac`);
       assert.equal(wfQueue.station_host_macos, "false", `${wf} skips station_host_macos`);
       assert.equal(wfQueue.station_host_sessions, "false", `${wf} skips station_host_sessions`);
@@ -1160,6 +1162,87 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   {
     const audit = runPlan(["pion/station-host/scripts/parity_audit_lib/test_coverage_comma_usage.json"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(audit.station, "false", "parity_audit_lib JSON does not trigger station");
+  }
+
+  // 6. win_installer_test exact transitive closure, pion_scale test/doc exclusions, and cold_start non-web i18n exclusions.
+  for (const p of [
+    "cloud/package.json",
+    "cloud/test/install-windows.test.ts",
+    "cloud/src/install-windows.ts",
+    "cloud/src/i18n.ts",
+    "cloud/src/here.ts",
+    "client/i18n/brand.ts",
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+    "bin/stillfail.ps1",
+    ".node-version",
+    "scripts/plan.sh",
+    ".github/workflows/pipeline.yml",
+  ]) {
+    assert.equal(runPlan([p]).win_installer_test, "true", `merge_group win_installer_test true for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).win_installer_test, "false", `PR win_installer_test false for ${p}`);
+  }
+  for (const p of [
+    "station/src/cli.ts",
+    "station/src/sessions/hub.ts",
+    "bin/stillfail",
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/en/web-pages.json",
+    "cloud/src/api.ts",
+    ".github/workflows/mq-cancel-stale.yml",
+  ]) {
+    assert.equal(runPlan([p]).win_installer_test, "false", `merge_group win_installer_test false for ${p}`);
+  }
+
+  for (const p of [
+    "pion/client-core/packages/sync/src/row_cache_test.pion",
+    "pion/client-core/packages/views/src/list_wbtest_test.pion",
+    "pion/base/packages/sql/src/db_test.pion",
+    "pion/rules/packages/lock/README.md",
+    "pion/sched/packages/sched_core/AGENTS.md",
+    "pion/plugin_sdk/packages/plugin_proto/src/proto_test.pion",
+    "pion/plugin_registry/packages/plugin_registry/CLAUDE.md",
+    "pion/station/packages/sqlite_ffi/src/sqlite_test.pion",
+  ]) {
+    assert.equal(runPlan([p]).pion_scale, "false", `pion_scale false for ${p}`);
+  }
+  for (const p of [
+    "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/base/packages/sql/src/db.pion",
+    "pion/rules/packages/lock/src/lock.pion",
+    "pion/sched/packages/sched_core/src/decide.pion",
+    "pion/plugin_sdk/packages/plugin_proto/src/proto.pion",
+    "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
+    "pion/station/packages/sqlite_ffi/src/sqlite.pion",
+    "pion/client-core/test/pion-scale-gate.mjs",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "scripts/scale-gate.ts",
+  ]) {
+    assert.equal(runPlan([p]).pion_scale, "true", `pion_scale true for ${p}`);
+  }
+
+  for (const p of [
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/zh/station.refused.json",
+    "client/i18n/catalog/en/cloud.json",
+    "client/i18n/catalog/en/android-chat.json",
+    "client/i18n/catalog/zh/android-settings.json",
+    "client/i18n/catalog/en/desktop.json",
+  ]) {
+    assert.equal(runPlan([p]).cold_start, "false", `merge_group cold_start false for non-web i18n ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh-TW/core-views.json",
+    "client/i18n/catalog/en/web-pages.json",
+    "client/i18n/catalog/ko/android-misc.json",
+    "client/i18n/catalog/zh/android-misc.json",
+    "client/i18n/brand.ts",
+    "client/i18n/notice-code.ts",
+    "client/i18n/catalog/en/future-web.json",
+  ]) {
+    assert.equal(runPlan([p]).cold_start, "true", `merge_group cold_start true for ${p}`);
   }
 
   // pipeline.yml wiring + STILLFAIL_NO_PREP=1 guard in scripts/check.sh.

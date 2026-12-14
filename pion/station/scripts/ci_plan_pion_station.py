@@ -77,6 +77,23 @@ PASSKEY_HOOK_TEST = "pion/station-host/tests/e2e/browser-passkey-hook-parity.tes
 
 MAIN_WORKFLOW_PATH = ".github/workflows/pion-station.yml"
 MAIN_INCREMENTAL_MAX_AGE_S = 24 * 3600
+PR_REUSE_BUDGET_S = 25.0
+PR_REUSE_STEP_PROOF = "Exact PR head tree on main"
+PR_REUSE_STEP_STATION_UNIT = "Pion station fmt, check, and unit tests"
+PR_REUSE_STEP_BASE_UNIT = "Pion base fmt, check, and unit tests"
+CACHE_WARM_PATHS = frozenset({
+    "pion/station/TOOLCHAIN",
+    "pion/station/pion.lock",
+    ".github/workflows/pion-station.yml",
+})
+PR_REUSE_JOB_KEYS = (
+    ("run_build_linux", "build-linux"),
+    ("gate_data_2", "gate-data-2"),
+    ("gate_data_1_replica", "gate-data-1-replica"),
+    ("gate_workers_sqlite", "gate-workers-sqlite"),
+    ("gate_w8_sessions_1", "gate-w8-sessions-1"),
+    ("gate_w7_w8_sessions", "gate-w7-w8-sessions"),
+)
 
 BUILD_AND_GATES_EXACT = frozenset({
     "client/Cargo.toml",
@@ -558,6 +575,196 @@ def _default_fetch_runs(api: str, repo: str, token: str) -> list[dict]:
     return runs
 
 
+def _default_fetch_pr_runs(api: str, repo: str, token: str, timeout: float = 15.0) -> list[dict]:
+    url = f"{api}/repos/{repo}/actions/workflows/pion-station.yml/runs?event=pull_request&status=success&per_page=15"
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as r:
+        payload = json.load(r)
+    runs = payload.get("workflow_runs")
+    if not isinstance(runs, list):
+        raise ValueError("workflow_runs missing from GitHub API response")
+    return runs
+
+
+def _default_fetch_run_jobs(api: str, repo: str, run_id: int, token: str, timeout: float = 15.0) -> list[dict]:
+    url = f"{api}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=30"
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as r:
+        payload = json.load(r)
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list):
+        raise ValueError("jobs missing from GitHub API response")
+    return jobs
+
+
+def _step_succeeded(job: dict, step_name: str) -> bool:
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return False
+    return any(
+        isinstance(s, dict)
+        and s.get("name") == step_name
+        and s.get("conclusion") == "success"
+        for s in steps
+    )
+
+
+def _reuse_exact_tree_pr_runs(
+    needed: dict[str, bool],
+    *,
+    api: str,
+    repo: str,
+    token: str,
+    now: float,
+    run_git,
+    preserve_cache_warm: bool,
+    fetch_pr_runs=None,
+    fetch_run_jobs=None,
+    monotonic_fn=None,
+    log,
+) -> dict[str, bool]:
+    """Skip main jobs already executed and passed on an exact same-tree PR run (fail-open)."""
+    if not any(needed.values()):
+        return needed
+
+    mono = monotonic_fn or time.monotonic
+    deadline = mono() + PR_REUSE_BUDGET_S
+    get_pr_runs = fetch_pr_runs or _default_fetch_pr_runs
+    get_run_jobs = fetch_run_jobs or _default_fetch_run_jobs
+
+    try:
+        head_tree_id = run_git("rev-parse", "HEAD^{tree}").decode("utf-8", errors="replace").strip()
+    except Exception as e:
+        log(f"failed to resolve HEAD^{{tree}} ({type(e).__name__}: {e}); keeping main plan")
+        return needed
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", head_tree_id):
+        log(f"invalid HEAD^{{tree}} {head_tree_id!r}; keeping main plan")
+        return needed
+    head_tree_id = head_tree_id.lower()
+
+    rem = deadline - mono()
+    if rem <= 0:
+        log("PR reuse budget exhausted before listing PR runs; keeping main plan")
+        return needed
+
+    try:
+        pr_runs = get_pr_runs(api, repo, token, min(15.0, rem))
+    except Exception as e:
+        log(f"failed to list recent PR runs ({type(e).__name__}: {e}); keeping main plan")
+        return needed
+
+    matching_ids: list[int] = []
+    for r in pr_runs:
+        if not isinstance(r, dict):
+            continue
+        rid = r.get("id")
+        if not isinstance(rid, int) or isinstance(rid, bool):
+            continue
+        if (
+            r.get("event") != "pull_request"
+            or r.get("status") != "completed"
+            or r.get("conclusion") != "success"
+            or r.get("run_attempt") != 1
+            or str(r.get("path") or "").split("@")[0] != MAIN_WORKFLOW_PATH
+            or (r.get("head_repository") or {}).get("full_name") != repo
+        ):
+            continue
+        age = _run_age_seconds(r, now)
+        if age is None or age > MAIN_INCREMENTAL_MAX_AGE_S:
+            continue
+        hc = r.get("head_commit")
+        tree_id = hc.get("tree_id") if isinstance(hc, dict) else None
+        if not isinstance(tree_id, str) or tree_id.lower() != head_tree_id:
+            continue
+        matching_ids.append(rid)
+
+    if not matching_ids:
+        return needed
+
+    matching_ids.sort(reverse=True)
+    preserve_keys = frozenset({"run_pion_station_unit", "run_build_linux"}) if preserve_cache_warm else frozenset()
+    orig_run_build_linux = bool(needed.get("run_build_linux"))
+    updated = dict(needed)
+    reused_keys: list[str] = []
+
+    def _reusable_remaining() -> bool:
+        check_keys = ("run_pion_station_unit", "run_pion_base_unit") + tuple(k for k, _ in PR_REUSE_JOB_KEYS)
+        return any(updated[k] and k not in preserve_keys for k in check_keys)
+
+    for rid in matching_ids:
+        if not _reusable_remaining():
+            break
+        rem = deadline - mono()
+        if rem <= 0:
+            log("PR reuse 25s budget exceeded; keeping remaining main jobs")
+            break
+        try:
+            jobs = get_run_jobs(api, repo, rid, token, min(10.0, rem))
+        except Exception as e:
+            log(f"failed to fetch jobs for PR run {rid} ({type(e).__name__}: {e}); skipping run")
+            continue
+
+        jobs_by_name = {
+            j["name"]: j
+            for j in jobs
+            if isinstance(j, dict) and isinstance(j.get("name"), str)
+        }
+        pion_unit = jobs_by_name.get("pion-unit")
+        if (
+            not isinstance(pion_unit, dict)
+            or pion_unit.get("status") != "completed"
+            or pion_unit.get("conclusion") != "success"
+            or not _step_succeeded(pion_unit, PR_REUSE_STEP_PROOF)
+        ):
+            continue
+
+        if (
+            updated["run_pion_station_unit"]
+            and "run_pion_station_unit" not in preserve_keys
+            and _step_succeeded(pion_unit, PR_REUSE_STEP_STATION_UNIT)
+        ):
+            updated["run_pion_station_unit"] = False
+            reused_keys.append("run_pion_station_unit")
+
+        if (
+            updated["run_pion_base_unit"]
+            and "run_pion_base_unit" not in preserve_keys
+            and _step_succeeded(pion_unit, PR_REUSE_STEP_BASE_UNIT)
+        ):
+            updated["run_pion_base_unit"] = False
+            reused_keys.append("run_pion_base_unit")
+
+        for key, job_name in PR_REUSE_JOB_KEYS:
+            if not updated[key] or key in preserve_keys:
+                continue
+            job = jobs_by_name.get(job_name)
+            if (
+                isinstance(job, dict)
+                and job.get("status") == "completed"
+                and job.get("conclusion") == "success"
+            ):
+                updated[key] = False
+                reused_keys.append(key)
+
+    # Keep build-linux when any gate still needs to run and build-linux was originally required,
+    # so downstream gates receive the freshly built `pion-station-linux-bins` artifact.
+    if orig_run_build_linux and any(updated[k] for k in ALL_GATE_KEYS):
+        updated["run_build_linux"] = True
+        reused_keys = [k for k in reused_keys if k != "run_build_linux"]
+
+    if reused_keys:
+        log(f"reused exact-tree PR results for {head_tree_id[:12]}: skipped {', '.join(reused_keys)}")
+    return _finalize(updated)
+
+
 def _default_git(*args: str, cwd: Path | None = None) -> bytes:
     return subprocess.run(
         ["git", *args],
@@ -577,6 +784,9 @@ def plan_main_incremental(
     env: dict[str, str] | None = None,
     now_epoch: float | None = None,
     fetch_runs=None,
+    fetch_pr_runs=None,
+    fetch_run_jobs=None,
+    monotonic_fn=None,
     git_fn=None,
     log=None,
 ) -> dict[str, bool]:
@@ -605,81 +815,91 @@ def plan_main_incremental(
         _log("non-integer GITHUB_RUN_ID/GITHUB_RUN_NUMBER; failing open to all jobs")
         return _all_true()
 
+    needed = _all_true()
+    diff_paths: list[str] | None = None
+
     try:
         runs = get_runs(api, repo, token)
     except Exception as e:
         _log(f"failed to list recent main runs ({type(e).__name__}: {e}); failing open to all jobs")
-        return _all_true()
+        runs = None
 
-    cands: list[dict] = []
-    for r in runs:
-        if not isinstance(r, dict):
-            continue
-        rid = r.get("id")
-        rnum = r.get("run_number")
-        if not isinstance(rid, int) or not isinstance(rnum, int):
-            continue
-        if rid == current_run_id or rnum >= current_run_number:
-            continue
-        if (
-            r.get("event") != "push"
-            or r.get("head_branch") != "main"
-            or r.get("status") != "completed"
-            or str(r.get("path") or "").split("@")[0] != MAIN_WORKFLOW_PATH
-            or (r.get("head_repository") or {}).get("full_name") != repo
-        ):
-            continue
-        if r.get("conclusion") == "cancelled":
-            continue
-        cands.append(r)
+    if runs is not None:
+        cands: list[dict] = []
+        for r in runs:
+            if not isinstance(r, dict):
+                continue
+            rid = r.get("id")
+            rnum = r.get("run_number")
+            if not isinstance(rid, int) or not isinstance(rnum, int):
+                continue
+            if rid == current_run_id or rnum >= current_run_number:
+                continue
+            if (
+                r.get("event") != "push"
+                or r.get("head_branch") != "main"
+                or r.get("status") != "completed"
+                or str(r.get("path") or "").split("@")[0] != MAIN_WORKFLOW_PATH
+                or (r.get("head_repository") or {}).get("full_name") != repo
+            ):
+                continue
+            if r.get("conclusion") == "cancelled":
+                continue
+            cands.append(r)
 
-    cands.sort(key=lambda r: r["run_number"], reverse=True)
-    if not cands:
-        _log("no earlier non-cancelled completed main run found; failing open to all jobs")
-        return _all_true()
+        cands.sort(key=lambda r: r["run_number"], reverse=True)
+        if not cands:
+            _log("no earlier non-cancelled completed main run found; failing open to all jobs")
+        else:
+            baseline = cands[0]
+            base_sha = str(baseline.get("head_sha") or "")
+            age = _run_age_seconds(baseline, now)
+            if baseline.get("conclusion") != "success":
+                _log(f"latest baseline run {baseline['id']} (#{baseline['run_number']}) conclusion={baseline.get('conclusion')!r}; failing open to all jobs")
+            elif baseline.get("run_attempt") != 1:
+                _log(f"latest baseline run {baseline['id']} run_attempt={baseline.get('run_attempt')!r}; failing open to all jobs")
+            elif age is None or age > MAIN_INCREMENTAL_MAX_AGE_S:
+                _log(f"latest baseline run {baseline['id']} age={age}s exceeds 24h; failing open to all jobs")
+            elif not re.fullmatch(r"[0-9a-f]{40}", base_sha) or base_sha == head_sha:
+                _log(f"invalid or identical baseline sha {base_sha!r}; failing open to all jobs")
+            else:
+                try:
+                    actual_head = run_git("rev-parse", "HEAD").decode("utf-8", errors="replace").strip()
+                    if actual_head != head_sha:
+                        _log(f"HEAD {actual_head} != GITHUB_SHA {head_sha}; failing open to all jobs")
+                    else:
+                        run_git("merge-base", "--is-ancestor", base_sha, "HEAD")
+                        raw_diff = run_git("diff", "--no-renames", "--name-only", "-z", base_sha, "HEAD")
+                        parsed_paths = [part.decode("utf-8", errors="surrogateescape") for part in raw_diff.split(b"\0") if part]
+                        if not parsed_paths:
+                            _log(f"empty diff {base_sha[:12]}..HEAD; failing open to all jobs")
+                        else:
+                            diff_paths = parsed_paths
+                            push_patterns = parse_workflow_push_paths(workflow_text) if workflow_text else None
+                            _log(f"incremental plan from green run {baseline['id']} (#{baseline['run_number']}, {base_sha[:12]}..HEAD, {len(diff_paths)} files)")
+                            needed = plan(
+                                diff_paths,
+                                gate_tests,
+                                gate_deps=gate_deps,
+                                repo_root=root,
+                                push_patterns=push_patterns,
+                            )
+                except Exception as e:
+                    _log(f"git ancestor/diff against {base_sha[:12]} failed ({type(e).__name__}: {e}); failing open to all jobs")
 
-    baseline = cands[0]
-    if baseline.get("conclusion") != "success":
-        _log(f"latest baseline run {baseline['id']} (#{baseline['run_number']}) conclusion={baseline.get('conclusion')!r}; failing open to all jobs")
-        return _all_true()
-    if baseline.get("run_attempt") != 1:
-        _log(f"latest baseline run {baseline['id']} run_attempt={baseline.get('run_attempt')!r}; failing open to all jobs")
-        return _all_true()
-
-    age = _run_age_seconds(baseline, now)
-    if age is None or age > MAIN_INCREMENTAL_MAX_AGE_S:
-        _log(f"latest baseline run {baseline['id']} age={age}s exceeds 24h; failing open to all jobs")
-        return _all_true()
-
-    base_sha = str(baseline.get("head_sha") or "")
-    if not re.fullmatch(r"[0-9a-f]{40}", base_sha) or base_sha == head_sha:
-        _log(f"invalid or identical baseline sha {base_sha!r}; failing open to all jobs")
-        return _all_true()
-
-    try:
-        actual_head = run_git("rev-parse", "HEAD").decode("utf-8", errors="replace").strip()
-        if actual_head != head_sha:
-            _log(f"HEAD {actual_head} != GITHUB_SHA {head_sha}; failing open to all jobs")
-            return _all_true()
-        run_git("merge-base", "--is-ancestor", base_sha, "HEAD")
-        raw_diff = run_git("diff", "--no-renames", "--name-only", "-z", base_sha, "HEAD")
-    except Exception as e:
-        _log(f"git ancestor/diff against {base_sha[:12]} failed ({type(e).__name__}: {e}); failing open to all jobs")
-        return _all_true()
-
-    diff_paths = [part.decode("utf-8", errors="surrogateescape") for part in raw_diff.split(b"\0") if part]
-    if not diff_paths:
-        _log(f"empty diff {base_sha[:12]}..HEAD; failing open to all jobs")
-        return _all_true()
-
-    push_patterns = parse_workflow_push_paths(workflow_text) if workflow_text else None
-    _log(f"incremental plan from green run {baseline['id']} (#{baseline['run_number']}, {base_sha[:12]}..HEAD, {len(diff_paths)} files)")
-    return plan(
-        diff_paths,
-        gate_tests,
-        gate_deps=gate_deps,
-        repo_root=root,
-        push_patterns=push_patterns,
+    preserve_cache_warm = (diff_paths is None) or any(p in CACHE_WARM_PATHS for p in diff_paths)
+    return _reuse_exact_tree_pr_runs(
+        needed,
+        api=api,
+        repo=repo,
+        token=token,
+        now=now,
+        run_git=run_git,
+        preserve_cache_warm=preserve_cache_warm,
+        fetch_pr_runs=fetch_pr_runs,
+        fetch_run_jobs=fetch_run_jobs,
+        monotonic_fn=monotonic_fn,
+        log=_log,
     )
 
 

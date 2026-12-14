@@ -252,12 +252,22 @@ test("forks and drafts skip every pipeline job, including checks with status fun
 
 test("the queue runs affected Linux suites and platform checks on the combined tree", () => {
   const outputs = { station: "true", api: "true", bundle: "true", check_base: "true", check_linux: "true",
-    station_tests: "true", core_tests: "true", check_rust: "true",
+    station_tests: "true", core_tests: "true", check_rust: "true", win_installer_test: "true",
     station_host_sessions: "true", pion_scale: "true", cold_start: "true", side_core: "true" };
   for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
     assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
     assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
   }
+  assert.equal(
+    evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "true", win_installer_test: "false" } }),
+    false,
+    "station-win-arm64-installer skipped when only station=true and win_installer_test=false",
+  );
+  assert.equal(
+    evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "false", win_installer_test: "true" } }),
+    true,
+    "station-win-arm64-installer runs in merge_group when win_installer_test=true",
+  );
   for (const job of ["check-linux", "bundle", "check-station", "check-core", "check-rust", "station-host-sessions",
     "pion-scale-gate", "check-cold-start", "check-side-core"]) {
     for (const opts of [pr, queue]) assert.equal(evalJob(job, {}, { ...opts, outputs }), true, job);

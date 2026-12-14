@@ -439,10 +439,19 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             "updated_at": updated_at,
         }
 
-    def _fake_git(self, diff_paths: list[str], *, head: str = "b" * 40, is_ancestor: bool = True):
+    def _fake_git(
+        self,
+        diff_paths: list[str],
+        *,
+        head: str = "b" * 40,
+        head_tree: str = "d" * 40,
+        is_ancestor: bool = True,
+    ):
         def git_fn(*args: str) -> bytes:
             if args[:2] == ("rev-parse", "HEAD"):
                 return (head + "\n").encode()
+            if args[:2] == ("rev-parse", "HEAD^{tree}"):
+                return (head_tree + "\n").encode()
             if args[:2] == ("merge-base", "--is-ancestor"):
                 if not is_ancestor:
                     raise subprocess.CalledProcessError(1, ["git", *args])
@@ -451,6 +460,59 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
                 return ("\0".join(diff_paths) + ("\0" if diff_paths else "")).encode()
             raise AssertionError(f"unexpected git call: {args}")
         return git_fn
+
+    def _pr_run_obj(
+        self,
+        *,
+        rid: int = 301,
+        tree_id: str = "d" * 40,
+        updated_at: str = "2026-12-14T16:50:00Z",
+        repo: str = "AFK-surf/monoid",
+        conclusion: str = "success",
+        run_attempt: int = 1,
+    ) -> dict:
+        return {
+            "id": rid,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": conclusion,
+            "run_attempt": run_attempt,
+            "path": ".github/workflows/pion-station.yml",
+            "head_repository": {"full_name": repo},
+            "head_commit": {"tree_id": tree_id},
+            "updated_at": updated_at,
+        }
+
+    def _pr_jobs(
+        self,
+        *,
+        proof_conclusion: str | None = "success",
+        station_unit: str = "success",
+        base_unit: str = "success",
+        build_linux: str = "success",
+        gates: dict[str, str] | None = None,
+    ) -> list[dict]:
+        steps: list[dict] = []
+        if proof_conclusion is not None:
+            steps.append({"name": planner.PR_REUSE_STEP_PROOF, "conclusion": proof_conclusion})
+        steps.append({"name": planner.PR_REUSE_STEP_STATION_UNIT, "conclusion": station_unit})
+        steps.append({"name": planner.PR_REUSE_STEP_BASE_UNIT, "conclusion": base_unit})
+        gate_map = {
+            "gate-data-2": "success",
+            "gate-data-1-replica": "success",
+            "gate-workers-sqlite": "success",
+            "gate-w8-sessions-1": "success",
+            "gate-w7-w8-sessions": "success",
+        }
+        if gates:
+            gate_map.update(gates)
+        jobs = [
+            {"name": "pion-unit", "status": "completed", "conclusion": "success", "steps": steps},
+            {"name": "build-linux", "status": "completed", "conclusion": build_linux},
+        ]
+        for jname, concl in gate_map.items():
+            jobs.append({"name": jname, "status": "completed", "conclusion": concl})
+        return jobs
 
     def test_every_push_path_pattern_maps_to_at_least_one_job(self) -> None:
         self.assertGreaterEqual(len(self.push_patterns), 200)
@@ -485,6 +547,7 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=now,
             fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["station/test/read-tail.test.ts", "docs/operations.md"]),
             log=lambda _msg: None,
         )
@@ -508,6 +571,7 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=now,
             fetch_runs=lambda _api, _repo, _tok: runs,
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["pion/base/packages/sql/src/db.pion"]),
             log=lambda _msg: None,
         )
@@ -529,6 +593,7 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=now,
             fetch_runs=lambda _api, _repo, _tok: runs,
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
             log=lambda _msg: None,
         )
@@ -542,6 +607,7 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=now,
             fetch_runs=lambda _api, _repo, _tok: [self._run_obj(run_attempt=2)],
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
             log=lambda _msg: None,
         )
@@ -555,6 +621,7 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=now,
             fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
             log=lambda _msg: None,
         )
@@ -568,6 +635,7 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=now,
             fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["station/test/read-tail.test.ts"], is_ancestor=False),
             log=lambda _msg: None,
         )
@@ -583,6 +651,7 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=1797267600.0,
             fetch_runs=boom,
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["station/test/read-tail.test.ts"]),
             log=lambda _msg: None,
         )
@@ -597,10 +666,187 @@ class TestMainIncrementalAndPushPaths(unittest.TestCase):
             env=self._env(),
             now_epoch=now,
             fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [],
             git_fn=self._fake_git(["station/test/read-tail.test.ts", "some/new/unmapped.ts"]),
             log=lambda _msg: None,
         )
         self.assertTrue(all(res.values()))
+
+    def test_main_pr_reuse_skips_all_jobs_when_exact_tree_pr_ran_all(self) -> None:
+        now = 1797267600.0
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="d" * 40)],
+            fetch_run_jobs=lambda *_a: self._pr_jobs(),
+            monotonic_fn=lambda: 10.0,
+            git_fn=self._fake_git(["pion/station/packages/smoke/src/main.pion"], head_tree="d" * 40),
+            log=lambda _msg: None,
+        )
+        self.assertFalse(any(res.values()), res)
+
+    def test_main_pr_reuse_rejects_missing_or_skipped_proof_step(self) -> None:
+        now = 1797267600.0
+        for proof in (None, "skipped"):
+            with self.subTest(proof=proof):
+                res = planner.plan_main_incremental(
+                    self.gate_tests,
+                    workflow_text=self.workflow_text,
+                    env=self._env(),
+                    now_epoch=now,
+                    fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+                    fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="d" * 40)],
+                    fetch_run_jobs=lambda *_a: self._pr_jobs(proof_conclusion=proof),
+                    monotonic_fn=lambda: 10.0,
+                    git_fn=self._fake_git(["station/test/read-tail.test.ts"], head_tree="d" * 40),
+                    log=lambda _msg: None,
+                )
+                self.assertTrue(res["gate_data_2"])
+                self.assertTrue(res["any_gate"])
+
+    def test_main_pr_reuse_partial_gate_keeps_unrun_gate_and_preserves_build_linux(self) -> None:
+        now = 1797267600.0
+        logs: list[str] = []
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="d" * 40)],
+            fetch_run_jobs=lambda *_a: self._pr_jobs(gates={"gate-w8-sessions-1": "skipped"}),
+            monotonic_fn=lambda: 10.0,
+            git_fn=self._fake_git(["pion/station/packages/smoke/src/main.pion"], head_tree="d" * 40),
+            log=logs.append,
+        )
+        self.assertFalse(res["run_pion_station_unit"])
+        self.assertFalse(res["run_pion_unit"])
+        self.assertFalse(res["gate_data_2"])
+        self.assertFalse(res["gate_data_1_replica"])
+        self.assertFalse(res["gate_workers_sqlite"])
+        self.assertFalse(res["gate_w7_w8_sessions"])
+        self.assertTrue(res["gate_w8_sessions_1"])
+        self.assertTrue(res["need_gate_natives"])
+        self.assertTrue(res["any_gate"])
+        # Because gate_w8_sessions_1 still runs and build-linux was originally needed, keep build-linux.
+        self.assertTrue(res["run_build_linux"])
+        self.assertFalse(any("run_build_linux" in msg for msg in logs), logs)
+
+    def test_main_pr_reuse_preserves_cache_warm_on_toolchain_lock_workflow_or_missing_baseline(self) -> None:
+        now = 1797267600.0
+        for warm_file in (
+            "pion/station/TOOLCHAIN",
+            "pion/station/pion.lock",
+            ".github/workflows/pion-station.yml",
+        ):
+            with self.subTest(warm_file=warm_file):
+                res = planner.plan_main_incremental(
+                    self.gate_tests,
+                    workflow_text=self.workflow_text,
+                    env=self._env(),
+                    now_epoch=now,
+                    fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+                    fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="d" * 40)],
+                    fetch_run_jobs=lambda *_a: self._pr_jobs(),
+                    monotonic_fn=lambda: 10.0,
+                    git_fn=self._fake_git([warm_file], head_tree="d" * 40),
+                    log=lambda _msg: None,
+                )
+                self.assertTrue(res["run_pion_station_unit"])
+                self.assertTrue(res["run_pion_unit"])
+                self.assertTrue(res["run_build_linux"])
+                self.assertFalse(res["any_gate"])
+                self.assertFalse(res["need_gate_natives"])
+
+        # When main baseline is missing/failed (diff_paths is None), preserve cache-warming jobs.
+        res_no_base = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [],
+            fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="d" * 40)],
+            fetch_run_jobs=lambda *_a: self._pr_jobs(),
+            monotonic_fn=lambda: 10.0,
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"], head_tree="d" * 40),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(res_no_base["run_pion_station_unit"])
+        self.assertTrue(res_no_base["run_build_linux"])
+        self.assertFalse(res_no_base["any_gate"])
+
+    def test_main_pr_reuse_rejects_rerun_attempt_without_fetching_jobs(self) -> None:
+        now = 1797267600.0
+        jobs_fetched: list[int] = []
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="d" * 40, run_attempt=2)],
+            fetch_run_jobs=lambda _api, _repo, rid, _tok, _t: jobs_fetched.append(rid) or self._pr_jobs(),
+            monotonic_fn=lambda: 10.0,
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"], head_tree="d" * 40),
+            log=lambda _msg: None,
+        )
+        self.assertEqual(jobs_fetched, [])
+        self.assertTrue(res["gate_data_2"])
+
+    def test_main_pr_reuse_rejects_mismatched_tree_without_fetching_jobs(self) -> None:
+        now = 1797267600.0
+        jobs_fetched: list[int] = []
+        res = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="e" * 40)],
+            fetch_run_jobs=lambda _api, _repo, rid, _tok, _t: jobs_fetched.append(rid) or self._pr_jobs(),
+            monotonic_fn=lambda: 10.0,
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"], head_tree="d" * 40),
+            log=lambda _msg: None,
+        )
+        self.assertEqual(jobs_fetched, [])
+        self.assertTrue(res["gate_data_2"])
+
+    def test_main_pr_reuse_fails_open_on_api_error_and_budget_timeout(self) -> None:
+        now = 1797267600.0
+        res_err = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: (_ for _ in ()).throw(RuntimeError("503 Service Unavailable")),
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"], head_tree="d" * 40),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(res_err["gate_data_2"])
+
+        ticks = iter([0.0, 1.0, 26.0])
+        res_timeout = planner.plan_main_incremental(
+            self.gate_tests,
+            workflow_text=self.workflow_text,
+            env=self._env(),
+            now_epoch=now,
+            fetch_runs=lambda _api, _repo, _tok: [self._run_obj()],
+            fetch_pr_runs=lambda *_a: [self._pr_run_obj(rid=301, tree_id="d" * 40)],
+            fetch_run_jobs=lambda *_a: self._pr_jobs(),
+            monotonic_fn=lambda: next(ticks, 30.0),
+            git_fn=self._fake_git(["station/test/read-tail.test.ts"], head_tree="d" * 40),
+            log=lambda _msg: None,
+        )
+        self.assertTrue(res_timeout["gate_data_2"])
+
+    def test_workflow_declares_pr_reuse_proof_and_split_unit_steps(self) -> None:
+        self.assertIn(f"name: {planner.PR_REUSE_STEP_PROOF}", self.workflow_text)
+        self.assertIn(f"name: {planner.PR_REUSE_STEP_STATION_UNIT}", self.workflow_text)
+        self.assertIn(f"name: {planner.PR_REUSE_STEP_BASE_UNIT}", self.workflow_text)
 
 
 if __name__ == "__main__":
