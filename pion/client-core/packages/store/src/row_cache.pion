@@ -286,6 +286,24 @@ fn row_cache_on_workspace_pref_write(
   row_cache_on_opt_str_write(db, CACHE_WORKSPACE_PREF, "workspace_pref", before_gen, row_cache_pref_key(workspace, key), doc)
 }
 
+// Several preference rows written by statements that began at `before_gen`: the row cache kept across them, as
+// `row_cache_on_workspace_pref_write` keeps it across one.
+fn row_cache_on_workspace_pref_writes(db : sql::Sql, before_gen : Int64, rows : Array[(String, String, String)]) -> Unit {
+  if !row_cache_trusted(db) {
+    return
+  }
+  match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      for row in rows {
+        let (ws, key, raw) = row
+        row_cache_bounded_set(map, row_cache_pref_key(ws, key), (Some(1L), raw))
+      }
+      db.row_caches.set(CACHE_WORKSPACE_PREF, (db.table_generation("workspace_pref"), map))
+    }
+    _ => ()
+  }
+}
+
 /// The list marker that a read of the chat list shows. A writer still
 /// checks its own transaction before it changes the marker.
 pub fn chats_listed(db : sql::Sql, station : String) -> Bool {

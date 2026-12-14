@@ -569,11 +569,11 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
 
   if kind == "api-provider" {
     let provider = field(access, "provider")
-    if provider == "kimi-code" {
+    if provider == "kimi-code" || provider == "kimi-code-global" {
       let key = if prop(access, "login") is Bool(true) {
         match fs_read(w, home + "/kimi-code.token") { Ok(t) => t.trim(); Err(_) => "" }
       } else { raw_key }
-      let base = env_get(w, "STILLFAIL_KIMI_API").unwrap_or("https://api.kimi.com/coding/v1")
+      let base = kimi_api_origin_for(w, provider)
       return check_kimi_quota_core(now, key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
         match profile_http_request(w, stop, data, m, u, h, b, t) {
           Ok((st, body, _)) => Ok((st, body))

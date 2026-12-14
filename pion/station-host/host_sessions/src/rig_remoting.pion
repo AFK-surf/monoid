@@ -491,6 +491,8 @@ pub fn run_rig_remoting(
       remoting.fire(now)
       upkeep_gate.poll(waits, requests, data, jobs, now)
       let had_dev_ev = dev_ev.drain().length() > 0
+      // (a rig runs no agent's chat: nobody here to tell)
+      let _ = dev_ev.drain_notices()
       if had_dev_ev || (remoting.has_active_rig_jobs() && now - last_reconcile >= 250L) {
         last_reconcile = now
         remoting.reconcile_rig_revocations(w)

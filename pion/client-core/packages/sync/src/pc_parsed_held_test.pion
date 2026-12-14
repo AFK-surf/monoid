@@ -142,6 +142,9 @@ test "a making whole whose commit fails is made whole again after, never what wa
   s.fail_commits = 1
   core.pc_settle_soon(OPS_WS)
   pcs_turns(rt)
+  // (written in the account's deferred transaction: its commit comes as that is due, here at once)
+  pcs_must(s.fail_commits == 1 && pcs_int(core, "SELECT max(members) FROM pc_account") == 11, "made, its commit not yet asked")
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
   pcs_must(s.fail_commits == 0, "its commit failed")
   pcs_must(pcs_int(core, "SELECT max(members) FROM pc_account") == 12, "rolled back: kept as before")
   // (made again: what is kept is what a making whole keeps of the new roster)
@@ -170,6 +173,7 @@ test "a profile new to a making whose commit fails, gone before the next, is hel
   pcs_write(core, 3, pcs_overview([pcs_own(3), pph_team(90), pcs_sub("x", "X", "x@example.com", true)], 0))
   s.fail_commits = 1
   pcs_turns(rt)
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
   pcs_must(s.fail_commits == 0, "its commit failed")
   // (it is gone again before the next making, which commits)
   pcs_write(core, 3, pph_overview(3, 90))

@@ -63,6 +63,9 @@ struct TriplePanel {
   mut names_most : Double
   mut small : Bool
   search_at : signals::Signal[Int]
+  // (what goes on as a model is picked in it and it closes (a new chat's composer taking the focus back), never as it
+  // closes unpicked nor as a pick asks more first: a borrow's ask, the settings a safe mode sends to)
+  on_commit : () -> Unit
 }
 
 ///|
@@ -163,7 +166,7 @@ fn triple_let_go(me : String, hand? : Bool) -> Unit {
 /// its bones; a press that waits for it as sfbase's press_wait says (not at all once what it was pressed in is gone,
 /// what it asked let go of then). Opened already, it closes (as open_triple_panel). On `side` of `from` (an agent's
 /// card's: Right).
-fn open_triple_whole(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved : String, side? : view::Side, up? : Bool, chat? : sfbase::ChatRef) -> Unit {
+fn open_triple_whole(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved : String, side? : view::Side, up? : Bool, chat? : sfbase::ChatRef, opener? : sf::Anchor, on_commit? : () -> Unit) -> Unit {
   let side = match side { Some(v) => v, None => .Bottom }
   let up = match up { Some(v) => v, None => false }
 
@@ -187,7 +190,7 @@ fn open_triple_whole(src : sfbase::Source, station : String, of : String, from :
   }, fn() {
     guard triple.open != me else { return }
     // (gone: what it held let go of where nothing else holds it)
-    open_triple_panel(src, station, of, from, saved=saved, side=side, up=up, chat?=chat, gone=fn() { triple_let_go(me) })
+    open_triple_panel(src, station, of, from, saved=saved, side=side, up=up, chat?=chat, gone=fn() { triple_let_go(me) }, opener?=opener, on_commit?=on_commit)
   }, let_go=fn() { triple_let_go(me) })
   triple_ahead.wait = if w.waiting() { Some(w) } else { Option::None }
 }
@@ -281,8 +284,9 @@ fn pick_save(src : sfbase::Source, station : String, of : String, contents : Tri
 /// it closes (a trigger toggles it: one the panel does not cover, the card's, stays pressable while it is open). `up`:
 /// what opened it stands low in the window, the panel going up from it (said by what opened it, where it stands as it
 /// is pressed: nothing laid out is read back for it), what it keeps nearest what opened it at its foot.
-pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved? : String, side? : view::Side, gone? : () -> Unit, asks? : (Option[codec::Json]) -> Unit, accounts? : Bool, up? : Bool, chat? : sfbase::ChatRef) -> Unit {
+pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved? : String, side? : view::Side, gone? : () -> Unit, asks? : (Option[codec::Json]) -> Unit, accounts? : Bool, up? : Bool, chat? : sfbase::ChatRef, opener? : sf::Anchor, on_commit? : () -> Unit) -> Unit {
   let saved = match saved { Some(v) => v, None => "" }
+  let on_commit = match on_commit { Some(v) => v, None => fn() { } }
   let side = match side { Some(v) => v, None => .Bottom }
   let gone = match gone { Some(v) => v, None => fn() { } }
   let accounts = match accounts { Some(v) => v, None => false }
@@ -319,9 +323,10 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     names_most: 0.0,
     small: false,
     search_at: signals::signal(0),
+    on_commit: on_commit,
   }
   pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("open", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
-  sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, gone=fn() {
+  sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, opener?=opener, gone=fn() {
     triple.open = ""
     let cur = signals::untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
     match triple_selected_accounts(settings::field(cur, "draft")) { Some(xs) => { let arr = xs; if (arr).length() == 0 { {
@@ -365,7 +370,7 @@ fn choice_side(from : sf::Beside) -> view::Side {
 /// row's; a capsule of the composer's glass over the page; what it runs another's to say, a press `on_bound`'s.
 /// `ask_open`: asked from elsewhere as it is made (a new chat's `model` asked of its page), its panel opened as it is
 /// first placed, as the old one's is as it is seen.
-pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef) -> Unit {
+pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef, on_commit? : (view::View, Bool) -> Unit, made? : (view::View) -> Unit) -> Unit {
   let saved = match saved { Some(v2) => v2, None => "" }
   let small = match small { Some(v2) => v2, None => false }
   let floating = match floating { Some(v2) => v2, None => false }
@@ -417,7 +422,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
     // (over the page, not in a row: on the composer's glass, as the page's other choices)
     if floating {
-      sf::glass_capsule_node(b, interactive=true) |> ignore
+      sf::glass_capsule_node(b, interactive=true, keep_radius=true) |> ignore
     }
     // (no wider than its row leaves it: what it says given way within it, its parts left out, its name cut last)
     b
@@ -428,6 +433,11 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore
     sf::hover_ground_node(b, on=fn() { !floating }, extra=fn() { opened.get() })
+    // (the control's node told as it is made: what keeps the focus on it as it is made again, a new chat's)
+    match made {
+      Some(f) => f(b)
+      Option::None => ()
+    }
     // (`bound`: what it runs is another's to say, a preset's: shown, not opened, no chevron)
     let can = fn() { offers() && !sfbase::doing(dkey) && !bound() }
     // (drawn of its face: its panel's pick asked as the hand comes to it, ahead of the press it opens at: a pointer come
@@ -454,9 +464,16 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       }
       guard signals::untracked(can) && triple.open != me else { return }
       opened.set(true)
+      // (whether the keys pressed it, read at the press: a model picked gives what it is picked for the focus only
+      // where a pointer did, on_commit's; the panel stands beside where it was pressed, the focus back to the control
+      // where the keys or a screen reader pressed it (`opener`), else to what had it as it opened (a phone's composer
+      // typed in, its keyboard back as the sheet goes))
+      let by_key = b.focus_shown()
+      let commit = collections::opt_map(on_commit, fn(f) { fn() { f(b, by_key) } })
+      let opener = if by_key || ui::screen_reader_on() { Some(sf::Anchor::Node(b)) } else { Option::None }
       match face {
-        Some(_) => open_triple_whole(src, station, of, sf::Anchor::At(x, y, w, h), saved, up=up, chat?=chat)
-        Option::None => open_triple_panel(src, station, of, sf::Anchor::At(x, y, w, h), saved=saved, gone=fn() { opened.set(false) }, asks=asks, up=up, chat?=chat)
+        Some(_) => open_triple_whole(src, station, of, sf::Anchor::At(x, y, w, h), saved, up=up, chat?=chat, opener?=opener, on_commit?=commit)
+        Option::None => open_triple_panel(src, station, of, sf::Anchor::At(x, y, w, h), saved=saved, gone=fn() { opened.set(false) }, asks=asks, up=up, chat?=chat, opener?=opener, on_commit?=commit)
       }
     }
     // (said to a screen reader as the button it is, by what it shows: its model, then each part shown after it, a dot
@@ -1054,6 +1071,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     } else {
       triple.open = ""
       close()
+      (contents.on_commit)()
       if settings::flag(oo, "acpDefault") {
         let acp_profile = settings::text(oo, "acpProfile")
         let cur_val = settings::field(vv, "value")
@@ -2609,6 +2627,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
       // made what it runs on at once, as it last ran here, and the panel closed: nothing of it left to confirm
       triple.open = ""
       close()
+      (contents.on_commit)()
       if settings::flag(oo, "acpDefault") {
         let acp_profile = settings::text(oo, "acpProfile")
         let cur_val = settings::field(vv, "value")
@@ -2782,6 +2801,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   let go = fn() {
     triple.open = ""
     close()
+    (contents.on_commit)()
     if !signals::untracked(on) || settings::flag(signals::untracked(v), "changed") {
       pick_save(src, station, of, contents, params(), done=saved)
     }

@@ -138,7 +138,8 @@ fn pcs_asked(s : sqlite_shell::SqliteShell, from : Int, to : Int, head : String)
   n
 }
 
-/// How many of the statements asked from `from` on read a kept profile's JSON (`raw` among what a `SELECT` reads).
+/// How many of the statements asked from `from` on read a kept profile's JSON (`raw` among what a `SELECT` reads, one
+/// profile's or a batch's, `p.raw`).
 fn pcs_raw_reads(s : sqlite_shell::SqliteShell, from : Int, to : Int) -> Int {
   let mut n = 0
   for i in from..<to {
@@ -146,7 +147,7 @@ fn pcs_raw_reads(s : sqlite_shell::SqliteShell, from : Int, to : Int) -> Int {
     if q.starts_with("SELECT ") {
       let at = q.index_of(" FROM ")
       let cols = if at >= 0 { q.slice(0, at) } else { q }
-      if cols.contains(" raw") || cols.contains(",raw") {
+      if cols.contains(" raw") || cols.contains(",raw") || cols.contains(".raw") {
         n += 1
       }
     }

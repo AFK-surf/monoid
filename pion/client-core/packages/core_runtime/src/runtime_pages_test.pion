@@ -313,7 +313,7 @@ test "runtime: a chat's outline, letters, things and images near one, of all it 
   pion_rt_test_emitted_clear()
   // Let the same SQL write update both the held rows and the entry generation.
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-    if stmt != "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)" { return None }
+    if stmt != sync::sql_entry_put() { return None }
     rp_must(sql::col_text(p, 0) == station && sql::col_int(p, 1) == 42, "right chat")
     entries.push((sql::col_int(p, 2), sql::col_text(p, 3)))
     Some([base_codec::json_null()])

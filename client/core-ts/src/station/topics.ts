@@ -97,6 +97,10 @@ export class StationTopics implements Owner {
   readonly #sync: StationsSync;
   /// Each open thread topic's window.
   readonly #windows = new Map<string, Window>();
+  /// Each thread topic started, by its key (`forgotten`).
+  readonly #threads = new Map<string, Topic>();
+  /// Each live topic started, by its key (`forgotten`).
+  readonly #lives = new Map<string, Topic>();
   /// A quote may be asked before a window exists. Keep only the lookup still in flight.
   readonly #quotes = new Map<string, symbol>();
   /// Each live topic's first item shown (history.older moves it back).
@@ -244,8 +248,10 @@ export class StationTopics implements Owner {
     // What a UI has open (a chat's messages, its agent, a history, a job's or a login's card): urgent (#raise).
     this.#raise(topic, station);
     this.#core.meshNow()?.refreshIdle?.(station);
+    if (topic.topic === "live") this.#lives.set(topicKey(topic), topic);
     if (topic.topic === "thread") {
       const id = topic.thread as number;
+      this.#threads.set(topicKey(topic), topic);
       // Opened: the most recently used, kept while shown. Let go for room before, or a chat no list has (opened from an
       // old notification's link): the sync brings it.
       const evicted = this.#core.data.opened("entry", station, String(id), true);
@@ -381,12 +387,54 @@ export class StationTopics implements Owner {
     }
   }
 
+  /// What the device kept of chats let go of (`cache.clear` of one, `cache.clearAll` of every one of the stations `at`
+  /// says, `thread` null): each of their pages open opened again on what is held now, its latest page read from its
+  /// station as `start` reads one not on the device, never left on a window of what is gone (blank, at its end); each of
+  /// their agents' transcripts open (`live`, its history; those of `sessions`, every one where null) begun again at its
+  /// latest page, read from its station as one shown is. Pion `cc_calls_cache.pion`'s `page_thread_changed`,
+  /// `chat_pages`, `cc_topics_live.pion`'s `live_forgotten`.
+  forgotten(at: (station: string) => boolean, thread: number | null, sessions: readonly string[] | null = null): void {
+    for (const [tk, topic] of this.#threads) {
+      const station = topic.station as string;
+      const id = topic.thread as number;
+      if (!at(station) || (thread !== null && id !== thread)) continue;
+      this.#windows.delete(tk);
+      this.#bringing.delete(tk);
+      this.#gapTried.delete(tk);
+      this.#gapMisses.delete(tk);
+      this.#pendingBring.delete(tk);
+      this.#gapOpens.delete(tk);
+      this.#letGoBringRead(tk);
+      this.#olders.delete(tk);
+      this.#wholes.delete(tk);
+      this.#thingsProbes.delete(tk);
+      this.told.delete(`${station}\u0001${id}`);
+      const entries = entriesOf(station, id);
+      if (this.summary(station, id) !== null && this.#opening(station, id).bring === null && this.#sync.channels.latestMissing(entries)) this.#sync.channels.bring(entries, Priority.shown, "latest");
+      this.#core.store.invalidate(topic);
+    }
+    for (const [tk, topic] of this.#lives) {
+      const station = topic.station as string;
+      const key = topic.key as string;
+      if (!at(station) || (sessions !== null && !sessions.includes(key))) continue;
+      this.#firsts.delete(tk);
+      this.#liveTimelines.delete(tk);
+      this.#olders.delete(tk);
+      if (this.#core.store.inUse(topic)) this.#sync.channels.bring(transcriptOf(station, key), Priority.shown, "latest");
+      this.#core.store.invalidate(topic);
+    }
+  }
+
   stop(topic: Topic): void {
     const station = this.#stationOf(topic);
     if (station === null) return;
     const key = topicKey(topic);
     this.#raised.delete(key);
-    if (topic.topic === "thread") this.#core.data.opened("entry", station, String(topic.thread), false);
+    if (topic.topic === "thread") {
+      this.#core.data.opened("entry", station, String(topic.thread), false);
+      this.#threads.delete(key);
+    }
+    if (topic.topic === "live") this.#lives.delete(key);
     this.#wholes.delete(key);
     this.#thingsProbes.delete(key);
     this.#legacy.delete(key);

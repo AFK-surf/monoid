@@ -264,13 +264,22 @@ pub fn log_max_n(db : sql::Sql, table : String, station : String, thread : Int) 
   }
 }
 
-/// Puts a log's items (their own `n`), each as it came; one already held written anew.
-pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Unit] {
-  let q = if table == "letter" {
-    "INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)"
+/// One item of a log (`entry` or `letter`) put: written anew (`INSERT OR REPLACE`, every trigger as ever) only where the
+/// row held under its number differs, so one said again as it is held changes nothing, writes no page and runs no
+/// trigger. Never `ON CONFLICT DO UPDATE`: `log_bytes_entry_was` is `BEFORE INSERT` and would take the kept row off the
+/// count with nothing put back.
+pub fn sql_log_put(table : String) -> String {
+  if table == "letter" {
+    "INSERT OR REPLACE INTO letter (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM letter WHERE station = ?1 AND thread = ?2 AND n = ?3 AND json IS ?4)"
   } else {
-    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)"
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station = ?1 AND thread = ?2 AND n = ?3 AND json IS ?4)"
   }
+}
+
+/// Puts a log's items (their own `n`), each as it came, one statement each in order; one already held written anew
+/// only where it differs (`sql_log_put`).
+pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Unit] {
+  let q = sql_log_put(table)
   for it in items {
     let (n, json) = it
     match db.run(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(n), base_codec::json_str(json)]) {

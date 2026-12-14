@@ -144,6 +144,8 @@ pub struct UpdatesDoor {
   stopped : AtomicInt
   // Listener id registered with host_runtime::on_update_holds_cleared (station/src/updates/holds.ts).
   hold_listener : Int
+  // Listener id registered with on_config_written: a wait or setting written by a tool wakes the actor at once.
+  config_listener : Int
   // The overview told it changed: once a burst, the forwarder clearing it (`changed`).
   told : AtomicInt
   changes : Channel[Bool]
@@ -173,7 +175,16 @@ pub fn UpdatesDoor::new() -> UpdatesDoor {
       let _ = try_send_updates_ask(wake_slots, wake_input, move msg)
     }
   })
-  UpdatesDoor::{ input: input, slots: slots, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, told: AtomicInt::new(0), changes: Channel::new(1) }
+  let config_input = input
+  let config_slots = slots
+  let config_stopped = stopped
+  let config_listener = on_config_written(fn() -> Unit {
+    if config_stopped.load() == 0 {
+      let msg = UpdatesAsk::Woken
+      let _ = try_send_updates_ask(config_slots, config_input, move msg)
+    }
+  })
+  UpdatesDoor::{ input: input, slots: slots, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, config_listener: config_listener, told: AtomicInt::new(0), changes: Channel::new(1) }
 }
 
 /// Whether any automatic-update hold (vault command or active CLI login) is currently held.
@@ -242,6 +253,7 @@ pub fn UpdatesDoor::wake(self : UpdatesDoor) -> Unit {
 pub fn UpdatesDoor::stop(self : UpdatesDoor) -> Unit {
   self.stopped.store(1)
   host_runtime::off_update_holds_cleared(self.hold_listener)
+  off_config_written(self.config_listener)
   self.slots.close()
   self.input.close()
   self.changes.close()

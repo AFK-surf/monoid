@@ -1005,8 +1005,9 @@ test "remote Cedar without local ask when the page holds its row after the compo
       if !state.is_confirmed() || state.waiting || state.error is Some(_) || held(p.0, p.1) != Some(state) { panic("expected a fixed answer for " + p.0) }
     }
     let buttons = collections::arr_filter(t.semantics(), fn(g) { g.role == .Button && !g.hidden })
-    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == station + " · Claude" }) is Some(cap) else { panic("missing " + station) }
-    if bar_words_inks(t, station, cap.rect).is_empty() || collections::arr_iter(buttons).any(fn(g) { g.label.starts_with(other + " · ") || !bar_words_inks(t, other, g.rect).is_empty() }) { panic("wrong station in composer") }
+    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == station }) is Some(cap) else { panic("missing " + station) }
+    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == "Claude" }) is Some(_) else { panic("missing Claude") }
+    if bar_words_inks(t, station, cap.rect).is_empty() || collections::arr_iter(buttons).any(fn(g) { g.label == other || !bar_words_inks(t, other, g.rect).is_empty() }) { panic("wrong station in composer") }
   }
   check("Willow", "Cedar")
   if held("chatRow", params) is Some(_) { panic("composer asked for the row") }

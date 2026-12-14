@@ -594,6 +594,27 @@ test "mesh: waiting queue caps at 256 dropping oldest; stdin EOF exits 0; transi
   assert(runner.exit_code() == 0)
 }
 
+test "mesh: waiting queue drops oldest first in O(1), empties taken slots and keeps its backing array bounded" {
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, _) = boot_mesh(env, ended)
+  for i in 0..<2000 {
+    runner.give(base_codec::json_obj([("conn", base_codec::json_int(5000 + i))]))
+    assert(runner.waiting_len() == (if i < MESH_WAITING_MOST { i + 1 } else { MESH_WAITING_MOST }))
+    assert(runner.waiting.length() <= 2 * MESH_WAITING_MOST + 16)
+  }
+  assert(env.count_op("conn.close") == 2000 - MESH_WAITING_MOST)
+  // The last dropped is the one just before the newest 256.
+  assert((env.async_calls[env.async_calls.length() - 1].json).contains((5000 + 2000 - MESH_WAITING_MOST - 1).to_string()))
+  for i in 0..<runner.waiting_head {
+    assert(runner.waiting[i].is_none())
+  }
+  let all = runner.waiting_take_all()
+  assert(all.length() == MESH_WAITING_MOST && runner.waiting_len() == 0 && runner.waiting_head == 0)
+  assert(base_codec::json_stringify(all[0]).contains((5000 + 2000 - MESH_WAITING_MOST).to_string()))
+  assert(base_codec::json_stringify(all[MESH_WAITING_MOST - 1]).contains("6999"))
+}
+
 // ── R1 regression tests (P1-1, P1-2, P1-3, P2-5, P2-6, P2-7, P2-8, P2-9) ──
 
 test "mesh P1-1: late meshSubscribe after control EOF still emits 2nd iroh.meshUnsubscribe and releases bind_lock" {

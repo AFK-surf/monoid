@@ -302,7 +302,7 @@ test "wide: a row's menu has 接力到频道 for a chat with an agent" {
   t.right_click(x, y)
   t.frame()
   open_share(t)
-  if !(t.find("接力到频道") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:296: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("在频道中继续") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:296: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
 }
 
 ///|

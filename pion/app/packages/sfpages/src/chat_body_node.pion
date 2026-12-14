@@ -1008,12 +1008,19 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // given none after, the one given goes on)
   let msgs_given : signals::Ref[Option[sfbase::ChatMessages]] = signals::ref_new(Option::None)
   let by_key_made : signals::Ref[Option[ChatBodyList]] = signals::ref_new(Option::None)
+  // (the lists made of messages given before, put aside as another list is given: what they worked out let go of as
+  // the body's is, never left reading the chat once nothing reads them)
+  let retired_by_key : Array[ChatBodyList] = []
   // (0 none given yet; counted up as each other list is given)
   let keyed_gen = signals::computed(fn(was : Option[Int]) {
     let n = was.unwrap_or(0)
     match (msgs_given.v, msgs()) {
       (Some(g), Some(m)) if !physical_equal(g, m) => {
         msgs_given.v = Some(m)
+        match by_key_made.v {
+          Some(old) => retired_by_key.push(old)
+          Option::None => ()
+        }
         by_key_made.v = Option::None
         n + 1
       }
@@ -1042,7 +1049,16 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
     }, loc="src/sfpages/chat_body_node.pion@stillfail")
     let card = signals::computed(fn(_) { collections::opt_map(card_of.get(), fn(c) { (c.0, sfbase::chat_card_answered(c.1)) }) }, loc="src/sfpages/chat_body_node.pion@stillfail")
-    chat_body_keyed(kept, era, here.view, m, sending=sending, card=fn() { card.get() }, turns=turns)
+    let l = chat_body_keyed(kept, era, here.view, m, sending=sending, card=fn() { card.get() }, turns=turns)
+    ChatBodyList::{ ..l, rest_unwatched: fn() {
+      (l.rest_unwatched)()
+      if !card.watched() {
+        card.dispose()
+      }
+      if !card_of.watched() {
+        card_of.dispose()
+      }
+    } }
   }
   // (made as the messages by key are given, read only once they are)
   let by_key = fn() -> Option[ChatBodyList] {
@@ -1070,6 +1086,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       match by_key_made.v {
         Some(l) => (l.rest_unwatched)()
         Option::None => ()
+      }
+      for old in retired_by_key {
+        (old.rest_unwatched)()
       }
       (whole.rest_unwatched)()
     },
@@ -1471,18 +1490,32 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   }
   v.reacts(fn() { collections::arr_map(sending(), fn(l) { "o:" + l.row.id }) }, fn(sent) {
     let on_way = signals::untracked(sending)
-    for k in sent {
+    // (what is on its way is the list the keys were read from, so each is found at its own place; only past one that
+    // is not, the rest by a map of them made once: a page of sends costs its length, not its square)
+    let mut by_key : Option[Map[String, sfbase::LocalSent]] = None
+    for idx in 0..<sent.length() {
+      let k = sent[idx]
       guard !collections::ordered_set_contains_mapkey(sent_watched, k) else { continue }
-      let mut at = None
-      for j in 0..<on_way.length() {
-        if "o:" + on_way[j].row.id == k {
-          at = Some(j)
-          break
+      let found : Option[sfbase::LocalSent] = if idx < on_way.length() && "o:" + on_way[idx].row.id == k {
+        Some(on_way[idx])
+      } else {
+        let index = match by_key {
+          Some(m) => m
+          None => {
+            let m : Map[String, sfbase::LocalSent] = Map::new()
+            for l in on_way {
+              let lk = "o:" + l.row.id
+              if !m.contains(lk) { m.set(lk, l) }
+            }
+            by_key = Some(m)
+            m
+          }
         }
+        index.get(k)
       }
-      guard at is Some(i) else { continue }
+      guard found is Some(l) else { continue }
       sent_watched.insert(k)
-      sent_looked_for.push((k, on_way[i].newest, on_way[i].before, sent_discard_now()))
+      sent_looked_for.push((k, l.newest, l.before, sent_discard_now()))
       cancel_sent_check()
       sent_check_cancel.v = Some(v.at_moment_active(v.cause_at() + chat_sent_unseen_ms, check_sent_looked_for, later=true, while_covered=false, loc="src/sfpages/chat_body_node.pion@stillfail"),)
     }
@@ -1616,6 +1649,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       sfbase::rows_sent_as.remove(chat_key)
     }
     (rest_body.v)()
+    retired_by_key.clear()
     rest_body.v = fn() { }
     rest_sight.v = fn() { }
     on_reopened.v = fn(_) { }
@@ -1640,10 +1674,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // the page before asked of the core as the list nears its top (list_after's: once for each first entry it has, not
   // while the core reads one, nor while it waits after a read that failed: it says when to ask again; asked again
   // where the read failed), chat_grow_rows more each time; not while it stands where a go-to put it (ChatJump's
-  // `put`: only once the reader moves it)
+  // `put`: only once the reader moves it), but where all it holds is in sight (`fits`: nothing to move it by)
   let wants_older = fn() {
     let now = (here.view)()
-    now.more && now.older == "" && now.thread is Some(_) && jump.put.get() == 0
+    now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get())
   }
   let asked_from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   // (a read that failed asked again a while after, longer each time it fails again, while it is still wanted)

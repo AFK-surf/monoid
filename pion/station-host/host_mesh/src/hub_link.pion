@@ -339,6 +339,8 @@ fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_cod
     ("url", base_codec::json_str(url)),
     ("binary", base_codec::json_bool(true)),
     ("timeoutMs", base_codec::json_int(15000)),
+    // The shell keeps as many frames queued each way as the Hub outbox holds (`HUB_OUTBOX_FRAMES`).
+    ("maxFrames", base_codec::json_int(HUB_OUTBOX_FRAMES)),
   ]
   match dscp { Some(d) => ws_args.push(("dscp", base_codec::json_int(d))); None => () }
   ws_args

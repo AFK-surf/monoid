@@ -10,6 +10,13 @@ import "host_runtime"
 // How long a message waits on its author's name: well inside the time its platform gives for the answer.
 let PERSON_LOOKUP_MS : Int = 800
 
+// What is left of the time a message's platform waits for its answer (`INBOUND_TAKEN_MS`) for the sessions actor to
+// take it, once its author's name was asked from `asked_at` (µs, monotonic): one deadline for both, never more than it.
+fn inbound_taken_left(asked_at : Int64) -> Int64 {
+  let left = INBOUND_TAKEN_MS - (clock_monotonic_us() - asked_at) / 1000L
+  if left < 1L { 1L } else { left }
+}
+
 // How many people a connect keeps: past it the connect's are let go whole and learned again.
 let PEOPLE_PER_CONNECT : Int = 2048
 

@@ -517,19 +517,19 @@ export const overviewRowOf = (j: string) => `CASE WHEN json_type(${j}) = 'object
 
 /// What a chat's page reads of its station's overview, the JSON `j` (views.ts #chatOverview: its agents' connects,
 /// `#peopleOf`, `#shown`, `#whereIn`, `#sentElsewhere`, its station's update and context, the `beta` features it runs:
-/// `canTerminal`), as SQL: its `connects`, `disk`, `slackUsers`, `updates`, `feedback`, `context`, `features`, `move`
-/// and `continueFailed`, each as the overview has it, one absent left out; NULL
+/// `canTerminal`), as SQL: its `connects`, `disk`, `slackUsers`, `updates`, `feedback`, `context`, `features`, `move`,
+/// `continueFailed` and `cancelRefill`, each as the overview has it, one absent left out; NULL
 /// where the overview is not an object. Kept apart from the list's part and the row's (`station_part.chat`): a chat's
 /// first answer read the whole overview of its station (25-27 KB of the real-size workspace's). Its agents' accounts
 /// are not in it: each agent's own profile is read alone (overviewProfilesOf).
 export const overviewChatOf = (j: string) => `CASE WHEN json_type(${j}) = 'object'
-    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["connects","disk","slackUsers","updates","feedback","context","features","move","continueFailed"]') AS k
+    THEN json((SELECT json_group_object(k.value, ${j} -> ('$.' || k.value)) FROM json_each('["connects","disk","slackUsers","updates","feedback","context","features","move","continueFailed","cancelRefill"]') AS k
       WHERE json_type(${j}, '$.' || k.value) IS NOT NULL))
     END`;
 
 /// The fields of an overview a chat's page reads (overviewChatOf), for where it is made of an overview in the core (one
 /// shown with what is being done to it here: data.ts overviewChat).
-export const OVERVIEW_CHAT = ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed"] as const;
+export const OVERVIEW_CHAT = ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed", "cancelRefill"] as const;
 
 /// An overview's profiles (the JSON `j`), each whole, by its id, as SQL: what a chat's agent reads of the one it runs
 /// on, read by its key (account.ts overviewProfile: `profiles -> '$."<id>"'`, SQLite taking that one of them), never
@@ -562,12 +562,13 @@ export const overviewProfiledOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
 
 /// The station's own software of an overview, the JSON `j` (its `updates`' entry of id `station`), as SQL: what the
 /// workspace's offer of its stations' newer releases reads (views/station-updates.ts): what runs and what is out (of
-/// which channel), whether it updates itself (and whether that is held by a local override), can be updated from here and how its update goes, each as the overview has it (null where
-/// it says none); NULL where it lists no such entry. Kept in a column of its own (`station_part.software`): read of
+/// which channel), whether it updates itself (and whether that is held by a local override, or waits on conditions of
+/// its own: `autoWhen`), can be updated from here and how its update goes, each as the overview has it (null where it
+/// says none); NULL where it lists no such entry. Kept in a column of its own (`station_part.software`): read of
 /// the overview, every station's whole for a few fields, as the sidebar's offer stands on every screen.
 export const overviewSoftwareOf = (j: string) => `(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',
       'newer', u.value -> '$.newer', 'channel', u.value -> '$.channel', 'auto', u.value -> '$.auto', 'updatable', u.value -> '$.updatable', 'state', u.value -> '$.state',
-      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'builtAt', ${j} -> '$.builtAt')
+      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'autoWhen', u.value -> '$.autoWhen', 'builtAt', ${j} -> '$.builtAt')
     FROM json_each(CASE json_type(${j}, '$.updates') WHEN 'array' THEN ${j} ELSE '{"updates":[]}' END, '$.updates') AS u
     WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text' AND json_extract(u.value, '$.id') = 'station' LIMIT 1)`;
 
@@ -918,6 +919,32 @@ const chatTagsDerived = (row: "new" | "old") => `INSERT OR REPLACE INTO chat_tag
           ${CHAT_COLUMNS.find(([c]) => c === "archived_at")![1](`${row}.json`)}, (json_type(${row}.json, '$.archived') IS 'object')
         FROM json_each(CASE json_type(${row}.json, '$.tags') WHEN 'array' THEN ${row}.json ELSE '{"tags":[]}' END, '$.tags') AS t
         WHERE t.type = 'text' AND t.value <> '';`;
+/// The tags a record names, each once (`chatTagsOf`'s rows' `tag`).
+const chatTagNames = (row: "new" | "old") => `SELECT t.value FROM json_each(CASE json_type(${row}.json, '$.tags') WHEN 'array' THEN ${row}.json ELSE '{"tags":[]}' END, '$.tags') AS t
+          WHERE t.type = 'text' AND t.value <> ''`;
+/// The columns `chat_tag` copies of its record, as `chatTagsOf` puts them (each row's `tag` its own).
+const CHAT_TAG_COPIED: [column: string, of: string][] = [
+  ["pinned_at", "new.pinned_at"], ["last_active", "new.last_active"], ["ord", "new.ord"], ["mine", "new.mine"],
+  ["hidden", "coalesce(new.hidden, 0)"], ["led", "coalesce(new.led, 0)"], ["watched", "coalesce(new.watched, 0)"],
+  ["thread", "new.thread"], ["session", "new.session"], ["project", "new.project"], ["state", "new.state"], ["tone", "new.tone"],
+  ["asks", "coalesce(new.asks, 0)"], ["unread", "new.unread"], ["archived_at", "new.archived_at"], ["archived_mark", "coalesce(new.archived_mark, 0)"],
+];
+/// A record's tag rows made what `DELETE` of them all and `chatTagsOf("new")` would make, writing only what differs:
+/// the tags it no longer names (all of them where its key moved) go, those it still names are written only where a
+/// column they copy moved, and only those it names anew come. The same tags said again (another order, a tag twice, no
+/// column moved) write nothing.
+const chatTagsMoved = `DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id
+          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR tag NOT IN (${chatTagNames("new")}));
+        UPDATE chat_tag SET ${CHAT_TAG_COPIED.map(([c, of]) => `${c} = ${of}`).join(", ")}
+          WHERE station = new.station AND archived = new.archived AND id = new.id
+          AND (${CHAT_TAG_COPIED.map(([c, of]) => `${c} IS NOT ${of}`).join(" OR ")})
+          AND tag IN (${chatTagNames("new")});
+        ${chatTagsOf("new").replace(/;$/, "")}
+          AND NOT EXISTS (SELECT 1 FROM chat_tag AS h WHERE h.tag = t.value AND h.archived = new.archived AND h.station = new.station AND h.id = new.id);`;
+/// `chat_tag_set` as it was made before `chatTagsMoved`: every tag row of the record deleted and put again. Its rows are
+/// the same as those it makes now, so a database with it takes the new one without making `chat_tag` again.
+const oldChatTagSetBody = `DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;
+        ${chatTagsOf("new")}`;
 const chatTriggers = (): [string, string][] => [
   ["chat_agent_put", `CREATE TRIGGER chat_agent_put AFTER INSERT ON chat
       BEGIN
@@ -950,8 +977,7 @@ const chatTriggers = (): [string, string][] => [
         OR old.archived_at IS NOT new.archived_at OR old.archived_mark IS NOT new.archived_mark
         OR (old.json -> '$.tags') IS NOT (new.json -> '$.tags'))
       BEGIN
-        DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;
-        ${chatTagsOf("new")}
+        ${chatTagsMoved}
       END`],
   ["chat_tag_drop", `CREATE TRIGGER chat_tag_drop AFTER DELETE ON chat
       BEGIN
@@ -979,6 +1005,10 @@ export type ChatColumnsMade = { rows: number; read: number; bytes: number };
 const SESSION_COVERS = ["archived", "id", "ord", "title", "thread", "mine", "archived_mark"];
 const THREAD_COVERS = ["archived", "ord", "id"];
 const covers = (sql: string | undefined, columns: string[]): boolean => sql !== undefined && columns.every((c) => new RegExp(`[(,]\\s*${c}\\s*[,)]`).test(sql));
+/// Whether `chat_session` keeps a session's chats in their order (`ord`, `id` after its keys), so a chat found by its
+/// session reads its first without sorting them: the one index both cores keep for it (Pion's `chat_session_order` of
+/// those keys alone went with it).
+const sessionOrdered = (sql: string | undefined): boolean => sql !== undefined && /\(\s*station\s*,\s*session\s*,\s*archived\s*,\s*ord\s*,\s*id\s*,/.test(sql);
 
 /// The columns of a chat's record that only this core can say (`state`, `watched`: through Derive) or that SQLite
 /// makes of its JSON (CHAT_COLUMNS), each row marked with the derivation it was made by (`made`, CHAT_MADE), and the
@@ -1037,6 +1067,7 @@ export function ensureChatColumns(
     /\bstation\b/.test(archiveSql) &&
     unmadeOk &&
     covers(sessionSql, SESSION_COVERS) &&
+    sessionOrdered(sessionSql) &&
     covers(snap.indexes.get("chat_thread"), THREAD_COVERS) &&
     marksSql !== undefined &&
     /\bled\b/.test(marksSql) &&
@@ -1077,13 +1108,14 @@ export function ensureChatColumns(
     // and is searched by more terms than `chat_ord` (`chat_archived_at`'s `archived_mark`: else the device's SQLite
     // took `chat_ord`, and the table's rows).
     // (`chat_listed` from before `led`, `project` or `unread` was among its columns, or where `project` preceded `state`: made again with `state` prefix intact)
+    const outdated = new Set<string>();
     const listedWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_listed'");
     if (listedWas.length > 0 && (!/\bled\b/.test(String(listedWas[0]![0])) || !/\bproject\b/.test(String(listedWas[0]![0])) || !/\bunread\b/.test(String(listedWas[0]![0])) || /\(station,\s*archived,\s*project\b/.test(String(listedWas[0]![0])))) {
-      sql.exec("DROP INDEX chat_listed");
+      outdated.add("chat_listed");
     }
     const groupWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_group'");
     if (groupWas.length > 0 && (!/\bwaiting\b/.test(String(groupWas[0]![0])) || !/\bpinned_at\b/.test(String(groupWas[0]![0])))) {
-      sql.exec("DROP INDEX chat_group");
+      outdated.add("chat_group");
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
     let tagTableAltered = false;
@@ -1101,25 +1133,25 @@ export function ensureChatColumns(
         tagTableAltered = true;
       }
       const tagArchiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_tag_archive'");
-      if (tagArchiveWas.length > 0 && !/\barchived_mark\b/.test(String(tagArchiveWas[0]![0]))) sql.exec("DROP INDEX chat_tag_archive");
+      if (tagArchiveWas.length > 0 && !/\barchived_mark\b/.test(String(tagArchiveWas[0]![0]))) outdated.add("chat_tag_archive");
     }
     // (`chat_recent`, the window's walk, as the first schema made it: of every row, archived too, and no column the
     // window filters by, so each row it walked past (another station's, one an agent leads, not the viewer's) read the
     // table's page, its JSON inline, 168 ms of a list made on a phone, 2026-11-18. Made again partial and covering)
     const recentWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'");
-    if (recentWas.length > 0 && !/WHERE archived = 0/.test(String(recentWas[0]![0]))) sql.exec("DROP INDEX chat_recent");
+    if (recentWas.length > 0 && !/WHERE archived = 0/.test(String(recentWas[0]![0]))) outdated.add("chat_recent");
     // (`chat_archive`, the archive's walk, as it was made before: of its order alone, so each archived row it walked
     // (another station's, one read apart, a tie of its order) read the table's page, its JSON inline: 248 ms of the
     // archive's place on a phone, 2026-11-19. Made again partial and covering)
     const archiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_archive'");
-    if (archiveWas.length > 0 && !/\bstation\b/.test(String(archiveWas[0]![0]))) sql.exec("DROP INDEX chat_archive");
-    // (`chat_unmade`, a version-independent partial index `WHERE made IS NULL` (P3): 0 index writes on steady-state
-    // chat upserts that alternate `made` between CHAT_MADE and CHAT_MADE_ALT, and never rebuilt on future CHAT_MADE
-    // bumps. Upgrading from the legacy version-bound predicate drops the old index and rebuilds it in the N-tier
-    // index queue when `chat` is non-empty.)
+    if (archiveWas.length > 0 && !/\bstation\b/.test(String(archiveWas[0]![0]))) outdated.add("chat_archive");
+    // (`chat_unmade`, a version-independent partial index `WHERE made IS NULL` (P3): used solely for derive maintenance,
+    // never for interactive/view reads. Upgrading from the legacy version-bound predicate drops the old index and clears
+    // `chat_made` synchronously once so cold open uses the PK cursor without repeated cursor resets on subsequent opens;
+    // rebuilding the new index still defers to `later` on non-empty tables.)
     const unmadeWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_unmade'");
-    const unmadeDropped = unmadeWas.length > 0 && !spaced(String(unmadeWas[0]![0])).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
-    if (unmadeDropped) {
+    const unmadeOld = unmadeWas.length > 0 && !spaced(String(unmadeWas[0]![0])).endsWith(`WHERE ${CHAT_UNMADE_PRED}`);
+    if (unmadeOld) {
       sql.exec("DROP INDEX chat_unmade");
       sql.run("DELETE FROM meta WHERE key = ?", [CHAT_MADE_KEY]);
     }
@@ -1130,21 +1162,21 @@ export function ensureChatColumns(
     // on a phone, 2026-11-29. Made again covering what those reads name, and `chat_named_id` beside the primary key;
     // `chat_thread` made again covering what reads by a thread name, so that they are not walked of `chat_named_id`)
     const sessionWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'");
-    if (sessionWas.length > 0 && !covers(String(sessionWas[0]![0]), SESSION_COVERS)) sql.exec("DROP INDEX chat_session");
+    // (and as it was made before it kept them in their order, `id` before `ord`: made again so ordered)
+    if (sessionWas.length > 0 && (!covers(String(sessionWas[0]![0]), SESSION_COVERS) || !sessionOrdered(String(sessionWas[0]![0])))) outdated.add("chat_session");
     const threadWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_thread'");
-    if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) sql.exec("DROP INDEX chat_thread");
+    if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) outdated.add("chat_thread");
     // (`chat_marks` from before `coalesce(led, 0) = 0` excluded agent-led sub-chats: made again partial without them)
     const marksWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_marks'");
-    if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
-    sql.exec("DROP INDEX IF EXISTS chat_marked; DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
+    if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) outdated.add("chat_marks");
+    sql.exec("DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
     sql.exec(CHAT_TABLES);
     const countsOld = snap.tables.has("chat_counts") && !/\bactive\b/.test(snap.tables.get("chat_counts") ?? "");
     if (countsOld) sql.exec("DROP TABLE chat_counts");
     sql.exec(countsTable);
-    // (each index missing made now where its table is empty or nothing is to wait (`later` not given); else named in
-    // `later`, made after the first views (`Data.#ensureLogNumbers`), its reads walking the table meanwhile (`unbuilt`);
-    // `chat_unmade` always now: this open's own check of rows to derive reads it, and it goes missing only as CHAT_MADE
-    // changes, when every row is derived again below anyway)
+    // (each index missing or outdated is replaced now where its table is empty or nothing is to wait (`later` not
+    // given); else kept on disk and named in `later` so queries never suffer a zero-index gap before maintenance swaps
+    // it atomically (`ensureChatLater` inside `ctx.within`), while `asBuilt` strips `INDEXED BY` until rebuilt.)
     const madeIndexes = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')").map((r) => String(r[0])));
     const emptyOf = new Map<string, boolean>();
     const isEmpty = (table: string): boolean => {
@@ -1153,10 +1185,15 @@ export function ensureChatColumns(
       return empty;
     };
     for (const [name, table, statement] of chatIndexes()) {
-      if (madeIndexes.has(name)) continue;
-      if (later === undefined || isEmpty(table)) sql.exec(statement);
-      else later.push(name);
+      if (madeIndexes.has(name) && !outdated.has(name)) continue;
+      if (later === undefined || isEmpty(table)) {
+        if (outdated.has(name)) sql.exec(`DROP INDEX ${name}`);
+        sql.exec(statement);
+      } else {
+        later.push(name);
+      }
     }
+    if (!later?.includes("chat_marks")) sql.exec("DROP INDEX IF EXISTS chat_marked");
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableAltered;
     let countsChanged = !snap.tables.has("chat_counts") || countsOld;
@@ -1167,11 +1204,13 @@ export function ensureChatColumns(
       sql.exec(statement);
       if (name.startsWith("chat_counts_") || name === "chat_made_set") countsChanged = true;
       // Adding the counts to chat_made_set leaves the existing tag and agent rows valid.
-      if (!name.startsWith("chat_counts_") && (name !== "chat_made_set" || !was || spaced(was) !== spaced(statement.replace(madeStart, oldMadeStart)))) remade = true;
+      // (`chat_tag_set` as it was before writing only what moved keeps the same rows: no `chat_tag` made again)
+      const sameRows = name === "chat_tag_set" && was !== undefined && spaced(was) === spaced(statement.replace(chatTagsMoved, oldChatTagSetBody));
+      if (!name.startsWith("chat_counts_") && !sameRows && (name !== "chat_made_set" || !was || spaced(was) !== spaced(statement.replace(madeStart, oldMadeStart)))) remade = true;
     }
     const out: ChatColumnsMade = { rows: 0, read: 0, bytes: 0 };
     const chatEmpty = isEmpty("chat");
-    const madeVal = unmadeDropped ? null : readChatMade();
+    const madeVal = unmadeOld ? null : readChatMade();
     if (chatEmpty) {
       if (madeVal !== String(CHAT_MADE)) sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_MADE_KEY, String(CHAT_MADE)]);
     } else if (later === undefined) {
@@ -1255,7 +1294,7 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
     ["chat_listed", "chat", "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0"],
     ["chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"],
     ["chat_origin_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"],
-    ["chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark)"],
+    ["chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark)"],
     ["chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark)"],
     ["chat_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"],
     ["chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"],
@@ -1290,7 +1329,11 @@ function remakeChatTags(sql: Sql): void {
 /// (maintenance.ts: account.ts `#indexStep`).
 export function ensureChatLater(sql: Sql, name: string): void {
   const index = chatIndexes().find(([n]) => n === name);
-  if (index !== undefined) sql.exec(index[2]);
+  if (index === undefined) return;
+  sql.exec(`DROP INDEX IF EXISTS ${name}`);
+  sql.exec(index[2]);
+  if (name === "chat_session") sql.exec("DROP INDEX IF EXISTS chat_session_order");
+  else if (name === "chat_marks") sql.exec("DROP INDEX IF EXISTS chat_marked");
 }
 
 const CHAT_DERIVE_UPDATE = `UPDATE chat SET ${CHAT_COLUMNS.map(([c, of]) => `${c} = ${of("chat.json")}`).join(", ")}, state = ?, watched = ?, waiting = ?, made = ? WHERE rowid = ?`;
@@ -2187,6 +2230,26 @@ export function vacuumWorth(sql: Sql): boolean {
   const free = n("PRAGMA freelist_count");
   if (free === 0) return false;
   return free * n("PRAGMA page_size") >= VACUUM_FREE_BYTES || free * VACUUM_FREE_OF >= n("PRAGMA page_count");
+}
+
+/// A database rewritten after chats were let go of (`room.vacuum`: account.ts `roomAgainTask`) only where most of it is
+/// free: its free pages come to `VACUUM_FREE_BYTES` and to `VACUUM_AGAIN_OF` times the pages it uses, and what it uses
+/// to `VACUUM_AGAIN_WEB_MOST` bytes at most on the web (`web`: its worker's SQLite), `VACUUM_AGAIN_MOST` natively: each
+/// copies it in memory (`PRAGMA temp_store = MEMORY`, web/src/core/wasm-sql.ts, client/shell/src/sql.rs). Again where it keeps its free pages at its end (`roomRewritten`); a first time too (`first`: every
+/// chat let go of at once, `cache.clearAll`). Else its free pages are cut off a part at a time (`room.trim`), as ever.
+export const VACUUM_AGAIN_OF = (TASKS_JSON as { vacuumWorth: { againOf: number } }).vacuumWorth.againOf;
+export const VACUUM_AGAIN_WEB_MOST = (TASKS_JSON as { vacuumWorth: { againWebMost: number } }).vacuumWorth.againWebMost;
+export const VACUUM_AGAIN_MOST = (TASKS_JSON as { vacuumWorth: { againMost: number } }).vacuumWorth.againMost;
+export function vacuumAgainWorth(sql: Sql, web: boolean, first = false): boolean {
+  if (!first && !roomRewritten(sql)) return false;
+  const n = (q: string) => Number(sql.all(q)[0]?.[0] ?? 0);
+  const free = n("PRAGMA freelist_count");
+  return vacuumAgainWorthOf(free, n("PRAGMA page_size"), n("PRAGMA page_count") - free, web);
+}
+
+/// `vacuumAgainWorth` of a database's pages: `free` free, `used` in use, of `page` bytes each.
+export function vacuumAgainWorthOf(free: number, page: number, used: number, web: boolean): boolean {
+  return free * page >= VACUUM_FREE_BYTES && free >= VACUUM_AGAIN_OF * used && used * page <= (web ? VACUUM_AGAIN_WEB_MOST : VACUUM_AGAIN_MOST);
 }
 
 /// One step of cutting off the free pages at the file's end, `pages` of them in a step of the caller's own (`within`),

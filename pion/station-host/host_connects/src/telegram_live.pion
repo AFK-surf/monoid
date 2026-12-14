@@ -299,7 +299,7 @@ pub fn run_telegram_worker(
   // The sessions actor's answer: whether the event was durably taken (for a pairing: whether the code paired).
   let deliver = fn(ev : ConnectInboundEvent) -> Bool {
     if !is_current() { return false }
-    let ack_ch : Channel[Bool] = Channel::new(1)
+    let ack_ch : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
     let stamped = ConnectInboundEvent::{
       kind: ev.kind,
       connect_id: ev.connect_id,

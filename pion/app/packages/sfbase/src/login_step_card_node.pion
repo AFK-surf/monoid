@@ -328,7 +328,8 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
       sf::style_node(w, fn() { login_paste_words }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(w, field, enabled=fn() { !busy() })
-      ui::field(w, field, placeholder=sf::t("web-main.logins.pasteCode"), font_size=login_paste_size, line=login_paste_line, max_lines=1, enter_sends=true, colors_by=fn() {
+      // (its placeholder in the words in use as it is made: a creation snapshot, untracked)
+      ui::field(w, field, placeholder=signals::untracked(fn() { sf::t("web-main.logins.pasteCode") }), font_size=login_paste_size, line=login_paste_line, max_lines=1, enter_sends=true, colors_by=fn() {
         let p = sf::theme().p
         (p.text, p.muted, p.accent)
       }, submitted=fn(said) {

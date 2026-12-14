@@ -323,7 +323,8 @@ export class CoreClient {
   #authScopes = new Map<string, number>();
   #authVaultGlobal = 1;
   #authVaults = new Map<string, number>();
-  #pendingAuthCalls: { id: number; call: string; params: unknown; bytes?: Uint8Array }[] = [];
+  /** Protected calls held until the first handshake, by id in the order asked: a cancel drops one by its id alone. */
+  #pendingAuthCalls = new Map<number, { id: number; call: string; params: unknown; bytes?: Uint8Array }>();
 
   constructor(open: Opener, options: ClientOptions = {}) {
     this.#open = open;
@@ -370,7 +371,7 @@ export class CoreClient {
       const pending: Pending = { resolve: answered(settleResolve), reject: settleReject, onProgress };
       this.#calls.set(id, pending);
       if (needsAuth && this.#authConn === 0) {
-        this.#pendingAuthCalls.push(bytes === undefined ? { id, call: name, params } : { id, call: name, params, bytes });
+        this.#pendingAuthCalls.set(id, bytes === undefined ? { id, call: name, params } : { id, call: name, params, bytes });
       } else {
         const signed = this.#callAuthFor(name, params);
         if (signed !== undefined) pending.authCtx = signed.ctx;
@@ -388,9 +389,7 @@ export class CoreClient {
       if (signal && this.#calls.has(id)) {
         const onAbort = () => {
           if (!this.#calls.has(id)) return;
-          const queuedIdx = this.#pendingAuthCalls.findIndex((q) => q.id === id);
-          if (queuedIdx >= 0) {
-            this.#pendingAuthCalls.splice(queuedIdx, 1);
+          if (this.#pendingAuthCalls.delete(id)) {
             this.#calls.delete(id);
             settleReject(new CoreError({ code: "cancelled", message: t("web-main.core.cancelled") }));
             return;
@@ -673,8 +672,8 @@ export class CoreClient {
         if (hit) this.#invalidateSub(id, sub);
       }
       const queued = this.#pendingAuthCalls;
-      this.#pendingAuthCalls = [];
-      for (const q of queued) {
+      this.#pendingAuthCalls = new Map();
+      for (const q of queued.values()) {
         const pending = this.#calls.get(q.id);
         if (!pending) continue;
         const signed = this.#callAuthFor(q.call, q.params);
@@ -834,7 +833,7 @@ export class CoreClient {
   #invalidateConnectionState(): void {
     if (this.#authConn > this.#minAuthConn) this.#minAuthConn = this.#authConn;
     this.#authConn = 0;
-    this.#pendingAuthCalls = [];
+    this.#pendingAuthCalls = new Map();
     for (const sub of this.#subs.values()) {
       if (!DEVICE_GLOBAL_TOPIC_SET.has(sub.topic.topic)) {
         delete sub.value;
@@ -864,7 +863,7 @@ export class CoreClient {
     const calls = [...this.#calls.values()];
     this.#calls.clear();
     this.#queue = [];
-    this.#pendingAuthCalls = [];
+    this.#pendingAuthCalls = new Map();
     for (const call of calls) call.reject(new CoreError({ code: "core_restarted", message }));
   }
 

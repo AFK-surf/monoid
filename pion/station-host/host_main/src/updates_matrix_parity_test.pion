@@ -308,11 +308,11 @@ test "updates schedules: next_due ordering, auto-update ignores running turns wh
   debug_assert(u.next_due() == 5000L, "next_look restored when checking=false")
 
   u.running = 3
-  debug_assert(u.to_update_to_state("stable", true, None) == Some("0.1.1310"), "running turns do not block auto-update")
+  debug_assert(u.to_update_to_state("stable", true, None, 0L) == Some("0.1.1310"), "running turns do not block auto-update")
   let hold = host_runtime::UpdateHold::acquire()
-  debug_assert(u.to_update_to_state("stable", true, None) is None, "vault UpdateHold blocks auto-update")
+  debug_assert(u.to_update_to_state("stable", true, None, 0L) is None, "vault UpdateHold blocks auto-update")
   hold.release()
-  debug_assert(u.to_update_to_state("stable", true, None) == Some("0.1.1310"), "auto-update unblocked after hold release")
+  debug_assert(u.to_update_to_state("stable", true, None, 0L) == Some("0.1.1310"), "auto-update unblocked after hold release")
 
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   debug_assert(match step_of("==> Downloading https://example.com/pkg.tgz") { Some(s) => s.say(words) != ""; None => false }, "brew downloading step")

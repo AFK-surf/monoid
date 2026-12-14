@@ -318,6 +318,11 @@ fn StationTransport::with_reported_replies(self : StationTransport, st : String,
     ..self,
     request_k: fn(method, path, headers, body, done) {
       (self.request_k)(method, path, headers, body, fn(ex) {
+        // (what the read slots weigh: the body as it came over the link, compressed, as `requests.ts` counts it)
+        match (ex, reports.slot_bytes) {
+          (effect::Exit::Succeeded(r), Some(heard)) => heard(st, path, r.body.length())
+          _ => ()
+        }
         match ex {
           effect::Exit::Succeeded(r) if (r.status >= 200 && r.status < 300) || r.status == 304 =>
           reports.back_reply(st, path, body, r.body.length().to_int64())

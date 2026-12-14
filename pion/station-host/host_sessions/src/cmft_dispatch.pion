@@ -168,10 +168,7 @@ fn cmft_home_thread_in(t : sql_db::Db, key : String, title : String, author : St
   let k = base_codec::json_str(key)
   let found = match t.first("SELECT id FROM threads WHERE home=?1 ORDER BY id ASC LIMIT 1", [k])? {
     Some(r) => row_id(r, "id")?
-    None => {
-      let _ = t.run("INSERT OR IGNORE INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?1)", [k, base_codec::json_str(title), base_codec::json_str(author), sql_db::int64_to_json(now)])?
-      match t.first("SELECT id FROM threads WHERE surface='chat' AND channel='CHAT' AND thread_ts=?1", [k])? { Some(r) => row_id(r, "id")?; None => return Err(reject("the session's chat was not made")) }
-    }
+    None => station_store::open_thread_of(t, "CHAT", key, Some(title), Some(author), now, key)?
   }
   let _ = station_store::join_thread(t, found, key, "channel", now)?
   Ok(found)
@@ -349,7 +346,7 @@ fn row_int(r : Map[String, base_codec::Json], name : String) -> Int64 { match sq
 /// Whether an already-recorded `cloud_channel_inbound` message still has an undelivered pending delivery (cmft.ts:1562-1567).
 fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String) -> Bool {
   match db.first(
-    "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND (e.ts=?2 OR e.client=?2) AND (t.home=?1 OR (t.surface='chat' AND t.channel='CHAT' AND t.thread_ts=?1)) LIMIT 1",
+    "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND (e.ts=?2 OR e.client=?2) AND (t.home=?1 OR (t.surface='chat' AND t.channel='CHAT' AND t.thread_ts=?1)) LIMIT 1",
     [base_codec::json_str(key), base_codec::json_str(msg_id)],
   ) {
     Ok(Some(_)) => true

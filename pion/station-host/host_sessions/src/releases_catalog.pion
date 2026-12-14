@@ -8,6 +8,7 @@ import "host_mesh"
 import "host_runtime"
 import "readops_local"
 import "sql_db"
+import "station_cli"
 import "station_sys"
 
 fn cloud_origin(w : World, data : String) -> String {
@@ -160,50 +161,19 @@ fn read_cached_release(w : World, data : String) -> Option[base_codec::Json] {
   }
 }
 
+/// `station_version` `wait`'s words read as override.ts `parseWaitSpec` reads them, in their kept JSON form.
 fn parse_wait_spec_json(spec : String) -> Result[base_codec::Json, String] {
-  let s = spec.trim()
-  if s.starts_with("pr:") {
-    let rest = s.slice(3, s.length())
-    match base_codec::parse_int64_str(rest) {
-      Some(n) if n > 0L => return Ok(base_codec::json_obj([("kind", base_codec::json_str("pr")), ("value", base_codec::json_int64(n))]))
-      _ => return Err("invalid wait condition: " + s)
-    }
+  match station_cli::parse_wait_spec(spec) {
+    Ok(c) => Ok(station_cli::wait_condition_to_json(c))
+    Err(e) => Err(e)
   }
-  if s.starts_with("fix:FB-") || s.starts_with("fix:fb-") {
-    let rest = s.slice(7, s.length())
-    match base_codec::parse_int64_str(rest) {
-      Some(n) if n > 0L => return Ok(base_codec::json_obj([("kind", base_codec::json_str("fix")), ("value", base_codec::json_int64(n))]))
-      _ => return Err("invalid wait condition: " + s)
-    }
-  }
-  if s.starts_with("commit:") {
-    let h = station_common::ascii_lower(s.slice(7, s.length()))
-    if h.length() >= 7 && h.length() <= 40 {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("commit")), ("value", base_codec::json_str(h))]))
-    }
-    return Err("invalid wait condition: " + s)
-  }
-  if s.starts_with("version:") {
-    let v = s.slice(8, s.length())
-    if v.starts_with("0.") {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("version")), ("value", base_codec::json_str(v))]))
-    }
-    return Err("invalid wait condition: " + s)
-  }
-  if s.starts_with("after:") {
-    let v = s.slice(6, s.length())
-    if v.starts_with("0.") {
-      return Ok(base_codec::json_obj([("kind", base_codec::json_str("after")), ("value", base_codec::json_str(v))]))
-    }
-    return Err("invalid wait condition: " + s)
-  }
-  Err("invalid wait condition: " + s + " (expected pr:N, fix:FB-N, commit:SHA, version:0.x.y, or after:0.x.y)")
 }
 
+/// `autoWhen` as `station_version` `list` says it: each kept condition worded as `formatWaitCondition` words it.
 fn format_auto_when_labels(aw : base_codec::Json) -> Option[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   match base_codec::json_get(aw, "wait") {
-    Some(Arr(ws)) => { for w in ws { let (k, v) = (field(w, "kind"), match base_codec::json_get(w, "value") { Some(Str(s)) => s; Some(Num(n, _)) => n.to_int64().to_string(); _ => "" }); if v != "" { out.push(base_codec::json_str(if k == "pr" { "#" + v } else if k == "fix" { "FB-" + v } else if k == "commit" { "commit " + (if v.length() > 12 { v.slice(0, 12) } else { v }) } else if k == "version" { ">= " + v } else if k == "after" { "> " + v } else { v })) } } }
+    Some(Arr(ws)) => { for w in ws { match station_cli::parse_wait_condition(w) { Some(c) => out.push(base_codec::json_str(station_cli::format_wait_condition(c))); None => () } } }
     _ => ()
   }
   if out.length() > 0 { Some(base_codec::json_arr(out)) } else { None }
@@ -830,6 +800,13 @@ fn run_catalog_and_feed_watcher(
   }
   if host_runtime::cancelled(stop) { return }
   let mut last_cfg = host_native::station_text(w, data + "/config.json").unwrap_or("")
+  let colab_state_path = host_upkeep::colab_pool(data) + "/state.json"
+  let mut last_colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
+  let init_colab = colab_pool_snapshot(data, colab_holder_alive)
+  let mut last_colab_sig = init_colab.sig
+  let mut last_colab_ids = init_colab.ids
+  let mut last_colab_holders = init_colab.holder_pids
+  let mut last_colab_pid_check_ms = clock_monotonic_us() / 1000L
   let mut feedback_startup_due_ms : Int64 = if feedback_offered(w, data, app) {
     clock_monotonic_us() / 1000L + 300000L
   } else {
@@ -914,6 +891,32 @@ fn run_catalog_and_feed_watcher(
     if cfg_now != last_cfg {
       last_cfg = cfg_now
       let _ = on_change.send(true)
+    }
+    let colab_stat = station_sys::stat_raw(colab_state_path).unwrap_or("")
+    let (colab_rescan, next_colab_pid_check_ms) = colab_should_rescan_pool(
+      colab_stat != last_colab_stat,
+      last_colab_holders,
+      now_ms,
+      last_colab_pid_check_ms,
+      colab_holder_alive,
+    )
+    last_colab_pid_check_ms = next_colab_pid_check_ms
+    if colab_rescan {
+      last_colab_stat = colab_stat
+      let next_colab = colab_pool_snapshot(data, colab_holder_alive)
+      last_colab_holders = next_colab.holder_pids
+      if next_colab.sig != last_colab_sig {
+        last_colab_sig = next_colab.sig
+        let _ = on_change.send(true)
+      }
+      let changed_accounts = colab_changed_accounts(last_colab_ids, next_colab.ids)
+      last_colab_ids = next_colab.ids
+      if changed_accounts.length() > 0 {
+        match box {
+          Some(b) => if b.try_send(Request::ColabQuotaRefresh(changed_accounts.join(","))) { wake() }
+          None => ()
+        }
+      }
     }
   }
 }

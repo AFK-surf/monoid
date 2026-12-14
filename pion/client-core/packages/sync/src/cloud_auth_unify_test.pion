@@ -318,6 +318,20 @@ test "cloud auth unify: client_mesh_trace preserves bounded allowlist error.type
     cau_must(raw.contains("\"error.type\"") && raw.contains("\"" + code + "\""), "allowlisted error.type preserved: " + code + " in " + raw)
   }
 
+  // A dial put out before it came through (mesh's `cancel_opening`): said cancelled and failed as a `mesh` error, all
+  // of it kept, never sent as a dial that came through
+  let sp_cancel = (tracer.start_fn)("mesh.connect", None)
+  (sp_cancel.own_fn)("cancelled", mesh::SpanValue::Flag(true))
+  (sp_cancel.fail_fn)()
+  (sp_cancel.set_fn)("error.type", mesh::SpanValue::Str("mesh"))
+  (sp_cancel.end_fn)()
+  let cancel_spans = core.take_client_spans()
+  cau_must(cancel_spans.length() == 1, "cancelled span emitted")
+  let cancel_raw = base_codec::json_stringify(cancel_spans[0])
+  cau_must(cancel_raw.contains("\"stillfail.cancelled\":true"), "cancelled kept: " + cancel_raw)
+  cau_must(cancel_raw.contains("\"error.type\"") && cancel_raw.contains("\"mesh\""), "mesh error kept: " + cancel_raw)
+  cau_must(cancel_raw.contains("\"status_code\":2"), "said failed: " + cancel_raw)
+
   // Free-form / PII string must be rejected
   let sp_bad = (tracer.start_fn)("mesh.connect", None)
   (sp_bad.set_fn)("error.type", mesh::SpanValue::Str("Bearer secret for alice@example.com failed"))

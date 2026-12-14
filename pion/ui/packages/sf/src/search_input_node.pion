@@ -84,14 +84,11 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           let l = theme().chat_list
           let pad = band_pad_in(at)
           let end_room = if held() { room_of(0.0) } else { room_of(pad) }
+          // (made again as the look is told: search_field_ground)
+          comma_look() |> ignore
           search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
-        if comma_look_set.untracked() {
-          g
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
-          |> ignore
-        }
+        search_field_rim(g)
         g.show(held, fn(k) {
           // (its sizes the native input's, the same all the run (@sf.native_input): read once, as icon_button_node takes
           // them)
@@ -225,6 +222,34 @@ pub fn panel_search_input_node(parent : view::View, field : ui::Field, placehold
       false
     }
   }), step, step_can, fn() { }, Option::None)
+}
+
+///|
+/// The ground of a field to search by, the one look every such field has, in the list and come up from it alike
+/// (search_input_node's, the list's own field): in still.fail's look a capsule on the search's grey; in Comma's its
+/// input (InputBase), on its primary ground (bg-primary: white, near black at night, so its rim reads on it) round by
+/// its controls' corner (rounded-md) with its rim and its xs shadow (search_field_rim).
+pub fn search_field_ground() -> ui::Style {
+  // (followed: the look is told when the prefs come, which may be after the field is made)
+  if comma_look() {
+    ui::style(bg=.Bg, radius=.Exact(comma_control_corner))
+  } else {
+    ui::style(bg=search_ground, radius=.Full)
+  }
+}
+
+///|
+/// The rim and shadow a field to search by has on its ground (search_field_ground) in Comma's look (InputBase's 1px
+/// ring and shadow-xs); none in still.fail's, whose capsule is flat. On no glass: under one the rim stands off its
+/// outline, a second one round it.
+pub fn search_field_rim(v : view::View) -> Unit {
+  // (bound only where the field is made in Comma's look, as the look's other rims are: still.fail's pays no binding)
+  if comma_look_set.untracked() {
+    v
+    .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
+    .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
+    |> ignore
+  }
 }
 
 ///|

@@ -294,14 +294,18 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // (待处理: dual-pane main prompt when `inbox` is ON; legacy page when `inbox` is OFF)
     sfbase::Page::Place("attention") =>
     made("place/attention", fn(a, core, _here, _stint, frame, width) {
-      if sfbase::inbox_on(src) {
-        attention_main_node(a, src)
-      } else {
-        match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
-          Some(w) => attention_page_node(a, src, w, on_back=core.pop, frame=frame, width=width, tips=tips)
-          Option::None => ()
+      // (followed as 收件箱 is turned on or off, never read once as the pane is made)
+      a.pick(at_once=true, fn() { sfbase::inbox_on(src) }, fn(slot, on) {
+        slot.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+        if on {
+          attention_main_node(slot, src)
+        } else {
+          match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+            Some(w) => attention_page_node(slot, src, w, on_back=core.pop, frame=frame, width=width, tips=tips)
+            Option::None => ()
+          }
         }
-      }
+      }, loc="src/sfdesk/page_pane.pion@stillfail")
     })
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {
@@ -421,9 +425,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Experimental) =>
     made("experimental", fn(a, core, here, _stint, frame, width) { sfpages::experimental_node(a, core, here, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Projects) =>
-    made("projects", fn(a, core, here, _stint, frame, width) { sfpages::projects_page_node(a, src, core, here(), on_back=core.pop, frame=frame, width=width) })
+    // (where it is as the page is made, the settings' `here` then: a creation snapshot, untracked, as the pages' frame takes it)
+    made("projects", fn(a, core, here, _stint, frame, width) { sfpages::projects_page_node(a, src, core, signals::untracked(here), on_back=core.pop, frame=frame, width=width) })
     .Setting(.Project(name)) =>
-    made("project/" + name, fn(a, core, here, _stint, frame, width) { sfpages::project_detail_page_node(a, src, core, here(), name, on_back=core.pop, frame=frame, width=width) })
+    made("project/" + name, fn(a, core, here, _stint, frame, width) { sfpages::project_detail_page_node(a, src, core, signals::untracked(here), name, on_back=core.pop, frame=frame, width=width) })
     // the stations' list, the profiles' (by station: another station's another page) and an account's on several
     // stations (sfpages' stations_list.mbt, profiles_list.mbt)
     // the stations' list, the profiles' (by station: another station's another page) and an account's on several

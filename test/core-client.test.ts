@@ -267,6 +267,31 @@ test("pre-handshake protected calls queue and get signed on handshake snapshot; 
   assert.deepEqual(await keptCall, { done: true });
 });
 
+test("queued protected calls: a cancel drops only its own, the rest go in the order asked, once", async () => {
+  const workers = new FakeWorkers({ autoHandshake: false });
+  const client = workers.client();
+  const acs = Array.from({ length: 5 }, () => new AbortController());
+  const calls = acs.map((ac, i) => client.call("station.request", { station: "ws1/s1", method: "POST", path: `/p${i}` }, undefined, ac.signal));
+  acs[1]!.abort();
+  acs[3]!.abort();
+  acs[3]!.abort();
+  for (const i of [1, 3]) await assert.rejects(calls[i]!, (e: unknown) => e instanceof CoreError && e.code === "cancelled");
+  assert.deepEqual(workers.last.sent, []);
+  workers.last.handshake({ conn: 3, global: 1, scopes: { ws1: 2 } });
+  const sentPaths = () => workers.last.sent.map((m) => ((m as { params: { path: string } }).params).path);
+  assert.deepEqual(sentPaths(), ["/p0", "/p2", "/p4"]);
+  // Another snapshot on the same connection sends nothing queued again.
+  workers.last.handshake({ conn: 3, global: 1, scopes: { ws1: 2 } });
+  assert.deepEqual(sentPaths(), ["/p0", "/p2", "/p4"]);
+  // Cancelling one already sent tells the core instead.
+  acs[2]!.abort();
+  assert.deepEqual(workers.last.sent.at(-1), { id: 3, cancel: true });
+  for (const [i, id] of [[0, 1], [4, 5]] as const) {
+    workers.last.replyRaw({ id, conn: 3, authGen: 2, ok: { i } });
+    assert.deepEqual(await calls[i]!, { i });
+  }
+});
+
 test("reconnect / bfcache recovery rejects old-page protected writes as auth_stale while allowing auth.complete", async () => {
   const workers = new FakeWorkers({ autoHandshake: false });
   const client = new CoreClient(workers.opener, { schedule: (_ms, run) => run(), endWithPage: true });

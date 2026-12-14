@@ -320,6 +320,7 @@ jobs:
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
+          # (the static gates in three at once, each failing on its own: the runner's cores are otherwise idle here)
           (
             set -euo pipefail
             node -v
@@ -327,10 +328,18 @@ jobs:
             sh pion/app/scripts/check-invar-pin.sh
             sh pion/app/scripts/check-toolchain.sh
             sh pion/app/scripts/check-toolchain.sh --self-test
+            # (what macOS's bash 3.2, its /bin/bash and /bin/sh, cannot parse in pion/app/scripts' shell scripts)
+            python3 pion/app/scripts/check-shell-syntax.py
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
             # (every network op's arguments as the Pion side and bridge.ts send them, against what client/shell reads)
             node --test pion/client-core/test/shell-contract-parity.test.mjs
+            # the STILLFAIL_CORE=pion apps' zero-Hermes gate, fail-closed, on this runner's own ELF programs
+            sh pion/app/scripts/check-zero-hermes-test.sh
+          ) &
+          PID_STATIC_A=$!
+          (
+            set -euo pipefail
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c -
             printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
@@ -350,6 +359,11 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
             "$RUNNER_TEMP/stillfail_host_android_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
+          ) &
+          PID_STATIC_B=$!
+          (
+            set -euo pipefail
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native \
               pion/app/native/core_mode_switch_test.c -lpthread -o "$RUNNER_TEMP/core_mode_switch_test"
             "$RUNNER_TEMP/core_mode_switch_test"
@@ -365,9 +379,6 @@ jobs:
             # the Pion core's place on Windows, the Hermes core's win_core.c's for every variant (pure logic)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
             "$RUNNER_TEMP/stillfail_host_win_dir_test"
-            # the STILLFAIL_CORE=pion apps' zero-Hermes gate, fail-closed, on this runner's own ELF programs
-            sh pion/app/scripts/check-zero-hermes-test.sh
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
             # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
             # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
             cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
@@ -379,7 +390,7 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
             "$RUNNER_TEMP/station_with_app_test"
           ) &
-          PID_STATIC=$!
+          PID_STATIC_C=$!
           (
             set -eu
             for repo in pion pion-packages invar; do
@@ -412,13 +423,17 @@ jobs:
             ) &
             PID_BUILD=$!
           fi
-          RC_STATIC=0; RC_ACCESS=0; RC_BUILD=0
-          wait "$PID_STATIC" || RC_STATIC=$?
+          RC_STATIC_A=0; RC_STATIC_B=0; RC_STATIC_C=0; RC_ACCESS=0; RC_BUILD=0
+          wait "$PID_STATIC_A" || RC_STATIC_A=$?
+          wait "$PID_STATIC_B" || RC_STATIC_B=$?
+          wait "$PID_STATIC_C" || RC_STATIC_C=$?
           wait "$PID_ACCESS" || RC_ACCESS=$?
           if [ -n "$PID_BUILD" ]; then
             wait "$PID_BUILD" || RC_BUILD=$?
           fi
-          test "$RC_STATIC" -eq 0
+          test "$RC_STATIC_A" -eq 0
+          test "$RC_STATIC_B" -eq 0
+          test "$RC_STATIC_C" -eq 0
           test "$RC_ACCESS" -eq 0
           test "$RC_BUILD" -eq 0
 
@@ -496,17 +511,32 @@ jobs:
           REV="$(awk '/AFK-surf\/invar.git/ { f = 1 } f && /^rev = / { gsub(/"/, "", $3); print $3; exit }' pion/app/pion.lock)"
           LISTEN="$HOME/.cache/pion/git/checkouts/$REV/packages/host/native/linux_listen.c"
           test -f "$LISTEN"
-          for SAN in "" "-fsanitize=address,undefined" "-fsanitize=thread"; do
+          # (the three builds at once, each its own programs: plain, ASan + UBSan, TSan)
+          sans() {
+            T="$1"; SAN="$2"
             cc -std=gnu11 -Wall -Wextra -Werror $SAN -Iclient/hermes-host pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
-              "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test"
-            "$RUNNER_TEMP/core_app_calls_test"
+              "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
+            "$RUNNER_TEMP/core_app_calls_test_$T"
             cc -std=gnu11 -Wall -Wextra -Werror $SAN -Iclient/hermes-host pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
-              -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test"
-            "$RUNNER_TEMP/core_app_calls_open_test"
+              -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
+            "$RUNNER_TEMP/core_app_calls_open_test_$T"
             cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
-              -lpthread -o "$RUNNER_TEMP/core_worker_slot_test"
-            "$RUNNER_TEMP/core_worker_slot_test"
-          done
+              -lpthread -o "$RUNNER_TEMP/core_worker_slot_test_$T"
+            "$RUNNER_TEMP/core_worker_slot_test_$T"
+          }
+          ( set -euo pipefail; sans plain "" ) &
+          PID_PLAIN=$!
+          ( set -euo pipefail; sans asan "-fsanitize=address,undefined" ) &
+          PID_ASAN=$!
+          ( set -euo pipefail; sans tsan "-fsanitize=thread" ) &
+          PID_TSAN=$!
+          RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0
+          wait "$PID_PLAIN" || RC_PLAIN=$?
+          wait "$PID_ASAN" || RC_ASAN=$?
+          wait "$PID_TSAN" || RC_TSAN=$?
+          test "$RC_PLAIN" -eq 0
+          test "$RC_ASAN" -eq 0
+          test "$RC_TSAN" -eq 0
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -522,64 +552,77 @@ jobs:
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
-          "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
-          "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
-          cat "$RUNNER_TEMP/check_ui.json"
-          cat "$RUNNER_TEMP/check_app.json"
+          # (the scripts' own tests beside pionc check, each its own log, all said whatever they end in)
+          python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1 &
+          PID_PY_SHARDED=$!
+          python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1 &
+          PID_PY_PLAN=$!
+          python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
+          PID_PY_JAVA=$!
+          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
+          PID_PY_GIT=$!
+          RC_CHECK=0
+          { "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" && "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; } || RC_CHECK=$?
+          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
+          wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
+          wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
+          wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
+          wait "$PID_PY_GIT" || RC_PY_GIT=$?
+          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+          for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log"; done
+          test "$RC_CHECK" -eq 0
+          test "$RC_PY_SHARDED" -eq 0
+          test "$RC_PY_PLAN" -eq 0
+          test "$RC_PY_JAVA" -eq 0
+          test "$RC_PY_GIT" -eq 0
           T1="$(date +%s)"
-          echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
-          python3 pion/app/scripts/test_ci_run_sharded_tests.py
-          python3 pion/app/scripts/test_ci_plan_pion_ui.py
-          python3 pion/app/scripts/test_check_android_java.py
-          python3 pion/app/scripts/test_prune_pion_git_cache.py
-          python3 pion/app/scripts/test_pion_git_checkouts.py
-          "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
+          echo "Phase pionc check (30 pkgs) + scripts' tests: $((T1 - T0))s"
+          # (four at once, each its own log, all said whatever they end in: pion/ui's tests then its motion judge gates
+          # (60fps + 120fps), the core app's tests, and the two wasm32 builds; the client core's own packages the web
+          # runs are built to wasm32 in pion-client-core-contract, which every change to them runs on a pull request too)
+          "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1 &
           PID_WASM_UI=$!
-          # (then the client core's own packages the web runs, each alone, as `pion/client-core/AGENTS.md` asks: after the
-          # app's core, whose objects of `sync` and what it takes they reuse)
-          (
-            set -e
-            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
-            for p in sync views present vault passwords; do
-              "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
-            done
-          ) &
+          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1 &
           PID_WASM_CORE=$!
-          "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
+          (
+            set -euo pipefail
+            "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
+            env -u MBUI_APP_MOD MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+              --shard 1/1 \
+              --fps 60,120 \
+              --include-file-substr button_reshape \
+              --include-file-substr menu_node_beside \
+              --include-file-substr panel_live_motion \
+              --include-file-substr panel_steps_motion \
+              --include-file edge_look_node_wbtest_test.pion \
+              --include-file key_pad_bar_node_wbtest_test.pion \
+              --include-file progress_node_wbtest_test.pion \
+              --include-file-substr switch_node_wbtest \
+              --chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_motion.log" 2>&1
+          ) &
+          PID_UI=$!
           "$PIONC" test --release --json pion/app \
             -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
             -p app_state -p settings -p sfgraphic -p sffixture -p sfreplay \
-            -p sfdesk -p sf_smoke
-          RC_WASM_UI=0; RC_WASM_CORE=0
+            -p sfdesk -p sf_smoke > "$RUNNER_TEMP/test_app.json" 2>&1 &
+          PID_APP=$!
+          RC_WASM_UI=0; RC_WASM_CORE=0; RC_UI=0; RC_APP=0
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
           wait "$PID_WASM_CORE" || RC_WASM_CORE=$?
+          wait "$PID_UI" || RC_UI=$?
+          wait "$PID_APP" || RC_APP=$?
           T2="$(date +%s)"
-          echo "Phase coalesced test_ui+12_core_app+wasm32: $((T2 - T1))s (step total: $((T2 - T0))s)"
-          if [ -f "$RUNNER_TEMP/test_ui.json" ]; then
-            cat "$RUNNER_TEMP/test_ui.json"
-          fi
+          echo "Phase test_ui+sf_motion | 12_core_app | wasm32 ui | wasm32 core: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          for f in test_ui.json sf_motion.log test_app.json wasm_ui.log wasm_core.log; do
+            echo "== $f"
+            cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
+          done
           test "$RC_WASM_UI" -eq 0
           test "$RC_WASM_CORE" -eq 0
+          test "$RC_UI" -eq 0
+          test "$RC_APP" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
-
-      - name: Run pion/ui sf motion judge gates (60fps + 120fps)
-        run: |
-          set -euo pipefail
-          T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
-            --shard 1/1 \
-            --fps 60,120 \
-            --include-file-substr button_reshape \
-            --include-file-substr menu_node_beside \
-            --include-file-substr panel_live_motion \
-            --include-file-substr panel_steps_motion \
-            --include-file edge_look_node_wbtest_test.pion \
-            --include-file key_pad_bar_node_wbtest_test.pion \
-            --include-file progress_node_wbtest_test.pion \
-            --include-file-substr switch_node_wbtest \
-            --chunk-size 4 --jobs 4
-          echo "Phase pion/ui motion judge (60+120fps): $(( $(date +%s) - T0 ))s"
 
       - name: Check cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -2438,10 +2481,6 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
-            scripts
-
-      # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
-      - uses: ./.github/actions/node
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -2630,59 +2669,15 @@ jobs:
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
-          # The two native C tests run beside the host build (about 18 s of the job's 3 minutes on a cold cache), in a
-          # fail-fast subshell whose exit code is checked after it.
-          (
-            set -euo pipefail
-            # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
-            clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
-            "$RUNNER_TEMP/win_pthread_test.exe"
-            # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
-            # a delete), run against this runner's own DPAPI.
-            clang -O2 -Wall -Wextra -Werror -Iclient/hermes-host -Ipion/app/native -Ipion/base/packages/shell/native \
-              pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
-              -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
-            "$RUNNER_TEMP/core_secure_win_test.exe"
-            # host_tell reports: the whole file at -Wall -Wextra -Werror (pionc compiles it at -O2 alone), and its pure logic run.
-            clang -O2 -Wall -Wextra -Werror -c pion/app/packages/stillfail_host/native/stillfail_reports_win.c -o "$RUNNER_TEMP/stillfail_reports_win.obj"
-            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test.exe"
-            "$RUNNER_TEMP/stillfail_reports_win_test.exe"
-            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
-            "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
-            # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
-            clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
-              -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
-            # STILLFAIL_CORE=dual's shared C (iOS ships it) as Windows' compiler takes it: the switch's watchdog on
-            # Windows' own lock, condition and thread, the dual host's dispatch over stand-in cores, and its glue and
-            # dispatch at -Wall -Wextra -Werror
-            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
-              pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test.exe"
-            "$RUNNER_TEMP/core_mode_switch_test.exe"
-            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
-              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test.exe"
-            "$RUNNER_TEMP/stillfail_host_dual_test.exe"
-            for f in stillfail_host_glue stillfail_host_dual; do
-              clang -O2 -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS \
-                -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
-                -c "pion/app/packages/stillfail_host/native/$f.c" -o "$RUNNER_TEMP/${f}_dual.obj"
-            done
-          ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
-          PID_NATIVE_TESTS=$!
+          # (the Windows x64 native C tests run beside pion-app-host-windows-arm64's build, which has the time to spare:
+          # this job's x64 build takes the runner's 4 cores alone)
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
           RC_HOST=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
           # (check-native-host.sh windows links the Pion core's library whole, as win.sh's link-stillfail.sh does, over the
           # shell's stub: lld-link leaves no symbol unresolved)
-          RC_NATIVE_TESTS=0
-          if [ "$RC_HOST" -eq 124 ]; then
-            kill "$PID_NATIVE_TESTS" 2>/dev/null || true
-            wait "$PID_NATIVE_TESTS" 2>/dev/null || RC_NATIVE_TESTS=$?
-          else
-            wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
-          fi
-          cat "$RUNNER_TEMP/win_native_tests.log"
-          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
-            echo "::error::Windows host gate failed (check-native-host=$RC_HOST, native C tests=$RC_NATIVE_TESTS)"
+          if [ "$RC_HOST" -ne 0 ]; then
+            echo "::error::Windows host gate failed (check-native-host=$RC_HOST)"
             exit 1
           fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
@@ -2926,7 +2921,7 @@ jobs:
             echo "PION_RT_SRC=$PREFIX/share/pion/runtime/pion_rt.c"
           } >> "$GITHUB_ENV"
 
-      - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link
+      - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link, and run the x64 native C tests
         id: build
         run: |
           set -euo pipefail
@@ -2945,6 +2940,46 @@ jobs:
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
           done
           export PATH="$LLVM:$PATH"
+          # The Windows x64 native C tests, built by this x64 runner's own clang and run on it (started before CC and
+          # CXX name the ARM64 cross compilers), run beside the ARM64 host build: about 18 s of a cold job that has a
+          # minute to spare, which pion-app-host-windows's x64 build has not. A fail-fast subshell whose exit code is
+          # checked after the build.
+          (
+            set -euo pipefail
+            # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
+            clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
+            "$RUNNER_TEMP/win_pthread_test.exe"
+            # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
+            # a delete), run against this runner's own DPAPI.
+            clang -O2 -Wall -Wextra -Werror -Iclient/hermes-host -Ipion/app/native -Ipion/base/packages/shell/native \
+              pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
+              -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
+            "$RUNNER_TEMP/core_secure_win_test.exe"
+            # host_tell reports: the whole file at -Wall -Wextra -Werror (pionc compiles it at -O2 alone), and its pure logic run.
+            clang -O2 -Wall -Wextra -Werror -c pion/app/packages/stillfail_host/native/stillfail_reports_win.c -o "$RUNNER_TEMP/stillfail_reports_win.obj"
+            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test.exe"
+            "$RUNNER_TEMP/stillfail_reports_win_test.exe"
+            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
+            clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
+              -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
+            # STILLFAIL_CORE=dual's shared C (iOS ships it) as Windows' compiler takes it: the switch's watchdog on
+            # Windows' own lock, condition and thread, the dual host's dispatch over stand-in cores, and its glue and
+            # dispatch at -Wall -Wextra -Werror
+            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
+              pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test.exe"
+            "$RUNNER_TEMP/core_mode_switch_test.exe"
+            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
+              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test.exe"
+            "$RUNNER_TEMP/stillfail_host_dual_test.exe"
+            for f in stillfail_host_glue stillfail_host_dual; do
+              clang -O2 -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS \
+                -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
+                -c "pion/app/packages/stillfail_host/native/$f.c" -o "$RUNNER_TEMP/${f}_dual.obj"
+            done
+          ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
+          PID_NATIVE_TESTS=$!
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
@@ -2966,9 +3001,20 @@ jobs:
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
-          RC=0
-          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC=$?
-          [ "$RC" -eq 0 ] || { echo "::error::Windows ARM64 host gate failed ($RC)"; exit 1; }
+          RC_HOST=0
+          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
+          RC_NATIVE_TESTS=0
+          if [ "$RC_HOST" -eq 124 ]; then
+            kill "$PID_NATIVE_TESTS" 2>/dev/null || true
+            wait "$PID_NATIVE_TESTS" 2>/dev/null || RC_NATIVE_TESTS=$?
+          else
+            wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
+          fi
+          cat "$RUNNER_TEMP/win_native_tests.log"
+          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
+            echo "::error::Windows ARM64 host gate failed (check-native-host=$RC_HOST, x64 native C tests=$RC_NATIVE_TESTS)"
+            exit 1
+          fi
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
 
       - name: Check time budget and prune CAS before saving
@@ -3818,6 +3864,21 @@ jobs:
             echo "parity_cli: $(( $(date +%s) - T1 ))s"
             (
               set -euo pipefail
+              # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks:
+              # here, where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui.
+              # Beside the Node parity below, which needs no pionc, and waited for before the scale gate's own build)
+              (
+                set -euo pipefail
+                TW="$(date +%s)"
+                for p in sync views present vault passwords; do
+                  "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
+                done
+                ls -lh "$RUNNER_TEMP"/client_core_*.wasm
+                echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
+              ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
+              PID_WASM=$!
+              # (a parity that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
+              trap 'wait "$PID_WASM" 2>/dev/null || true' EXIT
               T2="$(date +%s)"
               node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
               echo "Stateful parity: $(( $(date +%s) - T2 ))s"
@@ -3832,6 +3893,12 @@ jobs:
                 pion/client-core/test/parity-real-size.test.mjs \
                 pion/client-core/test/parity-view-work-3scale.test.mjs
               echo "Real-size and 3-scale parity: $(( $(date +%s) - T5 ))s"
+              # (the scale gate's --profile=alloc build starts only once the wasm32 builds ended; a failed one still
+              # lets the gate run and say how it ended, and fails this lane after it)
+              RC_WASM=0
+              wait "$PID_WASM" || RC_WASM=$?
+              trap - EXIT
+              echo "client-core wasm32 ended: $RC_WASM"
               # The scale gate starts its own workers. Run it last, with the same parity_cli and the pinned
               # pionc for --profile=alloc. Only this gate uses a private TMPDIR here.
               scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -3842,6 +3909,7 @@ jobs:
               echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
               TIMEFORMAT="Account and station scale gate: %3R s"
               time node --test pion/client-core/test/pc-scale-gate.test.mjs
+              [ "$RC_WASM" -eq 0 ] || { echo "client-core wasm32 failed ($RC_WASM): wasm.log"; exit "$RC_WASM"; }
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_STATEFUL=$!
             (
@@ -3871,7 +3939,7 @@ jobs:
           echo "Live contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_BESIDE" || rc=1
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
+          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
           exit "$rc"
 
       - name: Warn if job exceeded 60s budget

@@ -74,7 +74,7 @@ fn pcf_station(root : String, name : String, sv : PcfService, runs : Bool) -> Pc
       if sv.live.keys().length() > sv.peak[0] { sv.peak[0] = sv.live.keys().length() }
       Ok(c)
     },
-    send: fn(c, text) { (inner.send)(c, text) },
+    send: fn(c, text, binary) { (inner.send)(c, text, binary) },
     close: fn(_c) { let _ = sv.live.remove(name) },
   }
   let d = host_plugins::ConnectDriver::new(host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()), "ws_a", m.id, m, crypto::sha256_hex(wasm), wasm, wire, env, fn(_msg) { () })

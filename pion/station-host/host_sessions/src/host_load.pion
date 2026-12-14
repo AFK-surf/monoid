@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_upkeep"
 import "nodepath"
@@ -170,6 +171,10 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     }
     let disk_low = disk_state.step(disk_tier)
     let read_at = plane.scheduling_read_at()
+    let cfg_stamp = match host_native::config_snapshot(data) {
+      Ok(s) => s.stamp
+      Err(_) => ""
+    }
     let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
     let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let pressure = if sample.os == "linux" {
@@ -218,7 +223,11 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
     // `read_at`)
     let read_at = plane.scheduling_read_at()
-    let scheduling = host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
+    let scheduling = if cfg_stamp != "" && match host_native::config_snapshot(data) { Ok(s) => s.stamp == cfg_stamp; Err(_) => false } {
+      scheduling
+    } else {
+      host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
+    }
     plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }

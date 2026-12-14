@@ -720,7 +720,7 @@ test "wave_b5a: put_threads_listed skips unchanged rows and still unlists remove
           base_codec::json_arr([base_codec::json_int(2)]),
         ]))
       }
-      if op == "sql.run" && stmt == sql_thread_upsert() {
+      if op == "sql.run" && sql_is_thread_put(stmt) {
         upserts[0] += 1
         return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
       }

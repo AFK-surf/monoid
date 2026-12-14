@@ -561,7 +561,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
           Some(by) =>
           o
           .width(.By(fn() { Some(by(o).laid) }), loc="src/sfbase/pages.pion@stillfail")
-          .offset(.By(fn() { (-by(o).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
+          .offset_snapped(.By(fn() { (-by(o).across, 0.0) }), loc="src/sfbase/pages.pion@stillfail")
           |> ignore
           None => ()
         }
@@ -1053,12 +1053,32 @@ fn page_chat_view_read(source : Source, chat : ChatRef, value : Option[ChatView]
 ///|
 /// The view of chat `chat` that page source `source` last read, where it is a page's (page_entry_source) and still
 /// live: what a page taken back from the stack's kept left shows while its chat, asked again, waits for the core's
-/// first answer (chat_view_now). None for a page that never read it (one opened cold).
+/// first answer (chat_view_now). None for a page that never read it (one opened cold). A source owned by a node of
+/// the page (its panel's, a panel tab's: Source::owned_by_parkable) reads what its page kept: by its own alone it
+/// would find none, and the panel woken with the page would show no tab and nothing while the page shows what it kept.
 fn page_chat_view_kept(source : Source, chat : ChatRef) -> Option[ChatView] {
+  let mut at = source
+  // (bounded: a chain of owned sources is as deep as the nodes that own them, never a loop)
+  for _ in 0..<16 {
+    match page_chat_view_kept_at(at, chat) {
+      Some(found) => return found
+      Option::None => ()
+    }
+    match source_owner_parent(at) {
+      Some(parent) => at = parent
+      Option::None => return Option::None
+    }
+  }
+  Option::None
+}
+
+///|
+/// Some(what live page source `source` kept of chat `chat`) where it is a page's that read it, else None.
+fn page_chat_view_kept_at(source : Source, chat : ChatRef) -> Option[Option[ChatView]] {
   { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((_, sources)) => {
     for current in sources {
       if current.active && physical_equal(current.source, source) && page_source_read_page(current, .Chat(chat)) {
-        return current.chat_view
+        return Some(current.chat_view)
       }
     }
   }, None => break } } }
@@ -1861,7 +1881,6 @@ pub fn reset() -> Unit {
   // whether the board or Cmd-click quote is enabled
   board_feature.set(false)
   cmd_quote_feature.set(false)
-  rate_overlay_feature.set(false)
   plugins_feature.set(false)
   // a chat's messages out of avatars (emit.mbt)
   emits.clear()
@@ -1899,8 +1918,7 @@ pub fn reset() -> Unit {
   lone_shown.v = signals::signal(Option::None)
   remote_tabs_reset()
   windows_open.clear()
-  windows_here_show.clear()
-  windows_here_owner.clear()
+  windows_here_reset()
   windows_here_version.set(0)
   startup_window_owner.v = Option::None
   windows_here_opening_owner.v = Option::None

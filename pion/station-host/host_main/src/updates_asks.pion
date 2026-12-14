@@ -8,7 +8,7 @@ import "station_cli"
 
 fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::UpdatesAsk) -> Unit {
   match ask {
-    CheckNow(_, reply) => self.check(w, s, true, Some(reply))
+    CheckNow(_, reply) => self.check(w, s, true, true, Some(reply))
     PutChannel(channel, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
       match self.station_note_refusal(words) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
@@ -16,7 +16,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
         Err(e) => { let _ = reply.send(Err((500, e, None))); return }
         Ok(_) => ()
       }
-      self.check(w, s, true, Some(reply))
+      self.check(w, s, true, false, Some(reply))
     }
     PutAuto(on, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
@@ -26,7 +26,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
         Err(e) => { let _ = reply.send(Err((500, e, None))); return }
         Ok(_) => ()
       }
-      if on { self.check(w, s, true, Some(reply)) } else { let _ = reply.send(Ok(())); self.schedule(w) }
+      if on { self.check(w, s, true, false, Some(reply)) } else { let _ = reply.send(Ok(())); self.schedule(w) }
     }
     PutWait(specs, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
@@ -41,7 +41,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
       match self.station_note_refusal(words) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
       match self.keep_wait(w, wait) {
         Err(e) => { let _ = reply.send(Err((500, e, None))) }
-        Ok(true) => self.check(w, s, true, Some(reply))
+        Ok(true) => self.check(w, s, true, false, Some(reply))
         Ok(false) => { let _ = reply.send(Ok(())); self.schedule(w) }
       }
     }
@@ -58,7 +58,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
       let _ = reply.send(self.uninstall(w, s, id, words))
     }
     Hup => self.answer_asks(w, s)
-    ReleaseOut => self.check(w, s, true, None)
+    ReleaseOut => self.check(w, s, true, false, None)
     Woken => ()
   }
 }
@@ -206,7 +206,7 @@ fn Updates::answer_asks(self : Updates, w : World, s : Scope) -> Unit {
       let c = asked.trim()
       let answer = if c == "stable" || c == "beta" {
         match self.keep_channel(w, c) {
-          Ok(_) => { self.check(w, s, true, None); "ok " + c }
+          Ok(_) => { self.check(w, s, true, false, None); "ok " + c }
           Err(e) => "error " + e
         }
       } else { "error " + config_lang(w, self.data).tr("station.cli.unknownChannel", [("channel", c)]) }
@@ -219,12 +219,12 @@ fn Updates::answer_asks(self : Updates, w : World, s : Scope) -> Unit {
       let _ = fs_remove(w, dir + "/" + station_cli::WAIT_ASK)
       let answer = match base_codec::json_parse(asked) {
         Ok(j) => match base_codec::json_get(j, "wait") {
-          Some(Null) => match self.keep_wait(w, None) { Ok(true) => { self.check(w, s, true, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e }
+          Some(Null) => match self.keep_wait(w, None) { Ok(true) => { self.check(w, s, true, false, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e }
           Some(Arr(items)) => {
             let parsed : Array[station_cli::WaitCondition] = []
             let mut bad = false
             for it in items { match station_cli::parse_wait_condition(it) { Some(c) => parsed.push(c); None => bad = true } }
-            if bad { "error invalid wait condition in wait-ask" } else { match self.keep_wait(w, Some(parsed)) { Ok(true) => { self.check(w, s, true, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e } }
+            if bad { "error invalid wait condition in wait-ask" } else { match self.keep_wait(w, Some(parsed)) { Ok(true) => { self.check(w, s, true, false, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e } }
           }
           _ => "error wait-ask expects { wait: [...] | null }"
         }

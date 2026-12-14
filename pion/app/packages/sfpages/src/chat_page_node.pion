@@ -363,14 +363,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         // it not, the window moved about it first (chat.around by its ts), said where the chat has it nowhere:
         // sfbase's go_to_quoted)
         jump: Some(fn(ts, passage) {
-          let msgs = chat_said_all(src, r, view)
-          let mut shown : Option[Double] = Option::None
-          for let mut i = 0; i < msgs.length(); i = i + 1 {
-            if msgs[i].ts == ts {
-              shown = Some(msgs[i].seq)
-              break
-            }
-          }
+          let shown = chat_said_seq_by_ts(src, r, view, ts)
           sfbase::go_to_quoted(src, r, signals::untracked(view).thread, shown, ts, passage)
         }),
         picture: Option::None,

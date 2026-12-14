@@ -307,13 +307,20 @@ fn inbox_merge(a : InboxState, b : InboxState, now_ms : Int64) -> InboxState {
 }
 
 fn ClientCore::inbox_held_read(self : ClientCore, ws : String, sub : String) -> Result[(Option[InboxState], Array[String], Array[String]), String] {
-  let raw = match store::get_workspace_pref(self.db, ws, "inboxState") {
-    sql::SqlResult::Ok(Some(s)) => match base_codec::json_parse(s) {
+  match store::get_workspace_pref(self.db, ws, "inboxState") {
+    sql::SqlResult::Ok(raw) => inbox_held_of(raw, sub)
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+/// What a kept `inboxState` record `raw` holds for `sub` (none where it is another person's or none is kept).
+fn inbox_held_of(raw_text : Option[String], sub : String) -> Result[(Option[InboxState], Array[String], Array[String]), String] {
+  let raw = match raw_text {
+    Some(s) => match base_codec::json_parse(s) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => return Err("inboxState: not JSON")
     }
-    sql::SqlResult::Ok(None) => base_codec::json_null()
-    sql::SqlResult::Err(e) => return Err(e.to_string())
+    None => base_codec::json_null()
   }
   match base_codec::json_get(raw, "sub") {
     Some(base_codec::Json::Str(s)) => if s != sub { return Ok((None, [], [])) }
@@ -333,37 +340,35 @@ fn ClientCore::inbox_held(self : ClientCore, ws : String, sub : String) -> (Opti
   }
 }
 
-/// Current merged inbox state for workspace `ws` (folds legacy `prefs.failsGone[ws]` read-only).
+/// Current merged inbox state for workspace `ws` (folds legacy `prefs.failsGone[ws]` read-only), held in memory as
+/// `cc_inbox_memo.pion` says: the same object while what it is made of is, and shared, so never written to.
 pub fn ClientCore::inbox_state_shown(self : ClientCore, ws : String) -> InboxState {
-  let base = match self.progress_who(ws) {
-    Some(sub) => match self.inbox_held(ws, sub).0 {
-      Some(st) => st
-      None => inbox_empty()
-    }
+  self.inbox_shown_held(ws)
+}
+
+/// `inbox_state_shown` made of what is kept (`held`: the record of `inboxState` for the person, none where it could
+/// not be read) and `failsGone[ws]` of the prefs (`gone`).
+fn inbox_state_made(held : Option[InboxState], gone : Option[base_codec::Json]) -> InboxState {
+  let base = match held {
+    Some(st) => st
     None => inbox_empty()
   }
   // Fold legacy `prefs.failsGone[ws]` without writing.
-  match self.current_prefs_doc() {
-    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "failsGone") {
-      Some(fg) => match base_codec::json_get(fg, ws) {
-        Some(base_codec::Json::Arr(xs)) => {
-          for x in xs {
-            match x {
-              base_codec::Json::Str(k) if k.length() > 0 => {
-                if !base.dismissed.contains(k) && !base.dismissed.contains("fail:" + k) {
-                  base.dismissed.set(k, InboxDismissed::{ at: 0L, deleted: false })
-                  base.dismissed.set("fail:" + k, InboxDismissed::{ at: 0L, deleted: false })
-                }
-              }
-              _ => ()
+  match gone {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(k) if k.length() > 0 => {
+            if !base.dismissed.contains(k) && !base.dismissed.contains("fail:" + k) {
+              base.dismissed.set(k, InboxDismissed::{ at: 0L, deleted: false })
+              base.dismissed.set("fail:" + k, InboxDismissed::{ at: 0L, deleted: false })
             }
           }
+          _ => ()
         }
-        _ => ()
       }
-      None => ()
     }
-    sql::SqlResult::Err(_) => ()
+    _ => ()
   }
   base
 }

@@ -186,24 +186,23 @@ test "desktop notice window builds its own toolbar when the chat arrives in the 
     let open = sf::t("web-pages.chatWindow.open")
     let panel = sf::t("web-pages.chat.openPanel")
     t.in_window(wid, fn() {
-      if t.query(.Button, label=info) is Some(_) { panic("setup: the chat already arrived") }
+      if t.query(.Button, label=sf::t("common.more")) is Some(_) { panic("setup: the chat already arrived") }
     })
     // The core answers with the first window in place. Its toolbar must stay independent of the new one.
     t.in_window(0, fn() { ready.set(true) })
     t.run_for(ui::move_most_ms)
     t.in_window(0, fn() {
-      for label in [open, panel] {
+      for label in [info, sf::t("common.more"), panel] {
         if t.query(.Button, label=label) is None { panic("\{platform}: first window lost \{label}") }
       }
+      if t.query(.Button, label=open) is Some(_) { panic("\{platform}: first window should keep open-in-window inside more menu") }
     })
     t.in_window(wid, fn() {
       guard sfbase::chat_view_now(src, other) is Some(v) && !v.agents.is_empty() else { panic("setup: no agent for the side panel") }
-      for label in [info, sf::t("common.more")] {
-        if t.query(.Button, label=label) is None { panic("\{platform}: missing \{label}") }
-      }
+      if t.query(.Button, label=sf::t("common.more")) is None { panic("\{platform}: missing more") }
       let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length()
       let extra : Array[String] = []
-      for label in [open, sf::t("web-pages.chatWindow.openTab"), panel] {
+      for label in [info, open, sf::t("web-pages.chatWindow.openTab"), panel, sf::t("web-pages.chat.archive"), sf::t("web-pages.chat.screen")] {
         if t.query(.Button, label=label) is Some(_) { extra.push(label) }
       }
       if docks != 1 || extra != [] { panic("\{platform}: expected one dock, got \{docks}, unexpected buttons: " + extra.join(", ")) }
@@ -232,9 +231,10 @@ test "desktop notice window delivers the first chat without taking its toolbar" 
   t.in_window(wid, fn() { ready.set(true) })
   t.run_for(ui::move_most_ms)
   t.in_window(0, fn() {
-    for label in [info, sf::t("web-pages.chat.openPanel"), sf::t("web-pages.chatWindow.open")] {
+    for label in [info, sf::t("common.more"), sf::t("web-pages.chat.openPanel")] {
       if t.query(.Button, label=label) is None { panic("first window lost " + label) }
     }
+    if t.query(.Button, label=sf::t("web-pages.chatWindow.open")) is Some(_) { panic("first window should keep open-in-window inside more menu") }
     if t.query(.Button, label=sf::t("web-pages.window.backToMain")) is Some(_) { panic("first window gained a dock") }
   })
 }
@@ -319,10 +319,11 @@ test "desktop notice window on macOS, Windows and Linux: a second notice keeps t
         for label in [sf::t("android-misc.screen.full"), sf::t("android-misc.screen.unfull")] {
           if t.query(.Button, label=label) is Some(_) { panic("unexpected full screen button") }
         }
-        for label in [sf::t("web-pages.chat.info"), sf::t("common.more"), dock] {
+        for label in [sf::t("common.more"), dock] {
           guard t.query(.Button, label=label) is Some(b) else { panic("\{platform}, \{w}: missing \{label}") }
           if b.rect.0 < 0.0 || b.rect.0 + b.rect.2 > w { panic("\{platform}, \{w}: clipped \{label}") }
         }
+        if t.query(.Button, label=sf::t("web-pages.chat.info")) is Some(_) { panic("\{platform}, \{w}: unexpected standalone info button") }
         if t.window_keys_faults() != [] { panic(cw_listed(t.window_keys_faults())) }
       })
     }
@@ -354,7 +355,9 @@ test "desktop notice window: archive the notified chat without opening a neighbo
   tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
   t.run_for(ui::move_most_ms)
   let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
-  if !cw_press(t, wid, sf::t("web-pages.chat.archive")) { panic("missing archive button") }
+  if !cw_press(t, wid, sf::t("common.more")) { panic("missing more button") }
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.tap_text(sf::t("web-main.chat.archive")) })
   t.run_for(ui::move_most_ms)
   let archived = named(calls, "chat.archive")
   if archived.length() != 1 || settings::text(Some(archived[0].params), "session") != "s-c1" { panic("wrong archive target") }
@@ -400,7 +403,11 @@ fn notice_archive_without_workspace(shortcut : Bool) -> Unit {
     if sfbase::chat_workspace(src, sfbase::chat_ref("ws1/st1", "s-c1")).id != "ws1" { panic("lost the workspace in the address") }
     if shortcut { t.key(ui::key_of_char('e'), mods=ui::mod_cmd | ui::mod_shift_key) }
   })
-  if !shortcut && !cw_press(t, wid, sf::t("web-pages.chat.archive")) { panic("missing archive button") }
+  if !shortcut {
+    if !cw_press(t, wid, sf::t("common.more")) { panic("missing more button") }
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() { t.tap_text(sf::t("web-main.chat.archive")) })
+  }
   t.run_for(ui::move_most_ms)
   if archived.length() != 1 { panic("expected one archive request") }
   let p = Some(archived[0])
@@ -1227,7 +1234,7 @@ test "desktop notice window level belongs to its own instance even when the firs
     t.run_for(ui::move_most_ms)
     top.set(true)
     t.run_for(ui::move_most_ms)
-    if !cw_press(t, 0, sf::t("web-pages.chatWindow.open")) { panic("missing manual open") }
+    if !cw_open_in_window(t, 0) { panic("missing manual open") }
     t.run_for(ui::move_most_ms)
     guard t.windows_beside().length() == 1 else { panic("missing manual window") }
     let manual = t.windows_beside()[0].0

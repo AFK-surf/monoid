@@ -13,7 +13,8 @@ import { title as refTitle } from "../../../client/core-ts/src/refs.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CORE_DIR = path.resolve(__dirname, "..");
-const BIN = path.join(CORE_DIR, "target", "parity_cli_mentions");
+// (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
+const BIN = process.env.PION_PARITY_BIN || path.join(CORE_DIR, "target", "parity_cli_mentions");
 
 function findPionc() {
   if (process.env.PIONC) return process.env.PIONC;
@@ -29,6 +30,7 @@ function findPionc() {
 }
 
 function buildParityCli() {
+  if (process.env.PION_PARITY_BIN) return;
   const pionc = findPionc();
   const r = spawnSync(pionc, ["build", path.join(CORE_DIR, "packages", "parity_cli"), "-o", BIN], {
     cwd: CORE_DIR,

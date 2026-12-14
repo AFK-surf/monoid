@@ -964,6 +964,8 @@ export type UpkeepParts = {
   runners?: (now: number) => Promise<unknown>;
   /// Jobs' logs held to their cap, and those of jobs long over or gone collected (jobs/jobs.ts).
   jobs?: (now: number) => Promise<unknown>;
+  /// Bounded background TTL pruning of ended ordinary `jobs` rows (`store/job-ttl-prune.ts`).
+  pruneJobs?: (now: number) => number | Promise<number>;
   /// Other stations' tasks: their rooms held to their budget, their records long over removed (jobs/remote.ts).
   remote?: (now: number, disk: { free: number; total: number } | null) => Promise<unknown>;
   /// The database's log written into it waiting for the readers (read/pool.ts `checkpointHard`).
@@ -1077,13 +1079,14 @@ export class Upkeep {
   }
 
   async #round(): Promise<void> {
-    const { data, runners, jobs, remote, checkpoint } = this.#parts;
+    const { data, runners, jobs, pruneJobs, remote, checkpoint } = this.#parts;
     const now = this.#time.now();
     await this.#ensureLoaded();
     await this.#step("station log", () => rotateInPlace(join(data, "stillfail.log"), STATION_LOG_CAP));
     await this.#step("update log", () => rotateInPlace(join(data, "run", "update.log"), UPDATE_LOG_CAP));
     if (runners) await this.#step("runners", () => runners(now));
     if (jobs) await this.#step("jobs", () => jobs(now));
+    if (pruneJobs) await this.#step("expired jobs", async () => pruneJobs(now));
     if (remote) {
       const disk = await diskOf(data).catch(() => null);
       await this.#step("remote", () => remote(now, disk));

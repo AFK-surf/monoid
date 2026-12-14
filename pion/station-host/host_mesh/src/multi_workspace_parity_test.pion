@@ -9,6 +9,7 @@ import "crypto"
 import "mesh_door"
 import "station_cloud"
 import "station_rules_bridge"
+import "station_common"
 
 fn mw_make_jwt_sid(kid : String, seed : Bytes, ws : String, sub : String, role : String, dev : String, sid : String, now : Int64) -> String {
   let head = base_codec::json_stringify(base_codec::json_obj([
@@ -135,7 +136,7 @@ test "parity(multi-workspace): per-workspace revocation isolation in verify_memb
   debug_assert(mk_viewer("ws1", "admin").manages() && mk_viewer("w2", "owner").manages(), "admins/owners manage station")
   debug_assert(!mk_viewer("ws1", "member").manages() && !mk_viewer("w2", "member").manages(), "members do not manage station")
 
-  let dummy_door = Door::{ conn: 1L, device: dev, state: mesh_door::DoorConn::new(1L), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let dummy_door = Door::{ conn: 1L, device: dev, state: mesh_door::DoorConn::new(1L), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
 
   // Home owner sees both ws1 and w2 with canJoin=true.
   match plane.workspaces_route(dummy_door, 1L, mk_viewer("ws1", "owner"), "GET", "/workspaces", "", now) {

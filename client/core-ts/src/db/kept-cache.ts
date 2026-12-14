@@ -21,6 +21,8 @@ const MD_KEPT_TO = 0.8;
 const MD_EVICT_PAGE = 128;
 /// How many trees one statement reads (`keptMdMany`): under SQLite's bound on a statement's parameters.
 const MD_MANY = 200;
+/// The sizes of the trees keyed by a JSON list of keys kept for a station (`flushMd`; store's md.pion `sql_md_sizes`).
+const MD_SIZES = "SELECT m.key, m.size FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value";
 
 export type KeptCacheLogs = {
   entryPreviews: boolean;
@@ -213,10 +215,11 @@ export class KeptCacheStore {
     ).map((r) => ({ station: String(r[0]), of: String(r[1]) }));
   }
 
-  /// Stop looking through an owner's sources once none of its older trees remain.
-  hasOldMd(station: string, of: string, reading: number): boolean {
-    if (!this.#mdKept) return false;
-    return this.#env.sql.all("SELECT 1 FROM md_kept WHERE station = ? AND of = ? AND CAST(substr(key, 1, instr(key, '.') - 1) AS INTEGER) < ? LIMIT 1", [station, of, reading]).length > 0;
+  /// The keys of an owner's trees from an older reading, read once as its sources are first looked through: each page
+  /// takes off those of the texts it held, and the owner is left once none remain (md-ahead.ts `#upgrade`).
+  oldMdKeys(station: string, of: string, reading: number): Set<string> {
+    if (!this.#mdKept) return new Set();
+    return new Set(this.#env.sql.all("SELECT key FROM md_kept WHERE station = ? AND of = ? AND CAST(substr(key, 1, instr(key, '.') - 1) AS INTEGER) < ?", [station, of, reading]).map((r) => String(r[0])));
   }
 
   /// A bounded page of a cached tree owner's source entries, newest first. Sequence numbers need not be contiguous.
@@ -304,14 +307,28 @@ export class KeptCacheStore {
       // (what all of them take, counted once and then kept count of: a tree is kept with each reply read)
       // (of their counts where every station's are kept, `log_bytes`: a row a chat or agent, not every tree read whole)
       this.#mdSize ??= Number(this.#env.sql.all(this.#mdCounted() ? "SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'md_kept'" : "SELECT coalesce(sum(size), 0) FROM md_kept")[0]?.[0] ?? 0);
+      // (the sizes of what is put and what it replaces, read at once, a statement for each MD_MANY of them; then kept
+      // as each put and drop moves them, never one statement a tree)
+      const asked = new Set<string>();
       for (const p of puts) {
-        const was = Number(this.#env.sql.all("SELECT size FROM md_kept WHERE station = ? AND key = ?", [station, p.key])[0]?.[0] ?? 0);
+        asked.add(p.key);
+        if (p.replaces !== undefined && p.replaces !== p.key) asked.add(p.replaces);
+      }
+      const keys = [...asked];
+      const sizes = new Map<string, number>();
+      for (let i = 0; i < keys.length; i += MD_MANY) {
+        for (const r of this.#env.sql.all(MD_SIZES, [JSON.stringify(keys.slice(i, i + MD_MANY)), station])) sizes.set(String(r[0]), Number(r[1] ?? 0));
+      }
+      for (const p of puts) {
+        const was = sizes.get(p.key) ?? 0;
         if (p.replaces !== undefined && p.replaces !== p.key) {
-          const old = Number(this.#env.sql.all("SELECT size FROM md_kept WHERE station = ? AND key = ?", [station, p.replaces])[0]?.[0] ?? 0);
+          const old = sizes.get(p.replaces) ?? 0;
           this.#env.sql.run("DELETE FROM md_kept WHERE station = ? AND key = ?", [station, p.replaces]);
+          sizes.delete(p.replaces);
           this.#mdSize -= old;
         }
         this.#env.sql.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?)", [station, p.key, p.of, p.json.length, p.at, p.json]);
+        sizes.set(p.key, p.json.length);
         this.#mdSize += p.json.length - was;
       }
       if (this.#mdSize > MD_KEPT) this.#mdEvicting = true;
@@ -541,6 +558,93 @@ export class KeptCacheStore {
       }
     });
   }
+
+  /// What every chat keeps let go of (`clearAllKept`, committed): what was held of it let go, and each table `counted`
+  /// counted whole (`log_bytes_done`'s `''`, as `countLogsStep` would find it).
+  clearedAll(counted: readonly string[]): void {
+    this.#keptOf.clear();
+    this.#mdSize = null;
+    this.#mdEvicting = false;
+    this.#transcripts = undefined;
+    for (const table of counted) this.#logsCounted.add(table);
+  }
+}
+
+/// What `cache.clearAll` lets go of whole: every table what a chat keeps is in (`forgetChat`: its entries and letters,
+/// its sessions' transcripts, what it shows small, the trees read for it) and those its triggers keep beside them (what
+/// was said, `said`; its entries' things, `entry_thing`; their originals, `entry_preview`), each where it is. 1:1 with
+/// pion/client-core store's cache_usage.pion `CLEARED_TABLES`.
+export const CLEARED_TABLES: readonly string[] = ["entry", "letter", "transcript", "said", "entry_preview", "entry_thing", "file_kept", "md_kept"];
+/// The tables of those counted in `log_bytes` (schema.ts `LOG_CURSOR_TABLES`): their counts go with them, and each is
+/// counted whole once it is empty.
+export const CLEARED_COUNTED: readonly string[] = ["entry", "transcript", "entry_preview", "md_kept"];
+/// Every trigger on those tables this core or the Pion one makes, by its name: what keeps `said`, `entry_preview`,
+/// `entry_thing` and the counts (schema.ts `ensureSaidOnOpen`, `previewTriggers`, entry-things.ts `entryThingTriggers`,
+/// `logTriggers`, `mdKeptTriggers`), and what keeps a station counted in parts (`logCountCursorTriggers`). One of
+/// another name (`md.copy`'s while it copies the trees, a newer core's) writes where nothing here knows: the tables are
+/// then emptied with every trigger standing (`clearAllPlan`'s `whole` false). `test/cache-usage.test.ts` holds this to
+/// the triggers an open makes.
+export const CLEARED_TRIGGERS: ReadonlySet<string> = new Set([
+  "said_put", "said_drop",
+  "entry_preview_put", "entry_preview_set", "entry_preview_drop",
+  "entry_thing_put", "entry_thing_set", "entry_thing_drop",
+  ...CLEARED_COUNTED.flatMap((t) => ["was", "put", "set", "drop"].flatMap((s) => [`log_bytes_${t}_${s}`, `pc_log_count_${t}_${s}`])),
+]);
+/// What `cache.clearAll` writes beside the tables: the backfills of what is cleared (none left to fill), whose `meta`
+/// cursors go (schema.ts `SAID_FILL_KEY`, entry-things.ts `ENTRY_THING_FILL_KEY`: absent is done).
+export const CLEARED_FILLS: readonly string[] = ["entry_thing_fill", "said_fill"];
+
+/// The statements that let go of every table `CLEARED_TABLES` names whole, in one transaction (`clearAllKept`): SQLite
+/// empties a table a page at a time only where it has no trigger and the `DELETE` no `WHERE` (schema.ts
+/// `resetLogCounts`), so each trigger on them is dropped first and made again after of its own text as `sqlite_master`
+/// keeps it (nothing an open compares them with sees a change), but those counting a station in parts, which count
+/// nothing once the tables are empty (their cursor goes, every table counted whole: `log_bytes_done`'s `''`). Where a
+/// trigger on them is not one `CLEARED_TRIGGERS` knows (`whole` false), every table emptied with every trigger
+/// standing, each row's run as it goes (slower, but what those triggers keep beside them kept level: `md.copy`'s copy,
+/// the counts), nothing else written. `counted`: the tables counted whole after; `things`: whether `entry_thing` stands
+/// with its triggers (none left to fill then, the index `entry.things` reads by let go of).
+export function clearAllPlan(sql: Sql): { statements: string[]; counted: string[]; things: boolean; whole: boolean } {
+  const tables = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => String(r[0])));
+  const marks = CLEARED_TABLES.map(() => "?").join(", ");
+  const triggers = sql.all(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN (${marks}) ORDER BY name`, [...CLEARED_TABLES]).map((r) => [String(r[0]), String(r[1])] as const);
+  const emptied = CLEARED_TABLES.filter((t) => tables.has(t)).map((t) => `DELETE FROM ${t}`);
+  if (triggers.some(([name]) => !CLEARED_TRIGGERS.has(name))) return { statements: emptied, counted: [], things: false, whole: false };
+  const names = new Set(triggers.map(([name]) => name));
+  const counts = CLEARED_COUNTED.map((t) => `'${t}'`).join(", ");
+  const counted = CLEARED_COUNTED.filter((t) => tables.has(t) && names.has(`log_bytes_${t}_put`));
+  const statements = [
+    ...triggers.map(([name]) => `DROP TRIGGER "${name}"`),
+    ...emptied,
+    ...(tables.has("log_bytes") ? [`DELETE FROM log_bytes WHERE tbl IN (${counts})`] : []),
+    ...(tables.has("pc_log_count") ? [`DELETE FROM pc_log_count WHERE tbl IN (${counts})`] : []),
+    ...(tables.has("log_bytes_done") ? [`DELETE FROM log_bytes_done WHERE tbl IN (${counts})`, ...counted.map((t) => `INSERT INTO log_bytes_done (tbl, station) VALUES ('${t}', '')`)] : []),
+    `DELETE FROM meta WHERE key IN (${CLEARED_FILLS.map((k) => `'${k}'`).join(", ")})`,
+    ...triggers.filter(([name]) => !name.startsWith("pc_log_count_")).map(([, text]) => text),
+  ];
+  const things = tables.has("entry_thing") && ["entry_thing_put", "entry_thing_set", "entry_thing_drop"].every((n) => names.has(n));
+  // (the index `entry.things` reads by till it is done: none left to fill once `entry_thing` stands, entry-things.ts)
+  if (things) statements.push("DROP INDEX IF EXISTS entry_things");
+  return { statements, counted: tables.has("log_bytes_done") ? counted : [], things, whole: true };
+}
+
+/// What every chat keeps let go of at once (`cache.clearAll`), in a transaction of its own (`BEGIN IMMEDIATE`, no burst
+/// open: account.ts settles it first): `clearAllPlan`'s statements, all or none; an error where SQLite could not write
+/// them, nothing of them kept.
+export function clearAllKept(sql: Sql): { counted: string[]; things: boolean; whole: boolean } {
+  const plan = clearAllPlan(sql);
+  sql.exec("BEGIN IMMEDIATE");
+  try {
+    for (const s of plan.statements) sql.exec(s);
+    sql.exec("COMMIT");
+  } catch (e) {
+    try {
+      sql.exec("ROLLBACK");
+    } catch {
+      // SQLite ended it itself (a full disk does).
+    }
+    throw e;
+  }
+  return { counted: plan.counted, things: plan.things, whole: plan.whole };
 }
 
 /// A chat as the device's page of what it keeps counts it (`cacheUsage`).

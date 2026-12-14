@@ -86,7 +86,8 @@ async function rig(w: World, host?: FakeHost, gate?: (g: { resumes: boolean; mar
       if (req.method === "GET" && path.startsWith("/chats?marks=1&")) return of["GET /chats?marks=1"];
       const one = /^\/threads\/(\d+)$/.exec(path);
       if (req.method === "GET" && one) return ((of["GET /threads"] as J[]) ?? []).find((t: J) => t.id === Number(one[1])) ?? status(404, { error: "没有这个会话" });
-      const asked = `${req.method} ${path}`;
+      // (the live chats' threads, `archived=0`: these chats are all live)
+      const asked = `${req.method} ${path === "/threads?archived=0" ? "/threads" : path}`;
       return asked in of ? of[asked] : undefined;
     });
   };

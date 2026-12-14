@@ -121,6 +121,7 @@ pub fn use_recorded_summaries(r : core::Replay) -> Unit {
 /// A pending account page has no value yet. Only older recordings need the whole profile.
 fn use_recorded_account_pages(r : core::Replay) -> Unit {
   legacy_account_pages.v = !r.has_account_pages()
+  legacy_chat_gpus.v = !r.has_chat_gpus()
 }
 
 ///|
@@ -516,7 +517,13 @@ pub fn source() -> sfbase::Source {
       if profiles_whole() && name == "profiles" {
         return made_once(name, params, s, Option::None, fn(v, _) { settings::profiles_rows(v) })
       }
-      let value = if name == "prefs" { with_rail_view(s.value) } else { s.value }
+      let value = if name == "prefs" {
+        with_rail_view(s.value)
+      } else if name == "chatGpus" && legacy_chat_gpus.v && s.value is Option::None && s.error is Option::None {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([]))])))
+      } else {
+        s.value
+      }
       sfbase::Topic::{ value: value, error: s.error, version: s.version }
     },
     topic_key: fn(name, params) { sfbase::wire_topic_key(name, replay_topic_params(name, params)) },

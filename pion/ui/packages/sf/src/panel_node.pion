@@ -221,8 +221,9 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
               h.margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
               head(h) |> ignore
             }, loc="src/controls/panel_node.pion@ui")
+            // (not live: headed or not as it is made, its title then: a creation snapshot, untracked)
             Option::None =>
-            if headed() {
+            if signals::untracked(headed) {
               head(host).margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
             }
           }
@@ -327,7 +328,8 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         }
         if pill_morph_of(p) is Some(_) {
           p.box(fn(content) {
-            let hugs_here = x.tall > 0.0 && x.nodes.hugs && (x.nodes.hugs_wide || layout(layer.window_w()) is Layout::Small)
+            // (whether it hugs, read once as it is made (the window's layout then): a creation snapshot, untracked)
+            let hugs_here = x.tall > 0.0 && x.nodes.hugs && (x.nodes.hugs_wide || signals::untracked(fn() { layout(layer.window_w()) }) is Layout::Small)
             if x.tall > 0.0 && !hugs_here {
               content.grow(.Is(1.0), loc="src/controls/panel_node.pion@ui").shrink(.Is(1.0), loc="src/controls/panel_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
             } else {

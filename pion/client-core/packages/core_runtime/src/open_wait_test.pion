@@ -53,10 +53,10 @@ fn ow_run(mode : String, entries_first : Bool, direct_stream : Bool, lifecycle :
       headers_seen.push(m + " " + p + " " + parent)
       paths_seen.push(m + " " + p)
       (raw.request_k)(m,p,hs,b,k)
-    } else if lifecycle == "f2a" && (p == "/threads" || p == "/sessions") {
+    } else if lifecycle == "f2a" && (p == "/threads?archived=0" || p == "/sessions") {
       (raw.request_k)(m,p,hs,b,k)
     } else {
-      let body = if p == "/threads" || p == "/sessions" || p.starts_with("/chats?shared") { "[]" }
+      let body = if p == "/threads?archived=0" || p == "/sessions" || p.starts_with("/chats?shared") { "[]" }
       else if p.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
       k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))

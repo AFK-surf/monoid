@@ -481,7 +481,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     Ok((card_ts, kept_label, matched_id)) => {
       match (mcp_card, owner) {
         (Some((m,c,ts)),Some(o)) if card_ts != "" => {
-          m.chosen(w,db,o.data,c,viewer,kept_label,tid_i64,ts,matched_id)
+          m.chosen(w,db,o,c,viewer,kept_label,tid_i64,ts,matched_id)
           o.inbox_changed = true
         }
         _ => ()
@@ -491,7 +491,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
           let lang = host_upkeep::config_lang(w, o.data)
           if move_card_chosen(
             o.data, lang, c, viewer, kept_label, tid_i64, ts, matched_id,
-            fn(sess : String, text : String) -> Unit { notify_session(w, db, sess, text) },
+            fn(sess : String, text : String) -> Unit { let _ = tell_agent(db, o, sess, text) },
             fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool) -> Result[Unit, String] {
               match o.moves {
                 Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy)

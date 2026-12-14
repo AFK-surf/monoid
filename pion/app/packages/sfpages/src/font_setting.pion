@@ -684,7 +684,8 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
   // Top search bar (searches both curated + local fonts in one place)
   v.box(fn(sbar) {
     sf::style_node(sbar, fn() { local_search() }, loc="src/sfpages/font_setting.pion@stillfail")
-    sf::input_node(sbar, find_field, placeholder=sf::t("common.search"), small=true) |> ignore
+    // (its placeholder said in the words in use as it is made: a creation snapshot, untracked)
+    sf::input_node(sbar, find_field, placeholder=signals::untracked(fn() { sf::t("common.search") }), small=true) |> ignore
   }, loc="src/sfpages/font_setting.pion@stillfail")
   |> ignore
   let find_q_c = signals::computed(fn(_) { utf16::to_lower(utf16::trim(find_field.text(), chars=" ")) }, same=fn(a, b) { a == b }, loc="src/sfpages/font_setting.pion@stillfail")

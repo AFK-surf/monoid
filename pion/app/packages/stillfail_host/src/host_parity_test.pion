@@ -98,6 +98,10 @@ test "stillfail_host attaches core_linked, UTF-8 local_station bridge, and Apple
     if tp < 0 || tp > 2 {
       panic("expected stillfail_reports_apple.m theme_pref in 0..2, got: " + tp.to_string())
     }
+    let cl = stillfail::host_tell_call("comma_look", "", "", 0, 0)
+    if cl < 0 || cl > 1 {
+      panic("expected stillfail_reports_apple.m comma_look in 0..1, got: " + cl.to_string())
+    }
     // multi-byte UTF-8 straight into NSString: kept whole (`MBUI_LAST_LIST_QUERY` is what it was given), then cleared
     let query = "查询 状态:进行中 🚀 é"
     let set = stillfail::host_tell_call("set_last_list_query", query, "", 0, 0)

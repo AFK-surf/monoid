@@ -143,7 +143,7 @@ export function registerMultiAccountTests({ Loopback, Core, signedIn, signedInTo
       await core.waitFor((m) => m.id === 33 && titlesOf(viewOf(core, 33)).length > 0, "the personal station's chat shown");
       assert.ok(!(await core.call(34, "prefs.set", { workspace: WS_COMPANY })).error, "the company's workspace looked at");
       await core.waitFor((m) => m.id === 32 && titlesOf(viewOf(core, 32)).length > 0, "the company's station's chat shown");
-      await core.stop();
+      await core.close();
       // each account's station read and kept by its own slot, in its own database
       for (const [name, sub, binding] of [["account-u-live.db", "u-live", WS], ["account-u-company.db", "u-company", WS_COMPANY]]) {
         const { DatabaseSync } = await import("node:sqlite");
@@ -215,7 +215,7 @@ export function registerMultiAccountTests({ Loopback, Core, signedIn, signedInTo
       assert.ok(!titlesOf(viewOf(core, 13)).includes("Personal plan") && !titlesOf(viewOf(core, 14)).includes("Company plan"), "each its own");
       core.send({ id: 15, subscribe: { topic: "workspaceMarks" } });
       await core.waitFor((m) => m.id === 15 && Object.keys(viewOf(core, 15)?.workspaces ?? {}).length === 2, "both workspaces marked");
-      await core.stop();
+      await core.close();
       state.step = "the TypeScript core again";
       tsReadsBack(dbFile(dataDir, "account-u-company.db"), "u-company", (a) => {
         assert.equal(a.docs.workspace(WS_COMPANY)?.name, "Company Workspace");

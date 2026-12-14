@@ -17,8 +17,8 @@ import { join } from "node:path";
 import { platform } from "../platform/index.ts";
 import { codexAuthFile, type Env } from "../agents/machine-logins.ts";
 import type { Profile } from "../sessions/config.ts";
-import { accessKind, KIMI_CODE, kimiSignedIn } from "../agents/profiles.ts";
-import { readKimi } from "./kimi.ts";
+import { accessKind, isKimiCode, kimiSignedIn } from "../agents/profiles.ts";
+import { kimiApiBase, readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
@@ -396,9 +396,10 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       return await adapter.quota(profile, { env, lang, ...(data !== undefined ? { data } : {}) });
     }
     if (kind === "opencode-go") return await opencode(urls, String((profile.access as Json)?.key ?? "").trim(), lang);
-    if (kind === "api-provider" && (profile.access as Json)?.provider === KIMI_CODE) {
+    if (kind === "api-provider" && isKimiCode((profile.access as Json)?.provider)) {
+      const provider = String((profile.access as Json)?.provider);
       const key = kimiSignedIn(profile) ? ((await readKimi(profile.home))?.access ?? "") : String((profile.access as Json)?.key ?? "").trim();
-      return await kimiQuota(urls, key, lang);
+      return await kimiQuota(urls, provider, key, lang);
     }
     if (kind === "api-provider") {
       const provider = (profile.access as Json)?.provider;
@@ -539,8 +540,8 @@ function glmCodingWindows(body: unknown): QuotaWindow[] {
 
 /// Kimi Code's allowance: its answer's `usage` (the week) and `limits` (each with its window, 5 hours say), each as a
 /// limit and what is used or left of it.
-async function kimiQuota(urls: Urls, key: string, lang: Lang): Promise<ProfileQuota> {
-  const response = await profileFetch(`${urls.kimiApi ?? KIMI_API}/usages`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+async function kimiQuota(urls: Urls, provider: string, key: string, lang: Lang): Promise<ProfileQuota> {
+  const response = await profileFetch(`${kimiApiBase(provider, urls.kimiApi)}/usages`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!response.ok) return refused("Kimi Code ", response, lang);
   let body: Json;
   try {
@@ -553,8 +554,6 @@ async function kimiQuota(urls: Urls, key: string, lang: Lang): Promise<ProfileQu
   if (isObject(body) && body.usage == null && !(Array.isArray(body.limits) && body.limits.length > 0)) return quota("unsupported", [], tr(lang, "station.quota.kimiNone"));
   return okOrUnavailable(kimiWindows(body), tr(lang, "station.quota.kimiNoWindows"));
 }
-
-const KIMI_API = "https://api.kimi.com/coding/v1";
 
 /// The windows of a Kimi Code usage answer.
 export function kimiWindows(body: Json): QuotaWindow[] {

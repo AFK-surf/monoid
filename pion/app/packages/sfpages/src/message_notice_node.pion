@@ -259,9 +259,9 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         Some(sw) if sw.action != "" => Software
         _ =>
         if notice_after(now) is Some(action) {
-          let layout = if action.switch_account {
+          let layout = if action.second_call != "" {
             let short = if now.notice_short != "" { now.notice_short } else { now.notice_words }
-            sf::notice_end_layout(v, width(), short, now.notice_count, action.label, sf::t("common.switchAccount"))
+            sf::notice_end_layout(v, width(), short, now.notice_count, action.label, action.second_label)
           } else {
             sf::NoticeEndLayout::Inline
           }
@@ -309,29 +309,30 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           }
           Act(action, thread, seq, layout) => {
             let session = action.session
+            let has_second = action.second_call != ""
             let key = "notice/" + here.station + "/" + session
-            let calls = if action.switch_account { ["session.retry", "session.reassign"] } else { [action.call] }
+            let calls = if has_second { [action.call, action.second_call] } else { [action.call] }
             let busy = fn() {
-              src.read_only || (here.view)().offline || here_moving(here) || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)])
+              src.read_only || (here.view)().offline || here_moving(here) || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", here.station), ("key", action.second_session)]))
             }
-            let button = fn(label : String, call : String, dot : Bool) {
-              sf::notice_end_action_node(e, fn() { label }, failed, busy, strut=strut, dot=dot, wrap=layout == .Stacked, feedback=action.switch_account, fn() {
+            let button = fn(label : String, call : String, sess : String, dot : Bool) {
+              sf::notice_end_action_node(e, fn() { label }, failed, busy, strut=strut, dot=dot, wrap=layout == .Stacked, feedback=has_second, fn() {
                 // A press begun before a fold or a change of offer cannot act on the next turn.
                 if signals::untracked(end) == which && !here_moving_refused(here) && !signals::untracked(busy) {
-                  sfbase::act(src, label, key, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
+                  sfbase::act(src, label, key, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(sess)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
                 }
               }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
             }
-            if action.switch_account {
+            if has_second {
               if layout == .Stacked {
                 e.lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
               } else {
                 e.row(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
               }
             }
-            button(action.label, action.call, layout == .Inline)
-            if action.switch_account {
-              button(sf::t("common.switchAccount"), "session.reassign", layout != .Stacked)
+            button(action.label, action.call, action.session, layout == .Inline)
+            if has_second {
+              button(action.second_label, action.second_call, action.second_session, layout != .Stacked)
             }
           }
           ProfileAction =>

@@ -1532,6 +1532,8 @@ export interface StationContext {
 	 * nothing of it); off (the default, and absent on an older station), it is never taken to be over (`context.setAfresh`).
 	 */
 	agyColdAfterHour?: boolean;
+	/** Automatically start afresh (clear context with readBack) on the next idle turn once compactions reach this count; 0 or absent disables it (context.setAfresh). */
+	afreshAfterCompactions?: number;
 }
 
 /** What a station sends still.fail to find its problems by (`Overview.diagnostics`). */
@@ -2348,8 +2350,6 @@ export interface PrefsView {
 	 * of it is used; or (none) how much is idle.
 	 */
 	cpuDial?: string;
-	/** Live rate overlay layout on this device (`<mini|compact|expanded>,<tl|tr|bl|br>`); none defaults to `mini,br`. */
-	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
 	/**

@@ -101,7 +101,7 @@ fn sign_in_files(p : base_codec::Json) -> Array[String] {
     }
   }
   if kind == "opencode-go" && jtrue(access,"login") { out.push("opencode-console.json") }
-  if kind == "api-provider" && jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { out.push("kimi-code.json"); out.push("kimi-code.token") }
+  if kind == "api-provider" && (jstr(access,"provider") == "kimi-code" || jstr(access,"provider") == "kimi-code-global") && jtrue(access,"login") { out.push("kimi-code.json"); out.push("kimi-code.token") }
   out
 }
 

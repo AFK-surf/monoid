@@ -292,6 +292,7 @@ jobs:
       - name: Build and publish native archive
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PARTS: ${{ matrix.parts }}
         run: |
           read -ra parts <<< "$PARTS"
@@ -334,6 +335,7 @@ jobs:
       - name: Build and publish Pion reader/station/harness archives
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PARTS: ${{ matrix.parts }}
         run: |
           read -ra parts <<< "$PARTS"
@@ -380,6 +382,7 @@ jobs:
       - name: Build and publish Apple native parts
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_list }}
@@ -422,6 +425,7 @@ jobs:
       - name: Build and publish Mac reader
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_reader_list }}
@@ -510,6 +514,7 @@ jobs:
       - name: Build and publish Mac Pion station (station-pion)
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_station_pion_list }}

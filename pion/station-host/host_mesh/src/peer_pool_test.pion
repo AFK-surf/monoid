@@ -128,7 +128,7 @@ test "zz2: idle inbound connection whose accept expired is closed or still accep
   h.front.alpns.set(900L, hex_of("stillfail/station/2"))
   p.accepted(900L, 1000L, PP_SECS)
   debug_assert(h.front.takers.contains(900L), "setup")
-  let serial = h.front.takers.get(900L).unwrap_or([])[0]
+  let serial = pp_takers(h.front, 900L)[0]
   debug_assert(p.net.active.contains(serial), "setup")
   p.active_tick(1000L + ANSWER_MS + 1L)
   let accepting = p.net.active.contains(serial)
@@ -245,9 +245,9 @@ test "zz10: inbound streams of one connection are bounded" {
   h.front.alpns.set(900L, hex_of("stillfail/station/2"))
   p.accepted(900L, 1000L, PP_SECS)
   for i in 0..<60 {
-    let t = h.front.takers.get(900L).unwrap_or([])
+    let t = pp_takers(h.front, 900L)
     if t.length() == 0 { break }
-    h.front.takers.set(900L, [])
+    h.front.takers.set(900L, station_common::FifoQueue::new())
     let _ = p.peer_completed(zz_done(t[0], "", "{\"id\":" + (2000 + i).to_string() + "}"), 1000L, PP_SECS)
   }
   let n = p.net.load_for(PP_PEER, false).same_peer
@@ -257,8 +257,8 @@ test "zz10: inbound streams of one connection are bounded" {
 test "zz11: a file still coming in is not cut as the connection's next accept expires" {
   let h = pp_make("zz11"); let p = h.plane
   zz_inbound(h, 900L)
-  let t = h.front.takers.get(900L).unwrap_or([])
-  h.front.takers.set(900L, [])
+  let t = pp_takers(h.front, 900L)
+  h.front.takers.set(900L, station_common::FifoQueue::new())
   zz_sock(h.front, 900L, 2000L)
   let _ = p.peer_completed(zz_done(t[0], "", "{\"id\":2000}"), 1000L, PP_SECS)
   let mut up : Option[Exchange] = None
@@ -391,8 +391,8 @@ test "zz19: the plane's own dispatcher takes the probe's answer: a dead connecti
 test "zz20: a stream that comes as its accept's deadline has just passed is served (the tick not yet run)" {
   let h = pp_make("zz20"); let p = h.plane
   zz_inbound(h, 900L)
-  let t = h.front.takers.get(900L).unwrap_or([])
-  h.front.takers.set(900L, [])
+  let t = pp_takers(h.front, 900L)
+  h.front.takers.set(900L, station_common::FifoQueue::new())
   zz_sock(h.front, 900L, 2000L)
   let _ = p.dispatch_endpoint_done(zz_done(t[0], "", "{\"id\":2000}"), 1000L + IDLE_MS + 76L, PP_SECS)
   let mut served = false
@@ -533,20 +533,20 @@ test "P1-2: inbound streams past MAX_EXCHANGES_PER_PEER keep acceptBi armed and 
   debug_assert(p.net.load_for(PP_PEER, false).same_peer == 0, "idle pooled inbound AcceptStream listeners must not count as active RPCs")
   // Fill all MAX_EXCHANGES_PER_PEER (8) real inbound RPC slots: all 8 MUST be admitted (0 busy replies).
   for i in 0..<MAX_EXCHANGES_PER_PEER {
-    let t = h.front.takers.get(900L).unwrap_or([])
+    let t = pp_takers(h.front, 900L)
     debug_assert(t.length() == 1, "acceptBi armed before cap")
-    h.front.takers.set(900L, [])
+    h.front.takers.set(900L, station_common::FifoQueue::new())
     let _ = p.dispatch_endpoint_done(zz_done(t[0], "", "{\"id\":" + (3000 + i).to_string() + "}"), 1000L, PP_SECS)
     debug_assert(p.net.pool.busy_replies.length() == 0, "first 8 real concurrent RPCs must all be admitted, got busy at i=" + i.to_string())
   }
   debug_assert(p.net.load_for(PP_PEER, false).same_peer == MAX_EXCHANGES_PER_PEER, "all 8 real inbound RPCs counted")
   // acceptBi MUST stay armed even at capacity, and the 9th concurrent RPC is the first rejected with busy!
-  let t_over = h.front.takers.get(900L).unwrap_or([])
+  let t_over = pp_takers(h.front, 900L)
   debug_assert(t_over.length() == 1, "acceptBi must never pause at capacity")
-  h.front.takers.set(900L, [])
+  h.front.takers.set(900L, station_common::FifoQueue::new())
   let _ = p.dispatch_endpoint_done(zz_done(t_over[0], "", "{\"id\":3999}"), 1005L, PP_SECS)
   debug_assert(p.net.pool.busy_replies.length() == 1, "9th excess stream immediately queued structured busy reply")
-  debug_assert(h.front.takers.get(900L).unwrap_or([]).length() == 1, "acceptBi stays armed after rejecting excess stream")
+  debug_assert(pp_takers(h.front, 900L).length() == 1, "acceptBi stays armed after rejecting excess stream")
   debug_assert(p.net.load_for(PP_PEER, false).same_peer == MAX_EXCHANGES_PER_PEER, "excess stream does not consume normal inbound slot")
   // Completing the busy write issues finish tracked in busy_finishes so front_response_ended drains/closes the sock.
   let mut busy_cid = 0L
@@ -949,4 +949,9 @@ test "zz12d: pooled duplex-body Read clean 0-byte EOF before STOPPING resolves w
     }
     _ => panic("expected STOPPING reply after duplex EOF")
   }
+}
+
+// The `acceptBi`s waiting on `conn`, oldest first.
+fn pp_takers(f : FrontLink, conn : Int64) -> Array[Int64] {
+  match f.takers.get(conn) { Some(t) => t.to_array(); None => [] }
 }

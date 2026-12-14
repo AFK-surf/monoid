@@ -895,7 +895,7 @@ fn ClientCore::vault_turn_k(self : ClientCore, slot : String, run : (() -> Unit)
     }
     None => ()
   }
-  self.vault.turns.set(slot, [])
+  self.vault.turns.set(slot, TurnQueue::new())
   self.vault_turn_run(slot, run)
 }
 
@@ -908,19 +908,9 @@ fn ClientCore::vault_turn_run(self : ClientCore, slot : String, run : (() -> Uni
     ended[0] = true
     match self.vault.turns.get(slot) {
       Some(q) =>
-      if q.length() == 0 {
-        self.vault.turns.remove(slot)
-      } else {
-        let next = q[0].0
-        let rest : Array[((() -> Unit) -> Unit, () -> Unit)] = []
-        for i in 1..<q.length() {
-          rest.push(q[i])
-        }
-        q.clear()
-        for r in rest {
-          q.push(r)
-        }
-        self.vault_turn_run(slot, next)
+      match q.pop() {
+        Some(next) => self.vault_turn_run(slot, next.0)
+        None => self.vault.turns.remove(slot)
       }
       None => ()
     }
@@ -933,11 +923,7 @@ fn ClientCore::vault_turns_let_go(self : ClientCore) -> Unit {
   let waiting : Array[() -> Unit] = []
   for slot in self.vault.turns.keys() {
     match self.vault.turns.get(slot) {
-      Some(q) => {
-        for w in q {
-          waiting.push(w.1)
-        }
-      }
+      Some(q) => q.each(fn(w) { waiting.push(w.1) })
       None => ()
     }
   }

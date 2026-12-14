@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { Env } from "../agents/machine-logins.ts";
 import { linkCodexAuthSoon, parseClaudeCredentials } from "../agents/machine-logins.ts";
 import { fileCredentialsSoon, takeBack } from "../agents/no-keychain.ts";
-import { type AccessKind, OPENCODE, profileRuntimes, type Runtime, vertexAccount, type Via } from "../agents/profiles.ts";
+import { type AccessKind, isKimiCode, OPENCODE, profileRuntimes, type Runtime, vertexAccount, type Via } from "../agents/profiles.ts";
 import { type Endpoints, endpoints, find, type Source } from "../agents/providers.ts";
 import type { Capability } from "../sessions/decision.ts";
 import { claudeUserAgent, type QuotaReset } from "./claude-reset.ts";
@@ -772,7 +772,12 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   }
   // Command Code lists its models to anyone, a key wrong or none: its chat completions refuse a key first (401) and an
   // empty body after (400, nothing billed), so a key is tried there before the list is read (checked 2026-11-24).
-  const listAt = source.id === "command-code" ? (urls.commandCode ?? base) : base;
+  const listAt =
+    source.id === "command-code"
+      ? (urls.commandCode ?? base)
+      : isKimiCode(source.id) && urls.kimiApi
+        ? urls.kimiApi.replace(/\/+$/, "")
+        : base;
   if (source.id === "command-code") {
     const probe = await profileFetch(`${listAt}/chat/completions`, {
       method: "POST",

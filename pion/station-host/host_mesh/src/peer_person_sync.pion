@@ -133,8 +133,9 @@ fn rig_vouched_in_ws(store : station_cloud::CloudStore, ws : String, peer : Stri
       Some(rs) => {
         for r in rs {
           if r.id == peer {
-            let adds = make_mesh_rig_adds(store, secs)
-            return adds.holds(ws, r.id, r.owner)
+            let (ls, word) = match rig_lock_of(store, ws, secs) { Some(l) => l; None => return false }
+            let raw = match read_persisted_rig_adds_for_ws(store, ws) { Ok(m) => m.get(r.id); Err(_) => None }
+            return rig_holds_cached(store, ws, r.id, r.owner, ls, word, secs, raw)
           }
         }
       }
@@ -156,9 +157,10 @@ fn vouched_rigs_in_ws(store : station_cloud::CloudStore, ws : String, ws_opt : O
     if m.rig.is_some() { return out }
     match m.rigs {
       Some(rs) if rs.length() > 0 => {
-        let adds = make_mesh_rig_adds(store, secs)
+        let (ls, word) = match rig_lock_of(store, ws, secs) { Some(l) => l; None => return out }
+        let kept = match read_persisted_rig_adds_for_ws(store, ws) { Ok(m) => m; Err(_) => Map::new() }
         for r in rs {
-          if r.id != "" && r.id != self_id && adds.holds(ws, r.id, r.owner) {
+          if r.id != "" && r.id != self_id && rig_holds_cached(store, ws, r.id, r.owner, ls, word, secs, kept.get(r.id)) {
             out.push(r.id)
           }
         }
@@ -611,6 +613,9 @@ fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let mut capped = false
   for t in targets {
     let (ws, roster) = t
+    // (a workspace this station is a rig of: it asks none of its stations, station/src/rig/AGENTS.md; they bring it
+    // the logs)
+    if store.rig_in(ws).is_some() { continue }
     // (a workspace whose chain did not move, safe mode on or not: its people's logs are the control plane's to keep
     // level, `person_cloud_level`, and where its chain is pinned its bodies too, `lock_cloud_level`; no station of it
     // is asked a person's log or a body there)

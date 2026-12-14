@@ -263,6 +263,37 @@ pub fn cards_ready(db : sql_db::Db, thread : base_codec::Json) -> Result[Bool, S
   }
 }
 
+/// `cards_ready` of each of `threads` at once: those whose card posts are not made yet, in their order.
+pub fn cards_unready(db : sql_db::Db, threads : Array[base_codec::Json]) -> Result[Array[base_codec::Json], StepError] {
+  if threads.length() == 0 {
+    return Ok([])
+  }
+  match card_check(db) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let rows = match db.all(
+    "SELECT s.thread AS thread, s.phase AS phase FROM json_each(?1) j CROSS JOIN card_post_scopes s ON s.thread = j.value",
+    [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(threads)))],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(StepError::Sql(e))
+  }
+  let ready : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    if card_phase(Some(rows[i])) == 2 {
+      ready.set(sql_db::stringify_json(sql_db::row_val(rows[i], "thread")), true)
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<threads.length() {
+    if !ready.contains(sql_db::stringify_json(threads[i])) {
+      out.push(threads[i])
+    }
+  }
+  Ok(out)
+}
+
 pub fn run_card_posts(db_path : String) -> Int {
   builder_loop(db_path, "card post", card_posts_dispatch)
 }

@@ -253,7 +253,7 @@ fn wide_bar_large(calls : Array[Made]) -> Array[(String, () -> ui::Tester)] {
     wide_bar_tip(t, sf::t("web-main.jobs.services"))
     t
   }), ("TIP-SCREEN", fn() {
-    let t = wide_bar_at(calls, mode="chat-station-screen")
+    let t = wide_bar_at(calls, mode="chat-station-screens")
     wide_bar_tip(t, sf::t("web-pages.chat.screen"))
     t
   }), ("TIP-INFO", fn() {
@@ -514,7 +514,7 @@ test "大屏, 中屏: a button of the bar says its keys in its tip after its wor
       ("web-pages.chat.openPanel", "chat.history"),
     ]
     for tip in tips {
-      let t = wide_bar_at(calls, w=win.1, mode=if tip.1 == "chat.screen" { "chat-station-screen" } else { "chat" }, over=wide_bar_both(wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), wide_bar_jobs("fail")))
+      let t = wide_bar_at(calls, w=win.1, mode=if tip.1 == "chat.screen" { "chat-station-screens" } else { "chat" }, over=wide_bar_both(wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), wide_bar_jobs("fail")))
       let label = sf::t(tip.0)
       let keys = sf::shortcut_keys(tip.1)
       if !(keys != "") { panic("assertion failed at chat_bar_wide_wbtest.mbt:594: \{win.0}: \{tip.1} has keys") }
@@ -922,15 +922,13 @@ fn wide_bar_way(t : ui::Tester, label : String, change : () -> Unit, ms : Double
 test "大屏, 中屏: a button of the bar coming or going settles at once outside a transition (and as an answer), and moves those beside it along the row inside a transition" {
   for win in wide_bar_windows {
     let calls : Array[Made] = []
-    let screen_on = signals::signal(false)
-    let screen = wide_bar_chat_field("screens", fn(_) {
-      codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("d1")), ("kind", codec::Json::String("display")), ("name", codec::Json::String("Display")), ("live", codec::Json::True), ("driven", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))])
-    })
+    let panel_on = signals::signal(false)
+    let no_agents = wide_bar_chat_field("agents", fn(_) { codec::Json::Array([]) })
     let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), fn(n, tp) {
-      if screen_on.get() {
-        screen(n, tp)
-      } else {
+      if panel_on.get() {
         tp
+      } else {
+        no_agents(n, tp)
       }
     }))
     let archive = sf::t("web-pages.chat.archive")
@@ -938,25 +936,25 @@ test "大屏, 中屏: a button of the bar coming or going settles at once outsid
       Some(r) => r.0
       Option::None => { panic("abort: fail at chat_bar_wide_wbtest.mbt:984: \{win.0}: no 归档") }
     }
-    // background screens change (outside a transition): settles at once, never sliding unprompted
-    let (plain_in, _) = wide_bar_way(t, archive, fn() { screen_on.set(true) }, ui::move_most_ms)
+    // background panel-open button change (outside a transition): settles at once, never sliding unprompted
+    let (plain_in, _) = wide_bar_way(t, archive, fn() { panel_on.set(true) }, ui::move_most_ms)
     let x1 = plain_in[plain_in.length() - 1]
-    if !(x0 - x1 >= 20.0) { panic("assertion failed at chat_bar_wide_wbtest.mbt:989: \{win.0}: 归档 made room for the remote screen button: \{dmath::format_double_shortest(x0)} → \{dmath::format_double_shortest(x1)}") }
+    if !(x0 - x1 >= 20.0) { panic("assertion failed at chat_bar_wide_wbtest.mbt:989: \{win.0}: 归档 made room for the panel-open button: \{dmath::format_double_shortest(x0)} → \{dmath::format_double_shortest(x1)}") }
     if !(plain_in.length() >= 2) { panic("assertion failed at chat_bar_wide_wbtest.mbt:990: " + win.0) }
     if !(plain_in[1] == x1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:991: \{win.0}: outside a transition, button settles at once: \{repr_array(collections::arr_map(plain_in, fn(x) { dmath::format_double_shortest(x) }))}") }
-    let (plain_out, _) = wide_bar_way(t, archive, fn() { screen_on.set(false) }, ui::move_most_ms)
+    let (plain_out, _) = wide_bar_way(t, archive, fn() { panel_on.set(false) }, ui::move_most_ms)
     if !(plain_out.length() >= 2) { panic("assertion failed at chat_bar_wide_wbtest.mbt:993: " + win.0) }
     if !(plain_out[1] == x0) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:994: \{win.0}: outside a transition, leaving button settles at once: \{repr_array(collections::arr_map(plain_out, fn(x) { dmath::format_double_shortest(x) }))}") }
     // inside an explicit transition: moves those beside it along the row, never 8 in a frame
-    let (came, came_steps) = wide_bar_way(t, archive, fn() { view::transition(fn() { screen_on.set(true) }) }, ui::move_most_ms)
+    let (came, came_steps) = wide_bar_way(t, archive, fn() { view::transition(fn() { panel_on.set(true) }) }, ui::move_most_ms)
     if !(came[came.length() - 1] == x1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:997: " + win.0) }
     if !(came.length() > 3) { panic("assertion failed at chat_bar_wide_wbtest.mbt:998: \{win.0}: drawn on its way: \{repr_array(collections::arr_map(came, fn(x) { dmath::format_double_shortest(x) }))}") }
     if !(came_steps == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:999: \{win.0}: its way in: \{repr_array(collections::arr_map(came, fn(x) { dmath::format_double_shortest(x) }))}") }
-    let (went, went_steps) = wide_bar_way(t, archive, fn() { view::transition(fn() { screen_on.set(false) }) }, ui::move_most_ms)
+    let (went, went_steps) = wide_bar_way(t, archive, fn() { view::transition(fn() { panel_on.set(false) }) }, ui::move_most_ms)
     if !(went[went.length() - 1] == x0) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1001: " + win.0) }
     if !(went_steps == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1002: \{win.0}: its way out: \{repr_array(collections::arr_map(went, fn(x) { dmath::format_double_shortest(x) }))}") }
     // told as an answer (the topic's first value): at once, no way
-    let (told, _) = wide_bar_way(t, archive, fn() { view::answering(fn() { screen_on.set(true) }) }, ui::move_most_ms)
+    let (told, _) = wide_bar_way(t, archive, fn() { view::answering(fn() { panel_on.set(true) }) }, ui::move_most_ms)
     if !(told.length() >= 2) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1005: " + win.0) }
     if !(told[1] == x1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1006: \{win.0}: an answer's button in its place at once: \{repr_array(collections::arr_map(told, fn(x) { dmath::format_double_shortest(x) }))}") }
   }

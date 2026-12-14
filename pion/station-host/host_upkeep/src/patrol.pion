@@ -9,6 +9,7 @@ import "sql_db"
 import "station_common"
 import "station_jobs"
 import "station_ops"
+import "station_store"
 import "station_sys"
 
 /// A whole station's sessions, as the patrol asks them for a room or an idle session's lease.
@@ -638,6 +639,14 @@ fn rotate_log(path : String, cap : Int64) -> Result[Unit, String] {
   }
 }
 
+fn prune_expired_jobs_patrol_step(db : sql_db::Db, now : Int64) -> Result[Int, String] {
+  let ttl_ms = station_store::resolve_jobs_ttl_ms(station_sys::env_get(station_store::JOBS_TTL_ENV))
+  match station_store::prune_expired_jobs_step(db, now, ttl_ms=ttl_ms) {
+    Ok(n) => Ok(n)
+    Err(e) => Err(e.message)
+  }
+}
+
 // storage.ts `#round`, in its order. A step that fails is said and the next goes on (`#step`).
 fn upkeep_round(
   w : World,
@@ -662,6 +671,10 @@ fn upkeep_round(
       Ok(())
     }),
     ("jobs", fn() -> Result[Unit, String] { (p.jobs)(); Ok(()) }),
+    ("expired jobs", fn() -> Result[Unit, String] {
+      let _ = prune_expired_jobs_patrol_step(db, now)?
+      Ok(())
+    }),
     ("remote", fn() -> Result[Unit, String] {
       let total = match (world.disk)() {
         Some((_, tt)) if tt > 0L => Some(tt)

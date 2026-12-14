@@ -105,7 +105,9 @@ test "the chat's things: a video tile skips a truncated ThumbHash while waiting 
   let short = "y/cBBIAwV3yaZ4eWZ3Ofdviq"
   if previews("tile.mp4", short) != 0 { panic("truncated video preview drawn") }
   if previews("tile.mp4", short + "SQ==") != 1 { panic("complete video preview missing") }
-  if previews("tile.png", short) != 1 { panic("picture fallback changed") }
+  // (a picture's the same: the reference decode takes no hash short of its header's size; the picture itself as ever)
+  if previews("tile.png", short) != 0 { panic("truncated picture preview drawn") }
+  if previews("tile.png", short + "SQ==") != 1 { panic("complete picture preview missing") }
 }
 
 ///|

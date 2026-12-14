@@ -538,6 +538,7 @@ jobs:
         name: Build native parts
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           read -ra parts <<< "$PARTS"
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -684,6 +685,7 @@ jobs:
         name: Build reader programs
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           read -ra parts <<< "$PARTS"
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -834,6 +836,7 @@ jobs:
       - name: Get or build the Apple native parts
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_list }}
@@ -909,6 +912,7 @@ jobs:
       - name: Get or build the Mac's reader
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_reader_list }}
@@ -1054,6 +1058,7 @@ jobs:
       - name: Get or build the Mac's Pion station (station-pion)
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_station_pion_list }}
@@ -1104,6 +1109,7 @@ jobs:
       - name: Build the rest of main's Apple parts (into macos-ci's cache)
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           MISSING_MAC_MAIN: ${{ needs.plan.outputs.missing_mac_main_list }}
         run: node scripts/native.ts ensure $MISSING_MAC_MAIN
 
@@ -2548,10 +2554,10 @@ jobs:
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |
           left=$(( ${JOB_END:-0} - $(date +%s) ))
-          if [ "$left" -ge 75 ]; then
+          if [ "$left" -ge 35 ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 75s needed)"
+            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 35s needed)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
       - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.cas-save-budget.outputs.ok == 'true'

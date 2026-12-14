@@ -341,6 +341,26 @@ export function darwinStripEnv(t: Target, env: NodeJS.ProcessEnv = process.env):
   };
 }
 
+/// The Pion builders' git credentials: pion.lock pins private GitHub checkouts (darkskygit/precomp2), which a cold
+/// cache on a hosted runner fetches anonymously and GitHub refuses with HTTP 403. With `PION_TOKEN` set, add an
+/// `http.https://github.com/.extraheader` through `GIT_CONFIG_*` (after any already set, never twice); without it,
+/// the environment as it was. Given only to the Pion builders, never to Cargo's.
+export const PION_GIT_EXTRAHEADER_KEY = "http.https://github.com/.extraheader";
+
+export function pionGitAuthEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const token = env.PION_TOKEN?.trim();
+  if (!token) return env;
+  const raw = env.GIT_CONFIG_COUNT?.trim() ?? "";
+  const count = /^\d+$/.test(raw) ? Number(raw) : 0;
+  for (let k = 0; k < count; k++) if (env[`GIT_CONFIG_KEY_${k}`] === PION_GIT_EXTRAHEADER_KEY) return env;
+  return {
+    ...env,
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: PION_GIT_EXTRAHEADER_KEY,
+    [`GIT_CONFIG_VALUE_${count}`]: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+  };
+}
+
 /// Verify Mach-O 64-bit `__LINKEDIT` symbol/string table alignment (specifically `LC_SYMTAB.stroff % 8 === 0`,
 /// enforced strictly by macOS 27 dyld for SDK >= 27 binaries and broken by Rust < 1.98's `strip = true`).
 /// Ignores non-Mach-O files (archives, text, scripts). Handles both thin 64-bit and Fat/Universal Mach-O files.
@@ -731,7 +751,7 @@ const PARTS: Record<string, Part> = {
       const shell = ensure(t === "darwin-arm64" ? "shell-apple" : "shell-station", t);
       const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
-      run("bash", [join(ROOT, "pion/station/scripts/build.sh"), t, join(out, exe("stillfail-pion")(t))], { env });
+      run("bash", [join(ROOT, "pion/station/scripts/build.sh"), t, join(out, exe("stillfail-pion")(t))], { env: pionGitAuthEnv(env) });
     },
   },
   // The station in Pion, `stillfail-station-pion`: the station host (pion/station-host/scripts/build.sh, its pion.lock's
@@ -758,7 +778,7 @@ const PARTS: Record<string, Part> = {
       const shell = ensure(t === "darwin-arm64" ? "shell-apple-station" : "shell-station", t);
       const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN"]) delete env[k];
-      run("bash", [join(ROOT, "pion/station-host/scripts/build.sh"), t, join(out, exe("stillfail-station-pion")(t))], { env });
+      run("bash", [join(ROOT, "pion/station-host/scripts/build.sh"), t, join(out, exe("stillfail-station-pion")(t))], { env: pionGitAuthEnv(env) });
     },
   },
   // `stillfail-cli` (pion/cli), the station's one small native command: each job's `stillfail-job` on every platform
@@ -791,7 +811,7 @@ const PARTS: Record<string, Part> = {
       }
       const env: NodeJS.ProcessEnv = { ...process.env, PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN", "CLI_HOST_CC"]) delete env[k];
-      run("bash", [join(ROOT, "pion/cli/scripts/build.sh"), t, join(out, exe("stillfail-cli")(t))], { env });
+      run("bash", [join(ROOT, "pion/cli/scripts/build.sh"), t, join(out, exe("stillfail-cli")(t))], { env: pionGitAuthEnv(env) });
     },
   },
   // The core tests' stand-in station in Pion (pion/station-test-harness/packages/station_core_harness, `--builder
@@ -814,7 +834,7 @@ const PARTS: Record<string, Part> = {
       const shell = ensure(t === "darwin-arm64" ? "shell-apple-station" : "shell-station", t);
       const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
-      run("bash", [join(ROOT, "pion/station-test-harness/build.sh"), "--core", t, join(out, exe("stillfail-pion-harness")(t))], { env });
+      run("bash", [join(ROOT, "pion/station-test-harness/build.sh"), "--core", t, join(out, exe("stillfail-pion-harness")(t))], { env: pionGitAuthEnv(env) });
     },
   },
   // The shell (client/shell) as a static library for the stations that are not Macs, the reader's (above): built on a
@@ -1829,10 +1849,13 @@ function run(cmd: string, args: string[], options: SpawnSyncOptions = {}) {
   if (done.error) throw done.error;
   if (done.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: exit ${done.status ?? done.signal}`);
 }
-function rustEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+// Cargo and every build.rs it runs get the environment without PION_TOKEN: the Pion builders' credential
+// (pionGitAuthEnv) is theirs alone, even where one `ensure` builds Rust and Pion parts side by side.
+export function rustEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const home = homedir();
+  const { PION_TOKEN: _pionToken, ...baseEnv } = process.env;
   return {
-    ...process.env,
+    ...baseEnv,
     PATH: [join(home, ".cargo/bin"), "/opt/homebrew/bin", process.env.PATH].join(delimiter),
     RUSTUP_TOOLCHAIN: TOOLCHAIN,
     CARGO_INCREMENTAL: "0",

@@ -184,13 +184,19 @@ scope.onmessage = (event) => {
 };
 
 /**
- * A page's message as the core takes it: itself, or (`{withBytes, bytes}`: still.fail's app, src/mbui/core.ts) one
- * with bytes beside it.
+ * A page's message as the core takes it: itself, or (`{withBytes, bytes?, pickedFiles?}`: still.fail's app,
+ * src/mbui/core.ts) one with raw bytes and/or host-held Blobs beside it.
  */
-function unwrap(data: unknown): [unknown, Uint8Array | undefined] {
-  const d = data as { withBytes?: unknown; bytes?: unknown } | null;
-  if (typeof d === "object" && d !== null && "withBytes" in d && d.bytes instanceof Uint8Array) return [d.withBytes, d.bytes];
-  return [data, undefined];
+function unwrap(data: unknown): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined] {
+  const d = data as { withBytes?: unknown; bytes?: unknown; pickedFiles?: unknown } | null;
+  if (typeof d === "object" && d !== null && "withBytes" in d && (d.bytes instanceof Uint8Array || Array.isArray(d.pickedFiles))) {
+    return [
+      d.withBytes,
+      d.bytes instanceof Uint8Array ? d.bytes : undefined,
+      Array.isArray(d.pickedFiles) ? (d.pickedFiles as ReadonlyArray<readonly [number, Blob]>) : undefined,
+    ];
+  }
+  return [data, undefined, undefined];
 }
 
 /** A message of this page to the core running here. */

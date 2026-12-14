@@ -90,8 +90,8 @@ fn md_read_by(text : String, by : Int) -> Unit {
   if n > 0 {
     md_readers.set(text, n)
     // (the first: what the core read of it already, held from now)
-    if !collections::ordered_map_contains_mapkey(md_held, text) && collections::ordered_map_contains_mapkey(core_parsed, text) && collections::ordered_map_get_mapkey(parsed, text) is Some(b) {
-      md_held.set(text, b)
+    if !collections::ordered_map_contains_mapkey(md_held, text) && collections::ordered_map_get_mapkey(parsed, text) is Some(e) && e.from_core {
+      md_held.set(text, e.blocks)
     }
   } else {
     md_readers.remove(text)
@@ -108,7 +108,7 @@ fn md_read_by(text : String, by : Int) -> Unit {
 /// old view's markdown too), where those reading it hold its answer, or there is no core. At a cause (a reader made or told another text), never as it is read.
 fn md_ask(text : String) -> Unit {
   // (none either where its readers hold its answer, pushed out of what was read lately or not: md_held)
-  if text == "" || collections::ordered_map_contains_mapkey(core_parsed, text) || collections::ordered_map_contains_mapkey(markdown_asked, text) || collections::ordered_map_contains_mapkey(md_held, text) {
+  if text == "" || md_from_core(text) || collections::ordered_map_contains_mapkey(markdown_asked, text) || collections::ordered_map_contains_mapkey(md_held, text) {
     return
   }
   match markdown_read.v {

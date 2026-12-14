@@ -843,10 +843,12 @@ pub fn chat_find_opened(db : sql::Sql, key : String, opened : Array[(String, Str
   let ks : Array[base_codec::Json] = []
   for o in opened { ks.push(base_codec::json_arr([base_codec::json_str(o.0), base_codec::json_str(o.1)])) }
   match db.all(
-    "SELECT " + CHAT_FOUND_COLUMNS + " FROM chat_find AS f WHERE f.key = ?1 AND (f.station, f.id) IN (" +
-    "SELECT o.value ->> 0, o.value ->> 1 FROM json_each(?2) AS o " +
+    // (the keys first, each row then sought by its primary key: never a walk of every row under `key`)
+    "SELECT " + CHAT_FOUND_COLUMNS + " FROM (" +
+    "SELECT o.value ->> 0 AS st, o.value ->> 1 AS id FROM json_each(?2) AS o " +
     "UNION SELECT c.station, c.id FROM json_each(?2) AS o CROSS JOIN chat AS c ON c.station = o.value ->> 0 AND c.session = o.value ->> 1 AND c.archived = 0 " +
-    "UNION SELECT a.station, a.id FROM json_each(?2) AS o CROSS JOIN chat_agent AS a ON a.station = o.value ->> 0 AND a.session = o.value ->> 1 AND a.archived = 0)",
+    "UNION SELECT a.station, a.id FROM json_each(?2) AS o CROSS JOIN chat_agent AS a ON a.station = o.value ->> 0 AND a.session = o.value ->> 1 AND a.archived = 0) AS k " +
+    "CROSS JOIN chat_find AS f ON f.station = k.st AND f.id = k.id WHERE f.key = ?1",
     params=[base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ks)))],
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

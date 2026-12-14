@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "core"
 import "dmath"
-import "halt"
 import "sfbase"
 import "sfapp"
 import "sffixture"
@@ -529,7 +528,7 @@ fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen 
   signals::on_fanout.v = Option::None
   let places = by_place.to_array()
   collections::arr_sort_by(places, fn(a, b) { collections::int_compare(b.1, a.1) })
-  halt::println("SCROLLSCALE-WOKE \{screen} \{w.scale.name} " + collections::arr_map(collections::array_slice_clamp(places, 0, 8), fn(p) { "\{p.0}=\{p.1}" }).join(" "))
+  ui::log("SCROLLSCALE-WOKE \{screen} \{w.scale.name} " + collections::arr_map(collections::array_slice_clamp(places, 0, 8), fn(p) { "\{p.0}=\{p.1}" }).join(" "))
   let frames = t.tree_frames()
   let mut bindings = 0
   let mut bindings_most = 0
@@ -594,7 +593,7 @@ test "scroll scale: a second's scroll on Home, a chat, 账号, 设置 and 关于
   let all : Array[ScrollCost] = []
   for s in scroll_scales() {
     for c in scroll_costs(s) {
-      halt::println(scroll_cost_line(c))
+      ui::log(scroll_cost_line(c))
       all.push(c)
     }
   }

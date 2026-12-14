@@ -2858,6 +2858,8 @@ let station_places_asked : collections::OrderedMap[String, Bool] = collections::
 
 // origin: files_model.mbt:399:1:50:50
 let refreshing_now : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+// monoid-process-global: pure read-only snapshot index cache keyed by physical_equal(doing JSON), cleared by files_reset
+let doing_busy_cache : Array[DoingBusyCache] = []
 
 // origin: files_page_node.mbt:17:5:50:70
 // origin: projects_page.pion (项目与标签's half shown: 项目 0, 标签 1; kept while the app runs, put back by reset)
@@ -3750,6 +3752,13 @@ fn h_item() -> ui::Style {
 // origin: history_steps_node.mbt:4847:5:36:36
 pub let steps_marked_ms : Double = 1600.0
 
+// (an agent's history's page before asked again after an answer that brought nothing, at the least: history_steps_node)
+pub let steps_older_retry_ms : Double = 500.0
+
+// (the most 详情 pressed in an agent's history's head waits for what its details read before it unfolds them as they
+// are: longer than a card's (@sf.open_hold_ms), as the head stays as it was till they come whole, never for ever)
+pub let history_details_hold_ms : Double = 3000.0
+
 // origin: history_steps_node.mbt:4852:1:26:26
 fn h_turn() -> ui::Style {
   css_kept("row w=Full pt=S1 justify=JCenter align=ACenter")
@@ -4329,11 +4338,6 @@ fn agent_card_box() -> ui::Style {
   style_kept("agent_card_box", fn() { ui::style(w=sf::agent_card_w, gap=.S2) })
 }
 
-// origin: hover.mbt:124:1:37:37
-fn agent_card_across() -> ui::Style {
-  style_kept("agent_card_across", fn() { ui::style(w=ui::Len::Full, min_w=sf::agent_card_w, gap=.S2) })
-}
-
 // origin: hover.mbt:138:1:36:36
 let agent_card_head_out : Double = hover_words_in
 
@@ -4407,17 +4411,17 @@ let agent_card_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 let agent_card_now : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
 // origin: hover.mbt:213:1:41:41
-let agent_card_action : ui::TextStyle = agent_card_line.then(sf::link)
+let agent_card_action : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full).then(sf::link)
 
 // origin: hover.mbt:217:1:38:38
-let agent_card_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, wrap=false)
+let agent_card_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
 
 // origin: hover.mbt:221:1:40:40
-let agent_card_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, wrap=false)
+let agent_card_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, w=ui::Len::Full)
 
 // origin: hover.mbt:227:1:40:40
 fn agent_card_tiles_row() -> ui::Style {
-  css_kept("row w=Full gap=S1_5")
+  css_kept("row w=Full gap=S1_5 align=AStretch")
 }
 
 // origin: hover.mbt:231:1:35:35
@@ -4446,6 +4450,10 @@ let agent_card_figure_amber : ui::TextStyle = ui::text_style(size=.Title, weight
 
 // origin: hover.mbt:257:1:44:44
 let agent_card_tile_name : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false)
+
+let compaction_pill_amber : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.WarnInk, wrap=false)
+
+let compaction_pill_red : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.Danger, wrap=false)
 
 // origin: hover.mbt:262:1:40:40
 let agent_card_chips_gap : ui::Space = .S1
@@ -16913,6 +16921,9 @@ fn sa_look_main() -> ui::Style {
 // origin: station_cards.mbt:93:1:53:53
 let software_failed : sf::LiveMap[String, String] = sf::LiveMap::new()
 
+// monoid-process-global: per-row station software failure messages keyed by (station, software_id), cleared by station_cards_reset
+let software_row_failed : sf::LiveMap[String, String] = sf::LiveMap::new()
+
 // origin: station_cards.mbt:124:1:52:52
 let st_logins_open : sf::LiveMap[String, String] = sf::LiveMap::new()
 
@@ -19077,3 +19088,10 @@ fn mc_more() -> ui::Style {
 let ws_pin_side : Double = 24.0
 
 let ws_pin_icon : Double = 14.0
+
+///|
+// untracked_read_known: the creation snapshots read untracked before invar's [STRICT_READ_UNTRACKED] (view::untracked_read_known;
+// counts only fall, as clock_read_known's)
+let init_untracked_read_known : Unit = {
+  view::untracked_read_known([("", 1), ("stillfail/src/sfapp/bar_node.pion", 1), ("stillfail/src/sfapp/settings/devices.pion", 1), ("stillfail/src/sfapp/settings/run_more.pion", 1), ("stillfail/src/sfapp/settings/station_add.pion", 1), ("stillfail/src/sfapp/settings/station_mark.pion", 1), ("stillfail/src/sfapp/settings/vault_ask_node.pion", 1), ("stillfail/src/sfapp/share.pion", 1), ("stillfail/src/sfbase/viewer_tree.pion", 1), ("stillfail/src/sfbase/viz_chart_node.pion", 1), ("stillfail/src/sfbase/viz_page.pion", 1), ("stillfail/src/sfbase/workspace_row_node.pion", 1), ("stillfail/src/sfdesk/history.mbt", 1), ("stillfail/src/sfdesk/settings_frame.pion", 1), ("stillfail/src/sfdesk/switcher.pion", 1), ("stillfail/src/sfpages/accounts.pion", 1), ("stillfail/src/sfpages/drive_dialogs.pion", 1), ("stillfail/src/sfpages/drive_pane_node.pion", 1), ("stillfail/src/sfpages/drive_row_node.pion", 1), ("stillfail/src/sfpages/files_go_node.pion", 1), ("stillfail/src/sfpages/files_places_node.pion", 1), ("stillfail/src/sfpages/folder_node.pion", 1), ("stillfail/src/sfpages/font_setting.pion", 1), ("stillfail/src/sfpages/history_steps_node.mbt", 1), ("stillfail/src/sfpages/landing_node.pion", 1), ("stillfail/src/sfpages/lock_wait_node.pion", 1), ("stillfail/src/sfpages/memory_edit.pion", 1), ("stillfail/src/sfpages/message_cards_node.pion", 1), ("stillfail/src/sfpages/message_decision_node.pion", 1), ("stillfail/src/sfpages/message_notice_node.pion", 1), ("stillfail/src/sfpages/message_signin_node.pion", 1), ("stillfail/src/sfpages/message_viz_node.pion", 1), ("stillfail/src/sfpages/model_triple.pion", 1), ("stillfail/src/sfpages/relay.pion", 1), ("stillfail/src/sfpages/screen_debug.pion", 1), ("stillfail/src/sfpages/screen_debug_node.pion", 1), ("stillfail/src/sfpages/screen_fill.pion", 1), ("stillfail/src/sfpages/screen_view.pion", 1), ("stillfail/src/sfpages/search.pion", 1), ("stillfail/src/sfpages/service_marks_node.pion", 1), ("stillfail/src/sfpages/share_looks.pion", 1), ("stillfail/src/sfpages/share_pen.pion", 1), ("stillfail/src/sfpages/sidebar.pion", 1), ("stillfail/src/sfpages/sidebar_node.mbt", 2), ("stillfail/src/sfpages/slack_app.pion", 1), ("stillfail/src/sfpages/station_mcp_node.pion", 1), ("stillfail/src/sfpages/station_retire_node.pion", 1), ("stillfail/src/sfpages/terminal_view_node.pion", 1), ("stillfail/src/sfpages/things.pion", 1), ("stillfail/src/sfpages/usage_node.pion", 1), ("stillfail/src/sfpages/workspace.pion", 1), ("stillfail/src/sfpages/workspace_page.pion", 1)])
+}

@@ -1,7 +1,7 @@
 // `sfbench` CLI entrypoint for the three-tier `monoid-bench` fluency suite.
 // Usage:
 //   sfbench [--mode=fake|native|gpu] [--ci-gate] [--filter <substr>] [--json]
-//           [--dump-fbuf <dir>] [--replay-fbuf <dir>] [--runs <n>]
+//           [--dump-fbuf <dir>] [--replay-fbuf <dir>] [--runs <n>] [--trace-frames]
 
 import "host"
 import "sf_assets_native"
@@ -34,6 +34,7 @@ pub fn main(world : World) -> Int {
   let mut dump_dir = ""
   let mut replay_dir = ""
   let mut runs = 3
+  let mut trace_frames = false
 
   let mut i = 1
   while i < args.length() {
@@ -41,13 +42,15 @@ pub fn main(world : World) -> Int {
     if a == "--help" || a == "-h" {
       io_println(
         world,
-        "Usage: sfbench [--mode=fake|native|gpu] [--ci-gate] [--filter <substr>] [--json] [--dump-fbuf <dir>] [--replay-fbuf <dir>] [--runs <n>]",
+        "Usage: sfbench [--mode=fake|native|gpu] [--ci-gate] [--filter <substr>] [--json] [--dump-fbuf <dir>] [--replay-fbuf <dir>] [--runs <n>] [--trace-frames]",
       )
       return 0
     } else if a == "--ci-gate" {
       mode = "fake"
     } else if a == "--json" {
       as_json = true
+    } else if a == "--trace-frames" {
+      trace_frames = true
     } else if a.starts_with("--mode=") {
       mode = a.slice(7, a.length())
     } else if a == "--mode" && i + 1 < args.length() {
@@ -99,14 +102,19 @@ pub fn main(world : World) -> Int {
     dump_dir
   }
   let run_mode = if mode == "gpu" { "native" } else { mode }
-  let opts = RunOptions::{ mode: run_mode, dump_fbuf_dir: effective_dump }
+  let opts = RunOptions::{ mode: run_mode, dump_fbuf_dir: effective_dump, trace_frames: trace_frames }
 
-  for name in all_scenario_names() {
+  for name in every_scenario_name() {
     if filter != "" && !name.contains(filter) {
       continue
     }
-    match run_named_scenario(name, opts) {
-      Some(r) => results.push(r)
+    match run_any_scenario(name, opts) {
+      Some((r, parts)) => {
+        results.push(r)
+        for x in parts {
+          results.push(x)
+        }
+      }
       Option::None => ()
     }
   }

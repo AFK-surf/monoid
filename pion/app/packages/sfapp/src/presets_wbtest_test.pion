@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "settings"
 import "sf"
 import "sfbase"
@@ -1053,17 +1052,17 @@ fn picker_pressed(t : ui::Tester, at : String, calls : Array[Made], press : () -
     }
   }
   { let it = collections::arr_iter(faults).take(6); while true { match (it.next)() { Some(f) => {
-    halt::println(("PICKER_FAULT \{at} \{f}").to_string())
+    ui::log(("PICKER_FAULT \{at} \{f}").to_string())
   }, None => break } } }
   if faults.length() > 0 {
-    halt::println(("PICKER_FAULT \{at} all ways: \{collections::arr_iter(all_ways).take(8).collect().join(" | ")}").to_string())
+    ui::log(("PICKER_FAULT \{at} all ways: \{collections::arr_iter(all_ways).take(8).collect().join(" | ")}").to_string())
     match collections::arr_get(frames, 0) {
       Some(f) =>
-      halt::println(("PICKER_FAULT \{at} +0 vs rest: gone \{collections::arr_iter(collections::arr_filter(rest, fn(w) { !f.1.contains(w) })).take(8).collect().join(" | ")}, new \{collections::arr_iter(collections::arr_filter(f.1, fn(w) { !rest.contains(w) })).take(8).collect().join(" | ")}").to_string())
+      ui::log(("PICKER_FAULT \{at} +0 vs rest: gone \{collections::arr_iter(collections::arr_filter(rest, fn(w) { !f.1.contains(w) })).take(8).collect().join(" | ")}, new \{collections::arr_iter(collections::arr_filter(f.1, fn(w) { !rest.contains(w) })).take(8).collect().join(" | ")}").to_string())
       Option::None => ()
     }
   }
-  halt::println(("PICKER_PRESS \{at}: come at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, ways after the press \{repr_array(collections::arr_map(ways, fn(x) { utf16::debug_quote(x) }))}").to_string())
+  ui::log(("PICKER_PRESS \{at}: come at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, ways after the press \{repr_array(collections::arr_map(ways, fn(x) { utf16::debug_quote(x) }))}").to_string())
   if !(faults == []) { panic("assert_eq failed at presets_wbtest.mbt:1059: \{at}: every frame from the press") }
   if !(ways == []) { panic("assert_eq failed at presets_wbtest.mbt:1060: \{at}: ways set out after the press") }
   for w in want {
@@ -1103,7 +1102,7 @@ test "the folder picker's station, way and rows pressed: the picker as it was ti
 
           // (what the menu draws: words not drawn before it opened, its own answer as it closes)
           let menu = collections::arr_filter(collections::arr_map(t.words(), fn(w) { w.0 }), fn(w) { !shut.contains(w) })
-          if ms == 0.0 { halt::println(("PICKER_PRESS \{at}: the menu's own words \{menu.join(" | ")}").to_string()) }
+          if ms == 0.0 { ui::log(("PICKER_PRESS \{at}: the menu's own words \{menu.join(" | ")}").to_string()) }
           t.ways_set_out() |> ignore
           pace.v = ms
           picker_pressed(t, "\{at}, Maple", calls, fn() { t.click(.MenuItemRadio, label="Maple") }, line, menu, ("Maple", "ws1/st2"), "", ["文档", "项目", "下载"], ms)

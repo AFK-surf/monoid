@@ -81,6 +81,7 @@ pub fn sql_chat_by_thread_any() -> String {
   "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND thread = ? ORDER BY archived, ord, id LIMIT 1"
 }
 
+/// (found by its session, `chat_session`, in its order: no sort, no walk of the station's rows)
 pub fn sql_chat_by_session() -> String {
   "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
 }
@@ -934,6 +935,7 @@ pub fn upsert_station_doc(
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  if station_doc_val_same(db, address, kind, json, confirmed) { return sql::SqlResult::Ok(()) }
   let before_gen = db.table_generation("station")
   match db.run(sql_station_doc_put(), params=[
     base_codec::json_str(address),
@@ -943,6 +945,7 @@ pub fn upsert_station_doc(
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      station_doc_val_written(db, address, kind, json, confirmed, before_gen)
       station_doc_written(db, address, kind, before_gen)
       sql::SqlResult::Ok(())
     }
@@ -957,6 +960,7 @@ pub fn upsert_station_doc_in_burst(
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  if station_doc_val_same(b.db, address, kind, json, confirmed) { return sql::SqlResult::Ok(()) }
   let before_gen = b.db.table_generation("station")
   match b.run(sql_station_doc_put(), params=[
     base_codec::json_str(address),
@@ -966,6 +970,7 @@ pub fn upsert_station_doc_in_burst(
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      station_doc_val_written(b.db, address, kind, json, confirmed, before_gen)
       station_doc_written(b.db, address, kind, before_gen)
       sql::SqlResult::Ok(())
     }

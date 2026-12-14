@@ -17,10 +17,11 @@ import "view"
 
 ///|
 /// What is wrong with the stations of the workspace in view, as the foot's band says it (lists_foot_node's): None
-/// where nothing is, or with the bell in the rail (its panel says it).
+/// where nothing is, or with the old bell in the rail (its panel says it); while 收件箱 is on always here (the inbox
+/// lists no station down).
 fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[codec::Json] {
   match workspace() {
-    Some(w) if !rail_items(src, w.id).contains("attention") =>
+    Some(w) if sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention") =>
     match settings::field(sfbase::chats_topic(src, w.id).value, "trouble") {
       t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => t
       _ => Option::None
@@ -277,11 +278,13 @@ fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
 }
 
 ///|
-/// Whether 待处理 is under 新建对话: no bell in the rail, and something there.
+/// Whether 待处理 is under 新建对话: no bell in the rail, and something there; never while 收件箱 is on (its bell is over
+/// the rail's places).
 fn todo_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   // (待处理 a tab of the system's: rail_native.mbt)
   !sf::native_on() &&
-  !rail_items(src, w.id).contains("attention") && (attention_any(src) || (!sfbase::inbox_on(src) && wide.attention_open.get()))
+  !sfbase::inbox_on(src) &&
+  !rail_items(src, w.id).contains("attention") && (attention_any(src) || wide.attention_open.get())
 }
 
 ///|

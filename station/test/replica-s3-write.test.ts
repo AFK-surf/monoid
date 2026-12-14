@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 import { sfb1Seal, sfb1SealStream } from "../src/replica/crypto.ts";
 import { S3Client, S3HttpError, S3MissingETag } from "../src/replica/s3.ts";
 
@@ -136,4 +137,36 @@ test("S3 distinguishes missing tags from conflicts and invalid responses", async
   delete headers.etag;
   body = "ab";
   await assert.rejects(range(), (e: unknown) => e instanceof Error && !(e instanceof S3MissingETag));
+});
+
+// R2 compresses its XML answers for a client that accepts gzip, and fetch keeps content-encoding after decoding.
+test("S3 uploads ask for identity encoding on every request and sign it", async t => {
+  const seen: string[] = [];
+  const server = createServer(async (req, res) => {
+    const query = new URL(req.url!, "http://127.0.0.1").searchParams;
+    for await (const _ of req) { /* drain */ }
+    const op = req.method === "PUT" ? (query.has("partNumber") ? "UploadPart" : "PutObject")
+      : query.has("uploads") ? "CreateMultipartUpload" : req.method === "POST" ? "CompleteMultipartUpload" : req.method!;
+    const accept = req.headers["accept-encoding"] ?? "";
+    const signed = /SignedHeaders=([^,]+)/.exec(req.headers.authorization ?? "")?.[1]?.split(";") ?? [];
+    seen.push(op + " " + accept + (signed.includes("accept-encoding") ? " signed" : ""));
+    const answer = (xml: string) => {
+      if (accept === "identity") res.writeHead(200, { "content-type": "application/xml" }).end(xml);
+      else res.writeHead(200, { "content-type": "application/xml", "content-encoding": "gzip" }).end(gzipSync(xml));
+    };
+    if (req.method === "PUT") res.writeHead(200, { etag: query.has("partNumber") ? '"part"' : tag }).end();
+    else if (op === "CreateMultipartUpload") answer("<InitiateMultipartUploadResult><UploadId>one</UploadId></InitiateMultipartUploadResult>");
+    else if (op === "CompleteMultipartUpload") answer(result("<ETag>&quot;Case-2&quot;</ETag>"));
+    else res.writeHead(204).end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const client = new S3Client({ ...target, endpoint: "http://127.0.0.1:" + addr.port }, { multipartThreshold: 48, multipartPartSize: 32 });
+  const wire = Buffer.alloc(81, 7);
+  assert.deepEqual(await client.putTracked("one", wire), proof(wire, tag));
+  assert.deepEqual(await client.putStreamTracked("many", (async function* () { yield wire; })()), proof(wire, tag));
+  assert.deepEqual(seen, ["PutObject", "CreateMultipartUpload", "UploadPart", "UploadPart", "UploadPart", "CompleteMultipartUpload"]
+    .map(op => op + " identity signed"));
 });

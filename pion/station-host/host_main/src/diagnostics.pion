@@ -54,6 +54,7 @@ fn heap_request_at(
   log_err : (String) -> Unit = fn(_ : String) -> Unit { () },
   write_snapshot : (String, Bytes) -> Result[Unit, String] = fs_write_private_atomic_bytes,
   sample_allocator : () -> os::AllocatorStats = zero_allocator_stats,
+  memory_trend : () -> String = fn() -> String { "null" },
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
@@ -92,6 +93,8 @@ fn heap_request_at(
   + uptime_ms.to_string()
   + ",\"allocator\":"
   + alloc_json
+  + ",\"memoryTrend\":"
+  + memory_trend()
   + "}"
   let snap_bytes = snapshot.to_bytes()
   let answer = match write_snapshot(path, snap_bytes) {
@@ -128,6 +131,7 @@ fn heap_request(w : World, dir : String) -> Unit {
     fn() -> (Int64, Int) { (host_rss_bytes(), host_open_fds()) },
     log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) },
     sample_allocator=fn() -> os::AllocatorStats { os::allocator_stats(w) },
+    memory_trend=fn() -> String { memory_trend_summary_text(dir, getpid()) },
   )
 }
 

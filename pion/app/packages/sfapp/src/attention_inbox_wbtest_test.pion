@@ -552,7 +552,7 @@ test "attention_inbox: mobile attention_page_node switches v3 <-> legacy reactiv
 }
 
 ///|
-test "attention_inbox: phase 2 desktop renders 6 system item classes, snoozed footer expand/restore, and 4th history tab with zero faults" {
+test "attention_inbox: phase 2 desktop renders the system items answered in place, snoozed footer expand/restore, and a 4th history tab of chats alone with zero faults" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="triage-phase2", w=1280.0, h=800.0, platform=0)
   t.host_says_finger(Some(false))
@@ -561,8 +561,8 @@ test "attention_inbox: phase 2 desktop renders 6 system item classes, snoozed fo
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
   // All 4 tabs present including 4th tab 记录.
-  if !(t.query(.Button, label="全部 9") is Some(_)) { panic("missing tab 全部 9") }
-  if !(t.query(.Button, label="待处理 8") is Some(_)) { panic("missing tab 待处理 8") }
+  if !(t.query(.Button, label="全部 7") is Some(_)) { panic("missing tab 全部 7") }
+  if !(t.query(.Button, label="待处理 6") is Some(_)) { panic("missing tab 待处理 6") }
   if !(t.query(.Button, label="已完成 1") is Some(_)) { panic("missing tab 已完成 1") }
   if !(t.query(.Button, label="记录") is Some(_)) { panic("missing 4th tab 记录") }
   // P1-1: Desktop auto-landing skips system items and lands directly on the first real actionable chat (`整理发布清单`).
@@ -570,13 +570,11 @@ test "attention_inbox: phase 2 desktop renders 6 system item classes, snoozed fo
     .Chat(r) => if !(r.session == "s-c1" && r.title == "整理发布清单") { panic("expected right pane landed on 整理发布清单 (s-c1), got: " + r.session + " / " + r.title) }
     _ => panic("expected Chat 整理发布清单 landed in right pane")
   }
-  if !(t.find("1 / 3") is Some(_)) { panic("expected right-pane chat queue counter 1 / 3 (excluding system items)") }
+  if !(t.find("1 / 4") is Some(_)) { panic("expected right-pane chat queue counter 1 / 4 (excluding system items)") }
   // System pending items rendered cleanly.
-  if !(t.find("Claude Pro · 主账号") is Some(_)) { panic("missing profile alert item") }
-  if !(t.find("Slack · #eng-alerts") is Some(_)) { panic("missing connect alert item") }
   if !(t.find("新设备配对") is Some(_)) { panic("missing lock_pair item") }
+  if !(t.find("lin 的 iPad 等你批准") is Some(_)) { panic("missing lock_pending item") }
   if !(t.find("保险库密钥请求") is Some(_)) { panic("missing vault_ask item") }
-  if !(t.find("加入「前端架构」工作空间") is Some(_)) { panic("missing invite item") }
   let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
   if !(audits == []) { panic("phase2 1280x800 audit faults: " + audits.join("; ")) }
   if !(t.corner_faults() == []) { panic("phase2 1280x800 corner faults: " + t.corner_faults().join("; ")) }
@@ -585,14 +583,16 @@ test "attention_inbox: phase 2 desktop renders 6 system item classes, snoozed fo
   let tab_hist = collections::opt_unwrap(t.query(.Button, label="记录")).rect
   t.tap(tab_hist.0 + tab_hist.2 / 2.0, tab_hist.1 + tab_hist.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  if !(t.find("Claude Pro · 主账号") is Some(_)) { panic("missing system notice in 记录 tab") }
   if !(t.find("整理发布清单") is Some(_)) { panic("missing chat notice in 记录 tab") }
-  if !(t.find("Codex 额度已切换按量计费") is Some(_)) { panic("missing billed notice in 记录 tab") }
+  // (a station's own notices lead to settings pages: never listed in the inbox, which never leads away)
+  if t.find("Claude Pro · 主账号") is Some(_) { panic("an account's notice listed in 记录 tab") }
+  if t.find("Slack · #eng-alerts") is Some(_) { panic("a connect's notice listed in 记录 tab") }
+  if t.find("Codex 额度已切换按量计费") is Some(_) { panic("a billed notice listed in 记录 tab") }
   let audits_h = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
   if !(audits_h == []) { panic("phase2 history tab audit faults: " + audits_h.join("; ")) }
 
   // Switch back to 全部, expand 已延后 · 1, and verify snoozed item appears.
-  let tab_all = collections::opt_unwrap(t.query(.Button, label="全部 9")).rect
+  let tab_all = collections::opt_unwrap(t.query(.Button, label="全部 7")).rect
   t.tap(tab_all.0 + tab_all.2 / 2.0, tab_all.1 + tab_all.3 / 2.0)
   t.run_for(ui::move_most_ms)
   sfdesk::wide.attention_snoozed_open.set(true)
@@ -601,7 +601,7 @@ test "attention_inbox: phase 2 desktop renders 6 system item classes, snoozed fo
 }
 
 ///|
-test "attention_inbox: phase 2 mobile 390x844 and 320x568 render 4 tabs and system items with zero faults" {
+test "attention_inbox: phase 2 mobile 390x844 and 320x568 render 4 tabs and the system items answered in place with zero faults" {
   for sz in [(390.0, 844.0), (320.0, 568.0)] {
     new_run()
     let src = fixture_app("triage-phase2")
@@ -611,11 +611,11 @@ test "attention_inbox: phase 2 mobile 390x844 and 320x568 render 4 tabs and syst
     if !(t.squeeze_faults() == []) { panic("phase2 phone squeeze_faults: " + t.squeeze_faults().join(" | ")) }
     if !(t.audit() == []) { panic("phase2 phone audit faults: " + t.audit().join(" | ")) }
     if !(t.query(.Button, label="记录") is Some(_)) { panic("missing 4th tab 记录 on phone") }
-    if !(t.find("Claude Pro · 主账号") is Some(_)) { panic("missing profile item on phone") }
+    if !(t.find("新设备配对") is Some(_)) { panic("missing pairing item on phone") }
     let tab_h = collections::opt_unwrap(t.query(.Button, label="记录")).rect
     t.tap(tab_h.0 + tab_h.2 / 2.0, tab_h.1 + tab_h.3 / 2.0)
     t.run_for(ui::move_most_ms)
-    if !(t.find("Codex 额度已切换按量计费") is Some(_)) { panic("missing billed notice in phone 记录 tab") }
+    if t.find("Codex 额度已切换按量计费") is Some(_) { panic("a billed notice listed in phone 记录 tab") }
     if !(t.audit() == []) { panic("phase2 phone history tab audit faults: " + t.audit().join(" | ")) }
   }
 }

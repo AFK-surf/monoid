@@ -568,7 +568,7 @@ export class S3Client {
   }
 
   async putObject(key: string, bytes: Buffer, onTag?: (tag: string | null) => void): Promise<void> {
-    const res = await this.#fetch("PUT", key, {}, bytes, { "content-type": "application/octet-stream" });
+    const res = await this.#fetch("PUT", key, {}, bytes, { "content-type": "application/octet-stream", "accept-encoding": "identity" });
     const { etag } = await this.#uploadResponse(res, "PUT", 0);
     onTag?.(writeTag(etag));
   }
@@ -579,6 +579,8 @@ export class S3Client {
     return write;
   }
 
+  // fetch asks for gzip unless told otherwise and keeps content-encoding after decoding, which #version refuses:
+  // every request read through it asks for identity (R2 compresses its XML answers).
   async #uploadResponse(res: Response, operation: string, limit: number) {
     try {
       if (res.status !== 200) throw new S3HttpError(res.status, "S3 " + operation + " failed (" + res.status + ")");
@@ -620,14 +622,14 @@ export class S3Client {
 
     const flushPart = async (data: Buffer): Promise<void> => {
       const partNumber = parts.length + 1;
-      const res = await this.#fetch("PUT", key, { partNumber: String(partNumber), uploadId: uploadId! }, data);
+      const res = await this.#fetch("PUT", key, { partNumber: String(partNumber), uploadId: uploadId! }, data, { "accept-encoding": "identity" });
       const { etag } = await this.#uploadResponse(res, "UploadPart", 0);
       if (!etag) throw new Error("Missing S3 part ETag");
       parts.push({ partNumber, etag: /[<&>]/.test(etag) ? escapeXml(etag) : etag });
     };
 
     const startMultipart = async (): Promise<void> => {
-      const res = await this.#fetch("POST", key, { uploads: "" }, Buffer.alloc(0), { "content-type": "application/octet-stream" });
+      const res = await this.#fetch("POST", key, { uploads: "" }, Buffer.alloc(0), { "content-type": "application/octet-stream", "accept-encoding": "identity" });
       const xml = (await this.#uploadResponse(res, "CreateMultipartUpload", 65536)).body.toString("utf8");
       const id = extractXmlTag(xml, "UploadId");
       if (id === null || id === "") throw new Error("S3 CreateMultipartUpload returned no UploadId");
@@ -666,7 +668,7 @@ export class S3Client {
         await flushPart(Buffer.concat(buf, bufLen));
       }
       const completeXml = `<CompleteMultipartUpload>${parts.map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${p.etag}</ETag></Part>`).join("")}</CompleteMultipartUpload>`;
-      const res = await this.#fetch("POST", key, { uploadId }, Buffer.from(completeXml, "utf8"), { "content-type": "application/xml" });
+      const res = await this.#fetch("POST", key, { uploadId }, Buffer.from(completeXml, "utf8"), { "content-type": "application/xml", "accept-encoding": "identity" });
       const { body, etag: header } = await this.#uploadResponse(res, "CompleteMultipartUpload", 65536);
       const tag = completedTag(new TextDecoder("utf-8", { fatal: true }).decode(body), key, this.target.bucket);
       if (tag && header !== null && tag !== header) throw new Error("Conflicting S3 CompleteMultipartUpload ETags");

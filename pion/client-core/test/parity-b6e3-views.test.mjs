@@ -136,7 +136,7 @@ test("catalog [4] & base-words [2],[5]: Pion catalog carries every station.json 
   assert.notEqual(mergedEn.get("core-logic.mesh.credential_refused"), baseEn["core-logic.mesh.credential_refused"]);
 });
 
-test("made-key: every session-addressed topic in Pion protocol.pion matches the 8 routed session topics", () => {
+test("made-key: every session-addressed topic in Pion protocol.pion matches the 9 routed session topics", () => {
   const src = readFileSync(PION_PROTOCOL_SRC, "utf8");
   const fnMatch = /fn topic_spec_fields\(name : String\)[\s\S]*?\n\}/.exec(src);
   assert.ok(fnMatch, "topic_spec_fields found in protocol.pion");
@@ -150,7 +150,7 @@ test("made-key: every session-addressed topic in Pion protocol.pion matches the 
   }
   assert.deepEqual(
     [...sessionTopics].sort(),
-    ["chat", "chatFeedback", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear"],
+    ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear"],
   );
 });
 
@@ -232,6 +232,7 @@ test("behavioral differential: parity_cli new:<key> topics, stationUpdate manage
     { topic: "chatRow", station: "ws/st1", session: "new:mk-1" },
     { topic: "chatPeek", station: "ws/st1", session: "new:mk-1" },
     { topic: "chatFeedback", station: "ws/st1", session: "new:mk-1" },
+    { topic: "chatGpus", station: "ws/st1", session: "new:mk-1" },
     { topic: "chatJobs", station: "ws/st1", session: "new:mk-1" },
     { topic: "chatSubchats", station: "ws/st1", session: "new:mk-1", q: "" },
     { topic: "imageNear", station: "ws/st1", session: "new:mk-1", path: "/a.png" },

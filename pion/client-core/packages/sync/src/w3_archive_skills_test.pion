@@ -58,6 +58,11 @@ test "W3 12-station concurrent archive caps archive_slots at 3, retry releases b
     mocks.push((addr, m))
   }
 
+  // (each station's pages last weighed a third of the budget: three go at once, the rest wait their turn; small pages
+  // never weighed go twelve at once, `read_slots_bytes_test.pion`)
+  for pair in mocks {
+    core.archive_slots.heard(pair.0, ARCHIVE_BUDGET / 3)
+  }
   // Subscribe to workspace archive -> all 12 stations attempt archive_tune concurrently.
   let _ = ch_topic(core, 1, "{\"topic\":\"archive\",\"scope\":\"" + CH_WS + "\"}")
   let _ = rt.run_ready()
@@ -123,16 +128,21 @@ test "W3 12-station concurrent archive caps archive_slots at 3, retry releases b
     }
   }
 
-  w3_must(peak_http <= 3 && core.archive_slots.peak <= 3, "peak never exceeded 3: http=" + peak_http.to_string() + " slots=" + core.archive_slots.peak.to_string())
+  // (the first pages answered small: the next weigh READ_MIN_WEIGHT, more of them go, never past the budget)
+  w3_must(peak_http <= ARCHIVE_MOST && core.archive_slots.peak <= ARCHIVE_MOST, "never more than ARCHIVE_MOST out: http=" + peak_http.to_string() + " slots=" + core.archive_slots.peak.to_string())
+  w3_must(core.archive_slots.peak_bytes <= ARCHIVE_BUDGET, "never more than the budget out: " + core.archive_slots.peak_bytes.to_string())
   w3_must(core.archive_slots.out_count() == 0, "0 slots out after drain: " + core.archive_slots.out_count().to_string())
   w3_must(core.archive_slots.waiting.length() == 0, "0 waiters after drain: " + core.archive_slots.waiting.length().to_string())
 
   // Test hide + detach mid-flight: trigger archive_changed on all 12 stations while subscribed.
   for pair in mocks {
+    core.archive_slots.heard(pair.0, ARCHIVE_BUDGET / 3)
+  }
+  for pair in mocks {
     core.archive_changed(pair.0)
   }
   let _ = rt.run_ready()
-  w3_must(core.archive_slots.out_count() == 3, "3 slots active after archive_changed")
+  w3_must(core.archive_slots.out_count() == 3, "3 slots active after archive_changed: out=" + core.archive_slots.out_count().to_string() + " waiting=" + core.archive_slots.waiting.length().to_string() + " bytes=" + core.archive_slots.out_bytes().to_string() + " http=" + w3_pending_archive_count(mocks).to_string())
   w3_must(core.archive_slots.waiting.length() >= 9, "9+ waiting after archive_changed")
 
   // Detach one active station -> slot freed and handed on.

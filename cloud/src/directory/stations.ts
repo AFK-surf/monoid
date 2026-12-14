@@ -542,10 +542,11 @@ export class DirectoryStations {
     if (!workspace || !memberships.includes(workspace)) return null;
     const registration = pushRegistration;
     const devices: Record<string, PushRegistration[]> = {};
+    if (emails.length > 0) this.#db.lowerEmails();
     for (const email of new Set(emails.map((e) => e.toLowerCase()))) {
       devices[email] = this.#db.rows(
         `SELECT p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
-         WHERE lower(u.email) = ? ORDER BY p.id LIMIT ?`,
+         WHERE u.email_lower = ? ORDER BY p.id LIMIT ?`,
         workspace, email, LIMITS.pushPerUser,
       ).map(registration);
     }

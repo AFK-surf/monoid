@@ -111,7 +111,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry(".retiring", StorageClass::BoundedEphemeral, "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim=Some("host_sessions/delete_tree_exec.pion, host_upkeep/reclaim_rooms.pion clean_retiring_dir")),
     manifest_entry("git-identities.json", StorageClass::Authoritative, "per-workspace per-person git commit identities (host_sessions/git_identities.pion)"),
     manifest_entry("workspaces", StorageClass::Authoritative, "per-workspace plugin registry and KV store (host_plugins/disk.pion, kv.pion)"),
-    manifest_entry("connects", StorageClass::Authoritative, "per-connect persistent state such as WeChat bindings (host_connects/weixin_live.pion)"),
+    manifest_entry("connects", StorageClass::Authoritative, "WeChat bindings an earlier Pion station kept apart, moved into weixin-state.json as each is next written (host_connects/weixin_state.pion)"),
     manifest_entry("profiles", StorageClass::Authoritative, "fallback default profile home (host_sessions/launch.pion)"),
     manifest_entry("search.db", StorageClass::BoundedEphemeral, "legacy search database removed on startup (host_main/schema.pion)", reclaim=Some("unlinked on startup by host_main/schema.pion")),
     manifest_entry(".repo-git-err-*", StorageClass::BoundedEphemeral, "ephemeral stderr and stdin scratch files for repo git commands (host_upkeep/reclaim_repos.pion)", reclaim=Some("unlinked immediately after git command in host_upkeep/reclaim_repos.pion")),

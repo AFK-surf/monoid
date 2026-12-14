@@ -782,8 +782,8 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
   }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
-    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    sf::style_node(row, fn() { sf::list_row_style_own(row, pl_row_multi()) }, loc="src/sfpages/profiles_list.pion@stillfail")
+    row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     row.alpha(.By(fn() { if usable() { 1.0 } else { pl_away } }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     if !sample {
       match (lit, key_now) {
@@ -791,7 +791,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
         _ => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::row_corner, name, loc="src/sfpages/profiles_list.pion@stillfail")
+      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/profiles_list.pion@stillfail")
       row.on_menu(fn(m) {
         let e = signals::untracked(ev)
         let named = match settings::text(settings::field(e, "profile"), "name") {
@@ -1090,14 +1090,14 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
-    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    sf::style_node(row, fn() { sf::list_row_style_own(row, pl_row_multi()) }, loc="src/sfpages/profiles_list.pion@stillfail")
+    row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     match (lit, key_now) {
       (Some(g), Some(k)) => g.bind_top_now(k, row)
       _ => ()
     }
     sf::hover_ground_node(row)
-    sf::rippled_node(row, press, sf::row_corner, name, loc="src/sfpages/profiles_list.pion@stillfail")
+    sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/profiles_list.pion@stillfail")
     row.on_menu(fn(m) {
       let rk = if signals::untracked(is_key) && signals::untracked(can_sort_keys) {
         Some(signals::untracked(rank))

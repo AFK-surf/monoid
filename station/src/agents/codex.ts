@@ -16,7 +16,8 @@ import { rememberCodexRolloutSoon } from "../read/transcript-soon.ts";
 import { linkCodexAuthSoon, type Env } from "./machine-logins.ts";
 import { ackedOffset, bytesWithin, debug, findRunner, outFile, runnerId } from "./process.ts";
 import { AgentsHost, HostedProcess, type Heard, type Router, type StartGuard } from "./mb-agents.ts";
-import { accessKind, codexOverrides, expandRoute, isMachine, profileEnv, profileFast, profileModel, profileVia } from "./profiles.ts";
+import { accessKind, codexOverrides, expandRoute, isMachine, keyFile, profileEnv, profileFast, profileModel, profileVia } from "./profiles.ts";
+import { platform } from "../platform/index.ts";
 import { cleanEnv, type AgentDriver, type AgentSession, type OpenOptions, type Profile, type RuntimeEvent, type TurnOutcome } from "./runtime.ts";
 import { liveRunners, listeningSoon, type RunnerInfo } from "./runner.ts";
 import { REPO_RULES_COMMAND } from "./repo-rules.ts";
@@ -145,13 +146,13 @@ function hostSignature(profile: Profile): string {
     sorted(Object.entries(profileEnv(profile, "codex"))),
     // The station's variables for its agents: changed, the app-server starts again with them once no turn runs on it.
     sorted(Object.entries(agentEnv())),
-    sorted(codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile))),
+    sorted(codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile), keyFile(profile))),
   ]);
 }
 
 function hostArgs(profile: Profile): string[] {
   const args = ["app-server"];
-  for (const [k, v] of codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile))) args.push("-c", `${k}=${v}`);
+  for (const [k, v] of codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile), keyFile(profile))) args.push("-c", `${k}=${v}`);
   args.push("--listen", "stdio://");
   return args;
 }

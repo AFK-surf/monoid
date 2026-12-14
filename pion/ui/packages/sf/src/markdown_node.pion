@@ -159,29 +159,40 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
       typography: typography,
       serif: serif,
     }
+    // (a piece of one block reads its blocks where it reads its block and the one before it (md_blocks_node), each told
+    // only where that changes: no node of all of them over those, held to the last ones whole each time a long reply
+    // streams on. The same words and nodes read again are the same blocks, found by their objects: blocks_of)
+    let lone = nodes is Option::None && piece is Some(p) && p.upto == p.from + 1 && !one_line && one_line_by is Option::None
     // (where its nodes are told (`nodes`: a reader's block of a book the core read, its own nodes of the whole
     // `text`), its blocks those; else as its words are read)
-    let blocks = match nodes {
-      Some(given) => signals::computed(fn(_) { core_blocks(given(), text()) }, loc="src/controls/markdown_node.pion@ui")
-      Option::None => signals::computed(fn(_) { md_node_blocks(text(), tree()) }, loc="src/controls/markdown_node.pion@ui")
+    let blocks : () -> Array[MdBlock] = match nodes {
+      Some(given) => {
+        let held = signals::computed(fn(_) { core_blocks(given(), text()) }, loc="src/controls/markdown_node.pion@ui")
+        fn() { held.get() }
+      }
+      Option::None if lone => fn() { md_node_blocks(text(), tree()) }
+      Option::None => {
+        let held = signals::computed(fn(_) { md_node_blocks(text(), tree()) }, loc="src/controls/markdown_node.pion@ui")
+        fn() { held.get() }
+      }
     }
     if one_line_by is Some(closed) {
       // (its first block's words one node, on one line cut short while `closed`, broken into lines and the rest of its
       // blocks under them while not: the same words broken anew at another width, never one copy for another, so on a
       // way they are drawn at their size and cut, not drawn smaller and grown back (mbui's grown_cut_of))
-      md_words_node(col, md, fn() { first_words(blocks.get()) }, md.size, 0, one_line=closed, loc="src/controls/markdown_node.pion@ui")
-      col.show(fn() { !closed() && blocks.get().length() > 1 }, fn(rest) {
-        md_blocks_node(rest, md, fn() { blocks.get() }, false, range=Some((1, 1 << 30)), loc="src/controls/markdown_node.pion@ui")
+      md_words_node(col, md, fn() { first_words(blocks()) }, md.size, 0, one_line=closed, loc="src/controls/markdown_node.pion@ui")
+      col.show(fn() { !closed() && blocks().length() > 1 }, fn(rest) {
+        md_blocks_node(rest, md, blocks, false, range=Some((1, 1 << 30)), loc="src/controls/markdown_node.pion@ui")
       }, loc="src/controls/markdown_node.pion@ui")
     } else if one_line {
       // (its first block's words on one line, cut short: markdown's one_line)
-      md_words_node(col, md, fn() { first_words(blocks.get()) }, md.size, 0, wrap=false, cut=true, loc="src/controls/markdown_node.pion@ui")
+      md_words_node(col, md, fn() { first_words(blocks()) }, md.size, 0, wrap=false, cut=true, loc="src/controls/markdown_node.pion@ui")
     } else {
       let from_by = match (piece, piece_by) {
         (Some(p), Some(by)) => Some(fn() { collections::opt_map(by(), fn(n) { n.from }).unwrap_or(p.from) })
         _ => None
       }
-      md_blocks_node(col, md, fn() { blocks.get() }, false, range=collections::opt_map(piece, fn(p) { (p.from, p.upto) }), from_by?=from_by, loc="src/controls/markdown_node.pion@ui")
+      md_blocks_node(col, md, blocks, false, range=collections::opt_map(piece, fn(p) { (p.from, p.upto) }), from_by?=from_by, loc="src/controls/markdown_node.pion@ui")
     }
   }, loc="src/controls/markdown_node.pion@ui")
 }
@@ -477,7 +488,7 @@ fn md_node_blocks(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
       }
     }
   }
-  if blocks.is_empty() && tree is Option::None && markdown_read.v is Some(_) && !collections::ordered_map_contains_mapkey(core_parsed, text) {
+  if blocks.is_empty() && tree is Option::None && markdown_read.v is Some(_) && !md_from_core(text) {
     let label = match language() {
       "zh" | "zh-TW" => "正在排版"
       "ja" => "整形中"
@@ -519,15 +530,11 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
     } else if i == 0 || (md.table_rows is Some((r, _)) && r > 0) {
       slot.padding(.Is((0.0, 0.0, 0.0, 0.0)), loc="src/controls/markdown_node.pion@ui") |> ignore
     } else {
-      let top_pad = signals::computed(fn(_) {
-        let bs = blocks()
-        match (collections::arr_get(bs, i - 1), collections::arr_get(bs, i)) {
-          (Some(a), Some(b)) => dmax(md_node_margins(md, a, tight).1, md_node_margins(md, b, tight).0)
-          // (none there now: no room for it)
-          // (none there now: no room for it)
-          _ => 0.0
-        }
-      }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
+      // (the two it lies between read as they are now, so that one of them changing alone tells it: no other block's)
+      let before = md_block_before(blocks, fn() { i })
+      let now = signals::computed(fn(_) { block() }, loc="src/controls/markdown_node.pion@ui")
+      // (none there now: no room for it)
+      let top_pad = signals::computed(fn(_) { md_top_pad(md, i, before.get(), now.get(), tight) }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
       slot.padding(.By(fn() { (0.0, top_pad.get(), 0.0, 0.0) }), loc="src/controls/markdown_node.pion@ui") |> ignore
     }
     // (the matches before it: those before the blocks and in the blocks over it)
@@ -549,24 +556,11 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
     // across as one by the block it is)
     (Some((from, upto)), Some(at)) if upto == from + 1 && md.table_rows is Option::None => {
       let block = signals::computed(fn(_) { collections::arr_get(blocks(), at()) }, loc="src/controls/markdown_node.pion@ui")
+      let before = md_block_before(blocks, at)
       // (its column the block's box itself, no box of its own in it: the same room, a node fewer for each piece)
       let slot = col
       {
-        let top_pad = signals::computed(fn(_) {
-          let i = at()
-          let bs = blocks()
-          if i == 0 {
-            match collections::arr_get(bs, 0) {
-              Some(b) if md.apart => dmax(paragraph_after, md_node_margins(md, b, tight).0)
-              _ => 0.0
-            }
-          } else {
-            match (collections::arr_get(bs, i - 1), collections::arr_get(bs, i)) {
-              (Some(a), Some(b)) => dmax(md_node_margins(md, a, tight).1, md_node_margins(md, b, tight).0)
-              _ => 0.0
-            }
-          }
-        }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
+        let top_pad = signals::computed(fn(_) { md_top_pad(md, at(), before.get(), block.get(), tight) }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
         slot.padding(.By(fn() { (0.0, top_pad.get(), 0.0, 0.0) }), loc="src/controls/markdown_node.pion@ui") |> ignore
         let kind_sig = signals::computed(fn(_) { collections::opt_map(block.get(), fn(x) { md_block_kind(md, x) }).unwrap_or(-1) }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
         // (the same nodes whichever block it is of its kind: what scrolls in it scrolled as that block's message has it,
@@ -592,23 +586,12 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
         match md.table_rows {
           Some((r, _)) if r > 0 => slot.padding(.Is((0.0, 0.0, 0.0, 0.0)), loc="src/controls/markdown_node.pion@ui") |> ignore
           _ => {
+            let before = md_block_before(blocks, at)
             let top_pad = signals::computed(fn(_) {
               if md.rows_by is Some(rb) && rb() is Some((r, _)) && r > 0 {
                 return 0.0
               }
-              let i = at()
-              let bs = blocks()
-              if i == 0 {
-                match collections::arr_get(bs, 0) {
-                  Some(b) if md.apart => dmax(paragraph_after, md_node_margins(md, b, tight).0)
-                  _ => 0.0
-                }
-              } else {
-                match (collections::arr_get(bs, i - 1), collections::arr_get(bs, i)) {
-                  (Some(a), Some(b)) => dmax(md_node_margins(md, a, tight).1, md_node_margins(md, b, tight).0)
-                  _ => 0.0
-                }
-              }
+              md_top_pad(md, at(), before.get(), block.get(), tight)
             }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
             slot.padding(.By(fn() { (0.0, top_pad.get(), 0.0, 0.0) }), loc="src/controls/markdown_node.pion@ui") |> ignore
           }
@@ -649,6 +632,28 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
 }
 
 ///|
+/// The block before block `at()` of `blocks` as they are now (None for the first, or where there is none), told only
+/// where it changes: what is between two blocks read again where one of those two changes, not any other.
+fn md_block_before(blocks : () -> Array[MdBlock], at : () -> Int) -> signals::Computed[Option[MdBlock]] {
+  signals::computed(fn(_) {
+    let i = at()
+    if i > 0 { collections::arr_get(blocks(), i - 1) } else { Option::None }
+  }, loc="src/controls/markdown_node.pion@ui")
+}
+
+///|
+/// How far block `i` (`b`) lies under the one before it (`a`): the larger of the margins between them (Md::piece's);
+/// the first as far below what is over it as after a paragraph, or its own margin where that is more, where it is a part
+/// after another (`md.apart`), else right at the top; none where it is not there now.
+fn md_top_pad(md : MdNode, i : Int, a : Option[MdBlock], b : Option[MdBlock], tight : Bool) -> Double {
+  match (a, b) {
+    (_, Some(b)) if i == 0 => if md.apart { dmax(paragraph_after, md_node_margins(md, b, tight).0) } else { 0.0 }
+    (Some(a), Some(b)) => dmax(md_node_margins(md, a, tight).1, md_node_margins(md, b, tight).0)
+    _ => 0.0
+  }
+}
+
+///|
 /// How many matches of what is found (`md`'s) the first `upto` of `blocks` hold, as the find counts them through the
 /// words (a paragraph's, a heading's, a quote's and a list's; no table's or code's, whose words it marks not).
 fn md_found_in(md : MdNode, blocks : Array[MdBlock], upto : Int) -> Int {
@@ -686,51 +691,50 @@ fn md_block_kind(md : MdNode, b : MdBlock) -> Int {
 /// only a link to a file the message places, that file (21); two or more of its images and nothing else, side by side
 /// (22); words with images among them, each image on a line of its own between them (23).
 fn md_paragraph_kind(md : MdNode, xs : Array[MdInline]) -> Int {
-  if md.screens is Some(_) && screen_alone(xs) is Some(_) {
+  if md.screens is Some(_) && screen_alone_link(xs) is Some(_) {
     return 20
   }
-  let file_of = fn(x : MdInline) -> Option[PlacedNode] {
+  // (none of its files placed: words, whatever it holds)
+  guard md.places else { return 0 }
+  // (in one look, nothing made: how many parts are something, the one where it is alone, whether every one is an image
+  // placed with its width over its height, and whether any image among them is a file placed)
+  let mut parts = 0
+  let mut lone : Option[MdInline] = Option::None
+  let mut all_images = true
+  let mut any_image = false
+  for x in xs {
+    guard md_part_is(x) else { continue }
+    parts = parts + 1
+    if parts == 1 {
+      lone = Some(x)
+    }
     match x {
-      MdInline::Link(href, _, _) => (md.files)(file_name_of(href))
-      MdInline::Image(src, _) => (md.files)(file_name_of(src))
-      _ => Option::None
+      MdInline::Image(src, _) =>
+      match (md.files)(file_name_of(src)) {
+        Some(f) => {
+          any_image = true
+          if !(f.image is Some(_)) {
+            all_images = false
+          }
+        }
+        Option::None => all_images = false
+      }
+      _ => all_images = false
     }
   }
-  let parts = md_parts_of(xs)
-  if parts.length() == 1 && parts[0] is MdInline::Link(_, _, _) && file_of(parts[0]) is Some(_) {
+  if parts == 1 && lone is Some(MdInline::Link(href, _, _)) && (md.files)(file_name_of(href)) is Some(_) {
     return 21
   }
-  if parts.length() > 1 {
-    let mut all_images = true
-    for let mut i = 0; i < parts.length(); i = i + 1 {
-      let x = parts[i]
-      if !(x is MdInline::Image(_, _) && collections::opt_bind(file_of(x), fn(p) { p.image }) is Some(_)) {
-        all_images = false
-        break
-      }
-    }
-    if all_images {
-      return 22
-    }
+  if parts > 1 && all_images {
+    return 22
   }
-  for let mut i = 0; i < xs.length(); i = i + 1 {
-    let x = xs[i]
-    if x is MdInline::Image(_, _) && file_of(x) is Some(_) {
-      return 23
-    }
-  }
-  0
+  if any_image { 23 } else { 0 }
 }
 
 ///|
 /// A paragraph's parts that are something (screen_alone's): no blank words, no soft breaks.
 fn md_parts_of(xs : Array[MdInline]) -> Array[MdInline] {
-  collections::arr_filter(xs, fn(x) {
-    match x {
-      MdInline::Text(t) => utf16::trim(t, chars=" \n\t") != ""
-      _ => true
-    }
-  })
+  collections::arr_filter(xs, md_part_is)
 }
 
 ///|
@@ -979,7 +983,7 @@ fn md_block_node(slot : view::View, p : view::View, md : MdNode, kind : Int, blo
       let name = fn() {
         match block() {
           Some(.Paragraph(xs)) =>
-          match collections::arr_get(md_parts_of(xs), 0) {
+          match md_first_part(xs) {
             Some(MdInline::Link(href, _, _)) => file_name_of(href)
             _ => ""
           }

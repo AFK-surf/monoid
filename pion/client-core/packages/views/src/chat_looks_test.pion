@@ -73,6 +73,14 @@ test "chat looks: stationUpdate of an update under way, failed or offered" {
   let error = station_update(ov(local + ",\"state\":\"failed\",\"message\":\"disk full\"}"), chat, None, false, true, "S", "en")
   clt_must(clt_text(error).contains("\"detail\":\"disk full\"") && clt_text(error).contains("\"canUpdate\":false"), "no retry from chat")
   clt_must(station_update(ov("{\"id\":\"station\",\"newer\":true}"), chat, None, false, true, "S", "en").is_none(), "not updatable from here")
+  // (waiting on conditions of its own before it updates itself: no newer release offered, its progress and error still)
+  let waiting = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"auto\":false,\"latest\":\"2\",\"channel\":\"beta\",\"autoWhen\":[\"until 2026-12-14T08:20:00Z\"]"
+  clt_must(station_update(ov(waiting + "}"), chat, None, false, true, "S", "en").is_none(), "waiting: no newer release")
+  clt_must(clt_text(station_update(ov(waiting + ",\"state\":\"updating\"}"), chat, None, false, true, "S", "en")).contains("\"tone\":\"busy\""), "waiting: progress")
+  let waiting_failed = station_update(ov(waiting + ",\"state\":\"failed\",\"message\":\"disk full\"}"), chat, None, false, true, "S", "en")
+  clt_must(clt_text(waiting_failed).contains("\"tone\":\"trouble\"") && clt_text(waiting_failed).contains("\"canUpdate\":true"), "waiting: error")
+  let none_waited = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"latest\":\"2\",\"channel\":\"beta\",\"autoWhen\":[\"\"]}"
+  clt_must(clt_text(station_update(ov(none_waited), chat, None, false, true, "S", "en")).contains("\"tone\":\"notice\""), "blank autoWhen: offered")
   clt_must(station_update(clt_j("{}"), chat, None, false, true, "S", "en").is_none(), "none said")
 }
 

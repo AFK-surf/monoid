@@ -4,6 +4,7 @@ import "host_devices"
 import "host_http"
 import "host_mesh"
 import "host_shim"
+import "host_upkeep"
 import "host_vault"
 import "sql_db"
 import "station_sys"
@@ -187,7 +188,7 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
         Ok(card) => {
           match attach_host_db(self.door.data + "/stillfail.db") {
             Ok(db) => {
-              let posted = post_request_card(db, session, caller.workspace, card.request_id, card.text, card.card_json, box=Some(self.box))
+              let posted = post_request_card(db, session, caller.workspace, card.request_id, card.text, card.card_json, box=Some(self.box), words=Some(host_upkeep::config_lang(w, self.door.data)))
               db.close()
               match posted {
                 Ok(_) => Ok(card.reply_text)

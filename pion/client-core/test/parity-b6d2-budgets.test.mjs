@@ -94,13 +94,13 @@ test("outline search returns the newest fifty and counts every omitted hit", asy
 });
 
 // Empty database made by open_account_db at 12f2dbd4ce4e, plus one synthetic account_doc.
-test("a parent-revision account upgrades all six indexes and the next cold open writes nothing", async () => {
+test("a parent-revision account upgrades all five indexes and the next cold open writes nothing", async () => {
   const fixture = new URL("./parity-b6d2-budgets-parent.sqlite.gz", import.meta.url);
   const file = path.join(dir, "parent.sqlite");
   fs.writeFileSync(file, gunzipSync(fs.readFileSync(fixture)));
-  const indexes = ["chat_session_order", "log_use_evicted", "said_at", "said_station_at", "session_active_list", "station_kind_address"];
+  const indexes = ["log_use_evicted", "said_at", "said_station_at", "session_active_list", "station_kind_address"];
   const found = sql => sql.all("SELECT name FROM sqlite_master WHERE type='index' ORDER BY name")
-    .flat().filter(name => indexes.includes(name));
+    .flat().filter(name => indexes.includes(name) || name === "chat_session_order");
   const open = sql => pion.call(sql, "l5real.initPionDb", {});
   let sql = nodeSql(file);
   try {
@@ -121,6 +121,14 @@ test("a parent-revision account upgrades all six indexes and the next cold open 
     assert.equal(warm.count.writes, 0);
     assert.equal(warm.count.transactions, 0);
     assert.deepEqual(sql.all("SELECT json FROM account_doc WHERE name='migration-test'"), [['{"kept":true}']]);
+    // (`chat_session_order`, of `chat_session`'s keys, as an earlier open made it: dropped once, then nothing written)
+    sql.exec("CREATE INDEX chat_session_order ON chat(station, session, archived, ord, id)");
+    const dropped = await open(sql);
+    assert.ok(dropped.count.writes > 0);
+    assert.deepEqual(found(sql), indexes);
+    const after = await open(sql);
+    assert.equal(after.count.writes, 0);
+    assert.equal(after.count.transactions, 0);
     sql.exec("DROP INDEX said_at; PRAGMA user_version=1000; PRAGMA query_only=ON");
     const future = await open(sql);
     assert.equal(future.ok.readOnly, true);
@@ -5000,8 +5008,8 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
     const transcriptReads = Object.entries(firstOpen.count.by).filter(([sql]) => /\bFROM\s+transcript\b/i.test(sql));
     if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ label: "pre-bot cold open", bytes: firstOpen.count.bytes, transcriptReads }));
     assert.deepEqual(transcriptReads, [], `cold open must not read transcript rows: ${JSON.stringify(transcriptReads)}`);
-    // `sqlite_master` metadata baseline is ~62 KB; scanning 64 KB transcript blobs still exceeds 125 KB.
-    assert.ok(firstOpen.count.bytes < 70_000, `cold open must not scan 64 KB transcript blobs, read ${firstOpen.count.bytes} B: ${JSON.stringify(firstOpen.count.by)}`);
+    // `sqlite_master` metadata baseline is ~70 KB (including `session_detail` + triggers); scanning 64 KB transcript blobs still exceeds 130 KB.
+    assert.ok(firstOpen.count.bytes < 80_000, `cold open must not scan 64 KB transcript blobs, read ${firstOpen.count.bytes} B: ${JSON.stringify(firstOpen.count.by)}`);
     const missingIdx = upgraded.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('said_station_at', 'said_at', 'slack_said_at')");
     assert.equal(missingIdx.length, 0, `large-table indexes must be deferred off cold open, got ${JSON.stringify(missingIdx)}`);
     const epBefore = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
@@ -5050,7 +5058,7 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
 // chat of every job of every station up (`cc_job_chats.pion`): those are read together, of the columns of `chat_named_id`,
 // `chat_session` and `chat_agent` alone, two statements however many jobs there are and no record read whole. A job told
 // again as it is held (a stream opened again, a station saying it twice) tells nothing: no page made again.
-test("a job moving names twelve stations' jobs' chats in two statements at 1x, 3x and 10x the jobs, and one told again as held makes nothing", async () => {
+test("a job moving names twelve stations' jobs' chats from what was read as no chat moved, at 1x, 3x and 10x the jobs, and one told again as held makes nothing", async () => {
   const ids = Array.from({ length: 12 }, (_, i) => `jc-${i}`);
   const addrs = ids.map((id) => `${workspace}/${id}`);
   const startedAt = now - 3 * 3600000;
@@ -5168,9 +5176,10 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x, 3
   if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ once, triple, tenfold }));
   assert.deepEqual(triple, once, "the same statements at 3x the jobs");
   assert.deepEqual(tenfold, once, "the same statements at 10x the jobs");
-  // (`longJobs` + coalesced `fleet` remote-owner lookup: each takes one statement for the chats named and one for
-  // the sub-agents' chats; never a chat's record whole)
-  assert.deepEqual([once.moved.named, once.moved.agent, once.moved.chatWhole], [2, 2, 0], JSON.stringify(once));
+  // (`longJobs` + coalesced `fleet` remote-owner lookup: what their first views read of the chats named and the
+  // sub-agents' chats is kept while no chat or agent row moves (`JobChatsMemo`), so a job moving reads none again;
+  // never a chat's record whole)
+  assert.deepEqual([once.moved.named, once.moved.agent, once.moved.chatWhole], [0, 0, 0], JSON.stringify(once));
   assert.deepEqual([once.again.named, once.again.agent, once.again.chatWhole], [0, 0, 0], JSON.stringify(once));
   assert.deepEqual([once.snapSame.named, once.snapSame.agent, once.snapSame.chatWhole], [0, 0, 0], JSON.stringify(once));
 });

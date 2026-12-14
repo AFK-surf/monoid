@@ -358,7 +358,7 @@ test "claude login: an auto-resume kept for its login comes back to its own entr
   let n = int_column(t, "about_n")
   debug_assert(int_column(t, "about_thread") == 1L && n > 0L, "the retry notice bound to its turn")
   let said = match db.first("SELECT text FROM entries WHERE thread=1 AND n=?1", [sql_db::int64_to_json(n)]) { Ok(Some(r)) => text_column(r, "text"); _ => "" }
-  debug_assert(said == RESTART_CUT_OFF_NOTICE, "its notice: " + said)
+  debug_assert(said == cut_off_notice(failover_words_for(None, owner.data)).0, "its notice: " + said)
   debug_assert(owner.borrow.parked.length() == 0, "nothing kept again")
 }
 

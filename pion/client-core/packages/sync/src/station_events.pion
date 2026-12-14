@@ -122,32 +122,7 @@ pub fn StationEventStream::from_link(link : mesh::Link, trace : Option[(String) 
           match ex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(reply) => {
-              if station_too_old(reply.headers, path) {
-                reply.cancel()
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status 426: station_too_old")))
-                return
-              }
-              let status = reply.status
-              if status == 426 {
-                reply.rest_k(fn(bex : effect::Exit[Bytes]) -> Unit {
-                  reply.cancel()
-                  let body = match bex {
-                    effect::Exit::Succeeded(bs) => bs
-                    _ => "".to_bytes()
-                  }
-                  k(effect::Exit::Failed(stream_426_error(body)))
-                })
-                return
-              }
-              if status < 200 || status >= 300 {
-                reply.cancel()
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
-                return
-              }
-              on_headers(reply.headers)
-              read_reply_chunks_k(reply, on_chunk, k)
-            }
+            effect::Exit::Succeeded(reply) => event_reply_k(reply, path, on_headers, on_chunk, k)
           }
         },
         headers=headers,
@@ -222,47 +197,13 @@ pub fn StationTransport::from_link(
       body : Bytes,
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
-      let adb = if path == "/adb" && method_name == "POST" {
-        match base_codec::json_parse(bytes_to_str(body)) {
-          base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "adb")
-          _ => None
+      link_request_head_k(link, method_name, path, headers, body, trace, may, wrote, fn(ex : effect::Exit[mesh::Reply]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(reply) => reply_whole_k(reply, k)
         }
-      } else { None }
-      link.request_k(
-        method_name,
-        admin_api_path(path),
-        fn(ex : effect::Exit[mesh::Reply]) -> Unit {
-          match ex {
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(reply) => {
-              let status = reply.status
-              let resp_headers = reply.headers
-              reply.rest_k(fn(bex : effect::Exit[Bytes]) -> Unit {
-                match bex {
-                  // (let go of as its task is: the stream under it reset, never left open till the station ends it)
-                  effect::Exit::Interrupted => {
-                    reply.cancel()
-                    k(effect::Exit::Interrupted)
-                  }
-                  effect::Exit::Failed(e) => {
-                    reply.cancel()
-                    k(effect::Exit::Failed(e))
-                  }
-                  effect::Exit::Succeeded(bytes) =>
-                  k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: resp_headers, body: bytes }))
-                }
-              })
-            }
-          }
-        },
-        headers=headers,
-        headers_at_send=station_headers_at_send(headers, trace),
-        may_send=may,
-        wrote=wrote,
-        body=if adb.is_some() { Bytes::new(0) } else { body },
-        more=match adb { Some(ask) => [("adb", ask)]; None => [] },
-      )
+      })
     },
     stream_k: fn(
       path : String,
@@ -313,8 +254,11 @@ pub fn StationTransport::from_link(
 }
 
 // SQL statements used by single-transaction `Burst` ingestion (matching `client/core-ts/src/db/*.ts`).
+/// One entry put, as `store::log_put` puts it: written (anew, its 12 triggers as ever) only where the row held differs,
+/// so an entry said again as it is held writes no page and runs no trigger (`client/core-ts/src/db/logs.ts` compares
+/// in memory first). Never `ON CONFLICT DO UPDATE`: `log_bytes_entry_was` is `BEFORE INSERT` and would run alone.
 pub fn sql_entry_put() -> String {
-  "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)"
+  store::sql_log_put("entry")
 }
 
 /// PUT_CHAT in collection.ts. An older records database only supplies rows missing here.
@@ -341,12 +285,27 @@ pub fn sql_thread_upsert() -> String {
   "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 }
 
+/// A thread's row put in place as `sessions-threads.ts` `threadPut` writes it: the columns `set` names alone updated
+/// where the row is held, so an index of columns that did not move (`thread_listed`, `thread_first`) is not written.
+pub fn sql_thread_put(set : Array[String]) -> String {
+  let parts : Array[String] = []
+  for c in set { parts.push(c + " = excluded." + c) }
+  "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, id) DO UPDATE SET " + parts.join(", ")
+}
+
+/// Whether a statement puts one thread's row whole of its eleven values (`sql_thread_upsert` or `sql_thread_put`).
+pub fn sql_is_thread_put(stmt : String) -> Bool {
+  stmt == sql_thread_upsert() || stmt.starts_with(sql_thread_put([]))
+}
+
 pub fn sql_session_upsert() -> String {
   "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
 }
 
+/// A job's row put anew (a new `rowid`, the latest kept: `jobs.ts` `#putJobRow`) only where the row held differs in
+/// any column; one said again as it is held writes nothing and keeps its `rowid`.
 pub fn sql_job_upsert() -> String {
-  "INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  "INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM job WHERE station = ?1 AND id = ?2 AND session IS ?3 AND open IS ?4 AND ord IS ?5 AND chat IS ?6 AND json IS ?7)"
 }
 
 pub fn sql_station_overview_upsert() -> String {
@@ -831,7 +790,15 @@ pub struct StationEvents {
   mut last_settings_overview : Option[base_codec::Json]
   mut last_row_overview : Option[base_codec::Json]
   mut last_connects_overview : Option[base_codec::Json]
-  mut last_fit_readable : Option[Bool]
+  /// Its `station_fit` readable as last written here: the handle, its overview row's and its fit row's generations then.
+  mut last_fit_readable : Option[(Int, Int64, Int64, Bool)]
+  /// Its `profile_row` key as last read (`profile_key_before`) and the generations it stands by; its overview tag let go
+  /// of here (the handle, `sync_tag`'s generation then).
+  mut last_profile_key : Option[(Int, Int64, Int64, Int64, String)]
+  mut overview_tag_gone : Option[(Int, Int64)]
+  /// This station's part revisions as last read or written here (`read_part_revisions`): the handle, its overview
+  /// row's generation, its row generation in each projection (`store::station_part_row_gen_sync`), then what they said.
+  mut last_part_revs : Option[(Int, Int64, Int64, Int64, Map[String, Int64], Option[String])]
   mut burst_overview_delta : Option[OverviewDelta]
   mut pending_overview_delta : Option[OverviewDelta]
   pub burst_rows_writes : Array[(String, String)]
@@ -984,6 +951,9 @@ pub fn StationEvents::new(
     last_row_overview: None,
     last_connects_overview: None,
     last_fit_readable: None,
+    last_profile_key: None,
+    overview_tag_gone: None,
+    last_part_revs: None,
     burst_overview_delta: None,
     pending_overview_delta: None,
     burst_rows_writes: [],
@@ -1006,9 +976,41 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk 
   self.last_row_overview = None
   self.last_connects_overview = None
   self.last_fit_readable = None
+  self.last_profile_key = None
+  self.overview_tag_gone = None
+  self.rd.kept_json = None
+  self.last_part_revs = None
   self.burst_overview_delta = None
   self.pending_overview_delta = None
   self.burst_rows_writes.clear()
+}
+
+/// This station's part revisions (`store::station_part_revisions`), read again only once something may have moved
+/// them since they were last read or written here: its overview row written (whose triggers project an older core's
+/// write), its own row of either projection written, any untracked projection write, or a rollback (each moves a
+/// generation the key holds); another station's projection written moves none of them.
+fn StationEvents::read_part_revisions(self : StationEvents, b : sql::Burst) -> (Map[String, Int64], Option[String]) {
+  let trusted = store::row_cache_trusted(b.db)
+  if trusted {
+    let row_gen = store::station_overview_row_gen_sync(b.db, self.station)
+    match self.last_part_revs {
+      Some((id, at, sp, spp, revs, chats)) if id == b.db.id && at == row_gen && sp == store::station_part_row_gen_sync(b.db, self.station, false) && spp == store::station_part_row_gen_sync(b.db, self.station, true) =>
+      return (revs, chats)
+      _ => ()
+    }
+  }
+  let (revs, chats) = store::station_part_revisions(b, self.station)
+  self.keep_part_revisions(b, revs, chats)
+  (revs, chats)
+}
+
+/// What `read_part_revisions` holds, as the projections stand now.
+fn StationEvents::keep_part_revisions(self : StationEvents, b : sql::Burst, revs : Map[String, Int64], chats : Option[String]) -> Unit {
+  self.last_part_revs = if store::row_cache_trusted(b.db) {
+    Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), store::station_part_row_gen_sync(b.db, self.station, false), store::station_part_row_gen_sync(b.db, self.station, true), revs, chats))
+  } else {
+    None
+  }
 }
 
 pub fn StationEvents::set_on_admission_needed(self : StationEvents, cb : (String) -> Unit) -> Unit {
@@ -1048,6 +1050,7 @@ fn is_memory_event(name : String) -> Bool {
   name == "job-log" ||
   name == "stationMarks" ||
   name == "billed-fallback" ||
+  name == "stt.transcript" || name == "stt.ended" ||
   is_vault_event(name)
 }
 
@@ -1469,9 +1472,11 @@ pub fn StationEvents::set_event_stream(
   self : StationEvents,
   stream : Option[StationEventStream],
   mesh_lock_retry_at : Option[() -> Option[Int64]] = None,
+  mesh_lock_wait_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
 ) -> Unit {
   self.event_stream = stream
   self.woke.mesh_lock_retry_at = mesh_lock_retry_at
+  self.woke.mesh_lock_wait_k = mesh_lock_wait_k
 }
 
 pub fn StationEvents::last_stream_resumed(self : StationEvents) -> Bool {

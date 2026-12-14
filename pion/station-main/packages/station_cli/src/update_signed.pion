@@ -639,6 +639,8 @@ pub enum WaitCondition {
   Commit(String)
   Version(String)
   After(String)
+  // An observation window: met once the wall clock reaches these epoch milliseconds (update_until.pion).
+  Until(Int64)
 }
 
 pub struct AutoUpdateWhen {
@@ -795,13 +797,18 @@ pub fn parse_wait_spec(spec : String) -> Result[WaitCondition, String] {
       Some(_) => return Ok(WaitCondition::After(ver))
       None => ()
     }
+  } else if low.starts_with("until:") {
+    match parse_until_value(station_ops::ops_slice_str(s, 6, s.length())) {
+      Some(at) => return Ok(WaitCondition::Until(at))
+      None => ()
+    }
   } else {
     match version_build(Some(s)) {
       Some(_) => return Ok(WaitCondition::Version(s))
       None => ()
     }
   }
-  Err("invalid wait condition: " + spec + " (expected pr:N, #N, fix:FB-N, FB-N, commit:SHA, version:0.1.N, or after:0.1.N)")
+  Err("invalid wait condition: " + spec + " (expected pr:N, #N, fix:FB-N, FB-N, commit:SHA, version:0.1.N, after:0.1.N, or until:<epoch ms | YYYY-MM-DDTHH:MM:SSZ>)")
 }
 
 pub fn format_wait_condition(c : WaitCondition) -> String {
@@ -814,6 +821,7 @@ pub fn format_wait_condition(c : WaitCondition) -> String {
     }
     WaitCondition::Version(v) => ">= " + v
     WaitCondition::After(v) => "> " + v
+    WaitCondition::Until(at) => "until " + format_until(at)
   }
 }
 
@@ -824,6 +832,7 @@ pub fn wait_condition_to_json(c : WaitCondition) -> base_codec::Json {
     WaitCondition::Commit(sha) => base_codec::json_obj([("kind", base_codec::json_str(COMMIT_FIELD)), ("value", base_codec::json_str(sha))])
     WaitCondition::Version(v) => base_codec::json_obj([("kind", base_codec::json_str("version")), ("value", base_codec::json_str(v))])
     WaitCondition::After(v) => base_codec::json_obj([("kind", base_codec::json_str("after")), ("value", base_codec::json_str(v))])
+    WaitCondition::Until(at) => base_codec::json_obj([("kind", base_codec::json_str("until")), ("value", base_codec::json_int64(at))])
   }
 }
 
@@ -847,6 +856,8 @@ pub fn parse_wait_condition(raw : base_codec::Json) -> Option[WaitCondition] {
       Some(_) => return Some(if kind == "version" { WaitCondition::Version(v) } else { WaitCondition::After(v) })
       None => ()
     }
+  } else if kind == "until" {
+    return until_kept(raw)
   }
   None
 }

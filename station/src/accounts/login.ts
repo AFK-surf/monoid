@@ -671,12 +671,14 @@ export class LoginManager {
 
   /// Starts signing a Kimi Code profile in to the person's Kimi account the same way (kimi.ts), for a device of its own:
   /// the one it signed in on before where it has one (Kimi renews a token only for the device it was given to).
-  async startKimi(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
-    const deviceId = (await readKimi(profile.home))?.deviceId ?? newDeviceId();
+  async startKimi(profile: SignInProfile & { authBase?: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+    const prev = await readKimi(profile.home);
+    const deviceId = prev?.deviceId ?? newDeviceId();
+    const base = (profile.authBase ?? prev?.authBase ?? this.kimi).replace(/\/+$/, "");
     return this.deviceSignIn(profile, "kimi", lang, {
-      start: () => startKimiDevice(this.kimi, deviceId),
-      ask: (code) => kimiDeviceToken(this.kimi, code, deviceId),
-      keep: async (token) => () => writeKimi(profile.home, { access: token.access, refresh: token.refresh, expiresAt: wall.now() + token.expiresInMs, lifeMs: token.expiresInMs, deviceId }),
+      start: () => startKimiDevice(base, deviceId),
+      ask: (code) => kimiDeviceToken(base, code, deviceId),
+      keep: async (token) => () => writeKimi(profile.home, { access: token.access, refresh: token.refresh, expiresAt: wall.now() + token.expiresInMs, lifeMs: token.expiresInMs, deviceId, authBase: base }),
     });
   }
 

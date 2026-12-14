@@ -386,15 +386,15 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
     card.box(fn(row) {
       row.transitions_only() |> ignore
-      sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) }, loc="src/sfpages/stations_list.pion@stillfail")
+      row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       if !sample {
         match lit {
           Some(g) => g.bind_top(key, row)
           Option::None => ()
         }
         sf::hover_ground_node(row)
-        sf::rippled_node(row, press, sf::row_corner, fn() { settings::text(s(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), fn() { settings::text(s(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
       }
       if menu_address != "" {
         row.on_menu(fn(m) {
@@ -542,8 +542,8 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         settings::join_dialog(core, signals::untracked(ws), settings::text(sv, "id"), settings::text(sv, "name"))
       }, fn(btn, live) {
         btn.transitions_only() |> ignore
-        sf::style_node(btn, fn() { sl_protect_row() }, loc="src/sfpages/stations_list.pion@stillfail")
-        btn.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+        sf::style_node(btn, fn() { sf::list_row_style_own(btn, sl_protect_row()) }, loc="src/sfpages/stations_list.pion@stillfail")
+        btn.radius(.Is(sf::list_row_corner_own(btn, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         match lit {
           Some(g) => g.bind_bot(key, btn, live)
           Option::None => ()
@@ -887,14 +887,14 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
     card.box(fn(row) {
       row.transitions_only() |> ignore
-      sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) }, loc="src/sfpages/stations_list.pion@stillfail")
+      row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::row_corner, fn() { settings::text(r(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), fn() { settings::text(r(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
       row.box(fn(head) {
         sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
@@ -933,14 +933,14 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
     card.box(fn(row) {
       row.transitions_only() |> ignore
-      sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) }, loc="src/sfpages/stations_list.pion@stillfail")
+      row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::row_corner, fn() { settings::text(d(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), fn() { settings::text(d(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
       row.box(fn(head) {
         sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {

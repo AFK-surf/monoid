@@ -168,6 +168,8 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   let pulls = fn() { holds.get().pulls }
   let jobs_summary = fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value }
   let bg_count = fn() { sfbase::chat_jobs_background_count(jobs_summary()) }
+  let gpus_val = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfapp/sheets.pion@stillfail")
+  let has_gpus = fn() { gpus_val.get().items.length() > 0 }
   // (a card come or gone, or a row of one, a later answer's (what is in it told after the sheet came up): the sheet
   // goes on from as tall as it is seen then to its new height, @sf.panel_reshaped_node; said before what it shows is
   // made anew)
@@ -181,7 +183,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       agents().length(),
       opened_any(),
       (projects, opener, finds(), outlines(), remote()),
-      (h.pulls.length(), h.said, h.files, h.letters, bg_count()),
+      (h.pulls.length(), h.said, h.files, h.letters, bg_count(), gpus_val.get().items.length()),
     )
   }, fn(_) { sf::panel_reshaped_node(v) })
   |> ignore
@@ -253,11 +255,11 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
       }
     }
     // divider between header/facts and the first visible section
-    info_rule_node(col, fn() { projects_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 })
+    info_rule_node(col, fn() { projects_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
     // classification section ("项目与标签"), strictly gated on cv.projects
     col.show(projects_on, at_once=true, fn(p) {
       sfpages::chat_info_projects_section_node(p, src, r, view, in_sheet=true)
-      info_rule_node(p, fn() { agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 })
+      info_rule_node(p, fn() { agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
     }, loc="src/sfapp/sheets.pion@stillfail")
     // its agents, each a flat row: its mark, its name, how it is and its allowance, a tap to its card
     // (kept by their session's key once, each row reading its own, told only as that one changes: an agent come or
@@ -371,7 +373,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     // from what is done with it): its pull requests, what else was said, the stations' files, what its agents and other
     // chats' wrote, and its running background jobs (told only as it changes; each of its rows by what it shows: a thing
     // come or gone makes again only the row it changes)
-    col.show(fn() { holds.get().any() || bg_count() > 0 }, fn(p) {
+    col.show(fn() { holds.get().any() || bg_count() > 0 || has_gpus() }, fn(p) {
       info_rule_node(p, fn() { agents().length() > 0 || opened_any() || tools() })
       info_section_node(p, fn(k) {
         // the pull requests linked in it, the latest 3 (the user, 2026-10-29: most chats have one or two, seen at a
@@ -436,6 +438,21 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
           info_more_row_node(m, "boxes", fn() { sfbase::tr("android-misc.jobs.jobs") }, fn() { bg_count().to_string() }, fn() {
             close()
             open_chat_jobs(src, r, scope_=BackgroundOnly)
+          })
+          |> ignore
+        }, loc="src/sfapp/sheets.pion@stillfail")
+        k.show(has_gpus, fn(m) {
+          info_more_row_node(m, "cpu", fn() {
+            let t = gpus_val.get().info_title
+            if t != "" { t } else { sfbase::tr("web-pages.chat.colabGpu") }
+          }, fn() { gpus_val.get().info_end }, fn() {
+            let items = signals::untracked(fn() { gpus_val.get().items })
+            close()
+            if items.length() == 1 {
+              sfbase::open_page(.Setting(settings::Route::Profile(items[0].station, items[0].profile)))
+            } else if items.length() > 1 {
+              open_colab_gpus(src, r)
+            }
           })
           |> ignore
         }, loc="src/sfapp/sheets.pion@stillfail")
@@ -811,7 +828,16 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     // user: 「好像还存在高度突变的元素」)
     sf::reveal_part_node(col, fn() { settings::items(card(), "latest").length() > 0 }, fn(l) { agent_lines_node(l, card) }, loc="src/sfapp/sheets.pion@stillfail")
     sf::reveal_part_node(col, fn() { settings::items(card(), "attention").length() > 0 }, fn(n) {
-      agent_notes_node(n, card, 0.0, px=agent_words_in, pb=agent_notes_under)
+      agent_notes_node(n, card, 0.0, px=agent_words_in, pb=agent_notes_under, on_compaction=fn() {
+        if !sfbase::chat_moving(src, r) && settings::flag(s(), "canClear") {
+          Some(fn() {
+            close()
+            sfpages::confirm_afresh_context(src, r, key, doing_key=context_key("session.clear", r.station, key), haptic=true)
+          })
+        } else {
+          Option::None
+        }
+      })
     }, loc="src/sfapp/sheets.pion@stillfail")
     sf::reveal_part_node(col, fn() { agent_tiles_known(card()) }, look=fn(b) { sf::panel_card_out_node(b) }, fn(t) {
       card_tiles_node(t, card, 0.0, entry)
@@ -952,12 +978,36 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), accounts=true, chat=r)
       })
       |> ignore
+      let history_compaction = fn() {
+        let ct = settings::text(settings::field(card(), "context"), "compactionText")
+        let has_compaction_attention = collections::arr_any(settings::items(card(), "attention"), fn(n) { settings::text(Some(n), "kind") == "compaction" })
+        if ct != "" && !has_compaction_attention { ct } else { "" }
+      }
       agent_row_node(list, sfbase::tr("android-chat.agent.history"), fn() {
-        match settings::text(card(), "work") {
-          "" => sfbase::tr("android-chat.agent.history.none")
-          w => w
+        let w = settings::text(card(), "work")
+        let ct = history_compaction()
+        let parts = collections::arr_filter([w, ct], fn(q) { q != "" })
+        if parts.length() == 0 {
+          sfbase::tr("android-chat.agent.history.none")
+        } else {
+          parts.join(" · ")
         }
-      }, label_w, fn() {
+      }, label_w, runs=fn() {
+        let w = settings::text(card(), "work")
+        let ct = history_compaction()
+        if ct == "" { return [] }
+        let t = sf::theme()
+        let out = []
+        if w != "" {
+          out.push(text::span(w + " · "))
+        }
+        match settings::text(settings::field(card(), "context"), "compactionLevel") {
+          "red" => out.push(text::span(ct, color=t.p.red))
+          "amber" => out.push(text::span(ct, color=t.p.warn_ink))
+          _ => out.push(text::span(ct))
+        }
+        out
+      }, fn() {
         close()
         sfbase::history_push()
         sfbase::app.nav.push(sfbase::Page::History(r, key, Option::None))
@@ -994,6 +1044,26 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         })
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
+      // chat-level working directory
+      let ws_open = list.memo(fn() -> Option[String] {
+        let ws = settings::text(s(), "workspace")
+        guard ws != "" else { return Option::None }
+        let ok = match sfbase::dv_stations(src, settings::workspace_of(r.station)).0 {
+          Some(all) => collections::arr_any(all, fn(st) { st.station == r.station && st.anywhere })
+          Option::None => false
+        }
+        if ok { Some(ws) } else { Option::None }
+      })
+      list.show(fn() { ws_open() is Some(_) }, fn(p) {
+        agent_row_node(p, sfbase::tr("web-main.skillMenu.source.session"), fn() { ws_open().unwrap_or("") }, label_w, fn() {
+          let ws = signals::untracked(fn() { ws_open().unwrap_or("") })
+          close()
+          if ws != "" {
+            sfbase::open_page(.Drive(sfbase::DriveAt::{ station: r.station, root: Some(ws), path: "" }))
+          }
+        })
+        |> ignore
+      }, loc="src/sfapp/sheets.pion@stillfail")
     }, last=fn() { true }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
@@ -1004,7 +1074,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
 /// what there is of it (`value` as it is now; `under` it what goes with it: an account's allowance, a line of its own),
 /// what is under way at its end (`trailing`), its chevron; pressed, `press`; read out its label, its value and what
 /// `said` says of what is under it. Its node.
-fn agent_row_node(p : view::View, label : String, value : () -> String, label_w : () -> Double, under? : (view::View) -> Unit, said? : () -> String, tag? : () -> String, trailing? : (view::View) -> Unit, press : () -> Unit) -> view::View {
+fn agent_row_node(p : view::View, label : String, value : () -> String, label_w : () -> Double, under? : (view::View) -> Unit, said? : () -> String, tag? : () -> String, runs? : () -> Array[text::Run], trailing? : (view::View) -> Unit, press : () -> Unit) -> view::View {
   let said = match said { Some(v) => v, None => fn() { "" } }
 
   // (read out what it is about, what there is of it and what goes with it: an account's allowance)
@@ -1021,9 +1091,24 @@ fn agent_row_node(p : view::View, label : String, value : () -> String, label_w 
     sf::row_label_node(row, label, label_w, loc="src/sfapp/sheets.pion@stillfail")
     row.box(fn(w) {
       sf::style_node(w, fn() { agent_row_body_style() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
-      match tag {
-        Some(t) => tagged_words_node(w, value, fn() { agent_row_value }, t)
-        Option::None => sf::words_node(w, value, fn() { agent_row_value }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      match (tag, runs) {
+        (Some(t), _) => tagged_words_node(w, value, fn() { agent_row_value }, t)
+        (Option::None, Some(r)) =>
+        w.pick(at_once=true, fn() { r().length() > 0 }, fn(x, has_runs) {
+          if has_runs {
+            x.box(fn(b) {
+              b
+              .words_runs(.By(r), loc="src/sfapp/sheets.pion@stillfail")
+              .words_look(.By(fn() { ui::style_words(agent_row_value) }), loc="src/sfapp/sheets.pion@stillfail")
+              .ink(.By(fn() { ui::style_ink(agent_row_value) }), loc="src/sfapp/sheets.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/sheets.pion@stillfail")
+            |> ignore
+          } else {
+            sf::words_node(x, value, fn() { agent_row_value }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfapp/sheets.pion@stillfail")
+        (Option::None, Option::None) => sf::words_node(w, value, fn() { agent_row_value }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
       }
       match under {
         Some(f) => f(w)
@@ -1269,57 +1354,21 @@ fn open_agent(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
 }
 
 ///|
-/// Bottom sheet listing a station entry and all agents running on it in this chat (opened when tapping a multi-agent
-/// merged capsule above the composer on Small screens).
-fn open_station_agents(src : sfbase::Source, r : sfbase::ChatRef, station_addr : String) -> Unit {
-  let addr = if station_addr != "" { station_addr } else { r.station }
-  sf::panel_nodes(sfbase::tr("android-chat.agent.station"), from=.Unanchored, fn(v, close) { station_agents_node(v, src, r, addr, close) })
+/// Bottom sheet listing all agents running in this chat (opened when tapping a multi-agent segment above the composer
+/// on Small screens; the Station segment opens `open_station_peek` directly).
+fn open_station_agents(src : sfbase::Source, r : sfbase::ChatRef, _station_addr : String) -> Unit {
+  sf::panel_nodes(sfbase::tr("web-main.skillMenu.source.agent"), from=.Unanchored, fn(v, close) { station_agents_node(v, src, r, close) })
 }
 
 ///|
-/// Body of `open_station_agents`: a station card leading to `open_station_peek`, followed by a card listing each agent
-/// on that station via `info_agent_row_node` leading to `open_agent`.
-fn station_agents_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, addr : String, close : () -> Unit) -> Unit {
+/// Body of `open_station_agents`: a card listing each agent via `info_agent_row_node` leading to `open_agent`.
+fn station_agents_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : () -> Unit) -> Unit {
   let chat = fn() { sfbase::chat_head_json(src, r) }
   let agents = fn() { settings::items(chat(), "agents") }
-  let station = fn() {
-    let marks = sfbase::station_marks(src, settings::workspace_of(addr))
-    for i in 0..<marks.length() {
-      if marks[i].address == addr {
-        return Some(marks[i])
-      }
-    }
-    None
-  }
-  let offline_note = fn() {
-    match sfbase::chat_view_now(src, r) {
-      Some(cv) => cv.offline_note.unwrap_or("")
-      Option::None => ""
-    }
-  }
   let agent_key = fn(a : codec::Json) { settings::text(settings::field(Some(a), "session"), "key") }
   v.box(fn(col) {
     sf::style_node(col, fn() { title_row_whole() }, loc="src/sfapp/sheets.pion@stillfail")
-    col.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon) }) }, fn(p, said) {
-      guard said is Some((address, name, emoji, icon)) else { return }
-      sf::quiet_card_node(p, fn(k) {
-        sf::quiet_row_node(k, fn() { name }, fn(row) {
-          sfbase::station_mark_at_node(row, fn() { address }, fn() { emoji }, fn() { icon }, sfbase::StationMarkAt::Row, loc="src/sfapp/sheets.pion@stillfail")
-          row.box(fn(w) {
-            sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
-            sf::words_node(w, fn() { name }, fn() { info_words }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-          }, loc="src/sfapp/sheets.pion@stillfail")
-          |> ignore
-          sf::row_chevron_node(row, loc="src/sfapp/sheets.pion@stillfail")
-        }, press=fn() {
-          close()
-          settings::open_station_peek(address, from=.Unanchored, offline_note=offline_note)
-        }, loc="src/sfapp/sheets.pion@stillfail")
-        |> ignore
-      }, loc="src/sfapp/sheets.pion@stillfail")
-    }, loc="src/sfapp/sheets.pion@stillfail")
     col.show(fn() { agents().length() > 0 }, fn(p) {
-      info_gap_node(p, fn() { station() is Some(_) })
       sf::quiet_card_node(p, fn(k) {
         let by_key = k.keyed_by(agents, agent_key)
         k.each(fn() { by_key.keys() }, fn(key) { key }, fn(row, key) {
@@ -1939,6 +1988,121 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
 /// The chat's led sub-chats bottom sheet on Small screens (`open_subchats`): grouped cards in a virtualized
 /// `panel_list_node` with live running/waiting counts in `head_end`, pull-down search bar, and collapsible done and
 /// archived groups.
+fn colab_gpu_key(g : sfbase::ChatGpu) -> String {
+  g.station + "\u{1}" + g.profile + "\u{1}" + g.id
+}
+
+///|
+/// The chat's active Google Colab GPUs bottom sheet: tapping a GPU closes the sheet and opens its Colab profile page.
+fn open_colab_gpus(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  if signals::untracked(fn() { sfbase::chat_gpus_now(src, r).items.length() }) == 0 {
+    return
+  }
+  sf::panel_nodes(sfbase::tr("web-pages.chat.colabGpu"), from=.Unanchored, tall=0.62, hugs=true, grows=true, fn(v, close) {
+    colab_gpus_sheet_node(v, src, r, close)
+  })
+}
+
+///|
+fn colab_gpus_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : () -> Unit) -> Unit {
+  let gpus = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfapp/sheets.pion@stillfail")
+  let keys = signals::computed(fn(_) { collections::arr_map(gpus.get().items, colab_gpu_key) }, loc="src/sfapp/sheets.pion@stillfail")
+  v.reacts(at_start=true, fn() { keys.get().length() == 0 }, fn(empty) {
+    if empty {
+      close()
+    }
+  })
+  |> ignore
+  v.reacts(at_start=false, fn() { keys.get().length() }, fn(n) {
+    if n > 0 {
+      sf::panel_reshaped_node(v)
+    }
+  })
+  |> ignore
+  sf::panel_list_node(v, fn() { keys.get() }, fn(b, key) {
+    let item_now = signals::computed(fn(_) {
+      let items = gpus.get().items
+      for i in 0..<items.length() {
+        if colab_gpu_key(items[i]) == key {
+          return Some(items[i])
+        }
+      }
+      None
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    let piece_now = signals::computed(fn(_) {
+      let items = gpus.get().items
+      for i in 0..<items.length() {
+        if colab_gpu_key(items[i]) == key {
+          return sf::card_piece_of(i, items.length())
+        }
+      }
+      sf::CardWhole
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::card_piece_node(b, fn() { piece_now.get() }, fn(k) {
+      colab_gpu_row_node(k, fn() { item_now.get() }, close)
+    }, loc="src/sfapp/sheets.pion@stillfail")
+  }, est=jobs_row_est, loc="src/sfapp/sheets.pion@stillfail")
+  |> ignore
+  v.show(at_once=true, fn() { keys.get().length() > 0 }, fn(f) {
+    sf::style_node(f, fn() { sf::panel_card_last_node(f) }, loc="src/sfapp/sheets.pion@stillfail")
+  }, loc="src/sfapp/sheets.pion@stillfail")
+}
+
+///|
+fn colab_gpu_row_node(k : view::View, item : () -> Option[sfbase::ChatGpu], close : () -> Unit) -> Unit {
+  let title = fn() {
+    match item() {
+      Some(g) => g.title
+      Option::None => ""
+    }
+  }
+  let note = fn() {
+    match item() {
+      Some(g) => g.note
+      Option::None => ""
+    }
+  }
+  let usage = fn() {
+    match item() {
+      Some(g) => g.usage
+      Option::None => ""
+    }
+  }
+  sf::quiet_row_node(k, title, look=job_row_look(), press=fn() {
+    match signals::untracked(item) {
+      Some(g) => {
+        close()
+        sfbase::open_page(.Setting(settings::Route::Profile(g.station, g.profile)))
+      }
+      Option::None => ()
+    }
+  }, fn(row) {
+    row.box(fn(d) {
+      sf::quiet_first_line(d)
+      sf::state_dot_node(d, fn() { "live" }, size=6.0, breathes=true, loc="src/sfapp/sheets.pion@stillfail")
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    |> ignore
+    row.box(fn(w) {
+      sf::style_node(w, fn() { job_row_words() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      sf::words_node(w, title, fn() { colab_gpu_row_title }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      w.show(fn() { note() != "" }, fn(n) {
+        sf::words_node(n, note, fn() { colab_gpu_row_meta }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      }, loc="src/sfapp/sheets.pion@stillfail")
+      w.show(fn() { usage() != "" }, fn(u) {
+        sf::words_node(u, usage, fn() { colab_gpu_row_usage }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      }, loc="src/sfapp/sheets.pion@stillfail")
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    |> ignore
+    row.box(fn(c) {
+      sf::quiet_first_line(c)
+      sf::row_chevron_node(c, loc="src/sfapp/sheets.pion@stillfail")
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/sheets.pion@stillfail")
+  |> ignore
+}
+
+///|
 fn open_subchats(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
   let opened = fn() {
     match sfbase::chat_view_now(src, r) {

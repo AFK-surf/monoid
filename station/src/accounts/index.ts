@@ -29,17 +29,18 @@ import type { Clock } from "effect";
 import { acpEnvValid, acpSpec } from "../agents/generic-acp-profile.ts";
 import type { AcpProbe } from "../agents/generic-acp.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { type FSWatcher, watch } from "node:fs";
 import { access as accessFile, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Env, MachineToken } from "../agents/machine-logins.ts";
 import { linkCodexAuthSoon } from "../agents/machine-logins.ts";
-import { type AccessKind, accessKind, KIMI_CODE, kimiSignedIn, profileVia, servedBy, type Runtime, takesFast, fastNeedsCredits, type Via } from "../agents/profiles.ts";
+import { type AccessKind, accessKind, isKimiCode, KIMI_CODE, KIMI_CODE_GLOBAL, kimiSignedIn, profileVia, servedBy, type Runtime, takesFast, fastNeedsCredits, type Via } from "../agents/profiles.ts";
 import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../agents/providers.ts";
 import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { pidAlive } from "../ops/group.ts";
 import { sees } from "../store/rows.ts";
-import { COLAB_SERVICE_ID, type ColabHeld, colabPool, colabPoolHeld, colabQuotaSeen } from "./colab.ts";
+import { COLAB_SERVICE_ID, type ColabPoolEntry, colabPool, colabPoolActive, colabQuotaWithPool } from "./colab.ts";
 import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -60,7 +61,7 @@ import { Fibers, wall, within } from "../ops/fibers.ts";
 import { checkAutomaticDecisions } from "./check.ts";
 import { CONSOLE_FILE, type ConsoleLogin, consoleIn, readConsole, RenewRefused, renewToken, writeConsole } from "./console.ts";
 import { CURSOR, authFile as cursorAuthFile, cursorIn } from "./cursor.ts";
-import { KIMI_AUTH, kimiDue, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
+import { KIMI_AUTH, kimiAuthBase, kimiDue, kimiLoginAuthBase, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
 import { LOGIN_BROWSER_FILE, type LoginCommands, type LoginJob, LoginManager } from "./login.ts";
 import { codexAccountIdentity, codexClaimsIn, type MachineLogin, MachineLogins } from "./machine.ts";
 import { catalog, facts } from "./catalog.ts";
@@ -290,6 +291,7 @@ export type AccountsDeps = {
       healthOf(id: string): ProfileHealth;
       healthReader?(): (id: string) => ProfileHealth;
       setRecheck?(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>): void;
+      setKeyReady?(keyReady: (profile: Profile) => Promise<NoticeCode | null>): void;
       setRefreshModels?(refresh: (id: string) => unknown): void;
       setQuotaAgain?(read: (id: string) => Promise<unknown>): void;
       clearCreditCooldown?(id: string): void;
@@ -392,7 +394,7 @@ export type AccountsDeps = {
 /// subscription). `kiro`: how a Kiro one signs in.
 /// `plan`: a subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's), kept in the profile made.
 /// `committing`: its profile being made (its home moved, the profile saved): not to be dropped then.
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean };
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "kimi-code-global" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean };
 
 /// `login.new`'s `access` for each way a Kiro account is signed in to.
 const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
@@ -491,9 +493,14 @@ export class Accounts {
   readonly machine: MachineLogins | null;
   private checks = new Map<string, ProfileCheck>();
   private quotas = new Map<string, ProfileQuota>();
-  /// Each Google Colab profile's machines a chat's task holds now, as the pool said it when the overview was last made
-  /// (`colabHeldSoon`): told each viewer of that chat's workspace alone (`profilesView`), never kept with its quota.
-  #colabHeld = new Map<string, ReadonlyMap<string, ColabHeld>>();
+  /// Each Google Colab profile's active/warm pool VMs, as the pool said it when last read (`colabHeldSoon`):
+  /// told each viewer of that chat's workspace alone (`profilesView`), never kept with its quota.
+  #colabActive = new Map<string, ReadonlyMap<string, ColabPoolEntry>>();
+  #colabPoolSig = "";
+  #colabActiveIds = new Map<string, string>();
+  #colabWatch: FSWatcher | null = null;
+  #colabCoalesce: (() => void) | null = null;
+  #colabSyncChain: Promise<void> = Promise.resolve();
   private quotaBusy = new Map<string, Promise<void>>();
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
   private checksAsked = new Map<string, Promise<ProfileCheck>>();
@@ -524,6 +531,9 @@ export class Accounts {
   private authRevoked = new Map<string, { detail: string; quota: ProfileQuota | undefined; quotaAt: number }>();
   /// OpenCode Console and Kimi tokens being renewed, by profile (a refresh token is spent once).
   private renewing = new Map<string, Promise<void>>();
+  /// Kimi sign-ins whose token file the minute renewal last found unreadable: said once, until one is read again
+  /// (`renewKimis`). A home that stays unreadable is one fault, not one a minute.
+  private kimiUnreadable = new Set<string>();
   /// The sign-ins for new profiles being settled (pendingChanged), by id: whether it was told again meanwhile.
   private settling = new Map<string, boolean>();
   private pending = new Map<string, Pending>();
@@ -633,6 +643,7 @@ export class Accounts {
     // (which Codex account each is on, for the pool's first picks)
     void this.codexAccountsRead().catch(() => {});
     this.deps.hub?.accounts.setRecheck?.((id, force, reason) => this.recheckProfile(id, force === true, reason));
+    this.deps.hub?.accounts.setKeyReady?.((profile) => this.keyReady(profile));
     this.deps.hub?.accounts.setRefreshModels?.((id) => this.refreshModels(id));
     // Asked after a turn failed for no reason its words gave: the one on its way waited for, else a new one.
     this.deps.hub?.accounts.setQuotaAgain?.(async (id) => {
@@ -707,11 +718,23 @@ export class Accounts {
       // paid by use.
       else for (const id of this.borrowFailed) this.recheckBorrowedOne(id);
     });
+    this.watchColabPool();
+    this.background.spawn(() => this.syncColabPool(true).catch(() => undefined));
   }
 
   async close() {
     this.closed = true;
     this.#paceAbort.abort();
+    if (this.#colabCoalesce !== null) {
+      this.#colabCoalesce();
+      this.#colabCoalesce = null;
+    }
+    if (this.#colabWatch !== null) {
+      try {
+        this.#colabWatch.close();
+      } catch {}
+      this.#colabWatch = null;
+    }
     try {
       await this.logins.close();
       await this.background.close();
@@ -1167,7 +1190,7 @@ export class Accounts {
         if (api && protocol !== undefined) next.access.protocol = protocol;
         if (kind === "service" && service !== undefined) next.access.service = service;
         // Signed in to the OpenCode Console or to Kimi: still, unless a key was given in place of its token.
-        const signsIn = kind === "opencode-go" || (api && provider === KIMI_CODE);
+        const signsIn = kind === "opencode-go" || (api && isKimiCode(provider));
         if (signsIn && keep?.login === true && givenKey === undefined) next.access.login = true;
       }
       next.home = home;
@@ -1678,7 +1701,12 @@ export class Accounts {
     log.info("accounts", "login started from the admin page", { profile: id, by: viewer.email });
     // An OpenCode Go one signs in to the OpenCode Console (its key replaced by the token once it is done).
     if (kind === "opencode-go") return this.logins.startConsole({ id, home: profile.home }, lang);
-    if (kimi) return this.logins.startKimi({ id, home: profile.home }, lang);
+    if (kimi) {
+      const provider = typeof (profile.access as Json)?.provider === "string" ? String((profile.access as Json).provider) : KIMI_CODE;
+      const prev = await readKimi(profile.home);
+      const authBase = kimiLoginAuthBase(provider, prev?.authBase, this.urls.kimi);
+      return this.logins.startKimi({ id, home: profile.home, authBase }, lang);
+    }
     if (profile.runtime === "cursor") return this.logins.startCursor({ id, home: profile.home }, lang);
     if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home, pool }, lang);
     let email: string | null = null;
@@ -1724,10 +1752,12 @@ export class Accounts {
       log.info("accounts", "OpenCode sign-in for a new profile started", { login: id, by: viewer.email });
       return { id, job: await this.logins.startConsole({ id, home }, lang) };
     }
-    if (input.access === "kimi-code") {
-      this.pending.set(id, { access: "kimi-code", home, by: viewer, created: null, error: null });
-      log.info("accounts", "Kimi sign-in for a new profile started", { login: id, by: viewer.email });
-      return { id, job: await this.logins.startKimi({ id, home }, lang) };
+    if (input.access === "kimi-code" || input.access === "kimi-code-global") {
+      const kimiProvider = input.access === "kimi-code-global" || input.region === "global" ? KIMI_CODE_GLOBAL : KIMI_CODE;
+      const authBase = kimiLoginAuthBase(kimiProvider, undefined, this.urls.kimi);
+      this.pending.set(id, { access: kimiProvider, home, by: viewer, created: null, error: null });
+      log.info("accounts", "Kimi sign-in for a new profile started", { login: id, provider: kimiProvider, by: viewer.email });
+      return { id, job: await this.logins.startKimi({ id, home, authBase }, lang) };
     }
     if (input.access === "agy-enterprise") {
       this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null, ...(pool === true ? { pool: true } : {}) });
@@ -1901,7 +1931,7 @@ export class Accounts {
     const signedIn = p.access === "opencode-go" ? await readConsole(p.home) : null;
     if (gone()) return;
     if (p.access === "opencode-go" && !signedIn) return this.pendingFailed(id, tr(lang, "station.login.consoleUnreadable"));
-    const kimi = p.access === "kimi-code";
+    const kimi = isKimiCode(p.access);
     const kimiLogin = kimi ? await readKimi(p.home) : null;
     if (gone()) return;
     if (kimi && !kimiLogin) return this.pendingFailed(id, tr(lang, "station.login.kimiUnreadable"));
@@ -1935,7 +1965,7 @@ export class Accounts {
     const base = signedIn
       ? "opencode-go"
       : kimi
-        ? KIMI_CODE
+        ? (p.access === KIMI_CODE_GLOBAL ? KIMI_CODE_GLOBAL : KIMI_CODE)
         : p.service !== undefined
           ? (slug(email ?? p.service, 40) || p.service)
           : (slug(email ?? `${p.runtime ?? "account"}-subscription`, 40) || p.runtime || "account");
@@ -2009,7 +2039,7 @@ export class Accounts {
         const made = signedIn
           ? { id: profileId, name, access: { kind: "opencode-go", key: signedIn.access, login: true }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true }
           : kimi
-            ? { id: profileId, name, access: { kind: "api-provider", provider: KIMI_CODE, login: true }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true }
+            ? { id: profileId, name, access: { kind: "api-provider", provider: p.access === KIMI_CODE_GLOBAL ? KIMI_CODE_GLOBAL : KIMI_CODE, login: true }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true }
             : p.service !== undefined
               ? { id: profileId, name, access: { kind: "service", service: p.service }, home: `homes/${profileId}`, env: {} }
               : { id: profileId, name, ...(p.runtime !== undefined ? { runtime: p.runtime } : {}), access: enterprise ? { kind: "subscription", enterprise: true } : { kind: "subscription", ...(p.plan !== undefined ? { plan: p.plan } : {}) }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true };
@@ -2117,13 +2147,38 @@ export class Accounts {
   /// Each profile signed in to Kimi whose token is due (kimi.ts kimiDue), renewed (only on its station: it is not lent).
   private renewKimis() {
     for (const p of this.profiles()) {
-      if (!kimiSignedIn(p) || borrowed(p)) continue;
+      if (!kimiSignedIn(p) || borrowed(p) || p.enabled === false) continue;
       this.background.spawn(async () => {
         const login = await readKimi(p.home);
-        if (!login || !kimiDue(login, wall.now())) return;
+        // Its home not readable: said once, so a station whose minute timer is not the one keeping it current is seen,
+        // without a line a minute for a home that stays unreadable (read again and said anew once it is readable).
+        if (!login) {
+          if (!this.kimiUnreadable.has(p.id)) {
+            this.kimiUnreadable.add(p.id);
+            log.warn("accounts", "a Kimi sign-in's token cannot be read", { profile: p.id });
+          }
+          return;
+        }
+        this.kimiUnreadable.delete(p.id);
+        if (!kimiDue(login, wall.now())) return;
         await this.renewKimi(p.id);
       });
     }
+  }
+
+  /// A profile's key made current before a runtime is given it: a Kimi sign-in's token, renewed now where it is due.
+  /// Its minute timer may not have looked since the machine slept or the station came up, and a runtime is handed the
+  /// file's words once (agents/claude.ts `apiKeyHelper`), an expired one failing every request it then makes.
+  /// Null when the key is good to give; what a person must do when the sign-in is over or its token could not be renewed.
+  async keyReady(profile: Profile): Promise<NoticeCode | null> {
+    if (!kimiSignedIn(profile) || borrowed(profile)) return null;
+    const again = code("station.profile.kimiSignInAgain");
+    let login = await readKimi(profile.home);
+    if (!login || login.refresh === "") return again;
+    if (!kimiDue(login, wall.now())) return null;
+    await this.renewKimi(profile.id);
+    login = await readKimi(profile.home);
+    return !login || login.refresh === "" || login.expiresAt <= wall.now() ? again : null;
   }
 
   /// Renews a profile's Kimi token now (once at a time: its refresh token is spent); a token not yet due stays, and one
@@ -2138,7 +2193,9 @@ export class Accounts {
       if (!profile || !login || login.refresh === "" || !kimiDue(login, wall.now())) return;
       let token;
       try {
-        token = await renewKimiToken(this.urls.kimi ?? KIMI_AUTH, login.refresh, login.deviceId);
+        const provider = typeof (profile.access as Json)?.provider === "string" ? String((profile.access as Json).provider) : KIMI_CODE;
+        const authBase = kimiAuthBase(provider, login.authBase, this.urls.kimi);
+        token = await renewKimiToken(authBase, login.refresh, login.deviceId);
       } catch (e) {
         log.warn("accounts", "could not renew a Kimi token", { profile: id, error: (e as Error).message });
         if (e instanceof RenewRefused) {
@@ -4197,16 +4254,90 @@ export class Accounts {
   private quotaSeen(id: string, viewer: Viewer | undefined): ProfileQuota | null {
     const quota = this.quotas.get(id) ?? null;
     if (quota === null || viewer === undefined) return quota;
-    return colabQuotaSeen(quota, this.#colabHeld.get(id), (ws) => sees(viewer, ws));
+    return colabQuotaWithPool(quota, this.#colabActive.get(id), (ws) => sees(viewer, ws));
   }
 
-  /// Which chats' tasks hold the machines of each Google Colab profile whose allowance lists one this station's pool
-  /// started, read of the pool off the thread: what the overview waits for before it is made, as it does the homes.
+  /// Active and warm-kept pool VMs of every Google Colab profile on this station, read off the thread:
+  /// what the overview waits for before it is made, as it does the homes.
   async colabHeldSoon(): Promise<void> {
     const data = this.deps.data;
-    const pooled = this.profiles().filter((p) => p.service === COLAB_SERVICE_ID && this.quotas.get(p.id)?.machines?.some((m) => m.pool !== undefined) === true);
-    const read = await Promise.all(pooled.map(async (p) => [p.id, await colabPoolHeld(colabPool(data), p.id, pidAlive).catch(() => new Map<string, ColabHeld>())] as const));
-    this.#colabHeld = new Map(read.filter(([, held]) => held.size > 0));
+    const colabProfiles = this.profiles().filter((p) => p.service === COLAB_SERVICE_ID);
+    const read = await Promise.all(
+      colabProfiles.map(async (p) => [p.id, await colabPoolActive(colabPool(data), p.id, pidAlive).catch(() => new Map<string, ColabPoolEntry>())] as const),
+    );
+    this.#colabActive = new Map(read.filter(([, active]) => active.size > 0));
+  }
+
+  private colabSnapshot(): { sig: string; ids: Map<string, string> } {
+    const ids = new Map<string, string>();
+    const sigLines: string[] = [];
+    const profileIds = [...this.#colabActive.keys()].sort();
+    for (const pid of profileIds) {
+      const entries = this.#colabActive.get(pid);
+      if (!entries || entries.size === 0) continue;
+      const eps = [...entries.keys()].sort();
+      ids.set(pid, eps.join(","));
+      for (const ep of eps) {
+        const e = entries.get(ep)!;
+        sigLines.push(`${pid}|${ep}|${e.chat}|${e.ws}|${e.gpu ?? ""}`);
+      }
+    }
+    return { sig: sigLines.join("\n"), ids };
+  }
+
+  private watchColabPool(): void {
+    if (this.closed || this.#colabWatch !== null) return;
+    try {
+      const watcher = watch(colabPool(this.deps.data), () => this.colabPoolChanged());
+      watcher.unref();
+      watcher.on("error", () => {
+        if (this.#colabWatch === watcher) this.#colabWatch = null;
+        try {
+          watcher.close();
+        } catch {}
+      });
+      this.#colabWatch = watcher;
+    } catch {
+      // Directory does not exist yet; lazily attached once a Colab job creates it.
+    }
+  }
+
+  /// Called when the Colab pool directory changes, a Colab sandbox job starts/exits, or `reapColab` runs.
+  colabPoolChanged(): void {
+    if (this.closed) return;
+    this.watchColabPool();
+    if (this.#colabCoalesce !== null) return;
+    // timer: burst debounce
+    this.#colabCoalesce = this.background.after(150, () => {
+      this.#colabCoalesce = null;
+      if (this.closed) return;
+      this.background.spawn(() => this.syncColabPool(false).catch(() => undefined));
+    });
+  }
+
+  private syncColabPool(seedOnly: boolean): Promise<void> {
+    const next = this.#colabSyncChain.catch(() => undefined).then(async () => {
+      if (this.closed) return;
+      await this.colabHeldSoon();
+      if (this.closed) return;
+      const { sig, ids } = this.colabSnapshot();
+      const prevSig = this.#colabPoolSig;
+      const prevIds = this.#colabActiveIds;
+      this.#colabPoolSig = sig;
+      this.#colabActiveIds = ids;
+      if (seedOnly) return;
+      if (sig !== prevSig) this.changed();
+      if (this.quotaFn !== null) {
+        const affected = new Set<string>([...prevIds.keys(), ...ids.keys()]);
+        for (const pid of affected) {
+          if ((prevIds.get(pid) ?? "") !== (ids.get(pid) ?? "")) {
+            this.background.spawn(() => this.refreshQuota(pid).catch(() => undefined));
+          }
+        }
+      }
+    });
+    this.#colabSyncChain = next;
+    return next;
   }
 
   /// The homes of the profiles not read yet (or since what they are read for changed), read off the thread: what the

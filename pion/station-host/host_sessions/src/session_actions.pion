@@ -38,8 +38,7 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
   let values : Array[(String,base_codec::Json)] = []
   for a in args { values.push((a.0,base_codec::json_str(a.1))) }
   let code = station_ops::notice_code(words_key,args=values,failed=failed)
-  let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-  let _ = station_store::insert_message_in_tx(db,msg,notice=Some(station_store::EntryNotice::coded(code)))?
+  let _ = station_says_in_tx(db,key,thread,text,at,notice=Some(station_store::EntryNotice::coded(code)))?
   Ok(true)
 }
 
@@ -360,10 +359,12 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
     Ok(None) => return Ok(())
     Err(e) => return Err((500,e.message))
   }
-  if !is_retrying_wait(last) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
+  let rate_limit = is_rate_limit_refill(last)
+  if !(is_retrying_wait(last) || rate_limit) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
   cancel_waiting(owner,key)
   net_forget(owner,key)
-  let _ = stop_wait_in_db(db,key)
+  let _ = owner.failover.refill_failures.remove(key)
+  if stop_wait_in_db(db,key,refill=rate_limit) { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
 }

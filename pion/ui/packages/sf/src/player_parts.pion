@@ -262,6 +262,21 @@ pub fn playlist_for(file : ViewerFile, siblings : Array[ViewerEntry]) -> Array[S
 }
 
 ///|
+/// Whether the folder has at least two distinct entries of `file`'s kind, short-circuiting without allocating or sorting.
+pub fn has_multiple_playlist_for(file : ViewerFile, siblings : Array[ViewerEntry]) -> Bool {
+  let mut first : Option[String] = Option::None
+  for e in siblings {
+    if !e.dir && e.kind == file.kind {
+      match first {
+        Option::None => first = Some(e.name)
+        Some(f) => if e.name != f { return true }
+      }
+    }
+  }
+  false
+}
+
+///|
 /// What a player's view holds while it is open (by its player's key): 选集 open, the speeds' menu open, whether it
 /// made the window fill the screen; the picture's zoom; which frame is being saved; the end whose next was let go of;
 /// the file it shows; where its picture is (player_node's).

@@ -1,9 +1,21 @@
 // Only persistent opens can suspend a SQL ask. Statements and memory opens stay synchronous.
 // Storage and network completion frames may arrive after the call returns.
+// Keep this module free of npm imports so bare-Node Wasm host tests can import it without `node_modules`.
 import { checkShutdown } from "./pion-directory.ts";
 import type { LoadIroh } from "./pion-iroh.ts";
 import { pionNetwork } from "./pion-network.ts";
 import type { PendingStorage, PionMemory } from "./pion-host.ts";
+
+export type ShellCrypto = {
+  ask(op: string, args: Record<string, unknown>): { value: unknown } | undefined;
+};
+export type ShellZstdStream = {
+  push(input: Uint8Array, most: number): { bytes: Uint8Array<ArrayBuffer>; whole: boolean };
+};
+export type ShellZstd = {
+  unpack(input: Uint8Array, most: number): Uint8Array<ArrayBuffer>;
+  open(): ShellZstdStream;
+};
 
 type Value = number | string | null | Uint8Array;
 type Budget = { steps?: number; ms?: number; yield?: boolean };
@@ -24,6 +36,10 @@ export type Database = {
   all(sql: string, params: Value[]): Value[][];
   runWithin(budget: Budget, sql: string, params: Value[]): Within<number>;
   allWithin(budget: Budget, sql: string, params: Value[]): Within<Value[][]>;
+  /// `sql.all.bin`'s frame of `all`'s rows (wasm-sql.ts `BinFrame`), where the database can make one (`binRows`).
+  allBin?(sql: string, params: Value[]): Uint8Array;
+  allBinWithin?(budget: Budget, sql: string, params: Value[]): Within<Uint8Array>;
+  readonly binRows?: boolean;
   inTransaction(): boolean;
   close(): void;
 };
@@ -82,6 +98,8 @@ async function verifiedFrame(id: bigint, value: Uint8Array, sha256: string, subt
 export type PionShellOptions = {
   loadIroh?: LoadIroh;
   deleteDatabase?: (mem: PionMemory, dir: string, name: string) => void;
+  crypto?: ShellCrypto;
+  zstd?: ShellZstd;
 };
 
 export function pionShell(
@@ -94,13 +112,14 @@ export function pionShell(
   pendingStorage?: PendingStorage,
   options?: PionShellOptions,
 ) {
-  const { loadIroh, deleteDatabase } = options ?? {};
+  const { loadIroh, deleteDatabase, crypto: shellCrypto, zstd: shellZstd } = options ?? {};
   let started = false;
   let generation = 0;
   const network = pionNetwork(frame, loadIroh);
   let waitingForAnswer: (() => void) | undefined;
   let next = 0;
   const dbs = new Map<number, { name: string; db: Database }>();
+  const zstdStreams = new Map<number, ShellZstdStream>();
   const failedCloses = new Set<string>();
   let opening = false;
   const answers: { bytes: Uint8Array; call: Promise<unknown> | undefined }[] = [];
@@ -141,6 +160,10 @@ export function pionShell(
     const args: Args = JSON.parse(text);
     if (op === "tap.opus" || op === "istream.datagrams" || op.startsWith("iroh.") || op.startsWith("conn.")) {
       return { value: network.ask(op, args) };
+    }
+    if (op.startsWith("crypto.") && shellCrypto) {
+      const answered = shellCrypto.ask(op, args);
+      if (answered !== undefined) return answered;
     }
     if (op === "sql.total") return { value: { calls: meter.totalCalls, us: meter.totalUs } };
     if (op === "sql.turn") return { value: meter.turn(performance.now() - Number(args.ms ?? 0)) };
@@ -187,10 +210,14 @@ export function pionShell(
         throw error;
       });
     }
-    if (op === "sql.all.bin") throw new Error("no operation sql.all.bin");
     const id = args.id;
     if (typeof id !== "number" || !dbs.has(id)) throw new Error("Invalid database handle");
     const { db, name } = dbs.get(id)!;
+    if (op === "sql.all.bin") {
+      // (a database that cannot frame rows says so as an old host does: the core reads JSON rows from then on)
+      if (!db.allBin || !db.allBinWithin || db.binRows === false) throw new Error("no operation sql.all.bin");
+      if (args.named === true) return { refused: "named" };
+    }
     if (op === "sql.close") {
       dbs.delete(id);
       try { db.close() } catch (error) {
@@ -233,6 +260,11 @@ export function pionShell(
         if (!("done" in result)) return result;
         return { value: result.done.map(row => row.map(v => v instanceof Uint8Array ? [...v] : v)) };
       }
+      case "sql.all.bin": {
+        // (the frame alone, its first byte 0, where a JSON answer's is '{': shell_native.pion `native_asks_bin`)
+        const result = budget ? db.allBinWithin!(budget, sql, params) : { done: db.allBin!(sql, params) };
+        return "done" in result ? result.done : result;
+      }
       default: throw new Error("no operation " + op);
     }
   }
@@ -269,6 +301,35 @@ export function pionShell(
         return complete(storage.set(string(args.key), payload ?? new Uint8Array()), () => frame(id, "{}"));
       case "storage.delete":
         return complete(storage.delete(string(args.key)), () => frame(id, "{}"));
+      case "zstd.unpack": {
+        if (!shellZstd) throw new Error("no operation " + op);
+        const most = args.most;
+        if (typeof most !== "number" || !Number.isSafeInteger(most) || most < 0) throw new Error("most is required");
+        const bytes = shellZstd.unpack(payload ?? new Uint8Array(0), most);
+        return frame(id, "{}", bytes);
+      }
+      case "zstd.open": {
+        if (!shellZstd) throw new Error("no operation " + op);
+        const handle = ++next;
+        zstdStreams.set(handle, shellZstd.open());
+        return frame(id, JSON.stringify({ id: handle }));
+      }
+      case "zstd.push": {
+        if (!shellZstd) throw new Error("no operation " + op);
+        const handle = args.id;
+        if (typeof handle !== "number" || !zstdStreams.has(handle)) throw new Error("no handle " + String(handle));
+        const most = args.most === undefined ? Number.MAX_SAFE_INTEGER : args.most;
+        if (typeof most !== "number" || !Number.isSafeInteger(most) || most < 0) throw new Error("invalid zstd output limit");
+        const { bytes, whole } = zstdStreams.get(handle)!.push(payload ?? new Uint8Array(0), most);
+        return frame(id, JSON.stringify({ whole }), bytes);
+      }
+      case "zstd.close": {
+        if (!shellZstd) throw new Error("no operation " + op);
+        const handle = args.id;
+        if (typeof handle !== "number" || !Number.isSafeInteger(handle)) throw new Error("missing id");
+        zstdStreams.delete(handle);
+        return frame(id, "{}");
+      }
       default: throw new Error("no operation " + op);
     }
   }
@@ -284,6 +345,7 @@ export function pionShell(
     pending = undefined;
     waiting = 0n;
     answers.length = 0;
+    zstdStreams.clear();
     network.shutdown();
     opening = false;
     const errors: unknown[] = [];
@@ -320,7 +382,7 @@ export function pionShell(
       const ticket = generation;
       // Do not retain a view into Wasm across reserve(). A stopped shell no longer owns out.
       const answer = (reply: unknown) => ticket === generation
-        ? mem.answer(encoder.encode(JSON.stringify(reply)), out) : 0n;
+        ? mem.answer(reply instanceof Uint8Array ? reply : encoder.encode(JSON.stringify(reply)), out) : 0n;
       const failed = (error: unknown) => answer({ error: message(error) });
       let reply;
       try {

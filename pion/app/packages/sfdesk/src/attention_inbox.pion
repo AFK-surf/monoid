@@ -117,7 +117,9 @@ fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
   out
 }
 
-/// Persistent recent notifications timeline for the 4th tab (`记录`), newest first.
+/// Persistent recent notifications timeline for the 4th tab (`记录`), newest first: a chat's notices alone, each opened
+/// beside the inbox. A station's own notices (an account to sign in again, a connect failing, a billed fallback) lead to
+/// a settings page, and the inbox never leads away, so they are kept for the notifications they were, not listed here.
 fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
   let ws_filter = wide.attention_ws.get()
   let params = if ws_filter != "" {
@@ -131,100 +133,68 @@ fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
   let out : Array[codec::Json] = []
   let mut idx = items.length() - 1
   while idx >= 0 {
-    out.push(items[idx])
+    if attention_history_opens_here(items[idx]) {
+      out.push(items[idx])
+    }
     idx -= 1
   }
   out
 }
 
-/// Open a system-level pending item (`lock_pair`, `lock_pending`, `vault_ask`, `invite`, `profile`, `connect`, `billed`, `station_trouble`).
+/// Whether a notice of `记录` opens beside the inbox: a chat's (a session, no settings target).
+fn attention_history_opens_here(notice : codec::Json) -> Bool {
+  let v = Some(notice)
+  settings::text(v, "session") != "" && !(settings::field(v, "target") is Some(_))
+}
+
+/// Open a system item of 待处理 over the inbox: a device's pairing (`lock_pair`), an approval waiting (`lock_pending`)
+/// or a vault key asked (`vault_ask`), each in its sheet. One already answered elsewhere (gone from `lockPrompts`), or of
+/// any other source, opens nothing: 待处理 never leads to another page.
 fn attention_open_system(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json) -> Unit {
   let _ = ws
-  let v = Some(i)
-  let source = settings::text(v, "source")
-  let target = settings::field(v, "target")
-  let route = settings::text(target, "route")
-  let st = match settings::text(target, "station") { "" => settings::text(v, "station"), s => s }
-  let tid = settings::text(target, "id")
-  if source == "lock_pair" || source == "lock_pending" || source == "vault_ask" || route == "security" {
-    let lp = src.topic("lockPrompts", collections::ordered_map_new()).get().value
-    if source == "lock_pair" {
-      let mut picked : Option[codec::Json] = Option::None
-      for r in settings::items(lp, "pairing") {
-        if tid == "" || settings::text(Some(r), "device") == tid || settings::text(Some(r), "code") == tid {
-          picked = Some(r)
-          break
-        }
+  match attention_system_sheet(src, i) {
+    Some((source, r)) => {
+      let core = sfbase::settings_core(src, w)
+      match source {
+        "lock_pair" => settings::pair_sheet(core, r)
+        "lock_pending" => settings::pending_approval_sheet(core, r)
+        _ => settings::key_ask_sheet(core, r)
       }
-      match picked {
-        Some(r) => { settings::pair_sheet(sfbase::settings_core(src, w), r); return }
-        Option::None => ()
-      }
-      open_settings_at(settings::Route::Security)
-    } else if source == "lock_pending" {
-      let mut picked : Option[codec::Json] = Option::None
-      for r in settings::items(lp, "pendingApprovals") {
-        if tid == "" || settings::text(Some(r), "id") == tid || settings::text(Some(r), "device") == tid {
-          picked = Some(r)
-          break
-        }
-      }
-      match picked {
-        Some(r) => { settings::pending_approval_sheet(sfbase::settings_core(src, w), r); return }
-        Option::None => ()
-      }
-      open_settings_at(settings::Route::Security)
-    } else if source == "vault_ask" {
-      let mut picked : Option[codec::Json] = Option::None
-      for r in settings::items(lp, "asks") {
-        let key = settings::text(Some(r), "vault") + ":" + settings::text(Some(r), "device")
-        if tid == "" || key == tid || settings::text(Some(r), "device") == tid {
-          picked = Some(r)
-          break
-        }
-      }
-      match picked {
-        Some(r) => { settings::key_ask_sheet(sfbase::settings_core(src, w), r); return }
-        Option::None => ()
-      }
-      open_settings_at(settings::Route::Vault)
-    } else {
-      open_settings_at(settings::Route::Security)
     }
-  } else if source == "invite" || route == "invite" {
-    open_settings_at(settings::Route::Workspace)
-  } else if source == "profile" || source == "billed" || route == "profile" {
-    if st != "" && tid != "" {
-      open_settings_at(settings::Route::Profile(st, tid))
-    } else if st != "" {
-      open_settings_at(settings::Route::Profiles(st))
-    } else {
-      open_settings_at(settings::Route::ProfilesOverview)
-    }
-  } else if source == "connect" || route == "connect" {
-    if st != "" && tid != "" {
-      open_settings_at(settings::Route::Connect(st, tid))
-    } else if st != "" {
-      open_settings_at(settings::Route::Connects(st))
-    } else {
-      open_settings_at(settings::Route::StationsOverview)
-    }
-  } else if source == "station_trouble" || route == "station" {
-    if st != "" {
-      open_settings_at(settings::Route::Station(st))
-    } else {
-      sfbase::go_place("stations", kept=true) |> ignore
-    }
-  } else {
-    open_settings_at(settings::Route::Notifications)
+    Option::None => ()
   }
 }
 
-/// Open a recent notification history row from the `记录` tab: jumps to exact `seq` in chat or system settings route.
+/// The prompt a system item of 待处理 answers in place (its source and its row of `lockPrompts`), none where it is gone
+/// or the item answers nothing in place.
+fn attention_system_sheet(src : sfbase::Source, i : codec::Json) -> Option[(String, codec::Json)] {
+  let v = Some(i)
+  let source = settings::text(v, "source")
+  let tid = settings::text(settings::field(v, "target"), "id")
+  let (list, matches) : (String, (codec::Json) -> Bool) = match source {
+    "lock_pair" => ("pairing", fn(r) { tid == "" || settings::text(Some(r), "device") == tid || settings::text(Some(r), "code") == tid })
+    "lock_pending" => ("pendingApprovals", fn(r) { tid == "" || settings::text(Some(r), "id") == tid || settings::text(Some(r), "device") == tid })
+    "vault_ask" => ("asks", fn(r) {
+      tid == "" || settings::text(Some(r), "vault") + ":" + settings::text(Some(r), "device") == tid || settings::text(Some(r), "device") == tid
+    })
+    _ => return Option::None
+  }
+  let lp = src.topic("lockPrompts", collections::ordered_map_new()).get().value
+  for r in settings::items(lp, list) {
+    if matches(r) {
+      return Some((source, r))
+    }
+  }
+  Option::None
+}
+
+/// Open a recent notification history row from the `记录` tab: its chat beside the inbox, at its exact `seq`. A notice
+/// that would lead to another page (none is listed: `attention_history_opens_here`) opens nothing.
 fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : codec::Json) -> Unit {
+  let _ = src
+  let _ = w
   let v = Some(notice)
-  if settings::field(v, "target") is Some(_) || settings::text(v, "session") == "" {
-    attention_open_system(src, w, settings::text(v, "workspace"), notice)
+  if !attention_history_opens_here(notice) {
     return
   }
   let chat = sfbase::ChatRef::{

@@ -787,6 +787,11 @@ typedef struct mb_core_driver {
 
 extern void mb_core_register_driver(const mb_core_driver_t *driver);
 extern void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx);
+extern void mb_core_register_trim(void (*on_trim_thread)(void), void (*on_trim_all)(void));
+// The Pion runtime's slab trims (its `pion_rt.c`, linked into every program this file is): `pion_rt_trim` gives back
+// every thread's cached memory it can reach, `pion_rt_trim_thread` the calling thread's, and only once a trim was asked.
+extern void pion_rt_trim(void);
+extern void pion_rt_trim_thread(void);
 extern void mb_core_register_screen_ack_wait(mb_core_driver_screen_ack_wait_fn on_screen_ack_wait, void *user_ctx);
 extern void mb_core_wake(void);
 extern int mb_core_emit(const char *json, size_t len, const uint8_t *bytes, size_t blen);
@@ -909,6 +914,9 @@ void mb_core_attach_pion_runtime(void) {
     mb_core_register_driver(&drv);
     mb_core_register_screen_ack_wait(bridge_on_screen_ack_wait, NULL);
     mb_core_register_wake(bridge_on_wake, NULL);
+    // The core's thread keeps its freed memory until it trims itself: it does as it goes to sleep after work, wholly
+    // at most every 30 s (`core_pion.c` `mb_core_register_trim`).
+    mb_core_register_trim(pion_rt_trim_thread, pion_rt_trim);
 }
 
 // ── E2E driver host hooks ──

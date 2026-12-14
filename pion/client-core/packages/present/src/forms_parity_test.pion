@@ -27,7 +27,7 @@ test "forms parity: groups_all says what the TypeScript core says" {
     "groups_all",
     "{\"name\":\"groups_all\",\"kind\":\"groups\",\"supported\":[\"openai\",\"kimi-code\",\"google-vertex\",\"cloudflare-ai-gateway\",\"minimax\"],\"runtimes\":[\"claude\",\"codex\",\"agy\",\"kiro\",\"cursor\",\"grok\"],\"console\":true,\"services\":[\"colab\"]}",
     [
-      "ecdb952cd8a93b075a7793e9d45e5540ed5584fe83317a86a73d391b1a04b8fe",
+      "0fa0b6df3985fa985cc80c8062f4b84c12329b7fc7c7f9f807104cd6d53a2ebc",
     ],
   )
 }
@@ -47,23 +47,22 @@ test "forms parity: profile_openai says what the TypeScript core says" {
     "profile_openai",
     "{\"name\":\"profile_openai\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{},{\"provider\":\"openai\"},{\"method\":\"key\"},{\"key\":\" sk-1 \"},{\"back\":true},{\"method\":\"plan\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "236cefcc95c167bb448c5088ca97f4ef3ebea1fa6fbb051259be17e44f5fb222",
+      "23dc315da21fb02c48914cd7df6aa922131a5b58cea246cbdee5287c26e561ce",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "8b0756e9b919f4f87fa30789a8a2de8802ae01f1f8b05e53c7ac21f10ed00788",
+      "8060e00c9958fee1864fcc245e2df586ac48b39d81517afd65743702cf495edb",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
-      "501f8d2d7ba6b75550c0e98c396d7ea0650fa7a0761e1420879e795b301e635e",
+      "7685de517c7104b32172bd751872e3bdac8112c124ccf9e59073edee8c585df2",
       "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
-      "a107947c30721e48084fa77f5212db01ef696848efa0c1a32238bf3d9857a9fd",
+      "a8244cc16becae7645d5d7d91b0cf5f11d328f511181d9d88b024f9f8fa0ff67",
       "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
-      "a3df5f78c6773f149b9aad79f9c713bae45b05d17efab1bbbfd8b7167aa6c9a9",
+      "c07b38f861ca651fade9bfdbf0b3dfda11d9904bbbba07dcdf388c62a5e7d37d",
       "4f6b3547e957952b66b437ade172ebb682d1fad856efb81626fb98a18e51ecc3",
-      "c70aa977434f798efce5512a35856e11ffb1aab984e6230ca72ec917f6ce5cb7",
+      "bdecaad5d11e2e76dfc94681699b85a29861425dbb0ccbc24bceb4bbd0a6a245",
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
-      "c70aa977434f798efce5512a35856e11ffb1aab984e6230ca72ec917f6ce5cb7",
-      "c003b2253c825b4a833c16e97b0e7ce020f321d68706b354482e92498b1c2593",
+      "bdecaad5d11e2e76dfc94681699b85a29861425dbb0ccbc24bceb4bbd0a6a245",
+      "8e10f8e4fdd0eecdb945a341d6d26c96b4d5baff5bc2cd5825a3463d6fe7d8b3",
     ],
   )
 }
@@ -73,19 +72,18 @@ test "forms parity: profile_custom says what the TypeScript core says" {
     "profile_custom",
     "{\"name\":\"profile_custom\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"member\",\"steps\":[{\"provider\":\"custom\"},{\"endpoint\":\"https://x.example.com/v1/\",\"protocol\":\"anthropic\"},{\"protocol\":\"bogus\"},{\"endpoint\":\"not a url\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "c81d539d08de0de2ee621ed8fd5686b6aa400dbd3b43d356043f6365599dc7c2",
+      "e41703c5d67050ed211f419f60532e7e5be5c75b744d5b74dd4434618539efc7",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "30c0fdb1de08ae7747822b1f2a2cf23d1d3b4ade1e10fc0ad4496c58f16d329e",
+      "31c2c78856688c5690d28ea9a4b61533dc7fbd79195e483b67d7f235f85e7c69",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
-      "3e7c01f734e3b3317dd754ac9539f314b28394455abd6a96ce92782cad628a97",
+      "49aa4d9b0af0a786508075dcc0fa0ec9689ab9d3e33aaa8ccd46311f42ee3bba",
       "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
-      "d72a9d248a900232f8cf4a9197e140273790d40f42fc1562cadaaf69325d74fe",
+      "348495ca0ea3073d572c79c9039d98ecbb7a2e064208406e6e5f8b3b6f614e9b",
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
-      "d72a9d248a900232f8cf4a9197e140273790d40f42fc1562cadaaf69325d74fe",
-      "5440defc58eb1badaef79d4dbe58011711da36e489aa63db9af46355ab14932d",
+      "348495ca0ea3073d572c79c9039d98ecbb7a2e064208406e6e5f8b3b6f614e9b",
+      "c65678cbdc16196cb4b8c09066ef864d432e5727a79a1821c679091cd15b8ba0",
     ],
   )
 }
@@ -95,15 +93,14 @@ test "forms parity: profile_cf says what the TypeScript core says" {
     "profile_cf",
     "{\"name\":\"profile_cf\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"admin\",\"steps\":[{\"provider\":\"cloudflare-ai-gateway\"},{\"endpoint\":\"https://gateway.ai.cloudflare.com/v1/a/g/openai\",\"protocol\":\"responses\",\"key\":\"k\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "347890d3925c4cae80920b1a7b8e8b59f56e4bfabb8c86bce19661d8f326ecac",
+      "0d13ef222640c615e2f5ada19f3dd38be91a1bd4e4c490e63ec572bd7e792d78",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "7afee5af746dac87ede5ad669943d3e2c11a5667c7fd04b447496858a86cd220",
+      "c749d7d2968171945a038fd4e60e87fe40a04a1aa3fc11f019612f742b3d3e70",
       "18144e6b28b0240e1e3b9afe4023e91625cd17fc9ce3f27e8722fc4356de2d44",
-      "58f2e8c6c615f46ad5e564378d07c0503bebba7a7e5a940c721d6701b852e1a0",
-      "8d07ac54ebf16440b1c7f5b14114eda92db0d4da021ec54b79b6efe07436c74b",
+      "87fab7bee9a2c37620d90510c48c02e21baf1ae858a264a86a8fa796d5745d27",
+      "3398b3125809da70215af5c33c553cc78532d0b7c4b23f8de60ec4c92a76b6fa",
     ],
   )
 }
@@ -113,17 +110,16 @@ test "forms parity: profile_qwen says what the TypeScript core says" {
     "profile_qwen",
     "{\"name\":\"profile_qwen\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"qwen\"},{\"region\":\"qwen-cn\",\"key\":\"k\"},{\"region\":\"nope\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "cec40e89bf24363e17a57e808ca90df8ab809a694b3ae55f63a1461469bf7a7a",
+      "831dfd862cbc7e389bc535339c8557417943f5acafba9f16666416548795e092",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "692b035c7f7dfd89c819993f503dbcdfa811446e896fd06c1b65cff68bb1b497",
+      "59f7dfe400a595a9750cd0e983d0baaf674096397e27346bb61fd027a1ef40ed",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
-      "1eb5e8d24129c4977e867bda8c62199cbbbec45db7bc3687708fd3fb46b3650b",
+      "5843466504b06444e405af51374fbfbf8f41e2a107f9532cec94122bd53041e1",
       "59c466a4f1e1b35c9525e0525cc387589dbfd701b2efde0d3088b90b55912b9c",
-      "69d832b7f0215fbc51df23feda5f609e50cf54b0f9b06690f51db598a5b22b2e",
-      "8f6f3ae33f6bb5fe2035a63edb7f46b11d887e54547eb4e4b865aafa7f2ce24c",
+      "d99115671bc75d993f030ce9b93aa9c5179997f9c29d4b6ade75b3fddd2651e0",
+      "9946f403ae38f8fb9eed4fe54c481ca53d3c49967bc0c3f9e1867aba5ea88683",
     ],
   )
 }
@@ -133,25 +129,24 @@ test "forms parity: profile_google says what the TypeScript core says" {
     "profile_google",
     "{\"name\":\"profile_google\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"enterprise\"},{\"method\":\"vertex\"},{\"key\":\"{}\"},{\"method\":\"colab\"},{\"back\":true},{\"method\":\"plan\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "b6a12ae835e87a479764aebe138fca6cac14195a8fc9e809e260e982b2f62f34",
+      "ed5c6bad55fe0d11dc5c42236a13122268887c43fb4eadbcb3c5d939fc455255",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "611a006aafb9002392b7d97b29ed8e86b08fbb8313795c9c97d63b238015f02c",
+      "410bea1f16f1dea1c601dcc7827dd5fa9c075e8f9c6bd7a1627330ab325ec822",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
-      "9bb932efe36d7a705825e152d52b92f55103a288ef56d6fed7eb8f77ce528936",
+      "e37fed331d276141bb825af40d11c53541235410486b1acbb2a3b7f1ea081cd1",
       "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
-      "b915ed6b75c73e79d63b010765f95f9d07bab6d52e74020b80554a7153506671",
+      "7f3113c03dbc4a7ad1c587c8c91123e6e5b39b9af18057412cba4dc17a80db91",
       "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
-      "e77ef1e2021c5f9882c59b4b7b170120f51ed522a738741013b2f86ccb0cfe34",
+      "75268c9353dfa175da61015eaf0196363d8af5ba183ee835972be23cd13a55e8",
       "4f6b3547e957952b66b437ade172ebb682d1fad856efb81626fb98a18e51ecc3",
-      "20af03b3deb62aaccfb5f1a10e71313a81b38688bff15539b26b60d4714faa02",
+      "3f497632bb958c0b0f3d19469d59606c6747dcbd8c5746df6ce1c6529992460f",
       "98c77e6aba1a9262577380e2692efd3c6d166e0b0ee1926d3865fbea837b587d",
-      "526c7180b3a21f046747d09c419ec974b8595823700778743112eb31bc1e86d2",
+      "22d252f1218ef93d91e9b7e751b1025168cf4b19f8735c63f079599325a5a776",
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
-      "526c7180b3a21f046747d09c419ec974b8595823700778743112eb31bc1e86d2",
-      "2efd4ef2010c7781e269dce5e6ff14e0474a335a00e89b4f90c222c174a60516",
+      "22d252f1218ef93d91e9b7e751b1025168cf4b19f8735c63f079599325a5a776",
+      "438bba83a0df4c8c84fd051630f6b8d64282989c35c288510b940dc18e58a183",
     ],
   )
 }
@@ -161,7 +156,6 @@ test "forms parity: profile_google_ultra says what the TypeScript core says" {
     "profile_google_ultra",
     "{\"name\":\"profile_google_ultra\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"},{\"id\":\"google-vertex\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"],\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"method\":\"plan\"},{\"back\":true},{\"method\":\"ultra-pi\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
       "4f4ebfdd5878f6e7929ecd26102c11fb8fd88c0a584cee4c4b7570652659eaad",
@@ -187,7 +181,6 @@ test "forms parity: profile_google_ultra_install says what the TypeScript core s
     "profile_google_ultra_install",
     "{\"name\":\"profile_google_ultra_install\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"installed\":false,\"updatable\":true}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[]},\"role\":\"member\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true},{\"provider\":\"google\"},{\"method\":\"key\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
       "6d1c2f9c7facd684ff141f7e6a97128b7b276e64f1c22b2a27dd219e93df98d3",
@@ -213,7 +206,6 @@ test "forms parity: profile_google_ultra_preset says what the TypeScript core sa
     "profile_google_ultra_preset",
     "{\"name\":\"profile_google_ultra_preset\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\",\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
       "20aa52ea591160a7c6c5e1660ab36782d0a3c7c55a73b77ecdfd8fd4fc7be3ec",
@@ -233,7 +225,6 @@ test "forms parity: profile_google_ultra_group says what the TypeScript core say
     "profile_google_ultra_group",
     "{\"name\":\"profile_google_ultra_group\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
       "42637a0f4130350ce0f574bc7850d86aeca9eddc7cf2713162029ed46da2958d",
@@ -276,19 +267,18 @@ test "forms parity: profile_kiro says what the TypeScript core says" {
     "profile_kiro",
     "{\"name\":\"profile_kiro\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"member\",\"steps\":[{\"provider\":\"kiro\"},{\"method\":\"plan\"},{\"method\":\"kiro-github\"},{\"back\":true}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "65515aa4aa2d9caef517a2c2f3f3998a898d4b8e2e8485b2f1ac1e715eb5959d",
+      "10212dbc30bfd559d05741d4c1443e5eac1c14f37283196bc5471fbfacf82f50",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "03c24b539f78151814020cf6d348ee547011285675db59b4d4a8cc175b856249",
+      "5f3789c8f22917de45bbfc8debca01dc26703c5ae957be1fb938e98869317308",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
-      "20d7d1b499d748ed628975dfdaf348ceb99f0bde010ae00ca57432224cc34212",
+      "9b820019cf931b80aacf3da8e8b906b87ec73a8fc5623bb2c536af09691b676c",
       "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
-      "21495448bd99a8c20dd272f6acd75da2a8d09ed69a36f7bb66dda18fd849a523",
+      "edff461d62e7fe77c1efda4ab4a4f5308682d13315894701bc7b833b52ec10d9",
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
-      "21495448bd99a8c20dd272f6acd75da2a8d09ed69a36f7bb66dda18fd849a523",
-      "0ef5763fff09b5a3c0222e9fe5c4aefcaa9d4b7b36741bb53d3c59b470018b4b",
+      "edff461d62e7fe77c1efda4ab4a4f5308682d13315894701bc7b833b52ec10d9",
+      "aba2feb402189f39cdd4fef9336f8d6e1d6755e00ee8f94b055ffcd10d9afdb1",
     ],
   )
 }
@@ -298,29 +288,28 @@ test "forms parity: profile_kimi_oc says what the TypeScript core says" {
     "profile_kimi_oc",
     "{\"name\":\"profile_kimi_oc\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"moonshotai\"},{\"method\":\"plan\"},{\"provider\":\"opencode-go\"},{\"method\":\"plan\"},{\"provider\":\"env-claude\"},{\"provider\":\"anthropic\"},{\"method\":\"\"},{\"provider\":\"jev\"},{\"key\":\"x\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "e37b7bd9fc083f710b663efd5bb6ebcc8751644c60f60e834a463cff19059adf",
+      "1879a37504b99e17c4000e15d3cd355d33f11b80855648bd49d799a8180eaa65",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "b6b16533eac5f51d306807112b4c917b2e3b0498d0b0fd990570aa524e821504",
+      "7ef2eed3b688049b0dfb7bb98aec0449ad86eb5687d5a8ad9e014cb70ac7dceb",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
-      "fe6549a0356828f2c00b54ea6158197e82687f5420be037499916e24a797c6b8",
+      "81fdc80eec9ac67ea2fd1067f65dfbab6e5ddccd6ab0eab1dbfd91de6e8c503f",
       "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
-      "9be3f9f6c5311ca73fdea71fa3fe37914f265cacddd788848b0a86d3614cd2d4",
+      "555ca55a195445861f4b4f73de2759f3e619ccff76b94fcb5e30ef6482c54018",
       "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
-      "02a4c3a707fefae183216737fae568fdbc1bce620a908f0813d2dec288698139",
+      "1235bf52b69db2a1d8598b9707920e97f18e6e621ed6c4c54ccc46c4628a1e6f",
       "4f6b3547e957952b66b437ade172ebb682d1fad856efb81626fb98a18e51ecc3",
-      "7557caff9fc9174d90419c5224fffea3bee93650358462298249790cc5886e41",
+      "d4879a9e16006eec2a3f1122645c58f3579f40f936c284734415ce8dca5532e7",
       "98c77e6aba1a9262577380e2692efd3c6d166e0b0ee1926d3865fbea837b587d",
-      "3617bac30b88264acf0ddd9024b6a8e1e31f09eea7f28fd8ad457add5115550a",
+      "272ed35f9eac4840cee89b33266fd451c85d4f0d3baf34b04f28b64d68da0fbf",
       "8ca8ba642ba3cf530bc6ef4d85b383508f6bdd3acee4f376bbe946999ab24dfc",
-      "91a6e005dfc5b9339405d3e4229008506ccd95c3366d2834a16b96af47cca458",
+      "40fa6da5a1342de272d09b6ff7dd53ee92ed99f4540364aa7ea6dc724b1126ce",
       "63db10ab66624fadba02c8a81b9150c539a7d9ad65181762cf43b568ad71895e",
-      "458de8983c2ed191d5b193d4db62418782c591878b6450b25215d275fe9a3896",
+      "4d5cc4795106b87cd22ff404c91d3189ea89e8a240ba6bfb758a7188145a9c33",
       "c250dd5b018808c957ec099055a6f9761f7e4ddf5ca8344c0becb5b173391f66",
-      "978c38e5621e5a32fb8139e134e47e7c2ab7eac7e4006cce1a5d74f09b1ea3d0",
-      "9a2c803ab9dad0e2d38148490f2d2f648e53bba879ebf179b4ec51effe6f04e0",
+      "c57c970462c1648c2374bacda60c60e38dbf6ab2317fbae4602142f1ff1cbc2b",
+      "5b93c2d7257ea08c48628d12d01e360d09a727d9f8a0e60862a468e9bbb6f37b",
     ],
   )
 }
@@ -330,15 +319,14 @@ test "forms parity: profile_grok says what the TypeScript core says" {
     "profile_grok",
     "{\"name\":\"profile_grok\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"deepseek\"},{\"id\":\"qwen\"},{\"id\":\"cloudflare-ai-gateway\"},{\"id\":\"custom\"},{\"id\":\"kimi-code\"},{\"id\":\"google-vertex\"},{\"id\":\"jev\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"kiro\",\"installed\":false,\"updatable\":true},{\"id\":\"dsh\",\"installed\":true},{\"id\":\"grok\",\"state\":\"updating\",\"percent\":40,\"progress\":\"正在下载 1/2 MB\"}],\"consoleSignIn\":true,\"claudeTokenSignIn\":true,\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"xai\"},{\"method\":\"plan\"}]}",
     [
-
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
-      "7e8a1f87b52aab3ae4c1bf2f6aea8343d49b771490c3ada076b17c27bc993888",
+      "052c8b6c763c04b724f22133d1d6ddc27d078f91b3c86268d0d8ef8ab96cbaac",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "d09aeee4911b214c714fb49e8f4ec713cf6de2560b8500bd9563a68ea7b1271b",
+      "5f233026c14f86bc80f906d549fdfc5da4988ea185c845ed5bacbe65ee0d863e",
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
-      "d09aeee4911b214c714fb49e8f4ec713cf6de2560b8500bd9563a68ea7b1271b",
-      "c3c53a2eb97ebfbfa497fea8740e8e709626b1e64bef9a7ca352e70b1e2336f3",
+      "5f233026c14f86bc80f906d549fdfc5da4988ea185c845ed5bacbe65ee0d863e",
+      "c93da0cf6f995d01539a34f8142881aa3c80ce966eec4be33629637f096c42bd",
     ],
   )
 }

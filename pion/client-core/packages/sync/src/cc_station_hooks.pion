@@ -159,8 +159,12 @@ fn ClientCore::wire_station_hooks(
     self.behind_in_view_k(Some(target_ws), views::OTHER_WORKSPACE_MOST_MS, go, on_cancel=go)
   })
   sync.set_auth_tracker(self.auth)
+  let chat_pages = self.chat_pages
   events.set_hooks(
     fn(b : sql::Burst, th : Int, n : Int, ck : String) -> sql::SqlResult[Unit] {
+      if chat_page_hides_entry(chat_pages, station, th, n) {
+        return sql::SqlResult::Ok(())
+      }
       local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
     },
     fn(b : sql::Burst, cid : String, ck : String) -> sql::SqlResult[Unit] {
@@ -598,6 +602,11 @@ fn ClientCore::wire_station_hooks(
         (if tst.length() > 0 { tst } else { self.station }) == st && overview_changes_station_part(changed, topic_text(t, "part"), delta=delta)
       } else if (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch") && changed.contains("part") {
         self.chat_topic_at(t, st)
+      } else if t.name == "chatGpus" {
+        let tst = topic_text(t, "station")
+        let eff = present::choose_scope_of(if tst.length() > 0 { tst } else { self.station })
+        ((ws.length() == 0 || eff == ws) && (changed.contains("profiles") || overview_changes_profiled(changed, delta=delta))) ||
+        (changed.contains("part") && self.chat_topic_at(t, st))
       } else if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "usage" {
         // (an account's page is of the workspace's accounts whole, `views.ts` `#profileOf`)
         let sc = topic_text(t, "scope")
@@ -819,8 +828,8 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
         return true
       }
       if sc.has_unfound_ids {
-        match store::get_chat_by_thread(self.db, res_st, res_th) {
-          sql::SqlResult::Ok(Some(rec)) => return sc.batch_sessions.get(rec.id).is_some()
+        match store::get_chat_id_by_thread(self.db, res_st, res_th) {
+          sql::SqlResult::Ok(Some(id)) => return sc.batch_sessions.get(id).is_some()
           _ => ()
         }
       }

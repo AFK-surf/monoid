@@ -855,45 +855,71 @@ fn upsert_chat_change_in_burst(
   }
 }
 
-/// Write a thread row 1:1 with `SessionsThreadsStore.#putThreadRow` (`sessions-threads.ts:395-439`).
+/// The columns of a thread's row a put may set, in `sql_thread_put`'s order (`sessions-threads.ts` `THREAD_SET`).
+let THREAD_SET : Array[String] = ["listed", "last", "read", "unread", "sort_at", "created_at", "surface", "first_member", "json"]
+
+/// A thread's sessions as `thread_member` holds them (`sessions-threads.ts` `THREAD_MEMBERS`).
+let THREAD_MEMBERS : String = "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session"
+
+/// The columns a thread's row makes of what is not its numbers (`sort_at`, `created_at`, `surface`, `first_member`).
+fn thread_made_cols(view : base_codec::Json) -> (Int64, Int64, Option[String], Option[String]) {
+  let sort_at = match base_codec::json_get(view, "lastMessage") {
+    Some(lm) => j_int64(lm, "createdAt")
+    None => 0.to_int64()
+  }
+  let members = members_of(view)
+  (sort_at, j_int64(view, "createdAt"), j_opt_str(view, "surface"), if members.length() > 0 { Some(members[0]) } else { None })
+}
+
+/// Write a thread row 1:1 with `SessionsThreadsStore.#putThreadRow`: nothing where the row held is the same, else the
+/// columns that moved alone (`sql_thread_put`), its members only where they moved, each of those that did alone
+/// (`put_thread_members_moved`). The thread list's batches (`row_batch`) write rows whole, as they did.
 fn put_thread_in_burst(
   b : sql::Burst,
   station : String,
   view : base_codec::Json,
   listed_override : Option[Int],
   member_batch : Option[ThreadMemberBatch] = None,
+  row_batch : Option[ThreadRowBatch] = None,
 ) -> sql::SqlResult[Unit] {
   let id = match j_opt_u64(view, "id") {
     Some(v) => v.to_int()
     None => return sql::SqlResult::Ok(())
   }
+  let batched = row_batch is Some(_)
+  let prior : Option[Array[base_codec::Json]] = if batched { None } else {
+    match b.all("SELECT listed, json, last, read, unread FROM thread WHERE station = ? AND id = ?", params=[
+      base_codec::json_str(station),
+      base_codec::json_int(id),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
+    }
+  }
   let is_listed = match listed_override {
     Some(l) => l
-    None => {
-      let existing_listed = match b.all("SELECT listed FROM thread WHERE station = ? AND id = ?", params=[
-        base_codec::json_str(station),
-        base_codec::json_int(id),
-      ]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_int(rows[0], 0)) } else { None }
+    None => match prior {
+      Some(r) => sql::col_int(r, 0)
+      None => if !batched { 0 } else {
+        let existing_listed = match b.all("SELECT listed FROM thread WHERE station = ? AND id = ?", params=[
+          base_codec::json_str(station),
+          base_codec::json_int(id),
+        ]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_int(rows[0], 0)) } else { None }
+        }
+        match existing_listed { Some(l) => l; None => 0 }
       }
-      match existing_listed { Some(l) => l; None => 0 }
     }
   }
   let last_col = j_opt_u64(view, "last")
   let read_col = j_opt_u64(view, "read")
   let unread_col = j_opt_u64(view, "unread")
-  let sort_at = match base_codec::json_get(view, "lastMessage") {
-    Some(lm) => j_int64(lm, "createdAt")
-    None => 0.to_int64()
-  }
-  let created_at = j_int64(view, "createdAt")
-  let surface = j_opt_str(view, "surface")
+  let (sort_at, created_at, surface, first_member) = thread_made_cols(view)
   let members = members_of(view)
-  let first_member = if members.length() > 0 { Some(members[0]) } else { None }
   let rest = j_without_keys(view, ["last", "read", "unread"])
   let raw_json = base_codec::json_stringify(rest)
-  match store::thread_run(b, station, id, "row", sql_thread_upsert(), params=[
+  let row_params = [
     base_codec::json_str(station),
     base_codec::json_int(id),
     base_codec::json_int(is_listed),
@@ -905,16 +931,57 @@ fn put_thread_in_burst(
     opt_str_json(surface),
     opt_str_json(first_member),
     base_codec::json_str(raw_json),
-  ]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+  ]
+  if row_batch is Some(batch) {
+    if batch.add(b, station, id, row_params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    return match member_batch {
+      Some(mb) => mb.add(b, station, id, members)
+      None => put_thread_members(b, station, id, members)
+    }
   }
+  let mut set = THREAD_SET
+  let mut was : Array[String] = []
+  if prior is Some(r) {
+    let same = sql::col_int(r, 0) == is_listed && sql::col_text(r, 1) == raw_json && sql::col_opt_int64(r, 2) == last_col &&
+    sql::col_opt_int64(r, 3) == read_col && sql::col_opt_int64(r, 4) == unread_col
+    if same { return sql::SqlResult::Ok(()) }
+    let before = match base_codec::json_parse(sql::col_text(r, 1)) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+    }
+    was = members_of(before)
+    let (p_sort, p_created, p_surface, p_first) = thread_made_cols(before)
+    let moved = [
+      sql::col_int(r, 0) != is_listed,
+      sql::col_opt_int64(r, 2) != last_col,
+      sql::col_opt_int64(r, 3) != read_col,
+      sql::col_opt_int64(r, 4) != unread_col,
+      p_sort != sort_at,
+      p_created != created_at,
+      p_surface != surface,
+      p_first != first_member,
+      sql::col_text(r, 1) != raw_json,
+    ]
+    let changed : Array[String] = []
+    for i in 0..<THREAD_SET.length() {
+      if moved[i] { changed.push(THREAD_SET[i]) }
+    }
+    set = changed
+  }
+  if set.length() > 0 {
+    match store::thread_run(b, station, id, "row", sql_thread_put(set), params=row_params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if members.join("\u{1}") == was.join("\u{1}") { return sql::SqlResult::Ok(()) }
   match member_batch {
-    Some(batch) => batch.add(b, station, id, members)
-    None => put_thread_members(b, station, id, members)
+    Some(mb) => mb.add(b, station, id, members)
+    None => put_thread_members_moved(b, station, id, members)
   }
 }
 
+/// A thread's members put whole (the thread list's batches, which read none first: `ThreadMemberBatch`).
 fn put_thread_members(b : sql::Burst, station : String, id : Int, members : Array[String]) -> sql::SqlResult[Unit] {
   match b.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
     base_codec::json_str(station),
@@ -936,6 +1003,39 @@ fn put_thread_members(b : sql::Burst, station : String, id : Int, members : Arra
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// A thread's members made what `members` says (`sessions-threads.ts` `#putMembers`): of those held, the ones gone
+/// deleted and the ones new put, never the rest written again.
+fn put_thread_members_moved(b : sql::Burst, station : String, id : Int, members : Array[String]) -> sql::SqlResult[Unit] {
+  let st = base_codec::json_str(station)
+  let th = base_codec::json_int(id)
+  let rows = match b.all(THREAD_MEMBERS, params=[st, th]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  let want : Map[String, Bool] = Map::new()
+  for m in members { want.set(m, true) }
+  let held : Map[String, Bool] = Map::new()
+  for r in rows {
+    let m = sql::col_text(r, 0)
+    held.set(m, true)
+    if want.get(m).is_some() { continue }
+    match b.run("DELETE FROM thread_member WHERE station = ? AND session = ? AND thread = ?", params=[st, base_codec::json_str(m), th]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  let seen_m : Map[String, Bool] = Map::new()
+  for m in members {
+    if seen_m.get(m).is_some() || held.get(m).is_some() { continue }
+    seen_m.set(m, true)
+    match b.run("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, ?, ?)", params=[st, base_codec::json_str(m), th]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
   }
   sql::SqlResult::Ok(())

@@ -1188,10 +1188,14 @@ fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array
 fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool]) -> sql::SqlResult[(Bool, Bool)] {
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let fit = present::overview_fits(value, clock, station)
+  let fit_gen_before = db.table_generation("station_fit")
   match db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((fit, prior != Some(fit)))
+    sql::SqlResult::Ok(_) => {
+      store::station_fit_row_written(db, station, fit_gen_before)
+      sql::SqlResult::Ok((fit, prior != Some(fit)))
+    }
   }
 }
 

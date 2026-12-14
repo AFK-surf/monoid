@@ -11,6 +11,9 @@ import "station_common"
 import "station_connects"
 import "station_sys"
 
+/// One Bot API call's deadline in ms (a file's download gets four times it); the stop test bounds its stop by it.
+pub let TG_API_DEADLINE_MS : Int = station_connects::TG_API_DEADLINE_MS
+
 pub struct TgApiError {
   pub method : String
   /// Telegram's status (0: no answer: the network, a deadline).

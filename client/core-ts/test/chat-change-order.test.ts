@@ -30,7 +30,7 @@ test("successive chat renames reach the station in the order chosen", async () =
       writes.push(title);
       return { ...threadView(7, 3), title };
     }
-    if (req.method === "GET" && path === "/threads") return [{ ...threadView(7, 3), title }];
+    if (req.method === "GET" && path === "/threads?archived=0") return [{ ...threadView(7, 3), title }];
     return undefined;
   });
   const ui = core.connect();

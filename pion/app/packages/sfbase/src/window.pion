@@ -348,8 +348,7 @@ pub fn open_window(p : Page, notice? : Bool, floating? : Bool) -> Bool {
           // (of the shell it was opened from: window_shell.pion)
           window_shell_inherit(wid, p)
           windows_open.set(key, .Here(wid))
-          windows_here_show.set(wid, p)
-          windows_here_owner.set(wid, owner)
+          windows_here_set(wid, p, owner=owner)
           if floating.unwrap_or(false) { chat_window_set_floating(wid, true) }
           windows_here_told(p, wid)
           windows_here_changed()
@@ -486,8 +485,7 @@ pub fn window_gives_back(wid : Int, told? : Bool) -> Unit {
   let told = told.unwrap_or(true)
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
-  windows_here_show.remove(wid)
-  windows_here_owner.remove(wid)
+  windows_here_remove(wid)
   windows_here_untold(p, wid)
   match window_key_for_owner(p, owner) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
@@ -576,12 +574,68 @@ pub fn window_has_screen(station : String, screen : String) -> Bool {
 /// Whether a standalone window belonging to `owner` shows `screen` on `station` now.
 pub fn window_has_screen_for_owner(owner : String, station : String, screen : String) -> Bool {
   windows_here_version.get() |> ignore
-  { let it = collections::ordered_map_iter_lazy(windows_here_show); while true { match (it.next)() { Some((wid, p)) => {
-    if p is Page::Screen(at) && at.station == station && at.screen == screen && collections::ordered_map_get_mapkey(windows_here_owner, wid) == Some(owner) {
-      return true
+  windows_here_screens.get(window_screen_key(owner, station, screen)).unwrap_or(0) > 0
+}
+
+///|
+fn window_screen_key(owner : String, station : String, screen : String) -> String {
+  owner + "\u{2}" + station + "\n" + screen
+}
+
+///|
+fn window_terminal_key(station : String, terminal : String) -> String {
+  station + "\n" + terminal
+}
+
+///|
+fn windows_here_tally(counts : Map[String, Int], key : String, by : Int) -> Unit {
+  let n = counts.get(key).unwrap_or(0) + by
+  if n > 0 { counts.set(key, n) } else { counts.remove(key) }
+}
+
+///|
+/// Window `wid`'s screen or terminal counted (`by` 1) or let go of (`by` -1) in windows_here_screens and
+/// windows_here_terminals, by what it shows and whose it is now: a screen counts only with its owner known, as
+/// window_has_screen_for_owner asked of both.
+fn windows_here_count(wid : Int, by : Int) -> Unit {
+  match collections::ordered_map_get_mapkey(windows_here_show, wid) {
+    Some(Page::Screen(at)) =>
+    match collections::ordered_map_get_mapkey(windows_here_owner, wid) {
+      Some(owner) => windows_here_tally(windows_here_screens, window_screen_key(owner, at.station, at.screen), by)
+      Option::None => ()
     }
-  }, None => break } } }
-  false
+    Some(Page::Terminal(at)) => windows_here_tally(windows_here_terminals, window_terminal_key(at.station, at.terminal), by)
+    _ => ()
+  }
+}
+
+///|
+/// Window `wid` of this run shows `p` now, `owner`'s (none: whose it is not known). Every write of windows_here_show
+/// and windows_here_owner goes through here, windows_here_remove and windows_here_reset, so the counts beside them
+/// stay theirs.
+fn windows_here_set(wid : Int, p : Page, owner? : String) -> Unit {
+  windows_here_count(wid, -1)
+  windows_here_show.set(wid, p)
+  match owner {
+    Some(o) => windows_here_owner.set(wid, o)
+    Option::None => windows_here_owner.remove(wid)
+  }
+  windows_here_count(wid, 1)
+}
+
+///|
+fn windows_here_remove(wid : Int) -> Unit {
+  windows_here_count(wid, -1)
+  windows_here_show.remove(wid)
+  windows_here_owner.remove(wid)
+}
+
+///|
+fn windows_here_reset() -> Unit {
+  windows_here_show.clear()
+  windows_here_owner.clear()
+  windows_here_screens.clear()
+  windows_here_terminals.clear()
 }
 
 ///|
@@ -666,7 +720,7 @@ pub fn window_here_owner_matches(wid : Int, station : String, screen? : String) 
 /// Whether a window of this run beside its first shows `terminal` on `station` now.
 pub fn window_has_terminal(station : String, terminal : String) -> Bool {
   windows_here_version.get() |> ignore
-  collections::ordered_map_values_iter(windows_here_show).any(fn(p) { p is Page::Terminal(at) && at.station == station && at.terminal == terminal })
+  windows_here_terminals.get(window_terminal_key(station, terminal)).unwrap_or(0) > 0
 }
 
 ///|
@@ -684,8 +738,7 @@ pub fn lone_page_replace(next : Page) -> Unit {
     Option::None => ()
   }
   let prev_owner = collections::ordered_map_get_mapkey(windows_here_owner, wid).unwrap_or("")
-  windows_here_show.set(wid, next)
-  windows_here_owner.set(wid, window_page_owner(next))
+  windows_here_set(wid, next, owner=window_page_owner(next))
   windows_here_told(next, wid)
   match collections::opt_bind(was, fn(w) { window_key_for_owner(w, prev_owner) }) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
@@ -759,8 +812,7 @@ fn window_here_gone(wid : Int) -> Unit {
   focus_window_closed(wid)
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
-  windows_here_show.remove(wid)
-  windows_here_owner.remove(wid)
+  windows_here_remove(wid)
   windows_here_untold(p, wid)
   match window_key_for_owner(p, owner) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)

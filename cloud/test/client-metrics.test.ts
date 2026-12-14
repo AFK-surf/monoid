@@ -78,6 +78,18 @@ test("extraction counts reported events and takes latency only from successful s
   assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
+test("a sampled hang window a finger moved in is counted only where it crossed a threshold", () => {
+  const quiet = { sampled: true, moved_frames: 120, moved_over_8: 1, hangs: 2, max_ms: 12, gpu_max_ms: 9 };
+  assert.equal(extractClientMetrics(resources([span("ui.hang_summary", quiet)]), null), null, "a quiet sampled window counts nothing");
+  const delta = extractClientMetrics(resources([
+    span("ui.hang_summary", quiet),
+    span("ui.hang_summary", { sampled: true, moved_frames: 120, moved_over_8: 3, moved_laid_over_8: 2, max_ms: 40 }),
+    span("ui.hang_summary", { sampled: true, stalls: 1, hangs: 1, moved_frames: 60, max_ms: 30 }),
+    span("ui.hang_summary", { hangs: 3, max_ms: 20 }),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, { hang_windows: 3, stalls: 1, hangs: 4, moved_over_8: 3, gpu_dropped: 0, max_ms: 40 });
+});
+
 test("cancelled station opens count only as attempts, regardless of status", () => {
   const delta = extractClientMetrics(resources([
     span("station.connect", { cancelled: true }, 1),

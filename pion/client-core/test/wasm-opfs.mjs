@@ -10,7 +10,7 @@ import { stopDuringWrite } from "./wasm-stop.mjs";
 import { heavyRead } from "./wasm-budget.mjs";
 import { WebHost, WEB_METER } from "@stillfail/core-ts/web";
 import { run } from "../../../client/core-ts/test/run.ts";
-import { CORE_LOCK, loadSqlite } from "../../../web/src/core/sqlite.ts";
+import { CORE_LOCK, loadSqlite, setSqliteJournal } from "../../../web/src/core/sqlite.ts";
 import { pionSqliteOwner } from "../../../web/src/core/pion-sqlite.ts";
 import { instance } from "./wasm-session.mjs";
 
@@ -140,8 +140,8 @@ async function pion({file, count, mode, role, abort}) {
     check(!r.failures.length && !r.missing.length && step.fetches === 1 && !step.remaining, "unexpected host result");
     check(paths.join() === "/drive-kept.sqlite3" && reserves.length === 0 && info.memoryOpens === 1, "wrong pool reservation");
     check(step.opens.length === 2 && step.opens.every(o => o.value?.id && !o.suspended), "unexpected open");
-    const settings = ["locking_mode", "journal_mode", "synchronous", "cache_size"].map(k => scalar(drive, "PRAGMA " + k));
-    check(settings.join() === "exclusive,truncate,1,-4096", "wrong PRAGMAs: " + settings);
+    const settings = ["locking_mode", "journal_mode", "synchronous", "cache_size", "journal_size_limit"].map(k => scalar(drive, "PRAGMA " + k));
+    check(settings.join() === "exclusive,truncate,1,-16384,4194304", "wrong PRAGMAs: " + settings);
     info.settings = settings;
     check(!scalar(drive, "SELECT count(*) FROM sqlite_schema WHERE name='isolated'"), "memory write escaped");
     const result = inspect(drive, count);
@@ -177,6 +177,9 @@ async function pion({file, count, mode, role, abort}) {
 }
 
 async function receive({ data }) {
+  // Each journal as asked, whatever this browser would choose (sqlite.ts): the Pion core opens the databases the
+  // TypeScript host seeded in TRUNCATE in WAL (db-open), and that host reads them back after in TRUNCATE (db-read).
+  setSqliteJournal(data.role === "db-open" ? "wal" : "truncate");
   if (data.role === "alive") return {alive:true};
   if (data.role === "takeover") return takeover(web);
   if (data.role === "shutdown") return pion(data);

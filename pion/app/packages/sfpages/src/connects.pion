@@ -494,15 +494,15 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
   let open = fn() { (core.push)(.Connect(station, signals::untracked(id))) }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { cn_row_multi() }, loc="src/sfpages/connects.pion@stillfail")
-    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+    sf::style_node(row, fn() { sf::list_row_style_own(row, cn_row_multi()) }, loc="src/sfpages/connects.pion@stillfail")
+    row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/connects.pion@stillfail") |> ignore
     if !sample {
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, open, sf::row_corner, name, loc="src/sfpages/connects.pion@stillfail")
+      sf::rippled_node(row, open, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/connects.pion@stillfail")
       row.on_menu(fn(m) {
         let named = signals::untracked(name)
         sf::menu(collections::arr_filter([

@@ -919,11 +919,14 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
     |> ignore
   })
   // the reader's panels, opened from here (the layout's in the tab's stage; scroll-to-bottom floats at bottom-right)
-  let panels = [
-    (sf::ReaderPanel::Contents, "list", sf::t("web-pages.drive.reader.contents"), tab_keys_drop_contents),
-    (sf::ReaderPanel::Find, "search", sf::t("web-pages.drive.reader.find"), tab_keys_drop_find),
-    (sf::ReaderPanel::Layout, "text", sf::t("web-pages.drive.reader.layout"), tab_keys_drop_layout),
-  ]
+  // (their names in the words in use as the keys are made: a creation snapshot, untracked)
+  let panels = signals::untracked(fn() {
+    [
+      (sf::ReaderPanel::Contents, "list", sf::t("web-pages.drive.reader.contents"), tab_keys_drop_contents),
+      (sf::ReaderPanel::Find, "search", sf::t("web-pages.drive.reader.find"), tab_keys_drop_find),
+      (sf::ReaderPanel::Layout, "text", sf::t("web-pages.drive.reader.layout"), tab_keys_drop_layout),
+    ]
+  })
   for p in panels {
     let (panel, icon, label, k) = p
     slot(k, fn() { vf_reads(vw) }, fn() { Some(sf::menu_item_of(label, fn() { sf::reader_panel_toggle(vw.read_key(), panel) }, icon=icon)) }, fn(x) {
@@ -939,7 +942,8 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // 复制: the whole picture on the clipboard, a check a moment after (as the whole window's bar has it: image_tools)
   let copy_image = fn() { vw.ask_copy() }
   slot(tab_keys_drop_copy, fn() { (gives || !vw.upgrading()) && vw.bytes.get() is Some(_) && vw.shown_kind() == Some(KImage) }, fn() { Some(sf::menu_item_of(sf::t("common.copy"), fn() { copy_image() |> ignore }, icon="copy")) }, fn(x) { sf::copy_tool_node(x, ink, corner, copy_image, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore })
-  if vw.video_copy_action(src) is Some(copy) {
+  // (whether a video's copy is offered, as the keys are made (what it shows then): a creation snapshot, untracked)
+  if signals::untracked(fn() { vw.video_copy_action(src) }) is Some(copy) {
     slot(tab_keys_drop_copy, fn() { gives || !vw.upgrading() }, fn() { Some(sf::menu_item_of(sf::t("web-main.preview.copyVideo"), copy, icon="copy")) }, fn(x) {
       sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "copy", label: sf::t("web-main.preview.copyVideo"), on: false, disabled: false } }, ink, corner, copy, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
     })

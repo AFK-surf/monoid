@@ -256,7 +256,9 @@ function checkDeltaOp(value, op) {
       throw new Error("unknown keyed delta op");
     }
   } else if ("append" in op) {
-    if (!Array.isArray(node) || !Array.isArray(op.append)) throw new Error("append target or payload is not an array");
+    const arrays = Array.isArray(node) && Array.isArray(op.append);
+    const strings = typeof node === "string" && typeof op.append === "string";
+    if (!arrays && !strings) throw new Error("append target and payload are not both arrays or both strings");
   } else if (!("set" in op)) {
     throw new Error("unknown delta op");
   }
