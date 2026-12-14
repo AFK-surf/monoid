@@ -12,10 +12,13 @@ struct DesktopViewport {
   mut displays : Option[Array[base_codec::Json]]
   mut display_id : Option[Int64]
   mut windows_changed : Bool
+  mut preview_request : Int64
+  mut previews_left : Int
+  mut previews : Array[String]
 }
 
 fn DesktopViewport::new() -> DesktopViewport {
-  DesktopViewport::{regions:false,region:base_codec::json_null(),asked_region:base_codec::json_null(),last_bounds:"",windows:None,window:base_codec::json_null(),displays:None,display_id:None,windows_changed:false}
+  DesktopViewport::{regions:false,region:base_codec::json_null(),asked_region:base_codec::json_null(),last_bounds:"",windows:None,window:base_codec::json_null(),displays:None,display_id:None,windows_changed:false,preview_request:0L,previews_left:0,previews:[]}
 }
 
 fn screen_region(value : base_codec::Json) -> base_codec::Json {
@@ -113,6 +116,17 @@ fn DesktopViewport::update_windows(self : DesktopViewport, doc : base_codec::Jso
 
 fn DesktopViewport::window_input(self : DesktopViewport, raw : String, write : (String) -> Result[Unit,String]) -> Result[Bool,String] {
   let doc = match base_codec::json_parse(raw) { Ok(value) => value; Err(_) => return Ok(false) }
+  if tab_string(doc,"t") == "previews" {
+    if let Some(request) = station_common::json_strict_int64_field(doc,"request") {
+      if request >= 0L && request < 2147483648L {
+        self.preview_request = request
+        self.previews_left = if request == 0L { 0 } else { 36 }
+        self.previews = []
+        write(screen_packet(10,base_codec::json_stringify(base_codec::json_obj([("previews",base_codec::json_int64(request))]))))?
+      }
+    }
+    return Ok(true)
+  }
   if tab_string(doc,"t") == "display" {
     if let Some(wanted) = screen_window_id(doc,"id") {
       for display in self.displays.unwrap_or([]) {
@@ -137,6 +151,13 @@ fn DesktopViewport::window_input(self : DesktopViewport, raw : String, write : (
   }
   write(screen_packet(10,base_codec::json_stringify(base_codec::json_obj([("window",id)]))))?
   Ok(true)
+}
+
+// Keep one bounded batch apart from the recurring windows snapshot.
+fn DesktopViewport::preview(self : DesktopViewport, data : Bytes) -> Unit {
+  if self.previews_left == 0 || data.length() < 13 || data.length() > 9 + 24 * 1024 || screen_u32(data,0) != self.preview_request { return }
+  self.previews_left -= 1
+  self.previews.push(screen_packet(10,data.to_string()))
 }
 
 fn DesktopViewport::take_windows(self : DesktopViewport) -> String {

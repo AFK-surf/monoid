@@ -108,6 +108,8 @@ struct ScreenSess {
   mut cursor_apart : Bool
   mut cursor_drawn : Bool
   custom_cursors : collections::OrderedMap[String, CustomCursor]
+  mut preview_serial : Int
+  mut previews : Option[DesktopPreviews]
   copied_told : signals::Signal[Int]
   drops_told : signals::Signal[Int]
   streams_told : signals::Signal[Int]
@@ -277,6 +279,8 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         cursor_apart: false,
         cursor_drawn: true,
         custom_cursors: collections::ordered_map_new(),
+        preview_serial: 0,
+        previews: Option::None,
         copied_told: signals::signal(0),
         drops_told: signals::signal(0),
         streams_told: signals::signal(0),
@@ -1169,6 +1173,7 @@ fn ScreenSess::pause(self : ScreenSess, src : sfbase::Source) -> Unit {
 ///|
 /// Ends it for good: the view, the decoder, the files still going up.
 fn ScreenSess::close(self : ScreenSess, src : sfbase::Source) -> Unit {
+  if let Some(batch) = self.previews { batch.clear(); self.previews = Option::None }
   self.pause(src)
   self.passkey_stop()
   self.drops.clear()
@@ -1200,7 +1205,7 @@ fn ScreenSess::input_with(self : ScreenSess, src : sfbase::Source, input : codec
   }
   // A viewer can choose what to see without driving the desktop.
   let kind = settings::text(Some(input), "t")
-  if !(self.input_goes() || ((kind == "window" || kind == "display") && self.call != 0 && self.heard)) {
+  if !(self.input_goes() || ((kind == "window" || kind == "display" || kind == "previews") && self.call != 0 && self.heard)) {
     return
   }
   // (its call: where the engine's shell drives the view itself, the input goes from there, as screen_ack's)
@@ -1405,6 +1410,12 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
     return
   }
   guard value is codec::Json::Object(o) else { return }
+  if let Some(preview) = collections::ordered_map_get_mapkey(o, "preview") {
+    if let Some(batch) = self.previews {
+      if let Some(jpeg) = bytes { batch.receive(preview, jpeg) }
+    }
+    return
+  }
   // the station's pointer said alone (no state rebuilt, nothing compared): on a picture's layer the host told; drawn
   // here, what draws it told; not drawn from it (the mouse's, the trackpad's, hidden) and its shape the same, nothing
   match collections::ordered_map_get_mapkey(o, "cursor") {

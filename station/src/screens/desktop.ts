@@ -530,6 +530,7 @@ export class HelperView implements ScreenView {
   /// The desktop's windows and the one shown alone as the helper last said them (its info, then message 4), and who
   /// hears them; none from a helper from before windows.
   #windows: ScreenWindows | null = null;
+  #preview?: { request: number; left: number; receive: (packet: Buffer) => void };
   #heardWindows: ((windows: ScreenWindows) => void) | null = null;
 
   /// What it was asked for, then what it encodes (its `info`).
@@ -747,6 +748,13 @@ export class HelperView implements ScreenView {
         this.#cursor?.(this.#lastCursor);
         return;
       }
+      case 13: {
+        const batch = this.#preview;
+        if (!batch || !batch.left || payload.length < 13 || payload.length > 9 + 24 * 1024 || payload.readUInt32BE() !== batch.request) return;
+        batch.left--;
+        batch.receive(payload);
+        return;
+      }
       case 11: {
         const shape = cursorImageShape(payload);
         if (shape === null) return;
@@ -904,6 +912,11 @@ export class HelperView implements ScreenView {
   display(id: number) {
     if (!this.#windows?.displays?.some((d) => d.id === id)) return;
     this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ displayId: id })));
+  }
+
+  previews(request: number, receive: (packet: Buffer) => void) {
+    this.#preview = request === 0 ? undefined : { request, left: 36, receive };
+    this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ previews: request })));
   }
 
   window(id: number | null) {

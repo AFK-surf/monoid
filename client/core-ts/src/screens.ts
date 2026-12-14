@@ -317,6 +317,9 @@ export function checkInput(input: unknown): J {
       return { t: "text", text: input.text };
     // One of a desktop's windows shown alone (one its state says in `windows`), or without `id` the whole display: the
     // view's own, looking or driving.
+    case "previews":
+      if (!finite(input.request) || !Number.isInteger(input.request) || input.request < 0 || input.request >= 2 ** 31) throw bad();
+      return { t: "previews", request: input.request };
     case "display":
       if (!finite(input.id) || !Number.isInteger(input.id) || input.id <= 0 || input.id >= 2 ** 32) throw bad();
       return { t: "display", id: input.id };
@@ -912,7 +915,7 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
           if (input.mouse) bounds.gamepadMouse = true;
           else delete bounds.gamepadMouse;
         }
-        if (state.control || input.t === "window" || input.t === "display") write(inputFrame(input));
+        if (state.control || input.t === "window" || input.t === "display" || input.t === "previews") write(inputFrame(input));
       },
       clipboard: (type, data, paste, privacy) => {
         if (!state.control || out === null) return new CoreError("invalid_params", t("core-misc.screen.notDriving"));
@@ -1204,6 +1207,9 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
                 else state.cursor = { x: k.x, y: k.y, ...(k.shape !== undefined ? { shape: k.shape } : {}) };
                 if (c.cursorUpdates !== true) tell();
                 else if (tapped !== "cursor") progress({ cursor: state.cursor ?? null });
+              } else if ("preview" in frame) {
+                const { request, window, id, data } = frame.preview;
+                progress({ preview: { request, window, id } }, data);
               } else if ("cursorImage" in frame) {
                 // A pointer of an app's own, before the first that names it: its picture to the page, kept there by
                 // its shape.

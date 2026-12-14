@@ -223,6 +223,7 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
         if kind == 1 { self.metadata(data)? }
         if let Some(audio) = self.audio { audio.receive(kind,data) }
         if let Some(clipboard) = self.clipboard { clipboard.receive(kind,data) }
+        if kind == 13 && self.wire is Helper && !self.options.peek { self.viewport.preview(data) }
         self.cursor.receive(kind,data)
         if let Some(mic) = self.mic { mic.receive(kind,data) }
         self.pointer_event(kind,data)

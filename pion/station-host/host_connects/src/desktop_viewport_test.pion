@@ -55,3 +55,24 @@ test "a display pick uses the current display list even with a window of the sam
   let _ = viewport.window_input(pick,send)
   debug_assert(packets == [screen_packet(10,"{\"displayId\":42}")],"only known displays reach the helper")
 }
+
+test "only the current picker gets a bounded batch of thumbnails outside the windows snapshot" {
+  let view = DesktopViewport::new()
+  let packets : Array[String] = []
+  let send = fn(data : String) -> Result[Unit,String] { packets.push(data); Ok(()) }
+  let _ = view.window_input("{\"t\":\"previews\",\"request\":-1}",send)
+  let _ = view.window_input("{\"t\":\"previews\",\"request\":7}",send)
+  debug_assert(packets == [screen_packet(10,"{\"previews\":7}")],"only valid preview requests")
+  let payload = Bytes::new(13)
+  view.preview(payload)
+  let large = Bytes::new(9 + 24 * 1024 + 1)
+  large[3] = 7.to_byte()
+  view.preview(large)
+  debug_assert(view.previews.is_empty(),"ignore older and oversized previews")
+  payload[3] = 7.to_byte()
+  for i in 0..<40 { view.preview(payload) }
+  debug_assert(view.previews.length() == 36 && view.take_windows() == "","bounded one-shot frames")
+  let _ = view.window_input("{\"t\":\"previews\",\"request\":0}",send)
+  view.preview(payload)
+  debug_assert(view.previews.is_empty(),"cancel on close")
+}

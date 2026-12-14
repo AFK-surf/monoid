@@ -671,6 +671,10 @@ fn ClientCore::screen_frame_came(
         }
       }
     }
+    StationFrame::Preview(request, window, id, data) => {
+      let preview = base_codec::json_obj([("request", base_codec::json_int64(request)), ("window", base_codec::json_bool(window)), ("id", base_codec::json_int64(id))])
+      let _ = self.open_call_progress(c, base_codec::json_obj([("preview", preview)]), bytes=Some(data))
+    }
     StationFrame::CursorImage(shape, w, h, hx, hy, data) => {
       let _ = self.open_call_progress(c, base_codec::json_obj([("cursorImage", base_codec::json_obj([("shape", base_codec::json_str(shape)), ("w", base_codec::json_int(w)), ("h", base_codec::json_int(h)), ("hx", base_codec::json_int(hx)), ("hy", base_codec::json_int(hy))]))]), bytes=Some(data))
     }

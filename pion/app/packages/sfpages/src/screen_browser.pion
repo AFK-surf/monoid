@@ -202,32 +202,116 @@ fn desktop_pick(s : ScreenSess, kind : String, id : Double) -> Unit {
   s.input(s.src, codec::Json::Object(p))
 }
 
+/// One picker owns these image keys. Stale packets from a previous opening cannot repopulate it.
+struct DesktopPreviews {
+  request : Int
+  view_id : String
+  pictures : collections::OrderedMap[String, String]
+  changed : signals::Signal[Int]
+}
+
+fn desktop_picture_id(window : Bool, id : Double) -> String {
+  (if window { "w" } else { "d" }) + dmath::format_double_shortest(id)
+}
+
+fn DesktopPreviews::receive(self : DesktopPreviews, info : codec::Json, jpeg : Bytes) -> Unit {
+  if settings::number(Some(info), "request") != self.request.to_double() || self.pictures.length() >= 36 { return }
+  if jpeg.length() < 4 || jpeg.length() > 24576 || jpeg[0].to_int() != 255 || jpeg[1].to_int() != 216 { return }
+  let id = settings::number(Some(info), "id")
+  if id <= 0.0 { return }
+  let source = desktop_picture_id(settings::flag(Some(info), "window"), id)
+  if collections::ordered_map_contains_mapkey(self.pictures, source) { return }
+  let key = "desktop-preview/" + self.view_id + "/" + self.request.to_string() + "/" + source
+  ui::add_image(key, jpeg)
+  self.pictures.set(source, key)
+  self.changed.set(self.changed.untracked() + 1)
+}
+
+fn DesktopPreviews::clear(self : DesktopPreviews) -> Unit {
+  for key in collections::ordered_map_values_iter(self.pictures).collect() { ui::forget_image(key) }
+  self.pictures.clear()
+  self.changed.set(self.changed.untracked() + 1)
+}
+
+fn desktop_request(s : ScreenSess, request : Int) -> Unit {
+  s.input(s.src, codec::Json::Object(collections::ordered_map_from_array([
+    ("t", codec::Json::String("previews")), ("request", codec::Json::Number(request.to_double(), Option::None)),
+  ])))
+}
+
+fn desktop_preview_row(parent : view::View, batch : DesktopPreviews, source : () -> String, window : Bool, label : () -> String, current : () -> Bool, press : () -> Unit) -> Unit {
+  let picture = fn() {
+    batch.changed.get() |> ignore
+    collections::ordered_map_get_mapkey(batch.pictures, source())
+  }
+  sf::panel_content_row_node(parent, label, fn(_) { press() }, fn(row) {
+    sf::style_node(row, fn() { css_kept("row w=Full px=S2 py=S2 gap=S2_5 align=ACenter") }, loc="src/sfpages/screen_browser.pion:row")
+    let corner = if sf::in_small_panel_node(row) { 18.0 } else { 14.0 }
+    row.radius(.Is(corner), loc="src/sfpages/screen_browser.pion:radius") |> ignore
+    sf::focus_ring_node(row)
+    row.box(fn(pic) {
+      sf::style_node(pic, fn() { css_kept("bg=Neutral align=ACenter justify=JCenter clip=true") }, in_row=true, loc="src/sfpages/screen_browser.pion:preview")
+      pic.width(.Is(Some(80.0))).height(.Is(Some(50.0))).shrink(.Is(0.0)).radius(.Is(corner - 8.0))
+      .image(.By(fn() { collections::opt_map(picture(), fn(k) { (k, "", 320) }) }), loc="src/sfpages/screen_browser.pion:image")
+      .image_in(.By(fn() {
+        guard picture() is Some(key) else { return Option::None }
+        guard ui::image_natural(key) is Some((w, h)) && w > 0.0 && h > 0.0 else { return Option::None }
+        let fit = sf::dmin(80.0 / w, 50.0 / h)
+        Some((((80.0 - w * fit) / 2.0, (50.0 - h * fit) / 2.0, w * fit, h * fit), sf::theme().p.neutral_bg))
+      }), loc="src/sfpages/screen_browser.pion:fit")
+      |> ignore
+      pic.show(at_once=true, fn() { picture() is Option::None }, fn(icon) {
+        sf::icon_node(icon, if window { "square" } else { "monitor" }, 18.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/screen_browser.pion:placeholder") |> ignore
+      }, loc="src/sfpages/screen_browser.pion:loading")
+    }, loc="src/sfpages/screen_browser.pion:thumbnail") |> ignore
+    row.box(fn(words) {
+      words.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+      sf::words_node(words, label, fn() { ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut) }, loc="src/sfpages/screen_browser.pion:title")
+      .allow_ellipsis(.Is(true)).min_width(.Is(Some(0.0))) |> ignore
+    }, loc="src/sfpages/screen_browser.pion:label") |> ignore
+    row.show(at_once=true, current, fn(icon) {
+      sf::icon_node(icon, "check", 16.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/screen_browser.pion:check") |> ignore
+    }, loc="src/sfpages/screen_browser.pion:active")
+  }, loc="src/sfpages/screen_browser.pion:source")
+}
+
 fn desktop_picker_open(pg : ScreenPage, from : view::View) -> Unit {
   let s = pg.s
   screen_panel_toggle(pg.u, "tabs", fn() {
+    if let Some(old) = s.previews { old.clear() }
+    s.preview_serial = if s.preview_serial == 2147483647 { 1 } else { s.preview_serial + 1 }
+    let batch = DesktopPreviews::{ request: s.preview_serial, view_id: s.view, pictures: collections::ordered_map_new(), changed: signals::signal(0) }
+    s.previews = Some(batch)
+    desktop_request(s, batch.request)
+    let release = fn() {
+      if let Some(active) = s.previews {
+        if active.request == batch.request {
+          s.previews = Option::None
+          batch.clear()
+          desktop_request(s, 0)
+        }
+      }
+    }
     sf::panel_nodes(desktop_label(s), fn(v, done) {
+      let choose = fn(kind : String, id : Double) { release(); done(); desktop_pick(s, kind, id) }
       v.each(at_once=true, fn() { desktop_groups(s.state_now()) }, fn(g) { dmath::format_double_shortest(g.id) }, fn(section, group) {
         sf::panel_group_node(section, fn() { group.get().name }, fn(g) {
-          g.pick(at_once=true, fn() { group.get().current }, fn(row, current) {
-            sf::panel_row_node(row, fn() { sf::t("web-pages.screen.wholeScreen") }, fn() {
-              let id = group.untracked().id
-              done()
-              desktop_pick(s, if id == 0.0 { "window" } else { "display" }, id)
-            }, icon=fn() { "monitor" }, end=if current { "check" } else { "" }, last=fn() { group.get().windows.is_empty() }, loc="src/sfpages/screen_browser.pion:whole")
-          }, loc="src/sfpages/screen_browser.pion:display")
-          g.each(at_once=true, fn() { group.get().windows }, fn(w) { dmath::format_double_shortest(w.id) + if w.current { "-selected" } else { "" } }, fn(row, w) {
-            sf::panel_row_node(row, fn() { w.get().words }, fn() {
+          desktop_preview_row(g, batch, fn() {
+            let id = group.get().id
+            desktop_picture_id(false, if id == 0.0 { settings::number(s.state_now(), "displayId") } else { id })
+          }, false, fn() { sf::t("web-pages.screen.wholeScreen") }, fn() { group.get().current }, fn() {
+            let id = group.untracked().id
+            choose(if id == 0.0 { "window" } else { "display" }, id)
+          })
+          g.each(at_once=true, fn() { group.get().windows }, fn(w) { dmath::format_double_shortest(w.id) }, fn(row, w) {
+            desktop_preview_row(row, batch, fn() { desktop_picture_id(true, w.get().id) }, true, fn() { w.get().words }, fn() { w.get().current }, fn() {
               let id = w.untracked().id
-              done()
-              desktop_pick(s, "window", id)
-            }, icon=fn() { "square" }, end=if w.untracked().current { "check" } else { "" }, last=fn() {
-              let windows = group.get().windows
-              !windows.is_empty() && windows[windows.length() - 1].id == w.get().id
-            }, loc="src/sfpages/screen_browser.pion:window")
+              choose("window", id)
+            })
           }, loc="src/sfpages/screen_browser.pion:windows")
         }, loc="src/sfpages/screen_browser.pion:desktop-group")
       }, loc="src/sfpages/screen_browser.pion:desktop-displays")
-    }, from=.Node(from), side=screen_panel_side(), focus=false)
+    }, w=376.0, from=.Node(from), side=screen_panel_side(), focus=false, gone=release)
   })
 }
 

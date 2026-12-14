@@ -41,7 +41,7 @@ export const SCREEN_TYPE = "application/x-stillfail-screen";
 export const JPEG_RATE_CEILING = 4_000_000;
 /// The header of a view's reply that says its frames go as datagrams, with the client's token.
 export const DGRAM_HEADER = "x-screen-dgram";
-export const KIND = { config: 1, video: 2, state: 3, clipboard: 4, audioConfig: 5, audio: 6, cursor: 7, cursorImage: 8, privateClipboard: 9, input: 16, ack: 17, keyframe: 18, setClipboard: 19, look: 20, sound: 21, micOn: 22, mic: 23 } as const;
+export const KIND = { config: 1, video: 2, state: 3, clipboard: 4, audioConfig: 5, audio: 6, cursor: 7, cursorImage: 8, privateClipboard: 9, preview: 10, input: 16, ack: 17, keyframe: 18, setClipboard: 19, look: 20, sound: 21, micOn: 22, mic: 23 } as const;
 /// A client's frame is an input event at most: one larger ends the view.
 export const MAX_IN = 64 * 1024;
 /// A client's `clipboard` frame is its flags, its type and a picture at most.
@@ -305,6 +305,10 @@ export class FrameIn {
 
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const unit = (v: number) => Math.min(1, Math.max(0, v));
+
+export function parsePreviews(v: any): number | undefined {
+  return v?.t === "previews" && Number.isInteger(v.request) && v.request >= 0 && v.request < 2 ** 31 ? v.request : undefined;
+}
 
 export function parseDisplayPick(v: any): number | undefined {
   return v?.t === "display" && Number.isInteger(v.id) && v.id > 0 && v.id < 2 ** 32 ? v.id : undefined;
@@ -1227,6 +1231,13 @@ class ViewSession {
               raw = JSON.parse(got.payload.toString("utf8"));
             } catch {}
             // A window shown alone, or the whole display again: this view's own, looking or driving (`{t: "window", id}`).
+            const request = parsePreviews(raw);
+            if (request !== undefined) {
+              this.view.previews?.(request, (packet) => {
+                if (!this.#closed) void this.#send(KIND.preview, packet);
+              });
+              break;
+            }
             const display = parseDisplayPick(raw);
             if (display !== undefined) {
               if (this.view.display) this.#then(async () => this.view.display!(display));

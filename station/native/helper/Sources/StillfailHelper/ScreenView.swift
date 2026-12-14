@@ -25,6 +25,7 @@
 //                                 said in `windows`), or the whole display again; driven, its app comes to the front.
 //                                 The pictures are its size (fitted into the bounds), the input and the pointer's place
 //                                 0..1 of it
+//                          or {previews: request} to take one set of picker thumbnails (0 cancels).
 //   out  1 info      JSON     first: {width, height, encoder, codec, regions: true, audio?: true, windows, window?}, or {error, code: "capture"|"restart"|"display"|"encoder"};
 //                             `displays` lists the view's displays by id and name, `displayId` the selected one.
 //                             `audio` where the system output is captured too; `windows` the apps' windows on the
@@ -49,6 +50,7 @@
 //       11 cursor image       a pointer of an app's own, before the first message 6 that names it on this connection:
 //                             1 byte width, 1 byte height (points, 1…128), 1 byte hot spot x, 1 byte y (0…width,
 //                             0…height, from the top left), the id's 16 lowercase hex digits, then a PNG (at most 64 KiB)
+//       13 preview            request (u32), source (0 display, 1 window), id (u32), JPEG up to 24 KiB.
 // The view ends when the connection does. `synthetic: "moving"|"still"` encodes made-up pictures instead of capturing
 // (the side test's measurement of the encoder and the link), and with `audio` a made-up tone: never what a person sees.
 import AppKit
@@ -275,7 +277,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     }
   }
 
-  func filter(_ content: SCShareableContent, _ display: SCDisplay, _ window: SCWindow?) -> SCContentFilter {
+  func filter(_ content: SCShareableContent, _ display: SCDisplay, _ window: SCWindow?, preview: Bool = false) -> SCContentFilter {
     if let w = window {
       // (one window alone: never under the curtain's)
       ScreenView.unframedLock.lock()
@@ -287,6 +289,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     // Curtain.swift; those of it on screen now, but the curtain's, shown as before)
     let own = content.applications.filter { $0.processID == getpid() }
     let kept = content.windows.filter { $0.owningApplication?.processID == getpid() && !Curtain.shared.covers($0.windowID) }
+    let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: kept)
+    if preview { return filter } // A thumbnail never changes the live stream’s curtain tracking.
     areaLock.lock()
     excludedSelf = !own.isEmpty
     areaLock.unlock()
@@ -294,7 +298,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     ScreenView.unframedLock.lock()
     ScreenView.unframed[ObjectIdentifier(self)] = own.isEmpty && counted ? self : nil
     ScreenView.unframedLock.unlock()
-    return SCContentFilter(display: display, excludingApplications: own, exceptingWindows: kept)
+    return filter
   }
 
   /// It is a view of the Mac's displays (not a simulator's, not a made-up one's): counted by the curtain.
@@ -335,7 +339,9 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       case 9: sound?.next()
       case 10:
         if let b = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
-          if let display = b["displayId"] as? UInt32 {
+          if let request = b["previews"] as? UInt32 {
+            previews(request)
+          } else if let display = b["displayId"] as? UInt32 {
             pick(.display(display))
           } else if let id = b["window"] as? UInt32 {
             pick(.window(id))
@@ -351,6 +357,65 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     clipboard.stop()
     stop()
+  }
+
+  // Owned by queue. One batch at a time, only the most recent request survives a rapid reopen.
+  private var previewRequest: UInt32 = 0
+  private var previewRunning = false
+
+  func previews(_ request: UInt32) {
+    guard synthetic == nil else { return }
+    queue.async {
+      // Simulator views also read channel 10. Only a desktop view has a capture list.
+      guard !self.ended, request == 0 || !self.displays.isEmpty else { return }
+      self.previewRequest = request
+      guard request != 0, !self.previewRunning else { return }
+      self.previewRunning = true
+      self.runPreviews(request)
+    }
+  }
+
+  private func runPreviews(_ request: UInt32) {
+    Task {
+      await capturePreviews(request)
+      finishPreviews(request)
+    }
+  }
+
+  private func finishPreviews(_ request: UInt32) {
+    queue.sync {
+      if !ended, previewRequest != 0, previewRequest != request {
+        runPreviews(previewRequest)
+      } else {
+        previewRequest = 0
+        previewRunning = false
+      }
+    }
+  }
+
+  private func capturePreviews(_ request: UInt32) async {
+    func current() -> Bool { queue.sync { !ended && previewRequest == request } }
+    guard current(), let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
+    func send(_ filter: SCContentFilter, _ size: CGSize, _ id: UInt32, window: Bool) async {
+      guard let (width, height) = DesktopPreview.size(size) else { return }
+      let config = SCStreamConfiguration()
+      config.width = width
+      config.height = height
+      config.showsCursor = false
+      config.ignoreShadowsSingleWindow = true
+      guard let picture = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+        current(), let packet = DesktopPreview.packet(picture, request: request, window: window, id: id) else { return }
+      if current() { channel.send(13, packet) }
+    }
+    for source in queue.sync(execute: { displays }) {
+      guard current() else { return }
+      guard let display = content.displays.first(where: { $0.displayID == source.id }) else { continue }
+      await send(filter(content, display, nil, preview: true), source.bounds.size, source.id, window: false)
+    }
+    for window in ScreenView.windows(content).prefix(DesktopPreview.maxWindows) {
+      guard current() else { return }
+      await send(SCContentFilter(desktopIndependentWindow: window), window.frame.size, window.windowID, window: true)
+    }
   }
 
   /// A person's input, posted.

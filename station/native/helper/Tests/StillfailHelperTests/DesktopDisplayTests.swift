@@ -38,3 +38,19 @@ func switchingDisplaysClearsTheWindowAndMovesOnlyThisViewsInput() throws {
   first.select(1, window: nil, frame: nil)
   #expect(first.area() == primary)
 }
+
+@Test
+func pickerPreviewsFitTheBoxAndUseASeparateBoundedPacket() throws {
+  #expect(DesktopPreview.size(.zero) == nil)
+  let wide = try #require(DesktopPreview.size(CGSize(width: 1920, height: 1080)))
+  let tall = try #require(DesktopPreview.size(CGSize(width: 900, height: 1800)))
+  #expect(wide == (320, 180))
+  #expect(tall == (100, 200))
+  #expect(DesktopPreview.maxWindows == 20)
+  let context = try #require(CGContext(data: nil, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+  let picture = try #require(context.makeImage())
+  let packet = try #require(DesktopPreview.packet(picture, request: 7, window: true, id: 256))
+  #expect(packet.count <= 9 + 24 * 1024)
+  #expect(Array(packet.prefix(11)) == [0, 0, 0, 7, 1, 0, 0, 1, 0, 255, 216])
+}

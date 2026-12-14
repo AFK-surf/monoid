@@ -173,6 +173,8 @@ export interface ScreenView {
   window?(id: number | null): void;
   /// Show one of this view's displays, also leaving any single window.
   display?(id: number): void;
+  /// A batch only for the open desktop picker. Zero cancels an outstanding request.
+  previews?(request: number, receive: (packet: Buffer) => void): void;
   /// Shows a file in the machine's file manager (a file dropped into the view, put on the machine): the source's
   /// `reveal` says it can.
   reveal?(path: string): Promise<void>;
