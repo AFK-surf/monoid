@@ -57,7 +57,7 @@ fn DiffWork::clear(self : DiffWork) -> Unit {
 }
 
 fn DiffWork::list(self : DiffWork, node : DiffIndex, rows : Array[base_codec::Json], fields : Array[String]) -> KeyCounts {
-  let shape = key_text(fields_json(fields))
+  let shape = fields_text(fields)
   match node.list {
     Some(was) => if was.fields == shape && physical_equal(was.rows, rows) { return was }
     None => ()
@@ -65,7 +65,7 @@ fn DiffWork::list(self : DiffWork, node : DiffIndex, rows : Array[base_codec::Js
   node.children.clear()
   let keys = KeyCounts::{ fields: shape, rows: rows, counts: Map::new(), duplicates: 0 }
   for row in rows {
-    keys.add(key_text(key_of(row, fields)), 1)
+    keys.add(key_text_of(row, fields), 1)
     self.indexed += 1
   }
   node.list = Some(keys)

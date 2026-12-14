@@ -36,14 +36,31 @@ pub enum BusJson {
   Obj(ImmArray[(String, BusJson)])
 }
 
+// (shared by every frame: the values that are the same whatever frame says them, made once and never written, so a
+// message's empty `attachments`, `quotes` and the like cross with nothing made for them)
+let BUS_NULL : BusJson = BusJson::Null
+
+let BUS_TRUE : BusJson = BusJson::Bool(true)
+
+let BUS_FALSE : BusJson = BusJson::Bool(false)
+
+let BUS_EMPTY_STR : BusJson = BusJson::Str("")
+
+let BUS_EMPTY_ARR : BusJson = BusJson::Arr([])
+
+let BUS_EMPTY_OBJ : BusJson = BusJson::Obj([])
+
 /// `j` as it crosses: one walk, its strings shared, never written out.
 pub fn from_base(j : base_codec::Json) -> BusJson {
   match j {
-    base_codec::Json::Null => BusJson::Null
-    base_codec::Json::Bool(b) => BusJson::Bool(b)
+    base_codec::Json::Null => BUS_NULL
+    base_codec::Json::Bool(b) => if b { BUS_TRUE } else { BUS_FALSE }
     base_codec::Json::Num(d, repr) => BusJson::Num(d, repr)
-    base_codec::Json::Str(s) => BusJson::Str(s)
+    base_codec::Json::Str(s) => if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }
     base_codec::Json::Arr(items) => {
+      if items.length() == 0 {
+        return BUS_EMPTY_ARR
+      }
       let out : Array[BusJson] = Array::with_capacity(items.length())
       for x in items {
         out.push(from_base(x))
@@ -51,6 +68,9 @@ pub fn from_base(j : base_codec::Json) -> BusJson {
       BusJson::Arr(out.take_imm())
     }
     base_codec::Json::Obj(fields) => {
+      if fields.length() == 0 {
+        return BUS_EMPTY_OBJ
+      }
       let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
       for f in fields {
         out.push((f.0, from_base(f.1)))
@@ -202,12 +222,10 @@ pub fn frame_id(frame : CoreBusFrame) -> Int64 {
 pub fn send(gen : Int, frame : CoreBusFrame) -> String {
   let id = frame_id(frame)
   let tag = tag_of(frame.kind)
-  let seqs : Array[Int64] = []
   // (what the UI thread was done with, let go of here, on the core's thread, once out of the lock)
   let done : Array[CoreBusFrame] = []
-  G_QUEUE.with_lock(fn(q : BusQueue) -> Unit {
+  let seq = G_QUEUE.with_lock(fn(q : BusQueue) -> Int64 {
     q.next_seq = q.next_seq + 1L
-    seqs.push(q.next_seq)
     // (the bus turned off or on again since the core read its generation: nothing would ever take it)
     if gen > 0 && gen == G_ACTIVE_GEN.load() {
       q.items.push(Entry::{ gen, seq: q.next_seq, frame })
@@ -216,18 +234,11 @@ pub fn send(gen : Int, frame : CoreBusFrame) -> String {
       done.extend(q.trash)
       q.trash.clear()
     }
+    q.next_seq
   })
   done.clear()
-  let sb = StringBuilder::with_capacity(32)
-  sb.write_char('\u{1}')
-  sb.write_string(gen.to_string())
-  sb.write_char(':')
-  sb.write_string(seqs[0].to_string())
-  sb.write_char(':')
-  sb.write_string(id.to_string())
-  sb.write_char(':')
-  sb.write_string(tag)
-  sb.to_string()
+  // (one string made of the parts, the numbers written into it in place)
+  "\u{1}" + gen.to_string() + ":" + seq.to_string() + ":" + id.to_string() + ":" + tag
 }
 
 /// A run of decimal digits of `text` from `at` up to the byte `stop`: its value and where `stop` is. At most 18 digits

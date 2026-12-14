@@ -43,7 +43,7 @@ fn share_node(prev : base_codec::Json, source : base_codec::Json, next : base_co
       let by_key : Option[Map[String, Int]] = if fields.length() > 0 {
         let m : Map[String, Int] = Map::new()
         for i in start..<end_old {
-          m.set(key_text(key_of(old[i], fields)), i)
+          m.set(key_text_of(old[i], fields), i)
           work.shared += 1
         }
         Some(m)
@@ -58,7 +58,7 @@ fn share_node(prev : base_codec::Json, source : base_codec::Json, next : base_co
       for i in start..<end_new {
         work.shared += 1
         let was = match by_key {
-          Some(m) => m.get(key_text(key_of(items[i], fields)))
+          Some(m) => m.get(key_text_of(items[i], fields))
           None => if i < old.length() { Some(i) } else { None }
         }
         let kept = match was {

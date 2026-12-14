@@ -287,3 +287,87 @@ test "a frame said under a generation that is no longer the bus's is never queue
   if take(g, s) is None { panic("lost") }
   disable()
 }
+
+fn cb_empties() -> base_codec::Json {
+  base_codec::json_obj([
+    ("n", base_codec::json_null()), ("t", base_codec::json_bool(true)), ("f", base_codec::json_bool(false)),
+    ("s", base_codec::json_str("")), ("a", base_codec::json_arr([])), ("o", base_codec::json_obj([])),
+  ])
+}
+
+test "the values every frame shares (null, true, false, an empty string, array and object) cross threads and back unharmed" (w : World) {
+  // (one value of each, the same for every frame that says it)
+  let empties = cb_empties()
+  let once = from_base(empties)
+  let again = from_base(empties)
+  match (once, again) {
+    (BusJson::Obj(xs), BusJson::Obj(ys)) => {
+      for i in 0..<xs.length() {
+        if !physical_equal(xs[i].1, ys[i].1) {
+          panic("made again: " + xs[i].0)
+        }
+      }
+    }
+    _ => panic("kind")
+  }
+  let want = "{\"i\":0,\"m\":{\"n\":null,\"t\":true,\"f\":false,\"s\":\"\",\"a\":[],\"o\":{}},\"attachments\":[],\"quotes\":[]}"
+  let gen = enable()
+  let frames = 1200
+  let marks : Channel[String] = Channel::new(0)
+  let wrong : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // (the core's thread: each frame says the shared values, and lets go of what the UI was done with as it sends)
+      for i in 0..<frames {
+        let v = base_codec::json_obj([
+          ("i", base_codec::json_int(i)),
+          ("m", cb_empties()),
+          ("attachments", base_codec::json_arr([])),
+          ("quotes", base_codec::json_arr([])),
+        ])
+        let _ = marks.send(send(gen, CoreBusFrame::{ kind: CoreFrameKind::Value(i.to_int64(), from_base(v)), conn: None, auth_gen: None, vault_gen: None }))
+      }
+      drain_trash()
+      marks.close()
+    })
+    // (the UI thread: reads each, then hands it back to be let go of on the core's thread)
+    let mut seen = 0
+    let mut said = ""
+    while true {
+      match marks.recv() {
+        Some(m) => {
+          let (g, sq, _, _) = marker_of(m)
+          match take(g, sq) {
+            Some(f) => {
+              match f.kind {
+                CoreFrameKind::Value(_, v) => {
+                  let text = text_of(v)
+                  let at = "{\"i\":" + seen.to_string() + ","
+                  if !text.starts_with(at) || text.slice(at.length(), text.length()) != want.slice(7, want.length()) {
+                    if said == "" { said = "frame " + seen.to_string() + " came as " + text }
+                  }
+                }
+                _ => if said == "" { said = "kind" }
+              }
+              release(f)
+            }
+            None => if said == "" { said = "frame " + seen.to_string() + " lost" }
+          }
+          seen = seen + 1
+        }
+        None => break
+      }
+    }
+    let _ = wrong.send(if seen != frames && said == "" { "took " + seen.to_string() } else { said })
+  })
+  match wrong.recv() {
+    Some(s) => if s != "" { panic(s) }
+    None => panic("nothing said")
+  }
+  drain_trash()
+  // (the shared values are as they were after every frame let go of them, on either thread)
+  if text_of(from_base(empties)) != "{\"n\":null,\"t\":true,\"f\":false,\"s\":\"\",\"a\":[],\"o\":{}}" {
+    panic("shared values changed")
+  }
+  disable()
+}
