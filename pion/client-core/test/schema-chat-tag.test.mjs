@@ -509,17 +509,20 @@ test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold op
       ensureChatColumns(udb, derive, undefined, []);
     }
     assert.ok(!indexNames(udb).has("chat_unmade"), `${label}: legacy chat_unmade dropped once on first cold open`);
-    // Simulate a mid-derive cursor written after first cold open, then reopen before chat_unmade is rebuilt.
+    // Simulate a mid-derive cursor right after c1 (leaving c1 at made = 4) and reopen before chat_unmade is rebuilt.
+    // If the second cold open cleared `chat_made`, derive would re-scan from the start and overwrite c1.made to 5.
     const cursor = '["ws/st",0,"c1"]';
+    udb.run("UPDATE chat SET made = 4 WHERE id = 'c1'");
     udb.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', ?)", [cursor]);
     if (isPion) {
       await pion.open(udb);
     } else {
       ensureChatColumns(udb, derive, undefined, []);
     }
-    // Second cold open must NOT have deleted/reset the cursor (it may advance it to '5' on 2-row page, never delete it).
+    const c1Made = Number(udb.all("SELECT made FROM chat WHERE id = 'c1'")[0]?.[0] ?? -1);
+    assert.equal(c1Made, 4, `${label}: second cold open must not reset chat_made cursor and re-scan c1`);
     const afterVal = String(udb.all("SELECT value FROM meta WHERE key = 'chat_made'")[0]?.[0] ?? "");
-    assert.ok(afterVal === cursor || afterVal === "5", `${label}: second cold open must not reset chat_made cursor (got ${afterVal})`);
+    assert.ok(afterVal === cursor || afterVal === "5", `${label}: second cold open must preserve or advance chat_made cursor (got ${afterVal})`);
     udb.close();
   }
 });
