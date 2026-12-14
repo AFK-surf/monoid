@@ -946,7 +946,7 @@ fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view:
 /// what covers the list's top comes to be (the bar's second row measured as the bar is laid out, after the list was
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
-fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]], top_fade? : Double) -> view::View {
+fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]], top_fade? : Double, prewarmer? : () -> ui::RichPrewarmer) -> view::View {
   let sending = match sending { Some(v2) => v2, None => fn() { [] } }
   let core = match core { Some(v2) => v2, None => Option::None }
   let cover = match cover { Some(v2) => v2, None => fn() { bar_foot } }
@@ -1813,6 +1813,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let sight_ends : signals::Signal[Option[(String, Int, String, Int)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   place.on_sight(fn(s) {
     sight_ends.set(Some((s.first, s.slice, s.last, s.last_slice)))
+  })
+  // (the rows over and under what it has in sight laid out ahead, off the frames' thread: chat_rich_prewarm.pion)
+  let prewarm = ChatPrewarm::new(v, prewarmer)
+  place.on_sight(fn(s) {
+    let (shows_now, w, scale) = signals::untracked(fn() { (shows(), width(), v.words_scale()) })
+    prewarm.sight(src, here, list, s.first, s.last, shows_now, w, scale)
   })
   // (holds the current display keys array and its cached key->index map together with resolved range indices;
   // compared by physical_equal on the keys array + range integers so pixel scrolling with unchanged ends never wakes rows;

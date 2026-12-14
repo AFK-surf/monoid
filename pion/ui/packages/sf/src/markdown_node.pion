@@ -2356,3 +2356,178 @@ pub fn command_tabs_node(
   }, loc=l)
   |> ignore
 }
+
+///|
+/// How many paragraphs md_piece_prewarm_specs gives at most for one message: a long answer or a huge block of code asks
+/// no more of the prewarm queue than this, the rest laid out as it comes, as ever.
+pub let md_prewarm_most : Int = 24
+
+///|
+/// What every block md_piece_prewarm_specs lays out ahead is drawn with: markdown_node's MdNode for words of `size`
+/// (0: the theme's body) in `typography`, its paths chips where `paths` (a message an agent said), nothing found, no
+/// link a card, no file placed, no screen or chat a title.
+fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool) -> MdNode {
+  let base = if size > 0.0 { size } else { theme().t.body }
+  let ps = typography.prose_scale
+  let sz = if ps == 1.0 { base } else { base * ps }
+  MdNode::{
+    size: fn() { sz },
+    line: fn() { 0.0 },
+    apart: false,
+    ink: fn() { theme().p.text },
+    document: false,
+    bleed: fn() { 0.0 },
+    bleed_end: fn() { 0.0 },
+    copy: true,
+    code_keys: true,
+    fit: false,
+    paths,
+    found: fn() { [] },
+    found_at: fn() { Option::None },
+    lit: fn() { ("", 0L) },
+    lits: fn() { [] },
+    before: fn() { 0 },
+    on_link: fn(_) { },
+    on_link_hold: Option::None,
+    on_link_shown: Option::None,
+    link_cards: Option::None,
+    chat_title: fn(_) { Option::None },
+    code: fn(_) { Option::None },
+    files: fn(_) { Option::None },
+    places: false,
+    screens: Option::None,
+    block_at: -1,
+    table_rows: Option::None,
+    rows_by: Option::None,
+    across_of: fn(_) { view::Scroll::across() },
+    tracks_of: fn(_) { Option::None },
+    text_face: fn() { Option::None },
+    code_face: fn() { Option::None },
+    typography: fn() { typography },
+    serif: fn() { false },
+  }
+}
+
+///|
+/// Whether paragraph `xs` is drawn as words alone, its pieces the same however the message is drawn (md_paragraph_kind's
+/// 0, md_rich_runs with nothing told of its links): no image (placed beside its words, or alone), no lone link (a
+/// screen's card, a file placed), no bare link to a screen, a chat or a service (read as its title).
+fn md_prewarm_words_alone(xs : Array[MdInline]) -> Bool {
+  let mut parts = 0
+  let mut lone_link = false
+  for x in xs {
+    guard md_part_is(x) else { continue }
+    parts = parts + 1
+    if parts == 1 {
+      lone_link = x is MdInline::Link(_, _, _)
+    }
+  }
+  if parts == 1 && lone_link {
+    return false
+  }
+  if md_inlines_image(xs) {
+    return false
+  }
+  let screens : Array[(String, LinkTo)] = []
+  bare_screens(xs, screens)
+  let services : Array[(String, LinkTo)] = []
+  inline_services(xs, services)
+  let chats : Array[String] = []
+  bare_chats(xs, chats)
+  screens.is_empty() && services.is_empty() && chats.is_empty()
+}
+
+///|
+/// Whether `xs` holds an image anywhere (in a link, in emphasis).
+fn md_inlines_image(xs : Array[MdInline]) -> Bool {
+  for x in xs {
+    match x {
+      MdInline::Image(_, _) => return true
+      MdInline::Emph(ys) | MdInline::Strong(ys) | MdInline::Strike(ys) => if md_inlines_image(ys) { return true }
+      MdInline::Link(_, ys, _) => if md_inlines_image(ys) { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+/// The paragraphs of a message (`text` as the core read it, `tree`: a message's `md`; none where it is not read yet)
+/// as markdown_node draws them `max_w` wide (its column's width), to lay out ahead (ui::RichPrewarmer::submit): each
+/// paragraph's and heading's words (md_words_node's pieces, look and runs look) and each block of code's (code_block_node's,
+/// on its lines as written), the same paragraph View::words_runs lays out (ui::RichPrewarmSpec::of_words), so the row
+/// finds it in rich_kept. Of its blocks from `from` up to (not) `upto` (a piece of it: markdown_pieces'), at most
+/// `most`. `size`, `typography`, `paths`: markdown_node's; `scale`: the size of words its node is at
+/// (View::words_scale), `face` its words' face (View::words_face_said); a block of code whose language `code_drawn`
+/// says is drawn another way (markdown_node's `code`) left out. A list's, a quote's and a table's words (narrower than
+/// the column, by their bars and cells), math, images and lone links' cards are not given: laid out as they come, as
+/// ever. Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
+pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, from~ : Int = 0, upto~ : Int = 1 << 30, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most) -> Array[ui::RichPrewarmSpec] {
+  let typography = typography.unwrap_or(md_typography_default)
+  let code_drawn = code_drawn.unwrap_or(fn(_) { false })
+  let out : Array[ui::RichPrewarmSpec] = []
+  guard text != "" && tree is Some(_) && max_w > 0.0 && most > 0 else { return out }
+  signals::untracked(fn() {
+    let md = md_prewarm_node(size, typography, paths)
+    let s = (md.size)()
+    let blocks = blocks_of(text, tree)
+    // (a paragraph's words in `xs`, `size` and `weight`, as md_words_node sets them)
+    let words = fn(xs : Array[MdInline], size : Double, weight : Int) {
+      let runs = md_inlines_runs(md, xs, weight)
+      if runs.is_empty() {
+        return
+      }
+      let look = view::WordsLook::{ size, weight: if weight > 0 { weight } else { 400 }, line: md_line(md, size), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      let cs = typography.code_scale
+      let tc = typography.text_cjk
+      let cc = typography.code_cjk
+      let rl = table_runs_look()
+      let rl = if cs == 1.0 && tc is Option::None && cc is Option::None {
+        rl
+      } else {
+        view::RunsLook::{ ..rl, code_scale: rl.code_scale * cs, cjk: tc, code_cjk: cc }
+      }
+      out.push(ui::RichPrewarmSpec::of_words(runs, max_w~, look~, set=rl, scale~, face~))
+    }
+    // (a block of code's, as code_block_node sets it on its lines as written: no width to wrap in)
+    let code = fn(source : String, colours : Option[String]) {
+      if source == "" {
+        return
+      }
+      let runs = match colours {
+        Some(ink) => core_ink(source, ink, theme().dark)
+        Option::None => [text::span(source, mono=true)]
+      }
+      let sc = typography.prose_scale * typography.code_scale
+      let look = view::WordsLook::{
+        size: theme().t.caption * sc,
+        weight: 400,
+        line: (if native_input() is .Mouse { code_line_wide } else { 18.0 }) * sc,
+        wrap: false,
+        tracking: view::letters_own,
+        balance: false,
+        max_lines: 0,
+        diagonal_fractions: false,
+        tabular: Option::None,
+      }
+      let rl = match typography.code_cjk {
+        Some(cc) => view::RunsLook::{ ..view::runs_plain, code_cjk: Some(cc) }
+        Option::None => view::runs_plain
+      }
+      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, kept=true, face~))
+    }
+    let end = if upto < blocks.length() { upto } else { blocks.length() }
+    for let mut i = if from > 0 { from } else { 0 }; i < end && out.length() < most; i = i + 1 {
+      match blocks[i] {
+        .Paragraph(xs) => if md_prewarm_words_alone(xs) { words(xs, s, 0) }
+        MdBlock::Heading(level, xs) => {
+          let em = if level == 5 { 0.83 } else if level == 6 { 0.67 } else { 1.0 }
+          if md_prewarm_words_alone(xs) { words(xs, s * em, 700) }
+        }
+        .CodeBlock(lang, source, colours) => if !code_drawn(lang) { code(source, colours) }
+        _ => ()
+      }
+    }
+  })
+  out
+}
