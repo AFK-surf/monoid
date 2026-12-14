@@ -23,9 +23,8 @@ the workflow file or shared Pion toolchain bootstrap scripts also sets all
 outputs to `true`.
 
 On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke`, `host`,
-`client_core_test`, `client_core_contract`, `fullstack`) stays enabled while heavy `host_win`
-and `ui_suites` fan-outs only run when their direct inputs change; `merge_group` runs the full
-diff plan.
+`client_core_test`, `client_core_contract`) stays enabled while heavy `host_win`, `ui_suites`,
+and `fullstack` only run when their direct inputs change; `merge_group` runs the full diff plan.
 
 On a push to main, first check recent completed same-repo `merge_group` runs (attempt 1) whose
 commit `tree.sha` matches `HEAD^{tree}`: groups proven passing on that exact tree are skipped.
@@ -192,11 +191,18 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 
+_WIN_SEGMENT_RE = re.compile(r"(?:^|[/._-])win(?:32|64|dows)?(?:[/._-]|$)")
+
+
 def _is_win_specific(p: str) -> bool:
-    if p in (".github/win-warm.py", ".github/ensure-win-unzip.sh"):
+    if p in (".github/win-warm.py", ".github/ensure-win-unzip.sh", "bin/stillfail.ps1"):
         return True
-    if p.startswith(("pion/app/", "pion/ui/")) and "win" in p.lower():
+    if p.endswith(".ps1"):
         return True
+    if p.startswith(("pion/app/windows/", "pion/app/e2e/win/")):
+        return True
+    if p.startswith(("pion/app/native/", "pion/app/packages/stillfail_host/", "pion/app/scripts/")):
+        return bool(_WIN_SEGMENT_RE.search(p.lower()))
     return False
 
 
@@ -208,8 +214,11 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
             "pion/app/scripts/replay-motion-weights.json",
         )
         or p.startswith("pion/app/e2e/")
-        or p.startswith("pion/app/packages/sfpages/")
     )
+
+
+def _is_fullstack_pr_direct(p: str) -> bool:
+    return p.startswith(FULLSTACK_PREFIXES)
 
 
 def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, event: str | None = None) -> dict[str, bool]:
@@ -337,6 +346,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = False
         if out["ui_suites"] and not any(_is_ui_suites_pr_direct(p) for p in paths if p):
             out["ui_suites"] = False
+        if out["fullstack"] and not any(_is_fullstack_pr_direct(p) for p in paths if p):
+            out["fullstack"] = False
 
     return out
 
@@ -1003,7 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes non-caching motion/contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
-                    help="GitHub event for tiering (pull_request defers heavy host_win/ui_suites unless directly touched)")
+                    help="GitHub event for tiering (pull_request defers heavy host_win/ui_suites/fullstack unless directly touched)")
     ap.add_argument("--workflow", default=WORKFLOW)
     args = ap.parse_args(argv)
 
