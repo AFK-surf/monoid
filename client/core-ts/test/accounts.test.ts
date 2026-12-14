@@ -303,6 +303,8 @@ test("refreshes_are_traced_with_why_they_failed", async () => {
   tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
   accounts.setTracer(tracer);
   await assert.rejects(run(accounts.accessToken("s")));
+  // (a refresh gone unanswered is asked again once its wait is out)
+  host.advance(1_000);
   await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "signed_out");
   tracer.flush();
   await flush();
@@ -316,6 +318,184 @@ test("refreshes_are_traced_with_why_they_failed", async () => {
   assert.equal(attribute(spans[0], "stillfail.auth.unanswered_ago_ms"), undefined);
   assert.equal(attribute(spans[1], "error.type")!.stringValue, "refresh_reused");
   assert.ok(attribute(spans[1], "stillfail.auth.unanswered_ago_ms") !== undefined);
+});
+
+/// 2026-12-14: one device without a network asked `POST /v1/auth/refresh` 243 times in two hours, 1.56 s apart at the
+/// median, each background caller asking again as the last failed. A refresh gone unanswered waits 1s, 2s, 4s … 30s
+/// before it is asked again; its callers meanwhile are answered its failure, with no request and no span.
+test("an_unanswered_refresh_answers_its_callers_without_asking_till_its_wait_is_out", async () => {
+  const host = new FakeHost();
+  let calls = 0;
+  host.onFetch(() => {
+    calls++;
+    throw new HostError("offline");
+  });
+  const accounts = await withStored(host, [account("s", 0)]);
+  const tracer = new Tracer(host, new Runner(host.time.clock), 0);
+  const bodies: unknown[] = [];
+  tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+  accounts.setTracer(tracer);
+  const spans = async () => {
+    tracer.flush();
+    await flush();
+    return bodies.splice(0).flatMap((b) => (b as { resourceSpans: { scopeSpans: { spans: unknown[] }[] }[] }).resourceSpans[0].scopeSpans[0].spans).length;
+  };
+  await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "host");
+  assert.equal(calls, 1);
+  assert.equal(await spans(), 1);
+  for (let i = 0; i < 5; i++) {
+    await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "host");
+    host.advance(199);
+  }
+  assert.equal(calls, 1, "no request within the wait");
+  assert.equal(await spans(), 0, "no span within the wait");
+  assert.equal(accounts.refreshing(), 0);
+  host.advance(5);
+  await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "host");
+  assert.equal(calls, 2, "asked again once 1s is out");
+  assert.equal(await spans(), 1);
+});
+
+test("refresh_waits_grow_1_2_4_8_16_30_seconds_and_stop_at_30", async () => {
+  const host = new FakeHost();
+  let calls = 0;
+  host.onFetch(() => {
+    calls++;
+    return jsonResponse(503, {});
+  });
+  const accounts = await withStored(host, [account("s", 0)]);
+  const waits: number[] = [];
+  await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "refresh_failed");
+  for (let attempt = 1; attempt <= 7; attempt++) {
+    let waited = 0;
+    while (calls === attempt) {
+      await assert.rejects(run(accounts.accessToken("s")), (e: { code: string; status?: number }) => e.code === "refresh_failed");
+      if (calls === attempt) {
+        host.advance(100);
+        waited += 100;
+      }
+    }
+    waits.push(waited);
+  }
+  assert.deepEqual(waits, [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+  assert.equal(accounts.list().length, 1, "the account is kept");
+});
+
+test("a_refresh_answered_after_its_wait_starts_the_waits_over", async () => {
+  const host = new FakeHost();
+  let calls = 0;
+  let up = false;
+  host.onFetch(() => {
+    calls++;
+    if (!up) throw new HostError("offline");
+    return jsonResponse(200, tokens("new-access", "new-refresh", now(host) + 3600));
+  });
+  const accounts = await withStored(host, [account("s", 0)]);
+  await assert.rejects(run(accounts.accessToken("s")));
+  host.advance(1_000);
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 2);
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 2, "waiting 2s");
+  host.advance(2_000);
+  up = true;
+  assert.equal(await run(accounts.accessToken("s")), "new-access");
+  assert.equal(calls, 3);
+  // The new session's tokens expire; the cloud gone again: the first wait is 1s, not 4s.
+  up = false;
+  host.advance(3600 * 1000);
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 4);
+  host.advance(999);
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 4);
+  host.advance(1);
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 5);
+});
+
+test("a_wake_on_a_changed_network_asks_a_waiting_refresh_at_once", async () => {
+  const host = new FakeHost();
+  let calls = 0;
+  host.onFetch(() => {
+    calls++;
+    throw new HostError("offline");
+  });
+  const accounts = await withStored(host, [account("s", 0)]);
+  await assert.rejects(run(accounts.accessToken("s")));
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 1);
+  accounts.noteWake();
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 2, "asked again at once");
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.equal(calls, 2, "and waits 1s again");
+});
+
+/// A wake on a changed network breaks the connections under way: a refresh it broke fails after the wake ended every
+/// wait, and notes none, so the first refresh on the new network is asked at once.
+test("a_refresh_broken_by_a_wake_notes_no_wait", async () => {
+  const time = new SimTime();
+  const host = new FakeHost(time);
+  const runner = new Runner(time.clock);
+  const response = Deferred.makeUnsafe<HttpResponse, HostError>();
+  let asks = 0;
+  host.fetch = () => Effect.suspend(() => {
+    asks++;
+    return asks === 1 ? Deferred.await(response) : Effect.fail(new HostError("offline"));
+  });
+  host.store(STORAGE_KEY, [account("s", 0)]);
+  const accounts = await time.settle(runner.run(Accounts.load(host)));
+  try {
+    const caller = runner.fork(accounts.accessToken("s"));
+    await time.until(() => asks === 1);
+    accounts.noteWake();
+    Deferred.doneUnsafe(response, Effect.fail(new HostError("connection reset")));
+    await time.until(() => accounts.refreshing() === 0);
+    await assert.rejects(time.settle(runner.run(Fiber.join(caller))), (e: { code: string }) => e.code === "host");
+    await assert.rejects(time.settle(runner.run(accounts.accessToken("s"))), (e: { code: string }) => e.code === "host");
+    assert.equal(asks, 2, "asked at once after the wake");
+    await assert.rejects(time.settle(runner.run(accounts.accessToken("s"))), (e: { code: string }) => e.code === "host");
+    assert.equal(asks, 2, "and that failure waits 1s");
+  } finally {
+    runner.shutdown();
+  }
+});
+
+/// A refresh that took another core's newer refresh token (`#adoptStored`) and went unanswered waits under that token,
+/// the one its callers ask with next.
+test("an_unanswered_refresh_of_tokens_taken_from_another_core_waits_under_them", async () => {
+  const host = new FakeHost();
+  const asked: string[] = [];
+  host.onFetch((req) => {
+    asked.push(header(req, "authorization") ?? "");
+    throw new HostError("offline");
+  });
+  const accounts = await withStored(host, [account("s", 0)]);
+  host.store(STORAGE_KEY, [{ ...account("s", 0), refresh: "their-refresh" }]);
+  await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "host");
+  assert.deepEqual(asked, ["Bearer their-refresh"]);
+  await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "host");
+  assert.equal(asked.length, 1, "waiting");
+  host.advance(1_000);
+  await assert.rejects(run(accounts.accessToken("s")));
+  assert.deepEqual(asked, ["Bearer their-refresh", "Bearer their-refresh"]);
+});
+
+test("a_refused_session_is_never_held_in_a_wait", async () => {
+  const host = new FakeHost();
+  let calls = 0;
+  host.onFetch(() => {
+    calls++;
+    if (calls === 1) throw new HostError("offline");
+    return jsonResponse(401, { error: "refresh_reused" });
+  });
+  const accounts = await withStored(host, [account("s", 0)]);
+  await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "host");
+  host.advance(1_000);
+  await assert.rejects(run(accounts.accessToken("s")), (e: { code: string }) => e.code === "signed_out");
+  assert.equal(calls, 2);
+  assert.deepEqual(accounts.list(), []);
 });
 
 test("failed_refresh_keeps_the_account", async () => {

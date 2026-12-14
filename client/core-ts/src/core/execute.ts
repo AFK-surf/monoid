@@ -120,6 +120,8 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
         if (wake.suspectsConnections()) inner.host.resetConnections();
         inner.wakes.wake(wake);
         inner.stations.onWake(wake);
+        // (a refresh waiting out a failure asks again on a changed network or as a person asks: `Accounts.noteWake`)
+        if (wake.target === null && (wake.network || wake.retry)) inner.accounts.noteWake();
         // Said always (a call this quick is not otherwise): 2026-10-30 a phone's links to its four stations all went in
         // the same second, every few minutes, which was taken for the app frozen while off screen; nothing said it was.
         const span = inner.tracer.always("client.wake", Kind.Internal);

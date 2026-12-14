@@ -436,10 +436,13 @@ fn runtime_make_refresh_host(
 ///   session tuple (preserving siblings) and switches active runtime to unauthenticated `:memory:`.
 /// - Preserves all sibling accounts; NEVER installs a sibling account's token into active `sess.cloud`!
 /// - NEVER bumps station `cred_epoch`.
+/// - A refresh gone unanswered waits out `sync::refresh_backoff_ms` on the runtime's clock before it is asked again;
+///   `force` (a person's `auth.refresh`) asks all the same.
 fn runtime_refresh_account_token(
   sess : RuntimeSession,
   sub : String,
   on_done : (Result[String, String]) -> Unit,
+  force : Bool = false,
 ) -> Unit {
   runtime_refresh_account_outcome(sess, sub, fn(outcome : sync::AccountRefreshOutcome) -> Unit {
     match outcome {
@@ -448,7 +451,7 @@ fn runtime_refresh_account_token(
       sync::AccountRefreshOutcome::Stale(msg) => on_done(Err(msg))
       sync::AccountRefreshOutcome::Transient(msg) => on_done(Err(msg))
     }
-  })
+  }, force=force)
 }
 
 /// `runtime_refresh_account_token` with its whole outcome (a missing origin or refresh token is `Stale`).
@@ -456,6 +459,7 @@ fn runtime_refresh_account_outcome(
   sess : RuntimeSession,
   sub : String,
   on_outcome : (sync::AccountRefreshOutcome) -> Unit,
+  force : Bool = false,
 ) -> Unit {
   let req_origin = match sess.cloud {
     Some(c) => c.origin()
@@ -488,7 +492,7 @@ fn runtime_refresh_account_outcome(
     sess.refresh_coord.refresh_k(host, sub, expected_session, refresh_tok, fn(outcome : sync::AccountRefreshOutcome) -> Unit {
       on_outcome(outcome)
       fk(effect::Exit::Succeeded(()))
-    })
+    }, force=force, mono_now_ms=Some(fn() -> Int64 { sess.sh.rt.now() }))
   })
 }
 

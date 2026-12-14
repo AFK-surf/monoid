@@ -21,6 +21,12 @@ export const LOGIN_KEY = "login";
 /// A refresh answers one small JSON document. Its shared flight must end even when the old HTTP exchange goes
 /// silent without a network-change event. The session stays signed in; a later caller can ask again.
 const REFRESH_TIMEOUT_MS = 60_000;
+/// After a refresh fails for want of an answer (no connection, a timeout, the cloud's 5xx), the same session waits
+/// `1s → 2s → 4s → 8s → 16s → 30s` before asking again: until then every caller is answered with that failure, no
+/// request sent. A refresh answered, a session signed out or replaced, or a wake on a changed network ends the wait.
+export function refreshBackoffMs(attempts: number): number {
+  return Math.min(1_000 * 2 ** (attempts - 1), 30_000);
+}
 
 export type StoredAccount = {
   sub: string;
@@ -120,6 +126,12 @@ export class Accounts {
   readonly #seen = new Marks();
   /// The refresh under way per account session: every caller in the same session waits on the one.
   readonly #refreshing = new Map<string, Deferred.Deferred<string, CoreError>>();
+  /// Per account session (as `#refreshing`): refreshes failed for want of an answer in a row, until when (monotonic
+  /// ms) callers are answered the last failure without a request (`refreshBackoffMs`).
+  readonly #backoff = new Map<string, { attempts: number; retryAtMono: number; error: CoreError }>();
+  /// Wakes that ended every wait (`noteWake`): a refresh begun before one and failed after it (the wake broke its
+  /// connection) notes no wait.
+  #wakeGen = 0;
   #tracer: Tracer | null = null;
   /// Since when (monotonic ms) a refresh has had no answer.
   #unanswered: number | null = null;
@@ -197,6 +209,26 @@ export class Accounts {
 
   refreshing(): number {
     return this.#refreshing.size;
+  }
+
+  /// A wake on a changed network, or a person asking to try again: refreshes waiting out a failure ask at once.
+  noteWake(): void {
+    this.#wakeGen++;
+    this.#backoff.clear();
+  }
+
+  #clearBackoff(sub: string): void {
+    const prefix = `${sub}\0`;
+    for (const key of [...this.#backoff.keys()]) if (key.startsWith(prefix)) this.#backoff.delete(key);
+  }
+
+  /// A refresh of `account` (the tokens it was asked with), begun at wake `wakeGen`, went unanswered (`refreshBackoffMs`).
+  #noteUnanswered(account: StoredAccount, wakeGen: number, error: CoreError): CoreError {
+    if (wakeGen !== this.#wakeGen) return error;
+    const key = refreshKey(account);
+    const attempts = (this.#backoff.get(key)?.attempts ?? 0) + 1;
+    this.#backoff.set(key, { attempts, retryAtMono: this.#host.monotonicMs() + refreshBackoffMs(attempts), error });
+    return error;
   }
 
   /// Called after every change to the list; `removed` lists accounts explicitly signed out by this transition.
@@ -298,16 +330,21 @@ export class Accounts {
       if (!a) return yield* Effect.fail(CoreError.signedOut(t("core-logic.accounts.signed_out")));
       if (a.access_expires - 60 > now) return a.access;
       const target: StoredAccount = { ...a };
-      const key = `${sub}\0${target.session ?? ""}\0${target.refresh}`;
+      const key = refreshKey(target);
       const existing = this.#refreshing.get(key);
       if (existing) return yield* Deferred.await(existing);
+      const backed = this.#backoff.get(key);
+      if (backed && this.#host.monotonicMs() < backed.retryAtMono) return yield* Effect.fail(backed.error);
       const clock = yield* Clock.Clock;
       const done = Deferred.makeUnsafe<string, CoreError>();
       this.#refreshing.set(key, done);
       // The refresh runs to its end whoever waits (it rotates the session): a fiber of its own, on the caller's
       // clock. Ending the HTTP attempt must not interrupt keeping the rotated tokens once they arrived.
       Effect.runFork(
-        this.#refresh(target).pipe(
+        this.#refresh(target, this.#wakeGen).pipe(
+          // (answered, or the session gone: nothing to wait out; a failure for want of an answer is noted as it comes)
+          Effect.tap(() => Effect.sync(() => this.#clearBackoff(sub))),
+          Effect.tapError((e) => Effect.sync(() => e.code === "signed_out" && this.#clearBackoff(sub))),
           Effect.exit,
           Effect.flatMap((exit) =>
             Effect.sync(() => {
@@ -324,6 +361,7 @@ export class Accounts {
 
   signOut(sub: string): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
+      this.#clearBackoff(sub);
       const reloaded = yield* this.#ensureLoadedLocked();
       const account = this.#get(sub);
       if (!account) {
@@ -366,6 +404,7 @@ export class Accounts {
             const picture = item.picture === undefined ? "" : item.picture;
             if (typeof name !== "string" || typeof picture !== "string") continue;
             const existing = nextList.findIndex((a) => a.sub === sub);
+            this.#clearBackoff(sub);
             if (existing < 0) {
               const account: StoredAccount = { sub, email, name, picture, access, refresh, access_expires: accessExpires, session: ulid(this.#host) };
               nextList.push(account);
@@ -431,7 +470,7 @@ export class Accounts {
     return this.#get(sub);
   }
 
-  #refresh(target: StoredAccount): Effect.Effect<string, CoreError> {
+  #refresh(target: StoredAccount, wakeGen: number): Effect.Effect<string, CoreError> {
     return Effect.gen({ self: this }, function* () {
       // Another core on the same storage may have refreshed already: its credentials are the current ones.
       const adopted = yield* this.#adoptStored(target);
@@ -454,7 +493,7 @@ export class Accounts {
           span.fail();
           span.end();
         }
-        return yield* Effect.fail(sent.failure);
+        return yield* Effect.fail(this.#noteUnanswered(account, wakeGen, sent.failure));
       }
       const response = sent.success;
       this.#unanswered = null;
@@ -472,9 +511,9 @@ export class Accounts {
         if (forgot.kind === "retry") return yield* Effect.fail(forgot.error);
         return yield* Effect.fail(CoreError.signedOut(t("core-logic.accounts.session_expired", { email: account.email })).withStatus(401));
       }
-      if (!ok(response)) return yield* Effect.fail(new CoreError("refresh_failed", t("core-logic.accounts.refresh_failed", { status: response.status }), response.status));
+      if (!ok(response)) return yield* Effect.fail(this.#noteUnanswered(account, wakeGen, new CoreError("refresh_failed", t("core-logic.accounts.refresh_failed", { status: response.status }), response.status)));
       const tokens = readTokens(parseJson(response.body));
-      if (!tokens) return yield* Effect.fail(new CoreError("refresh_failed", t("core-logic.accounts.refresh_unreadable")));
+      if (!tokens) return yield* Effect.fail(this.#noteUnanswered(account, wakeGen, new CoreError("refresh_failed", t("core-logic.accounts.refresh_unreadable"))));
       const committed = yield* this.#commitRefresh(account, tokens);
       if (committed.kind === "stale") {
         return yield* Effect.fail(CoreError.signedOut(t("core-logic.accounts.signed_out")));
@@ -529,6 +568,7 @@ export class Accounts {
           const disk = yield* this.#readDiskChecked();
           if (disk.kind === "error") return yield* Effect.fail(disk.error);
           const nextList = [...disk.list];
+          this.#clearBackoff(account.sub);
           const i = nextList.findIndex((a) => a.sub === account.sub);
           if (i >= 0) {
             const session = account.session ?? nextList[i].session;
@@ -696,6 +736,11 @@ export class Accounts {
     this.#host.randomBytes(bytes);
     return base64url(bytes);
   }
+}
+
+/// Which refresh a caller joins: one account session's, with its refresh token.
+function refreshKey(a: StoredAccount): string {
+  return `${a.sub}\0${a.session ?? ""}\0${a.refresh}`;
 }
 
 function ok(response: HttpResponse): boolean {
