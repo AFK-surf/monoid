@@ -12,8 +12,8 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
-  client_core_test     pion-client-core-test (pion/client-core, schema/perf/math-font parity), and pion-rules-sched
-                       (pion/rules and pion/sched, amd64 and arm64)
+  client_core_test     pion-client-core-test (pion/client-core, schema/perf/math-font parity)
+  rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station;
                        the client core's web packages to wasm32)
   fullstack            pion-app-realsize's full-stack steps (`pion/fullstack`: the app over the real core
@@ -23,9 +23,10 @@ Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
 the workflow file or shared Pion toolchain bootstrap scripts also sets all
 outputs to `true`.
 
-On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke`, `host`,
-`client_core_test`, `client_core_contract`) stays enabled while heavy `host_win`, `ui_suites`,
-and `fullstack` only run when their direct inputs change; `merge_group` runs the full diff plan.
+On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke`,
+`client_core_test`, `rules_sched`) stays enabled while heavy `host`, `host_win`, `ui_suites`,
+`client_core_contract`, and `fullstack` only run when their direct inputs change; `merge_group`
+runs the full diff plan.
 
 On a push to main, first check recent completed same-repo `merge_group` runs (attempt 1) whose
 commit `tree.sha` matches `HEAD^{tree}`: groups proven passing on that exact tree are skipped.
@@ -61,6 +62,7 @@ ALL_KEYS = (
     "host",
     "host_win",
     "client_core_test",
+    "rules_sched",
     "client_core_contract",
     "fullstack",
 )
@@ -74,7 +76,21 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/ci_plan_pion_ui.py",
 })
 
-SCHED_INPUTS = ("pion/sched/",)
+SCHED_INPUTS = (
+    "pion/sched/",
+    "pion/plugin_sdk/examples/sched_vn_affinity/",
+)
+
+RULES_SCHED_SHARED_PREFIXES = (
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+)
+
+RULES_SCHED_MANIFESTS = frozenset({
+    "pion/plugin_sdk/pion.toml",
+    "pion/plugin_sdk/pion.lock",
+})
 
 # (the plugins' registry and protocol: the client core's sync links them, so the app, its hosts and the core's tests
 # do too, as pion/sched's sched_plugin does)
@@ -163,9 +179,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
-    (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock", "pion/plugin_sdk/pion.toml",
-      "pion/plugin_sdk/pion.lock"),
+    (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock"),
      ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
+    (("pion/plugin_sdk/pion.toml", "pion/plugin_sdk/pion.lock"),
+     ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "rules_sched", "client_core_contract", "fullstack")),
     # (the full-stack journeys: run by the sharded runner, over the UI's workspace)
     (("pion/app/scripts/ci_run_sharded_tests.py", "pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
     # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`)
@@ -226,6 +243,84 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
 
 def _is_fullstack_pr_direct(p: str) -> bool:
     return p.startswith(FULLSTACK_PREFIXES)
+
+
+_HOST_PR_DIRECT_EXACT = frozenset({
+    "pion/app/scripts/check-android-java.py",
+    "pion/app/scripts/check-native-host.sh",
+    "pion/app/scripts/link-stillfail.sh",
+    "pion/app/scripts/android-pion.sh",
+    "pion/app/scripts/mac-app.sh",
+    "pion/app/scripts/win.sh",
+    "pion/app/pion.toml",
+    "pion/app/pion.lock",
+    "pion/ui/pion.toml",
+    "pion/ui/pion.lock",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "pion/base/pion.toml",
+    "pion/base/pion.lock",
+    "pion/station/pion.toml",
+    "pion/station/pion.lock",
+})
+
+
+def _is_host_pr_direct(p: str) -> bool:
+    if p in _HOST_PR_DIRECT_EXACT:
+        return True
+    if p.startswith((
+        "pion/app/android/",
+        "pion/app/native/",
+        "pion/app/packages/stillfail_host/",
+        "pion/app/packages/sffilm/",
+        "pion/app/packages/sfapp_film/",
+        "pion/ui/packages/sf_assets_data/",
+        "pion/client-core/packages/core_abi/",
+        "pion/client-core/packages/sql_native/",
+        "pion/station/packages/sqlite_ffi/",
+        ".github/actions/apt/",
+    )):
+        return True
+    if p.startswith(("pion/ui/", "pion/app/")) and "/native/" in p:
+        return True
+    if p.startswith("pion/app/scripts/"):
+        base = p.rsplit("/", 1)[-1].lower()
+        if any(tok in base for tok in ("host", "android", "link")):
+            return True
+    return False
+
+
+_CONTRACT_PR_DIRECT_EXACT = frozenset({
+    "scripts/native.ts",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "package.json",
+    "pnpm-lock.yaml",
+})
+
+
+def _is_contract_pr_direct(p: str) -> bool:
+    return (
+        p.startswith(CONTRACT_PREFIXES)
+        or p in CONTRACT_EXACT
+        or p in CORE_SHARED
+        or p in _CONTRACT_PR_DIRECT_EXACT
+        or p.startswith("pion/client-core/test/")
+        or p.startswith(APP_RECORDINGS)
+        or p.startswith((
+            "pion/client-core/packages/sync/",
+            "pion/client-core/packages/protocol/",
+            "pion/client-core/packages/core_runtime/",
+            "pion/client-core/packages/core_bus/",
+            "pion/client-core/packages/vault/",
+            "pion/base/packages/wire/",
+            "pion/base/packages/base_codec/",
+            "pion/rules/",
+            "pion/plugin_registry/",
+            "pion/plugin_sdk/",
+            ".github/actions/node/",
+        ))
+    )
 
 
 def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, event: str | None = None) -> dict[str, bool]:
@@ -310,13 +405,15 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
+            if p.startswith(RULES_SCHED_SHARED_PREFIXES):
+                out["rules_sched"] = True
             if p.startswith(APP_PLUGIN_PREFIXES):
                 out["ui_smoke"] = True
                 out["ui_suites"] = True
-        elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
-            # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
-            # no UI, host or contract depends on them; tested in pion-rules-sched, which client_core_test turns on)
-            out["client_core_test"] = True
+        elif p.startswith(SCHED_INPUTS) or p in RULES_SCHED_MANIFESTS:
+            # (the scheduler's own workspace, its example plugin, and the plugin_sdk manifests:
+            # no UI, host or contract depends on them; tested in pion-rules-sched alone)
+            out["rules_sched"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
         elif p == ".github/win-warm.py":
@@ -357,10 +454,14 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["client_core_contract"] = True
 
     if event == "pull_request":
+        if out["host"] and not any(_is_host_pr_direct(p) for p in paths if p):
+            out["host"] = False
         if out["host_win"] and not any(_is_win_specific(p) for p in paths if p):
             out["host_win"] = False
         if out["ui_suites"] and not any(_is_ui_suites_pr_direct(p) for p in paths if p):
             out["ui_suites"] = False
+        if out["client_core_contract"] and not any(_is_contract_pr_direct(p) for p in paths if p):
+            out["client_core_contract"] = False
         if out["fullstack"] and not any(_is_fullstack_pr_direct(p) for p in paths if p):
             out["fullstack"] = False
 
@@ -403,7 +504,8 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "host": {"pion-app-host-build": ()},
     "host_win": {"pion-app-host-windows": (), "pion-app-host-windows-arm64": ()},
-    "client_core_test": {"pion-client-core-test": (), "pion-rules-sched": ()},
+    "client_core_test": {"pion-client-core-test": ()},
+    "rules_sched": {"pion-rules-sched": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
     "fullstack": {"pion-app-realsize": REALSIZE_FULLSTACK_STEPS},
 }
@@ -631,6 +733,7 @@ SCHEDULE_WARM_GROUPS = (
     "host",
     "host_win",
     "client_core_test",
+    "rules_sched",
     "fullstack",
 )
 
@@ -649,6 +752,7 @@ SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "host": GROUP_RUNS["host"],
     "host_win": GROUP_RUNS["host_win"],
     "client_core_test": GROUP_RUNS["client_core_test"],
+    "rules_sched": GROUP_RUNS["rules_sched"],
     "fullstack": GROUP_RUNS["fullstack"],
 }
 
@@ -1132,7 +1236,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes non-caching motion/contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
-                    help="GitHub event for tiering (pull_request defers heavy host_win/ui_suites/fullstack unless directly touched)")
+                    help="GitHub event for tiering (pull_request defers heavy host/host_win/ui_suites/client_core_contract/fullstack unless directly touched)")
     ap.add_argument("--workflow", default=WORKFLOW)
     args = ap.parse_args(argv)
 

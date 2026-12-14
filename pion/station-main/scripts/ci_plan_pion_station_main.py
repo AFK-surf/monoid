@@ -20,7 +20,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
 
 Modes:
   --all       Enable every key (workflow_dispatch or git diff fallback).
-  --pr        Pull-request fast tiering: defer heavy e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
+  --pr        Pull-request fast tiering: defer heavy upkeep/e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
   --schedule  Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
   --main      Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
   (default)   Scope all keys to the diff (used by merge_group and non-PR branch runs).
@@ -404,6 +404,29 @@ def _is_host_engines_pr_direct(path: str) -> bool:
     return path in HOST_ENGINES_TESTS_EXACT or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
 
 
+def _is_host_upkeep_pr_direct(path: str) -> bool:
+    return (
+        path.startswith((
+            "pion/station-host/host_upkeep/",
+            "pion/station-host/host_connects/",
+            "pion/station-host/host_mesh/",
+            "pion/station-host/host_devices/",
+            "pion/station-host/host_vault/",
+            "pion/station-host/host_plugins/",
+            "pion/station-host/host_runtime/",
+            "pion/station-host/host_streams/",
+            "pion/station-host/tests/hub_rig/",
+            "pion/station-host/tests/runtime/",
+            "pion/station-host/tests/streams/",
+            "pion/plugin_registry/",
+            "pion/plugin_sdk/",
+            "pion/sched/",
+            "pion/base/packages/wire/",
+        ))
+        or path in ("pion/station-host/pion.toml", "pion/station-host/pion.lock")
+    )
+
+
 def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
     if force_all:
         return {k: True for k in ALL_BOOL_KEYS}
@@ -610,6 +633,8 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
     if pr:
         cleaned = [raw.strip() for raw in paths if raw.strip()]
         if not any(_is_workflow_wide(p) for p in cleaned):
+            if out["host_upkeep"] and not any(_is_host_upkeep_pr_direct(p) for p in cleaned):
+                out["host_upkeep"] = False
             if out["host_e2e"] and not any(_is_host_e2e_pr_direct(p) for p in cleaned):
                 out["host_e2e"] = False
             if (out["host_portable_x64"] or out["host_portable_arm64"]) and not any(
