@@ -19,8 +19,8 @@ from ci_plan_pion_ui import (
     PLAN_STEP,
     REALSIZE_FULLSTACK_STEPS,
     REALSIZE_UI_STEPS,
-    UI_CHECK_RULES_SCHED_STEPS,
-    UI_CHECK_UI_STEPS,
+    SFAPP_SMOKE_RULES_SCHED_STEPS,
+    SFAPP_SMOKE_UI_STEPS,
     checkouts,
     choose_baseline,
     group_evidence,
@@ -117,7 +117,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
     def test_sched_runs_client_core_test_alone(self) -> None:
-        # (pion-ui-check tests the scheduler, in its steps client_core_test turns on: not its UI steps)
+        # (pion-app-sfapp-smoke tests the scheduler, in its steps client_core_test turns on: not its UI steps)
         for p in (
             "pion/sched/packages/sched_core/src/decide.pion",
             "pion/sched/vectors/conformance.json",
@@ -1011,19 +1011,19 @@ class MainPlanTest(unittest.TestCase):
             self.assertIsNotNone(ev[bad])
             self.assertIsNone(ev[good])
 
-    def test_ui_check_run_for_one_group_is_no_evidence_for_the_other(self) -> None:
-        # (pion-ui-check runs pion/rules and pion/sched for client_core_test: their step failing or skipped is no
-        # client_core_test passed, whatever its UI steps did; its UI steps skipped are no ui_check passed)
-        for skipped, bad, good in ((UI_CHECK_UI_STEPS, "ui_check", "client_core_test"), (UI_CHECK_RULES_SCHED_STEPS, "client_core_test", "ui_check")):
+    def test_sfapp_smoke_run_for_one_group_is_no_evidence_for_the_other(self) -> None:
+        # (pion-app-sfapp-smoke runs pion/rules and pion/sched for client_core_test: their step failing or skipped is no
+        # client_core_test passed, whatever its UI steps did; its UI steps skipped are no ui_smoke passed)
+        for skipped, bad, good in ((SFAPP_SMOKE_UI_STEPS, "ui_smoke", "client_core_test"), (SFAPP_SMOKE_RULES_SCHED_STEPS, "client_core_test", "ui_smoke")):
             api = _api_jobs()
-            for st in next(a for a in api if a["name"] == "pion-ui-check")["steps"]:
+            for st in next(a for a in api if a["name"] == "pion-app-sfapp-smoke")["steps"]:
                 if st["name"] in skipped:
                     st["conclusion"] = "skipped"
             ev = group_evidence(api)
             self.assertIsNotNone(ev[bad])
             self.assertIsNone(ev[good])
         api = _api_jobs()
-        for st in next(a for a in api if a["name"] == "pion-ui-check")["steps"]:
+        for st in next(a for a in api if a["name"] == "pion-app-sfapp-smoke")["steps"]:
             if st["name"] == "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)":
                 st["conclusion"] = "failure"
         self.assertIsNotNone(group_evidence(api)["client_core_test"])
@@ -1139,7 +1139,7 @@ class MainPlanTest(unittest.TestCase):
         # Without evidence from the preceding push, a skip alone proves nothing.
         ok = {k: None for k in ALL_KEYS}
         out1, _ = plan_main(["client/core-ts/src/present.ts"], self.sparse, ok)
-        # (a job two groups share ran for the planned one, the other's steps skipped: pion-ui-check's UI steps)
+        # (a job two groups share ran for the planned one, the other's steps skipped: pion-app-sfapp-smoke's UI steps)
         api = _history_jobs(*[g for g in ALL_KEYS if not out1[g]])
         out2, _ = plan_main([], self.sparse, group_evidence(api))
         self.assertEqual({k for k, v in out2.items() if v}, {k for k, v in out1.items() if not v})

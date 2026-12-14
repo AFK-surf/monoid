@@ -235,7 +235,7 @@ jobs:
 
   pion-ui-check:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_check == 'true' || needs.plan.outputs.client_core_test == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -263,9 +263,6 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
-            # (the scheduler, tested here beside pion/rules: what its sched_plugin loads)
-            pion/sched
-            pion/plugin_sdk/examples/sched_vn_affinity
             client/shell/src
             # (check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words)
             shared/ops.ts
@@ -275,7 +272,6 @@ jobs:
             scripts/native.ts
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         run: python3 -m unittest discover -s .github -p 'test_win_warm.py'
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
@@ -312,7 +308,6 @@ jobs:
           done
 
       - name: Static gates, repo access & build pinned pionc (--release, cache miss only)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -432,34 +427,6 @@ jobs:
           test "$RC_ACCESS" -eq 0
           test "$RC_BUILD" -eq 0
 
-      # (pion/rules' and pion/sched's pionc where the static gates, which build it, did not run: a run for
-      # client_core_test alone; after them, nothing to do)
-      - name: Build pinned pionc for pion/rules and pion/sched (cache miss only)
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
-            PION_SRC="$RUNNER_TEMP/pion-src"
-            mkdir -p "$PION_SRC"
-            git -C "$PION_SRC" init -q
-            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
-            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
-            git -C "$PION_SRC" checkout -q FETCH_HEAD
-            SEED_FLAG=""
-            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
-              SEED_FLAG="--use-seed"
-            fi
-            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
-            rm -rf "$PION_SRC"
-          fi
-
       - name: Save pinned Pion toolchain (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -487,7 +454,6 @@ jobs:
 
       - name: Fetch Pion git dependencies & check formatting
         id: git-prune
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         run: |
           set -euo pipefail
           "$PIONC" fmt --check pion/ui pion/app &
@@ -526,7 +492,6 @@ jobs:
           key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: The Pion core's app calls on a real loopback listener (kept.read, listen.*, picked.*)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         run: |
           set -euo pipefail
           # (invar's linux_listen.c at the pin pionc fetched, as the app links it: core_app_calls.h under
@@ -567,7 +532,6 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -576,7 +540,6 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_check == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -678,183 +641,6 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-
-      # pion/rules and pion/sched, amd64 and arm64, where pion-client-core-test ran them till its four CPUs ran out
-      # of its 3 minutes on a cold toolchain: after this job's own CAS is saved (their objects are not this CAS's), and
-      # only where the client core's tests run (`client_core_test`: every change to pion/rules or pion/sched plans it).
-      # (zig cross-links the scheduler CLI for arm64, whose decisions run under qemu-user against amd64's: the cache
-      # pion-updater.yml and the station's workflows restore, else the pinned download)
-      - name: Restore shared Zig 0.16.0 toolchain
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.tool_cache }}/zig-0.16.0
-          key: zig-linux-x64-0.16.0-zb-0.24.1
-
-      - name: Restore Zig arm64 sysroot cache
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
-        id: zig-sysroot-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/zig
-          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
-          restore-keys: |
-            pion-station-zig-sysroot-v1-linux-arm64-0.16.0
-
-      - name: Restore qemu-aarch64-static cache
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
-        id: qemu-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-qemu-aarch64
-          key: pion-qemu-aarch64-v1-ubuntu-24.04
-
-      - name: Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)
-        id: rules-sched
-        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
-        run: |
-          set -euo pipefail
-          T0="$(date +%s)"
-          "$PIONC" fetch pion/rules >/dev/null
-          "$PIONC" fetch pion/sched >/dev/null
-          # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
-          # `set -e` off and go on past a failure)
-          (
-            set -euo pipefail
-            "$PIONC" fmt --check pion/rules
-            # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
-            # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
-            "$PIONC" test --release pion/rules
-            # (the scheduler core on the rules' `form`: format, type check, release tests with the golden vectors
-            # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
-            # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
-            python3 - <<'PY'
-          import pathlib, sys
-          # A small lexer: comments, `#|` raw lines and string text may name it, a longer identifier may end in it, and code
-          # inside a string's `\{...}` interpolation is code again.
-          def calls(src):
-              hits, i, n, stack = [], 0, len(src), [["code", 0]]
-              while i < n:
-                  top = stack[-1]
-                  if top[0] == "str":
-                      if src.startswith("\\{", i):
-                          stack.append(["code", 0]); i += 2
-                      elif src[i] == "\\":
-                          i += 2
-                      else:
-                          if src[i] == '"':
-                              stack.pop()
-                          i += 1
-                      continue
-                  if src.startswith("//", i) or src.startswith("#|", i):
-                      j = src.find("\n", i); i = n if j < 0 else j; continue
-                  if src.startswith("/*", i):
-                      j = src.find("*/", i + 2); i = n if j < 0 else j + 2; continue
-                  c = src[i]
-                  if c == '"':
-                      stack.append(["str", 0])
-                  elif c == "{":
-                      top[1] += 1
-                  elif c == "}" and top[1] == 0 and len(stack) > 1:
-                      stack.pop()
-                  elif c == "}":
-                      top[1] -= 1
-                  elif src.startswith("debug_assert", i) and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")):
-                      k = i + len("debug_assert")
-                      while k < n and src[k] in " \t\n":
-                          k += 1
-                      if k < n and src[k] == "(":
-                          hits.append(src.count("\n", 0, i) + 1)
-                  i += 1
-              return hits
-          found = [f"{p}:{line}" for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
-                   for line in calls(p.read_text(encoding="utf-8"))]
-          if found:
-              sys.exit("pion/sched calls debug_assert, which release tests leave out: " + ", ".join(found))
-          PY
-            "$PIONC" fmt --check pion/sched
-            "$PIONC" check --json pion/sched
-            "$PIONC" test --release pion/sched
-            "$PIONC" build --release -p sched_cli -o "$RUNNER_TEMP/stillfail-sched" pion/sched
-            "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
-            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
-              --check pion/sched/packages/sched_core/conformance_vectors_test.pion
-            "$RUNNER_TEMP/stillfail-sched" projection pion/sched/vectors/projection.json
-            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/projection.json \
-              --check pion/sched/packages/sched_core/projection_vectors_test.pion
-            # (schedule plugins on pion/wasm_vm: each vector twice on the same plugins, the CLI as its own
-            # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
-            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
-            python3 pion/sched/scripts/plugin_cli_parity.py "$RUNNER_TEMP/stillfail-sched"
-            # (`replay` as its own process, held to `decide` of each record of logs made from the vectors)
-            python3 pion/sched/packages/sched_cli/replay_cli_test.py "$RUNNER_TEMP/stillfail-sched"
-            python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check
-          ) > "$RUNNER_TEMP/rules.log" 2>&1 &
-          PID_RULES=$!
-          # (the scheduler on arm64: the CLI cross-built with zig, both vector files run under qemu-user, and its
-          # plugin-conformance emit compared with amd64's below, byte for byte)
-          (
-            set -euo pipefail
-            zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
-            if [ ! -x "$zdir/zig" ]; then
-              mkdir -p "$RUNNER_TEMP/zig"
-              curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/zig/zig.tar.xz" \
-                https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/zig/zig.tar.xz" | sha256sum -c --quiet
-              tar -xf "$RUNNER_TEMP/zig/zig.tar.xz" -C "$RUNNER_TEMP/zig"
-              zdir="$RUNNER_TEMP/zig/zig-x86_64-linux-0.16.0"
-            fi
-            qemu_cached="$HOME/.cache/pion-qemu-aarch64/qemu-aarch64-static"
-            if [ -x "$qemu_cached" ] && "$qemu_cached" --version >/dev/null 2>&1; then
-              qemu_bin="$qemu_cached"
-            else
-              sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null \
-                || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null; }
-              qemu_bin="$(command -v qemu-aarch64-static)"
-              mkdir -p "$HOME/.cache/pion-qemu-aarch64"
-              cp -f "$qemu_bin" "$qemu_cached"
-              chmod +x "$qemu_cached"
-            fi
-            ZIG="$zdir/zig" QEMU="$qemu_bin" bash pion/sched/scripts/arm64-parity.sh "$RUNNER_TEMP/sched-arm64"
-          ) > "$RUNNER_TEMP/arm64.log" 2>&1 &
-          PID_ARM64=$!
-          RC_RULES=0
-          wait "$PID_RULES" || RC_RULES=$?
-          T1="$(date +%s)"
-          RC_ARM64=0
-          wait "$PID_ARM64" || RC_ARM64=$?
-          T2="$(date +%s)"
-          if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
-            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
-            cmp "$RUNNER_TEMP/sched-arm64/amd64.jsonl" "$RUNNER_TEMP/sched-arm64/arm64.jsonl" >> "$RUNNER_TEMP/arm64.log" 2>&1 || RC_ARM64=$?
-            echo "plugin-conformance on amd64 and arm64: $(sha256sum < "$RUNNER_TEMP/sched-arm64/amd64.jsonl" | cut -d' ' -f1) / $(sha256sum < "$RUNNER_TEMP/sched-arm64/arm64.jsonl" | cut -d' ' -f1)" >> "$RUNNER_TEMP/arm64.log"
-          fi
-          echo "::group::pion/rules and pion/sched (fmt, check, release tests, conformance)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
-          echo "::group::pion/sched on arm64 (zig cross-build, qemu-user, the same plugin decisions as amd64)"; cat "$RUNNER_TEMP/arm64.log"; echo "::endgroup::"
-          echo "Phase pion/rules + pion/sched: $((T1 - T0))s, arm64 tail: $((T2 - T1))s"
-          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules or pion/sched fmt, check, tests or conformance failed ($RC_RULES)"
-          [ "$RC_ARM64" -eq 0 ] || echo "::error::pion/sched on arm64 failed or decided differently from amd64 ($RC_ARM64)"
-          # (the zig and qemu caches saved after it only with 15 s of the job's own left for them)
-          if [ $(( JOB_END - $(date +%s) )) -ge 15 ]; then echo "save_ok=true" >> "$GITHUB_OUTPUT"; fi
-          [ "$RC_RULES" -eq 0 ] && [ "$RC_ARM64" -eq 0 ]
-
-      - name: Save Zig arm64 sysroot cache (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.zig-sysroot-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
-        uses: actions/cache/save@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/zig
-          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
-
-      - name: Save qemu-aarch64-static cache (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.qemu-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
-        uses: actions/cache/save@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion-qemu-aarch64
-          key: pion-qemu-aarch64-v1-ubuntu-24.04
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1397,7 +1183,7 @@ jobs:
 
   pion-app-sfapp-smoke:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_smoke == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_smoke == 'true' || needs.plan.outputs.client_core_test == 'true'))) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1423,6 +1209,9 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            # (the scheduler, tested here beside pion/rules: what its sched_plugin loads)
+            pion/sched
+            pion/plugin_sdk/examples/sched_vn_affinity
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1492,6 +1281,7 @@ jobs:
             pion-ui-git-v8-
 
       - name: Restore Pion CAS
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_smoke == 'true'
         id: cas-cache
         uses: actions/cache/restore@v6
         with:
@@ -1503,6 +1293,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Run stillfail (20) + sfstorybook (32, 0 upstream-red sig gate)
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_smoke == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1518,6 +1309,7 @@ jobs:
       # (sfapp's smoke tests ride on the craftsmanship suites' one linked testbin: a `pionc test --filter` of its own
       # would link sfapp again)
       - name: Run sfapp smoke + core UI craftsmanship suites (1/1)
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_smoke == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1553,7 +1345,7 @@ jobs:
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success'
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
@@ -1572,6 +1364,184 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      # pion/rules and pion/sched, amd64 and arm64, here where the sfapp suites leave the most of 3 minutes (in
+      # pion-client-core-test its four CPUs ran out on a cold toolchain, in pion-ui-check the UI steps did): after this
+      # job's own CAS is saved (their objects are not this CAS's), and only where the client core's tests run
+      # (`client_core_test`: every change to pion/rules or pion/sched plans it; the pionc above is built either way).
+      # (zig cross-links the scheduler CLI for arm64, whose decisions run under qemu-user against amd64's: the cache
+      # pion-updater.yml and the station's workflows restore, else the pinned download)
+      - name: Restore shared Zig 0.16.0 toolchain
+        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Restore Zig arm64 sysroot cache
+        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
+        id: zig-sysroot-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/zig
+          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
+          restore-keys: |
+            pion-station-zig-sysroot-v1-linux-arm64-0.16.0
+
+      - name: Restore qemu-aarch64-static cache
+        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
+        id: qemu-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-qemu-aarch64
+          key: pion-qemu-aarch64-v1-ubuntu-24.04
+
+      - name: Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)
+        id: rules-sched
+        if: needs.plan.result != 'success' || needs.plan.outputs.client_core_test == 'true'
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          "$PIONC" fetch pion/rules >/dev/null
+          "$PIONC" fetch pion/sched >/dev/null
+          # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
+          # `set -e` off and go on past a failure)
+          (
+            set -euo pipefail
+            "$PIONC" fmt --check pion/rules
+            # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
+            # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
+            "$PIONC" test --release pion/rules
+            # (the scheduler core on the rules' `form`: format, type check, release tests with the golden vectors
+            # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
+            # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
+            python3 - <<'PY'
+          import pathlib, sys
+          # A small lexer: comments, `#|` raw lines and string text may name it, a longer identifier may end in it, and code
+          # inside a string's `\{...}` interpolation is code again.
+          def calls(src):
+              hits, i, n, stack = [], 0, len(src), [["code", 0]]
+              while i < n:
+                  top = stack[-1]
+                  if top[0] == "str":
+                      if src.startswith("\\{", i):
+                          stack.append(["code", 0]); i += 2
+                      elif src[i] == "\\":
+                          i += 2
+                      else:
+                          if src[i] == '"':
+                              stack.pop()
+                          i += 1
+                      continue
+                  if src.startswith("//", i) or src.startswith("#|", i):
+                      j = src.find("\n", i); i = n if j < 0 else j; continue
+                  if src.startswith("/*", i):
+                      j = src.find("*/", i + 2); i = n if j < 0 else j + 2; continue
+                  c = src[i]
+                  if c == '"':
+                      stack.append(["str", 0])
+                  elif c == "{":
+                      top[1] += 1
+                  elif c == "}" and top[1] == 0 and len(stack) > 1:
+                      stack.pop()
+                  elif c == "}":
+                      top[1] -= 1
+                  elif src.startswith("debug_assert", i) and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")):
+                      k = i + len("debug_assert")
+                      while k < n and src[k] in " \t\n":
+                          k += 1
+                      if k < n and src[k] == "(":
+                          hits.append(src.count("\n", 0, i) + 1)
+                  i += 1
+              return hits
+          found = [f"{p}:{line}" for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
+                   for line in calls(p.read_text(encoding="utf-8"))]
+          if found:
+              sys.exit("pion/sched calls debug_assert, which release tests leave out: " + ", ".join(found))
+          PY
+            "$PIONC" fmt --check pion/sched
+            "$PIONC" check --json pion/sched
+            "$PIONC" test --release pion/sched
+            "$PIONC" build --release -p sched_cli -o "$RUNNER_TEMP/stillfail-sched" pion/sched
+            "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
+              --check pion/sched/packages/sched_core/conformance_vectors_test.pion
+            "$RUNNER_TEMP/stillfail-sched" projection pion/sched/vectors/projection.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/projection.json \
+              --check pion/sched/packages/sched_core/projection_vectors_test.pion
+            # (schedule plugins on pion/wasm_vm: each vector twice on the same plugins, the CLI as its own
+            # process held to sched_plugin in process byte for byte, the hand-assembled test plugins to their generator)
+            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json
+            python3 pion/sched/scripts/plugin_cli_parity.py "$RUNNER_TEMP/stillfail-sched"
+            # (`replay` as its own process, held to `decide` of each record of logs made from the vectors)
+            python3 pion/sched/packages/sched_cli/replay_cli_test.py "$RUNNER_TEMP/stillfail-sched"
+            python3 pion/sched/packages/sched_plugin/testdata/gen_plugins.py --check
+          ) > "$RUNNER_TEMP/rules.log" 2>&1 &
+          PID_RULES=$!
+          # (the scheduler on arm64: the CLI cross-built with zig, both vector files run under qemu-user, and its
+          # plugin-conformance emit compared with amd64's below, byte for byte)
+          (
+            set -euo pipefail
+            zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
+            if [ ! -x "$zdir/zig" ]; then
+              mkdir -p "$RUNNER_TEMP/zig"
+              curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/zig/zig.tar.xz" \
+                https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+              echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/zig/zig.tar.xz" | sha256sum -c --quiet
+              tar -xf "$RUNNER_TEMP/zig/zig.tar.xz" -C "$RUNNER_TEMP/zig"
+              zdir="$RUNNER_TEMP/zig/zig-x86_64-linux-0.16.0"
+            fi
+            qemu_cached="$HOME/.cache/pion-qemu-aarch64/qemu-aarch64-static"
+            if [ -x "$qemu_cached" ] && "$qemu_cached" --version >/dev/null 2>&1; then
+              qemu_bin="$qemu_cached"
+            else
+              sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null \
+                || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null; }
+              qemu_bin="$(command -v qemu-aarch64-static)"
+              mkdir -p "$HOME/.cache/pion-qemu-aarch64"
+              cp -f "$qemu_bin" "$qemu_cached"
+              chmod +x "$qemu_cached"
+            fi
+            ZIG="$zdir/zig" QEMU="$qemu_bin" bash pion/sched/scripts/arm64-parity.sh "$RUNNER_TEMP/sched-arm64"
+          ) > "$RUNNER_TEMP/arm64.log" 2>&1 &
+          PID_ARM64=$!
+          RC_RULES=0
+          wait "$PID_RULES" || RC_RULES=$?
+          T1="$(date +%s)"
+          RC_ARM64=0
+          wait "$PID_ARM64" || RC_ARM64=$?
+          T2="$(date +%s)"
+          if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
+            "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
+            cmp "$RUNNER_TEMP/sched-arm64/amd64.jsonl" "$RUNNER_TEMP/sched-arm64/arm64.jsonl" >> "$RUNNER_TEMP/arm64.log" 2>&1 || RC_ARM64=$?
+            echo "plugin-conformance on amd64 and arm64: $(sha256sum < "$RUNNER_TEMP/sched-arm64/amd64.jsonl" | cut -d' ' -f1) / $(sha256sum < "$RUNNER_TEMP/sched-arm64/arm64.jsonl" | cut -d' ' -f1)" >> "$RUNNER_TEMP/arm64.log"
+          fi
+          echo "::group::pion/rules and pion/sched (fmt, check, release tests, conformance)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
+          echo "::group::pion/sched on arm64 (zig cross-build, qemu-user, the same plugin decisions as amd64)"; cat "$RUNNER_TEMP/arm64.log"; echo "::endgroup::"
+          echo "Phase pion/rules + pion/sched: $((T1 - T0))s, arm64 tail: $((T2 - T1))s"
+          [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules or pion/sched fmt, check, tests or conformance failed ($RC_RULES)"
+          [ "$RC_ARM64" -eq 0 ] || echo "::error::pion/sched on arm64 failed or decided differently from amd64 ($RC_ARM64)"
+          # (the zig and qemu caches saved after it only with 15 s of the job's own left for them)
+          if [ $(( JOB_END - $(date +%s) )) -ge 15 ]; then echo "save_ok=true" >> "$GITHUB_OUTPUT"; fi
+          [ "$RC_RULES" -eq 0 ] && [ "$RC_ARM64" -eq 0 ]
+
+      - name: Save Zig arm64 sysroot cache (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.zig-sysroot-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/zig
+          key: pion-sched-zig-sysroot-v1-linux-arm64-0.16.0
+
+      - name: Save qemu-aarch64-static cache (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.qemu-cache.outputs.cache-hit != 'true' && steps.rules-sched.outcome == 'success' && steps.rules-sched.outputs.save_ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-qemu-aarch64
+          key: pion-qemu-aarch64-v1-ubuntu-24.04
 
       - name: Warn if job exceeded 60s budget
         if: always()
