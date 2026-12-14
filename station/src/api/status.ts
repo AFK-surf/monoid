@@ -26,7 +26,7 @@
 // `curl --unix-socket "$STILLFAIL_DATA/run/status.sock" http://station/v1/status` reads it.
 import type { Duplex } from "node:stream";
 import { servePoolBrowser } from "../browser/pool-browser-stream.ts";
-import { POOL_BROWSER_UPGRADE, poolBrowserUpgrade } from "../browser/pool-browser-wire.ts";
+import { POOL_BROWSER_CAPS_HEADER, POOL_BROWSER_UPGRADE, poolBrowserHasCap, poolBrowserUpgrade } from "../browser/pool-browser-wire.ts";
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -315,10 +315,11 @@ function upgradePoolBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, 
   const gen = logins.leftGen();
   try {
     const browser = logins.browserForStream(ask.id, gen);
+    const clipboard = poolBrowserHasCap(req.headers[POOL_BROWSER_CAPS_HEADER], "clipboard");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${POOL_BROWSER_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`);
     void servePoolBrowser(socket, head, browser, () => {
       try { return logins.browserForStream(ask.id, gen) === browser; } catch { return false; }
-    }).catch(() => socket.destroy());
+    }, { clipboard }).catch(() => socket.destroy());
   } catch (e) {
     if (e instanceof PoolLoginRefused) return rejectUpgrade(socket, e.status, "Conflict", e.body());
     rejectUpgrade(socket, 500, "Internal Server Error", { error: "the pool login request failed" });

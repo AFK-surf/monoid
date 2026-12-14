@@ -202,7 +202,7 @@ export class PoolBrowser {
       // Headless Chromium paints no screencast frame for a tab hidden behind another (a second one, or the first after it).
       await cdp.send("Target.activateTarget", { targetId: id }).catch(() => {});
       const view = new TabView({ cdp, session: sessionId, targetId: id, now: this.#p.now, used: this.#p.used });
-      await view.start({ codecs: ["jpeg"], maxWidth: fit.width, maxHeight: fit.height, fit, control: true, passkeys: false }, undefined, { mobile: false, quality: 78 });
+      await view.start({ codecs: ["jpeg"], maxWidth: fit.width, maxHeight: fit.height, fit, control: true, passkeys: false }, undefined, { mobile: false, quality: 55 });
       return view;
     } catch (e) {
       cdp.close();

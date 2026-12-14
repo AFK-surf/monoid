@@ -270,7 +270,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
   "        open(gate_seen_path, 'w').write('drag')\n" +
   "        while not os.path.exists(gate_go_path): time.sleep(0.01)\n" +
   "        reply['result'] = {}\n" +
-  "      elif meth == 'Input.dispatchKeyEvent' and st.get('gate_key') and params.get('type') == 'keyDown' and params.get('key') == 'Meta':\n" +
+  "      elif meth == 'Input.dispatchKeyEvent' and st.get('gate_key') and params.get('type') == 'rawKeyDown' and params.get('key') == 'Meta':\n" +
   "        open(gate_seen_path, 'w').write('key')\n" +
   "        while not os.path.exists(gate_go_path): time.sleep(0.01)\n" +
   "        reply['result'] = {}\n" +
@@ -442,7 +442,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
               if typ == "mousePressed" && btn == "right" && cc == 1 { saw_right = true }
               if typ == "mousePressed" && btn == "left" && mx == 400 && my == 300 { saw_resized_click = true }
             }
-            if meth == "Input.dispatchKeyEvent" && bf_str(p, "type") == "keyDown" && bf_str(p, "key") == "c" && bf_int(p, "modifiers") == 4 {
+            if meth == "Input.dispatchKeyEvent" && bf_str(p, "type") == "rawKeyDown" && bf_str(p, "key") == "c" && bf_int(p, "modifiers") == 4 && bf_int(p, "windowsVirtualKeyCode") == 67 {
               saw_cmd_c = true
             }
             if meth == "Input.insertText" && bf_str(p, "text") == "hello" { saw_insert = true }
@@ -581,7 +581,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
               let p = base_codec::json_get(row, "params").unwrap_or(base_codec::json_null())
               let k = bf_str(p, "key")
               let t = bf_str(p, "type")
-              if k == "Meta" && t == "keyDown" { meta_down += 1 }
+              if k == "Meta" && t == "rawKeyDown" { meta_down += 1 }
               if k == "Meta" && t == "keyUp" { meta_up += 1 }
               if k == "c" || k == "C" { c_events += 1 }
             }
@@ -705,7 +705,7 @@ fn test_chrome_computer_parity_e2e(w : World, base : String) -> Result[Unit, Str
               ev_b.push("agent:" + bf_str(p, "key") + ":" + bf_str(p, "type"))
             } else if m.starts_with("MemberPipe.") { ev_b.push(m) }
           }
-          let ok_b = ev_b.length() == 3 && ev_b[0] == "agent:Meta:keyDown" &&
+          let ok_b = ev_b.length() == 3 && ev_b[0] == "agent:Meta:rawKeyDown" &&
           (ev_b[1] == "agent:Meta:keyUp" || ev_b[1] == "MemberPipe.key:Meta:up") &&
           ev_b[2] == "MemberPipe.wheel"
           if !ok_b {
