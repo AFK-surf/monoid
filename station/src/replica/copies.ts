@@ -76,6 +76,8 @@ export const NOT_LAN_FIRST_MS = 10_000;
 export const NOT_LAN_MS = 10 * 60_000;
 /// Quiet period after the last incoming `replica.put`/`replica.drop` before handing over and removing a non-keeper copy.
 export const HANDOVER_QUIET_MS = 15_000;
+/// How many sets of keepers a kept copy's handover retries are kept by (`#handBackoffSets`).
+const HAND_BACKOFF_SETS_CAP = 16;
 /// How often at most the station's settings are told the copies went further (a pass a second while agents work);
 /// what went wrong or came right, at once; a restore's progress, every second.
 export const TELL_MS = 30_000;
@@ -385,6 +387,11 @@ export class Copies {
   /// Each kept copy's handover retry, by `ws\norigin`: kept while the same stations should keep it (`shouldKey`), so a
   /// change elsewhere in the workspace does not start a stuck one's backoff over; other keepers are tried at once.
   readonly #handBackoff = new Map<string, { tries: number; nextAt: number; shouldKey: string }>();
+  /// Each kept copy's handover retries by the stations that should keep it (`shouldKey`), the last HAND_BACKOFF_SETS_CAP:
+  /// a keeper let back in and out again (`#notLan`) flips who should keep it and back, and the backoff of the stations
+  /// it flips back to goes on where it was rather than from the first try. Kept while the copy is here, apart from a
+  /// station of a set saying it is up (`#resetHandBackoffForPeer`).
+  readonly #handBackoffSets = new Map<string, Map<string, { tries: number; nextAt: number }>>();
   readonly #peerZstd = new Map<string, boolean>();
   /// Which stations said they take heads as patches (`heads` in `replica.hello`/`replica.held`, peers.ts `REPLICA_HEADS`).
   readonly #peerPatch = new Map<string, boolean>();
@@ -1078,6 +1085,7 @@ export class Copies {
     }
     this.#hello();
     this.#handBackoff.clear();
+    this.#handBackoffSets.clear();
     this.#handOverSoon();
     this.#changed(0);
   }
@@ -1936,6 +1944,7 @@ export class Copies {
     const prefix = `${ws}\n`;
     if (clearWorkspace) {
       for (const k of [...this.#handBackoff.keys()]) if (k.startsWith(prefix)) this.#handBackoff.delete(k);
+      for (const k of [...this.#handBackoffSets.keys()]) if (k.startsWith(prefix)) this.#handBackoffSets.delete(k);
       return;
     }
     const here = this.#d.here();
@@ -1947,6 +1956,26 @@ export class Copies {
       const origin = k.slice(prefix.length);
       if (keepers(ws, origin, eligible).includes(peer)) this.#handBackoff.delete(k);
     }
+    // (and every set of keepers it is one of, whoever should keep the copy now)
+    for (const [k, sets] of [...this.#handBackoffSets]) {
+      if (!k.startsWith(prefix)) continue;
+      if (keepers(ws, k.slice(prefix.length), eligible).includes(peer)) {
+        this.#handBackoffSets.delete(k);
+        continue;
+      }
+      for (const sk of [...sets.keys()]) if (sk.split(",").includes(peer)) sets.delete(sk);
+      if (sets.size === 0) this.#handBackoffSets.delete(k);
+    }
+  }
+
+  /// A kept copy's handover retry noted by the stations that should keep it (`#handBackoffSets`).
+  #noteHandBackoffSet(key: string, shouldKey: string, tries: number, nextAt: number): void {
+    if (shouldKey === "") return;
+    let sets = this.#handBackoffSets.get(key);
+    if (sets === undefined) this.#handBackoffSets.set(key, (sets = new Map()));
+    // (a set put anew past the cap drops the oldest put; one noted again keeps its place, as station_common's BoundedFifoMap)
+    if (!sets.has(shouldKey) && sets.size >= HAND_BACKOFF_SETS_CAP) sets.delete(sets.keys().next().value!);
+    sets.set(shouldKey, { tries, nextAt });
   }
 
   /// The stations a copy kept here may be handed to now, as `#targets` takes them: none refusing copies or off the
@@ -2030,6 +2059,8 @@ export class Copies {
       minWait = minWait === null ? w : Math.min(minWait, w);
     };
     const seen = new Set<string>();
+    // (the copies kept here, whoever should keep them: their retries by set of keepers kept while they are)
+    const keptOrigins = new Set<string>();
     for (const { workspace: ws } of this.#d.places().workspaces) {
       const roster = this.#d.roster(ws);
       if (roster === null) continue;
@@ -2043,18 +2074,24 @@ export class Copies {
         if (!STATION.test(origin) || origin === here || taking.has(origin)) continue;
         const acceptOthers = this.#backup().acceptOthers;
         const key = `${ws}\n${origin}`;
+        keptOrigins.add(key);
         let should: string[] = [];
         let shouldKey = "";
         let prev: { tries: number; nextAt: number; shouldKey: string } | undefined;
         const deferQuiet = (waitMs: number) => {
           const w = Math.max(1, waitMs);
-          this.#handBackoff.set(key, { tries: prev?.tries ?? 0, nextAt: this.#d.fibers.now() + w, shouldKey });
+          const tries = prev?.tries ?? 0;
+          const nextAt = this.#d.fibers.now() + w;
+          this.#handBackoff.set(key, { tries, nextAt, shouldKey });
+          this.#noteHandBackoffSet(key, shouldKey, tries, nextAt);
           noteWait(w);
         };
         const deferFail = (reason: string) => {
           const tries = prev?.tries ?? 0;
           const wait = Math.min(RETRY_MS * 2 ** tries, RETRY_MOST_MS);
-          this.#handBackoff.set(key, { tries: tries + 1, nextAt: this.#d.fibers.now() + wait, shouldKey });
+          const nextAt = this.#d.fibers.now() + wait;
+          this.#handBackoff.set(key, { tries: tries + 1, nextAt, shouldKey });
+          this.#noteHandBackoffSet(key, shouldKey, tries + 1, nextAt);
           noteWait(wait);
           if (tries === 0 || tries % 10 === 0) {
             log.warn("copies", "handover deferred", { ws, origin, reason, tries: tries + 1, nextWaitMs: wait });
@@ -2080,7 +2117,8 @@ export class Copies {
           const now = this.#d.fibers.now();
           shouldKey = should.join(",");
           const had = this.#handBackoff.get(key);
-          prev = had !== undefined && had.shouldKey === shouldKey ? had : undefined;
+          const saved = this.#handBackoffSets.get(key)?.get(shouldKey);
+          prev = had !== undefined && had.shouldKey === shouldKey ? had : saved !== undefined ? { ...saved, shouldKey } : undefined;
           // (no station to hand it to, not this one either: kept, said nowhere, until one is let back in or says it takes
           // copies, `heard`)
           if (should.length === 0) {
@@ -2120,7 +2158,12 @@ export class Copies {
           const waitsOld = should.some((p) => this.#old.has(p));
           let all = true;
           let left = false;
-          for (const peer of should) {
+          // (one found off the local network before and let back in since asked first: found so again, it is left out
+          // at once, before a keeper not answering holds this try for its dial's whole timeout)
+          const ordered = should.some((p) => this.#notLan.has(p))
+            ? [...should.filter((p) => this.#notLan.has(p)), ...should.filter((p) => !this.#notLan.has(p))]
+            : should;
+          for (const peer of ordered) {
             if (this.#old.has(peer) || verifiedAt.has(peer)) continue;
             step++;
             let uploaded = false;
@@ -2143,7 +2186,10 @@ export class Copies {
           if (left) continue;
           if (waitsOld) {
             if (!all) deferFail("waits_old_incomplete");
-            else this.#handBackoff.delete(key);
+            else {
+              this.#handBackoff.delete(key);
+              this.#handBackoffSets.delete(key);
+            }
             continue origins;
           }
           if (all) {
@@ -2196,6 +2242,7 @@ export class Copies {
                 this.kept.forget(ws, origin);
                 this.#lastWriteAt.delete(key);
                 this.#handBackoff.delete(key);
+                this.#handBackoffSets.delete(key);
               } catch (e) {
                 if (!isEnoent(e)) throw e;
               } finally {
@@ -2219,6 +2266,7 @@ export class Copies {
       }
     }
     for (const k of [...this.#handBackoff.keys()]) if (!seen.has(k)) this.#handBackoff.delete(k);
+    for (const k of [...this.#handBackoffSets.keys()]) if (!keptOrigins.has(k)) this.#handBackoffSets.delete(k);
     return minWait;
   }
 

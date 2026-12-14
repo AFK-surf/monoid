@@ -13,6 +13,9 @@ import "station_replica"
 import "station_sys"
 
 let HANDOVER_QUIET_MS : Int64 = 15000L
+// How many sets of keepers a kept copy's handover retries are kept by (`hand_backoff_sets`, copies.ts
+// `HAND_BACKOFF_SETS_CAP`).
+let HAND_BACKOFF_SETS_CAP : Int = 16
 
 // Keys in `writes` (`Mutex[Map[String, (Int, Int64, Int64)]]` on `CopiesHandle`):
 // - `"w:" + ws + "/" + origin` -> `(active_count, last_at_ms, write_seq)`
@@ -388,7 +391,11 @@ fn Copies::reset_hand_backoff_for_peer(self : Copies, ws : String, peer : String
   if clear_workspace {
     let to_del : Array[String] = []
     for k in self.hand_backoff.keys() { if k.starts_with(prefix) { to_del.push(k) } }
-    for k in to_del { let _ = self.hand_backoff.remove(k) }
+    for k in self.hand_backoff_sets.keys() { if k.starts_with(prefix) { to_del.push(k) } }
+    for k in to_del {
+      let _ = self.hand_backoff.remove(k)
+      let _ = self.hand_backoff_sets.remove(k)
+    }
     return
   }
   if self.here == "" { return }
@@ -401,6 +408,35 @@ fn Copies::reset_hand_backoff_for_peer(self : Copies, ws : String, peer : String
     if station_common::str_array_contains(keepers_for_origin(ws, origin, eligible), peer) { to_del.push(k) }
   }
   for k in to_del { let _ = self.hand_backoff.remove(k) }
+  // (and every set of keepers it is one of, whoever should keep the copy now)
+  let sets_del : Array[String] = []
+  for k in self.hand_backoff_sets.keys() {
+    if !k.starts_with(prefix) { continue }
+    let sets = match self.hand_backoff_sets.get(k) { Some(x) => x; None => continue }
+    let origin = k.slice(prefix.length(), k.length())
+    if station_common::str_array_contains(keepers_for_origin(ws, origin, eligible), peer) {
+      sets_del.push(k)
+      continue
+    }
+    sets.retain(fn(sk : String) -> Bool { !station_common::str_array_contains(sk.split(","), peer) })
+    if sets.length() == 0 { sets_del.push(k) }
+  }
+  for k in sets_del { let _ = self.hand_backoff_sets.remove(k) }
+}
+
+// A kept copy's handover retry noted by the stations that should keep it (`hand_backoff_sets`, copies.ts
+// `#noteHandBackoffSet`).
+fn Copies::note_hand_backoff_set(self : Copies, key : String, should_key : String, tries : Int, next_at : Int64) -> Unit {
+  if should_key == "" { return }
+  let sets = match self.hand_backoff_sets.get(key) {
+    Some(x) => x
+    None => {
+      let x : station_common::BoundedFifoMap[(Int, Int64)] = station_common::BoundedFifoMap::new(HAND_BACKOFF_SETS_CAP)
+      self.hand_backoff_sets.set(key, x)
+      x
+    }
+  }
+  let _ = sets.put(should_key, (tries, next_at))
 }
 
 // The stations a copy kept here may be handed to now, as `targets` takes them (copies.ts `#handEligible`): none
@@ -446,6 +482,7 @@ fn Copies::hand_defer_fail(self : Copies, key : String, prev_tries : Int, should
   let raw_w = RETRY_MS * (1L << shift)
   let w = if raw_w > RETRY_MOST_MS { RETRY_MOST_MS } else { raw_w }
   self.hand_backoff.set(key, (prev_tries + 1, now + w, should_key))
+  self.note_hand_backoff_set(key, should_key, prev_tries + 1, now + w)
   w
 }
 
@@ -453,6 +490,7 @@ fn Copies::hand_defer_fail(self : Copies, key : String, prev_tries : Int, should
 fn Copies::hand_defer_quiet(self : Copies, key : String, prev_tries : Int, should_key : String, wait : Int64, now : Int64) -> Int64 {
   let w = if wait > 0L { wait } else { 1L }
   self.hand_backoff.set(key, (prev_tries, now + w, should_key))
+  self.note_hand_backoff_set(key, should_key, prev_tries, now + w)
   w
 }
 
@@ -498,7 +536,18 @@ fn Copies::hand_over_origin(
         prev_tries = t
         due_at = at
       }
-      _ => ()
+      _ =>
+      match self.hand_backoff_sets.get(key) {
+        Some(sets) =>
+        match sets.get(should_key) {
+          Some((t, at)) => {
+            prev_tries = t
+            due_at = at
+          }
+          None => ()
+        }
+        None => ()
+      }
     }
     // (no station to hand it to, not this one either: kept, said nowhere, until one is let back in or takes copies)
     if should.length() == 0 {
@@ -519,6 +568,7 @@ fn Copies::hand_over_origin(
         }
         if h.gens.length() == 0 {
           let _ = self.hand_backoff.remove(key)
+          let _ = self.hand_backoff_sets.remove(key)
           return None
         }
         seq_before = snap
@@ -530,7 +580,12 @@ fn Copies::hand_over_origin(
     for p in should { if self.old.contains(p) { waits_old = true } }
     let mut all = true
     let mut left = false
-    for peer in should {
+    // (one found off the local network before and let back in since asked first: found so again, it is left out at
+    // once, before a keeper not answering holds this try for its dial's whole timeout)
+    let ordered : Array[String] = []
+    for p in should { if self.not_lan_tries.contains(p) { ordered.push(p) } }
+    for p in should { if !self.not_lan_tries.contains(p) { ordered.push(p) } }
+    for peer in ordered {
       if self.old.contains(peer) || verified_at.contains(peer) { continue }
       step += 1
       let (ok, uploaded, failed) = hand_over_one_kept_track(root, ws, origin, mine, fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
@@ -552,6 +607,7 @@ fn Copies::hand_over_origin(
     if waits_old {
       if !all { return Some(self.hand_defer_fail(key, prev_tries, should_key, now_ms())) }
       let _ = self.hand_backoff.remove(key)
+      let _ = self.hand_backoff_sets.remove(key)
       return None
     }
     if all {
@@ -584,6 +640,7 @@ fn Copies::hand_over_origin(
           Some(dropping) => {
             let _ = remove_tree_under_root(ws_dir, dropping)
             let _ = self.hand_backoff.remove(key)
+            let _ = self.hand_backoff_sets.remove(key)
             return None
           }
           None => {
@@ -610,6 +667,8 @@ fn Copies::hand_over_kept_wait_on(
   let root = kept_root(self.real)
   let mut min_wait : Option[Int64] = None
   let seen : Map[String, Bool] = Map::new()
+  // (the copies kept here, whoever should keep them: their retries by set of keepers kept while they are)
+  let kept : Map[String, Bool] = Map::new()
   for ws in self.workspaces {
     let roster = match self.of.get(ws) { Some(r) => r; None => continue }
     let ws_dir = root + "/" + ws
@@ -620,6 +679,7 @@ fn Copies::hand_over_kept_wait_on(
         continue
       }
       if !station_replica::is_hex64(origin) || origin == self.here { continue }
+      kept.set(ws + "\n" + origin, true)
       match self.hand_over_origin(ask, now_ms, root, ws, roster, origin, seen) {
         Some(w) => {
           let w1 = if w > 0L { w } else { 1L }
@@ -632,6 +692,9 @@ fn Copies::hand_over_kept_wait_on(
   let stale : Array[String] = []
   for k in self.hand_backoff.keys() { if !seen.contains(k) { stale.push(k) } }
   for k in stale { let _ = self.hand_backoff.remove(k) }
+  let gone : Array[String] = []
+  for k in self.hand_backoff_sets.keys() { if !kept.contains(k) { gone.push(k) } }
+  for k in gone { let _ = self.hand_backoff_sets.remove(k) }
   min_wait
 }
 
