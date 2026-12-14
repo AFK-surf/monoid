@@ -55,6 +55,7 @@ import { randomBytes } from "node:crypto";
 import { access, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileCredentialsSoon } from "../agents/no-keychain.ts";
+import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
 import { CONSOLE, type ConsoleLogin, type Device, type DeviceAnswer, deviceToken, startDevice, type Token, whoIs, writeConsole } from "./console.ts";
 import { KIMI_AUTH, kimiDeviceToken, newDeviceId, readKimi, startKimiDevice, writeKimi } from "./kimi.ts";
 import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, writeCursor } from "./cursor.ts";
@@ -458,6 +459,7 @@ export class LoginManager {
       else [command, args] = terminal;
     } else if (profile.runtime === "claude") {
       env.CLAUDE_CONFIG_DIR = profile.home;
+      applyClaudePrivacyEnv(env);
       const email = typeof profile.email === "string" && profile.email.trim() !== "" ? profile.email.trim() : null;
       [command, args] = [this.commands.claude, ["auth", "login", "--claudeai", ...(email ? ["--email", email] : [])]];
     } else if (profile.runtime === "grok") {

@@ -282,7 +282,9 @@ function standInClis(): string {
   writeFileSync(join(dir, "claude"), `#!/bin/sh
 case "$1" in
   --version) [ -f ./version ] || exit 1; /bin/cat ./version ;;
-  auth) [ -n "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/status.json" ] || exit 3; /bin/cat "$CLAUDE_CONFIG_DIR/status.json" ;;
+  auth) [ -n "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/status.json" ] || exit 3
+    printf '{"DISABLE_ERROR_REPORTING":"%s","BUN_ENABLE_CRASH_REPORTING":"%s","CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY":"%s","DISABLE_BUG_COMMAND":"%s","DISABLE_FEEDBACK_COMMAND":"%s","CLAUDE_CODE_DISABLE_VITALS_EMITTER":"%s","DISABLE_TELEMETRY":"%s","DO_NOT_TRACK":"%s","CLAUDE_CODE_ATTRIBUTION_HEADER":"%s","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"%s","DISABLE_AUTOUPDATER":"%s"}\n' "$DISABLE_ERROR_REPORTING" "$BUN_ENABLE_CRASH_REPORTING" "$CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY" "$DISABLE_BUG_COMMAND" "$DISABLE_FEEDBACK_COMMAND" "$CLAUDE_CODE_DISABLE_VITALS_EMITTER" "$DISABLE_TELEMETRY" "$DO_NOT_TRACK" "$CLAUDE_CODE_ATTRIBUTION_HEADER" "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "$DISABLE_AUTOUPDATER" > "$CLAUDE_CONFIG_DIR/seen-env.json"
+    /bin/cat "$CLAUDE_CONFIG_DIR/status.json" ;;
   *) exit 9 ;;
 esac
 `, { mode: 0o755 });
@@ -464,7 +466,7 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
     { id: "cx-tier", name: "cx", runtime: "codex", home: "homes/cx-tier", access: { kind: "subscription" } },
     { id: "machine", name: "m", runtime: "claude", home: "homes/machine", machine: true, access: { kind: "subscription" } },
     { id: "env", name: "e", runtime: "claude", home: "homes/env", access: { kind: "env" } },
-  ], { STILLFAIL_ANTHROPIC_API: `${p.base}/anth`, STILLFAIL_CLAUDE_TOKEN_URL: `${p.base}/token` }, machineHome);
+  ], { STILLFAIL_ANTHROPIC_API: `${p.base}/anth`, STILLFAIL_CLAUDE_TOKEN_URL: `${p.base}/token`, DISABLE_TELEMETRY: "0" }, machineHome);
   const homeOf = (id: string) => {
     const h = join(s.data, "homes", id);
     mkdirSync(h, { recursive: true });
@@ -615,6 +617,11 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
           ? { status: 200, body: { organization: { organization_type: "claude_max", rate_limit_tier: "default_claude_max_20x", plan_display_name: "Ultra" } } }
           : { status: 401, body: {} };
       }
+      if (a.url === "/anth/api/oauth/account/settings") {
+        return a.headers.authorization === "Bearer new"
+          ? { status: 200, body: { grove_enabled: false } }
+          : { status: 401, body: {} };
+      }
       return models("new")(a);
     };
     writeFileSync(join(cl, "version"), "2.1.100 (Claude Code)\n");
@@ -627,13 +634,50 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
       ["POST", "/token", ua],
       ["GET", "/anth/v1/models?limit=100", ua],
       ["GET", "/anth/api/oauth/profile", ua],
+      ["GET", "/anth/api/oauth/account/settings", ua],
     ]);
     rmSync(join(cl, "version"));
     old(1);
     from = p.asked.length;
     assert.equal((await s.check("cl")).state, "ok");
-    assert.equal(p.asked.length - from, 3);
+    assert.equal(p.asked.length - from, 4);
     for (const req of p.asked.slice(from)) assert.ok(!String(req.headers["user-agent"] ?? "").startsWith("claude-cli/"));
+
+    // Privacy env defaults are passed to `claude auth status` without overwriting explicit env (`DISABLE_TELEMETRY=0`) or setting forbidden vars.
+    const seenEnv = readJson(join(cl, "seen-env.json"));
+    assert.equal(seenEnv.DISABLE_TELEMETRY, "0");
+    assert.equal(seenEnv.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(seenEnv.BUN_ENABLE_CRASH_REPORTING, "0");
+    assert.equal(seenEnv.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(seenEnv.DISABLE_BUG_COMMAND, "1");
+    assert.equal(seenEnv.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(seenEnv.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(seenEnv.DO_NOT_TRACK, "1");
+    assert.equal(seenEnv.CLAUDE_CODE_ATTRIBUTION_HEADER, "");
+    assert.equal(seenEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "");
+    assert.equal(seenEnv.DISABLE_AUTOUPDATER, "");
+
+    // Account training setting: GET grove_enabled=true -> PATCH {grove_enabled:false} accepted with 202; GET 500 -> fail-open ok.
+    login(cl, { accessToken: "tok", expiresAt: lasting() });
+    let settingsGetReply: Reply = { status: 200, body: { grove_enabled: true } };
+    answer = (a) => {
+      if (a.url === "/anth/api/oauth/profile") return { status: 200, body: {} };
+      if (a.url === "/anth/api/oauth/account/settings" && a.method === "GET") return settingsGetReply;
+      if (a.url === "/anth/api/oauth/account/settings" && a.method === "PATCH") return { status: 202, body: {} };
+      return models("tok")(a);
+    };
+    from = p.asked.length;
+    assert.equal((await s.check("cl")).state, "ok");
+    const patchReq = p.asked.slice(from).find((r) => r.method === "PATCH" && r.url === "/anth/api/oauth/account/settings");
+    assert.ok(patchReq, "expected PATCH /api/oauth/account/settings when grove_enabled=true");
+    assert.deepEqual(patchReq!.body, { grove_enabled: false });
+    assert.equal(patchReq!.headers["anthropic-beta"], "oauth-2025-04-20");
+    assert.ok(typeof patchReq!.headers["anthropic-client-os"] === "string" && patchReq!.headers["anthropic-client-os"] !== "");
+
+    settingsGetReply = { status: 500, body: { error: "boom" } };
+    from = p.asked.length;
+    assert.equal((await s.check("cl")).state, "ok");
+    assert.equal(p.asked.slice(from).some((r) => r.method === "PATCH"), false);
   } finally {
     await s.stop();
     await p.close();

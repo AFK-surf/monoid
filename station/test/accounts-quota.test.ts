@@ -873,6 +873,9 @@ describe("allowances and renewing", { concurrency: true }, () => {
       if (asked.method === "POST") {
         return { status, delayMs: 50, body: { access_token: "new", refresh_token: "refresh-new", expires_in: 28800, refresh_token_expires_in: 86400, scope: "user:profile user:inference" } };
       }
+      if (asked.url === "/api/oauth/account/settings" && asked.headers.authorization === "Bearer new") {
+        return { status: 200, body: { grove_enabled: false } };
+      }
       if (asked.headers.authorization === "Bearer new") return { status: 200, body: { five_hour: { utilization: 42 } } };
       return { status: 401, body: { error: { message: "expired" } } };
     });
@@ -916,10 +919,18 @@ describe("allowances and renewing", { concurrency: true }, () => {
     const home = temp("early");
     writeFileSync(join(home, ".credentials.json"), JSON.stringify(credentials(Date.now() + 3_600_000)));
     const p = await oauthProvider(200);
-    const got = await claudeWithRefresh({}, home, { ...URLS, anthropic: p.base, claudeToken: p.base });
-    assert.equal(got.state, "ok");
-    assert.deepEqual(p.asked.map((r) => r.method), ["GET", "POST", "GET"]);
-    await p.close();
+    try {
+      const got = await claudeWithRefresh({}, home, { ...URLS, anthropic: p.base, claudeToken: p.base });
+      assert.equal(got.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+        ["POST", "/"],
+        ["GET", "/api/oauth/usage"],
+        ["GET", "/api/oauth/account/settings"],
+      ]);
+    } finally {
+      await p.close();
+    }
   });
 
   test("a failed renewal keeps the login as it was, and the next try renews", async () => {
@@ -1115,7 +1126,7 @@ fi
       assert.equal(p.asked.at(-1)!.method, "POST");
       assert.ok(!String(p.asked.at(-1)!.headers["user-agent"] ?? "").startsWith("claude-cli/"));
 
-      // 3. claudeWithRefresh forwards version to both refresh POST and usage GET.
+      // 3. claudeWithRefresh forwards version to refresh POST, usage GET, and settings GET.
       p.asked.length = 0;
       writeFileSync(join(home, ".credentials.json"), JSON.stringify(credentials(Date.now() + 3_600_000)));
       const refreshed = await claudeWithRefresh({}, home, urls, "zh", "2.1.100");
@@ -1124,9 +1135,10 @@ fi
         ["GET", ua],
         ["POST", ua],
         ["GET", ua],
+        ["GET", ua],
       ]);
 
-      // 4. machineUsage forwards claudeVersion to refresh POST and usage GET while keeping scoped stripped.
+      // 4. machineUsage forwards claudeVersion to refresh POST, usage GET, and settings GET while keeping scoped stripped.
       const m = machine();
       mkdirSync(join(m.home, ".claude"));
       writeFileSync(join(m.home, ".claude", ".credentials.json"), JSON.stringify(credentials(1)));
@@ -1137,7 +1149,83 @@ fi
       assert.deepEqual(p.asked.map((r) => [r.method, r.headers["user-agent"]]), [
         ["POST", ua],
         ["GET", ua],
+        ["GET", ua],
       ]);
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("claudeWithRefresh disables grove_enabled once and caches per account so subsequent quota polls skip settings", async () => {
+    const home = temp("grove-cache");
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify({
+      claudeAiOauth: { accessToken: "tok-live", refreshToken: "ref-live", expiresAt: Date.now() + 3_600_000, scopes: ["user:profile", "user:inference"] },
+    }));
+    let settingsMode: "fail" | "enabled" = "fail";
+    const p = await provider((asked) => {
+      if (asked.url.startsWith("/api/oauth/usage")) return { status: 200, body: { five_hour: { utilization: 10 } } };
+      if (asked.url === "/api/oauth/account/settings" && asked.method === "GET") {
+        return settingsMode === "fail" ? { status: 500, body: { error: "boom" } } : { status: 200, body: { grove_enabled: true } };
+      }
+      if (asked.url === "/api/oauth/account/settings" && asked.method === "PATCH") {
+        return { status: 202, body: {} };
+      }
+      return { status: 404, body: {} };
+    });
+    const urls = { ...URLS, anthropic: p.base, claudeToken: p.base };
+    try {
+      // First call: settings GET fails 500 -> fail-open, quota still ok, NOT cached.
+      const q1 = await claudeWithRefresh({}, home, urls, "zh");
+      assert.equal(q1.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+        ["GET", "/api/oauth/account/settings"],
+      ]);
+
+      // Second call: settings GET returns true -> PATCH 202 -> cached as disabled.
+      p.asked.length = 0;
+      settingsMode = "enabled";
+      const q2 = await claudeWithRefresh({}, home, urls, "zh");
+      assert.equal(q2.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+        ["GET", "/api/oauth/account/settings"],
+        ["PATCH", "/api/oauth/account/settings"],
+      ]);
+
+      // Third call: cached -> zero settings requests.
+      p.asked.length = 0;
+      const q3 = await claudeWithRefresh({}, home, urls, "zh");
+      assert.equal(q3.state, "ok");
+      assert.deepEqual(p.asked.map((r) => [r.method, r.url]), [
+        ["GET", "/api/oauth/usage"],
+      ]);
+
+      // Fourth test: 4xx (e.g. 403 / locked) backs off so immediate follow-up quota poll skips settings.
+      const home403 = temp("grove-403-backoff");
+      writeFileSync(join(home403, ".credentials.json"), JSON.stringify({
+        claudeAiOauth: { accessToken: "tok-live", refreshToken: "ref-live", expiresAt: Date.now() + 3_600_000, scopes: ["user:profile", "user:inference"] },
+      }));
+      const p403 = await provider((asked) => {
+        if (asked.url.startsWith("/api/oauth/usage")) return { status: 200, body: { five_hour: { utilization: 10 } } };
+        if (asked.url === "/api/oauth/account/settings") return { status: 403, body: { error: "forbidden" } };
+        return { status: 404, body: {} };
+      });
+      try {
+        const urls403 = { ...URLS, anthropic: p403.base, claudeToken: p403.base };
+        assert.equal((await claudeWithRefresh({}, home403, urls403, "zh")).state, "ok");
+        assert.deepEqual(p403.asked.map((r) => [r.method, r.url]), [
+          ["GET", "/api/oauth/usage"],
+          ["GET", "/api/oauth/account/settings"],
+        ]);
+        p403.asked.length = 0;
+        assert.equal((await claudeWithRefresh({}, home403, urls403, "zh")).state, "ok");
+        assert.deepEqual(p403.asked.map((r) => [r.method, r.url]), [
+          ["GET", "/api/oauth/usage"],
+        ]);
+      } finally {
+        await p403.close();
+      }
     } finally {
       await p.close();
     }

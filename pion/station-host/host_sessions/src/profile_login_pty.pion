@@ -315,6 +315,14 @@ fn env_set_kv(env : Array[String], key : String, v : String) -> Unit {
   env.push(prefix + v)
 }
 
+fn env_set_kv_default(env : Array[String], key : String, v : String) -> Unit {
+  let prefix = key + "="
+  for entry in env {
+    if entry.starts_with(prefix) { return }
+  }
+  env.push(prefix + v)
+}
+
 fn prepare_cli_login_spec(
   data : String,
   id : String,
@@ -337,6 +345,9 @@ fn prepare_cli_login_spec(
   }
   if runtime == "claude" {
     env.push("CLAUDE_CONFIG_DIR=" + home)
+    for kv in station_drivers::claude_privacy_env() {
+      env_set_kv_default(env, kv.0, kv.1)
+    }
     let (prog, args) = claude_login_command(email)
     return Ok((prog, args, home, None, None))
   }
