@@ -2,7 +2,7 @@
 // in its home (never config.json) and refused, and what Claude Code is given, against a stand-in Kimi at a local address.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Accounts, type CheckRequest } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
@@ -172,6 +172,54 @@ test("a profile signed in to Kimi runs Claude Code on a token renewed in its hom
     k.s.approved = true;
     await upon((wake) => accounts.onChange(wake), async () => ((await readKimi(home))?.refresh ?? "") !== "", "signed in");
     assert.equal(readFileSync(join(home, KIMI_TOKEN_FILE), "utf8"), `kt_${k.s.n}`);
+  } finally {
+    await accounts.close();
+    await k.close();
+  }
+});
+
+test("a Kimi sign-in's token is made current before a session is opened on it, and one it cannot be says to sign in again", async () => {
+  const k = await kimi();
+  const data = temp("kimi-key-ready");
+  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [] }));
+  const config = new ConfigFile(data);
+  config.check = checkConfig;
+  const accounts = new Accounts({
+    data,
+    store: Store.open(":memory:", null),
+    config,
+    urls: k.urls,
+    machine: null,
+    checkOnStart: false,
+    quota: null,
+    resetQuota: null,
+    check: async (request) => ({ state: request.key === "" ? "login" : "ok", detail: "", models: request.key === "" ? null : ["kimi-for-coding"], checkedAt: 0 }),
+    discover: async (profile) => ({ state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: fingerprint(profile) }),
+  });
+  accounts.start();
+  try {
+    const { id: login } = await accounts.newLogin({ access: "kimi-code" }, owner, "zh");
+    await upon((wake) => accounts.onChange(wake), () => accounts.loginsView().find((l) => l.id === login)?.job?.state === "needs_approval", "code");
+    k.s.approved = true;
+    const made = (await upon((wake) => accounts.onChange(wake), () => accounts.loginsView().find((l) => l.id === login)?.created, "profile"))!;
+    const profile = accounts.profiles().find((p) => p.id === made)!;
+    const home = join(data, "homes", made);
+    // The station's timer may not have looked since it came up: a token due is renewed here, before a runtime reads it.
+    assert.equal(await accounts.keyReady(profile), null);
+    assert.equal(readFileSync(join(home, KIMI_TOKEN_FILE), "utf8"), "kt_1");
+    await writeKimi(home, { ...(await readKimi(home))!, expiresAt: Date.now() + 60_000 });
+    assert.equal(await accounts.keyReady(profile), null);
+    assert.deepEqual([(await readKimi(home))!.access, readFileSync(join(home, KIMI_TOKEN_FILE), "utf8")], ["kt_2", "kt_2"]);
+
+    // Signed out on Kimi: its refresh token refused and dropped, so nothing is handed over and the person is told.
+    k.s.signedOut = true;
+    await writeKimi(home, { ...(await readKimi(home))!, expiresAt: Date.now() + 60_000 });
+    assert.deepEqual(await accounts.keyReady(profile), { key: "station.profile.kimiSignInAgain" });
+    assert.equal((await readKimi(home))!.refresh, "");
+    // A home it cannot read says the same.
+    k.s.signedOut = false;
+    unlinkSync(join(home, KIMI_FILE));
+    assert.deepEqual(await accounts.keyReady(profile), { key: "station.profile.kimiSignInAgain" });
   } finally {
     await accounts.close();
     await k.close();

@@ -8,6 +8,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_drivers"
+import "station_ops"
 import "station_sessions"
 
 fn json_checked_at_ms(j : Option[base_codec::Json]) -> Int64 {
@@ -322,12 +323,28 @@ fn is_share_not_renewed_error(err : String) -> Bool {
 }
 
 fn is_open_auth_error(err : String) -> Bool {
-  if is_login_over_error(err) { return true }
+  if is_login_over_error(err) || is_kimi_sign_in_again_error(err) { return true }
   let lo = station_common::ascii_lower(err)
   if lo.contains("renewal was refused") || lo.contains("has nothing to renew it with") {
     return true
   }
   station_drivers::failure_of(err, station_drivers::FailureWords::empty()) is Auth
+}
+
+// A Kimi sign-in the station could not make current (`plan`'s `station.profile.kimiSignInAgain`): a start refused on it
+// is one whose login is over here, as on any other runtime, and is said in whichever of the five languages the station
+// keeps (accounts/index.ts `keyReady`).
+let KIMI_SIGN_IN_AGAIN_LANGS : Array[station_ops::Lang] = [
+  station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko,
+]
+
+fn is_kimi_sign_in_again_error(err : String) -> Bool {
+  if err == "" { return false }
+  for l in KIMI_SIGN_IN_AGAIN_LANGS {
+    let words = station_ops::tr(l, "station.profile.kimiSignInAgain", [])
+    if words != "" && err.contains(words) { return true }
+  }
+  false
 }
 
 // Handles an open-time failure from `start_runner` (`ShareNotLent`, `ProfileLoginOver`, `RenewRefused`):

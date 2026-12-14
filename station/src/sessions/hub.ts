@@ -4275,6 +4275,8 @@ export class Hub {
       reassignCap: (key, thread, seq, ahead) => this.reassignCap(key, thread, seq, ahead),
       runOn: (key, holding, across, forceCap) => this.servedNow(this.accounts.runOn(key, holding, false, across, forceCap)),
       acquireRunOn: async (key, holding, across, forceCap) => this.served(key, await this.acquireRunOn(key, holding, across, forceCap)),
+      // (what the actor is handed is the driver's view of a profile; the pool's own is the account's)
+      keyReady: (profile) => this.accounts.keyReady(profile as Profile),
       releaseClaim: (key) => this.releaseClaim(key),
       spend: (key, ranOn, model, message, reason, tried) =>
         reason === "model_unsupported"

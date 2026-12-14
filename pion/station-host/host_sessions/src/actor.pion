@@ -918,6 +918,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 fn() { match local_claude_login(w, owner.data, profile) { Some(l) => owner.borrow.unread.set(profile, l); None => () } },
                 fn() { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
               )
+              Some(KimiHanded(profile)) => kimi_handed_arrived(w, s, engine, db, owner, profile, settle_ended)
               Some(CommitShared(req)) => {
                 if req.claimed.fetch_add(1) == 0 {
                   let job = req.job

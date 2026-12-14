@@ -346,3 +346,32 @@ test("a session whose borrowed profile's host is away waits for it, never moved 
     store.close();
   }
 });
+
+test("FB-44: a Kimi sign-in whose token cannot be made current is rechecked and left as its process opens", async () => {
+  const r = new Rig();
+  try {
+    const said: Record<string, Said> = { kimi: { state: "ok", used: 0 }, healthy: { state: "ok", used: 0 } };
+    pool(r, ["kimi", "healthy"], said);
+    // What the accounts module answers for a Kimi sign-in it cannot renew (accounts/index.ts `keyReady`): said as the
+    // profile it is of, so a session that could not start on it goes on on another (sessions/actor.ts `openAgent`).
+    r.hub.accounts.setKeyReady(async (p) => (p.id === "kimi" ? { key: "station.profile.kimiSignInAgain" } : null));
+    const rechecked: string[] = [];
+    r.hub.accounts.setRecheck(async (id) => {
+      rechecked.push(id);
+      if (id === "kimi") said[id]!.state = "login";
+    });
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const on = r.claude.last();
+    assert.equal(on.options.profile.id, "healthy", "it opens on the healthy profile");
+    assert.deepEqual(rechecked, ["kimi"], "the sign-in whose token cannot be made current is rechecked");
+    const key = on.options.route;
+    await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "all_done", done: "Finished on the healthy profile." });
+    on.complete();
+    await settle();
+    assert.equal(r.session(key).profile, "healthy");
+  } finally {
+    await r.close();
+  }
+});

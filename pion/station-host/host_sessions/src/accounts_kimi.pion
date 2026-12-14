@@ -18,6 +18,9 @@ let KIMI_PLATFORM : String = "still.fail"
 let KIMI_RENEW_MIN_MS : Int64 = 300000L
 let KIMI_RENEW_EVERY_MS : Int64 = 60000L
 let KIMI_BACKOFF_MAX_MS : Int64 = 900000L
+// How long a start's ask for a renewal stands before another: one that fails (the network down) leaves the token as it
+// was, and the start goes on and fails on it rather than being held for another ask at once.
+let KIMI_ASK_AGAIN_MS : Int64 = 60000L
 
 // Per-profile-home mutex registries:
 // - `KIMI_RENEW_FLIGHT`: serializes periodic renewal (`ScanRenewKimis`) and pre-check renewal
@@ -214,6 +217,51 @@ fn kimi_signed_in_profile(p : base_codec::Json) -> Bool {
   let acc = prop(p, "access")
   let prov = field(acc, "provider")
   field(acc, "kind") == "api-provider" && (prov == "kimi-code" || prov == "kimi-code-global") && (prop(acc, "login") is Bool(true))
+}
+
+// What a start on a Kimi sign-in would find of its token: good to give as it is, due (renewed before a process is given
+// it, claude_handed.pion `kimi_waiting`), or none that can be made current — signed out, or no file (sign in again).
+enum KimiKey {
+  KeyReady
+  KeyDue
+  KeySignInAgain
+}
+
+fn kimi_key_state(home : String, now_ms : Int64) -> KimiKey {
+  match read_kimi(home) {
+    None => KimiKey::KeySignInAgain
+    Some(l) => if l.refresh == "" { KimiKey::KeySignInAgain } else if kimi_login_due(l, now_ms) { KimiKey::KeyDue } else { KimiKey::KeyReady }
+  }
+}
+
+// Whether a start may be given the file as it is: a token still good (what `plan` refuses when it is not, after a due
+// one was renewed: accounts/index.ts `keyReady`).
+fn kimi_ready_to_give(home : String, now_ms : Int64) -> Bool {
+  match read_kimi(home) {
+    Some(l) => l.refresh != "" && l.expires_at > now_ms
+    None => false
+  }
+}
+
+// A start's Kimi sign-in made current off the sessions actor, before its process is given the token file (claude_handed.pion
+// `kimi_waiting`): renewed where it is due, and the actor told how it stands now (`Request::KimiHanded`). Serialized per
+// home with the minute scanner (`KIMI_RENEW_FLIGHT`), so the single-use refresh token is never spent twice.
+struct KimiHandedJob {
+  profile : String
+  home : String
+  base : String
+  box : host_runtime::Mailbox[Request]
+  stop : host_runtime::CancelToken
+}
+
+fn KimiHandedJob::run(self : KimiHandedJob, w : World) -> Unit {
+  let _ = renew_kimi_profile_core(self.home, self.base, clock_now_ms(w), interactive_http_fn(w, self.stop))
+  if self.box.send(Request::KimiHanded(self.profile)) { wake() }
+}
+
+// The pool refusing it: the start goes on as it can (a token still good is used, a dead sign-in refused with its words).
+fn KimiHandedJob::refuse(self : KimiHandedJob) -> Unit {
+  if self.box.send(Request::KimiHanded(self.profile)) { wake() }
 }
 
 fn start_kimi_device(

@@ -1001,6 +1001,24 @@ test("a turn that cannot start is not left starting, and stop clears what is sti
   await r.close();
 });
 
+test("a session on a Kimi sign-in whose token cannot be made current opens no process, and the person is told to sign in again", async () => {
+  const r = new Rig();
+  r.edit((raw) => raw.profiles.push({ id: "kc", name: "Kimi Code", runtime: "claude", home: "homes/kc", env: {}, access: { kind: "api-provider", provider: "kimi-code", login: true } }));
+  try {
+    // The accounts module is not part of a test rig's hub: its answer for a sign-in whose token cannot be made
+    // current stands in (accounts/index.ts `keyReady`).
+    r.hub.accounts.setKeyReady(async () => ({ key: "station.profile.kimiSignInAgain" }));
+    const [, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "local", profile: "kc" });
+    sayIn(r.hub, thread.id, "local", "hello");
+    await settle();
+    // A runtime handed that token would fail every request with it: none starts, and the chat says what to do.
+    assert.equal(r.claude.count(), 0);
+    assert.match(r.store.entriesBefore(thread.id, null, 1).at(-1)!.text ?? "", /Kimi 登录已失效或无法续期/);
+  } finally {
+    await r.close();
+  }
+});
+
 test("a failed start keeps its message for the next successful attempt", async () => {
   const r = new Rig();
   r.claude.refuses = "no profile can run here";
