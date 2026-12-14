@@ -8,6 +8,7 @@
 // write whole says: `client/core-ts/src/station/sync.ts` writes it each time, the database left the same.
 
 import "base_codec"
+import "present"
 import "protocol"
 import "sql"
 import "store"
@@ -150,7 +151,15 @@ fn serialize_overview_fields(
     let field = match was {
       Some(w) if physical_equal(w.value, v) || (!(match edited { Some(ed) => ed.contains(k); None => false }) && json_text_same(w.value, v)) => {
         if k == "profiles" {
-          profiles = match prev { Some(p) => p.profiles; None => None }
+          // (the profiles kept are those of `prev`'s last `profiles`, the one its index names: taken only where that is
+          // the field taken, so they are this field's)
+          profiles = match prev {
+            Some(p) => {
+              let at = if i < p.fields.length() && p.fields[i].key == k { i } else { p.index.get(k).unwrap_or(-1) }
+              if p.index.get(k) == Some(at) { p.profiles } else { None }
+            }
+            None => None
+          }
         }
         store::OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: w.text }
       }
@@ -390,5 +399,52 @@ fn StationEvents::keep_overview_json(
     base_codec::Json::Obj(_) if store::row_cache_trusted(db) =>
     Some(OverviewJsonKept::{ db_id: db.id, gen: store::station_overview_row_gen_sync(db, self.station), fields, index, profiles })
     _ => None
+  }
+}
+
+/// Each profile's projection for borrowing (`project_borrow_profile`) as last made here, by the very profile it was
+/// made of: a profile is never changed after it is made, so one kept by reference (as an `overview-patch` keeps every
+/// profile it does not move) projects as it did.
+pub struct BorrowMemo {
+  raws : Array[base_codec::Json]
+  projected : Array[base_codec::Json]
+}
+
+/// `project_borrow_overview(raw)`, each profile projected again only where `memo` holds none of it (looked for at its
+/// place first); and what it holds of these profiles now.
+fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo]) -> (base_codec::Json, Option[BorrowMemo]) {
+  match present::cj_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      let sorted = present::sort_raw_overview_profiles(ps)
+      let olds = match memo {
+        Some(m) => m
+        None => BorrowMemo::{ raws: [], projected: [] }
+      }
+      let out : Array[base_codec::Json] = []
+      for i in 0..<sorted.length() {
+        let p = sorted[i]
+        let mut found : Option[base_codec::Json] = None
+        if i < olds.raws.length() && physical_equal(olds.raws[i], p) {
+          found = Some(olds.projected[i])
+        } else {
+          for j in 0..<olds.raws.length() {
+            if physical_equal(olds.raws[j], p) {
+              found = Some(olds.projected[j])
+              break
+            }
+          }
+        }
+        out.push(match found {
+          Some(x) => x
+          None => project_borrow_profile(p)
+        })
+      }
+      let projected = base_codec::json_obj([
+        ("sharing", base_codec::json_bool(present::cj_true(raw, "sharing"))),
+        ("profiles", base_codec::json_arr(out)),
+      ])
+      (projected, Some(BorrowMemo::{ raws: sorted, projected: out }))
+    }
+    _ => (base_codec::Json::Null, None)
   }
 }
