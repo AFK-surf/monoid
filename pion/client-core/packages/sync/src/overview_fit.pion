@@ -304,6 +304,8 @@ pub struct OverviewCache {
   /// on a writable connection by what `borrow_accounted` accounts for, let go of as the lenders' are (`drop_borrow`,
   /// `reset_borrow`, `drop_stations`).
   model_overviews : Map[String, Option[base_codec::Json]]
+  /// Each station's profiled projection (`overview_profiled_raw`), kept across evaluations as `model_overviews` is.
+  profiled_overviews : Map[String, Option[base_codec::Json]]
   fit_readable : Map[String, Option[Bool]]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
@@ -356,6 +358,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     borrow_accounted: "",
     borrow_overviews: Map::new(),
     model_overviews: Map::new(),
+    profiled_overviews: Map::new(),
     fit_readable: Map::new(),
     reading: None,
     new_chat_reads: Map::new(),
@@ -448,6 +451,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.model_overviews.keys() { if owns(st) { self.model_overviews.remove(st) } }
+  for st in self.profiled_overviews.keys() { if owns(st) { self.profiled_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
   for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
@@ -722,54 +726,17 @@ fn ClientCore::chat_overview_warm(self : ClientCore, station : String) -> Option
   self.choose_overview(station)
 }
 
-/// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
-/// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
-/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
-fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  self.note_overview_read(station)
-  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
-    return None
-  }
-  self.sync_overview_cache()
-  let scoped = self.overview_cache.scope_depth > 0
-  match (if scoped { self.overview_cache.profiled.get(station) } else { None }) {
-    Some(cached) => cached
-    None => {
-      let computed = match (if scoped { self.overview_cache.full.get(station) } else { None }) {
-        Some(Some(full_ov)) => Some(project_overview_profiled(full_ov))
-        Some(None) => None
-        None => {
-          let v = store::station_view_part(self.db, station, "profiled")
-          if present::cj_is_obj(v) { Some(v) } else { None }
-        }
-      }
-      if scoped {
-        self.overview_cache.profiled.set(station, computed)
-      }
-      computed
-    }
-  }
-}
-
-/// Profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`:
-/// when the full overview is already cached in memory, projects in-memory without touching SQLite;
-/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
-pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  match self.overview_profiled_raw(station) {
-    Some(v) => Some(self.overview_profiles_shown(station, v))
-    None => None
-  }
-}
-
 fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
   self.borrow_overviews.remove(station)
   self.model_overviews.remove(station)
+  self.profiled_overviews.remove(station)
   self.fit_readable.remove(station)
 }
 
 fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
   self.borrow_overviews.clear()
   self.model_overviews.clear()
+  self.profiled_overviews.clear()
   self.fit_readable.clear()
   self.borrow_accounted = tables
 }

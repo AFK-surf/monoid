@@ -495,14 +495,28 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
     None => []
   }
   let opts_now = options
-  let raw_now = raw
+  // (the overview's profiles and the options by model read once, not again for each run of the history)
+  let raw_ix = choose_ov_index(raw)
+  let opts_by_model : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<opts_now.length() {
+    match cj_string(opts_now[i], "model") {
+      Some(om) => if !opts_by_model.contains(om) { opts_by_model.set(om, opts_now[i]) }
+      None => ()
+    }
+  }
   set("frequent", base_codec::json_arr(present::frequent_combos(
     history,
     opts_now,
     r,
     None,
     false,
-    fn(mid : String) -> Bool { present::offers_ultrafast(raw_now, Some(mid), present::cj_arr(present::cj_at(match present::option_of(opts_now, Some(mid), lang) { Some(o) => o; None => base_codec::Json::Null }, "accounts"), "codex")) },
+    fn(mid : String) -> Bool {
+      let o = match opts_by_model.get(mid) {
+        Some(x) if mid.length() > 0 => Some(x)
+        _ => present::option_of(opts_now, Some(mid), lang)
+      }
+      raw_ix.uf_offers(Some(mid), present::cj_arr(present::cj_at(match o { Some(x) => x; None => base_codec::Json::Null }, "accounts"), "codex"))
+    },
     present::cj_true(raw, "claudeTui"),
     lang,
   )))

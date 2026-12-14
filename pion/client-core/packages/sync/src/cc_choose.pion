@@ -59,6 +59,8 @@ struct ChooseState {
   models_made : Map[String, ChooseModelsMade]
   /// Borrowable profile models cached by `<station>\u{1}<profile_id>\u{1}<fresh_sig>` (`models.ts` `lentMade`).
   lent_made : Map[String, ChooseLentMade]
+  /// What `#likedFirst` made of each scope and station, kept while it reads the same overview objects.
+  liked_made : Map[String, ChooseLikedMade]
   /// Per-workspace `choice:usual:<model>` cache guarded by `(db.id, store::choice_usual_pref_gen(db))`.
   mut usual_cache_db_id : Int
   mut usual_cache_gen : Int64
@@ -117,6 +119,8 @@ struct ChooseModelsMade {
 }
 
 struct ChooseLentMade {
+  /// The profile as it was made of: kept as the same object, it is not said in words again.
+  raw : base_codec::Json
   profile_json : String
   minute : Int64
   lang : String
@@ -143,6 +147,7 @@ fn ChooseState::new() -> ChooseState {
     checked_scanned: Map::new(),
     models_made: Map::new(),
     lent_made: Map::new(),
+    liked_made: Map::new(),
     usual_cache_db_id: -1,
     usual_cache_gen: -1L,
     usual_cache: Map::new(),
@@ -184,6 +189,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.checked_scanned.clear()
   self.models_made.clear()
   self.lent_made.clear()
+  self.liked_made.clear()
   self.usual_cache.clear()
   self.usual_cache_db_id = -1
   self.usual_cache_gen = -1L
@@ -241,6 +247,12 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.checked_scanned, of_ws), fn(k : String) -> Unit { self.checked_scanned.remove(k) })
   maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
   maps_drop(choose_keys_where(self.lent_made, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.lent_made.remove(k) })
+  // (a starred default's key: `<scope>\u{1}<station>`)
+  let liked_of = fn(k : String) -> Bool {
+    let parts = present::mn_split(k, 1)
+    parts[0] == ws || (parts.length() >= 2 && parts[1].length() > 0 && of_ws(parts[1]))
+  }
+  maps_drop(choose_keys_where(self.liked_made, liked_of), fn(k : String) -> Unit { self.liked_made.remove(k) })
   let usual_loaded = ws + "\u{0}"
   maps_drop(choose_keys_where(self.usual_cache, fn(k : String) -> Bool { k == usual_loaded || present::mn_split(k, 1)[0] == ws }), fn(k : String) -> Unit { self.usual_cache.remove(k) })
   self.next.remove(ws)
@@ -1345,12 +1357,24 @@ fn ClientCore::choose_lent_models(
     None => ""
   }
   let key = station + "\u{1}" + pid + "\u{1}" + present::mn_join(fresh, "\u{2}")
-  let profile_json = base_codec::json_stringify(profile)
+  // (the profile read as the same object: kept without saying it in words; another, said and compared)
+  let mut profile_json = ""
   match self.choose.lent_made.get(key) {
-    Some(m) => if m.minute == minute && m.lang == self.lang && m.profile_json == profile_json {
-      return m.list
+    Some(m) => if m.minute == minute && m.lang == self.lang {
+      if physical_equal(m.raw, profile) {
+        return m.list
+      }
+      profile_json = base_codec::json_stringify(profile)
+      if m.profile_json == profile_json {
+        // (kept by this object from now on, so the next read of it is not said in words either)
+        self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, lang: m.lang, list: m.list })
+        return m.list
+      }
     }
     None => ()
+  }
+  if profile_json.length() == 0 {
+    profile_json = base_codec::json_stringify(profile)
   }
   self.choose.models_runs += 1
   let list = present::station_models(
@@ -1362,6 +1386,6 @@ fn ClientCore::choose_lent_models(
   if self.choose.lent_made.length() >= 1024 {
     self.choose.lent_made.clear()
   }
-  self.choose.lent_made.set(key, ChooseLentMade::{ profile_json, minute, lang: self.lang, list })
+  self.choose.lent_made.set(key, ChooseLentMade::{ raw: profile, profile_json, minute, lang: self.lang, list })
   list
 }
