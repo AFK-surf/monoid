@@ -76,6 +76,39 @@ pub fn ClientCore::roster_change_refused(self : ClientCore, sub : String, ws : S
   }
 }
 
+/// Whether `req` takes account `sub` itself out of a workspace (`DELETE /v1/workspaces/<ws>/members/<sub>`).
+fn is_leaving(req : OpRequest, sub : String) -> Bool {
+  let p = cloud_path_parts(req.path)
+  match roster_act_of(req.method, req.path, req.body) {
+    Some((_, RosterAct::MemberOut(m))) => p[3] == "members" && m == sub
+    _ => false
+  }
+}
+
+/// Whether `req` takes one of workspace `ws`'s rigs out (`DELETE /v1/workspaces/<ws>/stations/<rig>`, a rig as its view
+/// lists them): its person's, never a station of the lock, so it goes to the cloud as it is (`roster`'s `rigIn`).
+fn ClientCore::is_rig_out(self : ClientCore, req : OpRequest, ws : String) -> Bool {
+  let station = match roster_act_of(req.method, req.path, req.body) {
+    Some((_, RosterAct::StationOut(k))) => k
+    _ => return false
+  }
+  match self.lock_workspace_view(ws) {
+    Some(v) => match base_codec::json_get(v, "rigs") {
+      Some(base_codec::Json::Arr(rs)) => {
+        for r in rs {
+          match base_codec::json_get(r, "id") {
+            Some(base_codec::Json::Str(x)) => if x == station { return true }
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
 /// Answer a cloud operation (`ops.ts` `OpTarget::Cloud`) as account `sub` through the host's executor.
 /// Refused at once when no account is signed in, when the account is not one this core holds, or when no
 /// executor is wired (headless tests). A roster change `roster_change_refused` does not let through (the
@@ -99,7 +132,9 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
     Some(ws) => if self.roster_change_refused(sub, ws) {
       // (where this device does not sign it there, refused before anything else: the lock must say it first)
       match self.roster_managed_for(sub, ws, roster_act_of(req.method, req.path, req.body).is_some()) {
-        Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+        // (a member leaving goes to the cloud as it is where this device signs nothing for them: nobody is held in a
+        // workspace for want of a trusted device, `roster`'s `leaving`)
+        Err(e) => if is_leaving(req, sub) || self.is_rig_out(req, ws) { None } else { return Some(protocol::CoreEvent::Err(id, e)) }
         Ok(_) => Some(ws)
       }
     } else {
