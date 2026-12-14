@@ -4951,7 +4951,7 @@ let init_quota_node : Unit = {
 
 // origin: quota_node.mbt:1110:1:37:37
 fn quota_absent_slot() -> ui::Style {
-  css_kept("row radius=Full px=S1_25 align=ACenter justify=JCenter")
+  css_kept("row px=S1_25 align=ACenter justify=JCenter")
 }
 
 // origin: quota_node.mbt:1115:1:41:41
@@ -9231,6 +9231,8 @@ let words_keys : String =
 "web-pages.profiles.pasteAddress\u{1e}" +
 "web-pages.profiles.pasteCode\u{1e}" +
 "web-pages.profiles.pasteKey\u{1e}" +
+"web-pages.profiles.pool.autoFold\u{1e}" +
+"web-pages.profiles.pool.spentInGroup\u{1e}" +
 "web-pages.profiles.priority.done\u{1e}" +
 "web-pages.profiles.priority.hint\u{1e}" +
 "web-pages.profiles.priority.moveDown\u{1e}" +
@@ -14295,6 +14297,8 @@ let en_packed : String =
 "Paste the address\u{1e}" +
 "Paste code\u{1e}" +
 "Paste key\u{1e}" +
+"Auto-collapse accounts out of quota\u{1e}" +
+"{group}, accounts out of quota ({n})\u{1e}" +
 "Done\u{1e}" +
 "Matched in this order when multiple providers offer a model; retries briefly on 402 or low credits before moving to the next key\u{1e}" +
 "Move down\u{1e}" +
@@ -19347,6 +19351,8 @@ let ja_packed : String =
 "アドレスを貼り付け\u{1e}" +
 "認証コードを貼り付け\u{1e}" +
 "キーを貼り付け\u{1e}" +
+"残量ゼロのアカウントを自動で折りたたむ\u{1e}" +
+"{group}、残量ゼロのアカウント {n} 件\u{1e}" +
 "完了\u{1e}" +
 "複数のプロバイダが同じモデルを提供している場合、この順序で優先的に使用されます。402 エラーや残高不足の際は短時間リトライした後、次のキーに切り替えます\u{1e}" +
 "下へ移動\u{1e}" +
@@ -24399,6 +24405,8 @@ let ko_packed : String =
 "주소 붙여넣기\u{1e}" +
 "인증 코드 붙여넣기\u{1e}" +
 "키 붙여넣기\u{1e}" +
+"한도를 소진한 계정 자동 접기\u{1e}" +
+"{group}, 한도를 소진한 계정 {n}개\u{1e}" +
 "완료\u{1e}" +
 "여러 제공자가 같은 모델을 제공할 때 이 순서대로 우선 사용하며, 402 오류나 잔액 부족 시 잠시 재시도한 후 다음 키로 넘어갑니다\u{1e}" +
 "아래로 이동\u{1e}" +
@@ -29451,6 +29459,8 @@ let zh_packed : String =
 "粘贴网址\u{1e}" +
 "粘贴授权码\u{1e}" +
 "粘贴 key\u{1e}" +
+"自动折叠已耗尽的账号\u{1e}" +
+"{group}，{n} 个已耗尽的账号\u{1e}" +
 "完成\u{1e}" +
 "多服务商提供同一模型时按此顺序优先命中；遇到 402 或余额不足会短暂重试后再顺延下一个\u{1e}" +
 "下移\u{1e}" +
@@ -34503,6 +34513,8 @@ let zh_tw_packed : String =
 "貼上網址\u{1e}" +
 "貼上授權碼\u{1e}" +
 "貼上 key\u{1e}" +
+"自動摺疊已耗盡的帳號\u{1e}" +
+"{group}，{n} 個已耗盡的帳號\u{1e}" +
 "完成\u{1e}" +
 "多服務商提供同一模型時依此順序優先命中；遇到 402 或餘額不足會短暫重試後再順延下一個\u{1e}" +
 "下移\u{1e}" +
