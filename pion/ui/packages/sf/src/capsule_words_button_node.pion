@@ -73,7 +73,7 @@ pub fn capsule_words_button_node(parent : view::View, words : () -> String, labe
       }
       Option::None => ()
     }
-    words_node(v, words, look, loc="src/controls/capsule_words_button_node.pion@ui") |> ignore
+    words_node(v, words, look, loc="src/controls/capsule_words_button_node.pion@ui").words_optical_ink(.Is(true), loc="src/controls/capsule_words_button_node.pion@ui") |> ignore
     match tips {
       Some(t) => tip_node(t, v, label) |> ignore
       Option::None => ()

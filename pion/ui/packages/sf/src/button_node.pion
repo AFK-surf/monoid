@@ -381,6 +381,10 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         .words(.By(label), look=view::WordsLook::{ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }, loc="src/controls/button_node.pion@ui")
         .ink(.By(fn() { looks().2 }), loc="src/controls/button_node.pion@ui")
         |> ignore
+        if !wrap {
+          // (one line: centred by its glyphs' own ink, paint only)
+          w.words_optical_ink(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
+        }
       }, loc="src/controls/button_node.pion@ui")
     }, loc="src/controls/button_node.pion@ui")
     if ends_give {

@@ -75,39 +75,41 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // invar ce6dce3c (f2c5cf78): the narrow lists write each instance's 64 floats (format 10, was 4 with 32), so slots
   // left out before (36..39) show and the rounded cut's own slots (60..63) are there; every instance where it was,
   // and the narrow waiting page's 3× Metal picture the same to the byte as a30f124e's in light and dark.
+  // invar 45554b7c and words_optical_ink: a single-line button's words centred by their glyphs' ink, its glyphs 1 device
+  // px lower (521.5 -> 522 on the narrow waiting page); every other instance where it was, the checking pages' to the byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 20450:b508397c
-    #|waiting wide 14772:60034925
-    #|waiting-dark narrow 20372:55527849
-    #|waiting-dark wide 14712:94ca1668
-    #|finding narrow 29763:1d3b1bc9
-    #|finding wide 23956:d7cddd6f
-    #|finding-dark narrow 29690:192c7f9b
-    #|finding-dark wide 23901:3abc6c2f
-    #|code narrow 20220:4034274a
-    #|code wide 14749:575d0c4c
-    #|code-dark narrow 20097:9f6a8c27
-    #|code-dark wide 14644:10700c93
-    #|wrong narrow 20863:55a7a0d0
-    #|wrong wide 15210:4c74848b
-    #|wrong-dark narrow 20695:480ad509
-    #|wrong-dark wide 15060:a3a3a02
+    #|waiting narrow 20438:e47bbf1c
+    #|waiting wide 14772:f1c6a7ed
+    #|waiting-dark narrow 20360:5fe0f5c9
+    #|waiting-dark wide 14712:748710e4
+    #|finding narrow 29747:3848ae1
+    #|finding wide 23956:b1e413b3
+    #|finding-dark narrow 29674:1dd5b5d3
+    #|finding-dark wide 23901:ef3463db
+    #|code narrow 20206:e55b4c68
+    #|code wide 14749:25519e4a
+    #|code-dark narrow 20083:86a4e66d
+    #|code-dark wide 14644:7fbae399
+    #|wrong narrow 20849:a668e96
+    #|wrong wide 15210:5c316979
+    #|wrong-dark narrow 20681:6961c22f
+    #|wrong-dark wide 15060:e79818c4
     #|checking narrow 26998:b79b7b7f
     #|checking wide 21927:c7e22e5b
     #|checking-dark narrow 26960:6e1be0ad
     #|checking-dark wide 21907:b798a0a5
-    #|none narrow 23851:8eae0890
-    #|none wide 17281:4d1fb4a6
-    #|none-dark narrow 23737:2ece42c1
-    #|none-dark wide 17185:7b7303b1
-    #|failed narrow 13435:b6835342
-    #|failed wide 9631:5fd441ac
-    #|failed-dark narrow 13381:33fd5447
-    #|failed-dark wide 9595:572a59d1
-    #|nocode narrow 20450:b508397c
-    #|nocode wide 14772:60034925
-    #|nocode-dark narrow 20372:55527849
-    #|nocode-dark wide 14712:94ca1668
+    #|none narrow 23839:8682b350
+    #|none wide 17281:570471d6
+    #|none-dark narrow 23725:5f8edc0d
+    #|none-dark wide 17185:f7b48f75
+    #|failed narrow 13423:7a3d6376
+    #|failed wide 9631:8f0f5c24
+    #|failed-dark narrow 13369:53656463
+    #|failed-dark wide 9595:a7263175
+    #|nocode narrow 20438:e47bbf1c
+    #|nocode wide 14772:f1c6a7ed
+    #|nocode-dark narrow 20360:5fe0f5c9
+    #|nocode-dark wide 14712:748710e4
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -165,19 +167,22 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // invar ce6dce3c (f2c5cf78): on the narrow ones a card's rounded cut is its shape whole (60..63, every corner round
   // where its foot passes under the window's, 26/27 and 30/31 no longer zeroed) and the square cut the parent's grown
   // 1pt around it (16..19) so its AA ramp shows; every instance where it was, the wide ones the same to the byte.
+  // invar 45554b7c and words_optical_ink: an avatar's, a tile's and a mark's initial centred both ways by its glyphs' ink
+  // (the settings' account avatar's 45.5, 192 -> 53.5, 190), a button's or a tag's line up and down; every other instance
+  // where it was, the narrow station pages' to the byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 41138:d5f4023d
+    #|settings narrow 41138:8fe56110
     #|station narrow 76960:6ce77550
-    #|me-reading narrow 33777:7d55547a
-    #|settings wide 58173:1a55e216
-    #|station wide 86272:1707dd31
-    #|me-reading wide 51950:a5c62740
-    #|settings-dark narrow 41121:d826ca6f
+    #|me-reading narrow 33768:dd6cf6b7
+    #|settings wide 58171:ac85b7a4
+    #|station wide 86272:a24019fd
+    #|me-reading wide 51948:3315982
+    #|settings-dark narrow 41121:63d0628c
     #|station-dark narrow 76668:177e857b
-    #|me-reading-dark narrow 33854:dddc3159
-    #|settings-dark wide 57764:bc5529e1
-    #|station-dark wide 85692:17ba0e1a
-    #|me-reading-dark wide 51671:8b105ff8
+    #|me-reading-dark narrow 33845:4307698a
+    #|settings-dark wide 57762:613d0ec7
+    #|station-dark wide 85692:16e52c86
+    #|me-reading-dark wide 51669:46401a6e
     #|
 
   ), "style_ref_wbtest.mbt:186")

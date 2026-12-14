@@ -352,6 +352,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
                     max_lines: 0, diagonal_fractions: false, tabular: Option::None
                   }
                 }), loc="src/controls/tabs_node.pion@ui")
+                .words_optical_ink(view::Live::Is(true), loc="src/controls/tabs_node.pion@ui")
                 .ink(view::Live::By(fn() {
                   if look is TabsLook::Pill {
                     let lit = dclamp(1.0 - (dd.value(w) - i_f).abs(), 0.0, 1.0)
