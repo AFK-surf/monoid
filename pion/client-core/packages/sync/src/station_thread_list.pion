@@ -4,6 +4,8 @@ import "sql"
 import "store"
 
 let THREAD_APPLY_SLICE_ROWS : Int = 32
+// The most threads a list's apply unlists in one turn: the rest are unlisted a slice a turn after it yields.
+let THREAD_UNLIST_SLICE : Int = 128
 
 let SQL_THREAD_LIST_SLICE : String =
 "SELECT t.id, t.last, t.read, t.unread, t.json, t.listed FROM json_each(?) AS k CROSS JOIN thread AS t ON t.station = ? AND t.id = k.value"
@@ -55,13 +57,16 @@ fn StationEvents::put_thread_changes(
   held : Option[ThreadHeld],
   writes : store::ThreadWrites,
   cut : Int64 = -1L,
+  unlist_limit : Int = -1,
 ) -> Bool {
-  self.put_thread_slice(change, held, writes, 0, change.rows.length(), true, cut=cut)
+  self.put_thread_slice(change, held, writes, 0, change.rows.length(), true, cut=cut, unlist_limit=unlist_limit)
 }
 
 /// Apply `change.rows[start..<end]` in one transaction using a PK lookup (`SQL_THREAD_LIST_SLICE`)
 /// instead of scanning all listed threads. On `is_last`, reconcile `writes`, unlist removed threads
-/// via the covering index `thread_listed_id`, and mark `list('threads')`.
+/// via the covering index `thread_listed_id`, and mark `list('threads')`. With `unlist_limit` set and more removed
+/// threads than it, only the first `unlist_limit` are unlisted here: the rest are left in `change.unlist_left`, and
+/// `list('threads')` waits for the last of them (`unlist_thread_slice`).
 fn StationEvents::put_thread_slice(
   self : StationEvents,
   change : ThreadChanges,
@@ -71,6 +76,7 @@ fn StationEvents::put_thread_slice(
   end : Int,
   is_last : Bool,
   cut : Int64 = -1L,
+  unlist_limit : Int = -1,
 ) -> Bool {
   let st = self.station
   let station = base_codec::json_str(st)
@@ -239,18 +245,24 @@ fn StationEvents::put_thread_slice(
         if change.order.contains(id) || writes.rows.contains(id) { continue }
         gone.push(id)
       }
-      match unlist_threads(b, st, gone, gone.length() > 1 && store::thread_list_trusted(self.db)) {
+      change.unlist_left.clear()
+      let now = if unlist_limit >= 0 && gone.length() > unlist_limit {
+        let first : Array[Int] = []
+        for i in 0..<gone.length() {
+          if i < unlist_limit { first.push(gone[i]) } else { change.unlist_left.push(gone[i]) }
+        }
+        first
+      } else {
+        gone
+      }
+      match unlist_threads(b, st, now, now.length() > 1 && store::thread_list_trusted(self.db)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => if gone.length() > 0 { change.changed = true }
       }
-      if held.is_none() {
-        match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[station]) {
+      if change.unlist_left.length() == 0 && held.is_none() {
+        match mark_thread_list(b, station) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => if rows.length() == 0 { change.changed = true }
-        }
-        match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?1, 'threads'), (?1, 'attachmentRevisions')", params=[station]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(fresh) => if fresh { change.changed = true }
         }
       }
     }
@@ -263,6 +275,45 @@ fn StationEvents::put_thread_slice(
     }
     sql::SqlResult::Err(_) => false
   }
+}
+
+/// Mark the station's list as read whole; true where it was not yet.
+fn mark_thread_list(b : sql::Burst, station : base_codec::Json) -> sql::SqlResult[Bool] {
+  let fresh = match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[station]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows.length() == 0
+  }
+  match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?1, 'threads'), (?1, 'attachmentRevisions')", params=[station]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(fresh)
+  }
+}
+
+/// One later slice of the threads a list no longer names (`ids`, at most `THREAD_UNLIST_SLICE`), in a transaction
+/// of its own; the last (`is_last`) also marks `list('threads')` where nothing was held.
+fn StationEvents::unlist_thread_slice(
+  self : StationEvents,
+  change : ThreadChanges,
+  held : Option[ThreadHeld],
+  ids : Array[Int],
+  is_last : Bool,
+) -> Bool {
+  let st = self.station
+  let station = base_codec::json_str(st)
+  let result = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match unlist_threads(b, st, ids, ids.length() > 1 && store::thread_list_trusted(self.db)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if is_last && held.is_none() {
+      match mark_thread_list(b, station) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(fresh) => if fresh { change.changed = true }
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  result is sql::SqlResult::Ok(_)
 }
 
 let THREAD_ROW_BATCH : Int = 32

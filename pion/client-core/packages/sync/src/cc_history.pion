@@ -151,12 +151,16 @@ pub struct HistoryState {
   mut entry_span_db_id : Int
   mut entry_span_gen : Int64
   mut entry_span_clock : Int64
+  // Each thread's `thread.last` as last read, under one `thread` generation (`thread_last_cached`).
+  thread_lasts : Map[String, Int]
+  mut thread_last_db_id : Int
+  mut thread_last_gen : Int64
   mut soon_losses_db_id : Int
   mut soon_losses : Int64
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], entry_upserts: None, suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L, soon_losses_db_id: -1, soon_losses: 0L }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], entry_upserts: None, suffixes: Map::new(), active_suffixes: Map::new(), entry_spans: Map::new(), entry_span_db_id: -1, entry_span_gen: -1L, entry_span_clock: 0L, thread_lasts: Map::new(), thread_last_db_id: -1, thread_last_gen: -1L, soon_losses_db_id: -1, soon_losses: 0L }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
@@ -164,6 +168,9 @@ pub fn HistoryState::clear(self : HistoryState) -> Unit {
   self.links.clear()
   self.station_epochs.clear()
   self.entry_spans.clear()
+  self.thread_lasts.clear()
+  self.thread_last_db_id = -1
+  self.thread_last_gen = -1L
   self.entry_upserts = None
   self.suffixes.clear()
   self.active_suffixes.clear()
@@ -184,6 +191,7 @@ pub fn HistoryState::drop_stations(self : HistoryState, stations : Array[String]
     self.station_epochs.set(st, e + 1L)
   }
   entry_span_drop_stations(self.entry_spans, stations)
+  thread_last_drop_stations(self.thread_lasts, stations)
 }
 
 /// What a history read was asked under: the account, the station's and the account's turns, the workspace's

@@ -278,7 +278,8 @@ test "history_start deterministic barrier cancels stale sweep after slice 1 with
   // Sweep 1 seeds 20. Sweep 2 reuses those 20, fills 44 + 64 + 2 and reuses all four slices at idle.
   hrb_must(batches_before_sweep2_ids[0] == 1, "expected exactly 1 batch before sweep 2 started, got " + batches_before_sweep2_ids[0].to_string())
   hrb_must(total_batches[0] == 4, "expected four cold batches, got " + total_batches[0].to_string())
-  hrb_must(warm_batches[0] == 5, "expected five warm batches, got " + warm_batches[0].to_string())
+  // Positions read with the cold slices are held: the warm slices read none.
+  hrb_must(warm_batches[0] == 0, "expected no warm batches, got " + warm_batches[0].to_string())
   hrb_must(core.history_link(DL_ST).sweep == 2, "sweep 2 active")
   hrb_must(core.history_link(DL_ST).first_done == 2, "sweep 2 completed")
   hrb_must(hrb_count_entry_numbers(sh.ran) == 0, "zero entry_numbers scans")
@@ -400,6 +401,13 @@ test "history_threads_last_batch SQL error during history_idle_on fails closed a
         Some(c) if c.history_link(DL_ST).first_done == 1 => {
           return Some(shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }))
         }
+        _ => ()
+      }
+    }
+    // Positions let go of as the first layer ends, so the idle slices read them.
+    if fail_idle_batch[0] {
+      match core_box[0] {
+        Some(c) if c.history_link(DL_ST).first_done == 1 => c.history.thread_lasts.clear()
         _ => ()
       }
     }

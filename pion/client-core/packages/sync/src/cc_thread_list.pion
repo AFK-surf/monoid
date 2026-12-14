@@ -297,27 +297,35 @@ fn ClientCore::ask_thread_list(
           finish(true, delta.retry)
           prepare(fn() -> Unit {})
         }
+        let state = ThreadWholeApply::{
+          st,
+          ev,
+          delta,
+          held: sent_held,
+          ext_writes: writes,
+          prev_gen: writes_gen,
+          cut: summary_cut,
+          valid,
+          writable,
+          finish,
+          finalize,
+        }
         if delta.rows.length() > THREAD_APPLY_SLICE_ROWS {
-          let state = ThreadWholeApply::{
-            st,
-            ev,
-            delta,
-            held: sent_held,
-            ext_writes: writes,
-            prev_gen: writes_gen,
-            cut: summary_cut,
-            valid,
-            writable,
-            finish,
-            finalize,
-          }
           let _ = self.rt.fork_quiet_named("thread-list-apply:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             self.apply_thread_whole_k(state, 0, done)
           })
           return
         }
-        if !ev.put_thread_changes(delta, sent_held, writes, cut=summary_cut) { finish(false, true); return }
-        finalize()
+        if !ev.put_thread_changes(delta, sent_held, writes, cut=summary_cut, unlist_limit=THREAD_UNLIST_SLICE) { finish(false, true); return }
+        if delta.unlist_left.length() == 0 {
+          finalize()
+          return
+        }
+        // A short list over many threads it no longer names unlists the rest a slice a turn.
+        state.prev_gen = self.db.table_generation("thread")
+        let _ = self.rt.fork_quiet_named("thread-list-apply:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          self.unlist_thread_k(state, 0, done)
+        })
       }
     }
   }, held=body, may=may, on_drop=dropped, on_lost_post=Some(lost), parse_reply=parse_reply)
@@ -389,34 +397,108 @@ fn ClientCore::apply_thread_whole_k(
   let total = s.delta.rows.length()
   let end = if start + THREAD_APPLY_SLICE_ROWS < total { start + THREAD_APPLY_SLICE_ROWS } else { total }
   let is_last = end >= total
-  if !s.ev.put_thread_slice(s.delta, s.held, s.ext_writes, start, end, is_last, cut=s.cut) {
+  if !s.ev.put_thread_slice(s.delta, s.held, s.ext_writes, start, end, is_last, cut=s.cut, unlist_limit=THREAD_UNLIST_SLICE) {
+    (s.finish)(false, true)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  s.prev_gen = self.db.table_generation("thread")
+  if is_last && s.delta.unlist_left.length() == 0 {
+    self.settle_thread_whole(s)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      if is_last { self.unlist_thread_k(s, 0, done) } else { self.apply_thread_whole_k(s, end, done) }
+    } else {
+      (s.finish)(false, false)
+      done(ex)
+    }
+  })
+}
+
+/// Drop any earlier-slice `fresh` row that an external concurrent write later modified, then publish.
+fn ClientCore::settle_thread_whole(self : ClientCore, s : ThreadWholeApply) -> Unit {
+  if s.ext_writes.rows.length() > 0 || s.ext_writes.water.length() > 0 {
+    let filtered : Array[base_codec::Json] = []
+    for row in s.delta.fresh {
+      let id = thread_row_id(row).unwrap_or(-1)
+      if s.ext_writes.rows.contains(id) || s.ext_writes.water.contains(id) {
+        s.delta.partial = true
+      } else {
+        filtered.push(row)
+      }
+    }
+    s.delta.fresh.clear()
+    for row in filtered { s.delta.fresh.push(row) }
+  }
+  (s.finalize)()
+}
+
+/// Unlist `s.delta.unlist_left[at..]` a `THREAD_UNLIST_SLICE` a turn, each slice under the same checks as a row
+/// slice. A thread written meanwhile is never unlisted, and every write meanwhile is reconciled as
+/// `put_thread_slice` reconciles one: one the list named is checked again, any other (not removed) asks for the list
+/// again. `list('threads')` is marked only with the last slice.
+fn ClientCore::unlist_thread_k(
+  self : ClientCore,
+  s : ThreadWholeApply,
+  at : Int,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if !(s.valid)() || !(s.writable)() {
+    (s.finish)(false, false)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  match store::thread_since(self.db, s.st, s.prev_gen) {
+    Some(more) => {
+      merge_thread_writes(s.ext_writes, more)
+      // The rows' reconciliation (`put_thread_slice`) is behind: a write since owns its summary, a listed one the
+      // list did not name asks for the list again.
+      for id in more.rows.keys() {
+        s.delta.kept.remove(id)
+        if more.rows.get(id) == Some("removed") { continue }
+        s.delta.partial = true
+        if s.delta.order.contains(id) { s.delta.recheck.set(id, true) } else { s.delta.retry = true }
+      }
+      for id in more.water.keys() {
+        if s.delta.kept.contains(id) {
+          s.delta.kept.remove(id)
+          s.delta.partial = true
+          s.delta.recheck.set(id, true)
+        }
+      }
+    }
+    None => {
+      (s.finish)(false, true)
+      done(effect::Exit::Succeeded(()))
+      return
+    }
+  }
+  let left = s.delta.unlist_left
+  let end = if at + THREAD_UNLIST_SLICE < left.length() { at + THREAD_UNLIST_SLICE } else { left.length() }
+  let is_last = end >= left.length()
+  let ids : Array[Int] = []
+  for i in at..<end {
+    let id = left[i]
+    if !s.ext_writes.rows.contains(id) { ids.push(id) }
+  }
+  if !s.ev.unlist_thread_slice(s.delta, s.held, ids, is_last) {
     (s.finish)(false, true)
     done(effect::Exit::Succeeded(()))
     return
   }
   s.prev_gen = self.db.table_generation("thread")
   if is_last {
-    // Drop any earlier-slice `fresh` row that an external concurrent write later modified.
-    if s.ext_writes.rows.length() > 0 || s.ext_writes.water.length() > 0 {
-      let filtered : Array[base_codec::Json] = []
-      for row in s.delta.fresh {
-        let id = thread_row_id(row).unwrap_or(-1)
-        if s.ext_writes.rows.contains(id) || s.ext_writes.water.contains(id) {
-          s.delta.partial = true
-        } else {
-          filtered.push(row)
-        }
-      }
-      s.delta.fresh.clear()
-      for row in filtered { s.delta.fresh.push(row) }
-    }
-    (s.finalize)()
+    s.delta.unlist_left.clear()
+    self.settle_thread_whole(s)
     done(effect::Exit::Succeeded(()))
     return
   }
   effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
     if ex is effect::Exit::Succeeded(_) {
-      self.apply_thread_whole_k(s, end, done)
+      self.unlist_thread_k(s, end, done)
     } else {
       (s.finish)(false, false)
       done(ex)
@@ -431,13 +513,15 @@ struct ThreadChanges {
   kept : Map[Int, String]
   fresh : Array[base_codec::Json]
   recheck : Map[Int, Bool]
+  // What `put_thread_slice` left to unlist after its first `unlist_limit` (`unlist_thread_k`).
+  unlist_left : Array[Int]
   mut changed : Bool
   mut retry : Bool
   mut partial : Bool
 }
 
 fn ThreadChanges::new() -> ThreadChanges {
-  ThreadChanges::{rows: [], order: Map::new(), kept: Map::new(), fresh: [], recheck: Map::new(), changed: false, retry: false, partial: false}
+  ThreadChanges::{rows: [], order: Map::new(), kept: Map::new(), fresh: [], recheck: Map::new(), unlist_left: [], changed: false, retry: false, partial: false}
 }
 
 fn thread_row_id(row : base_codec::Json) -> Option[Int] {

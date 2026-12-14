@@ -251,7 +251,11 @@ test "history tally clears checking after a priority, page, cold or warm read fa
     })
     ht_seed(core, 130)
     core.history_link(DL_ST).queued = 1
-    if failure == "warm" { let _ = hs_paths(core, [130]) }
+    if failure == "warm" {
+      let _ = hs_paths(core, [130])
+      // Spans held, positions not: the warm slice reads `thread.last` alone.
+      core.history.thread_lasts.clear()
+    }
     armed[0] = failure != "next"
     core.history_stream_resumed(DL_ST)
     if failure == "next" {

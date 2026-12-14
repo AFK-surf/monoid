@@ -343,15 +343,21 @@ fn ClientCore::history_slice_summaries(
   sums : Map[Int, store::EntryFillSummary],
 ) -> Bool {
   let gen = self.db.table_generation("entry")
-  let cached : Array[Int] = []
+  let thread_gen = self.db.table_generation("thread")
+  let need_last : Array[Int] = []
   let missing : Array[Int] = []
   let spans : Map[Int, Option[(Int, Int, Int)]] = Map::new()
   for id in ids {
     if spans.contains(id) { continue }
     match self.entry_span_cached(st, id) {
       Some(span) => {
-        cached.push(id)
-        spans.set(id, Some(span.unwrap_or((0, 0, 0))))
+        let (min_n, max_n, cnt) = span.unwrap_or((0, 0, 0))
+        spans.set(id, Some((min_n, max_n, cnt)))
+        // A position held under this `thread` generation costs no statement.
+        match self.thread_last_cached(st, id) {
+          Some(last) => sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n })
+          None => need_last.push(id)
+        }
       }
       None => {
         missing.push(id)
@@ -359,8 +365,9 @@ fn ClientCore::history_slice_summaries(
       }
     }
   }
-  if cached.length() > 0 {
-    let rows = match store::history_threads_last_batch(self.db, st, cached) {
+  let lasts : Array[(Int, Int)] = []
+  if need_last.length() > 0 {
+    let rows = match store::history_threads_last_batch(self.db, st, need_last) {
       sql::SqlResult::Ok(rs) => rs
       sql::SqlResult::Err(_) => return false
     }
@@ -371,6 +378,7 @@ fn ClientCore::history_slice_summaries(
         _ => return false
       }
       sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n })
+      lasts.push((id, last))
     }
   }
   if missing.length() > 0 {
@@ -387,6 +395,16 @@ fn ClientCore::history_slice_summaries(
     match sums.get(id) {
       Some(s) => self.entry_span_put(st, id, gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
       None => return false
+    }
+  }
+  // Positions read under one `thread` generation are held only while it stands.
+  if !self.db.is_read_only() && self.db.table_generation("thread") == thread_gen {
+    for pair in lasts { self.thread_last_put(st, pair.0, thread_gen, pair.1) }
+    for id in missing {
+      match sums.get(id) {
+        Some(s) => self.thread_last_put(st, id, thread_gen, s.last)
+        None => ()
+      }
     }
   }
   true
