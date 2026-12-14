@@ -148,15 +148,6 @@ async function signIn(): Promise<{ workspace: string; station: string }> {
   return { workspace, station };
 }
 
-/// What chat.send answered, once what it said is in the station's thread: an answer `queued` is in this core's outbox
-/// alone, and a process that ends then leaves it there (as `make` waits for its first words), the station never told.
-async function sent(chat: J, text: string, answer: J): Promise<J> {
-  if (!answer?.queued) return answer;
-  await until({ topic: "chat", station: chat.station, thread: chat.thread }, (v) =>
-    (v?.messages ?? []).some((m: J) => m.text === text) || undefined, 120_000);
-  return answer;
-}
-
 /// A chat made on `station` with `text` its first words, named by them (what comes before what its agent is told to
 /// do, ` post:…`), as the flows know it by: a chat no one has named is 新对话, whatever is said in it. Its row once the
 /// station has it.
@@ -204,8 +195,7 @@ try {
     console.log(`CHAT ${station} ${made.session} ${made.thread} ${made.title}`);
   } else if (cmd === "send") {
     const chat = JSON.parse(readFileSync(chatFile, "utf8"));
-    const text = rest.join(" ");
-    console.log(JSON.stringify(await sent(chat, text, await call("chat.send", { station: chat.station, thread: chat.thread, text }))));
+    console.log(JSON.stringify(await call("chat.send", { station: chat.station, thread: chat.thread, text: rest.join(" ") })));
   } else if (cmd === "createfiles") {
     const cut = rest.indexOf("--");
     const attachments = [];
@@ -228,7 +218,7 @@ try {
       console.error(`peer: put up ${f}: ${JSON.stringify(file)}`);
       attachments.push(file);
     }
-    console.log(JSON.stringify(await sent(chat, text, await call("chat.send", { station: chat.station, thread: chat.thread, text, attachments }))));
+    console.log(JSON.stringify(await call("chat.send", { station: chat.station, thread: chat.thread, text, attachments })));
   } else if (cmd === "read") {
     const chat = JSON.parse(readFileSync(chatFile, "utf8"));
     const v = await until({ topic: "chat", station: chat.station, thread: chat.thread }, (v) => v);
