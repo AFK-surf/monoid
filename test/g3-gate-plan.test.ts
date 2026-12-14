@@ -1113,6 +1113,55 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(stationTc.win_beta, "true");
   }
 
+  // 5. i18n precision for station/station_tests/api and parity_audit_lib exclusion from station.
+  for (const p of [
+    "client/i18n/catalog/en/web-pages.json",
+    "client/i18n/catalog/zh/web-main.json",
+    "client/i18n/catalog/ja/web-login.json",
+    "client/i18n/catalog/en/desktop.json",
+    "client/i18n/catalog/ko/android-misc.json",
+    "client/i18n/catalog/zh-TW/core-views.json",
+  ]) {
+    const mq = runPlan([p]);
+    assert.equal(mq.station_tests, "false", `station_tests false for ${p}`);
+    assert.equal(mq.station, "false", `station false for ${p}`);
+    assert.equal(mq.api, "false", `api false for ${p}`);
+    assert.equal(mq.core_tests, "true", `core_tests true for ${p}`);
+    assert.equal(mq.bundle, "true", `merge_group bundle true for ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/zh/station.refused.json",
+    "client/i18n/brand.ts",
+    "client/i18n/notice-code.ts",
+    "client/i18n/notice-codes.json",
+    "client/i18n/notice-edit-vectors.json",
+  ]) {
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "true", `station_tests true for ${p}`);
+    assert.equal(pr.station, "true", `station true for ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+    "client/i18n/brand.ts",
+  ]) {
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.api, "true", `api true for ${p}`);
+  }
+  for (const p of [
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+  ]) {
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "false", `station_tests false for ${p}`);
+    assert.equal(pr.station, "false", `station false for ${p}`);
+  }
+  {
+    const audit = runPlan(["pion/station-host/scripts/parity_audit_lib/test_coverage_comma_usage.json"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(audit.station, "false", "parity_audit_lib JSON does not trigger station");
+  }
+
   // pipeline.yml wiring + STILLFAIL_NO_PREP=1 guard in scripts/check.sh.
   assert.match(pipeline, /bundle: \$\{\{ steps\.plan\.outputs\.bundle \}\}/);
   assert.match(pipeline, /check_base: \$\{\{ steps\.plan\.outputs\.check_base \}\}/);
