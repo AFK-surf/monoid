@@ -480,7 +480,7 @@ fn ClientCore::chat_opened_cached(
           let fresh = if dirty_pairs.length() == 0 {
             Map::new()
           } else {
-            match store::chat_named_many(self.db, dirty_pairs, false) {
+            match store::chat_named_many(self.db, dirty_pairs, false, opened_meta=Some(self.opened_meta)) {
               sql::SqlResult::Ok(m) => m
               sql::SqlResult::Err(_) => {
                 patch_failed[0] = true
@@ -633,7 +633,7 @@ fn ClientCore::chat_opened_cached(
               let fresh = if query_pairs.length() == 0 {
                 Map::new()
               } else {
-                match store::chat_named_many(self.db, query_pairs, false) {
+                match store::chat_named_many(self.db, query_pairs, false, opened_meta=Some(self.opened_meta)) {
                   sql::SqlResult::Ok(m) => m
                   sql::SqlResult::Err(_) => {
                     patch_failed[0] = true
@@ -855,6 +855,36 @@ pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_c
   self.chat_opened_cached(station, row, lang, draw=draw).0
 }
 
+/// Where each chat `row`'s agent opened is now (`#openedAt`), in their order: `chat_opened_entries`' second of each,
+/// with no record of theirs read.
+pub fn ClientCore::chat_opened_stations(self : ClientCore, station : String, row : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let raw = present::hw_arr(row, "opened")
+  if raw.length() == 0 {
+    return out
+  }
+  let origins : Array[(String, String)] = []
+  for o in raw {
+    let session = match present::hw_str(o, "session") {
+      Some(s) => s
+      None => continue
+    }
+    let named = match present::hw_str(o, "station") {
+      Some(there) if there.length() > 0 => choose_scope_of(station) + "/" + there
+      _ => station
+    }
+    origins.push((named, session))
+  }
+  let moved = match store::moved_stations_for(self.db, origins) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => Map::new()
+  }
+  for origin in origins {
+    out.push(moved.get(origin.0 + "\u{1}" + origin.1).unwrap_or(origin.0))
+  }
+  out
+}
+
 /// `#openedEntries(station, row, {archivedRecords, places})`: each chat `row`'s agent opened, as its item, where it is
 /// now, its row, its thread and its place among them; `places` false says no station's name nor mark.
 pub fn ClientCore::chat_opened_entries(
@@ -935,8 +965,8 @@ pub fn ClientCore::chat_opened_entries(
     }
   }
   let found = match draw {
-    Some(d) => d.named(self.db, targets, false, failed=failed_opt)
-    None => match store::chat_named_many(self.db, targets, archived_records) {
+    Some(d) => d.named(self.db, targets, false, failed=failed_opt, opened_meta=Some(self.opened_meta))
+    None => match store::chat_named_many(self.db, targets, archived_records, opened_meta=Some(self.opened_meta)) {
       sql::SqlResult::Ok(m) => m
       sql::SqlResult::Err(_) => {
         match failed_opt {

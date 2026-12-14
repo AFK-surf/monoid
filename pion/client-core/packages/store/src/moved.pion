@@ -50,8 +50,10 @@ pub fn sql_chat_thread_for_move() -> String {
 
 /// The source thread before a move removes its row, including a row kept in the archive.
 pub fn chat_thread_for_move(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[Int]] {
-  match db.all(sql_chat_thread_for_move(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() > 0 { opt_col_int(rows[0], 0) } else { None })
+  match row_typed(db, sql_chat_thread_for_move(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Option[Int] {
+    opt_row_int(r, 0)
+  }) {
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
@@ -70,8 +72,8 @@ fn opt_int64_param(v : Option[Int64]) -> base_codec::Json {
   }
 }
 
-fn opt_col_int(row : Array[base_codec::Json], i : Int) -> Option[Int] {
-  match sql::col_opt_int64(row, i) {
+fn opt_row_int(r : sql::SqlRow, i : Int) -> Option[Int] {
+  match r.col_opt_int64(i) {
     Some(v) => Some(v.to_int())
     None => None
   }
@@ -103,51 +105,21 @@ fn same_moved(a : MovedTo, b : MovedTo) -> Bool {
 
 /// Read the `moved` target for `(station, session)`, if any.
 pub fn get_moved(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[MovedTo]] {
-  match db.all(sql_moved_get(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        let r = rows[0]
-        sql::SqlResult::Ok(Some(MovedTo::{
-          station: sql::col_text(r, 0),
-          thread: opt_col_int(r, 1),
-          there: opt_col_int(r, 2),
-          at: sql::col_opt_int64(r, 3),
-          came: sql::col_int(r, 4) != 0,
-        }))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  row_typed(db, sql_moved_get(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> MovedTo {
+    MovedTo::{ station: r.col_text(0), thread: opt_row_int(r, 1), there: opt_row_int(r, 2), at: r.col_opt_int64(3), came: r.col_int(4) != 0 }
+  })
 }
 
 /// Look up the moved session key on `station` that previously owned `thread`.
 pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[String]] {
-  match db.all(sql_moved_by_thread(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  row_typed(db, sql_moved_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> String { r.col_text(0) })
 }
 
 /// The origin station and session of each moved chat in the list.
 pub fn list_moved_from_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[(String, String)]] {
-  match db.all(sql_moved_from_stations(), params=[json_array_param(stations)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(String, String)] = []
-      for r in rows {
-        out.push((sql::col_text(r, 0), sql::col_text(r, 1)))
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+  rows_typed(db, sql_moved_from_stations(), [json_array_typed(stations)], fn(r : sql::SqlRow) -> (String, String) {
+    (r.col_text(0), r.col_text(1))
+  })
 }
 
 /// Record that `(station, session)` moved to `to` (`None` or self-station means it returned).
@@ -185,7 +157,7 @@ pub fn put_moved_in_burst(b : sql::Burst, station : String, session : String, to
   }
   match effective {
     None =>
-    match b.run(sql_moved_delete(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+    match b.run_typed(sql_moved_delete(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
     }
@@ -202,7 +174,7 @@ pub fn put_moved_in_burst(b : sql::Burst, station : String, session : String, to
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
-      match b.run(sql_chat_drop_session(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+      match b.run_typed(sql_chat_drop_session(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
       }
@@ -272,14 +244,12 @@ pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> s
   "SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) " +
   "SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS " +
   "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
-  match db.all(query, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))]) {
+  match db.query_each(query, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2))
+    true
+  }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => {
-      for r in rs {
-        out.set(sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), sql::col_text(r, 2))
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
 

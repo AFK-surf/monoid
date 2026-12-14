@@ -139,7 +139,7 @@ fn row_cache_list_workspaces(db : sql::Sql) -> Option[Array[WorkspaceRow]] {
 fn row_cache_put_workspace_all(
   db : sql::Sql,
   read_gen : Int64,
-  raw_rows : Array[Array[base_codec::Json]],
+  text_ids : Array[Bool],
   rows : Array[WorkspaceRow],
 ) -> Unit {
   if !row_cache_trusted(db) || db.table_generation("workspace") != read_gen {
@@ -152,7 +152,7 @@ fn row_cache_put_workspace_all(
     let r = rows[i]
     list.push((r.id, r.confirmed, r.json))
     if clean_keys {
-      let is_text_id = i < raw_rows.length() && raw_rows[i].length() > 0 && (raw_rows[i][0] is base_codec::Json::Str(_))
+      let is_text_id = i < text_ids.length() && text_ids[i]
       if is_text_id && map.get(r.id).is_none() {
         map.set(r.id, (r.confirmed, r.json))
       } else {
@@ -313,9 +313,9 @@ pub fn chats_listed(db : sql::Sql, station : String) -> Bool {
     None => ()
   }
   let gen = db.table_generation("list")
-  match db.all("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Ok(rows) => {
-      let listed = rows.length() > 0
+  match row_typed(db, "SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [sql::SqlParam::Text(station)], fn(_ : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => {
+      let listed = found.is_some()
       row_cache_put_opt_str_read(db, cache, "list", gen, station, if listed { Some("") } else { None })
       listed
     }

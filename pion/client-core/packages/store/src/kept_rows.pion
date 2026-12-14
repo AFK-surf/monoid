@@ -86,7 +86,7 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
       for s in statements {
         match b.exec(s) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(key), base_codec::json_str(d.version)])
+      b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
     })
     match result { sql::SqlResult::Ok(_) => db.verified_tables.set(d.table, true); _ => () }
   }
@@ -101,13 +101,11 @@ pub fn list_workspace_stations_merged(db : sql::Sql, workspace : String) -> sql:
   "WHERE o.key IN ('id','name','online','reconnecting','stateBusy','stateText','summary','problems','joined','mine','emoji','icon','face','line','blocked','protect','lastSeen','version','way','home','host') " +
   "OR (f.readable=1 AND o.key IN ('acceptAutoChats','counts','viewer','autoChats','features','disk','drive','overview'))), '$._overviewUnreadable', json(CASE f.readable WHEN 0 THEN 'true' ELSE 'false' END)) END " +
   "FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=? WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
-  let rows = match db.all(stmt, params=[base_codec::json_str(OVERVIEW_FIT_KEY),base_codec::json_str(workspace)]) {
+  let projected = match rows_typed(db, stmt, [sql::SqlParam::Text(OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace)], fn(r : sql::SqlRow) -> StationDocRow {
+    StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
-  }
-  let projected : Array[StationDocRow] = []
-  for r in rows {
-    projected.push(StationDocRow::{address: sql::col_text(r,0),kind: "overview",json: sql::col_text(r,2),confirmed: sql::col_opt_int64(r,1)})
   }
   list_workspace_station_documents(db, workspace, overviews=Some(projected))
 }
@@ -154,16 +152,9 @@ pub fn get_usage_rollup(db : sql::Sql, address : String, key : String) -> sql::S
   if !db.verified_tables.contains(table) {
     return sql::SqlResult::Ok(None)
   }
-  match db.all("SELECT json FROM " + table + " WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(key)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  row_typed(db, "SELECT json FROM " + table + " WHERE address = ? AND key = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> String {
+    r.col_text(0)
+  })
 }
 
 fn json_str_array(items : Array[String]) -> String {
@@ -184,17 +175,16 @@ pub fn get_usage_rollups_batch(db : sql::Sql, addresses : Array[String], key : S
   if !db.verified_tables.contains(table) || addresses.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  match db.all(
+  match db.query_each(
     "SELECT address, json FROM " + table + " WHERE key = ? AND address IN (SELECT value FROM json_each(?))",
-    params=[base_codec::json_str(key), base_codec::json_str(json_str_array(addresses))],
+    [sql::SqlParam::Text(key), sql::SqlParam::Text(json_str_array(addresses))],
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), r.col_text(1))
+      true
+    },
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for i in 0..<rows.length() {
-        out.set(sql::col_text(rows[i], 0), sql::col_text(rows[i], 1))
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
 
@@ -204,17 +194,16 @@ pub fn stations_with_usage(db : sql::Sql, addresses : Array[String]) -> sql::Sql
   if addresses.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  match db.all(
+  match db.query_each(
     "SELECT address FROM station WHERE kind = 'usage' AND address IN (SELECT value FROM json_each(?))",
-    params=[base_codec::json_str(json_str_array(addresses))],
+    [sql::SqlParam::Text(json_str_array(addresses))],
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), true)
+      true
+    },
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for i in 0..<rows.length() {
-        out.set(sql::col_text(rows[i], 0), true)
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
 
@@ -225,10 +214,10 @@ pub fn put_usage_rollup(db : sql::Sql, address : String, key : String, json : St
   if !db.verified_tables.contains(table) || db.is_read_only() {
     return sql::SqlResult::Ok(())
   }
-  match db.run("INSERT OR REPLACE INTO " + table + " (address, key, json) VALUES (?, ?, ?)", params=[
-    base_codec::json_str(address),
-    base_codec::json_str(key),
-    base_codec::json_str(json),
+  match db.run_typed("INSERT OR REPLACE INTO " + table + " (address, key, json) VALUES (?, ?, ?)", [
+    sql::SqlParam::Text(address),
+    sql::SqlParam::Text(key),
+    sql::SqlParam::Text(json),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
