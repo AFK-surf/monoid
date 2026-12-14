@@ -685,3 +685,84 @@ test "大屏: Comma look side chat keeps a full-height 1px divider painted above
     }
   }
 }
+
+///|
+test "/btw with question restores base side draft after isolated send and disarms on local edit while waiting" {
+  // 1. Existing unsent base draft: /btw <q> sends via isolated key, preserves base draft, and restores side:new to base.
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  let base_key = sfpages::side_draft_key(side_parent())
+  sfbase::writing_set_text(src, base_key, "保留的未发送草稿")
+  desk_field_tap(t)
+  t.type_text("/btw 查一下日志")
+  t.draw()
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(named(calls, "newChat.create").length() == 1) { panic("expected 1 newChat.create for isolated /btw send") }
+  if !(sfbase::writing(src, base_key).field.text() == "保留的未发送草稿") {
+    panic("base side draft was clobbered: " + sfbase::writing(src, base_key).field.text())
+  }
+  // Reopening side:new via bare side_ask must show the restored base draft (not a stale -btw-* draft).
+  sfpages::side_ask(src, side_parent(), Option::None, "", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  let base_text = sfbase::writing(src, base_key).field.text()
+  if !base_text.contains("保留的未发送草稿") {
+    panic("base draft missing after reopening side:new: " + base_text)
+  }
+  if !(collections::arr_iter(t.semantics()).any(fn(n) { n.value.contains("保留的未发送草稿") })) {
+    panic("restored base draft is not visible in reopened side:new")
+  }
+
+  // 2. User edits composer while station/newChat is waiting -> auto-send is disarmed and does not fire once ready.
+  new_run()
+  let calls2 : Array[Made] = []
+  let waiting_sig = signals::signal(true, same=fn(a, b) { a == b })
+  let base_src = sffixture::fixture("chat")
+  let src2 : sfbase::Source = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      let tp = base_src.topic(name, params).get().snapshot()
+      if name == "newChat" {
+        match tp.value {
+          Some(codec::Json::Object(m)) => {
+            let o = m.copy()
+            let w_now = waiting_sig.get()
+            o.set("waiting", if w_now { codec::Json::True } else { codec::Json::False })
+            sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)), version: tp.version + (if w_now { 1 } else { 2 }) }
+          }
+          _ => tp
+        }
+      } else {
+        tp
+      }
+    },
+    call: fn(name, params, done) {
+      calls2.push(Made::{ name, params, bytes: Option::None, done })
+      (base_src.call)(name, params, done)
+    },
+  }
+  sfbase::open_chat(side_parent())
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest_test.pion@stillfail")
+  t2.run_for(ui::move_most_ms)
+  desk_field_tap(t2)
+  t2.type_text("/btw 等会再发")
+  t2.draw()
+  t2.key(ui::key_code_enter)
+  t2.run_for(ui::move_most_ms)
+  if !(named(calls2, "newChat.create").length() == 0) { panic("must not send while waiting=true") }
+  // User modifies the side composer locally while still waiting (tap the side TextField holding the /btw text and type).
+  let fields2 = collections::arr_filter(t2.semantics(), fn(n) { n.value.contains("等会再发") })
+  if !(fields2.length() == 1) { panic("expected 1 side TextField holding /btw text, got " + fields2.length().to_string()) }
+  let fx = fields2[0].rect.0 + fields2[0].rect.2 / 2.0
+  let fy = fields2[0].rect.1 + fields2[0].rect.3 / 2.0
+  t2.tap(fx, fy)
+  t2.type_text("（补充中")
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  // Now station becomes ready: auto-send must stay disarmed so half-typed edits are never sent.
+  waiting_sig.set(false)
+  t2.run_for(ui::move_most_ms)
+  t2.run_for(ui::move_most_ms)
+  if !(named(calls2, "newChat.create").length() == 0) { panic("auto-send fired after user edited draft while waiting") }
+}
