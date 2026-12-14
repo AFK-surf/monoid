@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import {
   defaults, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, PION_GIT_EXTRAHEADER_KEY,
   pionGitAuthEnv, rustEnv, targetsOf, tree,
@@ -2375,7 +2375,9 @@ test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the pr
   }
 });
 
-test("pipeline.yml plan natives step scopes Linux want to actual consumers and skips native.ts missing when empty", { skip: process.platform === "win32" }, (t) => {
+/// Plan's natives step (pipeline.yml) run on a plan of these flags, with a node that answers every part asked missing:
+/// what it asked `native.ts missing` and what it put in GITHUB_OUTPUT.
+function nativesStep(t: TestContext) {
   const pipeline = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const m = /- id: natives\n[\s\S]*?run: \|\n([\s\S]*?)\n {6}- /.exec(pipeline);
   assert.ok(m, "pipeline.yml has plan's natives step");
@@ -2440,6 +2442,11 @@ exit 1
     );
     return { missingCalls, out };
   };
+  return runNatives;
+}
+
+test("pipeline.yml plan natives step scopes Linux want to actual consumers and skips native.ts missing when empty", { skip: process.platform === "win32" }, (t) => {
+  const runNatives = nativesStep(t);
 
   // Pure pion/app PR and MQ (only cold_start=true): skips native.ts missing entirely (zero Linux natives).
   for (const ev of ["pull_request", "merge_group"]) {
@@ -2509,4 +2516,103 @@ exit 1
     assert.equal(sessOnly.out.natives_mac_shell_station, "needed");
     assert.equal(sessOnly.out.natives_mac_reader, "needed");
   }
+
+  // pion-station-main's wait-shell shells (plan's pion_station_need_*): each planned on its own, in the PR's and the
+  // queue's lists, once beside the same part another flag planned.
+  const asked = (r: { missingCalls: string[] }) => r.missingCalls.flatMap((c) => c.trim().split(/\s+/));
+  const planned = (out: Record<string, string>) => ["linux_host_matrix", "linux_matrix"]
+    .flatMap((k) => (JSON.parse(out[k]!).include as Array<{ target: string; parts: string }>).flatMap((e) => e.parts.split(/\s+/)));
+  for (const ev of ["pull_request", "merge_group"]) {
+    for (const [flag, part] of [["x64", "shell-station:linux-x64"], ["arm64", "shell-station:linux-arm64"], ["e2e", "mesh:linux-x64"]]) {
+      const r = runNatives(ev, { [`pion_station_need_${flag}`]: "true" });
+      assert.deepEqual(asked(r), [part], `${ev} ${flag}`);
+      assert.deepEqual(planned(r.out), [part], `${ev} ${flag}`);
+    }
+    const all = runNatives(ev, { station_host_sessions: "true", core_tests: "true", pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
+    for (const part of ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64"]) {
+      assert.equal(asked(all).filter((p) => p === part).length, 1, `${ev} asks ${part} once`);
+      assert.equal(planned(all.out).filter((p) => p === part).length, 1, `${ev} plans ${part} once`);
+    }
+  }
+});
+
+test("plan asks pion-station-main's planner which shells its wait-shell waits on, and natives plans them (49403900581)", { skip: process.platform === "win32" }, (t) => {
+  const pipeline = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const m = /\n( {10}# The shells pion-station-main's wait-shell[\s\S]*?\n {10}fi\n) {10}cat "\$RUNNER_TEMP\/plan" >> "\$GITHUB_OUTPUT"\n/.exec(pipeline);
+  assert.ok(m, "pipeline.yml's plan step asks pion-station-main's planner");
+  const snippet = m[1]!.replace(/^ {10}/gm, "");
+  const runNatives = nativesStep(t);
+  // The snippet alone, on what plan.sh wrote (here nothing): git's diff is the paths given, python3 the real planner
+  // or one that fails.
+  const planOf = (event: string, range: string, changed: string[], failPlanner = false) => {
+    const dir = mkdtempSync(join(tmpdir(), "ps-plan-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(dir, "changed"), changed.map((p) => `${p}\0`).join(""));
+    writeFileSync(join(bin, "git"), `#!/usr/bin/env bash\n[ "$1" = diff ] && exec cat ${JSON.stringify(join(dir, "changed"))}\nexit 1\n`);
+    if (failPlanner) writeFileSync(join(bin, "python3"), "#!/usr/bin/env bash\nexit 1\n");
+    for (const f of ["git", "python3"]) if (existsSync(join(bin, f))) chmodSync(join(bin, f), 0o755);
+    writeFileSync(join(dir, "plan"), "");
+    const res = spawnSync("bash", ["-e", "-o", "pipefail", "-c", snippet], {
+      cwd: root, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: event,
+        GITHUB_SHA: "b".repeat(40), base: "a".repeat(40), range },
+    });
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    return Object.fromEntries(readFileSync(join(dir, "plan"), "utf8").trim().split("\n").map((l) => l.split("=") as [string, string]));
+  };
+  const parts = (r: { missingCalls: string[] }) => [...new Set(r.missingCalls.flatMap((c) => c.trim().split(/\s+/)))].sort();
+
+  // #12689's paths alone (the queue's base already had #12684's client/shell): pion-station-main's planner says
+  // host_token, its wait-shell waits on shell-station:linux-x64 and mesh:linux-x64, so natives builds both.
+  const queued = planOf("merge_group", "a..b", ["pion/client-core/packages/sync/src/mesh_station_connect.pion"]);
+  assert.deepEqual(queued, { pion_station_need_x64: "true", pion_station_need_arm64: "false", pion_station_need_e2e: "true" });
+  for (const event of ["pull_request", "merge_group"]) {
+    assert.deepEqual(parts(runNatives(event, queued)), ["mesh:linux-x64", "shell-station:linux-x64"], event);
+  }
+  // A PR's planner is asked --pr, as pion-station-main's is, which leaves host_token to the queue: neither waits.
+  assert.deepEqual(planOf("pull_request", "a..b", ["pion/client-core/packages/sync/src/mesh_station_connect.pion"]),
+    { pion_station_need_x64: "false", pion_station_need_arm64: "false", pion_station_need_e2e: "false" });
+  assert.deepEqual(planOf("pull_request", "a..b", ["client/shell/src/sql.rs"]),
+    { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
+  // client/shell: all three.
+  assert.deepEqual(planOf("merge_group", "a..b", ["client/shell/src/sql.rs"]),
+    { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
+  // A pion/app change: none, and natives asks nothing (#12642).
+  for (const event of ["pull_request", "merge_group"]) {
+    const plan = planOf(event, "a..b", ["pion/app/packages/sfbase/src/web_history.pion"]);
+    assert.deepEqual(plan, { pion_station_need_x64: "false", pion_station_need_arm64: "false", pion_station_need_e2e: "false" }, event);
+    assert.deepEqual(runNatives(event, plan).missingCalls, [], event);
+  }
+  // No range, or a planner that cannot answer: all three, as pion-station-main's --all.
+  const all = { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" };
+  assert.deepEqual(planOf("merge_group", "all", []), all);
+  assert.deepEqual(planOf("pull_request", "a..b", ["pion/app/x.pion"], true), all);
+
+  // The flags are what pion-station-main's wait-shell and shell-check say NEED_X64, NEED_ARM64 and NEED_E2E_NATIVES
+  // of, output for output.
+  const main = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const ours = Object.fromEntries([...snippet.matchAll(/pion_station_need_(\w+)=\$\(ps_need '([^']+)'\)/g)]
+    .map((x) => [x[1]!, x[2]!.split("|").sort()]));
+  assert.deepEqual(Object.keys(ours).sort(), ["arm64", "e2e", "x64"]);
+  const theirs = [...main.matchAll(/^ +(NEED_X64|NEED_ARM64|NEED_E2E_NATIVES): \$\{\{ (.+) \}\}$/gm)];
+  assert.equal(theirs.length, 6, "shell-check's and wait-shell's NEED_*, three each");
+  for (const [, name, expr] of theirs) {
+    const outputs = [...expr!.matchAll(/(?:needs\.pion-main-unit|steps\.plan)\.outputs\.(\w+)/g)].map((x) => x[1]!).sort();
+    assert.deepEqual(outputs, ours[{ NEED_X64: "x64", NEED_ARM64: "arm64", NEED_E2E_NATIVES: "e2e" }[name!]!], name);
+  }
+});
+
+test("every Add-MpPreference in the workflows goes on when Defender is unavailable (0x800106ba)", () => {
+  const dir = join(root, ".github/workflows");
+  let n = 0;
+  for (const f of readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) {
+    for (const line of readFileSync(join(dir, f), "utf8").split("\n")) {
+      if (!line.includes("Add-MpPreference")) continue;
+      n++;
+      assert.match(line, /\btry \{ Add-MpPreference .*-ErrorAction Stop \}/, `${f}: ${line.trim()}`);
+    }
+  }
+  assert.ok(n >= 10, `${n} Add-MpPreference`);
 });
