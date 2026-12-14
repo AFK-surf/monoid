@@ -391,7 +391,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
         |> ignore
       }
       // (its bar under its last row alone, where it is in pieces: drawn, and its room kept, only there)
-      outer.scrolls(across, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_in=signals::untracked(fn() { dmin(bleed_start_now(), bleed_end_now()) }), bar_here?=has_foot, in_rows)
+      outer.scrolls(across, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_clear=fn() { (bleed_start_now(), bleed_end_now()) }, bar_here?=has_foot, in_rows)
       |> ignore
       // (only fade past the pane's edges where the table or its hung copy key is actually clipped,
       // excluding the symmetric bleed padding on `held` that lets wide tables scroll to the column's right edge)

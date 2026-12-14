@@ -1072,6 +1072,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (static by default across the whole app: structures, lists and reshapes settle at Δt 0 unless told inside
   // @view.transition for an explicit cause, libs/ui/src/view/transition.mbt)
   root.transitions_only() |> ignore
+  // (every key the person gives the window counted, nothing taken: what a press waiting on still.fail cloud reads to
+  // tell whether they went on meanwhile, sfbase's update_go)
+  sfbase::keys_given_heard(root)
   // over another app (a share sheet over the app it came from: share.mbt): nothing but the sheet, an old view of its
   // own; the app's state's nodes let go meanwhile, made again as it opens
   // (made again as Comma's look is turned on or off: what is made reads the look once as it is made (sf's

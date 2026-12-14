@@ -36104,6 +36104,12 @@ let update_go_active_gen : signals::Ref[Int] = signals::ref_new(0)
 
 let update_go_timer_stop : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
 
+// monoid-process-global: the app's one update, asked at a person's word in whichever window (update_go_timer_stop's)
+let update_go_settle_stop : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
+// monoid-process-global: a key given in any window of the app is the person going on (update_go)
+let keys_given : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: updates.mbt:815:1:30:30
 let update_news_most : Int = 5
 

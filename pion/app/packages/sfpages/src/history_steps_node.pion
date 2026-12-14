@@ -5094,14 +5094,26 @@ pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Ar
 // moved to 00_init_order.pion: steps_usage
 
 ///|
+/// What needs seeing to in an agent's history now as `a` says it (its `attention`): the quotas left out while
+/// `skip_quota` holds (history_attention_node's).
+pub fn history_attention_notes(a : () -> Option[codec::Json], skip_quota? : () -> Bool) -> Array[codec::Json] {
+  let all = settings::items(a(), "attention")
+  match skip_quota {
+    Some(skip) if skip() => collections::arr_filter(all, fn(n) { !(settings::field(Some(n), "quota") is Some(codec::Json::Object(_))) })
+    _ => all
+  }
+}
+
+///|
 /// What needs seeing to in an agent's history now (HistorySummary), as `a` (the chat's agent) says it, in `parent`'s
 /// row: a quota running out (its chip, what it says and more over it while it is pointed at, in `tips`), the disk
 /// filling up (in `amber`), an account that cannot run (in `red`). When `quota_drop > 0`, quota chips drop at that
 /// priority inside a `fits` row before squeezing siblings or truncating their own labels, while text warnings keep
-/// enough room to stay legible before shrinking.
-pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle, quota_drop? : Int) -> Unit {
+/// enough room to stay legible before shrinking. `skip_quota`: while it holds, the quotas left out, said beside it
+/// already (the model's control's own chips, model_triple's pick_shows_quota).
+pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle, quota_drop? : Int, skip_quota? : () -> Bool) -> Unit {
   let quota_drop = match quota_drop { Some(v) => v, None => 0 }
-  let notes = fn() { settings::items(a(), "attention") }
+  let notes = fn() { history_attention_notes(a, skip_quota?=skip_quota) }
   let cut = ui::style_cut(amber) || ui::style_cut(red)
   parent.each(fn() { collections::arr_makei(notes().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
     let k = i.untracked()

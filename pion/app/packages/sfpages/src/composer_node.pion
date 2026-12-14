@@ -1457,6 +1457,15 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     |> ui::files_into(w.field, fn(files) { sfbase::picked_files_into(w.key, files) })
     |> ui::words_into(w.field)
     |> ignore
+    // (Comma's look draws its solid edge on a layer of its own, below): the look is read as the tree is made, a change of
+    // it making the app again (sfapp's root pick)
+    let comma_solid_edge = sf::comma_look_now()
+    let box_radius = fn() {
+      let k = sf::composer_box_corner(stand.place().corner)
+      let pill = sf::theme().round.side / 2.0 + stand.place().capsule_pad + node_capsule_extra(scale())
+      let p = shape.shown(box)
+      pill + (k - pill) * p
+    }
     // (its ground the floating glass, the accent's over it while a file is dragged over: a 文件 tab's row, files from
     // the computer the page takes; persistent liquid glass control shadow outside its outline only)
     sf::floating_capsule_decorate(box, sharing=true, tint=fn() {
@@ -1486,15 +1495,10 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       } else {
         0.0
       }
-    }, with_edge=true, with_shadow=true, clips=false)
+    }, with_edge=!comma_solid_edge, with_shadow=true, clips=false)
     // (round as a capsule is, or as its box's corner; from one to the other as its height goes its way: drawn, as a
     // control answering, never laid out again for it)
-    .radius(.By(fn() {
-      let k = sf::composer_box_corner(stand.place().corner)
-      let pill = sf::theme().round.side / 2.0 + stand.place().capsule_pad + node_capsule_extra(scale())
-      let p = shape.shown(box)
-      pill + (k - pill) * p
-    }), loc="src/sfpages/composer_node.pion@stillfail")
+    .radius(.By(box_radius), loc="src/sfpages/composer_node.pion@stillfail")
     // (a capsule further in than the box by its place's capsule_in, from its left, its right and its foot)
     .margin(.By(fn() {
       if multiline() {
@@ -1520,6 +1524,21 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Option::None => .Is(Some(.IBeam))
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
+    // (its solid edge in Comma's look, where its glass is drawn solid: a layer of its own under all it holds, so what
+    // hangs on a corner of what waits in it (a quote's ✕) is drawn over the edge, not cut by it; none made otherwise)
+    if comma_solid_edge {
+      box.box(fn(e) {
+        e
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+        .points(.Is(false))
+        .presses(.Is(false))
+        .radius(.By(box_radius), loc="src/sfpages/composer_node.pion@stillfail")
+        .ground_drawn(.By(fn() { ground_now(box) }), loc="src/sfpages/composer_node.pion@stillfail")
+        .edge(.By(fn() { if box.glass_solid() { (sf::control_edge_w, sf::panel_edge()) } else { (0.0, 0L) } }), loc="src/sfpages/composer_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/composer_node.pion@stillfail")
+      |> ignore
+    }
     // (what waits to go over its words: its quotes, its files)
     composer_extras_node(box, src, r, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)

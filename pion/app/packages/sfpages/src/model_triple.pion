@@ -221,6 +221,35 @@ fn pick_params(station : String, of : String) -> collections::OrderedMap[String,
 }
 
 ///|
+/// Whether a pick `v` (the `pick` topic's) offers a model to run on: models to pick, or another station's.
+fn pick_offers(v : Option[codec::Json]) -> Bool {
+  settings::items(v, "options").length() > 0 || triple_other_stations(v)
+}
+
+///|
+/// The `pick` topic of `of` on `station` as model_triple_node reads it (what it last was while it is asked again):
+/// what is beside the control handed it (model_triple_node's `held`) reads the same pick, nothing asked twice.
+pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[codec::Json]] {
+  sfbase::topic_value_held(src, "pick", pick_params(station, of))
+}
+
+///|
+/// Whether model_triple_node shows pick `v`'s allowance itself (its account's profile's chips, beside the model it
+/// runs): what says the same allowance beside it leaves it out (sfdesk's history head).
+pub fn pick_shows_quota(v : Option[codec::Json]) -> Bool {
+  let account = settings::field(v, "account")
+  let profile = settings::field(account, "profile")
+  pick_offers(v) && profile is Some(codec::Json::Object(_)) && sfbase::has_quota(settings::field(profile, "quota"))
+}
+
+///|
+/// Whether a window `w` of an allowance runs low (amber or red).
+fn window_low(w : Option[codec::Json]) -> Bool {
+  let level = sf::chip_str(w, "level")
+  level == "amber" || level == "red"
+}
+
+///|
 /// The core offers models another station could lend, with a filter off each time the panel opens. A station with
 /// no models of its own still opens the panel so those models can be shown and borrowed.
 fn triple_other_stations(v : Option[codec::Json]) -> Bool {
@@ -370,7 +399,7 @@ fn choice_side(from : sf::Beside) -> view::Side {
 /// row's; a capsule of the composer's glass over the page; what it runs another's to say, a press `on_bound`'s.
 /// `ask_open`: asked from elsewhere as it is made (a new chat's `model` asked of its page), its panel opened as it is
 /// first placed, as the old one's is as it is seen.
-pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef, on_commit? : (view::View, Bool) -> Unit, made? : (view::View) -> Unit) -> Unit {
+pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], held? : signals::Computed[Option[codec::Json]], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef, on_commit? : (view::View, Bool) -> Unit, made? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
   let saved = match saved { Some(v2) => v2, None => "" }
   let small = match small { Some(v2) => v2, None => false }
   let floating = match floating { Some(v2) => v2, None => false }
@@ -383,12 +412,16 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
   let v = match face {
     Some(f) => f
     Option::None => {
-      let v_held = sfbase::topic_value_held(src, "pick", pick_params(station, of))
+      // (what is beside it may read the same pick it shows: `held`, triple_pick_held's, one read for both)
+      let v_held = match held {
+        Some(h) => h
+        Option::None => triple_pick_held(src, station, of)
+      }
       fn() { v_held.get() }
     }
   }
   // (a face is drawn only of a control that runs on a model: there are models to pick)
-  let offers = fn() { face is Some(_) || settings::items(v(), "options").length() > 0 || triple_other_stations(v()) }
+  let offers = fn() { face is Some(_) || pick_offers(v()) }
   // (`instead`: words said in place of what it runs, as long as they are there; picked as ever)
   let full = fn() { offers() && instead() == "" }
   let (name_look, words_look, muted_look) = if small {
@@ -613,9 +646,27 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
-    part(r, triple_drop_account, fn() { full() && account() is Some(codec::Json::Object(_)) && marked() }, fn(x) {
-      sfbase::quota_chips_node(x, fn() { settings::field(profile(), "quota") }, small=true)
-    })
+    // (its allowance's chips, each a part of its own, the full figure and when it fills again over each as it is
+    // pointed at: a window running low (amber, red) kept past every other part, left out whole only before the model's
+    // name is cut; the others as the account's. What needs seeing to beside the control says it here alone,
+    // pick_shows_quota)
+    let windows = fn() {
+      if full() && account() is Some(codec::Json::Object(_)) && marked() && sfbase::has_quota(settings::field(profile(), "quota")) {
+        match sf::chip_field(settings::field(profile(), "quota"), "windows") {
+          Some(codec::Json::Array(ws)) => ws
+          _ => []
+        }
+      } else {
+        []
+      }
+    }
+    r.each(fn() { collections::arr_makei(windows().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {
+      let k = i.untracked()
+      let w = fn() { collections::arr_get(windows(), k) }
+      sf::style_node(x, fn() { triple_part() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+      x.drops(.By(fn() { if window_low(w()) { triple_drop_speed + 1 } else { triple_drop_account } }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      sfbase::quota_chip_node(x, w, small=true, tips?=tips, tips_within=true)
+    }, loc="src/sfpages/model_triple.pion@stillfail")
     // what was picked on its way: a ring in place of the chevron
     b.pick(fn() { (sfbase::doing(dkey), bound()) }, fn(e, k) {
       if k.0 {
