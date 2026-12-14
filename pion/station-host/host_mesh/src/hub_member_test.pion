@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "station_common"
 import "station_mesh"
 import "station_sys"
 
@@ -17,8 +18,8 @@ fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, prio
   let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
-    chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
-    res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
+    chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(),
+    res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
   }

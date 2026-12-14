@@ -647,7 +647,6 @@ pub struct SlackConnector {
   stands_ts : station_common::BoundedFifoMap[String]
   user_cache : station_common::BoundedFifoMap[(String, String)]
   mut channel_cache : Map[String, String]
-  mut channel_cache_order : Array[String]
 }
 
 pub fn SlackConnector::new(
@@ -678,7 +677,6 @@ pub fn SlackConnector::new(
       stands_ts: station_common::BoundedFifoMap::new(SLACK_KEPT_MOST),
       user_cache: station_common::BoundedFifoMap::new(SLACK_KEPT_MOST),
       channel_cache: Map::new(),
-      channel_cache_order: [],
     },
   )
 }

@@ -98,7 +98,7 @@ test "BoundedFifoMap remove leaves no stale key to drop a live one" {
     let k = "t" + i.to_string()
     ignore(m.put(k, k))
     ignore(m.remove(k))
-    check(m.order.length() <= 2 * 3 + 1, "order bounded")
+    check(m.order.length() <= 2 * m.length() + FIFO_COMPACT_MIN, "order bounded")
   }
   check(m.length() == 2, "only the old live keys left")
 }
@@ -147,4 +147,34 @@ test "BoundedFifoMap: retain after a key is put again keeps one entry for it and
   check(keys.length() == 2 && keys[0].0 == "b" && keys[1].0 == "a", "one entry a key, in order")
   m.retain(fn(k : String) -> Bool { k != "a" })
   check(!m.contains("a") && m.contains("b") && m.length() == 1 && m.order.length() == 1, "a dropped once")
+}
+
+test "BoundedFifoMap put_last moves a key to the tail; pop_oldest and each go oldest first" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::new(3)
+  ignore(m.put_last("a", 1))
+  ignore(m.put_last("b", 2))
+  ignore(m.put_last("c", 3))
+  check(m.put_last("a", 10).is_none(), "moving a held key drops nothing")
+  match m.put_last("d", 4) {
+    Some((k, v)) => check(k == "b" && v == 2, "b is oldest once a moved")
+    None => check(false, "an eviction")
+  }
+  let seen : Array[String] = []
+  m.each(fn(k : String, v : Int) -> Unit { seen.push(k + "=" + v.to_string()) })
+  check(seen.join(",") == "c=3,a=10,d=4", "each skips stale entries, oldest first")
+  match m.pop_oldest() {
+    Some((k, v)) => check(k == "c" && v == 3, "pop oldest")
+    None => check(false, "a key")
+  }
+  check(m.length() == 2 && !m.contains("c"), "popped key gone")
+  // Moving one key again and again: order stays bounded by the live keys.
+  for i in 0..<5000 {
+    ignore(m.put_last("a", i))
+    check(m.order.length() <= 2 * m.length() + FIFO_COMPACT_MIN + 1, "order bounded")
+  }
+  match m.pop_oldest() {
+    Some((k, _)) => check(k == "d", "d older than the moved a")
+    None => check(false, "d")
+  }
+  check(m.pop_oldest() == Some(("a", 4999)) && m.pop_oldest().is_none() && m.length() == 0, "drained")
 }
