@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "signals"
@@ -65,6 +66,8 @@ pub fn serve(send : (String) -> Unit) -> Int {
   wall_override.v = Option::None
   receive_hook.v = Option::None
   parsed_left.v = Option::None
+  // (a made-up core says JSON: nothing of the engine's bus is read while it serves)
+  bus_off()
   drag_reset()
   client.reset()
   serving.v
@@ -107,8 +110,33 @@ pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
   engine.data_dir = data_dir
   engine.cloud = cloud
   engine.beta = beta
+  bus_on()
   engine.started = ffi_start(data_dir, cloud, if beta { 1 } else { 0 }) != 0
+  if !engine.started {
+    bus_off()
+  }
   engine.started
+}
+
+///|
+/// The core's bus on for the core about to start (`core_bus::enable`), where it runs in this process: its frames come
+/// as values from then on. Not while the host keeps the run's tape (MBUI_DRAW_LOG=1), whose MSG lines are the
+/// messages' text: a marker kept there would read as nothing as it is given again.
+fn bus_on() -> Unit {
+  if bus_supported() && hostapi::env("MBUI_DRAW_LOG") != "1" {
+    core_bus_gen.v = core_bus::enable()
+  } else {
+    bus_off()
+  }
+}
+
+///|
+/// The core's bus off: every frame as JSON again, and a marker of the one before read as nothing.
+fn bus_off() -> Unit {
+  if core_bus_gen.v != 0 {
+    core_bus::disable()
+    core_bus_gen.v = 0
+  }
 }
 
 ///|
@@ -122,6 +150,7 @@ pub fn cloud() -> String {
 /// core worker thread has been joined by `ffi_stop()` and before any replacement worker starts.
 fn notify_stopped() -> Unit {
   parsed_left.v = Option::None
+  bus_off()
   drag_reset()
   match on_stopped.v {
     Some(f) => f()
@@ -326,14 +355,15 @@ pub fn fatal() -> Option[String] {
 /// frame sees depends on frames, not on when the core's thread answered. A kept conversation given again (replay.mbt)
 /// comes this way too.
 pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
-  // (for an id nothing holds: let be, unread; for one let go of, kept unread)
-  if unheld(text, bytes) {
-    return
-  }
-  // (one receive_said read and left here was offered to wait there: drag_defer_try)
+  // (one receive_said read and left here was offered to be let be and to wait there, unheld and drag_defer_try: read
+  // already, it is taken as it was read; a frame of the core's bus it read is off the bus, so never kept unread again)
   let left = match parsed_left.v {
     Some((t, _)) => physical_equal(t, text)
     Option::None => false
+  }
+  // (for an id nothing holds: let be, unread; for one let go of, kept unread)
+  if !left && unheld(text, bytes) {
+    return
   }
   if !left && drag_defer_try(text, bytes) {
     return
@@ -539,6 +569,12 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
       parsed_left.v = Option::None
       m
     }
+    // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
+    _ if is_bus_mark(text) =>
+    match bus_take(text) {
+      Some(m) => m
+      Option::None => return
+    }
     _ => {
       let began = hostapi::work_began()
       let parsed = parse_wire_json(text)
@@ -549,6 +585,13 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
       match parsed { Some(x) => x, Option::None => return }
     }
   }
+  receive_msg(msg, bytes, text, t0)
+}
+
+///|
+/// Message `msg` (read of `text`, "" for a frame of the core's bus kept unread) taken, timed (work_noted) and counted
+/// where `t0` is not below 0.
+fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double) -> Unit {
   let began = hostapi::work_began()
   let what = client.perf_name(msg)
   take(msg, bytes)
@@ -559,6 +602,21 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
   if t0 >= 0.0 {
     perf_in(what, text, bytes, ffi_now() - t0)
   }
+}
+
+///|
+/// A frame of the core's bus kept unread (one that waited for a drag to stop) taken as receive_taken takes a message:
+/// read, applied and timed.
+fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
+  let began = hostapi::work_began()
+  let msg = bus_frame_to_wire(frame)
+  core_bus::release(frame)
+  let ms = work_long(began)
+  if ms >= 0.0 {
+    work_noted("decode", client.perf_name_seen(msg), ms)
+  }
+  // (none waits with bytes beside it: drag_defer_try)
+  receive_msg(msg, Option::None, "", t0)
 }
 
 ///|
@@ -870,6 +928,13 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   }
   let counts = perf_counts()
   let t0 = if counts { ffi_now() } else { -1.0 }
+  // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
+  if is_bus_mark(text) {
+    return match bus_take(text) {
+      Some(m) => receive_said_msg(text, m, bytes, t0)
+      Option::None => true
+    }
+  }
   // (how long it took, parsed and taken, by what it was, for a hang it is in: work_noted; one left for `receive` is
   // taken there, its parse said here)
   let began = hostapi::work_began()
@@ -887,6 +952,13 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   if ms >= 0.0 {
     work_noted("decode", client.perf_name_seen(msg), ms)
   }
+  receive_said_msg(text, msg, bytes, t0)
+}
+
+///|
+/// receive_said's, of message `text` read as `msg` (`bytes` beside it): taken as it comes where it may be, else left
+/// for `receive`, read.
+fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double) -> Bool {
   match msg {
     codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
@@ -971,12 +1043,16 @@ fn restart() -> Unit {
   engine.restarts.push(now)
   ffi_stop()
   notify_stopped()
+  bus_on()
   engine.started = ffi_start(engine.data_dir, engine.cloud, if engine.beta {
     1
   } else {
     0
   }) !=
   0
+  if !engine.started {
+    bus_off()
+  }
   client.restarted()
   // (a core started anew runs on real time until told the app's clock again)
   clock_again()

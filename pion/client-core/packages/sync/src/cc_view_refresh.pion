@@ -417,11 +417,9 @@ fn ClientCore::view_make_key(self : ClientCore, key : String, gens : (Int64, Int
   }, timing=Some(spent.timing))
   for entry in made {
     let (topic, event) = entry
-    let before_shape = self.rt.now()
-    let (json, bytes) = self.encode_sub_event(topic, event)
+    // (shaped and sent in one: a frame handed on as a value is never written, `emit_sub_out`)
     let before_send = self.rt.now()
-    spent.shape += before_send - before_shape
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(topic, event)
     spent.send += self.rt.now() - before_send
   }
   // (staged again as it was made: what making it marked fresh is stale, made again once its burst settles)

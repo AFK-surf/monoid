@@ -225,7 +225,7 @@ fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_g
 /// ms on a phone: read as they came, they were read in the frames a page or a sheet goes in (2026-11-15).
 struct Later {
   mut base : Option[codec::Json]
-  raw : Array[String]
+  items : Array[LaterItem]
   mut whole : Bool
 }
 
@@ -235,16 +235,16 @@ struct Later {
 /// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
 fn Later::now(self : Later, chat : Bool = false) -> Option[codec::Json] {
   let mut v = self.base
-  for i, text in self.raw {
-    let msg = match parse_wire_json(text) { Some(x) => x, Option::None => {
+  for i, item in self.items {
+    let msg = match later_item_msg(item) { Some(x) => x, Option::None => {
       self.base = Option::None
-      self.raw.clear()
+      later_items_clear(self.items, from=i + 1)
       self.whole = false
       return Option::None
     } }
     guard msg is codec::Json::Object(m) else {
       self.base = Option::None
-      self.raw.clear()
+      later_items_clear(self.items, from=i + 1)
       self.whole = false
       return Option::None
     }
@@ -254,14 +254,14 @@ fn Later::now(self : Later, chat : Bool = false) -> Option[codec::Json] {
       (_, Some(Array(ops)), Some(had)) => v = Some(apply_delta(had, ops))
       _ => {
         self.base = Option::None
-        self.raw.clear()
+        later_items_clear(self.items, from=i + 1)
         self.whole = false
         return Option::None
       }
     }
   }
   self.base = v
-  self.raw.clear()
+  self.items.clear()
   self.whole = false
   v
 }
@@ -985,7 +985,9 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.gen_expired = true
       s.value = Option::None
       s.held = Option::None
+      later_clear_opt(s.later)
       s.later = Option::None
+      later_clear_opt(s.drag_later)
       s.drag_later = Option::None
       self.drop_sub(s.id)
       self.keep_settled(s.id)
@@ -998,7 +1000,9 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.value = preserved
       s.held = Option::None
       s.error = Option::None
+      later_clear_opt(s.later)
       s.later = Option::None
+      later_clear_opt(s.drag_later)
       s.drag_later = Option::None
       s.told = Option::None
       s.from = Option::None
@@ -1667,6 +1671,7 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
     Some(s) => {
       let old_id = s.id
       // (what waited for it while a finger dragged is the old ask's: the fresh value comes in its place)
+      later_clear_opt(s.drag_later)
       s.drag_later = Option::None
       self.end_sub_wait(old_id)
       s.clear_retirement_watch()
@@ -1731,6 +1736,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // older paged subscription held alive only by this one's `from`)
     if s.after_keep is Some(_) {
       s.after_keep = Option::None
+      later_clear_opt(s.drag_later)
       s.drag_later = Option::None
       self.drop_sub(s.id)
       self.came_from(s)
@@ -1757,6 +1763,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
       (self.send)(codec::Json::Object(m).stringify())
       return
     }
+    later_clear_opt(s.drag_later)
     s.drag_later = Option::None
     self.drop_sub(s.id)
     (self.send)(codec::Json::Object(m).stringify())
@@ -2259,6 +2266,11 @@ fn head_id(text : String) -> Option[Int] {
 /// Uses `wire_byte_len`/`wire_byte_at` and `string_matches_at` so scanning is strictly O(1) with zero copying on both
 /// MoonBit (UTF-16) and Pion (raw UTF-8 bytes, where ASCII `< 0x80` is self-synchronizing).
 fn head_of(text : String) -> Option[(Int, Bool)] {
+  // (a frame of the core's bus: its marker says its id and kind, `v` a whole value, `d` what changed)
+  match bus_mark(text) {
+    Some((_, _, id, tag)) => return if id < 1000000000L && (tag == 118 || tag == 100) { Some((id.to_int(), tag == 118)) } else { Option::None }
+    Option::None => ()
+  }
   let lead = "{\"id\":"
   guard text.starts_with(lead) else { return Option::None }
   let n = wire_byte_len(text)
@@ -2496,24 +2508,57 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
 }
 
 ///|
+/// Client::text_wire_check's, of a frame that came on the core's bus: read by its generations as they came, nothing
+/// of it parsed (a frame there is never cut or spoilt).
+fn Client::frame_wire_check(self : Client, frame : core_bus::CoreBusFrame, s : Sub) -> WireCheck {
+  if s.gen_expired || self.awaiting_auth_sync {
+    return .Stale
+  }
+  let name = topic_name(s.topic)
+  let is_device = (self.device_global_policy)(name)
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  if self.msg_stale_fields_resolved(s, is_device, is_vault, frame.conn, frame.auth_gen, frame.vault_gen) {
+    .Stale
+  } else {
+    .Fresh
+  }
+}
+
+///|
 /// Client::later's, of a message whose head said its id and whether it is a whole value.
 fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Bool {
   guard collections::ordered_map_get_mapkey(self.subs, id) is Some(s) && s.ending else { return false }
+  // (a frame of the core's bus taken off it now, whatever becomes of it: its marker is read once; one gone is nothing)
+  let frame = bus_take_frame(text)
+  if frame is Option::None && is_bus_mark(text) {
+    return true
+  }
   if s.gen_expired || self.awaiting_auth_sync {
+    bus_release_opt(frame)
     return true
   }
   if !s.keeping && !collections::ordered_map_values_iter(self.subs).any(fn(o) { o.from == Some(id) }) {
+    bus_release_opt(frame)
     return true
   }
   // (what changed of no value: let be, as Client::take lets it be)
   if !whole && !s.holds() {
+    bus_release_opt(frame)
     return true
   }
   if self.conn_id > 0L {
-    match self.text_wire_check(text, s) {
-      .Stale => return true
+    let check = match frame {
+      Some(f) => self.frame_wire_check(f, s)
+      Option::None => self.text_wire_check(text, s)
+    }
+    match check {
+      .Stale => {
+        bus_release_opt(frame)
+        return true
+      }
       .Corrupt => {
         s.value = Option::None
+        later_clear_opt(s.later)
         s.later = Option::None
         s.held = Option::None
         return true
@@ -2524,16 +2569,16 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
   let l = match s.later {
     Some(l) => l
     Option::None => {
-      let l = Later::{ base: s.value, raw: [], whole: false }
+      let l = Later::{ base: s.value, items: [], whole: false }
       s.later = Some(l)
       l
     }
   }
   if whole {
-    l.raw.clear()
+    later_items_clear(l.items)
     l.whole = true
   }
-  l.raw.push(text)
+  l.items.push(match frame { Some(f) => LaterItem::Frame(f); Option::None => LaterItem::Raw(text) })
   s.held = Option::None
   s.version = if s.version <= 0 { 1 } else { s.version + 1 }
   true
@@ -2569,7 +2614,14 @@ pub fn Client::unheld(self : Client, text : String) -> Bool {
 /// for a subscription let go of (`later` said: not while a conversation is recorded).
 pub fn Client::taken_unread(self : Client, text : String, later~ : Bool) -> Bool {
   guard head_of(text) is Some((id, whole)) else { return false }
-  self.unheld_at(id) || (later && self.later_at(id, whole, text))
+  if self.unheld_at(id) {
+    // (a frame of the core's bus let go of at once, not left on it till a later one is taken)
+    if is_bus_mark(text) {
+      bus_release_opt(bus_take_frame(text))
+    }
+    return true
+  }
+  later && self.later_at(id, whole, text)
 }
 
 ///|
@@ -2590,6 +2642,11 @@ fn Client::unheld_at(self : Client, id : Int) -> Bool {
 /// One message from the core, as its JSON text. False when it is not JSON.
 pub fn Client::receive(self : Client, text : String) -> Bool {
   if self.later(text) {
+    return true
+  }
+  if is_bus_mark(text) {
+    guard bus_take(text) is Some(msg) else { return false }
+    self.receive_json(msg)
     return true
   }
   let msg = match parse_wire_json(text) { Some(v) => v, Option::None => return false }
@@ -2964,7 +3021,9 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
         s.value = Option::None
         s.held = Option::None
         s.told = Option::None
+        later_clear_opt(s.later)
         s.later = Option::None
+        later_clear_opt(s.drag_later)
         s.drag_later = Option::None
         s.version = 0
         s.changed()
@@ -3152,7 +3211,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         // (one shown as kept and let go of before the core's first answer holds no value of the core's: none kept)
         match said {
           codec::Json::String(v) if s.version > 0 && s.holds() =>
-          self.keep_value(s, s.later.unwrap_or(Later::{ base: s.value, raw: [], whole: false }), v)
+          self.keep_value(s, s.later.unwrap_or(Later::{ base: s.value, items: [], whole: false }), v)
           _ => ()
         }
         self.keep_settled(id)
@@ -3589,6 +3648,7 @@ pub fn Client::restarted(self : Client) -> Unit {
     s.gen_expired = true
     s.value = Option::None
     s.held = Option::None
+    later_clear_opt(s.later)
     s.later = Option::None
     self.drop_sub(s.id)
   }
@@ -3615,6 +3675,7 @@ pub fn Client::restarted(self : Client) -> Unit {
     topic_matches_scope_with(s.topic, .VaultAll, self.device_global_policy) {
       s.value = Option::None
       s.error = Option::None
+      later_clear_opt(s.later)
       s.later = Option::None
       s.told = Option::None
       s.version = 0
@@ -3658,6 +3719,7 @@ pub fn Client::forget_kept(self : Client) -> Unit {
       s.gen_expired = true
       s.value = Option::None
       s.held = Option::None
+      later_clear_opt(s.later)
       s.later = Option::None
       sealed.push(s.id)
     }
@@ -3777,7 +3839,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
   }
   let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" {
     match value.now() {
-      Some(j) => Later::{ base: Some((self.kept_sanitizer)(name, j)), raw: [], whole: false }
+      Some(j) => Later::{ base: Some((self.kept_sanitizer)(name, j)), items: [], whole: false }
       Option::None => return
     }
   } else {

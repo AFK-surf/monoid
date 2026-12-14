@@ -1,11 +1,11 @@
 # Working in `pion/client-core` (for agents)
 
-Pure-Pion client core workspace (`pion.toml`) on top of `pion/base` and official `AFK-surf/pion-packages` Git tags, built for two goals at once:
+Pure-Pion client core workspace on `pion/base` and `AFK-surf/pion-packages` tags, for two goals:
 
-1. Strongly typed, immutable internal domain structures, zero-write cold chat open, and zero-serialization `FrameOutbox[T]` ready to feed the Invar render thread directly.
+1. Strongly typed, immutable domain structures, zero-write cold chat open, and zero-serialization `FrameOutbox[T]` for the Invar render thread.
 2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing `packages/core_abi/native/core_api.h`, every app's one core header.
 
-Rules only: what each source does, and the `client/core-ts` functions it is 1:1 with, is in its head comment (`grep` the package).
+Rules only: what each source does, and the `client/core-ts` functions it is 1:1 with, is in its head comment.
 
 ## Packages
 
@@ -16,11 +16,12 @@ Rules only: what each source does, and the `client/core-ts` functions it is 1:1 
 - `views`: pure view projections, the safe-mode lock state machine and the rows each page reads.
 - `present`: what `sync` shows, made only of what it is given: no state, database, station or clock of its own. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `usage_summary` and `views`; `sync` and `parity_cli` import it, never the other way. Code that needs `ClientCore`, the database or a station stays in `sync`.
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`); the accounts kept apart and the writes shown at once: `packages/sync/AGENTS.md`.
-- `core_runtime` (standalone, outside the default workspace tests): the real `core_api.h` engine, its natives and the device's storage.
+- `core_runtime` (standalone, outside the workspace's tests): the real `core_api.h` engine, its natives and the device's storage.
 - `core_abi`: Pion-side bridge types and `packages/core_abi/native/core_pion.c`.
-- `sql_native`: an app's own SQLite (`sql`'s driver on `sqlite_ffi`), installed by each app host. Hot reads take columns where they stand (`Sql::query_each`).
+- `core_bus`: frames handed to a native app's UI as `Send` values (`core_runtime`'s `bus_out.pion`), never changed after.
+- `sql_native`: an app's own SQLite (`sql`'s driver on `sqlite_ffi`), installed by each host. Hot reads take columns where they stand (`Sql::query_each`).
 - `vault` (package `vault_core`, `packages/vault/AGENTS.md`) and `passwords` (package `passwords_core`, `packages/passwords/AGENTS.md`): the vault's and a third-party password manager's cryptography as pure steps. No IO in either; every secret and derived key in hand is wiped.
-- `parity_cli`, `live_shell_smoke`, `alloc_gate`: test drivers only (`alloc_gate` is only ever built `--profile=alloc,rc`).
+- `parity_cli`, `live_shell_smoke`, `alloc_gate`: test drivers only (`alloc_gate` only built `--profile=alloc,rc`).
 
 ## Rules
 

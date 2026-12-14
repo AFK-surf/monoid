@@ -466,8 +466,7 @@ fn ClientCore::project_refresh(self : ClientCore, ws : String, name : Option[Str
     _ => ()
   }
   for pair in changed {
-    let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(pair.0, pair.1)
   }
 }
 

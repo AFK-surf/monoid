@@ -348,8 +348,7 @@ fn ClientCore::push_subs_where(
   names : Option[Array[String]] = None,
 ) -> Unit {
   self.router.force_matching(names, pick, fn(t, ev) {
-    let (j, b) = self.encode_sub_event(t, ev)
-    self.emit_wire_out(j, bytes=b)
+    self.emit_sub_out(t, ev)
   })
 }
 
@@ -363,8 +362,7 @@ fn ClientCore::push_subs_changed_where(
   hold : Bool = false,
 ) -> Unit {
   self.router.refresh_or_force_matching(names, pick, fn(t) { t.name == "profiles" && t.param("rows").is_none() }, hold, fn(t, ev) {
-    let (j, b) = self.encode_sub_event(t, ev)
-    self.emit_wire_out(j, bytes=b)
+    self.emit_sub_out(t, ev)
   })
 }
 

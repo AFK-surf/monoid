@@ -172,8 +172,7 @@ fn ClientCore::minute_clock_remake(self : ClientCore) -> Unit {
     }
     match self.router.refresh_sub(id) {
       Some(ev) => {
-        let (json, bytes) = self.encode_sub_event(topic, ev)
-        self.emit_wire_out(json, bytes=bytes)
+        self.emit_sub_out(topic, ev)
       }
       None => ()
     }

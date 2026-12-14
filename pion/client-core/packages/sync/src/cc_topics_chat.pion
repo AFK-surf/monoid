@@ -45,8 +45,7 @@ pub fn overview_changes_chats(cols : Array[String]) -> Bool {
 /// Refresh a standalone core's active list headers after an overview commit.
 fn ClientCore::refresh_chats_after_overview(self : ClientCore, ws : String) -> Unit {
   for pair in self.refresh_chats_subs(Some(ws), [], true) {
-    let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(pair.0, pair.1)
   }
 }
 
@@ -54,8 +53,7 @@ fn ClientCore::refresh_chats_after_overview(self : ClientCore, ws : String) -> U
 fn ClientCore::refresh_chats_after_station_rows(self : ClientCore, station : String, changed : Array[(String, String)]) -> Unit {
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
   for pair in self.refresh_chats_subs(Some(ws), changed, false) {
-    let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(pair.0, pair.1)
   }
 }
 

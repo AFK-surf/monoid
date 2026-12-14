@@ -395,11 +395,7 @@ pub fn ClientCore::bind_cloud_sync_status(self : ClientCore, cs : CloudSync) -> 
 fn ClientCore::status_changed(self : ClientCore) -> Unit {
   self.device_touch("status")
   self.device_touch("connection")
-  let out = self.refresh_topic_wire("status")
-  for i in 0..<out.length() {
-    let (j, b) = out[i]
-    self.emit_wire_out(j, bytes=b)
-  }
+  self.push_topic_changes("status")
   self.pill_status_changed()
 }
 

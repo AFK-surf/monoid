@@ -132,7 +132,7 @@ test "drag defer: shown topic waits unread, a whole value voids what came before
     panic("what waits must change nothing a frame reads")
   }
   match s.drag_later {
-    Some(l) => if l.raw.length() != 2 || !l.whole { panic("a whole value must void what came before it") }
+    Some(l) => if l.items.length() != 2 || !l.whole { panic("a whole value must void what came before it") }
     Option::None => panic("nothing kept")
   }
   if !has_drag_deferred() { panic("has_drag_deferred") }

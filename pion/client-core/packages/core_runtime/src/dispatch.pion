@@ -51,12 +51,11 @@ fn emit_invalid_message(sess : RuntimeSession, raw : base_codec::Json, msg : Str
   match protocol::wire_error_id(raw) {
     Some(err_id) => {
       let ev = protocol::CoreEvent::Err(err_id, protocol::CoreError::{ code: "bad_message", message: msg })
-      let (out_j, out_b) = if base_codec::json_get(raw, "subscribe").is_some() {
-        protocol::encode_sub_event_with_auth(ev, sess.core.wire_out_gen_for_raw_subscribe(raw))
+      emit_with_gen(ev, if base_codec::json_get(raw, "subscribe").is_some() {
+        Some(sess.core.wire_out_gen_for_raw_subscribe(raw))
       } else {
-        protocol::encode_core_event(ev)
-      }
-      emit_wire(out_j, payload=out_b)
+        None
+      })
     }
     None => ()
   }
@@ -291,19 +290,15 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         sess.core.set_utc_offset(pion_core_utc_offset_min(pion_core_wall_now_ms()))
         _ => ()
       }
-      let (out_j, out_b) = match sub_topic_opt {
-        Some(topic) => sess.core.encode_sub_event(topic, ev)
+      match sub_topic_opt {
+        Some(topic) => emit_sub(sess.core, topic, ev)
         None =>
         match ev {
           protocol::CoreEvent::Unsubscribed(_, _) =>
-          protocol::encode_sub_event_with_auth(
-            ev,
-            protocol::WireOutGen::{ conn: sess.core.auth.conn_seq(), auth_gen: None, vault_gen: None },
-          )
-          _ => sess.core.encode_call_event(ev)
+          emit_with_gen(ev, Some(protocol::WireOutGen::{ conn: sess.core.auth.conn_seq(), auth_gen: None, vault_gen: None }))
+          _ => emit_with_gen(ev, sess.core.call_wire_gen_out(ev))
         }
       }
-      emit_wire(out_j, payload=out_b)
       ok
     }
     None => false

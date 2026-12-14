@@ -33,15 +33,24 @@ enum DragLater {
 fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -> DragLater {
   guard self.conn_id > 0L && !self.awaiting_auth_sync && self.voidable(id) else { return .Fallback }
   guard collections::ordered_map_get_mapkey(self.subs, id) is Some(s) else { return .Fallback }
-  match self.text_wire_check(text, s) {
-    .Stale => return .Dropped
+  // (a frame of the core's bus taken off it now and kept itself: its marker is read once; one gone is nothing)
+  let frame = bus_take_frame(text)
+  let check = match frame {
+    Some(f) => self.frame_wire_check(f, s)
+    Option::None => if is_bus_mark(text) { WireCheck::Stale } else { self.text_wire_check(text, s) }
+  }
+  match check {
+    .Stale => {
+      bus_release_opt(frame)
+      return .Dropped
+    }
     .Corrupt => return .Fallback
     .Fresh => ()
   }
   let l = match s.drag_later {
     Some(l) => l
     Option::None => {
-      let l = Later::{ base: s.value, raw: [], whole: false }
+      let l = Later::{ base: s.value, items: [], whole: false }
       s.drag_later = Some(l)
       if !self.drag_deferred_ids.contains(id) {
         self.drag_deferred_ids.push(id)
@@ -50,10 +59,10 @@ fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -
     }
   }
   if whole {
-    l.raw.clear()
+    later_items_clear(l.items)
     l.whole = true
   }
-  l.raw.push(text)
+  l.items.push(match frame { Some(f) => LaterItem::Frame(f); Option::None => LaterItem::Raw(text) })
   .Deferred
 }
 
@@ -82,8 +91,8 @@ fn Client::drag_deferred_of(self : Client, id : Int) -> Bool {
 ///|
 /// What waits, each subscription's messages in the order they came, the subscriptions in the order each first waited;
 /// none waits after.
-fn Client::take_all_drag_deferred(self : Client) -> Array[(Int, Array[String])] {
-  let out : Array[(Int, Array[String])] = []
+fn Client::take_all_drag_deferred(self : Client) -> Array[(Int, Array[LaterItem])] {
+  let out : Array[(Int, Array[LaterItem])] = []
   let ids = self.drag_deferred_ids.copy()
   self.drag_deferred_ids.clear()
   for id in ids {
@@ -97,10 +106,10 @@ fn Client::take_all_drag_deferred(self : Client) -> Array[(Int, Array[String])] 
 
 ///|
 /// The messages of subscription `id` that wait, in the order they came; none of it waits after.
-fn Client::take_sub_drag_deferred(self : Client, id : Int) -> Array[String] {
+fn Client::take_sub_drag_deferred(self : Client, id : Int) -> Array[LaterItem] {
   guard collections::ordered_map_get_mapkey(self.subs, id) is Some(s) && s.drag_later is Some(l) else { return [] }
   s.drag_later = Option::None
-  l.raw.copy()
+  l.items.copy()
 }
 
 ///|
@@ -108,7 +117,10 @@ fn Client::take_sub_drag_deferred(self : Client, id : Int) -> Array[String] {
 fn Client::clear_drag_deferred(self : Client) -> Unit {
   for id in self.drag_deferred_ids {
     match collections::ordered_map_get_mapkey(self.subs, id) {
-      Some(s) => s.drag_later = Option::None
+      Some(s) => {
+        later_clear_opt(s.drag_later)
+        s.drag_later = Option::None
+      }
       Option::None => ()
     }
   }
@@ -124,11 +136,11 @@ fn Client::drag_later_ended(self : Client, s : Sub) -> Unit {
   match s.later {
     Some(had) => {
       if l.whole {
-        had.raw.clear()
+        later_items_clear(had.items)
         had.whole = true
       }
-      for text in l.raw {
-        had.raw.push(text)
+      for item in l.items {
+        had.items.push(item)
       }
     }
     Option::None => s.later = Some(l)
@@ -150,6 +162,11 @@ fn Client::drag_live(self : Client, id : Int) -> Bool {
 /// The id a message of the core's begins with (`{"id":<digits>,` or `{"id":<digits>}`), whatever follows: the
 /// subscription an error, `waiting`, `same` or a keep's `v` is for. None: not written so.
 fn head_any_id(text : String) -> Option[Int] {
+  // (a frame of the core's bus: its marker says its id, whatever it is)
+  match bus_mark(text) {
+    Some((_, _, id, _)) => return if id < 1000000000L { Some(id.to_int()) } else { Option::None }
+    Option::None => ()
+  }
   let lead = "{\"id\":"
   guard text.starts_with(lead) else { return Option::None }
   let n = wire_byte_len(text)
@@ -312,20 +329,25 @@ fn flush_sub_drag_deferred(id : Int) -> Unit {
 ///|
 /// Messages that waited taken as they would have been as they came (receive_taken: parsed, applied, timed and
 /// counted), those of a subscription let go of since not.
-fn drag_take(all : Array[(Int, Array[String])]) -> Unit {
+fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
   if all.length() == 0 {
     return
   }
   drag_flushing.v = true
   signals::start_batch()
   for entry in all {
-    let (id, texts) = entry
-    for text in texts {
+    let (id, items) = entry
+    for k, item in items {
       if !client.drag_live(id) {
+        // (what waited for one let go of meanwhile: never read, its frames let go of on the core's thread)
+        later_items_clear(items, from=k)
         break
       }
       let t0 = if perf_counts() { ffi_now() } else { -1.0 }
-      receive_taken(text, Option::None, t0)
+      match item {
+        LaterItem::Raw(text) => receive_taken(text, Option::None, t0)
+        LaterItem::Frame(frame) => receive_frame(frame, t0)
+      }
     }
   }
   signals::end_batch()

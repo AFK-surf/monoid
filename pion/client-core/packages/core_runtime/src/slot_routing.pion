@@ -294,14 +294,12 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         SlotRoute::Wait => {
           let gen_ok = dev.core.sub_gen_ok(topic, gen)
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: if gen_ok { have } else { None }, from_id: if gen_ok { from_id } else { None }, refused: false })
-          let (j, b) = dev.core.encode_sub_event(topic, protocol::CoreEvent::Waiting(id))
-          emit_wire(j, payload=b)
+          emit_sub(dev.core, topic, protocol::CoreEvent::Waiting(id))
           let _ = drain_and_emit(dev)
         }
         SlotRoute::NoAccess => {
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: None, from_id: None, refused: true })
-          let (j, b) = dev.core.encode_sub_event(topic, refusal_event(dev, topic, id))
-          emit_wire(j, payload=b)
+          emit_sub(dev.core, topic, refusal_event(dev, topic, id))
         }
       }
     }
@@ -325,11 +323,10 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
     }
     protocol::CoreRequest::Cancel(id, _) => {
       if take_waiting_call(dev, id).is_some() {
-        let (j, b) = protocol::encode_sub_event_with_auth(
+        emit_with_gen(
           protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: "cancelled" }),
-          protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: Some(dev.core.auth.global_gen()), vault_gen: None },
+          Some(protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: Some(dev.core.auth.global_gen()), vault_gen: None }),
         )
-        emit_wire(j, payload=b)
         return
       }
       let s = match dev.slots.calls.get(id) {
@@ -420,11 +417,10 @@ fn no_access_error(dev : RuntimeSession) -> protocol::CoreError {
 }
 
 fn emit_reply_unsubscribed(dev : RuntimeSession, id : Int64) -> Unit {
-  let (j, b) = protocol::encode_sub_event_with_auth(
+  emit_with_gen(
     protocol::CoreEvent::Unsubscribed(id, None),
-    protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: None, vault_gen: None },
+    Some(protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: None, vault_gen: None }),
   )
-  emit_wire(j, payload=b)
 }
 
 fn note_held(dev : RuntimeSession, id : Int64, s : RuntimeSession, topic : protocol::Topic, keyed : Bool) -> Unit {
@@ -1046,8 +1042,7 @@ fn take_up_waiting_now(dev : RuntimeSession) -> Unit {
           release_waiting_everywhere(dev, w.id)
           if !w.refused {
             w.refused = true
-            let (j, b) = dev.core.encode_sub_event(w.topic, refusal_event(dev, w.topic, w.id))
-            emit_wire(j, payload=b)
+            emit_sub(dev.core, w.topic, refusal_event(dev, w.topic, w.id))
           }
           dev.slots.waiting.push(w)
         }

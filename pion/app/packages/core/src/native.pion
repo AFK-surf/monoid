@@ -72,6 +72,11 @@ fn ffi_stop() -> Unit {
   c_mbc_stop()
 }
 
+/// Whether the core runs in this process, its frames handed over as values on its bus (`core_bus`): every native app.
+fn bus_supported() -> Bool {
+  true
+}
+
 fn ffi_has_web_auth() -> Int {
   c_mbc_has_web_auth().to_int()
 }
