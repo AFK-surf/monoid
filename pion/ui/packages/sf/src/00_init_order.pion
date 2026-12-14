@@ -849,6 +849,11 @@ let drawer_close_share : Double = 0.32
 // origin: drawer_node.mbt:45:1:35:35
 let drawer_close_speed : Double = 0.45
 
+// Settle spring for the drawer's normalized slide progress (0 = open, 1 = off-screen): `@motion.move_damped`'s
+// stiffness and damping (visual 0.28s, bounce 0) with a settle threshold in progress units (0.001 of the travel,
+// ~0.3pt of a 310pt slide) instead of its pixel-scale 0.5, which ends the spring halfway and jumps the rest.
+let drawer_slide_spring : motion::Spec = motion::motion_spring(0.28, threshold=0.001)
+
 // origin: edge_look_node.mbt:162:1:30:30
 let edge_bend_pieces : Int = 20
 
