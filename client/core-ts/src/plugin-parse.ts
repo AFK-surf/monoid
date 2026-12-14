@@ -60,6 +60,24 @@ function utf8Bytes(s: string): number {
   return n;
 }
 
+/// The station a provider the app carries built in is asked of (`plugin.stt.device.start`), and the `scope` its keys
+/// are kept under on this device whatever the workspace (`plugin.stt.device.*Secret*`).
+export const STT_BUILTIN = "builtin";
+
+/// A device start's `config` (`cc_plugin_stt_device.pion` `stt_config_of`): none or null; else an object of at most 16
+/// keys (`[A-Za-z0-9._-]{1,64}`), each a string, a boolean or a whole number, at most 2048 bytes spelled as JSON.
+export function sttConfigOk(c: unknown): boolean {
+  if (c === undefined || c === null) return true;
+  if (typeof c !== "object" || Array.isArray(c)) return false;
+  const entries = Object.entries(c as Record<string, unknown>);
+  if (entries.length > 16) return false;
+  for (const [k, v] of entries) {
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(k)) return false;
+    if (!(typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isSafeInteger(v)))) return false;
+  }
+  return utf8Bytes(JSON.stringify(c)) <= 2048;
+}
+
 /// A speech-to-text session's id as the station spells it (host_plugins `is_stt_session`).
 const STT_SESSION = /^stt-[0-9a-f]{24}$/;
 
@@ -91,6 +109,8 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
   const workspace = text("workspace");
   if (name === "plugin.stt.device.secretStatus" || name === "plugin.stt.device.setSecret" || name === "plugin.stt.device.clearSecret") {
     if (!isPluginId(text("id"))) throw missing("id");
+    const scope = get(params, "scope");
+    if (!(scope === undefined || scope === null || scope === STT_BUILTIN)) throw missing("scope");
     const op = name.slice(18) as "secretStatus" | "setSecret" | "clearSecret";
     if (op === "secretStatus") {
       const keys = get(params, "keys");
@@ -112,7 +132,10 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
     const op = name.slice(18) as "start" | "audio" | "end";
     if (op === "start") {
       if (!isPluginId(text("id"))) throw missing("id");
-      sha("sha256");
+      // (a provider built in is the host's own module: its hash may be left out)
+      const given = get(params, "sha256");
+      if (!(station === STT_BUILTIN && (given === undefined || given === null))) sha("sha256");
+      if (!sttConfigOk(get(params, "config"))) throw missing("config");
     } else if (!STT_SESSION.test(text("sessionId"))) throw missing("sessionId");
     return { kind: "sttDevice", op, workspace, station };
   }
