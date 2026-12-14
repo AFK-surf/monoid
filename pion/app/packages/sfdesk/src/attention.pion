@@ -1008,7 +1008,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
                 .radius(.Is(999.0), loc="src/sfdesk/attention.pion@stillfail")
                 .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail")
                 .lies_along(.Is(.Middle), loc="src/sfdesk/attention.pion@stillfail")
-                .ground(.By(fn() { if sf::lit_node(x) { ui::tree_theme().color(.A(.Fg, .O10)) } else { 0L } }), loc="src/sfdesk/attention.pion@stillfail")
+                .ground(.By(fn() { if sf::lit_node(x) { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/sfdesk/attention.pion@stillfail")
                 |> ignore
                 sf::icon_node(x, icon, att_act_icon, .By(fn() { if sf::lit_node(x) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
                 x.says(.Is(Some(view::said(.Button, label=label))), loc="src/sfdesk/attention.pion@stillfail") |> ignore

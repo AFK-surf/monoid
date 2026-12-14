@@ -1664,11 +1664,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
       (drag is Some(d) && d.over.get() == Some(r.id())) ||
       (scrub is Some(s) && s.over.get() == Some(r.id())) ||
       (r.focused() && (r.focus_shown() || r.pointed())) {
-        if library_theme().dark {
-          ui::tree_theme().color(.A(.Fg, .O5))
-        } else {
-          library_theme().p.hover
-        }
+        library_theme().p.hover
       } else {
         0L
       }

@@ -944,7 +944,7 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
             .radius(.Is(row_key_side / 2.0), loc="src/sfpages/chat_row_node.pion@stillfail")
             .padding(.By(fn() { (side(), 0.0, side(), 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
             |> ignore
-            sf::hover_ground_node(c, by=k, on=undo_on, color=fn() { sf::alpha(sf::theme().p.text, 0.08) })
+            sf::hover_ground_node(c, by=k, on=undo_on, color=fn() { sf::theme().p.hover })
             sf::words_node(c, fn() { sf::t("android-chat.archived.undo") }, fn() {
               swipe_words.then(ui::text_style(color=.Data(ink(c, fn(p) { p.text }))))
             }, loc="src/sfpages/chat_row_node.pion@stillfail")
