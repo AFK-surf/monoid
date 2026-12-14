@@ -1408,6 +1408,10 @@ pub fn is_pruned_brain_rel(rel_parts : Array[String]) -> Bool {
   if rel_parts.length() == 3 && rel_parts[0] == ".system_generated" && rel_parts[1] == "logs" && rel_parts[2] == "chunks" {
     return true
   }
+  // (messages not yet delivered to the agent: each gone a moment after it is, never one to keep)
+  if rel_parts.length() == 3 && rel_parts[0] == ".system_generated" && rel_parts[1] == "messages" && rel_parts[2] == "undelivered" {
+    return true
+  }
   false
 }
 
@@ -1434,6 +1438,9 @@ pub fn Files::is_pruned_brain_path(self : Files, data : String, path : String) -
     return true
   }
   if parts.length() >= 10 && parts[7] == ".system_generated" && parts[8] == "logs" && parts[9] == "chunks" {
+    return true
+  }
+  if parts.length() >= 10 && parts[7] == ".system_generated" && parts[8] == "messages" && parts[9] == "undelivered" {
     return true
   }
   false

@@ -43,6 +43,10 @@ export const GATHER_MS = 1_000;
 export const PEER_LEVEL_MIN_MS = 15_000;
 export const S3_LEVEL_MIN_MS = 60_000;
 export const PEER_LEVEL_COALESCE_BYTES = 16 * 1024;
+/// While a head is large, a burst's next export waits this long after the last whole one: what keepers are sent at most
+/// once a `PEER_LEVEL_MIN_MS` anyway, each pass rewriting the head whole in between. Deletions, a first change after
+/// this quiet, small heads, `settle()`, a pass with `more` and the last pass at close go as before.
+export const EXPORT_BURST_MIN_MS = PEER_LEVEL_MIN_MS;
 
 /// A head is never changed once made (a pass makes a new one), so its estimate is worked out once: each keeper's check
 /// asked it again, walking every file's key.
@@ -362,6 +366,11 @@ export class Copies {
   readonly kept: FolderPlace;
   #told: Told = nothingTold();
   #gathering: (() => void) | null = null;
+  /// When `#gathering` comes (-1: none), and when the last whole pass ended (-1: none yet this run).
+  #gatherAt = -1;
+  #lastPassAt = -1;
+  /// A gathering waits for the pass under way to end (`#gather`): what is told meanwhile goes with it, a deletion at once.
+  #gatherAfterPass = false;
   #transcriptGathering: (() => void) | null = null;
   #configSeq = 0;
   readonly #manifestMemo = new Map<string, Promise<Record<string, number>>>();
@@ -638,8 +647,7 @@ export class Copies {
     const budget = 10_000;
     this.#peerUntil = this.#d.fibers.now() + budget;
     this.#again = false;
-    this.#gathering?.();
-    this.#gathering = null;
+    this.#stopGathering();
     this.#transcriptGathering?.();
     this.#transcriptGathering = null;
     this.#retrying?.();
@@ -802,13 +810,75 @@ export class Copies {
     }
   }
 
-  /// A pass a moment from now (what else changes meanwhile goes with it).
+  /// A pass a moment from now (what else changes meanwhile goes with it): `GATHER_MS`, or while a large head was just
+  /// exported, what is left of `EXPORT_BURST_MIN_MS` since (`#burstLeft`). A deletion never waits for that, and one
+  /// waiting longer than that now (a deletion told, the clock gone back) comes sooner.
   #gather(): void {
-    if (this.#gathering !== null || this.#retrying !== null || this.#closed) return;
-    this.#gathering = this.#d.fibers.after(GATHER_MS, () => { // timer: a debounce of a burst of the store's changes
+    if (this.#closed) return;
+    if (this.#gatherAfterPass) {
+      if (!this.#deletionTold()) return;
+      this.#gatherAfterPass = false;
+    }
+    const now = this.#d.fibers.now();
+    const wait = Math.max(this.#burstLeft(now), GATHER_MS);
+    if (this.#gathering !== null) {
+      // (one waiting longer than that now, a deletion told or the clock gone back, comes sooner)
+      if (this.#gatherAt <= now + wait) return;
+      this.#stopGathering();
+    }
+    if (this.#retrying !== null) return;
+    this.#gatherAt = now + wait;
+    this.#gathering = this.#d.fibers.after(wait, () => { // timer: a debounce of a burst of the store's changes
       this.#gathering = null;
+      this.#gatherAt = -1;
+      const passing = this.#passing;
+      if (passing !== null && this.#burstsHere()) {
+        // (the pass under way ends a whole one: what is left of the burst's wait is counted from then)
+        this.#gatherAfterPass = true;
+        void passing.then(() => {
+          if (!this.#gatherAfterPass) return;
+          this.#gatherAfterPass = false;
+          this.#gather();
+        });
+        return;
+      }
+      // (a pass ended while this waited: the burst waits what is left from it)
+      if (this.#burstLeft(this.#d.fibers.now()) > 0) {
+        this.#gather();
+        return;
+      }
       void this.#pass();
     });
+  }
+
+  #stopGathering(): void {
+    this.#gathering?.();
+    this.#gathering = null;
+    this.#gatherAt = -1;
+    this.#gatherAfterPass = false;
+  }
+
+  /// Whether a deletion is to be exported.
+  #deletionTold(): boolean {
+    return this.#deleting || this.#told.removedSessions.length > 0 || this.#told.removedThreads.length > 0;
+  }
+
+  /// Whether a burst of changes waits here: nothing deleted, and a head large enough that keepers are sent it at most
+  /// once a `PEER_LEVEL_MIN_MS`.
+  #burstsHere(): boolean {
+    if (this.#deletionTold()) return false;
+    const heads = this.#passed?.heads;
+    if (!heads) return false;
+    for (const head of Object.values(heads)) if (estimatedPeerHeadBytes(head) >= PEER_LEVEL_COALESCE_BYTES) return true;
+    return false;
+  }
+
+  /// What is left of `EXPORT_BURST_MIN_MS` since the last whole pass where a burst waits here, else 0 (none yet, longer
+  /// ago, or the clock went back).
+  #burstLeft(now: number): number {
+    if (this.#lastPassAt < 0 || !this.#burstsHere()) return 0;
+    const since = now - this.#lastPassAt;
+    return since >= 0 && since < EXPORT_BURST_MIN_MS ? EXPORT_BURST_MIN_MS - since : 0;
   }
 
   /// An independently debounced transcript scan (never blocks the 1s chat export pass).
@@ -850,6 +920,8 @@ export class Copies {
       this.#again = true;
       return false;
     }
+    // (this pass takes what a gathering waits for)
+    this.#stopGathering();
     const told = this.#told;
     this.#told = nothingTold();
     told.noTranscripts = !this.#wantsTranscripts();
@@ -913,6 +985,7 @@ export class Copies {
           this.#fullTranscriptsAt = this.#d.fibers.now();
         }
         if (!passed.more) {
+          this.#lastPassAt = this.#d.fibers.now();
           for (const [ws, before] of this.#removalBases) {
             const h = passed.heads[ws];
             if (h && (!before || (h.gen === before.gen && h.to > before.to))) this.#peerDeletes.set(ws, { gen: h.gen, to: h.to });
@@ -960,8 +1033,7 @@ export class Copies {
         // (what was told goes with the next one, a while from now: its thread started again where it ended)
         this.#merge(told);
         this.#again = false;
-        this.#gathering?.();
-        this.#gathering = null;
+        this.#stopGathering();
         this.#transcriptGathering?.();
         this.#transcriptGathering = null;
         if (this.#exportError === null) this.#changed(0);
@@ -998,8 +1070,7 @@ export class Copies {
 
   /// The export done now, and the places levelled: what a test waits for (it does not wait on a timer).
   async settle(): Promise<void> {
-    this.#gathering?.();
-    this.#gathering = null;
+    this.#stopGathering();
     this.#transcriptGathering?.();
     this.#transcriptGathering = null;
     if (this.#wantTranscripts) this.#transcriptsDue();

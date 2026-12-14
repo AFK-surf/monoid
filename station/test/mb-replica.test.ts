@@ -6,9 +6,10 @@
 // outcome as one taken back by reference/replica-restore.ts, from either's copy.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
+import { zstdCompressSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
@@ -1173,7 +1174,7 @@ function agyConversation(s: Store, data: string, key: string, id: string, at = 1
   return paths;
 }
 
-function put(path: string, body: string, at: number) {
+function put(path: string, body: string | Uint8Array, at: number) {
   writeFileSync(path, body);
   utimesSync(path, at, at);
 }
@@ -1243,6 +1244,150 @@ test("a .db-wal SQLite checkpointed beside its database folds nothing whole; one
     p = await both.drain(toldWhole());
     assert.equal(rows()[f.pbtxt], undefined);
     assert.notEqual(p.heads[HOME].batches[0], after, "the annotation deleted folded whole at once");
+  } finally {
+    await both.close();
+    s.close();
+  }
+});
+
+/// The copy `both`'s TypeScript export made of `ws` put back into a new station as a restore puts it (its files and
+/// transcript chunks from where the export took them); that station's data directory.
+function restoredFrom(both: Both, ws: string, gen: string): string {
+  const dir = genDir(ownDir(both.replica("ts")), ws, gen);
+  const head = JSON.parse(readFileSync(join(dir, "head.json"), "utf8")) as Head;
+  const to = dataDir("w25-restore");
+  Store.open(join(to, "stillfail.db"), join(to, "archive")).close();
+  const copy = join(to, "restore", "copy");
+  mkdirSync(join(copy, "files"), { recursive: true });
+  cpSync(dir, join(copy, head.gen), { recursive: true });
+  for (const h of [...Object.keys(head.files), ...Object.keys(head.transcriptFiles ?? {})]) copyFileSync(both.ts.sourceOf(h)!, join(copy, "files", h));
+  writeFileSync(join(to, "restore", "ready.json"), JSON.stringify({ origin: ORIGIN, workspace: ws, gen: head.gen, name: "laptop", from: "x" }));
+  assert.ok(takeBack(to, join(to, "stillfail.db"), NOW + 1_000), "restored");
+  return to;
+}
+
+test("a transcript packed or unpacked where it lies folds nothing whole; its twin gone or not a file folds at once (W25)", { skip }, async () => {
+  const made = station();
+  const s = made.store;
+  const a = s.sessionThreads("chat:a")[0]!.thread.id;
+  const add = s.db.prepare("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, attachments, at) VALUES (?, ?, ?, 'message', 'person', 'lin@example.com', ?, '[]', ?)");
+  const top = Number((s.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(a) as { n: number }).n);
+  s.db.exec("BEGIN");
+  for (let i = 1; i <= 2_400; i++) add.run(a, top + i, `many.${i}`, `entry ${i} ${"x".repeat(40)}`, i);
+  s.db.exec("COMMIT");
+  const f = agyConversation(s, made.data, "chat:a", "cid-w25");
+  const brain = dirname(f.note);
+  const plain = join(brain, ".system_generated", "logs", "transcript.jsonl");
+  const packed = plain + ".zst";
+  const delivered = join(brain, ".system_generated", "messages", "m1.json");
+  const undelivered = join(brain, ".system_generated", "messages", "undelivered", "0f1e2d3c");
+  for (const p of [plain, delivered, undelivered]) {
+    mkdirSync(dirname(p), { recursive: true });
+    put(p, `${p.slice(brain.length)} ${"t".repeat(200)}`, 1_700_000_000);
+  }
+  const both = new Both(made, { batchBytes: 16_384 });
+  await both.start();
+  try {
+    const first = await both.drain();
+    const firstBatch = (first.heads[HOME].batches as string[])[0]!;
+    assert.ok((first.heads[HOME].batches as string[]).length > 4, "a history of batches");
+    const rows = () => {
+      const ts = trRows(both.replica("ts"));
+      assert.deepEqual(trRows(both.replica("mb")), ts, "transcript_files");
+      return ts;
+    };
+    assert.ok(rows()[plain] && rows()[delivered], "the transcript and a delivered message exported");
+    assert.equal(rows()[undelivered], undefined, "a message not yet delivered is never exported");
+    const copy = (p: Json) => [...readCopy(genDir(ownDir(both.replica("ts")), HOME, p.heads[HOME].gen)).folded.records()].join("\n");
+    const plainBody = readFileSync(plain);
+    const packedBody = zstdCompressSync(plainBody);
+    const at = (dir: string, p: string) => join(dir, relative(made.data, p));
+
+    // Cold storage packs it where it lies: the sessions told looked at alone, then a whole sweep.
+    put(packed, packedBody, 1_700_000_100);
+    rmSync(plain);
+    let p = await both.drain(toldWhole());
+    assert.equal(rows()[plain], undefined, "packed: the plain one's row gone");
+    assert.equal(rows()[packed]!.size, packedBody.length, "packed: the packed one exported");
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "packed: the history kept (no fold whole)");
+    assert.ok(copy(p).includes("transcript.jsonl.zst\"") && !copy(p).includes("transcript.jsonl\""), "restored: the packed one alone");
+    let back = restoredFrom(both, HOME, p.heads[HOME].gen);
+    assert.deepEqual(readFileSync(at(back, packed)), packedBody, "restored: the packed one byte for byte");
+    assert.ok(!existsSync(at(back, plain)), "restored: no plain one");
+
+    // Unpacked again where it lies.
+    writeFileSync(plain, plainBody);
+    utimesSync(plain, 1_700_000_200, 1_700_000_200);
+    rmSync(packed);
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[packed], undefined, "unpacked: the packed one's row gone");
+    assert.equal(rows()[plain]!.size, plainBody.length);
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "unpacked: the history kept (no fold whole)");
+    assert.ok(copy(p).includes("transcript.jsonl\"") && !copy(p).includes("transcript.jsonl.zst\""), "restored: the plain one alone");
+    back = restoredFrom(both, HOME, p.heads[HOME].gen);
+    assert.deepEqual(readFileSync(at(back, plain)), plainBody, "restored: the plain one byte for byte");
+    assert.ok(!existsSync(at(back, packed)), "restored: no packed one");
+
+    // Its twin there but unreadable (packed short): deleted, folded whole at once.
+    put(packed, "unreadable", 1_700_000_250);
+    chmodSync(packed, 0o000);
+    rmSync(plain);
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[plain], undefined);
+    assert.equal(rows()[packed], undefined, "the unreadable twin not exported");
+    assert.notEqual(p.heads[HOME].batches[0], firstBatch, "a twin not packed: folded whole at once");
+    chmodSync(packed, 0o644);
+    rmSync(packed);
+    put(plain, "plain again", 1_700_000_260);
+    p = await both.drain(toldWhole());
+    let after = p.heads[HOME].batches[0];
+
+    // Its twin a directory, not a file: deleted, folded whole at once.
+    mkdirSync(packed);
+    rmSync(plain);
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[plain], undefined);
+    assert.notEqual(p.heads[HOME].batches[0], after, "a twin not a file: folded whole at once");
+    after = p.heads[HOME].batches[0];
+    rmSync(packed, { recursive: true });
+
+    // Both gone: deleted, folded whole at once.
+    put(plain, "plain once more", 1_700_000_300);
+    p = await both.drain(toldWhole());
+    assert.equal(p.heads[HOME].batches[0], after, "a new file folds nothing whole");
+    rmSync(plain);
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[plain], undefined);
+    assert.notEqual(p.heads[HOME].batches[0], after, "both gone: folded whole at once");
+    after = p.heads[HOME].batches[0];
+
+    // Packed where it lies as the transcripts are no longer wanted: every row let go of, folded whole.
+    put(plain, "plain for the last time", 1_700_000_400);
+    p = await both.drain(toldWhole());
+    after = p.heads[HOME].batches[0];
+    put(packed, "packed for the last time", 1_700_000_410);
+    rmSync(plain);
+    p = await both.drain({ ...nothingTold(), transcripts: true, noTranscripts: true });
+    assert.equal(rows()[plain], undefined);
+    assert.equal(rows()[packed], undefined, "none packed");
+    assert.notEqual(p.heads[HOME].batches[0], after, "no transcripts: folded whole");
+    assert.ok(!copy(p).includes("transcript.jsonl"), "restored: neither");
+    rmSync(packed);
+    p = await both.drain({ ...toldWhole(), noTranscripts: false });
+    assert.ok(rows()[delivered], "wanted again: packed again");
+
+    // A row of an undelivered message an export from before kept: let go of by the next whole sweep.
+    await both.close();
+    for (const which of ["ts", "mb"] as const) {
+      const d = new DatabaseSync(join(both.replica(which), "export.db"));
+      d.prepare("INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, NULL, 1, 1, 420, '[]')").run(HOME, undelivered);
+      d.close();
+    }
+    await both.reopen();
+    p = await both.drain(toldWhole());
+    assert.equal(rows()[undelivered], undefined, "an undelivered message's old row let go of");
+    assert.ok(rows()[delivered], "a delivered message kept");
+    assert.ok(!copy(p).includes("0f1e2d3c"), "restored: no undelivered message");
   } finally {
     await both.close();
     s.close();

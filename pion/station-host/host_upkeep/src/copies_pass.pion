@@ -5,8 +5,39 @@ import "host_runtime"
 // What the store said changed, given to the export as a pass (copies.ts `tell`, `#pass`): gathered a second, the
 // transcripts thirty, what was told going with the next pass a while after one failed.
 
+// A pass a moment from now (copies.ts `#gather`): GATHER_MS, or while a large head was just exported, what is left of
+// EXPORT_BURST_MIN_MS since (`burst_left`). One waiting longer than that now (a deletion told, the clock gone back)
+// comes sooner.
 fn Copies::gather(self : Copies, now : Int64) -> Unit {
-  if self.gather_at < 0L && self.retry_at < 0L { self.gather_at = now + GATHER_MS }
+  if self.retry_at >= 0L { return }
+  let left = self.burst_left(now)
+  let want = now + (if left > GATHER_MS { left } else { GATHER_MS })
+  if self.gather_at >= 0L {
+    if self.gather_at > want { self.gather_at = want }
+    return
+  }
+  self.gather_at = want
+}
+
+// Whether a burst of changes waits here (copies.ts `#burstsHere`): nothing deleted, and a head large enough that keepers
+// are sent it at most once a PEER_LEVEL_MIN_MS.
+fn Copies::has_large_head(self : Copies) -> Bool {
+  if self.removals_pending() { return false }
+  for ws in self.workspaces {
+    match self.heads.get(ws) {
+      Some(h) => if estimated_peer_head_bytes(h) >= PEER_LEVEL_COALESCE_BYTES { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+// What is left of EXPORT_BURST_MIN_MS since the last whole pass where a burst waits here, else 0 (none yet, longer ago,
+// or the clock went back: copies.ts `#burstLeft`).
+fn Copies::burst_left(self : Copies, now : Int64) -> Int64 {
+  if self.last_pass_at < 0L || !self.has_large_head() { return 0L }
+  let since = now - self.last_pass_at
+  if since >= 0L && since < EXPORT_BURST_MIN_MS { EXPORT_BURST_MIN_MS - since } else { 0L }
 }
 
 fn Copies::gather_transcripts(self : Copies, now : Int64) -> Unit {
@@ -237,7 +268,10 @@ fn Copies::pass_export_step(
         } }
         _ => ()
       }
-      if !more { self.removal_bases.clear() }
+      if !more {
+        self.removal_bases.clear()
+        self.last_pass_at = now_ms()
+      }
       self.removal_more = removing && more
       if more { self.gather_at = now_ms() }
       Some(CopyExportPass::{ heads: heads, workspaces: wss, more: more, removing: removing })
