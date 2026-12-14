@@ -3115,3 +3115,15 @@ pub fn comma_card_style(s : ui::Style) -> ui::Style {
     s
   }
 }
+
+///|
+/// The lines between a settings card's rows (`card`, what holds them) in Comma's look, as Comma's settings rows have
+/// them (border-b 0.5, none under the last): one between each two its layout lays out next to each other, none over
+/// the first nor under the last, none for a row not shown (View::between: what a show hides is not laid out); rule_w
+/// thick, in rule_color. None in still.fail's own look.
+pub fn settings_rows_rule_node(card : view::View) -> Unit {
+  if !comma_look_set.untracked() {
+    return
+  }
+  card.between(.By(fn() { if comma_look() { Some(view::between_line(rule_color(), width=rule_w)) } else { Option::None } }), loc="src/controls/tokens.pion@ui") |> ignore
+}

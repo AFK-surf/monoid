@@ -3887,12 +3887,13 @@ let h_output : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, w=ui::Le
 
 // origin: history_steps_node.mbt:5022:1:26:26
 fn h_card() -> ui::Style {
-  css_kept("w=Full py=S2 px=S3 radius=Xl border=B1 border_color=Line bg=Card")
+  // (in Comma's look a card in the conversation as Comma's: raised, a half-point line, rounded-2xl)
+  sf::comma_card_style(css_kept("w=Full py=S2 px=S3 radius=Xl border=B1 border_color=Line bg=Card"))
 }
 
 // origin: history_steps_node.mbt:5026:1:33:33
 fn h_card_failed() -> ui::Style {
-  style_kept("h_card_failed", fn() { h_card().then(ui::css("border_color=Danger")) })
+  h_card().then(css_kept("border_color=Danger"))
 }
 
 // origin: history_steps_node.mbt:5030:1:31:31
