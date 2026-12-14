@@ -767,7 +767,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   const archiveAt = sessions.search(/\n\s+ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)\n/);
   const exportedAt = sessions.search(/export STILLFAIL_RUNNER STILLFAIL_CLI ARCHIVE_RS\n/);
   assert.ok(archiveAt >= 0 && exportedAt > archiveAt, "station-host-sessions exports ARCHIVE_RS from native.ts");
-  for (const lane of [/shards_lane & p_shards=\$!/, /suites_lane & p_up=\$!/]) {
+  for (const lane of [/shards_lane 9>&- & p_shards=\$!/, /suites_lane 9>&- & p_up=\$!/]) {
     assert.ok(sessions.search(lane) > exportedAt, `${lane} starts after the natives' variables are exported`);
   }
   // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.

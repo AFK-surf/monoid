@@ -519,21 +519,34 @@ jobs:
               kill "$p" 2>/dev/null || true
             done
           }
-          trap 'kill_tree ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}' EXIT
+          lane_ev=""
+          trap 'kill_tree ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          # Each lane run_lanes counts says it ended, with its status, on one FIFO the step holds open for reading and
+          # writing (fd 9), so a line written before anyone reads stays in it and a read never sees an end of file.
+          lane_ev="$RUNNER_TEMP/sessions-lanes-$$.fifo"
+          rm -f "$lane_ev"
+          mkfifo "$lane_ev"
+          exec 9<>"$lane_ev"
           # (PION_TOKEN goes with it: a cli not prebuilt for this tree is built here from Pion, whose pins it fetches.
           # That build is a pionc one: run_lanes counts p_other among the two it lets run at once.)
           (
-            set -euo pipefail
-            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner cli > "$RUNNER_TEMP/acq-other.log" 2>&1
-            mkdir -p "$RUNNER_TEMP/natives-other"
-            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
-              node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 archive-rs:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
+            set +e
+            (
+              set -euo pipefail
+              export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
+              bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner cli > "$RUNNER_TEMP/acq-other.log" 2>&1
+              mkdir -p "$RUNNER_TEMP/natives-other"
+              STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
+                node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 archive-rs:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
+            ) 9>&-
+            st=$?
+            printf 'other %d\n' "$st" >&9
+            exit "$st"
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path 9>&-)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           p_shell=""
@@ -658,52 +671,57 @@ jobs:
           }
           # >>> run_lanes (test/native-missing-plan.test.ts runs it on stub lanes)
           # At most two pionc compiles at once on the runner's 4 cores: p_other (a cli built here), hub_rig's and the
-          # host_upkeep contract's builds, the mesh lane and the contracts lane each hold a slot until they end, taken in
-          # that order as slots free; hub_rig's shards and the two Node suites (no compile) start once their build and the
-          # natives are there. A build that fails starts nothing of its own; a failed natives' download ends the step.
+          # host_upkeep contract's builds, the mesh lane and the contracts lane each hold a slot until they say on fd 9
+          # that they ended, taken in that order as slots free; hub_rig's shards and the two Node suites (no compile)
+          # start once their build and the natives are there. A build that fails starts nothing of its own; a failed
+          # natives' download ends the step. (No `wait -n`: bash 5.2.21's, given PIDs, lost a job that ended while
+          # another not given ended too.)
+          launch_slot() {
+            (
+              set +e
+              ( set -euo pipefail; "$2" ) 9>&-
+              s=$?
+              printf '%s %d\n' "$1" "$s" >&9
+              exit "$s"
+            ) &
+          }
           run_lanes() {
-            local ended st pid
-            local -a rest
-            rc=0 hr=building up="" mesh="" contracts="" natives="" shards_on="" suites_on=""
-            slots=()
-            if [ -n "$p_other" ]; then slots+=("$p_other"); fi
-            build_hub_rig & p_bhr=$!
-            slots+=("$p_bhr")
-            while [ "${#slots[@]}" -gt 0 ]; do
-              ended="" st=0
-              wait -n -p ended "${slots[@]}" || st=$?
-              [ -n "$ended" ] || { echo "run_lanes: wait -n named no job (status $st)"; exit 1; }
-              rest=()
-              for pid in "${slots[@]}"; do [ "$pid" = "$ended" ] || rest+=("$pid"); done
-              slots=(${rest[@]+"${rest[@]}"})
-              case "$ended" in
-                "$p_other")
-                  p_other=""
+            local name st
+            rc=0 hr=building up="" mesh="" contracts="" natives="" shards_on="" suites_on="" slots=0
+            if [ -n "$p_other" ]; then slots=$((slots + 1)); fi
+            launch_slot bhr build_hub_rig; p_bhr=$!; slots=$((slots + 1))
+            while [ "$slots" -gt 0 ]; do
+              name="" st=""
+              read -r name st <&9 || { echo "run_lanes: the lanes' FIFO closed with $slots running"; exit 1; }
+              slots=$((slots - 1))
+              case "$name" in
+                other)
+                  wait "$p_other" 2>/dev/null || true; p_other=""
                   [ "$st" -eq 0 ] || { cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
                   natives_ready
                   natives=ready
                   ;;
-                "$p_bhr") p_bhr=""; if [ "$st" -eq 0 ]; then hr=built; else hr=failed; rc=1; fi ;;
-                "$p_bup") p_bup=""; if [ "$st" -eq 0 ]; then up=built; else up=failed; rc=1; fi ;;
-                "$p_mesh") p_mesh=""; [ "$st" -eq 0 ] || rc=1 ;;
-                "$p_contracts") p_contracts=""; [ "$st" -eq 0 ] || rc=1 ;;
-                *) echo "run_lanes: unexpected job $ended ended (status $st)"; exit 1 ;;
+                bhr) wait "$p_bhr" 2>/dev/null || true; p_bhr=""; if [ "$st" -eq 0 ]; then hr=built; else hr=failed; rc=1; fi ;;
+                bup) wait "$p_bup" 2>/dev/null || true; p_bup=""; if [ "$st" -eq 0 ]; then up=built; else up=failed; rc=1; fi ;;
+                mesh) wait "$p_mesh" 2>/dev/null || true; p_mesh=""; [ "$st" -eq 0 ] || rc=1 ;;
+                contracts) wait "$p_contracts" 2>/dev/null || true; p_contracts=""; [ "$st" -eq 0 ] || rc=1 ;;
+                *) echo "run_lanes: unexpected lane '$name' ended (status $st)"; exit 1 ;;
               esac
-              if [ "${#slots[@]}" -lt 2 ] && [ -z "$up" ]; then
-                up=building; build_upkeep & p_bup=$!; slots+=("$p_bup")
+              if [ "$slots" -lt 2 ] && [ -z "$up" ]; then
+                up=building; launch_slot bup build_upkeep; p_bup=$!; slots=$((slots + 1))
               fi
               # (the mesh lane once hub_rig no longer builds, built or not: it needs nothing of hub_rig's)
-              if [ "${#slots[@]}" -lt 2 ] && [ -z "$mesh" ] && [ "$hr" != building ]; then
-                mesh=on; mesh_lane & p_mesh=$!; slots+=("$p_mesh")
+              if [ "$slots" -lt 2 ] && [ -z "$mesh" ] && [ "$hr" != building ]; then
+                mesh=on; launch_slot mesh mesh_lane; p_mesh=$!; slots=$((slots + 1))
               fi
-              if [ "${#slots[@]}" -lt 2 ] && [ -z "$contracts" ] && [ "$up" = built ]; then
-                contracts=on; contracts_lane & p_contracts=$!; slots+=("$p_contracts")
+              if [ "$slots" -lt 2 ] && [ -z "$contracts" ] && [ "$up" = built ]; then
+                contracts=on; launch_slot contracts contracts_lane; p_contracts=$!; slots=$((slots + 1))
               fi
               if [ "$natives" = ready ] && [ "$hr" = built ] && [ -z "$shards_on" ]; then
-                shards_on=1; shards_lane & p_shards=$!
+                shards_on=1; shards_lane 9>&- & p_shards=$!
               fi
               if [ "$natives" = ready ] && [ "$up" = built ] && [ -z "$suites_on" ]; then
-                suites_on=1; suites_lane & p_up=$!
+                suites_on=1; suites_lane 9>&- & p_up=$!
               fi
             done
             if [ -n "$p_shards" ]; then wait "$p_shards" || rc=1; p_shards=""; fi
@@ -711,6 +729,8 @@ jobs:
           }
           # <<< run_lanes
           run_lanes
+          exec 9>&-
+          rm -f "$lane_ev"
           rm -f "$hub_rig_bin" "$upkeep_bin"
           at "hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks and host_mesh unit tests ended"
           exit "$rc"

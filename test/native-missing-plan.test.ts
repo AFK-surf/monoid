@@ -1390,7 +1390,7 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     assert.ok(start >= 0, `missing ${job} job`);
     const rest = mainPion.slice(start + job.length + 5);
     const body = rest.slice(0, /\n  [a-z0-9_-]+:\n/.exec(rest)?.index ?? rest.length);
-    const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\) & p_other=\$!/.exec(body);
+    const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
     assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
     assert.deepEqual(other[3]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
     // (the natives' subshell alone gets PION_TOKEN, and only where it may build the cli from Pion)
@@ -1427,18 +1427,22 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     }
     // Every reader of the natives waits for the subshell first.
     if (job === "station-host-sessions") {
-      assert.match(body, /"\$p_other"\)\n\s+p_other=""\n\s+\[ "\$st" -eq 0 \] \|\| \{[^\n]+exit 1; \}\n\s+natives_ready\n\s+natives=ready\n/, `${job}: run_lanes takes the natives as p_other ends`);
+      // (no `wait -n`: each lane says it ended on fd 9, the step's FIFO, which run_lanes reads)
+      assert.doesNotMatch(body, /^[^#\n]*\bwait -n/m, `${job}: no wait -n`);
+      assert.match(body, /\n\s+exec 9<>"\$lane_ev"\n[\s\S]*\) & p_other=\$!/, `${job}: fd 9 is open before p_other starts`);
+      assert.match(body, /\n\s+other\)\n\s+wait "\$p_other" 2>\/dev\/null \|\| true; p_other=""\n\s+\[ "\$st" -eq 0 \] \|\| \{[^\n]+exit 1; \}\n\s+natives_ready\n\s+natives=ready\n/, `${job}: run_lanes takes the natives as p_other ends`);
       for (const lane of ["shards_lane", "suites_lane"]) {
-        assert.match(body, new RegExp(`if \\[ "\\$natives" = ready \\] && [^\\n]+; then\\n\\s+[a-z_]+=1; ${lane} & `), `${job}: ${lane} waits for the natives`);
+        assert.match(body, new RegExp(`if \\[ "\\$natives" = ready \\] && [^\\n]+; then\\n\\s+[a-z_]+=1; ${lane} 9>&- & `), `${job}: ${lane} waits for the natives`);
       }
       // At most two compiles at once: p_other and hub_rig's build start it, and each later one takes a free slot.
-      assert.match(body, /if \[ -n "\$p_other" \]; then slots\+=\("\$p_other"\); fi\n\s+build_hub_rig & p_bhr=\$!\n\s+slots\+=\("\$p_bhr"\)\n/);
-      for (const lane of ["build_upkeep & p_bup", "mesh_lane & p_mesh", "contracts_lane & p_contracts"]) {
+      assert.match(body, /if \[ -n "\$p_other" \]; then slots=\$\(\(slots \+ 1\)\); fi\n\s+launch_slot bhr build_hub_rig; p_bhr=\$!; slots=\$\(\(slots \+ 1\)\)\n/);
+      for (const lane of ["launch_slot bup build_upkeep", "launch_slot mesh mesh_lane", "launch_slot contracts contracts_lane"]) {
         const at = body.indexOf(lane);
         assert.ok(at > 0, `${job}: ${lane}`);
         const head = body.slice(body.lastIndexOf("if ", at), at);
-        assert.match(head, /^if \[ "\$\{#slots\[@\]\}" -lt 2 \] && /, `${job}: ${lane} only into a free slot`);
+        assert.match(head, /^if \[ "\$slots" -lt 2 \] && /, `${job}: ${lane} only into a free slot`);
         assert.equal(body.split(lane).length, 2, `${job}: ${lane} starts in one place`);
+        assert.match(body.slice(at), /^launch_slot [a-z]+ [a-z_]+; p_[a-z]+=\$!; slots=\$\(\(slots \+ 1\)\)\n/, `${job}: ${lane} counts its slot`);
       }
     } else {
       assert.match(body, /\n\s+wait "\$p_other" \|\| \{ p_other=""; cat "\$RUNNER_TEMP\/acq-other\.log" "\$RUNNER_TEMP\/natives-other\.log" 2>\/dev\/null; exit 1; \}\n\s+p_other=""\n\s+at "natives ready"\n/, `${job}: waits for p_other before the natives are read`);
@@ -1459,13 +1463,9 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
 // station-host-sessions' run_lanes, as the workflow has it, over stub lanes each held until the test lets it end: the
 // three ways its natives and its two builds can end, and each of them failing. Nothing waits on a clock: a stub says it
 // started on a FIFO and ends when released on its own; the natives and the builds are released in the order a case
-// names, everything else as soon as it starts.
-test("pion-station-main station-host-sessions run_lanes holds two compiles at most and starts nothing a failure stopped", { skip: process.platform === "win32" }, (t) => {
-  const version = spawnSync("bash", ["-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: "utf8" }).stdout.trim().split(" ").map(Number);
-  if (!(version[0]! > 5 || (version[0] === 5 && version[1]! >= 1))) {
-    t.skip(`bash ${version.join(".")} has no wait -n -p (5.1)`);
-    return;
-  }
+// names, each only once some lane started after the one released before it (run_lanes took that end in), everything
+// else as soon as it starts.
+test("pion-station-main station-host-sessions run_lanes holds two compiles at most and starts nothing a failure stopped", { skip: process.platform === "win32" }, () => {
   const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
   const start = mainPion.indexOf("\n  station-host-sessions:\n");
   const body = mainPion.slice(start, mainPion.indexOf("\n  station-host-portable:\n", start));
@@ -1473,21 +1473,27 @@ test("pion-station-main station-host-sessions run_lanes holds two compiles at mo
   assert.ok(lanes, "station-host-sessions defines run_lanes between its marks and runs it");
   const fn = lanes[1]!.replace(/^ {10}/gm, "");
   const SLOTS = new Set(["other", "bhr", "bup", "mesh", "contracts"]);
-  const run = (order: string[], fail: string[]) => {
+  // order: the natives and builds released in that order; fail: lanes ending 1 (a function's return); exit: lanes
+  // whose function calls exit 1; early: the natives' subshell ended (and said so on fd 9) before run_lanes began.
+  type Case = { order: string[]; fail?: string[]; exit?: string[]; early?: boolean };
+  const run = ({ order, fail = [], exit = [], early = false }: Case) => {
     const dir = mkdtempSync(join(tmpdir(), "run-lanes-"));
     try {
+      const end = (n: string) => (exit.includes(n) ? "; exit 1" : "");
       const rc = (n: string) => (fail.includes(n) ? 1 : 0);
       const script = `set -euo pipefail
 D=${JSON.stringify(dir)}
 LOG="$D/log"
 RUNNER_TEMP="$D"
-mkfifo "$D/ev"
+mkfifo "$D/ev" "$D/lanes"
 for n in other bhr bup mesh contracts shards suites; do mkfifo "$D/rel-$n"; done
+exec 9<>"$D/lanes"
 controller() {
-  local order=(${order.join(" ")}) pending=() rest=() n p progressed
+  local order=(${order.join(" ")}) pending=() rest=() n p progressed armed=1
   exec 3<>"$D/ev"
   while read -r n <&3; do
     pending+=("$n")
+    armed=1
     progressed=1
     while [ "$progressed" = 1 ]; do
       progressed=0
@@ -1495,8 +1501,8 @@ controller() {
       for p in \${pending[@]+"\${pending[@]}"}; do
         case " other bhr bup " in
           *" $p "*)
-            if [ "\${#order[@]}" -gt 0 ] && [ "\${order[0]}" = "$p" ]; then
-              echo go > "$D/rel-$p"; order=("\${order[@]:1}"); progressed=1
+            if [ "$armed" = 1 ] && [ "\${#order[@]}" -gt 0 ] && [ "\${order[0]}" = "$p" ]; then
+              echo go > "$D/rel-$p"; order=("\${order[@]:1}"); progressed=1; armed=0
             else
               rest+=("$p")
             fi ;;
@@ -1507,60 +1513,77 @@ controller() {
     done
   done
 }
-controller & ctl=$!
+controller 9>&- & ctl=$!
 p_shell="" p_other="" p_bhr="" p_bup="" p_mesh="" p_shards="" p_contracts="" p_up=""
 trap 'kill $ctl \${p_other:-} \${p_bhr:-} \${p_bup:-} \${p_mesh:-} \${p_shards:-} \${p_contracts:-} \${p_up:-} 2>/dev/null || true' EXIT
 at() { :; }
 stub() { echo "start $1" >> "$LOG"; echo "$1" > "$D/ev"; read -r _ < "$D/rel-$1"; echo "end $1" >> "$LOG"; return "$2"; }
-build_hub_rig() { stub bhr ${rc("bhr")}; }
-build_upkeep() { stub bup ${rc("bup")}; }
+build_hub_rig() { stub bhr ${rc("bhr")}${end("bhr")}; }
+build_upkeep() { stub bup ${rc("bup")}${end("bup")}; }
 mesh_lane() { stub mesh 0; }
 contracts_lane() { stub contracts 0; }
 shards_lane() { stub shards 0; }
 suites_lane() { stub suites 0; }
 natives_ready() { echo natives >> "$LOG"; }
-( stub other ${rc("other")} ) & p_other=$!
-${fn}run_lanes
+${early ? `( set +e; ( exit ${rc("other")} ) 9>&-; st=$?; echo "start other" >> "$LOG"; echo "end other" >> "$LOG"; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!
+wait "$p_other" || true` : `( set +e; ( stub other ${rc("other")} ) 9>&-; st=$?; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!`}
+${fn}eval "orig_$(declare -f launch_slot)"
+launch_slot() { echo "launch $1 $slots" >> "$LOG"; orig_launch_slot "$@"; }
+run_lanes
 echo "rc $rc" >> "$LOG"
 `;
       const r = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "ignore", "pipe"] });
-      const events = readFileSync(join(dir, "log"), "utf8").trim().split("\n");
-      return { status: r.status, events };
+      let events: string[] = [];
+      try {
+        events = readFileSync(join(dir, "log"), "utf8").trim().split("\n");
+      } catch {}
+      return { status: r.status, events, stderr: r.stderr ?? "" };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  const cases: [string[], string[], (seen: Set<string>, status: number | null, said: string) => void][] = [
-    [["other", "bhr", "bup"], [], (seen, status, said) => { assert.equal(status, 0); assert.equal(said, "rc 0"); }],
-    [["bhr", "other", "bup"], [], (seen, status, said) => { assert.equal(status, 0); assert.equal(said, "rc 0"); }],
-    [["bhr", "bup", "other"], [], (seen, status, said) => { assert.equal(status, 0); assert.equal(said, "rc 0"); }],
-    [["other", "bhr", "bup"], ["bhr"], (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start shards") && seen.has("start mesh") && seen.has("start suites")); }],
-    [["other", "bhr", "bup"], ["bup"], (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
-    [["other", "bhr", "bup"], ["other"], (seen, status) => { assert.notEqual(status, 0); assert.ok(!seen.has("start shards") && !seen.has("start suites")); }],
+  const ok = (seen: Set<string>, status: number | null, said: string) => { assert.equal(status, 0); assert.equal(said, "rc 0"); };
+  const cases: [Case, (seen: Set<string>, status: number | null, said: string) => void][] = [
+    [{ order: ["other", "bhr", "bup"] }, ok],
+    [{ order: ["bhr", "other", "bup"] }, ok],
+    [{ order: ["bhr", "bup", "other"] }, ok],
+    [{ order: ["other", "bup", "bhr"] }, ok],
+    [{ order: ["bhr", "bup"], early: true }, ok],
+    [{ order: ["other", "bhr", "bup"], fail: ["bhr"] }, (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start shards") && seen.has("start mesh") && seen.has("start suites")); }],
+    [{ order: ["other", "bhr", "bup"], fail: ["bup"] }, (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
+    [{ order: ["other", "bhr", "bup"], exit: ["bup"] }, (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
+    [{ order: ["other", "bhr", "bup"], fail: ["other"] }, (seen, status) => { assert.equal(status, 1); assert.ok(!seen.has("start shards") && !seen.has("start suites")); }],
   ];
-  for (const [order, fail, check] of cases) {
-    const name = `${order.join("->")}${fail.length ? `, ${fail.join(" ")} failing` : ""}`;
-    const { status, events } = run(order, fail);
+  for (const [c, check] of cases) {
+    const name = `${c.early ? "natives first, " : ""}${c.order.join("->")}${c.fail?.length ? `, ${c.fail.join(" ")} failing` : ""}${c.exit?.length ? `, ${c.exit.join(" ")} exiting 1` : ""}`;
+    const { status, events, stderr } = run(c);
+    const said = `${name} (status ${status}; ${events.join(", ")}; stderr: ${stderr.trim()})`;
     const live = new Set<string>();
     const seen = new Set<string>();
     let peak = 0;
     for (const e of events) {
-      const [what, lane] = e.split(" ");
+      const [what, lane, slots] = e.split(" ");
+      // (what run_lanes counted running as it took a slot: one free, whatever ended unread)
+      if (what === "launch") assert.ok(Number(slots) <= 1, `${lane} launched with ${slots} slots taken: ${said}`);
       if (what === "start") {
         if (SLOTS.has(lane!)) live.add(lane!);
         peak = Math.max(peak, live.size);
         const needs: Record<string, string[]> = { mesh: ["end bhr"], contracts: ["end bup"], shards: ["natives", "end bhr"], suites: ["natives", "end bup"] };
-        for (const need of needs[lane!] ?? []) assert.ok(seen.has(need), `${name}: ${lane} started before ${need} (${events.join(", ")})`);
+        for (const need of needs[lane!] ?? []) assert.ok(seen.has(need), `${lane} started before ${need}: ${said}`);
       } else if (what === "end") {
         live.delete(lane!);
       }
       seen.add(e);
     }
-    assert.ok(peak <= 2, `${name}: ${peak} compiles at once (${events.join(", ")})`);
-    if (fail.length === 0) {
-      for (const lane of ["mesh", "contracts", "shards", "suites"]) assert.ok(seen.has(`end ${lane}`), `${name}: ${lane} ran (${events.join(", ")})`);
+    assert.ok(peak <= 2, `${peak} compiles at once: ${said}`);
+    if (!c.fail?.length && !c.exit?.length) {
+      for (const lane of ["mesh", "contracts", "shards", "suites"]) assert.ok(seen.has(`end ${lane}`), `${lane} ran: ${said}`);
     }
-    check(seen, status, events.find((e) => e.startsWith("rc ")) ?? "");
+    try {
+      check(seen, status, events.find((e) => e.startsWith("rc ")) ?? "");
+    } catch (e) {
+      throw new Error(`${said}: ${(e as Error).message}`);
+    }
   }
 });
 
