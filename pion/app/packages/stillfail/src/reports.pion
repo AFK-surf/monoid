@@ -4,6 +4,7 @@ import "core"
 import "dmath"
 import "hostapi"
 import "sfapp"
+import "sf"
 import "sfbase"
 import "signals"
 import "ui"
@@ -744,6 +745,13 @@ fn reports_start() -> Unit {
     _ => "system"
   }) }
   sfbase::on_theme_pref.v = Some(fn(mode) { host_tell("set_theme_pref", mode, "", 0, 0) |> ignore })
+  // (Comma's look as the host kept it from the last run: told before any node is made, so the first page and the
+  // window's own keys are made in it, not made again as the prefs come (1 kept on, 0 off or none kept))
+  if host_tell("comma_look", "", "", 0, 0) == 1 {
+    sfbase::cached_comma_look.v = true
+    sf::set_comma_look(true)
+  }
+  sfbase::on_comma_look_pref.v = Some(fn(on) { host_tell("set_comma_look", "", "", if on { 1 } else { 0 }, 0) |> ignore })
   let last_ws = ui::env("MBUI_LAST_WORKSPACE")
   if last_ws != "" {
     sfbase::cached_workspace.v = last_ws

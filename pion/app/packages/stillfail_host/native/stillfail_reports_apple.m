@@ -1016,6 +1016,18 @@ __attribute__((unused)) static NSDictionary *sf_native_mem_snapshot(void) {
 static NSString *const SF_THEME_KEY = @"mbui.theme_pref";
 static NSString *const SF_LAST_WORKSPACE_KEY = @"mbui.last_workspace";
 static NSString *const SF_LAST_LIST_QUERY_KEY = @"mbui.last_list_query";
+/// Comma's look as the prefs last said it, kept so the next run's first frame is made in it.
+static NSString *const SF_COMMA_LOOK_KEY = @"mbui.comma_look";
+
+static int32_t sf_set_comma_look(NSUserDefaults *d, int64_t on) {
+  if ([d boolForKey:SF_COMMA_LOOK_KEY] != (on != 0)) [d setBool:(on != 0) forKey:SF_COMMA_LOOK_KEY];
+  return 1;
+}
+
+/// Comma's look kept: 1 on, 0 off or none kept.
+static int32_t sf_comma_look(NSUserDefaults *d) {
+  return [d boolForKey:SF_COMMA_LOOK_KEY] ? 1 : 0;
+}
 
 static int32_t sf_set_theme_pref(NSUserDefaults *d, NSString *pref) {
   if (![pref isEqualToString:@"light"] && ![pref isEqualToString:@"dark"] && ![pref isEqualToString:@"system"]) return 0;
@@ -1874,6 +1886,9 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
   // the theme the person chose, kept for the window's ground as the app next starts (sf_set_theme_pref): 1 taken
   if ([what isEqual:@"set_theme_pref"]) return sf_set_theme_pref(NSUserDefaults.standardUserDefaults, a);
   if ([what isEqual:@"theme_pref"]) return sf_theme_pref(NSUserDefaults.standardUserDefaults);
+  // Comma's look as the prefs last said it (n 1 on, 0 off), kept for the next run's first frame (sf_set_comma_look)
+  if ([what isEqual:@"set_comma_look"]) return sf_set_comma_look(NSUserDefaults.standardUserDefaults, n);
+  if ([what isEqual:@"comma_look"]) return sf_comma_look(NSUserDefaults.standardUserDefaults);
   if ([what isEqual:@"set_last_workspace"]) return sf_set_last_workspace(NSUserDefaults.standardUserDefaults, a);
   if ([what isEqual:@"set_last_list_query"]) return sf_set_last_list_query(NSUserDefaults.standardUserDefaults, a);
   return 0;
