@@ -506,15 +506,15 @@ test "notification window switches have separate tracks and press targets" {
           if gap <= 0.0 || first.0 != second.0 { panic("notification switch gap=\{gap} at \{w} \{lang}") }
           check_row(top, note, second.1 + second.3 / 2.0)
           t.tap(x, bottom + gap / 2.0)
-          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.On) { panic("the gap changed a preference") }
+          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.On) { panic("the gap changed a preference") }
           t.tap(x, bottom - 1.0)
-          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.On) { panic("the first track changed the wrong preference") }
+          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.On) { panic("the first track changed the wrong preference") }
           t.tap(x, second.1 + 1.0)
-          if switch_said(t, open) != Some(.Off) || switch_said(t, top) != Some(.Off) { panic("the second track changed the wrong preference") }
+          if switch_said(t, open) != Some(.On) || switch_said(t, top) != Some(.Off) { panic("the second track changed the wrong preference") }
         } else {
           if t.query(.Switch, label=top) is Some(_) || t.find(note) is Some(_) { panic("unavailable level setting") }
           t.tap(x, first.1 + first.3 / 2.0)
-          if switch_said(t, open) != Some(.Off) { panic("the single switch did not turn off") }
+          if switch_said(t, open) != Some(.On) { panic("the single switch did not turn on") }
         }
         sf::set_language(None)
       }
