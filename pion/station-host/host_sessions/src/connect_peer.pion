@@ -499,7 +499,7 @@ fn execute_connect_call(
         }
         (Some(w), "telegram") => {
           let by = if args.length() > 4 { field(args[4], "by") } else { "" }
-          telegram_peer_card_ended(w, data, local, field(thread, "channel"), field(thread, "threadTs"), ts, said, card, end_why, by, end_by_ts)?
+          telegram_peer_card_ended(w, peer_stop(stop), data, local, field(thread, "channel"), field(thread, "threadTs"), ts, said, card, end_why, by, end_by_ts)?
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
         }
         (None, "slack") | (None, "feishu") | (None, "group") | (None, "telegram") => Err("world unavailable")
@@ -690,7 +690,7 @@ fn execute_connect_call(
           }
         }
         (Some(w), "feishu", _) => feishu_working_dispatch(w, data, local, workspace, home_str, stands, ch, tts, mts, status_text, page_url)
-        (Some(_), "telegram", _) => telegram_peer_working(data, local, ch, tts, status_text)
+        (Some(w), "telegram", _) => telegram_peer_working(w, peer_stop(stop), data, local, ch, tts, status_text)
         (Some(_), "group", Some(bridge)) if ch != "" => {
           let _ = bridge.send_outbound(local, host_connects::GroupOutboundCmd::Live(workspace, ch, host_connects::group_topic_of_thread(ch, tts), status_text, mts))
         }

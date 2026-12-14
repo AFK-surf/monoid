@@ -2500,9 +2500,12 @@
             "sends text as MarkdownV2, once more as plain text where Telegram cannot read it",
             "says the numbered words as plain words when the keyboard is refused first and then the markup",
             "says the numbered words as plain words when the markup is refused first and then the keyboard",
-            "answers under a numeric message only: a button's cb- answer is posted plainly in the thread"
+            "answers under a numeric message only: a button's cb- answer is posted plainly in the thread",
+            "a stop ends the wait for Telegram's retry_after at once, and the send is never asked again",
+            "an answer that comes after a stop is nothing: no second request, never undeliverable"
           ],
           "pion_refs": [
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a stop given asks Telegram nothing and is said as stopped, a stop not given lets the call go",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a reply goes under a numeric message only, a button's cb- answer plainly in the thread",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram errors never carry the token",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram uploads say sizes as Telegram people read them",

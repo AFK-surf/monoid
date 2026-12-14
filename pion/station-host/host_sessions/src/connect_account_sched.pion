@@ -183,7 +183,7 @@ fn ConnectRefusedJob::refuse(self : ConnectRefusedJob) -> Unit {
   }
 }
 
-fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World) -> Unit {
+fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World, stop : host_runtime::CancelToken) -> Unit {
   let (here, _) = sched_here(self.data)
   let cloud = disk_json(w, self.data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
   let words = host_upkeep::config_lang(w, self.data)
@@ -203,7 +203,7 @@ fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World) -> Unit {
       }
     }
     None => {
-      let told = post_connect_route_notice_told(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups)
+      let told = post_connect_route_notice_told(w, stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups)
       match told {
         Err(f) => io_eprintln(w, "connect inbound: a " + (if self.passed { "message passed here" } else { "chat refused here" }) + " could not be told in its Telegram thread" + (if f.never { " (it never will: its update is passed)" } else { "" }) + ": " + f.text)
         Ok(_) => ()

@@ -221,7 +221,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
           let words = host_upkeep::config_lang(w, self.data)
           let st_name = station_display_name(self.plane, self.ws, dest)
           let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
-          post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+          post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
         }
         self.told(w, ok, ok)
         // (a pin not yet taken, taken now: kept)
@@ -235,7 +235,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
           let words = host_upkeep::config_lang(w, self.data)
           let st_name = station_display_name(self.plane, self.ws, self.existing_target)
           let notice = "⚠️ " + words.tr("station.connect.stationGone", [("station", st_name)])
-          post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+          post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
         }
         if act is GoneReopen && self.look_again() { return }
         if act is GoneDrop {
@@ -321,7 +321,7 @@ fn PeerConnectRouteJob::rank_on(self : PeerConnectRouteJob, w : World, ranked : 
       let names : Array[String] = []
       for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
       let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
-      post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+      post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
       self.told(w, false, false)
       self.settle(None, self.drop_of(), None)
     }
