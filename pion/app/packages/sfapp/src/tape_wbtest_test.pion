@@ -242,6 +242,47 @@ test "in Comma's look the window's buttons stand on its window bar's keys' line,
 }
 
 ///|
+test "in Comma's look on the tape the sidebar's first row and the rail's first place stand on the page's bar's line beside them" {
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("chat"))
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=760.0, h=700.0, platform=3, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:260@stillfail")
+  t.run_for(ui::move_most_ms)
+  let fails : Array[String] = []
+  if !sfdesk::wide.tape.get() { fails.push("not on the tape") }
+  // (the page's bar's keys' line: its panel closed_bar_in under the window's top, the line window_buttons_base_tape
+  // under the host's 22 there)
+  let line = sfdesk::closed_bar_in + sfdesk::window_buttons_base_tape() + 22.0
+  let row = words_middle(t, "新建对话")
+  match row {
+    Some(b) => if (line - b).abs() > 1.0 { fails.push("新建对话 \{b}, the page's bar's line \{line}") }
+    _ => fails.push("no 新建对话")
+  }
+  // (the rail's first place: the topmost button at the window's left)
+  let first = collections::arr_iter(collections::arr_filter(t.all(.Button), fn(n) { !n.hidden && n.rect.0 < 40.0 && n.rect.1 > 0.0 })).fold(init=None, fn(acc : Option[ui::SemNode], n) {
+    match acc {
+      Some(a) if a.rect.1 <= n.rect.1 => acc
+      _ => Some(n)
+    }
+  })
+  match (first, row) {
+    (Some(bell), Some(b)) => {
+      let mid = bell.rect.1 + bell.rect.3 / 2.0
+      if (mid - b).abs() > 1.0 { fails.push("the rail's first place \{mid}, 新建对话 \{b}") }
+    }
+    _ => fails.push("no rail place")
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic("comma tape line: " + fails.join("; ")) }
+}
+
+///|
 test "on the tape the page or the side panel in use has the window but a strip of each beside it; the sidebar its own width" {
   let shows = sfdesk::tape_shows
   let (inside, apart) = (sfdesk::closed_bar_in, 8.0)

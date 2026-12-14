@@ -308,7 +308,7 @@ fn rail_top_h(bar : Bool) -> Double {
     comma_band_under()
   } else if comma_tape_row_on_bar() {
     // (its first place's middle on the sidebar's first row's beside it: comma_tape_brand)
-    sf::dmax(sf::rail_in_tape(), comma_tape_brand() + band_new_top + sf::band_row_h() / 2.0 - rail_item_side / 2.0)
+    sf::dmax(0.0, comma_tape_brand() + band_new_top + sf::band_row_h() / 2.0 - rail_item_side / 2.0)
   } else if ui::window_keys_left() && wide.tape.get() {
     // (its first place's middle on the line of the sidebar's first row beside it, under the window's buttons: worked
     // out as that row's is, not read back from the frame's)
