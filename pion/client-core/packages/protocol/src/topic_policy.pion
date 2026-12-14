@@ -49,7 +49,7 @@ fn policy_base_of(name : String) -> PolicyBase {
   name == "loginSessions" || name == "rigs" || name == "devices" ||
   name == "slackTokens" || name == "lock" || name == "joinable" || name == "memberships" ||
   name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" || name == "plugins" || name == "plugin" ||
-  name == "sttSession" || name == "vaultItems" || name == "vaultUses" {
+  name == "sttSession" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" {
     return pb("sensitive")
   }
   // HOME_LASTING and LASTING (`homeLasting` reads nothing here)
@@ -259,8 +259,13 @@ fn of_address(address : String) -> String {
 /// `auth-gen.ts` `topicScopeOf`.
 pub fn topic_scope_of(t : Topic) -> TopicScope {
   let name = t.name
-  if name == "vaultItems" || name == "vaultUses" {
+  // (a secret's grants: its vault named as a string, as `typeof topic.vault === "string"` reads it)
+  let grants_of_vault = name == "vaultGrants" && (match t.param("vault") { Some(base_codec::Json::Str(v)) => v.length() > 0; _ => false })
+  if name == "vaultItems" || name == "vaultUses" || grants_of_vault {
     return TopicScope::Vault(js_string_of(t.param("workspace")), js_string_of(t.param("vault")))
+  }
+  if name == "vaultGrants" {
+    return TopicScope::VaultWorkspace(js_string_of(t.param("workspace")))
   }
   if name == "vaults" {
     return TopicScope::VaultWorkspace(js_string_of(t.param("workspace")))

@@ -129,6 +129,7 @@ const NOT_MEASURED: Record<string, string> = {
   profileDetail: "one account's page bounded at 8 KB by the Pion core that keeps it (cc_topics_profile_detail.pion PD_BYTES_MOST, held at ten times the workspace along four ways by pion/client-core/test/pc-scale-gate.test.mjs); this core makes it of `profile` and `station`, each weighed here",
   profilePlaces: "a page of the workspace's stations, 200 at most (cc_topics_profile_detail.pion, store PC_PAGE_MOST), each the fixed fields of a `profile` page's station rows, weighed here with it",
   passwords: "third-party password manager state and pending requests for one workspace (betaOnly experimental; views/passwords.ts)",
+  vaultGrants: "the grants the workspace's stations hold now, read of each station as shown, never kept (views/vault-grants.ts): a row each of fixed fields and four ends at most, a grant held only while it lasts (station/src/vault/keeper.ts)",
 };
 
 /// What a topic's value as the fixture makes it holds nothing of, though its shape declares it (a list, a map), by the

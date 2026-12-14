@@ -206,15 +206,15 @@ fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_g
       }
     }
     .Vault(ws, v) =>
-    if name == "vaultItems" || name == "vaultUses" {
+    if name == "vaultItems" || name == "vaultUses" || (name == "vaultGrants" && topic_vault(topic) is Some(_)) {
       topic_workspace(topic) == Some(ws) && topic_vault(topic) == Some(v)
     } else if name == "vaults" {
       topic_workspace(topic) == Some(ws)
     } else {
       false
     }
-    .VaultWorkspace(ws) => name == "vaults" && topic_workspace(topic) == Some(ws)
-    .VaultAll => name == "vaults" || name == "vaultItems" || name == "vaultUses"
+    .VaultWorkspace(ws) => (name == "vaults" || (name == "vaultGrants" && topic_vault(topic) is None)) && topic_workspace(topic) == Some(ws)
+    .VaultAll => name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   }
 }
 
@@ -602,7 +602,7 @@ fn Client::current_auth_gen(self : Client, topic : codec::Json) -> Int {
 ///|
 fn Client::current_vault_gen(self : Client, topic : codec::Json) -> Int {
   let name = topic_name(topic)
-  if name == "vaultItems" || name == "vaultUses" {
+  if name == "vaultItems" || name == "vaultUses" || (name == "vaultGrants" && topic_vault(topic) is Some(_)) {
     match (topic_workspace(topic), topic_vault(topic)) {
       (Some(ws), Some(v)) => {
         let g = collections::ordered_map_get_mapkey(self.vault_gen, ws + "/" + v).unwrap_or(0)
@@ -612,7 +612,7 @@ fn Client::current_vault_gen(self : Client, topic : codec::Json) -> Int {
       }
       _ => self.vault_global_gen
     }
-  } else if name == "vaults" {
+  } else if name == "vaults" || name == "vaultGrants" {
     match topic_workspace(topic) {
       Some(ws) => {
         let g = collections::ordered_map_get_mapkey(self.vault_gen, ws).unwrap_or(0)
@@ -771,7 +771,7 @@ fn Client::is_topic_masked(self : Client, topic : codec::Json, auth_gen : Int, v
     }
     Option::None => ()
   }
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   if is_vault {
     if self.masked_vault_global_gen > 0 && vault_gen <= self.masked_vault_global_gen {
       return true
@@ -1655,7 +1655,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
     m.set("conn", codec::Json::Number(self.conn_id.to_double(), Option::None))
     m.set("authGen", codec::Json::Number(self.current_auth_gen(s.topic).to_double(), Option::None))
     let name = topic_name(s.topic)
-    if name == "vaults" || name == "vaultItems" || name == "vaultUses" {
+    if name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" {
       m.set("vaultGen", codec::Json::Number(self.current_vault_gen(s.topic).to_double(), Option::None))
     }
   }
@@ -2488,7 +2488,7 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
   }
   let name = topic_name(s.topic)
   let is_device = (self.device_global_policy)(name)
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   match tail_wire_gen(text) {
     Some((conn_opt, ag_opt, vg_opt)) => {
       let has_all_required = conn_opt is Some(_) &&
@@ -2516,7 +2516,7 @@ fn Client::frame_wire_check(self : Client, frame : core_bus::CoreBusFrame, s : S
   }
   let name = topic_name(s.topic)
   let is_device = (self.device_global_policy)(name)
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   if self.msg_stale_fields_resolved(s, is_device, is_vault, frame.conn, frame.auth_gen, frame.vault_gen) {
     .Stale
   } else {
@@ -3144,7 +3144,7 @@ fn Client::msg_stale_for(self : Client, m : collections::OrderedMap[String, code
   }
   let name = topic_name(s.topic)
   let is_device = (self.device_global_policy)(name)
-  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  let is_vault = name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
   self.msg_stale_for_resolved(m, s, is_device, is_vault)
 }
 

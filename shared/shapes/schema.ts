@@ -143,6 +143,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   filesTabs: { opt: "FilesTabsView" },
   downloads: "DownloadsView",
   vaultUses: "VaultUsesView",
+  vaultGrants: "VaultGrantsView",
   joinable: "JoinableView",
   memberships: "MembershipsView",
   screens: "ScreensView",

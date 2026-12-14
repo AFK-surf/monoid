@@ -38,6 +38,7 @@ const UNMEASURED_TOPICS: Record<string, string> = {
   shareIn: "a share coming in: the rig has none", slackApp: "a Slack app's form", slackTokens: "a Slack app's tokens", stationDiag: "a station's diagnosis: asked of the station",
   stationRates: "a station's rates: kept in memory", stationResources: "a station's resources: kept in memory", stationSearch: "a station's search: asked of the station",
   stationUsage: "a station's usage: read by the usage topics", stationWorkload: "a station's workload: read by the usage topics", terminalCard: "a terminal's card: by its terminal",
+  vaultGrants: "active grants held in station memory: sensitive, never kept or read from the account database",
   way: "a way to a station: the device's own",
 };
 

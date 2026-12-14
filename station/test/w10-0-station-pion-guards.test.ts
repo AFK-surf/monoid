@@ -129,7 +129,11 @@ test("W10-0 cache-key isolation and pion-station-main.yml paths dispatch (4 chec
   const pushPaths = parseWorkflowPaths(join(root, ".github/workflows/pion-station-main.yml"), "push");
   const prPaths = parseWorkflowPaths(join(root, ".github/workflows/pion-station-main.yml"), "pull_request");
   assert.ok(pushPaths.length > 0, "pion-station-main.yml must declare on.push.paths");
-  assert.deepEqual(prPaths, pushPaths, "pion-station-main.yml on.pull_request.paths must match on.push.paths");
+  assert.deepEqual(
+    prPaths,
+    [],
+    "pion-station-main.yml omits on.pull_request.paths so Ruleset pion-station-main-gate never deadlocks non-station PRs",
+  );
 
   const baseTree = tree(root);
   const target = "linux-x64" as const;
