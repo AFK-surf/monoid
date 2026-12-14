@@ -59,11 +59,13 @@ export async function identityOf(client: SlackClient, token: string): Promise<Sl
 }
 
 /// Checks a token pair without connecting: the bot token must authenticate, and the app-level token must be allowed to
-/// open a Socket Mode connection. Its problems are said in `lang`.
-export async function verifySlackTokens(client: SlackClient, appToken: string, botToken: string, lang: Lang = stationLang()): Promise<[SlackIdentity | null, string[]]> {
+/// open a Socket Mode connection. Its problems are said in `lang`. When `botToken` is `null` (an OAuth-installed app
+/// whose install has not sent its bot token yet), `station.slackApp.notInstalled` is reported instead of `botPrefix`.
+export async function verifySlackTokens(client: SlackClient, appToken: string, botToken: string | null, lang: Lang = stationLang()): Promise<[SlackIdentity | null, string[]]> {
   const errors: string[] = [];
   let identity: SlackIdentity | null = null;
-  if (!botToken.startsWith("xoxb-")) errors.push(tr(lang, "station.slackTokens.botPrefix"));
+  if (botToken === null) errors.push(tr(lang, "station.slackApp.notInstalled"));
+  else if (!botToken.startsWith("xoxb-")) errors.push(tr(lang, "station.slackTokens.botPrefix"));
   else {
     try {
       identity = await identityOf(client, botToken);

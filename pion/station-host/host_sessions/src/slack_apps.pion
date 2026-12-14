@@ -216,11 +216,15 @@ fn slack_identity(w : World, token : String) -> Result[base_codec::Json,String] 
 }
 
 // A token pair checked without connecting (`verifySlackTokens`): who the bot is, and what is wrong, in the asker's words.
-fn verify_slack_tokens(w : World, words : host_upkeep::Words, app_token : String, bot_token : String) -> (Option[base_codec::Json],Array[String]) {
+// `bot_token` is None for an OAuth app whose install has not delivered a bot token yet (`station.slackApp.notInstalled`).
+fn verify_slack_tokens(w : World, words : host_upkeep::Words, app_token : String, bot_token : Option[String]) -> (Option[base_codec::Json],Array[String]) {
   let errors : Array[String] = []
   let mut identity : Option[base_codec::Json] = None
-  if !bot_token.starts_with("xoxb-") { errors.push(words.tr("station.slackTokens.botPrefix",[])) } else {
-    match slack_identity(w,bot_token) { Ok(i) => identity = Some(i); Err(e) => errors.push(words.tr("station.slackTokens.botInvalid",[("error",e)])) }
+  match bot_token {
+    None => errors.push(words.tr("station.slackApp.notInstalled",[]))
+    Some(bt) => if !bt.starts_with("xoxb-") { errors.push(words.tr("station.slackTokens.botPrefix",[])) } else {
+      match slack_identity(w,bt) { Ok(i) => identity = Some(i); Err(e) => errors.push(words.tr("station.slackTokens.botInvalid",[("error",e)])) }
+    }
   }
   if !app_token.starts_with("xapp-") { errors.push(words.tr("station.slackTokens.appPrefix",[])) } else {
     match slack_web(w,"apps.connections.open",app_token,[]) { Ok(_) => (); Err(e) => errors.push(words.tr("station.slackTokens.appNoSocket",[("error",e)])) }
