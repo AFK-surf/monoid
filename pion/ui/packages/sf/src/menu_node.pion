@@ -761,6 +761,10 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                     }
                   }, fn(k) { k }, at_once=true, fn(cell, k) {
                     let rec = k.untracked(); let i = rec.idx; let kind = rec.kind
+                    // (each below the one before it, the first right under what is above the level's rows)
+                    if i > signals::untracked(quick_n) {
+                      cell.padding(.Is((0.0, menu_rows_apart, 0.0, 0.0)), loc="src/controls/menu_node.pion@ui") |> ignore
+                    }
                     let item = fn() {
                       match collections::arr_get(cur_items(), i) {
                         Some(Some(item)) => item
@@ -1956,6 +1960,7 @@ fn view_along(a : view::Along) -> view::Along {
 
 fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items : Array[Option[MenuItem]], snap_depth : Int, quick : (Int, Double), side : Double, reach : Double, row_h : Double, extra : (Int) -> MenuExtra, check_end : Bool, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(parent) {
+    parent.gap(.Is(menu_rows_apart), loc="src/controls/menu_node.pion@ui") |> ignore
     let (qn, tile_w) = quick
     let mut iconed = false
     for let mut i = qn; i < snap_items.length(); i = i + 1 {
