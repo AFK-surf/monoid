@@ -306,6 +306,10 @@ export class FrameIn {
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const unit = (v: number) => Math.min(1, Math.max(0, v));
 
+export function parseDisplayPick(v: any): number | undefined {
+  return v?.t === "display" && Number.isInteger(v.id) && v.id > 0 && v.id < 2 ** 32 ? v.id : undefined;
+}
+
 /// A view's pick of one of a desktop's windows (`{t: "window", id}`: its id, or none for the whole display): undefined
 /// when it is not one.
 export function parseWindowPick(v: any): number | null | undefined {
@@ -912,7 +916,7 @@ class ViewSession {
     // A desktop's windows, and the one shown alone: the viewer's tabs (the user, 2026-11-13: 「远程控制也支持按窗口查看」).
     if (this.view.watchWindows) {
       this.#unwindows = this.view.watchWindows((w) => {
-        if (!this.#closed) void this.#state({ windows: w.windows, window: w.window });
+        if (!this.#closed) void this.#state({ ...w });
       });
     }
     // How a simulator's picture is turned: its case is drawn turned with it.
@@ -1223,6 +1227,11 @@ class ViewSession {
               raw = JSON.parse(got.payload.toString("utf8"));
             } catch {}
             // A window shown alone, or the whole display again: this view's own, looking or driving (`{t: "window", id}`).
+            const display = parseDisplayPick(raw);
+            if (display !== undefined) {
+              if (this.view.display) this.#then(async () => this.view.display!(display));
+              break;
+            }
             const shown = parseWindowPick(raw);
             if (shown !== undefined) {
               if (this.view.window) this.#then(async () => this.view.window!(shown));

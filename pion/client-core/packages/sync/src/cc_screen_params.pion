@@ -486,6 +486,12 @@ pub fn check_screen_input(lang : String, input : Option[base_codec::Json]) -> Re
       None => Err(bad)
     }
   }
+  if t == "display" {
+    return match n("id") {
+      Some(v) if is_int_d(v) && v > 0.0 && v < 4294967296.0 => Ok(obj(t, [("id", base_codec::json_int64(v.to_int64()))]))
+      _ => Err(bad)
+    }
+  }
   if t == "window" {
     return match base_codec::json_get(i, "id") {
       None | Some(base_codec::Json::Null) => Ok(obj(t, []))

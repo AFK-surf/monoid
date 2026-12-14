@@ -130,6 +130,8 @@ test("what_a_client_sends_on_a_view_is_framed_as_the_station_reads_it", () => {
 });
 
 test("a_persons_input_is_checked_and_put_in_the_frame", () => {
+  assert.deepEqual(checkInput({ t: "display", id: 4294967295, extra: true }), { t: "display", id: 4294967295 });
+  for (const id of [0, null, -1, 2 ** 32, 1.5]) assert.throws(() => checkInput({ t: "display", id }));
   assert.deepEqual(checkInput({ t: "pointer", kind: "down", x: 1.5, y: -0.1, buttons: 1, extra: true }), { t: "pointer", kind: "down", x: 1, y: 0, buttons: 1 });
   assert.deepEqual(checkInput({ t: "key", kind: "up", key: "Enter", code: "Enter", mods: 9 }), { t: "key", kind: "up", key: "Enter", code: "Enter", mods: 9 });
   assert.deepEqual(checkInput({ t: "wheel", x: 0.5, y: 0.5, dx: 0, dy: -120 }), { t: "wheel", x: 0.5, y: 0.5, dx: 0, dy: -120 });
@@ -714,6 +716,12 @@ each("a_view_brings_its_frames_with_their_bytes_and_takes_acks_key_frames_and_in
     { keyframe: true },
     { ack: 34_333 },
   ]);
+  v!.send(stateFrame({ displays: [{ id: 1, name: "Built-in" }, { id: 2, name: "Desk" }, { id: 0, name: "Invalid" }], displayId: 2, window: null }));
+  await host.settle();
+  said(host, log);
+  const desktop = lastState(log, 1);
+  assert.equal(desktop.displayId, 2);
+  assert.deepEqual(desktop.displays, [{ id: 1, name: "Built-in" }, { id: 2, name: "Desk" }]);
   // Who else is on it, the viewer left out; the pointer as the station draws it.
   v!.send(stateFrame({ viewers: ["a@x.com", "Bob"], controlledBy: ["a@x.com"], cursor: { x: 0.1, y: 0.2, shape: "text" } }));
   await host.settle();

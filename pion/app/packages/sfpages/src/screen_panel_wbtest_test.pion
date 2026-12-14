@@ -1796,3 +1796,32 @@ test "a browser's address bar written in (as ⌘L and a new tab give it the keys
   if !(browser_field_key_rig(ui::key_tab, ui::mod_ctrl | ui::mod_shift_key) == ("browser:u_mail", true)) { panic("⌃⇧Tab: the tab before") }
   if !(browser_field_key_rig(ui::key_of_char('['), ui::mod_shift_key) == ("browser:u_gh", true)) { panic("⇧[ alone: the field's") }
 }
+
+test "desktop display tabs work without windows or control and follow the station selection" {
+  let displays = codec::Json::Array(collections::arr_map([1.0, 2.0], fn(id) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::Number(id, Option::None)),
+      ("name", codec::Json::String(if id == 1.0 { "Built-in" } else { "External" })),
+    ]))
+  }))
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="desktop")
+  let say = fn(id : Double) {
+    r.state("live", control=false, more=collections::ordered_map_from_array([
+      ("kind", codec::Json::String("desktop")), ("displays", displays), ("displayId", codec::Json::Number(id, Option::None)),
+    ]))
+  }
+  say(1.0)
+  r.config()
+  r.frame(1000.0)
+  if r.labelled(tr("web-pages.screen.wholeScreen")) is Some(_) { panic("whole screen is ambiguous") }
+  r.tap_label("External")
+  r.t.draw()
+  let picks = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "display" })
+  if picks.length() != 1 || settings::number(Some(picks[0]), "id") != 2.0 { panic("wrong display") }
+  say(2.0)
+  r.t.draw()
+  let tabs = view_tabs(r.sess()).0
+  if tabs.length() != 2 || tabs[0].current || !tabs[1].current { panic("wrong selected tab") }
+  if r.t.audit() != [] { panic("inaccessible display tabs") }
+  screen_done(r.t)
+}

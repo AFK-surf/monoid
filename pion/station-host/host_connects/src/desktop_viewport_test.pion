@@ -36,3 +36,22 @@ test "only a Helper-listed window can be selected by a viewer" {
   let window = viewport.take_windows()
   debug_assert(window.contains("Test Window") && window.contains("\"window\":101"),"a selected-window event retains the list")
 }
+
+test "a display pick uses the current display list even with a window of the same id" {
+  let viewport = DesktopViewport::new()
+  let packets : Array[String] = []
+  let send = fn(data : String) -> Result[Unit,String] { packets.push(data); Ok(()) }
+  let pick = "{\"t\":\"display\",\"id\":42}"
+  let _ = viewport.window_input(pick,send)
+  viewport.update_windows(base_codec::json_obj([("displays",base_codec::json_arr([
+    base_codec::json_obj([input_int("id",42),input_word("name","Desk")]),
+  ])),input_int("displayId",42)]))
+  let _ = viewport.window_input(pick,send)
+  let first = viewport.take_windows()
+  debug_assert(first.contains("Desk") && first.contains("\"displayId\":42"),"published display")
+  viewport.update_windows(base_codec::json_obj([("displays",base_codec::json_arr([])),("windows",base_codec::json_arr([
+    base_codec::json_obj([input_int("id",42),input_word("app","Fixture")]),
+  ]))]))
+  let _ = viewport.window_input(pick,send)
+  debug_assert(packets == [screen_packet(10,"{\"displayId\":42}")],"only known displays reach the helper")
+}

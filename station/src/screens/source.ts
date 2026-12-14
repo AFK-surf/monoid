@@ -171,6 +171,8 @@ export interface ScreenView {
   watchWindows?(heard: (windows: ScreenWindows) => void): () => void;
   /// One window shown alone from now on (one of those `watchWindows` said), or the whole display again (null).
   window?(id: number | null): void;
+  /// Show one of this view's displays, also leaving any single window.
+  display?(id: number): void;
   /// Shows a file in the machine's file manager (a file dropped into the view, put on the machine): the source's
   /// `reveal` says it can.
   reveal?(path: string): Promise<void>;
@@ -268,7 +270,23 @@ export const USER_TAB_ID = /^u_[0-9a-f]{12}$/;
 /// name and its title.
 export type ScreenWindow = { id: number; app: string; title: string };
 /// A desktop's windows as its view says them, and the one it shows alone (null: the whole display).
-export type ScreenWindows = { windows: ScreenWindow[]; window: number | null };
+export type ScreenWindows = { windows: ScreenWindow[]; window: number | null; displays?: { id: number; name: string }[]; displayId?: number };
+
+export function displayFields(info: Record<string, unknown>): Pick<ScreenWindows, "displays" | "displayId"> {
+  const fields: Pick<ScreenWindows, "displays" | "displayId"> = {};
+  if (Array.isArray(info.displays)) {
+    fields.displays = [];
+    for (const d of info.displays) {
+      if (fields.displays.length >= 16) break;
+      if (Number.isInteger(d?.id) && d.id > 0 && d.id < 2 ** 32 && typeof d.name === "string" && d.name) {
+        fields.displays.push({ id: d.id, name: d.name.slice(0, 200) });
+      }
+    }
+  }
+  const id = info.displayId;
+  if (typeof id === "number" && Number.isInteger(id) && id > 0 && id < 2 ** 32) fields.displayId = id;
+  return fields;
+}
 /// The most windows said (the rest left out), and the longest app's name or title (cut there).
 export const WINDOWS_MOST = 60;
 export const WINDOW_WORDS_MOST = 200;

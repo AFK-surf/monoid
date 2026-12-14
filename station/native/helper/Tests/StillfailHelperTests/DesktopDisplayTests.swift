@@ -1,0 +1,40 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import StillfailHelper
+
+@Test
+func onlyCapturableDisplaysAreListedWithTheMainOneFirst() {
+  let screens = [DesktopDisplay(id: 7, name: "Desk"), DesktopDisplay(id: 6, name: "Hidden"), DesktopDisplay(id: 8, name: "Desk")]
+  let choices = DesktopDisplay.choices(screens, captured: [8, 7], main: 8)
+  #expect(choices.map(\.id) == [8, 7])
+  #expect(choices.map(\.name) == ["1 · Desk", "2 · Desk"])
+  #expect(DesktopDisplay.resolve(7, in: choices) == 7)
+  #expect(DesktopDisplay.resolve(6, in: choices) == 8)
+  #expect(DesktopDisplay.resolve(7, in: []) == nil)
+}
+
+@Test
+func switchingDisplaysClearsTheWindowAndMovesOnlyThisViewsInput() throws {
+  let sink = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+  defer { try? sink.close() }
+  let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+  let left = CGRect(x: -1920, y: -240, width: 1920, height: 1080)
+  let make = {
+    let view = ScreenView(channel: Channel(fd: sink.fileDescriptor), options: ["display": 1])
+    view.displayBounds = { $0 == 2 ? left : primary }
+    return view
+  }
+  let first = make(), second = make()
+  first.select(1, window: 2, frame: CGRect(x: 30, y: 40, width: 300, height: 400))
+  #expect(first.input.point(0, 0) == CGPoint(x: 30, y: 40))
+  first.select(2, window: nil, frame: nil)
+  first.moved(primary, for: 2)
+  #expect(first.shownWindow().0 == nil)
+  #expect(first.area() == left)
+  #expect(first.input.point(0, 0) == CGPoint(x: -1920, y: -240))
+  #expect(first.input.point(1, 1) == CGPoint(x: -1, y: 839))
+  #expect(second.area() == primary)
+  first.select(1, window: nil, frame: nil)
+  #expect(first.area() == primary)
+}

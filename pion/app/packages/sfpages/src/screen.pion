@@ -650,6 +650,11 @@ fn ScreenSess::resolution(self : ScreenSess) -> Option[((Int, Int), Array[(Int, 
   if !self.driving() {
     return Option::None
   }
+  // The station's resolution command changes the main display, even while another one is shown.
+  let displays = settings::items(self.state, "displays")
+  if displays.length() > 1 && settings::number(self.state, "displayId") != settings::number(Some(displays[0]), "id") {
+    return Option::None
+  }
   match settings::field(self.state, "resolution") {
     r if (match r { Some(codec::Json::Object(_)) => true, _ => false }) => {
       let modes = collections::arr_filter_map(settings::items(r, "modes"), fn(j) {
@@ -1193,9 +1198,9 @@ fn ScreenSess::input_with(self : ScreenSess, src : sfbase::Source, input : codec
   if !self.is_active_principal() {
     return
   }
-  // (which of a desktop's windows it shows goes looking too: the view's own)
-  let window = settings::text(Some(input), "t") == "window"
-  if !(self.input_goes() || (window && self.call != 0 && self.heard)) {
+  // A viewer can choose what to see without driving the desktop.
+  let kind = settings::text(Some(input), "t")
+  if !(self.input_goes() || ((kind == "window" || kind == "display") && self.call != 0 && self.heard)) {
     return
   }
   // (its call: where the engine's shell drives the view itself, the input goes from there, as screen_ack's)

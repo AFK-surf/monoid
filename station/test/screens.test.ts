@@ -20,7 +20,7 @@ import { LoginPages } from "../src/logins/pages.ts";
 import type { InWorkspace } from "../src/store/rows.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import type { Stream } from "../src/mesh/native.ts";
-import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerScreen, asked, clipPayload, cursorPayload, frame, parseClip, parseCurtain, parseInput, parseResolution, parseWindowPick, revealAllowed } from "../src/mesh/screens.ts";
+import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerScreen, asked, clipPayload, cursorPayload, frame, parseClip, parseCurtain, parseInput, parseResolution, parseDisplayPick, parseWindowPick, revealAllowed } from "../src/mesh/screens.ts";
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP, HelperApp, install as installHelper } from "../src/helper/app.ts";
 import { HelperGrants } from "../src/helper/grants.ts";
@@ -3974,8 +3974,18 @@ test("a desktop's windows: as the helper says them (its info, then as they chang
     { windows: [{ id: 214, app: "Chrome", title: "t" }], window: 214 },
     { windows: [{ id: 214, app: "Chrome", title: "t" }], window: null },
   ]);
+  say(4, { displays: [{ id: 1, name: "Built-in" }, { id: 214, name: "External" }, { id: -1, name: "invalid" }], displayId: 1 });
+  view.display(999);
+  view.display(214);
+  say(4, { displayId: 214, window: null });
+  assert.deepEqual(late.at(-1), { displays: [{ id: 1, name: "Built-in" }, { id: 214, name: "External" }], displayId: 214, windows: [{ id: 214, app: "Chrome", title: "t" }], window: null });
+  say(4, { displays: [], displayId: 1 });
+  view.display(214);
+  assert.deepEqual(written.filter((b) => b[0] === TO_HELPER.window).slice(2).map((b) => JSON.parse(b.subarray(5).toString())), [{ displayId: 214 }]);
   view.close();
   // what a client may ask: a window's id, or the whole display
+  assert.equal(parseDisplayPick({ t: "display", id: 214 }), 214);
+  for (const id of [undefined, null, -1, 0, 1.5, 2 ** 32]) assert.equal(parseDisplayPick({ t: "display", id }), undefined);
   assert.equal(parseWindowPick({ t: "window", id: 214 }), 214);
   assert.equal(parseWindowPick({ t: "window" }), null);
   assert.equal(parseWindowPick({ t: "window", id: -3 }), undefined);

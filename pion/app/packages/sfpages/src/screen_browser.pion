@@ -79,6 +79,7 @@ struct ViewTab {
 enum TabAct {
   Show(String, String)
   Window(Option[Double])
+  Display(Double)
   Close(String)
   Add
 }
@@ -92,6 +93,11 @@ fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Uni
       if id != s.screen && sfbase::live_screen_confirmed(sr, id) {
         switch_screen_to(s, u, id, title, false)
       }
+    }
+    TabAct::Display(id) => {
+      s.input(s.src, codec::Json::Object(collections::ordered_map_from_array([
+        ("t", codec::Json::String("display")), ("id", codec::Json::Number(id, Option::None)),
+      ])))
     }
     TabAct::Window(window) => {
       let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("t", codec::Json::String("window"))])
@@ -154,21 +160,42 @@ fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
     return (tabs, can_add)
   }
   let windows = settings::items(s.state, "windows")
-  if windows.is_empty() || !s.open_now() {
+  let displays = settings::items(s.state, "displays")
+  if (windows.is_empty() && displays.length() < 2) || !s.open_now() {
     return ([], false)
   }
   let shown = match settings::field(s.state, "window") {
     Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
-  let tabs : Array[ViewTab] = [ViewTab::{
-    key: "screen",
-    words: sf::t("web-pages.screen.wholeScreen"),
-    note: "",
-    current: shown is Option::None,
-    press: TabAct::Window(Option::None),
-    close: Option::None,
-  }]
+  let tabs : Array[ViewTab] = []
+  if displays.length() > 1 {
+    let selected = settings::field(s.state, "displayId")
+    for d in displays {
+      guard settings::field(Some(d), "id") is Some(codec::Json::Number(id, _)) else { continue }
+      let active = match selected {
+        Some(codec::Json::Number(n, _)) => n == id
+        _ => false
+      }
+      tabs.push(ViewTab::{
+        key: "d\{dmath::format_double_shortest(id)}",
+        words: settings::text(Some(d), "name"),
+        note: sf::t("web-pages.screen.section"),
+        current: shown is Option::None && active,
+        press: TabAct::Display(id),
+        close: Option::None,
+      })
+    }
+  } else {
+    tabs.push(ViewTab::{
+      key: "screen",
+      words: sf::t("web-pages.screen.wholeScreen"),
+      note: "",
+      current: shown is Option::None,
+      press: TabAct::Window(Option::None),
+      close: Option::None,
+    })
+  }
   for w in windows {
     let id = match settings::field(Some(w), "id") {
       Some(codec::Json::Number(n, _)) => n
@@ -198,6 +225,13 @@ fn browser_shown_now(s : ScreenSess) -> Bool {
 }
 
 ///|
+fn tab_list_label(s : ScreenSess) -> String {
+  if browser_shown(s) { sf::t("web-pages.screen.tabs") } else if settings::items(s.state, "displays").length() > 1 {
+    sf::t("web-pages.screen.section")
+  } else { sf::t("web-pages.screen.windows") }
+}
+
+///|
 /// The view's tabs in a row in `m` (the viewer's bar's middle with keyboard and mouse; @sf.tab_bar_node's capsules, one
 /// tab list: Tab stopping at the one shown, ← → showing each): the one shown on the selected ground, each that closes
 /// its × at its end, then ＋ where there is one to add.
@@ -218,7 +252,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
   m.box(fn(row) {
     sf::style_node(row, fn() { browser_tabs_row() }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
     row.grow(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
-    sf::tab_bar_node(row, fn() { sf::t(if browser_shown(s) { "web-pages.screen.tabs" } else { "web-pages.screen.windows" }) }, fn() { collections::arr_map(tabs().0, fn(t) { t.key }) }, fn() {
+    sf::tab_bar_node(row, fn() { tab_list_label(s) }, fn() { collections::arr_map(tabs().0, fn(t) { t.key }) }, fn() {
       let all = tabs().0
       match collections::arr_search_by(all, fn(t) { t.current }) {
         Some(i) => all[i].key
@@ -353,7 +387,7 @@ fn tabs_button_node(k : view::View, pg : ScreenPage, side? : Double) -> Unit {
   let u = pg.u
   let label = fn() {
     s.said.get() |> ignore
-    sf::t(if browser_shown(s) { "web-pages.screen.tabs" } else { "web-pages.screen.windows" })
+    tab_list_label(s)
   }
   let count = fn() {
     s.said.get() |> ignore

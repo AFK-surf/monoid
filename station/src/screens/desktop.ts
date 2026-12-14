@@ -35,7 +35,7 @@ import { ScreenRefused } from "./hub.ts";
 import { MacInput } from "./mac-input.ts";
 import { helperUi } from "./ui.ts";
 export type { HelperStatus } from "../helper/grants.ts";
-import { type AudioCodec, type AudioFrame, type Clip, type ClipType, PRIVACY_CODE, privacyOf, type Codec, type Frame, type FrameConfig, type Region, type ScreenAccess, type ScreenCursor, type ScreenGamepad, type ScreenInput, type ScreenMic, type ScreenResolution, type ScreenCurtain, type ScreenVideo, type ScreenSource, type ScreenView, type ScreenWindows, type ViewOptions, CURSOR_IMAGES_MOST, CURSOR_SHAPE, MIC_PCM_MAX, OPUS_MAX, clipFits, codecFor, cursorImageShape, regionOf, resolutionOf, windowsOf } from "./source.ts";
+import { type AudioCodec, type AudioFrame, type Clip, type ClipType, PRIVACY_CODE, privacyOf, type Codec, type Frame, type FrameConfig, type Region, type ScreenAccess, type ScreenCursor, type ScreenGamepad, type ScreenInput, type ScreenMic, type ScreenResolution, type ScreenCurtain, type ScreenVideo, type ScreenSource, type ScreenView, type ScreenWindows, type ViewOptions, CURSOR_IMAGES_MOST, CURSOR_SHAPE, MIC_PCM_MAX, OPUS_MAX, clipFits, codecFor, cursorImageShape, regionOf, resolutionOf, displayFields, windowsOf } from "./source.ts";
 
 export type DesktopOptions = {
   /// Whether this machine's display can be seen at all (platform.desktopScreen: the helper).
@@ -631,7 +631,7 @@ export class HelperView implements ScreenView {
           log.info("screens", "a view opened", { capture: this.#capture, width: info.width, height: info.height, encoder: info.encoder });
           if (typeof info.encoder === "string") this.#encoder = info.encoder.slice(0, 200);
           this.#regions = info.regions === true;
-          if (Array.isArray(info.windows)) this.#windows = { windows: windowsOf(info.windows), window: typeof info.window === "number" ? info.window : null };
+          if (Array.isArray(info.windows)) this.#windows = { ...displayFields(info), windows: windowsOf(info.windows), window: typeof info.window === "number" ? info.window : null };
           this.#audio = this.#audio && info.audio === true;
           this.#settle.resolve({ width: info.width, height: info.height });
         }
@@ -720,9 +720,11 @@ export class HelperView implements ScreenView {
           return;
         }
         // The windows changed, or the one shown alone (asked, or it closed): told; anything else is the helper's log.
-        if (said !== null && typeof said === "object" && (Array.isArray(said.windows) || said.window === null || typeof said.window === "number")) {
+        if (said !== null && typeof said === "object" && (Array.isArray(said.displays) || typeof said.displayId === "number" || Array.isArray(said.windows) || said.window === null || typeof said.window === "number")) {
           const was = this.#windows ?? { windows: [], window: null };
           this.#windows = {
+            ...was,
+            ...displayFields(said),
             windows: Array.isArray(said.windows) ? windowsOf(said.windows) : was.windows,
             window: said.window === null || typeof said.window === "number" ? said.window : was.window,
           };
@@ -897,6 +899,11 @@ export class HelperView implements ScreenView {
     return () => {
       if (this.#heardWindows === heard) this.#heardWindows = null;
     };
+  }
+
+  display(id: number) {
+    if (!this.#windows?.displays?.some((d) => d.id === id)) return;
+    this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ displayId: id })));
   }
 
   window(id: number | null) {

@@ -21,11 +21,12 @@
 //                                 in) or, without it, of the whole
 //        9 audio     (empty)      the next 20 ms packet of the Mac's system output (a view opened with `audio: true`:
 //                                 SystemAudio.swift), sent once there is one
-//       10 window    JSON         {window: id | null}: one window shown alone from now on (its CGWindowID, one of those
+//       10 window    JSON         {displayId: id} for a listed display, or {window: id | null}: one window shown alone from now on (its CGWindowID, one of those
 //                                 said in `windows`), or the whole display again; driven, its app comes to the front.
 //                                 The pictures are its size (fitted into the bounds), the input and the pointer's place
 //                                 0..1 of it
 //   out  1 info      JSON     first: {width, height, encoder, codec, regions: true, audio?: true, windows, window?}, or {error, code: "capture"|"restart"|"display"|"encoder"};
+//                             `displays` lists the view's displays by id and name, `displayId` the selected one.
 //                             `audio` where the system output is captured too; `windows` the apps' windows on the
 //                             display ({id, app, title}, in the order they were opened), `window` the one shown alone
 //        2 config    4 bytes width, 4 bytes height, then the avcC or hvcC (none for JPEG): before the first frame and
@@ -64,7 +65,15 @@ import VideoToolbox
 /// A view of the display; SimulatorView.swift's view of a simulator is one too, its pictures and input its own.
 class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   let channel: Channel
-  let displayID: CGDirectDisplayID
+  // The filter and input coordinates belong to this view. Other views keep their own display.
+  private var selectedDisplay: CGDirectDisplayID
+  var displayID: CGDirectDisplayID { areaLock.withLock { selectedDisplay } }
+  private var displays: [DesktopDisplay] = []
+  private var switching = false
+  private var pendingPick: DesktopPick?
+  private var refreshPending = false
+  private var reframePending = false
+  var displayBounds: (CGDirectDisplayID) -> CGRect = CGDisplayBounds
   /// The view's bounds: as it opened, then as the station asks (`bounds`).
   var maxWidth: Int
   var maxHeight: Int
@@ -194,7 +203,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   init(channel: Channel, options: [String: Any]) {
     self.channel = channel
-    displayID = (options["display"] as? NSNumber).map { CGDirectDisplayID($0.uint32Value) } ?? CGMainDisplayID()
+    let displayID = (options["display"] as? NSNumber).map { CGDirectDisplayID($0.uint32Value) } ?? CGMainDisplayID()
+    selectedDisplay = displayID
     maxWidth = max(16, (options["maxWidth"] as? Int) ?? 1920)
     maxHeight = max(16, (options["maxHeight"] as? Int) ?? 1080)
     fps = min(120, max(1, (options["fps"] as? Int) ?? 60))
@@ -223,17 +233,17 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   /// The window shown alone moved or resized: the input and the pointer go by its new frame.
-  func moved(_ frame: CGRect) {
-    areaLock.lock()
-    windowFrame = frame
-    areaLock.unlock()
+  func moved(_ frame: CGRect, for id: CGWindowID? = nil) {
+    areaLock.withLock {
+      if windowID == id { windowFrame = frame }
+    }
   }
 
   /// What the picture shows, in global points: the window shown alone, else the display.
   func area() -> CGRect {
     areaLock.lock()
     defer { areaLock.unlock() }
-    return windowFrame ?? CGDisplayBounds(displayID)
+    return windowFrame ?? displayBounds(selectedDisplay)
   }
 
   /// The apps' windows a person would pick among: on screen, of an app (this one's never), in the normal layer, not a
@@ -251,23 +261,23 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     windows.map { ["id": Int($0.windowID), "app": $0.owningApplication?.applicationName ?? "", "title": String(($0.title ?? "").prefix(200))] }
   }
 
-  /// What is captured: window `id` alone where it is one of the windows (its frame kept: `area`), else the display.
-  func filter(_ content: SCShareableContent, _ display: SCDisplay, _ id: CGWindowID?) -> SCContentFilter {
-    if let id, let w = ScreenView.windows(content).first(where: { $0.windowID == id }) {
-      areaLock.lock()
-      windowID = id
-      windowFrame = w.frame
-      areaLock.unlock()
+  /// Change the input frame only once ScreenCaptureKit accepts the filter.
+  func select(_ display: CGDirectDisplayID, window: CGWindowID?, frame: CGRect?) {
+    areaLock.withLock {
+      selectedDisplay = display
+      windowID = window
+      windowFrame = frame
+    }
+  }
+
+  func filter(_ content: SCShareableContent, _ display: SCDisplay, _ window: SCWindow?) -> SCContentFilter {
+    if let w = window {
       // (one window alone: never under the curtain's)
       ScreenView.unframedLock.lock()
       ScreenView.unframed[ObjectIdentifier(self)] = nil
       ScreenView.unframedLock.unlock()
       return SCContentFilter(desktopIndependentWindow: w)
     }
-    areaLock.lock()
-    windowID = nil
-    windowFrame = nil
-    areaLock.unlock()
     // (this helper's own windows left out, the curtain's whenever they come: the viewer sees the desktop under them,
     // Curtain.swift; those of it on screen now, but the curtain's, shown as before)
     let own = content.applications.filter { $0.processID == getpid() }
@@ -297,26 +307,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     unframedLock.lock()
     let views = Array(unframed.values)
     unframedLock.unlock()
-    for view in views { view.frameWithoutHelper() }
-  }
-
-  func frameWithoutHelper() {
-    Task {
-      guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-        let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first,
-        let stream = queue.sync(execute: { self.ended ? nil : self.stream }), shownWindow().0 == nil
-      else { return }
-      let filter = filter(content, display, nil)
-      guard areaLock.withLock({ excludedSelf }) else {
-        FileHandle.standardError.write(Data("stillfail-helper: the capture still lists no window of the helper's\n".utf8))
-        return
-      }
-      do {
-        try await stream.updateContentFilter(filter)
-      } catch {
-        FileHandle.standardError.write(Data("stillfail-helper: the capture was not framed without the helper: \(error)\n".utf8))
-      }
-    }
+    for view in views { view.pick(.reframe) }
   }
 
   /// Until the connection ends: the capture started, the station's asks answered.
@@ -339,7 +330,13 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       case 9: sound?.next()
       case 10:
         if let b = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
-          show((b["window"] as? NSNumber).map { CGWindowID($0.uint32Value) })
+          if let display = b["displayId"] as? UInt32 {
+            pick(.display(display))
+          } else if let id = b["window"] as? UInt32 {
+            pick(.window(id))
+          } else if b["window"] is NSNull {
+            pick(.window(nil))
+          }
         }
       case 11: microphone.watch(payload.first == 1)
       case 12: microphone.feed(payload)
@@ -452,13 +449,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// What the picture shows, in its pixels: the display's, or the window's shown alone (its points at the display's
   /// scale).
   func displayPixels() -> (Int, Int) {
-    let display = Status.display(displayID)
+    let (id, frame) = areaLock.withLock { (selectedDisplay, windowFrame) }
+    let display = Status.display(id)
     let (dw, dh) = (display["width"] as! Int, display["height"] as! Int)
-    areaLock.lock()
-    let frame = windowFrame
-    areaLock.unlock()
     guard let frame else { return (dw, dh) }
-    let points = CGDisplayBounds(displayID)
+    let points = displayBounds(id)
     let scale = points.width > 0 ? Double(dw) / Double(points.width) : 1
     return (max(2, Int((Double(frame.width) * scale).rounded())), max(2, Int((Double(frame.height) * scale).rounded())))
   }
@@ -501,7 +496,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
           return
         }
         // the window asked for alone (its size then), else the display
-        let filter = self.filter(content, shown, windowID)
+        let window = ScreenView.windows(content).first { $0.windowID == windowID }
+        let filter = self.filter(content, shown, window)
+        select(shown.displayID, window: window?.windowID, frame: window?.frame)
+        displays = await DesktopDisplay.available(content.displays)
         windowsSaid = ScreenView.said(ScreenView.windows(content))
         let (width, height) = captureSize()
         let configuration = SCStreamConfiguration()
@@ -551,7 +549,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
           self.followWindows()
           // (the curtain came up between the capture's listing and now: framed again without this helper)
           if (Curtain.shared.host as? MacCurtainHost)?.covering == true, !self.areaLock.withLock({ self.excludedSelf }), self.shownWindow().0 == nil {
-            self.frameWithoutHelper()
+            self.pick(.reframe)
           }
         }
         followDisplay()
@@ -586,6 +584,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     var said: [String: Any] = ["width": width, "height": height, "encoder": encoder, "codec": codec, "regions": true, "windows": windowsSaid]
     if sound != nil { said["audio"] = true }
     if let windowID { said["window"] = Int(windowID) }
+    if !displays.isEmpty {
+      said["displays"] = displays.map(\.info)
+      said["displayId"] = Int(displayID)
+    }
     return said
   }
 
@@ -980,29 +982,93 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     cursorTimer = timer
   }
 
-  /// Window `id` shown alone from now on (nil: the whole display again; one no longer there: the whole display), said
-  /// (message 4 `window`); driven, its app brought to the front, so what is typed and clicked goes to it. The capture's
-  /// size follows (bounds), from a key frame, a part asked for let go.
-  func show(_ id: CGWindowID?) {
+  /// ScreenCaptureKit changes filters asynchronously. Keep at most the latest pick and a display refresh
+  /// pending so a slow switch cannot overtake a later one.
+  func pick(_ pick: DesktopPick) {
     guard synthetic == nil else { return }
+    queue.async {
+      guard !self.ended else { return }
+      switch pick {
+      case .refresh: self.refreshPending = true
+      case .reframe: self.reframePending = true
+      default: self.pendingPick = pick
+      }
+      self.nextPick()
+    }
+  }
+
+  private func nextPick() {
+    dispatchPrecondition(condition: .onQueue(queue))
+    guard !ended, !switching, let stream else { return }
+    let pick: DesktopPick
+    if reframePending {
+      reframePending = false
+      pick = .reframe
+    } else if refreshPending {
+      refreshPending = false
+      pick = .refresh
+    } else if let pending = pendingPick {
+      pendingPick = nil
+      pick = pending
+    } else { return }
+    switching = true
     Task {
-      guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-        let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first,
-        let stream = queue.sync(execute: { self.stream })
-      else { return }
-      let filter = self.filter(content, display, id)
-      let now = shownWindow().0
+      defer {
+        queue.sync {
+          switching = false
+          nextPick()
+        }
+      }
+      guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return }
+      let current = displayID
+      var target = current
+      var window: SCWindow?
+      switch pick {
+      case .reframe:
+        guard shownWindow().0 == nil, !areaLock.withLock({ excludedSelf }) else { return }
+      case .display(let id):
+        guard queue.sync(execute: { displays.contains { $0.id == id } }) else { return }
+        target = id
+      case .window(let id):
+        window = ScreenView.windows(content).first { $0.windowID == id }
+      case .refresh:
+        let available = await DesktopDisplay.available(content.displays)
+        guard let next = DesktopDisplay.resolve(current, in: available) else { return }
+        queue.sync { self.displays = available }
+        if next == current || shownWindow().0 != nil {
+          areaLock.withLock { selectedDisplay = next }
+          channel.sendJSON(4, ["displays": available.map(\.info), "displayId": Int(next)])
+          return
+        }
+        target = next
+      }
+      guard let display = content.displays.first(where: { $0.displayID == target }),
+        !queue.sync(execute: { ended }) else { return }
+      let filter = self.filter(content, display, window)
+      if case .reframe = pick, !areaLock.withLock({ excludedSelf }) {
+        FileHandle.standardError.write(Data("stillfail-helper: the capture still lists no window of the helper's\n".utf8))
+        return
+      }
       do {
         try await stream.updateContentFilter(filter)
       } catch {
         channel.sendJSON(4, ["window": error.localizedDescription])
         return
       }
-      channel.sendJSON(4, ["window": now.map { Int($0) as Any } ?? NSNull()])
-      if let now, let pid = ScreenView.windows(content).first(where: { $0.windowID == now })?.owningApplication?.processID, Status.inputAllowed() {
+      if case .reframe = pick { return }
+      let now = window?.windowID
+      queue.sync {
+        guard !ended else { return }
+        select(target, window: now, frame: window?.frame)
+        forceKey = true
+        region = nil
+        bounds(maxWidth, maxHeight, region: nil)
+        channel.sendJSON(4, ["displays": displays.map(\.info), "displayId": Int(target),
+                             "window": now.map { Int($0) as Any } ?? NSNull()])
+      }
+      if let pid = window?.owningApplication?.processID, Status.inputAllowed() {
         DispatchQueue.main.async { _ = NSRunningApplication(processIdentifier: pid)?.activate() }
       }
-      bounds(maxWidth, maxHeight, region: nil)
     }
   }
 
@@ -1029,9 +1095,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
         return look
       }) else { return }
       switch look.shown {
-      case .gone: self.show(nil)
+      case .gone:
+        if self.shownWindow().0 == shown { self.pick(.window(nil)) }
       case .moved(let now, let resized):
-        self.moved(now)
+        self.moved(now, for: shown)
         if resized { self.bounds(self.maxWidth, self.maxHeight, region: self.region) }
       case .same: break
       }
@@ -1191,9 +1258,12 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 /// A display's configuration changed (Core Graphics' callback, `ScreenView.followDisplay`): a mode set on the view's
 /// display, once it is done, is the view's to follow.
 private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChangeSummaryFlags, _ info: UnsafeMutableRawPointer?) {
-  guard let info, flags.contains(.setModeFlag), !flags.contains(.beginConfigurationFlag) else { return }
+  guard let info, !flags.contains(.beginConfigurationFlag) else { return }
   let view = Unmanaged<ScreenView>.fromOpaque(info).takeUnretainedValue()
-  if display == view.displayID { view.reconfigured() }
+  if flags.contains(.setModeFlag), display == view.displayID { view.reconfigured() }
+  if !flags.intersection([.addFlag, .removeFlag, .setMainFlag, .mirrorFlag, .unMirrorFlag, .enabledFlag, .disabledFlag]).isEmpty {
+    view.pick(.refresh)
+  }
 }
 
 /// A window as Core Graphics lists it, by what is said of it (`ScreenView.said`): no frame, as where it is is not said.
