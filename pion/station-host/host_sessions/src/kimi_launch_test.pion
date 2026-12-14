@@ -24,7 +24,7 @@ fn kl_state(state : KimiKey) -> String {
 }
 
 fn kl_login(access : String, refresh : String, expires_at : Int64) -> KimiLogin {
-  KimiLogin::{ access: access, refresh: refresh, expires_at: expires_at, life_ms: 900000L, device_id: "dev-1" }
+  KimiLogin::{ access: access, refresh: refresh, expires_at: expires_at, life_ms: 900000L, device_id: "dev-1", auth_base: None }
 }
 
 fn kl_queue_empty(pool : WaitPool) -> Bool {
