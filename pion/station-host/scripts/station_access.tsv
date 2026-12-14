@@ -403,7 +403,7 @@ config	host_upkeep/src/share_skills.pion	shared_skills	config.json	path	1
 config	host_upkeep/src/versions.pion	read_config	config_path	path	1
 config	host_upkeep/src/versions.pion	release_source_for_data	read:fs_read	path	1
 config	host_upkeep/src/versions.pion	release_source_for_data	station_cloud::state_path	path	1
-config	host_vault/src/plain_library.pion	plain_library	station_cloud::state_path	path	2
+config	host_vault/src/plain_library.pion	library_place	station_cloud::state_path	path	2
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::open	state_path	path	1
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::reload_state_if_changed	state_path	path	1
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::save_state	state_path	path	1

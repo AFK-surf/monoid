@@ -380,6 +380,7 @@ pub fn VaultDoor::plain_items_json(self : VaultDoor, ws : String, owner : String
   base_codec::json_stringify(base_codec::json_arr(items))
 }
 
+// The head of the workspace lock pinned here (security mode's alone: members' own locks have no head).
 pub fn VaultDoor::lock_head_json(self : VaultDoor, w : World, ws : String) -> Option[String] {
   let target_ws = if ws == "" { station_cloud_home(w, self.data).unwrap_or("") } else { ws }
   if target_ws == "" { return None }
