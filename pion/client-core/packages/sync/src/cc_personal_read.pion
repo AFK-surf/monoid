@@ -406,13 +406,16 @@ fn ClientCore::personal_words(self : ClientCore) -> PersonalWords {
       None => continue
     }
     let all : Array[Array[form::Json]] = match said.get(id) {
-      Some(x) => x.copy()
-      None => []
+      Some(x) => x
+      None => {
+        let x : Array[Array[form::Json]] = []
+        said.set(id, x)
+        x
+      }
     }
     for j in 0..<chains.length() {
       all.push(chains[j])
     }
-    said.set(id, all)
     let when = match rd.words_at.get(a) {
       Some(x) => x
       None => 0.0
@@ -972,8 +975,9 @@ fn ClientCore::personal_read_stations_k(
         PersonAsked::Answer(j, n) => {
           answered_now.set(id, true)
           self.personal_noted(fence, ws, id)
-          self.personal_kept_word(address, j, n)
-          ok.push(person_chains_of(j))
+          let chains = person_chains_of(j)
+          self.personal_kept_chains(address, chains, n)
+          ok.push(chains)
         }
         PersonAsked::Unconfirmed => {
           refused_now.set(id, true)
@@ -1018,7 +1022,11 @@ fn ClientCore::personal_noted(self : ClientCore, fence : PersonalFence, ws : Str
 
 /// What a station answered kept as its word (`said`) and what it keeps (`carry`'s): an older word says nothing.
 fn ClientCore::personal_kept_word(self : ClientCore, address : String, j : base_codec::Json, n : Int) -> Unit {
-  let chains = person_chains_of(j)
+  self.personal_kept_chains(address, person_chains_of(j), n)
+}
+
+/// `personal_kept_word` of the chains its answer says, read of it once.
+fn ClientCore::personal_kept_chains(self : ClientCore, address : String, chains : Array[Array[form::Json]], n : Int) -> Unit {
   if !self.personal_said(address, chains, n) {
     return
   }
@@ -1104,6 +1112,7 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
     hashes.set(lock_entry_hash(chain[i], c), true)
   }
   let st = self.personal_stations()
+  let ks = hashes.keys()
   for i in 0..<st.length() {
     let (ws, id) = st[i]
     let address = ws + "/" + id
@@ -1112,10 +1121,10 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
       None => continue
     }
     let mut lacks = false
-    let ks = hashes.keys()
     for j in 0..<ks.length() {
       if !has.contains(ks[j]) {
         lacks = true
+        break
       }
     }
     if !lacks {
@@ -1128,6 +1137,7 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
     for j in 0..<hk.length() {
       if !hashes.contains(hk[j]) {
         linear = false
+        break
       }
     }
     if !can_fork && !linear {

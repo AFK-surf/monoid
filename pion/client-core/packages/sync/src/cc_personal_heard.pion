@@ -64,8 +64,17 @@ fn ClientCore::personal_is_left(self : ClientCore, chain : Array[form::Json]) ->
 }
 
 /// Two chains of one genesis `root` that each hold, kept together as the rules choose (`#mergeSameRoot`): a
-/// `device.remove` branch wins over a longer one from before it.
-fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], b : Array[form::Json], pc : lock::Crypto) -> Array[form::Json] {
+/// `device.remove` branch wins over a longer one from before it. Where both are known to hold (`held`), one the other
+/// goes on from, signature for signature, is what they come to without folding them again.
+fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], b : Array[form::Json], pc : lock::Crypto, held : Bool = false) -> Array[form::Json] {
+  if held {
+    if b.length() <= a.length() && personal_signed_prefix(b, a) {
+      return a
+    }
+    if a.length() < b.length() && personal_signed_prefix(a, b) {
+      return b
+    }
+  }
   let seen : Map[String, Bool] = Map::new()
   let all : Array[form::Json] = []
   let add = fn(xs : Array[form::Json]) -> Unit {
@@ -85,6 +94,62 @@ fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], 
   }
 }
 
+/// Whether `xs` is where `ys` begins, entry for entry with their signatures (an entry's hash leaves them out).
+fn personal_signed_prefix(xs : Array[form::Json], ys : Array[form::Json]) -> Bool {
+  if xs.length() > ys.length() {
+    return false
+  }
+  for i in 0..<xs.length() {
+    if !physical_equal(xs[i], ys[i]) && person_signed_entry_key(xs[i]) != person_signed_entry_key(ys[i]) {
+      return false
+    }
+  }
+  true
+}
+
+/// A chain's entries with their signatures, one key for the whole of it: two stations' copies of one chain have the
+/// same.
+fn personal_chain_key(ch : Array[form::Json]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<ch.length() {
+    sb.write_string(person_signed_entry_key(ch[i]))
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+/// Whether a chain holds, each copy of it folded once (`personal_check`): by its key, `personal_chain_key`.
+fn personal_holds_once(holds : Map[String, Bool], key : String, ch : Array[form::Json], sub : String, pc : lock::Crypto) -> Bool {
+  match holds.get(key) {
+    Some(h) => h
+    None => {
+      let h = personal_check(ch, sub, pc).is_some()
+      holds.set(key, h)
+      h
+    }
+  }
+}
+
+/// `ch` (that holds, keyed `key`) kept with what `by` has of its genesis `g` as `personal_merge_same_root` keeps them,
+/// where it is not the very chain had already (`keys`, by genesis), which it would come to unchanged.
+fn personal_merge_into(by : form::OrderedMap[Array[form::Json]], keys : Map[String, String], sub : String, g : String, ch : Array[form::Json], key : String, pc : lock::Crypto) -> Unit {
+  match by.get(g) {
+    None => {
+      by.set(g, ch)
+      keys.set(g, key)
+    }
+    Some(cur) => {
+      let had = keys.get(g).unwrap_or("")
+      if had == key {
+        return
+      }
+      let m = personal_merge_same_root(sub, g, cur, ch, pc, held=true)
+      by.set(g, m)
+      keys.set(g, if physical_equal(m, cur) { had } else if physical_equal(m, ch) { key } else { personal_chain_key(m) })
+    }
+  }
+}
+
 /// The chains that hold seen before `#best` collapses them, by genesis (`#recordCandidates`), only while nothing is
 /// pinned: those of a read whole of them all, where every one answered (`replace`, as that read ended), in place of those
 /// before.
@@ -97,18 +162,22 @@ fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Arra
   let sub = self.membership.effective_sub()
   let prev = if replace { [] } else { rd.candidates }
   let by : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+  let keys : Map[String, String] = Map::new()
+  let holds : Map[String, Bool] = Map::new()
+  let pc = self.verified_person_crypto()
   let add = fn(ch : Array[form::Json]) -> Unit {
-    if ch.length() == 0 || self.personal_is_left(ch) || personal_check(ch, sub, self.verified_person_crypto()).is_none() {
+    if ch.length() == 0 || self.personal_is_left(ch) {
+      return
+    }
+    let key = personal_chain_key(ch)
+    if !personal_holds_once(holds, key, ch, sub, pc) {
       return
     }
     let g = personal_root_of(ch)
     if rd.rejected.contains(g) {
       return
     }
-    match by.get(g) {
-      None => by.set(g, ch)
-      Some(cur) => by.set(g, personal_merge_same_root(sub, g, cur, ch, self.verified_person_crypto()))
-    }
+    personal_merge_into(by, keys, sub, g, ch, key, pc)
   }
   for i in 0..<prev.length() {
     add(prev[i])
@@ -158,24 +227,44 @@ fn personal_same_signed_chain(chain : Array[form::Json], pinned : Array[form::Js
 }
 
 /// Of the chains the stations keep, those of the lock pinned: the longest that holds and the entries of the others
-/// (`#best`); none such, the last that holds. One this device left behind is none of them.
+/// (`#best`); none such, the last that holds. One this device left behind is none of them. Each chain is folded once
+/// however many stations keep it (by `personal_chain_key`), its entries told among the others once.
 fn ClientCore::personal_best(self : ClientCore, chains : Array[Array[form::Json]], c : lock::Crypto) -> (Array[form::Json], Array[form::Json]) {
   let sub = self.membership.effective_sub()
   let pinned = self.personal_pinned()
   let root = if pinned.length() > 0 { Some(lock_entry_hash(pinned[0], c)) } else { None }
+  // (`mine` each chain once, as first heard; `picks` each station's that is not the pinned one, as its place in `mine`)
   let mine : Array[Array[form::Json]] = []
+  let picks : Array[Int] = []
+  let at : Map[String, Int] = Map::new()
+  let pinned_key : Array[String] = []
   let mut has_pin = false
   match root {
     Some(r) => {
       for i in 0..<chains.length() {
-        if chains[i].length() > 0 && lock_entry_hash(chains[i][0], c) == r && !self.personal_is_left(chains[i]) {
-          if personal_same_signed_chain(chains[i], pinned) {
+        let ch = chains[i]
+        if ch.length() == 0 || lock_entry_hash(ch[0], c) != r || self.personal_is_left(ch) {
+          continue
+        }
+        let key = personal_chain_key(ch)
+        if ch.length() == pinned.length() {
+          if pinned_key.length() == 0 {
+            pinned_key.push(personal_chain_key(pinned))
+          }
+          if key == pinned_key[0] {
             if !has_pin {
               mine.push(pinned)
               has_pin = true
             }
-          } else {
-            mine.push(chains[i])
+            continue
+          }
+        }
+        match at.get(key) {
+          Some(m) => picks.push(m)
+          None => {
+            at.set(key, mine.length())
+            picks.push(mine.length())
+            mine.push(ch)
           }
         }
       } }
@@ -193,43 +282,60 @@ fn ClientCore::personal_best(self : ClientCore, chains : Array[Array[form::Json]
     }
   }
   if mine.length() > 0 {
+    // (every copy but the best's first, as heard: a copy told again adds no entry not told already)
     let more : Array[form::Json] = []
-    for i in 0..<mine.length() {
-      if Some(i) != best && !physical_equal(mine[i], pinned) {
-        for j in 0..<mine[i].length() {
-          more.push(mine[i][j])
-        }
+    let told : Map[Int, Bool] = Map::new()
+    let mut best_first = true
+    for i in 0..<picks.length() {
+      let m = picks[i]
+      if Some(m) == best && best_first {
+        best_first = false
+        continue
+      }
+      if told.contains(m) {
+        continue
+      }
+      told.set(m, true)
+      for j in 0..<mine[m].length() {
+        more.push(mine[m][j])
       }
     }
     return (match best { Some(b) => mine[b]; None => [] }, more)
   }
   let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+  let keys : Map[String, String] = Map::new()
+  let holds : Map[String, Bool] = Map::new()
+  let pc = self.verified_person_crypto()
   let order : Array[String] = []
   for i in 0..<chains.length() {
     let ch = chains[i]
-    if ch.length() == 0 || self.personal_is_left(ch) || personal_check(ch, sub, c).is_none() {
+    if ch.length() == 0 || self.personal_is_left(ch) {
+      continue
+    }
+    let key = personal_chain_key(ch)
+    if !personal_holds_once(holds, key, ch, sub, c) {
       continue
     }
     let g = lock_entry_hash(ch[0], c)
-    match by_root.get(g) {
-      None => {
-        by_root.set(g, ch)
-        order.push(g)
-      }
-      Some(cur) => {
-        by_root.set(g, personal_merge_same_root(sub, g, cur, ch, self.verified_person_crypto()))
-        order.push(g)
-      }
-    }
+    personal_merge_into(by_root, keys, sub, g, ch, key, pc)
+    order.push(g)
   }
-  let mut last : Array[form::Json] = []
-  for i in 0..<order.length() {
-    match by_root.get(order[i]) {
-      Some(merged) => if personal_check_active(merged, sub, c).is_some() { last = merged }
+  // (the last that holds: of the genesis heard last whose chain, as kept together, is not retired)
+  let tried : Map[String, Bool] = Map::new()
+  let mut i = order.length() - 1
+  while i >= 0 {
+    let g = order[i]
+    i = i - 1
+    if tried.contains(g) {
+      continue
+    }
+    tried.set(g, true)
+    match by_root.get(g) {
+      Some(merged) => if personal_check_active(merged, sub, c).is_some() { return (merged, []) }
       None => ()
     }
   }
-  (last, [])
+  ([], [])
 }
 
 /// What is held of the lock: the chain pinned and one seen beside it, by their last entries (`#stands`).
@@ -642,6 +748,7 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
     for j in 0..<said.length() {
       if said[j].length() > 0 && !self.personal_is_left(said[j]) && personal_root_of(said[j]) == root && !personal_valid_retired(said[j], sub, self.verified_person_crypto()) {
         keeps = true
+        break
       }
     }
     if keeps {
@@ -649,6 +756,11 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
     }
   }
   let (noted, full) = self.personal_keepers_noted(fence, root, keepers)
+  // (a station keeping it clears what was seen: no lock of another genesis is folded for it)
+  if keepers.length() > 0 {
+    self.personal_put_seen([], None)
+    return
+  }
   let ids : Array[String] = []
   for i in 0..<words.required.length() {
     if !ids.contains(words.required[i]) {
@@ -661,7 +773,12 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
     }
   }
   // (more of them than are kept, or what is kept could not be read: one not noted may keep it, nothing decides it)
-  let mut every = ids.length() > 0 && !full && !rd.keepers_bad
+  if ids.length() == 0 || full || rd.keepers_bad {
+    return
+  }
+  // (each chain folded once however many stations keep it; the first station keeping none of another stops it)
+  let active : Map[String, Bool] = Map::new()
+  let pc = self.verified_person_crypto()
   let mut other : Option[Array[form::Json]] = None
   for i in 0..<ids.length() {
     let mut theirs = false
@@ -675,22 +792,30 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
         continue
       }
       let r = personal_root_of(ch)
-      if r != root && !rd.rejected.contains(r) && personal_check_active(ch, sub, self.verified_person_crypto()).is_some() {
+      if r == root || rd.rejected.contains(r) {
+        continue
+      }
+      let key = personal_chain_key(ch)
+      let holds = match active.get(key) {
+        Some(h) => h
+        None => {
+          let h = personal_check_active(ch, sub, pc).is_some()
+          active.set(key, h)
+          h
+        }
+      }
+      if holds {
         theirs = true
         other = Some(ch)
       }
     }
     if !theirs {
-      every = false
+      return
     }
   }
-  if keepers.length() > 0 {
-    self.personal_put_seen([], None)
-  } else if every {
-    match other {
-      Some(o) => self.personal_put_seen(o, None)
-      None => ()
-    }
+  match other {
+    Some(o) => self.personal_put_seen(o, None)
+    None => ()
   }
 }
 
