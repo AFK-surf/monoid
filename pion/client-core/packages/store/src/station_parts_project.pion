@@ -6,7 +6,7 @@ fn part_inputs(column : String) -> Array[String] {
   match column {
     "part" => ["counts", "interrupted", "features", "move", "slackUsers", "connects"]
     "row" => ["viewer", "counts", "disk", "drive", "autoChats", "features"]
-    "chat" => ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed"]
+    "chat" => ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed", "cancelRefill"]
     "formerly" => ["copies"]
     "software" => ["updates", "builtAt"]
     "connects" => ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory", "feishuRegistrations", "weixin", "weixinRegistrations", "comma", "group"]
@@ -275,7 +275,14 @@ fn write_parts(
     ") ON CONFLICT (address) DO UPDATE SET " + sets.join(", ") + " WHERE " + where_changed
     if cold { "INSERT INTO station_part_profiles " + tail } else { "INSERT INTO station_part " + tail }
   }
-  b.run(stmt, params=args)
+  let before_gen = b.db.table_generation(parts_table(cold))
+  let r = b.run(stmt, params=args)
+  match r {
+    sql::SqlResult::Ok(0) => station_part_row_preserved(b.db, cold, before_gen)
+    sql::SqlResult::Ok(_) => station_part_row_written(b.db, station, cold, before_gen)
+    sql::SqlResult::Err(_) => ()
+  }
+  r
 }
 
 /// Only this writer changes made. The triggers still project every write by an older core.
@@ -297,6 +304,10 @@ pub fn upsert_overview_with_parts(
   let stmt = "INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'overview', ?, NULL, 1) " +
   "ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed), " +
   "made = CASE WHEN station.made = 1 THEN -1 ELSE 1 END WHERE station.json IS NOT excluded.json"
+  // (read before the overview is written: one that leaves the station's alerts as they were keeps every workspace's
+  // alerts read, `station_alerts_preserved`; one written as nothing moves neither, the caller keeping `station_ov_gen`)
+  let alerts_ov_gen = station_overview_gen_sync(b.db)
+  let alerts_sp_gen = b.db.table_generation("station_part")
   let n = match b.run(stmt, params=args) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(0) => return sql::SqlResult::Ok(0)
@@ -307,10 +318,22 @@ pub fn upsert_overview_with_parts(
   for col in part_fields(false) {
     if !before.contains(col) { edits = None; break }
   }
-  match write_parts(b, station, value, false, edits) {
+  let parts_written = match write_parts(b, station, value, false, edits) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+    sql::SqlResult::Ok(changed) => changed
   }
+  // (only where its alerts were projected before, so the first projection always moves it: their inputs not written,
+  // no projection changed, or what they project of the overview before and now the same, as a quota's moving is)
+  let alerts_kept = before.contains("alerts") &&
+  (
+    (match edits { Some(ed) => !part_edited("alerts", ed); None => false }) ||
+    parts_written == 0 ||
+    (match prev_fields {
+      Some(fs) => same_part_value(part_alerts(base_codec::Json::Obj(fs)), part_alerts(value))
+      None => false
+    })
+  )
+  if alerts_kept { station_alerts_preserved(b.db, alerts_ov_gen, alerts_sp_gen) }
   if edits.is_none() && cold_ready {
     match prev_fields {
       Some(fs) if same_profile_inputs(fs, value) => return sql::SqlResult::Ok(n)

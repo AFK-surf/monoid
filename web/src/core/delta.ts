@@ -13,7 +13,7 @@ type Path = (string | number)[];
  */
 export type DeltaOp = { path: Path } & (
   | { set: unknown }
-  | { append: unknown[] }
+  | { append: unknown[] | string }
   | { remove: true }
   | { key: string[]; put: unknown; before?: unknown }
   | { key: string[]; patch: unknown; ops: DeltaOp[] }

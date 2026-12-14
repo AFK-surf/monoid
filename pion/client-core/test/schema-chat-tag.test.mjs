@@ -23,7 +23,7 @@ import { countRows, listCounts, projectCounts } from "../../../client/core-ts/sr
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
 import { CHAT_FIND_FILL, ensureChatFind } from "../../../client/core-ts/src/db/chat-find.ts";
-import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, ensureSyncTag, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
+import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSessionDetail, ensureSlackSaid, ensureSlackWho, ensureSyncTag, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
@@ -359,17 +359,172 @@ test("a populated database of an older schema: both cores leave the same to afte
   await pion.open(pn);
   assert.deepEqual(later, ["chat_group", "chat_visible", CHAT_REMAKE]);
   assert.deepEqual(state(pn), state(ts), "the same left to later");
-  assert.deepEqual(state(ts), { group: 0, mark: [["1"]], tags: [], agents: [] });
+  assert.deepEqual(state(ts), { group: 1, mark: [["1"]], tags: [], agents: [] });
   for (const name of later) {
     if (name === CHAT_REMAKE) remakeChatTagsMarked(ts);
     else ensureChatLater(ts, name);
   }
   await pion.call(pn, "l5real.runDeferredUpgrades", {});
   assert.deepEqual(state(pn), state(ts), "the same made after");
+  for (const [label, db] of [["ts", ts], ["pion", pn]]) {
+    const groupDdl = String(db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_group'")[0]?.[0] ?? "");
+    assert.match(groupDdl, /\bwaiting\b/, `${label}: chat_group upgraded with waiting`);
+    assert.match(groupDdl, /\bpinned_at\b/, `${label}: chat_group upgraded with pinned_at`);
+  }
   assert.deepEqual(madeOf(pn), madeOf(ts), "and the same schema");
   assert.equal(state(ts).tags.length, 2);
   ts.close();
   pn.close();
+});
+
+test("zero-gap deferred index upgrade: populated DB keeps old indexes on cold open, avoids chat_ord scan, survives rollback, and swaps atomically", async () => {
+  const NAMED_MANY_SQL =
+    "SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]')";
+  const JOB_MANY_SQL =
+    "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session";
+
+  const seedLegacy = (which, populate) => {
+    const sql = nodeSql(path.join(dir, `zero-gap-${which}.db`));
+    migrate(sql);
+    ensureChatColumns(sql, derive);
+    if (populate) {
+      putChat(sql, "c1", { tags: ["red"], project: "P", agents: [{ key: "s-1" }] });
+      putChat(sql, "c2", { tags: ["blue"], project: "Q" });
+      ensureChatColumns(sql, derive);
+    }
+    // Plant pre-#12370 chat_session + chat_session_order + outdated chat_listed/chat_group/chat_thread/chat_recent/chat_archive/chat_tag_archive/chat_marks + chat_marked.
+    sql.exec(`
+      DROP INDEX IF EXISTS chat_session;
+      DROP INDEX IF EXISTS chat_session_order;
+      DROP INDEX IF EXISTS chat_listed;
+      DROP INDEX IF EXISTS chat_group;
+      DROP INDEX IF EXISTS chat_thread;
+      DROP INDEX IF EXISTS chat_recent;
+      DROP INDEX IF EXISTS chat_archive;
+      DROP INDEX IF EXISTS chat_tag_archive;
+      DROP INDEX IF EXISTS chat_marks;
+      DROP INDEX IF EXISTS chat_marked;
+      CREATE INDEX chat_session ON chat (station, session, archived, id, title, thread, mine, archived_mark);
+      CREATE INDEX chat_session_order ON chat (station, session, archived, ord, id);
+      CREATE INDEX chat_listed ON chat (station, archived, state);
+      CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0;
+      CREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;
+      CREATE INDEX chat_recent ON chat (archived, last_active DESC, station, ord, id);
+      CREATE INDEX chat_archive ON chat (archived, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1;
+      CREATE INDEX chat_tag_archive ON chat_tag (station, archived, tag, ord, id) WHERE archived = 1;
+      CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
+      CREATE INDEX chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
+    `);
+    return sql;
+  };
+
+  const indexNames = (sql) => new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => String(r[0])));
+  const indexSql = (sql, name) => String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [name])[0]?.[0] ?? "");
+
+  // 1. Populated DB: cold open must NOT drop any outdated index or redundant index before maintenance runs.
+  const ts = seedLegacy("ts", true);
+  const later = [];
+  ensureChatColumns(ts, derive, undefined, later);
+  const pn = seedLegacy("pion", true);
+  await pion.open(pn);
+
+  for (const name of ["chat_recent", "chat_group", "chat_archive", "chat_listed", "chat_marks", "chat_session", "chat_thread", "chat_tag_archive"]) {
+    assert.ok(later.includes(name), `TS later must include ${name} (got ${JSON.stringify(later)})`);
+  }
+  for (const [label, db] of [["ts", ts], ["pion", pn]]) {
+    const names = indexNames(db);
+    for (const keep of ["chat_session", "chat_session_order", "chat_listed", "chat_group", "chat_thread", "chat_recent", "chat_archive", "chat_tag_archive", "chat_marks", "chat_marked"]) {
+      assert.ok(names.has(keep), `${label}: ${keep} must remain on disk during cold open before idle maintenance`);
+    }
+    // Both sql_chat_named_many and sql_chat_job_many must hit chat_session on the session arm (never chat_ord or SCAN chat).
+    for (const [qName, q] of [["named_many", NAMED_MANY_SQL], ["job_many", JOB_MANY_SQL]]) {
+      const plan = db.all("EXPLAIN QUERY PLAN " + q, ['[["ws/st","s-1"]]']).map((r) => String(r[3])).join("\n");
+      assert.match(plan, /SEARCH c USING (?:COVERING )?INDEX chat_session/, `${label} ${qName}: must use chat_session during deferred window\n${plan}`);
+      assert.doesNotMatch(plan, /chat_ord|SCAN c\b|SCAN chat\b/, `${label} ${qName}: must never fall back to chat_ord or SCAN chat\n${plan}`);
+    }
+  }
+
+  // 2. Rollback protection: if a swap transaction rolls back mid-flight, old chat_session remains intact on disk.
+  ts.exec("BEGIN IMMEDIATE");
+  ts.exec("DROP INDEX IF EXISTS chat_session");
+  ts.exec("ROLLBACK");
+  assert.ok(indexNames(ts).has("chat_session"), "TS rollback keeps legacy chat_session intact on disk");
+
+  // 3. Atomic swap via ensureChatLater (TS) and l5real.runDeferredUpgrades (Pion).
+  for (const name of later) {
+    if (name === CHAT_REMAKE) remakeChatTagsMarked(ts);
+    else ensureChatLater(ts, name);
+  }
+  await pion.call(pn, "l5real.runDeferredUpgrades", {});
+
+  for (const [label, db] of [["ts", ts], ["pion", pn]]) {
+    const names = indexNames(db);
+    assert.ok(!names.has("chat_session_order"), `${label}: chat_session_order retired after chat_session swap`);
+    assert.ok(!names.has("chat_marked"), `${label}: chat_marked retired after chat_marks swap`);
+    assert.match(indexSql(db, "chat_session"), /\(station,\s*session,\s*archived,\s*ord,\s*id/, `${label}: chat_session upgraded with ord before id`);
+  }
+  assert.deepEqual(madeOf(pn), madeOf(ts), "TS and Pion converge to identical schema after deferred swap");
+
+  // 4. Second cold open writes 0 and defers nothing.
+  const later2 = [];
+  ensureChatColumns(ts, derive, undefined, later2);
+  assert.deepEqual(later2, [], "TS second cold open has empty later");
+  assert.deepEqual(writes(await pion.open(pn)), [], "Pion second cold open performs 0 writes");
+
+  ts.close();
+  pn.close();
+
+  // 5. Empty DB: cold open immediately upgrades all outdated indexes and retires redundant ones with empty later.
+  const tsEmpty = seedLegacy("ts-empty", false);
+  const laterEmpty = [];
+  ensureChatColumns(tsEmpty, derive, undefined, laterEmpty);
+  assert.deepEqual(laterEmpty, [], "TS empty DB cold open defers nothing");
+  assert.ok(!indexNames(tsEmpty).has("chat_marked"), "TS empty DB drops chat_marked immediately");
+  assert.match(indexSql(tsEmpty, "chat_session"), /\(station,\s*session,\s*archived,\s*ord,\s*id/);
+
+  const pnEmpty = seedLegacy("pion-empty", false);
+  await pion.open(pnEmpty);
+  assert.ok(!indexNames(pnEmpty).has("chat_session_order"), "Pion empty DB drops chat_session_order immediately");
+  assert.match(indexSql(pnEmpty, "chat_session"), /\(station,\s*session,\s*archived,\s*ord,\s*id/);
+  await pion.call(pnEmpty, "l5real.runDeferredUpgrades", {});
+  assert.ok(!indexNames(pnEmpty).has("chat_marked"), "Pion empty DB retires chat_marked when chat_marks upgrades");
+  assert.deepEqual(writes(await pion.open(pnEmpty)), [], "Pion empty DB second cold open performs 0 writes");
+
+  tsEmpty.close();
+  pnEmpty.close();
+
+  // 6. Legacy chat_unmade predicate is dropped synchronously on first cold open so a second cold open before
+  //    chat_unmade is rebuilt does NOT repeatedly reset the chat.derive cursor (`meta['chat_made']`).
+  for (const [label, isPion] of [["ts", false], ["pion", true]]) {
+    const udb = nodeSql(path.join(dir, `zero-gap-unmade-${label}.db`));
+    migrate(udb);
+    ensureChatColumns(udb, derive);
+    putChat(udb, "c1", { title: "one" });
+    putChat(udb, "c2", { title: "two" });
+    ensureChatColumns(udb, derive);
+    udb.exec(`DROP INDEX IF EXISTS chat_unmade; CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made != 4;`);
+    if (isPion) {
+      await pion.open(udb);
+    } else {
+      ensureChatColumns(udb, derive, undefined, []);
+    }
+    assert.ok(!indexNames(udb).has("chat_unmade"), `${label}: legacy chat_unmade dropped once on first cold open`);
+    // Simulate a mid-derive cursor right after c1 (leaving c1 at made = 4) and reopen before chat_unmade is rebuilt.
+    // If the second cold open cleared `chat_made`, derive would re-scan from the start and overwrite c1.made to 5.
+    const cursor = '["ws/st",0,"c1"]';
+    udb.run("UPDATE chat SET made = 4 WHERE id = 'c1'");
+    udb.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', ?)", [cursor]);
+    if (isPion) {
+      await pion.open(udb);
+    } else {
+      ensureChatColumns(udb, derive, undefined, []);
+    }
+    const c1Made = Number(udb.all("SELECT made FROM chat WHERE id = 'c1'")[0]?.[0] ?? -1);
+    assert.equal(c1Made, 4, `${label}: second cold open must not reset chat_made cursor and re-scan c1`);
+    const afterVal = String(udb.all("SELECT value FROM meta WHERE key = 'chat_made'")[0]?.[0] ?? "");
+    assert.ok(afterVal === cursor || afterVal === "5", `${label}: second cold open must preserve or advance chat_made cursor (got ${afterVal})`);
+    udb.close();
+  }
 });
 
 // The transcripts' room (`store`'s `transcript_room.pion` against `schema.ts` `ensureLogBytes` and `kept-cache.ts` /
@@ -801,6 +956,7 @@ test("the sessions to read again, asked by key, are sought by key and come in th
   const asked = [];
   const told = new Proxy(sql, { get: (t, k) => (k === "all" ? (q, p) => (asked.push(q), t.all(q, p)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
   const ts = new SessionsThreadsStore({ sql: told }, {});
+  ts.openDetail(true);
   const st = "w/a";
   const turn = { kind: "chat", outcome: "done", startedAt: 1, endedAt: 2 };
   seedRows(sql, () => {
@@ -1220,6 +1376,15 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     store.openMediaTables();
     return store;
   };
+  const { clearAllKept } = await import("../../../client/core-ts/src/db/kept-cache.ts");
+  const { vacuumAgainWorth } = await import("../../../client/core-ts/src/db/schema.ts");
+  const { MD_LAYOUT } = await import("../../../client/core-ts/src/db/md-layout.ts");
+  const dumpAll = (sql) => {
+    const out = {};
+    for (const [name] of sql.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")) out[name] = sql.all(`SELECT * FROM "${name}"`).map((r) => JSON.stringify(r.map(num))).sort();
+    out["(triggers)"] = sql.all("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").map((r) => JSON.stringify(r));
+    return out;
+  };
   const dump = (sql) => Object.fromEntries(["entry", "entry_preview", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
   const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
   for (let seed = 1; seed <= 12; seed++) {
@@ -1272,6 +1437,23 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
       assert.deepEqual(dump(b), dump(a), `forgotten alike ${seed} ${station} ${thread}`);
       assert.deepEqual(await pion.call(b, "l5real.cache", { what: "usage" }), counted().cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes })), `usage after ${seed}`);
     }
+    // Every chat let go of at once (`cache.clearAll`): what is left, table by table and trigger by trigger, whichever
+    // core; a station counted in parts on some seeds (its cursor's triggers standing), the trees being copied on others
+    // (`md.copy`'s triggers: every table emptied with every trigger standing).
+    const copying = seed % 4 === 0;
+    for (const db of [a, b]) {
+      if (seed % 3 === 0) {
+        db.exec(LOG_COUNT_CURSOR);
+        db.run("INSERT OR REPLACE INTO pc_log_count (tbl, station, k, n) VALUES ('transcript', 'w/b', 's3', 1)");
+        for (const [, statement] of logCountCursorTriggers("transcript")) db.exec(statement);
+      }
+      if (copying) db.exec(MD_LAYOUT.MD_START);
+    }
+    const tsDone = clearAllKept(a).whole ? "whole" : "triggers";
+    assert.equal(await pion.call(b, "l5real.cache", { what: "clearAll" }), tsDone, `the same way ${seed}`);
+    assert.equal(tsDone, copying ? "triggers" : "whole", `emptied whole unless copying ${seed}`);
+    assert.deepEqual(dumpAll(b), dumpAll(a), `cleared alike ${seed}`);
+    for (const web of [false, true]) for (const first of [false, true]) assert.equal(await pion.call(b, "l5real.cache", { what: "vacuumAgain", web, first }), vacuumAgainWorth(a, web, first), `vacuum again ${seed} ${web} ${first}`);
     a.close();
     b.close();
   }
@@ -2230,4 +2412,65 @@ test("chat_counts tracks mixed writers on both schemas and deducts overlapping o
     check("stream");
     db.close();
   }
+});
+
+test("session_detail table and triggers are byte-identical between TS and Pion and eliminate 120KB summary WAL amplification", async () => {
+  const sdNames = ["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"];
+  const sdOf = (sql) =>
+    Object.fromEntries(
+      sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${sdNames.map(() => "?").join(", ")})`, sdNames).map(([n, s]) => [n, spaced(String(s))]),
+    );
+
+  // 1. Byte-identical DDL between core-ts ensureSessionDetail and Pion open_account_db.
+  const ts = nodeSql(path.join(dir, "sd-ts.db"));
+  migrate(ts);
+  ensureSessionDetail(ts);
+  const tsMade = sdOf(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...sdNames].sort());
+
+  const pn = nodeSql(path.join(dir, "sd-pn.db"));
+  await pion.open(pn);
+  assert.deepEqual(sdOf(pn), tsMade, "Pion session_detail DDL matches core-ts byte-for-byte");
+
+  // Opening TS DB in Pion writes nothing for session_detail; opening Pion DB in TS keeps exact DDL.
+  const ranOnTs = await pion.open(ts);
+  const sdWrites = writes(ranOnTs).filter((q) => /session_detail/.test(q));
+  assert.deepEqual(sdWrites, [], `Pion open on TS DB must not rewrite session_detail: ${JSON.stringify(sdWrites)}`);
+  ensureSessionDetail(pn);
+  assert.deepEqual(sdOf(pn), tsMade);
+  ts.close();
+  pn.close();
+
+  // 2. Quantified WAL write amplification: 120 KB detail under 20 summary updates (inline vs split).
+  const payload120k = JSON.stringify({ session: { key: "s1" }, pad: "x".repeat(120 * 1024), threadIds: [] });
+  const measureWal = async (mode) => {
+    const dbPath = path.join(dir, `sd-wal-${mode}.db`);
+    const db = nodeSql(dbPath);
+    if (mode === "split") {
+      await pion.open(db);
+    } else {
+      migrate(db);
+    }
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+    if (mode === "split") {
+      db.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES ('w/a', 's1', 1, 0, '{\"key\":\"s1\",\"turns\":0}', NULL)");
+      db.run("INSERT INTO session_detail (station, key, detail) VALUES ('w/a', 's1', ?)", [payload120k]);
+    } else {
+      db.run("INSERT INTO session (station, key, listed, ord, summary, detail) VALUES ('w/a', 's1', 1, 0, '{\"key\":\"s1\",\"turns\":0}', ?)", [payload120k]);
+    }
+    db.all("PRAGMA wal_checkpoint(TRUNCATE)");
+    for (let i = 1; i <= 20; i++) {
+      db.run("UPDATE session SET summary = ?, turns = ? WHERE station = 'w/a' AND key = 's1'", [
+        JSON.stringify({ key: "s1", turns: i, workMs: i * 100, note: "t".repeat(i) }),
+        i,
+      ]);
+    }
+    const walBytes = fs.existsSync(`${dbPath}-wal`) ? fs.statSync(`${dbPath}-wal`).size : 0;
+    db.close();
+    return walBytes;
+  };
+  const inlineWal = await measureWal("inline");
+  const splitWal = await measureWal("split");
+  assert.ok(inlineWal > 1_000_000, `expected inline WAL > 1 MB, got ${inlineWal}`);
+  assert.ok(splitWal < inlineWal / 10, `expected split WAL (${splitWal}) < 10% of inline WAL (${inlineWal})`);
 });

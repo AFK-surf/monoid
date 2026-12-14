@@ -29,7 +29,7 @@ export interface OperationParams {
   "station.interrupted": {  };
   "station.resumeInterrupted": { keys?: string[] | null | undefined };
   "station.dismissInterrupted": { keys?: string[] | null | undefined };
-  "context.setAfresh": { afreshWhenCold?: boolean | null | undefined; afreshAbove?: number | null | undefined; agyColdAfterHour?: boolean | null | undefined };
+  "context.setAfresh": { afreshWhenCold?: boolean | null | undefined; afreshAbove?: number | null | undefined; agyColdAfterHour?: boolean | null | undefined; afreshAfterCompactions?: number | null | undefined };
   "diagnostics.setLogs": { logs: boolean };
   "elevation.set": { on: boolean };
   "screenService.set": { on: boolean };

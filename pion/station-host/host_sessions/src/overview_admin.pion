@@ -316,6 +316,7 @@ fn build_overview_fields(
     ("modelSpeeds", base_codec::json_bool(true)),
     ("claudeTui", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
+    ("cancelRefill", base_codec::json_bool(true)),
     ("consoleSignIn", base_codec::json_bool(true)),
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (profiles_member.pion:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
@@ -337,6 +338,7 @@ fn build_overview_fields(
       ("afreshAbove", match prop(cfg, "afreshAbove") { Num(n, _) if n >= 0.0 => base_codec::json_num(n); _ => base_codec::json_int(1) }),
       ("agyColdAfterHour", base_codec::json_bool(prop(cfg, "agyColdAfterHour") is Bool(true))),
       ("resumeAfterCrash", base_codec::json_bool(prop(cfg, "resumeAfterCrash") is Bool(true))),
+      ("afreshAfterCompactions", base_codec::json_int(afresh_after_compactions_of(prop(cfg, "afreshAfterCompactions")))),
     ])),
     ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
     ("network", base_codec::json_obj([("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" }))])),

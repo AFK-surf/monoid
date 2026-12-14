@@ -291,6 +291,8 @@ fn runtime_subscribe(
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
       sess.core.station_topic_shown(topic)
+      // (a chat opened by its session with no thread here, an archived one's: its detail read, `views.ts` `#sources`)
+      if topic.name == "chat" { sess.core.transcript_topic_shown(topic) }
       if err_opt.is_some() {
         sess.core.router.kept.forget(topic)
         sess.core.router.clear_active_kept_tokens(topic)

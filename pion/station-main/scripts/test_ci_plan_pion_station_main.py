@@ -453,7 +453,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
         job_to_key = {
             "station-host": "host_unit",
-            "station-host-upkeep": "host_upkeep",
+            # (host_upkeep's Node suites run in station-host-sessions, under the same key as station-host-upkeep)
+            "station-host-sessions": "host_upkeep",
             "station-host-e2e": "host_e2e",
             "station-host-token": "host_token",
             "station-host-engines": "host_engines",
@@ -554,8 +555,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 self.assertIn(f"station_host_sessions={expected}", out.splitlines(), f"main {event}: {path}")
 
         # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
-        # and pion-station-main.yml's station-host-sessions runs hub_rig and host_mesh/host_connects only: Linux
-        # host_sessions unit tests are pipeline.yml's gate-blocking station-host-sessions' alone.
+        # pion-station-main.yml's station-host-sessions runs hub_rig and station-host-upkeep the host_mesh/host_connects
+        # unit tests: Linux host_sessions unit tests are pipeline.yml's gate-blocking station-host-sessions' alone.
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         m = re.search(r"^  station-host:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m, "pion-station-main.yml must define station-host")
@@ -575,12 +576,15 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pionc test --json --package host_upkeep pion/station-host",
             upkeep_block,
         )
+        self.assertIn("pionc test --json --package host_connects pion/station-host", upkeep_block)
+        self.assertNotIn("--package host_mesh", upkeep_block)
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m_sched, "pion-station-main.yml must define station-host-sessions")
         sched_block = m_sched.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", sched_block)
-        self.assertIn("pionc test --json --package host_mesh --package host_connects pion/station-host", sched_block)
+        self.assertIn("pionc test --json --package host_mesh pion/station-host", sched_block)
+        self.assertNotIn("--package host_connects", sched_block)
         self.assertIn("pion/station-host/tests/hub_rig", sched_block)
         self.assertNotIn("--package host_sessions", sched_block)
         self.assertNotIn("github.event_name == 'schedule'", sched_block)

@@ -9,11 +9,11 @@ pub let OUTSIDE_METHODS : Array[String] = [
   "describe", "xshare.list", "xshare.roster", "xshare.changed", "session.read", "session.file", "session.put", "session.message",
 ]
 
-// What a consumer of an account pool may ask of this pool station across workspaces (share/pool.ts
-// POOL_CONSUMER_ASKS, each naming `as`), answered by the part serving `share.` (host_upkeep `share_pool.pion`). A pool's
-// notices to a consumer (`share.changed`, `share.slots`, `share.copilotInvalidate`) are not heard here: this host
-// borrows from no pool yet. Never `share.take`, `share.borrow`, `share.put` or `share.autoChats`.
+// What crosses between an account pool and its consumer across workspaces (share/pool.ts OUTSIDE_SHARE_METHODS:
+// POOL_HOST_TELLS and POOL_CONSUMER_ASKS), answered by the part serving `share.` (host_upkeep `share_pool.pion`).
+// Never `share.take`, `share.borrow`, `share.put` or `share.autoChats`.
 pub let OUTSIDE_SHARE_METHODS : Array[String] = [
+  "share.changed", "share.slots", "share.copilotInvalidate",
   "share.list", "share.version", "share.get", "share.lend", "share.status", "share.slotClaim", "share.slotRelease", "share.slotRenew",
   "share.copilotLease", "share.quotaReset",
 ]

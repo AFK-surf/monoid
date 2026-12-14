@@ -392,8 +392,10 @@ fn Updates::on_follow_finished(self : Updates, now : Int64, code : Option[String
     self.retry_wait = 120000L
     self.retry_at = now + STATION_RETRY_MS
   }
+  // The station's feed read again as soon as no check goes on (its runtimes did not change with it): when they were
+  // last read is kept, or the next reading would read them all again.
+  self.station_check_due = true
   self.next_look = now
-  self.last_check = None
   if done is Some(_) { self.done_until = now + DONE_SHOWN_MS }
 }
 

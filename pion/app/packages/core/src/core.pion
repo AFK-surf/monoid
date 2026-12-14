@@ -583,8 +583,9 @@ fn parsed_count(text : String, now : Double, msg : Option[codec::Json]) -> Unit 
 
 ///|
 /// What a message parsed while a finger drags was (Client::perf_name), as a hang summary may say it: a topic's name
-/// (`chats`), `a:<call>` a call's answer, `p:<call>` its progress, `?` any other. Only a name `note_kind` takes as one
-/// the app's code wrote is said: no id, address or person's words.
+/// and how it came (`chats/v` its whole value, `/d` a delta, `/k` kept, `/w` waiting, `/e` an error, `/=` the same),
+/// `a:<call>` a call's answer, `p:<call>` its progress, `?` any other. Only a name `note_kind` takes as one the app's
+/// code wrote is said: no id, address or person's words.
 fn parsed_moved_label(what : String) -> String {
   let (said, fallback) = note_kind(what)
   if said == fallback {
@@ -592,10 +593,24 @@ fn parsed_moved_label(what : String) -> String {
   }
   let words = said.split(" ")
   match words[0] {
-    "topic" => words[1]
+    "topic" => words[1] + parsed_moved_how(words[2])
     "answer" => "a:" + words[1]
     "progress" => "p:" + words[1]
     _ => "?"
+  }
+}
+
+///|
+/// How a topic's message came (note_hows), in two characters a label ends with: a whole value and a delta apart.
+fn parsed_moved_how(how : String) -> String {
+  match how {
+    "value" => "/v"
+    "delta" => "/d"
+    "kept" => "/k"
+    "waiting" => "/w"
+    "error" => "/e"
+    "same" => "/="
+    _ => ""
   }
 }
 
@@ -625,8 +640,9 @@ fn parsed_moved_size(bytes : Int) -> String {
 
 ///|
 /// What the core's messages parsed while a finger dragged were since this was last asked: the three of the most bytes
-/// in all (the same bytes by name), each `<label>:<count>/<size>` joined by `,`, as many whole as fit in 64 characters
-/// (never one cut), and the largest message's bytes; ("", 0) where none was. Begun again.
+/// in all (the same bytes by name), each `<label>:<count>/<size>` (parsed_moved_label: a topic's whole values and its
+/// deltas apart, `chat/v`, `chat/d`) joined by `,`, as many whole as fit in 64 characters (never one cut), and the
+/// largest message's bytes; ("", 0) where none was. Begun again.
 pub fn parsed_moved_top() -> (String, Int) {
   let most = parsed_moved_max.v
   let all = parsed_moved_topics.to_array()

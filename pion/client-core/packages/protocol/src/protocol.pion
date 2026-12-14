@@ -443,6 +443,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("summary", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
+  if name == "chatGpus" {
+    return Some([
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("thread", ParamKind::PU64, ParamHow::HOpt),
+      ("session", ParamKind::PStr, ParamHow::HOpt),
+    ])
+  }
   if name == "chatThings" {
     return Some([
       ("station", ParamKind::PStr, ParamHow::HReq),
@@ -537,6 +544,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
     ])
   }
   if name == "plugin" {
+    return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
+  }
+  if name == "sttSession" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
   if name == "driveBrowse" {
@@ -662,7 +672,7 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chats" || n == "chatRow" || n == "chatWatch" || n == "stations" || n == "station" || n == "stationPart" ||
   n == "profiles" || n == "profile" || n == "profileDetail" || n == "profileModels" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
-  n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
+  n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatGpus" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
@@ -690,6 +700,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "passwords" ||
   n == "plugins" ||
   n == "plugin" ||
+  n == "sttSession" ||
   n == "vaultItems" ||
   n == "vaultUses" {
     return true

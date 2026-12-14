@@ -31,8 +31,8 @@ function withCache(s: Awaited<ReturnType<typeof started>>, answers: Answers) {
   const changed = () => s.push("chat-changed", { thread: 7 });
   const flush = () => s.host.time.pass(1_000, 30);
   const gets = () => s.host.requests.flatMap(r => r.url.includes("revisedAfter") ? [r.url.split("/admin/api")[1]] : []);
-  const lists = () => s.host.requests.flatMap(r => r.url.endsWith("/changed/threads") ? ["POST /changed/threads"]
-    : readsOf(r).filter(url => url.endsWith("/admin/api/threads")).map(() => "GET /threads"));
+  const lists = () => s.host.requests.flatMap(r => r.url.endsWith("/changed/threads?archived=0") ? ["POST /changed/threads"]
+    : readsOf(r).filter(url => url.endsWith("/admin/api/threads?archived=0")).map(() => "GET /threads"));
   const state = () => JSON.stringify({ lists: lists(), gets: gets(), preview: text(), view: db.thread(address, 7),
     pending: db.stationDoc(address, "memory\nattachmentPending/7"), applied: db.stationDoc(address, "memory\nattachmentRevision/7") });
   return { ...s, answers, db, text, changed, flush, gets, lists, state };
@@ -344,7 +344,7 @@ test("late summaries and late revision pages cannot put a previous version back"
     return { ...view, entryRevision, lastMessage: { ...view.lastMessage, attachments: [{ name: "page.html", path, size: 3 }] } };
   };
   s.answers["GET /threads"] = [summary(1, "/stale")];
-  const releaseList = s.host.hold("/changed/threads");
+  const releaseList = s.host.hold("/changed/threads?archived=0");
   s.push("missed", {});
   await s.host.settle();
   assert.ok(s.lists().includes("POST /changed/threads"), s.state());

@@ -14,7 +14,7 @@ import { requestRefusalCode } from "../../../../station/src/vault/refusal-codes.
 import { VaultStore } from "../../../../station/src/vault/store.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, toldAgent } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -176,8 +176,8 @@ async function crossStation() {
     assert.equal(r.status, 200, r.text);
     return r.json.requests as any[];
   };
-  const told = (session: string, like: string) =>
-    (db.prepare("SELECT e.text FROM entries e JOIN thread_sessions t ON t.thread = e.thread WHERE t.session = ? AND e.author_kind = 'station' AND e.text LIKE ? ORDER BY e.n DESC LIMIT 1").get(session, like) as { text: string } | undefined)?.text;
+  // (what an agent was told as its station notice, secrets.ts `#settle`: hub.notify; never an entry of its chat)
+  const told = (re: RegExp) => toldAgent(out, re);
   const restart = async (change: (db: DatabaseSync) => void) => {
     await up.station.stop();
     change(db);
@@ -229,7 +229,7 @@ test("blackbox: cross-workspace browse, list, use, grant and cross-uses, refused
     assert.match(bad.text, /signature/);
     const ok = await s.ask("alice", "POST", "/vault/browses", answer(s.alice));
     assert.equal(ok.status, 200, ok.text);
-    assert.match(await given("the agent told", () => s.told(c.key, "%from other workspaces%"), s.station.err), /1 personal secret\(s\) from other workspaces/);
+    assert.match(await given("the agent told", () => s.told(/from other workspaces/), s.station.err), /1 personal secret\(s\) from other workspaces/);
     assert.deepEqual(await s.pending("alice"), []);
 
     // 3. secret_list shows the cross-workspace item beside the chat's own for alice, never for bob.

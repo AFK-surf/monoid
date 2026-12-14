@@ -125,13 +125,17 @@ function moved(t: TestContext, size = 2) {
   let work = 0;
   const starts: { ask: Ask; at: number }[] = [];
   const running: { end: number; reply: () => void }[] = [];
+  // (the next read given a reader refused, as one whose store could not be opened is)
+  let refuse = false;
   t.mock.method(wall, "now", () => now);
   t.mock.method(wall, "after", () => () => {});
   t.mock.method(MbReader.prototype, "postMessage", function(this: MbReader, ask: Ask) {
     const cost = ask.op === "usageWorkload" ? 5000 : 1;
     work += cost;
     starts.push({ ask, at: now });
-    running.push({ end: now + cost, reply: () => this.emit("message", { id: ask.id, text: JSON.stringify([ask.op, ask.args.thread]) }) });
+    const refused = refuse;
+    refuse = false;
+    running.push({ end: now + cost, reply: () => this.emit("message", refused ? { id: ask.id, status: 500, error: "attach failed" } : { id: ask.id, text: JSON.stringify([ask.op, ask.args.thread]) }) });
   });
   function drain() {
     while (running.length) {
@@ -142,7 +146,7 @@ function moved(t: TestContext, size = 2) {
     }
     return work;
   }
-  return { readers, starts, drain };
+  return { readers, starts, drain, refuseNext: () => { refuse = true; } };
 }
 
 test("bounded chat pages use the free reader during a slow aggregate", async (t) => {
@@ -325,9 +329,8 @@ test("the Pion reader gets context only when it can use it, as of dispatch", asy
   assert.equal(starts.find(({ ask }) => ask.op === "threadList")!.ask.catalog, undefined);
   assert.equal(processes.mock.callCount(), 0);
   assert.equal(keys.mock.callCount(), 0);
-  for (const { ask } of starts) {
-    assert.deepEqual([ask.names, ask.processes, ask.clientKeys], [[], [], []], ask.op);
-  }
+  // (an args-only read carries none of them, not even empty: the program would read an empty one as the whole map)
+  for (const { ask } of starts) assert.deepEqual(contextOf(ask), {}, ask.op);
 
   const first = readers.read("threadList", {}, "en");
   const changed = readers.read("changed", { op: "sharedChats", args: {} }, "en");
@@ -338,11 +341,72 @@ test("the Pion reader gets context only when it can use it, as of dispatch", asy
   keys.mock.mockImplementation(() => new Map([["s", "new key"]]));
   drain();
   await Promise.all([first, changed, entries, usage]);
-  for (const { ask } of starts.slice(-3)) {
-    assert.deepEqual(ask.names, [["pat@example.com", "New name"]], ask.op);
-    assert.deepEqual(ask.processes, [["s", "idle"]], ask.op);
-    assert.deepEqual(ask.clientKeys, [["s", "new key"]], ask.op);
-  }
+  const [given, ...after] = starts.slice(-3);
+  // The first read to use them gets them whole, as of its dispatch; the reads after, while nothing changes, none.
+  assert.deepEqual(contextOf(given.ask), { names: [["pat@example.com", "New name"]], processes: [["s", "idle"]], clientKeys: [["s", "new key"]] });
+  for (const { ask } of after) assert.deepEqual(contextOf(ask), {}, ask.op);
+});
+
+/// The maps of Node's an ask carries, whole or changed.
+function contextOf(ask: Ask): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of ["names", "processes", "clientKeys", "namesDelta", "processesDelta", "clientKeysDelta"] as const) if (ask[k] !== undefined) out[k] = ask[k];
+  return out;
+}
+
+test("the Pion reader is given what changed of Node's maps, and all of them again where it may not hold them", async (t) => {
+  const { readers, starts, drain, refuseNext } = moved(t, 1);
+  const people = new Map(Array.from({ length: 4 }, (_, i) => [`p${i}@example.com`, `Person ${i}`] as [string, string]));
+  for (const [k, v] of people) readers.names.set(k, v);
+  let working = new Map([["k-0", "running"], ["k-1", "idle"], ["k-2", "running"]]);
+  readers.processes = () => working;
+  readers.clientKeys = () => new Map();
+  const read = async () => {
+    const answer = readers.read("entries", { params: {} }, "en");
+    drain();
+    await answer;
+    return contextOf(starts.at(-1)!.ask);
+  };
+  assert.deepEqual(await read(), { names: [...people], processes: [...working], clientKeys: [] });
+  assert.deepEqual(await read(), {});
+  // One name changed, one added, one gone; a session ended and another begun: only those.
+  readers.names.set("p1@example.com", "Renamed");
+  readers.names.set("p9@example.com", "Nine");
+  readers.names.delete("p2@example.com");
+  working = new Map([["k-0", "running"], ["k-1", "idle"], ["k-3", "running"]]);
+  assert.deepEqual(await read(), {
+    namesDelta: [["p1@example.com", "Renamed"], ["p9@example.com", "Nine"], ["p2@example.com", null]],
+    processesDelta: [["k-3", "running"], ["k-2", null]],
+  });
+  assert.deepEqual(await read(), {});
+  // Where every one changed, the map whole: never more than it.
+  working = new Map([["k-7", "idle"]]);
+  assert.deepEqual(await read(), { processes: [["k-7", "idle"]] });
+  working = new Map();
+  assert.deepEqual(await read(), { processes: [] });
+  // A read the program refused may not have reached where it learns them: the next gets all of them whole.
+  readers.names.set("p0@example.com", "Changed before a refusal");
+  refuseNext();
+  await assert.rejects(read(), /attach failed/);
+  assert.deepEqual(contextOf(starts.at(-1)!.ask), { namesDelta: [["p0@example.com", "Changed before a refusal"]] });
+  assert.deepEqual(await read(), { names: [...readers.names], processes: [], clientKeys: [] });
+  assert.deepEqual(await read(), {});
+});
+
+test("a reader started again is given Node's maps whole", async (t) => {
+  const { readers, starts, drain } = moved(t, 1);
+  readers.names.set("pat@example.com", "Pat");
+  const read = async () => {
+    const answer = readers.read("thread", {}, "en");
+    drain();
+    await answer;
+    return contextOf(starts.at(-1)!.ask);
+  };
+  assert.deepEqual(await read(), { names: [["pat@example.com", "Pat"]], processes: [], clientKeys: [] });
+  assert.deepEqual(await read(), {});
+  // (its reader let go, as one idle or short of memory is)
+  assert.ok(readers.trimIdle() >= 1);
+  assert.deepEqual(await read(), { names: [["pat@example.com", "Pat"]], processes: [], clientKeys: [] });
 });
 
 test("Pion and the reference reader return the same messages with different request sizes", async (t) => {
@@ -369,7 +433,7 @@ test("Pion and the reference reader return the same messages with different requ
     assert.deepEqual([worker.names, worker.processes, worker.clientKeys], [[["pat@example.com", "Pat"]], [["s", "running"]], [["s", "key"]]]);
     const bytes = (ask: Ask) => Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
     t.diagnostic(JSON.stringify({ pionBytes: bytes(pion), referenceBytes: bytes(worker) }));
-    assert.equal(bytes(pion), bytes({ ...worker, names: [], processes: [], clientKeys: [] }));
+    assert.equal(bytes(pion), bytes({ ...worker, names: undefined, processes: undefined, clientKeys: undefined }));
     assert.ok(bytes(pion) < bytes(worker));
   } finally {
     program.close();
@@ -377,6 +441,49 @@ test("Pion and the reference reader return the same messages with different requ
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the Pion reader reads Node's maps given whole, changed or left out as the reference reader is given them whole", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "reader-known-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const program = new Readers(dir, 1);
+  const reference = new Readers(dir, 1, REFERENCE);
+  t.after(() => {
+    program.close();
+    reference.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const thread = store.openThread("ember", "CHAT", "one", "One", null).id;
+  store.insertMessage(newMessage(thread, "1", "person", "pat@example.com", "one"));
+  store.insertMessage(newMessage(thread, "2", "person", "lin@example.com", "two"));
+  const asks: Ask[] = [];
+  program.onGive = (ask) => asks.push(ask);
+  const read = async () => {
+    const [a, b] = [await program.read("entries", { thread, params: {} }, "en"), await reference.read("entries", { thread, params: {} }, "en")];
+    assert.equal(a, b);
+    return { answer: a, given: contextOf(asks.at(-1)!) };
+  };
+  for (const pool of [program, reference]) {
+    pool.names.set("pat@example.com", "Pat");
+    pool.names.set("kim@example.com", "Kim");
+  }
+  const whole = await read();
+  assert.ok(whole.answer.includes("\"Pat\""), whole.answer);
+  assert.deepEqual(whole.given, { names: [["pat@example.com", "Pat"], ["kim@example.com", "Kim"]], processes: [], clientKeys: [] });
+  const left = await read();
+  assert.deepEqual(left, { answer: whole.answer, given: {} });
+  for (const pool of [program, reference]) {
+    pool.names.set("pat@example.com", "Patricia");
+    pool.names.set("lin@example.com", "Lin");
+  }
+  const changed = await read();
+  assert.deepEqual(changed.given, { namesDelta: [["pat@example.com", "Patricia"], ["lin@example.com", "Lin"]] });
+  assert.ok(changed.answer.includes("\"Patricia\"") && changed.answer.includes("\"Lin\""), changed.answer);
+  for (const pool of [program, reference]) pool.names.delete("pat@example.com");
+  const gone = await read();
+  assert.deepEqual(gone.given, { namesDelta: [["pat@example.com", null]] });
+  assert.ok(!gone.answer.includes("Patricia") && gone.answer.includes("\"Lin\""), gone.answer);
 });
 
 // On a station (2026-11-03) a device's history sweep (POST /batch, four pages at once, 1 to 4 s each) held the sidebar, a

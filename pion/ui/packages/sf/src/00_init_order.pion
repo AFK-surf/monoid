@@ -1879,29 +1879,31 @@ pub let kept_call : signals::Ref[Option[(String, codec::Json, Option[Bytes]) -> 
 let markdown_asked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: markdown.mbt:124:1:44:63
-let parsed : collections::OrderedMap[String, Array[MdBlock]] = collections::ordered_map_new()
+/// What each message's words, read lately, read as (blocks_of's: ParsedEntry), by them; only blocks_of changes it.
+let parsed : collections::OrderedMap[String, ParsedEntry] = collections::ordered_map_new()
 
 // origin: markdown.mbt:128:1:36:36
 let parsed_order : Array[String] = []
 
-// origin: markdown.mbt:131:1:39:58
-let core_parsed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-
 // origin: markdown.mbt:134:1:25:25
 let parsed_most : Int = 4096
 
-// origin: markdown.mbt:137:1:38:57
-let parsed_cost : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-
 // origin: markdown.mbt:140:1:30:42
 let parsed_used : signals::Ref[Int] = signals::ref_new(0)
+
+/// The messages read lately whose blocks the next reading of them, its words grown at their end, keeps where their
+/// nodes of the core's tree are the same (blocks_of's), the latest last; at most parsed_prefix_most.
+// monoid-process-global: what a message's words and nodes read as, the same in every window (as parsed is)
+let parsed_prefix : Array[ParsedPrefix] = []
+
+let parsed_prefix_most : Int = 8
 
 // origin: markdown.mbt:116:1:9:40
 // origin-probes: mbt_val_set_probe=118:76,119:64
 let init_markdown : Unit = {
   ui::on_reset(fn() {
-    parsed.clear(); parsed_order.clear(); parsed_cost.clear(); parsed_used.v = 0
-    core_parsed.clear(); markdown_asked.clear(); markdown_read.v = Option::None
+    parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear()
+    markdown_asked.clear(); markdown_read.v = Option::None
   })
 }
 
@@ -3157,6 +3159,10 @@ let heading_ends_lines : Double = 8.0
 
 // origin: page_node.mbt:1151:1:39:39
 let on_card_lent : view::Lent[Bool] = view::Lent::new()
+
+// Rows on a wide grouped list card drawn as Comma's settings card (card_piece_node's wide_group in Comma's look): each
+// across the card's whole width, square, the card's corners cutting them (list_row_flush).
+let flush_list_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: page_node.mbt:1228:1:31:31
 let row_tag : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Subtle, wrap=false)
@@ -6585,13 +6591,7 @@ pub let search_ground : ui::Color = .A(.Fg, .Exact(0.06))
 
 // origin: search_input_node.mbt:268:1:39:39
 fn search_input_ground() -> ui::Style {
-  style_kept(345, fn() {
-    if comma_look_set.untracked() {
-      ui::css("row w=Full gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(comma_control_corner)))
-    } else {
-      ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground))
-    }
-  })
+  style_kept(345, fn() { ui::css("row w=Full gap=S2 align=ACenter").then(search_field_ground()) })
 }
 
 // origin: tokens.mbt:2157:5:34:34
@@ -7090,9 +7090,6 @@ pub let switch_w : Double = 50.0
 
 // origin: tokens.mbt:2621:5:29:29
 pub let switch_h : Double = 22.0
-
-// A small switch (switch_node's `size`), beside a list's heading's words: 32 by 18.
-pub let small_switch : (Double, Double) = (32.0, 18.0)
 
 // origin: tokens.mbt:1084:1:26:26
 let narrow_rows : Rows = Rows::{
@@ -8698,6 +8695,11 @@ let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
 
+// origin: window_keys.pion: Comma's window bar's divider before its keys, and its room each side
+let window_keys_rule_w : Double = 1.0
+
+let window_keys_rule_room : Double = ui::Space::S1.px()
+
 // Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
 // each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar re-evaluating
 // while window 0 is active) always read the owning window's docked signal (`window_keys_w`).
@@ -8708,4 +8710,11 @@ let window_keys_docked_enter_cache : signals::Ref[Option[(signals::Signal[Bool],
 let init_window_keys_docked : Unit = {
   ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   signals::register_reactive_context(window_keys_docked_capture)
+}
+
+///|
+// untracked_read_known: the creation snapshots read untracked before invar's [STRICT_READ_UNTRACKED] (view::untracked_read_known;
+// counts only fall, as clock_read_known's)
+let init_untracked_read_known : Unit = {
+  view::untracked_read_known([("ui/src/controls/address_bar_node.pion", 1), ("ui/src/controls/agent_stats_node.pion", 1), ("ui/src/controls/ask_node.pion", 1), ("ui/src/controls/choices_node.pion", 1), ("ui/src/controls/confirm_node.pion", 1), ("ui/src/controls/field_node.pion", 1), ("ui/src/controls/filter_pill_node.pion", 1), ("ui/src/controls/item_row_node.pion", 1), ("ui/src/controls/menu_node.pion", 1), ("ui/src/controls/page_bar_node.pion", 1), ("ui/src/controls/page_node.pion", 1), ("ui/src/controls/page_wide_node.pion", 1), ("ui/src/controls/panel_centred_node.pion", 1), ("ui/src/controls/panel_node.pion", 1), ("ui/src/controls/pick_node.pion", 1), ("ui/src/controls/reader_node.pion", 1), ("ui/src/controls/sheet_node.pion", 1), ("ui/src/controls/sheet_shows_node.pion", 1), ("ui/src/controls/side_rows_node.pion", 1), ("ui/src/controls/stage_node.pion", 1), ("ui/src/controls/text_action_node.pion", 1), ("ui/src/controls/toast_node.pion", 1), ("ui/src/controls/waiting.pion", 1)])
 }

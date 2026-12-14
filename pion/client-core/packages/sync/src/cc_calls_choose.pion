@@ -1032,10 +1032,13 @@ fn ClientCore::choose_picked_json(self : ClientCore, scope_ws : String) -> base_
 fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base_codec::Json) -> Unit {
   let rows_before = self.rows_tables()
   let burst = sql::Burst::new(self.db)
+  let now = self.rt.now()
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match store::upsert_station_doc_in_burst(b, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now())) {
+    // (the stations' briefs held kept, this one's put in as written: no page reads every overview again for it)
+    let st_gen_before = b.db.table_generation("station")
+    match store::upsert_station_doc_in_burst(b, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(now)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => store::station_brief_committed(b.db, canon, ov, st_gen_before, confirmed=Some(now))
     }
     if b.db.verified_tables.contains("station_fit") {
       match keep_overview_fit(b.db, canon, ov) {
@@ -1052,7 +1055,7 @@ fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base
       self.read_profile_pace_if_shown(canon)
       self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
       self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-        t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profileDetail" || t.name == "profileModels" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
+        t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profileDetail" || t.name == "profileModels" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick" || t.name == "chatGpus"
       })
     }
     sql::SqlResult::Err(_) => ()

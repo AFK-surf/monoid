@@ -4,6 +4,7 @@ import "station_cloud"
 import "lock"
 import "form"
 import "station_rules_bridge"
+import "station_common"
 
 // The member door's credential check against forged, foreign and stale credentials (credential.ts `verifyMember`).
 
@@ -277,7 +278,7 @@ test "member 413 early rejection frees frame, drains inbound bytes until EOF, an
   let store = station_cloud::CloudStore::open("/tmp/empty-413-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -291,7 +292,7 @@ test "member 413 early rejection frees frame, drains inbound bytes until EOF, an
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -308,7 +309,7 @@ test "member 413 early rejection frees frame, drains inbound bytes until EOF, an
   }
   let conn = 10L
   let sid = 20L
-  let door = Door::{ conn: conn, device: "dev1", state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: "dev1", state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   plane.members.doors.set(conn, door)
   let f = Frame::new()
   let _ = f.feed("{\"method\":\"POST\",\"path\":\"/admin/api/uploads\"}\nhello".to_bytes())
@@ -408,7 +409,7 @@ test "member refusal waits for istream.stopped past 500ms after local finish and
   let plane = wr_plane(wr_cloud(""))
   let conn = 31L
   let ctrl = 41L
-  let door = Door::{ conn: conn, device: "dev-refused", state: mesh_door::DoorConn::new(conn), control: ctrl, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: "dev-refused", state: mesh_door::DoorConn::new(conn), control: ctrl, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   plane.members.doors.set(conn, door)
 
   // Feed an invalid hello through production member_control_done so DoorConn enters RefusedPendingClose.
@@ -460,7 +461,7 @@ test "member refusal waits for istream.stopped past 500ms after local finish and
   // Sample t1_before < rearm <= t1_after so both before-cap and at-cap assertions are immune to scheduling pauses.
   let conn2 = 32L
   let ctrl2 = 42L
-  let door2 = Door::{ conn: conn2, device: "dev-stalled", state: mesh_door::DoorConn::new(conn2), control: ctrl2, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door2 = Door::{ conn: conn2, device: "dev-stalled", state: mesh_door::DoorConn::new(conn2), control: ctrl2, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   plane.members.doors.set(conn2, door2)
   let t1_before = clock_monotonic_us() / 1000L
   plane.member_control_done(door2, CredentialRead, host_shim::ShellDone::{ id: -2L, error: "", json: "{}", bytes: Some("{\"credential\":\"bad\"}\n".to_bytes()) }, 1700000000L)
@@ -485,7 +486,7 @@ test "admitted door pauses CredentialRead while control write is in flight and r
     fn(_) { mesh_door::AdmitResult::Admitted(base_codec::json_obj([("ok", base_codec::json_bool(true))]), Some(60000L)) },
     fn(_) { mesh_door::RenewOutcome::SoftError("unused") },
   )
-  let door = Door::{ conn: conn, device: "dev-backpressure", state, control: ctrl, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: "dev-backpressure", state, control: ctrl, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   plane.members.doors.set(conn, door)
 
   // Feed a soft-error renewal line through production member_control_done: starts WriteControl and pauses CredentialRead.

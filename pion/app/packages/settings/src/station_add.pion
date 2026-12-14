@@ -728,8 +728,8 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
 /// copyable command behind a platform switcher (macOS/Linux, Windows, Docker, and Token where the cloud gave them,
 /// defaulting to Windows on Windows and macOS/Linux elsewhere), and the wait.
 fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : String, placeholder? : String, close? : () -> Unit) -> Unit {
-  let label = match label { Some(x) => x, None => tr("android-settings.station.name") }
-  let placeholder = match placeholder { Some(x) => x, None => tr("android-settings.station.namePlaceholder") }
+  let label = match label { Some(x) => x, None => signals::untracked(fn() { tr("android-settings.station.name") }) }
+  let placeholder = match placeholder { Some(x) => x, None => signals::untracked(fn() { tr("android-settings.station.namePlaceholder") }) }
   let close = match close { Some(x) => x, None => fn() { } }
 
   let field = station_name_field()

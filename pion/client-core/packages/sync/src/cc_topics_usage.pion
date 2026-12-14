@@ -422,7 +422,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   let synthetic_clock = raw_now < 946684800000L
   let fleet_stations : Array[present::FleetStation] = []
   // (the chats the running jobs ran from name, of every station, read together before the view asks: `job_chats`)
-  let job_chats = self.job_chats()
+  let job_chats = self.job_chats("fleet")
   let fleet_here : Map[String, Bool] = Map::new()
   for b in briefs {
     fleet_here.set(b.address, true)
@@ -837,7 +837,7 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let sources : Array[present::RateSource] = []
   // (every rated agent's chat, of every station, read together before the view names the first: `job_chats`)
-  let job_chats = self.job_chats()
+  let job_chats = self.job_chats("agentRates")
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let addr = b.address
@@ -1076,7 +1076,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let viewer_em = present::mn_lower(self.viewer_marks.me)
   // (every chat the view names, of every station up: its jobs' chats or sessions, its terminals' chats, the chats the
   // jobs ran from elsewhere; read together before the view is made, two statements however many: `job_chats`)
-  let job_chats = self.job_chats()
+  let job_chats = self.job_chats("longJobs")
   let listed_here : Map[String, Bool] = Map::new()
   for b in briefs {
     listed_here.set(b.address, true)

@@ -282,7 +282,7 @@ struct Door {
   state : mesh_door::DoorConn
   mut control : Int64
   mut writing : Bool
-  mut queue : Array[mesh_door::ShellEnvelope]
+  queue : station_common::FifoQueue[mesh_door::ShellEnvelope]
   mut viewer : Option[Viewer]
   mut lock_id : Option[String]
   // The role the credential named, the lock's may only lower it.
@@ -382,7 +382,7 @@ fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit
     self.release_accepted_conn(handle); let _ = self.issue(mesh_door::direct_conn_close(handle,2,"station_removed"))
     return
   }
-  let door = Door::{conn:handle,device:device,state:mesh_door::DoorConn::new(handle),control:-1L,writing:false,queue:[],viewer:None,lock_id:None,named:"",exp:0L,iat:0L,sid:""}
+  let door = Door::{conn:handle,device:device,state:mesh_door::DoorConn::new(handle),control:-1L,writing:false,queue:station_common::FifoQueue::new(),viewer:None,lock_id:None,named:"",exp:0L,iat:0L,sid:""}
   self.members.doors.set(handle,door)
   self.member_issue(handle,Credentials,mesh_door::direct_conn_accept_bi(handle))
 }
@@ -640,11 +640,8 @@ fn Plane::member_actions(self : Plane, door : Door, actions : Array[mesh_door::D
 }
 
 fn Plane::member_flush(self : Plane, door : Door) -> Unit {
-  if door.writing || door.queue.length() == 0 { return }
-  let next = door.queue[0]
-  let rest : Array[mesh_door::ShellEnvelope] = []
-  for i in 1..<door.queue.length() { rest.push(door.queue[i]) }
-  door.queue = rest
+  if door.writing { return }
+  let next = match door.queue.pop() { Some(e) => e; None => return }
   door.writing = true
   self.member_issue(door.conn,CredentialWrite,next)
 }

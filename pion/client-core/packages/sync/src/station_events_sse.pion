@@ -900,24 +900,16 @@ fn StationEvents::write_overview(
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
   overview_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Int] {
+  // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`)
+  let (shortcut, whole_diff) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag) } else { (None, None) }
+  match shortcut { Some(r) => return r; None => () }
   // (written whole, it says its readings as they are now: none held over it after)
   self.readings_let_go()
-  let (before, chats_before) = store::station_part_revisions(b, self.station)
-  let db_fit_prior = if b.db.verified_tables.contains("station_fit") {
-    read_overview_fit_db(b.db, self.station)
-  } else {
-    None
-  }
-  let fit_prior = match self.last_fit_readable {
-    Some(v) => Some(v)
-    None => db_fit_prior
-  }
-  let prior = if b.db.verified_tables.contains("profile_row") {
-    match b.all("SELECT key FROM profile_row WHERE address=?",params=[base_codec::json_str(self.station)]) {
-      sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
-      _ => ""
-    }
-  } else { "" }
+  let (before, chats_before) = self.read_part_revisions(b)
+  let db_fit_prior = if b.db.verified_tables.contains("station_fit") { self.overview_fit_db_prior(b.db) } else { None }
+  let fit_prior = match self.last_fit_readable { Some((_, _, _, v)) => Some(v); None => db_fit_prior }
+  let spp_gen_before = store::station_part_row_gen_sync(b.db, self.station, true)
+  let prior = if b.db.verified_tables.contains("profile_row") { self.profile_key_before(b, spp_gen_before) } else { "" }
   // The trigger also protects other writers. Only undo a mark created by this patch.
   let pc_edit = match edited { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
   let clear_mark = if b.db.verified_tables.contains("pc_dirty") && !pc_edit {
@@ -937,10 +929,19 @@ fn StationEvents::write_overview(
     (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) => Some(fs)
     _ => prev_fields
   }
-  match store::upsert_overview_with_parts(b, self.station, value, base_codec::json_stringify(value), before, edited, prior_fields, sql_station_overview_upsert()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
+  let direct = b.db.verified_tables.contains("station_part_made") && value is base_codec::Json::Obj(_)
+  let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
+  // (its text made again only of the fields that moved; the projections' columns written of those alone)
+  let text_edits = match edited { Some(_) => edited; None => whole_diff }
+  let (json_text, json_fields, json_index) = match value {
+    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, self.overview_json_kept(b.db), text_edits)
+    _ => (base_codec::json_stringify(value), [], Map::new())
+  }
+  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert()) {
+    sql::SqlResult::Err(e) => { self.rd.kept_json = None; sql::SqlResult::Err(e) }
     sql::SqlResult::Ok(n) => {
-      match write_sync_tag_in_burst(b, self.station, "overview", overview_tag) {
+      match (match overview_tag { Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag); None => self.overview_tag_let_go(b) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -949,6 +950,8 @@ fn StationEvents::write_overview(
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
         store::station_overview_row_preserved(b.db, st_gen_before)
+        store::station_doc_val_preserved(b.db, st_gen_before)
+        self.keep_overview_json(b.db, value, json_fields, json_index)
         return sql::SqlResult::Ok(0)
       }
       if clear_mark {
@@ -959,13 +962,19 @@ fn StationEvents::write_overview(
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
       store::station_overview_row_written(b.db, self.station, st_gen_before)
+      self.keep_overview_json(b.db, value, json_fields, json_index)
       if edited.is_none() {
         self.rd.kept = match value {
           base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
           _ => None
         }
       }
-      let (after, chats_after) = store::station_part_revisions(b, self.station)
+      let (after, chats_after) = if direct && store::station_part_row_gen_sync(b.db, self.station, false) == sp_gen_before && store::station_part_row_gen_sync(b.db, self.station, true) == spp_gen_before {
+        (before, chats_before)
+      } else {
+        store::station_part_revisions(b, self.station)
+      }
+      self.keep_part_revisions(b, after, chats_after)
       let mut fit_known = false
       let mut fit_changed = false
       if b.db.verified_tables.contains("station_fit") {
@@ -976,18 +985,22 @@ fn StationEvents::write_overview(
           sql::SqlResult::Ok((readable, fchg)) => {
             fit_known = true
             fit_changed = fchg
-            self.last_fit_readable = Some(readable)
+            self.last_fit_readable = if store::row_cache_trusted(b.db) {
+              Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), store::station_fit_row_gen_sync(b.db, self.station), readable))
+            } else { None }
           }
         }
       }
       self.burst_rows_writes.push((rows_before, rows_tables_of(b.db)))
       if pc_edit || clear_mark { self.rd.pc_reloaded = false }
-      if prior != "" && before.get("profiled") != after.get("profiled") {
+      let rewrite = prior != "" && before.get("profiled") != after.get("profiled")
+      if rewrite {
         match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled")) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
       }
+      if b.db.verified_tables.contains("profile_row") { self.profile_key_after(b, prior, direct, spp_gen_before, rewrite) }
       let check_model = match edited {
         Some(ed) => self.last_model_overview.is_none() || edits_touch_any(ed, MODEL_OVERVIEW_FIELDS)
         None => true

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -109,6 +109,10 @@ pub(crate) struct Conn {
     gate: Option<Arc<Gate>>,
     /// The connection's cache misses as last read (none yet).
     misses: Option<u64>,
+    /// The connection's dirty page writes as last read (`SQLITE_DBSTATUS_CACHE_WRITE`).
+    cache_writes: Option<u64>,
+    /// Real SQLite commits observed by `commit_hook` since last drained into the meter.
+    commits: Arc<AtomicU64>,
 }
 
 impl Conn {
@@ -134,6 +138,19 @@ impl Conn {
         since
     }
 
+    /// Dirty cache pages written since they were last read (`SQLITE_DBSTATUS_CACHE_WRITE`).
+    fn cache_writes_since(&mut self) -> u64 {
+        let now = self.conn.as_ref().map(cache_writes).unwrap_or(0);
+        let since = now.saturating_sub(self.cache_writes.unwrap_or(now));
+        self.cache_writes = Some(now);
+        since
+    }
+
+    /// Real SQLite commits since they were last drained.
+    fn commits_since(&self) -> u64 {
+        self.commits.swap(0, Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     pub(crate) fn conn_closed(&self) -> bool {
         self.conn.is_none()
@@ -156,6 +173,13 @@ fn cache_misses(conn: &rusqlite::Connection) -> u64 {
     let (mut cur, mut hi) = (0, 0);
     // SAFETY: the handle is the open connection's, used on this thread under its lock.
     unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS, &mut cur, &mut hi, 0) };
+    cur.max(0) as u64
+}
+
+fn cache_writes(conn: &rusqlite::Connection) -> u64 {
+    let (mut cur, mut hi) = (0, 0);
+    // SAFETY: the handle is the open connection's, used on this thread under its lock.
+    unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_WRITE, &mut cur, &mut hi, 0) };
     cur.max(0) as u64
 }
 
@@ -192,7 +216,7 @@ fn interrupted(e: &rusqlite::Error) -> bool {
 fn costs_of(statement: &rusqlite::Statement<'_>) -> Cost {
     use rusqlite::StatementStatus as S;
     let n = |s| statement.reset_status(s).max(0) as u64;
-    Cost { steps: n(S::VmStep), fullscan: n(S::FullscanStep), sorts: n(S::Sort), autoindex: n(S::AutoIndex), misses: 0, us: 0 }
+    Cost { steps: n(S::VmStep), fullscan: n(S::FullscanStep), sorts: n(S::Sort), autoindex: n(S::AutoIndex), misses: 0, dirty_pages: 0, commits: 0, us: 0 }
 }
 
 fn row_values(row: &rusqlite::Row<'_>, columns: usize) -> rusqlite::Result<Value> {
@@ -278,7 +302,23 @@ impl Inner {
     fn keep_sql(&self, path: Option<PathBuf>, conn: rusqlite::Connection) -> Result<Value, SqlFail> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let meter = Arc::new(Mutex::new(ConnMeter::default()));
-        let held = Arc::new(Mutex::new(Conn { conn: Some(conn), prints: QuickMap::default(), meter: meter.clone(), step: Step::None, gate: None, misses: None }));
+        let commits = Arc::new(AtomicU64::new(0));
+        let hook_commits = commits.clone();
+        conn.commit_hook(Some(move || {
+            hook_commits.fetch_add(1, Ordering::Relaxed);
+            false
+        }));
+        let initial_writes = cache_writes(&conn);
+        let held = Arc::new(Mutex::new(Conn {
+            conn: Some(conn),
+            prints: QuickMap::default(),
+            meter: meter.clone(),
+            step: Step::None,
+            gate: None,
+            misses: None,
+            cache_writes: Some(initial_writes),
+            commits,
+        }));
         let mut sqls = self.sqls.lock().map_err(|_| "the databases are gone".to_string())?;
         sqls.insert(id, (path, held, meter));
         self.sqls_count.store(sqls.len(), Ordering::Release);
@@ -290,6 +330,11 @@ impl Inner {
     fn close_all(&self, list: Vec<Open>) {
         for (_, c, meter) in list {
             let mut c = c.lock().unwrap_or_else(|p| p.into_inner());
+            let dirty_pages = c.cache_writes_since();
+            let commits = c.commits_since();
+            if dirty_pages > 0 || commits > 0 {
+                meter.lock().unwrap_or_else(|p| p.into_inner()).record_writes(dirty_pages, commits);
+            }
             c.conn = None;
             c.prints.clear();
             let mut sums = Sums::default();
@@ -318,7 +363,16 @@ impl Inner {
                 conn.busy_timeout(self.open_wait).map_err(err)?;
                 conn.set_prepared_statement_cache_capacity(256);
                 // One process at a time: another one finds it busy.
-                conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").map_err(err)?;
+                conn.execute_batch(
+                    "PRAGMA locking_mode = EXCLUSIVE; \
+                     PRAGMA journal_mode = WAL; \
+                     PRAGMA synchronous = NORMAL; \
+                     PRAGMA cache_size = -16384; \
+                     PRAGMA wal_autocheckpoint = 4000; \
+                     PRAGMA journal_size_limit = 33554432; \
+                     PRAGMA temp_store = MEMORY;",
+                )
+                .map_err(err)?;
                 conn.busy_timeout(DB_WAIT).map_err(err)?;
                 self.keep_sql(path, conn)
             }
@@ -367,7 +421,8 @@ impl Inner {
                 if let Some(on) = a.get("waiting").and_then(Value::as_bool) {
                     self.waiting.set_own(on);
                 }
-                let take = a.get("take").and_then(Value::as_bool).unwrap_or(false);
+                let take = a.get("take").and_then(Value::as_bool).unwrap_or(false)
+                    || a.get("reset").and_then(Value::as_bool).unwrap_or(false);
                 // (each connection's own table in turn, then the closed ones': no statement is waited on)
                 let mut sums = Sums::default();
                 for meter in self.meters()? {
@@ -484,7 +539,6 @@ impl Inner {
     /// `sql.end {id, commit}`: the step committed (or rolled back) and its budget let go: {steps} it took; or, when it
     /// ran out, {preempted} as it was told.
     fn end(&self, c: &mut Conn, a: &Value) -> Result<Value, SqlFail> {
-        let conn = c.conn.as_ref().expect("open");
         match std::mem::replace(&mut c.step, Step::None) {
             Step::None => Err("no step open".to_string().into()),
             Step::Preempted(p) => Ok(json!({ "preempted": p })),
@@ -492,15 +546,25 @@ impl Inner {
                 let gate = c.gate.clone().expect("armed as the step began");
                 gate.disarm();
                 let commit = a.get("commit").and_then(Value::as_bool).unwrap_or(false);
-                if conn.is_autocommit() {
-                    return Ok(json!({ "steps": gate.steps() }));
-                }
-                if let Err(e) = conn.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" }) {
-                    if !conn.is_autocommit() {
-                        let _ = conn.execute_batch("ROLLBACK");
+                let res = {
+                    let conn = c.conn.as_ref().expect("open");
+                    if conn.is_autocommit() {
+                        Ok(())
+                    } else if let Err(e) = conn.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" }) {
+                        if !conn.is_autocommit() {
+                            let _ = conn.execute_batch("ROLLBACK");
+                        }
+                        Err(e)
+                    } else {
+                        Ok(())
                     }
-                    return Err(e.into());
+                };
+                let dirty_pages = c.cache_writes_since();
+                let commits = c.commits_since();
+                if dirty_pages > 0 || commits > 0 {
+                    c.meter.lock().unwrap_or_else(|p| p.into_inner()).record_writes(dirty_pages, commits);
                 }
+                res?;
                 Ok(json!({ "steps": gate.steps() }))
             }
         }
@@ -649,6 +713,8 @@ impl Inner {
             _ => 0,
         };
         cost.misses = c.misses_since();
+        cost.dirty_pages = c.cache_writes_since();
+        cost.commits = c.commits_since();
         // (this connection's own table: a lock no other connection's statements take)
         let counted = c.meter.lock().unwrap_or_else(|p| p.into_inner()).count(&print, entry, &cost, by != 0, ended);
         if counted != entry

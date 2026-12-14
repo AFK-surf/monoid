@@ -220,6 +220,11 @@ export class Fill {
     });
   }
 
+  /// Every chat's file no longer brought (`cache.clearAll`: what was kept of them goes), the one coming stopped first.
+  stopChats(): Effect.Effect<void> {
+    return this.stop(this.#list.filter((f) => f.id.startsWith("chat\n")).map((f) => f.id));
+  }
+
   #changed(): void {
     this.#seen.touch();
   }

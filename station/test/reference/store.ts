@@ -570,8 +570,10 @@ export function birthExternalThread(s: Store, key: string): number | null {
 /// Threads with their sessions, last entry, latest message and the viewer's unread count, most recently said in
 /// first: those of one session, one thread (or those named), or all. A list that only needs to know whether there are
 /// unread messages can ask for existence instead of their exact count. A workspace-scoped list checks membership
-/// before reading each thread's message and other details.
-export function listThreads(s: Store, viewer: string, session: string | null, thread: number | number[] | null, unread: "count" | "exists" | "none" = "count", visibleTo?: InWorkspace, sidebar?: number[]): ThreadSummary[] {
+/// before reading each thread's message and other details. Without `includeArchived` (all threads), only those a live
+/// chat is in: not hidden, their home session (if any) not archived, one of their sessions unarchived (in the
+/// workspace), read from `sessions_live`.
+export function listThreads(s: Store, viewer: string, session: string | null, thread: number | number[] | null, unread: "count" | "exists" | "none" = "count", visibleTo?: InWorkspace, sidebar?: number[], includeArchived = true): ThreadSummary[] {
   const base = "SELECT t.*, COALESCE(r.n, 0) AS read_n FROM threads t LEFT JOIN reads r ON r.thread = t.id AND r.viewer = ?1";
   const where: string[] = [], args: Json[] = [viewer];
   if (Array.isArray(thread)) {
@@ -587,9 +589,16 @@ export function listThreads(s: Store, viewer: string, session: string | null, th
   }
   const selected = where.length === 0 ? base : `${base} WHERE ${where.join(" AND ")}`;
   const and = where.length === 0 ? " WHERE " : " AND ";
+  const activeOnly = !includeArchived && thread === null && session === null;
+  const putAway = "t.hidden_at IS NULL AND (t.home IS NULL OR NOT EXISTS (SELECT 1 FROM sessions hs WHERE hs.key = t.home AND hs.archived_at IS NOT NULL))";
+  // CROSS JOIN: the live sessions first (`sessions_live`, walked as a range of its `last_active_at`, which is never
+  // null: the live sessions alone), each one's threads by `thread_sessions_session`.
+  const live = (ws: string) => `t.id IN (SELECT DISTINCT ts.thread FROM sessions visible_session CROSS JOIN thread_sessions ts ON ts.session = visible_session.key WHERE visible_session.archived_at IS NULL AND visible_session.last_active_at >= -9223372036854775808${ws})`;
   let rows: Json[];
   if (visibleTo !== undefined) {
-    const scope = `EXISTS (SELECT 1 FROM thread_sessions visible_member
+    const scope = activeOnly
+      ? `${putAway} AND ${live(` AND (visible_session.ws = ?${args.length + 1} OR (?${args.length + 2} AND visible_session.ws IS NULL))`)}`
+      : `EXISTS (SELECT 1 FROM thread_sessions visible_member
       LEFT JOIN sessions visible_session ON visible_session.key = visible_member.session
       WHERE visible_member.thread = t.id AND (visible_session.ws = ?${args.length + 1}
         OR (?${args.length + 2} AND visible_session.ws IS NULL)))`;
@@ -598,9 +607,9 @@ export function listThreads(s: Store, viewer: string, session: string | null, th
       // Before sessions had `ws`, every session (including a missing one) belonged to the home workspace.
       if (!(error instanceof Error) || !error.message.includes("no such column: visible_session.ws")) throw error;
       if (visibleTo.home === false) return [];
-      rows = all(s, selected + and + "EXISTS (SELECT 1 FROM thread_sessions visible_member WHERE visible_member.thread = t.id)", ...args);
+      rows = all(s, selected + and + (activeOnly ? `${putAway} AND ${live("")}` : "EXISTS (SELECT 1 FROM thread_sessions visible_member WHERE visible_member.thread = t.id)"), ...args);
     }
-  } else rows = all(s, selected, ...args);
+  } else rows = all(s, activeOnly ? `${selected}${and}${putAway} AND ${live("")}` : selected, ...args);
   if (rows.length === 0) return [];
   // Who the viewer is: themselves, and in a Slack thread the Slack users they are too.
   const selves = { own: [viewer], slack: [viewer, ...slackIdentities(s, viewer)] };
@@ -889,7 +898,7 @@ function unreadOf(s: Store, thread: number, read: number, selves: string[], mode
 /// index of its messages alone (store/schema.ts entries_said): from the messages themselves, each was a page read.
 const UNREAD_MESSAGES = `FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND letter IS NULL
   AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?3)))`;
-export const UNREAD = `SELECT COUNT(*) AS c ${UNREAD_MESSAGES}`;
+export const UNREAD = `SELECT COUNT(*) AS c FROM (SELECT 1 ${UNREAD_MESSAGES} LIMIT 100)`;
 export const HAS_UNREAD = `SELECT EXISTS (SELECT 1 ${UNREAD_MESSAGES}) AS c`;
 
 /// Everyone who wrote in a thread, as creator references (a Slack user through a connect in it), earliest first.
@@ -1909,7 +1918,7 @@ export function jobsNow(s: Store, session: string): JobRow[] {
 
 /// A session's jobs (all sessions' with null), newest first.
 export function listJobs(s: Store, session: string | null): JobRow[] {
-  return (session === null ? all(s, "SELECT * FROM jobs ORDER BY started_at DESC") : all(s, SESSION_JOBS, session)).map(toJob);
+  return (session === null ? all(s, "SELECT * FROM jobs ORDER BY started_at DESC LIMIT ?", 100) : all(s, SESSION_JOBS, session, 100)).map(toJob);
 }
 
 /// A job's notices, newest first (at most `limit`).

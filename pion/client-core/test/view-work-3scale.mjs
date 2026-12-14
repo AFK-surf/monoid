@@ -62,7 +62,7 @@ const SCALING_METRICS = ["rows", "bytes", "chatJsonRows", "rankedSearchRows"];
 // Notice: ZERO causes grow in `chatJsonRows` or `rankedSearchRows` under `shown ×3`!
 const OVER_SHOWN = {
   message: ["rows", "bytes"],
-  minute: ["rows", "bytes"],
+  minute: ["rows"],
   agent: ["rows", "bytes"],
   edit: ["rows", "bytes"],
   said: ["rows", "bytes"],
@@ -83,6 +83,9 @@ const OVER_SHOWN = {
 // Explicit only-falls ratchet allowlist for `held ×3` (`s11 -> s13`), mirroring TS `OVER_CHATS`.
 // Notice: NO cause grows in `chatJsonRows` / `rankedSearchRows` under `held ×3` (a search reads what finds each chat
 // kept beside it, `chat_find`, even across a lock auth boundary).
+// The last ten were hidden while each step asked its station's kept parts again (`store::station_part_source`), more
+// often at `s11` than at `s13`: held now, every count falls at both scales, and what is left is the project counts'
+// rows (`SELECT c.project, count(*)`, one a project: `s13` holds more projects).
 const OVER_HELD = {
   quota: ["rows", "bytes"],
   minute: ["rows", "bytes"],
@@ -100,6 +103,16 @@ const OVER_HELD = {
   archiving: ["rows", "bytes"],
   off: ["rows", "bytes"],
   rates: ["rows", "bytes"],
+  message: ["rows"],
+  step: ["bytes"],
+  thing: ["rows"],
+  letter: ["bytes"],
+  job: ["bytes"],
+  screen: ["bytes"],
+  item: ["bytes"],
+  attachmentRevision: ["bytes"],
+  "message six pages": ["bytes"],
+  "minute six pages": ["bytes"],
 };
 
 function holdScalingRatchet(name, over, base, other, causes, fail) {
@@ -417,6 +430,14 @@ async function runScaleWorker({ parityBin, scale, mode }) {
               step.op === "viewwork.wire" ? { msg: { id: nextId(), ...step.args.msg } } : step.args;
             note(await call(step.op, args));
           }
+          if (cause.key === "sharedDelta") {
+            counts.op = {
+              statements: counts.statements,
+              rows: counts.rows,
+              bytes: counts.bytes,
+              sent: [...counts.sent],
+            };
+          }
           note(await call("viewwork.advance", { ms: cause.advanceMs }));
           if (cause.key === "attachmentRevision") {
             checkRevisionApplied(dbPath, cause.ops);
@@ -519,12 +540,14 @@ export async function runViewWork3Scale(parityBin) {
   const [s11, s31, s13] = scaleResults;
   for (const s of [s11, s31, s13]) {
     assert.equal(Object.keys(s.results).length, 49, `${s.label}: expected 49 causes`);
-    // Quiet sharedDelta: 0 SQLite statements, 0 rows, 0 bytes, 0 frames at every scale.
+    // Quiet sharedDelta: the 0-row delta itself runs 0 SQLite statements, 0 rows, 0 bytes, 0 frames at every scale.
+    // The 1000ms clock advance after it may only tick `chatJobs` relative time (constant across scales) once `session_detail` jobs are read.
     const quiet = s.results.sharedDelta;
-    assert.equal(quiet.statements, 0, `${s.label} sharedDelta statements`);
-    assert.equal(quiet.rows, 0, `${s.label} sharedDelta rows`);
-    assert.equal(quiet.bytes, 0, `${s.label} sharedDelta bytes`);
-    assert.deepEqual(quiet.sent, [], `${s.label} sharedDelta sent`);
+    assert.equal(quiet.op.statements, 0, `${s.label} sharedDelta op statements`);
+    assert.equal(quiet.op.rows, 0, `${s.label} sharedDelta op rows`);
+    assert.equal(quiet.op.bytes, 0, `${s.label} sharedDelta op bytes`);
+    assert.deepEqual(quiet.op.sent, [], `${s.label} sharedDelta op sent`);
+    assert.ok(quiet.sent.every((t) => t.startsWith("chatJobs")), `${s.label} sharedDelta advance sent only chatJobs ticks: ${JSON.stringify(quiet.sent)}`);
 
     // Source-backed quiet assertions on six-pages-only non-output causes.
     assert.deepEqual(s.results["host six pages"].sent, [], `${s.label} host six pages emits 0 frames`);

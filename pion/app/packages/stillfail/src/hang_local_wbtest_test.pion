@@ -642,9 +642,18 @@ test "hang_summary_metric_params says Apple's presenting stages and the system, 
     panic("low_power 2: true")
   }
   let none = attrs_of(hang_summary_metric_params(s, 10.0))
-  for k in ["os_major", "low_power"] {
+  for k in ["os_major", "low_power", "thermal_status"] {
     if collections::ordered_map_get_mapkey(none, k) is Some(_) {
       panic(k + " not said: left out")
+    }
+  }
+  // the thermal state on Android's scale, 1 more than it said (0 not said, left out; past shutdown not one it says)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=1)), "thermal_status", 0.0)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=4)), "thermal_status", 3.0)
+  attr_is(attrs_of(hang_summary_metric_params(s, 10.0, thermal=7)), "thermal_status", 6.0)
+  for t in [0, -1, 8] {
+    if collections::ordered_map_get_mapkey(attrs_of(hang_summary_metric_params(s, 10.0, thermal=t)), "thermal_status") is Some(_) {
+      panic("thermal_status not said: left out")
     }
   }
 
@@ -803,9 +812,9 @@ test "hang_summary_metric_params says the worst frame's CPU time, its longest pa
 ///|
 test "hang_summary_metric_params says what the core's messages were as a finger dragged, only where there was one" {
   let s = sealed_summary(3, 41.256, [present_sample_of(2, 3, 12.345, 25.004)])
-  let attrs = attrs_of(hang_summary_metric_params(s, 10.0, wire=(80, 1_060_000, 80, 1_010_000), moved_top="chat:3/586k,chats:70/39k,a:chat.read:1/900B", moved_max=600_000))
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0, wire=(80, 1_060_000, 80, 1_010_000), moved_top="chat/v:3/586k,chats/d:70/39k,a:chat.read:1/900B", moved_max=600_000))
   match collections::ordered_map_get_mapkey(attrs, "moved_core_top") {
-    Some(codec::Json::String(t)) if t == "chat:3/586k,chats:70/39k,a:chat.read:1/900B" => ()
+    Some(codec::Json::String(t)) if t == "chat/v:3/586k,chats/d:70/39k,a:chat.read:1/900B" => ()
     _ => panic("moved_core_top")
   }
   attr_is(attrs, "moved_core_max_bytes", 600_000.0)
@@ -814,5 +823,61 @@ test "hang_summary_metric_params says what the core's messages were as a finger 
   let none = attrs_of(hang_summary_metric_params(s, 10.0, wire=(3, 120, 0, 0)))
   if collections::ordered_map_contains_mapkey(none, "moved_core_top") || collections::ordered_map_contains_mapkey(none, "moved_core_max_bytes") {
     panic("said with none")
+  }
+}
+
+///|
+test "an even fifth of the windows a finger moved in is sent marked sampled, quiet or bad alike; windows with no drag never counted" {
+  let quiet_drag = ui::HangSummary::{
+    shown_ms: 2_000.0,
+    work_ms: 100.0,
+    frames: 240,
+    stalls: 0,
+    late: 0,
+    blocking: 0,
+    still: [120],
+    still_laid: [],
+    moved: [120],
+    moved_laid: [],
+    by_page: [("Chat", 240, 0, 0, 0)],
+    gpu: ui::GpuFrames::{ timed: 240, over_120: 0, over_60: 0, over_hang: 0, dropped: 0, worst_ms: 0.0 },
+  }
+  let no_drag = ui::HangSummary::{ ..quiet_drag, moved: [], moved_laid: [] }
+  let laid_drag = ui::HangSummary::{ ..quiet_drag, moved: [], moved_laid: [30] }
+  let bad_drag = ui::HangSummary::{ ..quiet_drag, moved: [100, 10, 5, 3, 2] }
+  if hang_summary_should_send(quiet_drag) || hang_summary_should_send(no_drag) { panic("quiet windows cross no threshold") }
+  if !hang_summary_should_send(bad_drag) { panic("a bad drag crosses its threshold") }
+  let was = hang_drag_windows.v
+  hang_drag_windows.v = 0
+  // no frame moved: never sampled, never counted
+  if hang_drag_window_sampled(no_drag) || hang_drag_window_sampled(no_drag) { panic("a window with no drag sampled") }
+  if hang_drag_windows.v != 0 { panic("a window with no drag counted") }
+  // the 1st, 6th and 11th drag windows sampled, whatever they hold, windows with no drag between them left out
+  let drags = [quiet_drag, laid_drag, bad_drag, quiet_drag, quiet_drag, bad_drag, quiet_drag, quiet_drag, quiet_drag, quiet_drag, laid_drag]
+  let got : Array[Bool] = []
+  for d in drags {
+    got.push(hang_drag_window_sampled(d))
+    if hang_drag_window_sampled(no_drag) { panic("a window with no drag sampled between") }
+  }
+  let want = [true, false, false, false, false, true, false, false, false, false, true]
+  for i in 0..<want.length() {
+    if got[i] != want[i] { panic("drag window " + i.to_string() + " sampled " + got[i].to_string()) }
+  }
+  if hang_drag_windows.v != 11 { panic("drag windows counted " + hang_drag_windows.v.to_string()) }
+  hang_drag_windows.v = was
+  // sampled said only where true; the rest of the payload alike
+  guard hang_summary_metric_params(quiet_drag, 0.0, sampled=true) is codec::Json::Object(stop) else { panic("expected object") }
+  guard collections::ordered_map_get_mapkey(stop, "attrs") is Some(codec::Json::Object(sattrs)) else { panic("expected attrs") }
+  if !(collections::ordered_map_get_mapkey(sattrs, "sampled") == Some(codec::Json::True)) { panic("expected sampled=true") }
+  if !(collections::ordered_map_get_mapkey(sattrs, "moved_frames") == Some(codec::Json::Number(120.0, Option::None))) {
+    panic("expected moved_frames=120")
+  }
+  guard hang_summary_metric_params(bad_drag, 0.0, sampled=true) is codec::Json::Object(btop) else { panic("expected object") }
+  guard collections::ordered_map_get_mapkey(btop, "attrs") is Some(codec::Json::Object(battrs)) else { panic("expected attrs") }
+  if !(collections::ordered_map_get_mapkey(battrs, "sampled") == Some(codec::Json::True)) { panic("a sampled bad drag says sampled") }
+  for p in [hang_summary_metric_params(quiet_drag, 0.0), hang_summary_metric_params(quiet_drag, 0.0, sampled=false)] {
+    guard p is codec::Json::Object(top) else { panic("expected object") }
+    guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else { panic("expected attrs") }
+    if collections::ordered_map_get_mapkey(attrs, "sampled") is Some(_) { panic("sampled said where false") }
   }
 }

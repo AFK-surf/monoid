@@ -104,8 +104,8 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
         t.threads.set(tk, true)
         t.chats = true
         t.marks = true
-        match store::get_chat_by_thread(self.db, st, th) {
-          sql::SqlResult::Ok(Some(rec)) => t.key(st, rec.id)
+        match store::get_chat_id_by_thread(self.db, st, th) {
+          sql::SqlResult::Ok(Some(id)) => t.key(st, id)
           _ => t.all_dirty = true
         }
       }
@@ -155,10 +155,10 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
       t.chats = true
       t.subchats_unscoped = true
       t.marks = true
-      match store::get_chat_by_thread(self.db, st, th) {
-        sql::SqlResult::Ok(Some(rec)) => {
-          self.workspace_marks_changed(st, [rec.id])
-          t.key(st, rec.id)
+      match store::get_chat_id_by_thread(self.db, st, th) {
+        sql::SqlResult::Ok(Some(id)) => {
+          self.workspace_marks_changed(st, [id])
+          t.key(st, id)
         }
         _ => {
           t.all_dirty = true
@@ -316,11 +316,18 @@ pub fn ClientCore::chat_tally_refresh(
       covered.push("fleet")
     }
     if pending_made || t.rows_meta {
-      for name in ["chatRow", "chatWatch", "chatPeek", "chatJobs"] {
+      for name in ["chatRow", "chatWatch", "chatPeek", "chatJobs", "chatGpus"] {
         covered.push(name)
       }
     }
-    for name in self.router.lazy_chat_read_names(covered) {
+    let names = self.router.lazy_chat_read_names(covered)
+    // (a topic its jobs' chats were found kept for read no statement the router saw read `chat`: made again by name)
+    for name in JOB_CHAT_TOPICS {
+      if self.job_chats_memo.served_topics.contains(name) && !covered.contains(name) && !names.contains(name) {
+        names.push(name)
+      }
+    }
+    for name in names {
       covered.push(name)
       let only : (protocol::Topic) -> Bool = if (name == "fleet" || name == "agentRates") && !t.all_dirty && t.scopes.length() > 0 {
         let scopes = t.scopes

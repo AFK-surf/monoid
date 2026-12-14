@@ -77,6 +77,23 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  // (every profile read again or of a share it touches, parsed ahead in a read of their JSON a batch where not held)
+  let ahead : Array[(String, String, String)] = []
+  for k in order {
+    match rows.get(k) {
+      Some(r) => if r.raw.is_none() { ahead.push((r.address, r.pid, r.sum)) }
+      None => ()
+    }
+  }
+  for sh in shares {
+    for r in groups.get(sh).unwrap_or([]) {
+      ahead.push((r.address, r.pid, r.sum))
+    }
+  }
+  match self.pc_parse_ahead(ws, ahead) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   for sh in shares {
     let of_share = groups.get(sh).unwrap_or([])
     take(of_share)
@@ -186,6 +203,28 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(x) => x
   }
+  // (every member of the accounts counted again whose profile moved since it was parsed, parsed ahead in a read of their
+  // JSON a batch: `pc_account_list` then reads none of them one at a time)
+  let members_ahead : Array[(String, String, String)] = []
+  for k in keys {
+    match members.get(k) {
+      Some(group) =>
+      if group.sums.length() == group.members.length() {
+        for i in 0..<group.members.length() {
+          let m = group.members[i]
+          match group.sums[i] {
+            Some(sum) => if roster.by_address.contains(m.address) { members_ahead.push((m.address, m.pid, sum)) }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  match self.pc_parse_ahead(ws, members_ahead) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   let account_batch = store::PcBatch::new()
   for k in keys {
     let group = members.get(k).unwrap_or(store::PcMembers::{ members: [], sums: [] })
@@ -197,6 +236,46 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
   match account_batch.flush(b) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())
+  }
+}
+
+/// Kept profiles `want` (station, profile, what it was) of workspace `ws` parsed ahead: those not held as parsed of what
+/// they are read in one statement a 256 (`pc_profiles_by_pairs`) and held (`pc_parsed_of`), so a making reads the JSON
+/// of what moved in a few statements, never one a profile (`pc_parsed_row`, `pc_account_list`). One whose `sum` read is
+/// not as asked, or that is not kept, is left to be read as before.
+fn ClientCore::pc_parse_ahead(self : ClientCore, ws : String, want : Array[(String, String, String)]) -> sql::SqlResult[Unit] {
+  let pairs : Array[(String, String)] = []
+  let sums : Map[String, String] = Map::new()
+  for x in want {
+    let (address, pid, sum) = x
+    let k = pc_row_key(address, pid)
+    if sums.contains(k) {
+      continue
+    }
+    match self.pc.parsed_get(ws, address, pid) {
+      Some(p) => if p.sum == sum { continue }
+      None => ()
+    }
+    sums.set(k, sum)
+    pairs.push((address, pid))
+  }
+  if pairs.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  match store::pc_profiles_by_pairs(self.db, pairs, true) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let (address, pid, sum, raw) = r
+        match raw {
+          Some(text) => if sums.get(pc_row_key(address, pid)) == Some(sum) {
+            let _ = self.pc_parsed_of(ws, address, pid, sum, text)
+          }
+          None => ()
+        }
+      }
+      sql::SqlResult::Ok(())
+    }
   }
 }
 

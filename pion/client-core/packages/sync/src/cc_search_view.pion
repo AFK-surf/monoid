@@ -579,6 +579,14 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
       }
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
+  } else if words.length() == 0 && search_wants(kind, "chat") {
+    // (the latest, read of `chat_find` and kept: `views.ts` `search`'s `chatFindRecent`; none while rows are left to
+    // make, then `chat_recent`'s order)
+    match self.chat_find_recent(briefs, store::CHAT_FIND_PENDING, local_limit + 1, fallback_if_incomplete=true) {
+      Some(sql::SqlResult::Ok(rows)) => Some(rows)
+      Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      None => None
+    }
   } else {
     None
   }

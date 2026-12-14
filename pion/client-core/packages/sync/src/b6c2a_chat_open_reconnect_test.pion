@@ -58,7 +58,7 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       Some(base_codec::Json::Arr(xs)) => xs
       _ => []
     }
-    if stmt == sql_thread_upsert() {
+    if sql_is_thread_put(stmt) {
       let st = p_str(p, 0)
       let th = p_int(p, 1)
       trows.set(st + ":" + th.to_string(), B6c2aThreadRow::{
@@ -805,7 +805,7 @@ test "b6c2a chat-reconnect [5]: unread position wait recovers automatically when
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         let arr = base_codec::json_stringify(base_codec::json_arr([b6c2a_cor_thread_summary_json(7, 120, 60, 60)]))
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: arr.to_bytes() }))
         return
@@ -905,7 +905,7 @@ test "b6c2a visited-chat-open [1]: >= 1 page behind jumps to latest page first t
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         // Hold background `/threads` sweep so opening chat 7 exercises visited-chat jump directly!
         return
       }
@@ -976,7 +976,7 @@ test "b6c2a visited-chat-open [2]: < 1 page behind shows cached messages immedia
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         let arr = base_codec::json_stringify(base_codec::json_arr([b6c2a_cor_thread_summary_json(7, 45, 45, 0)]))
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: arr.to_bytes() }))
         return
@@ -1055,7 +1055,7 @@ test "b6c2a visited-chat-open [3] & [4]: already offline and goes-offline mid-wa
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         let arr = base_codec::json_stringify(base_codec::json_arr([b6c2a_cor_thread_summary_json(7, 200, 200, 0)]))
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: arr.to_bytes() }))
         return
@@ -1110,7 +1110,7 @@ test "b6c2a f2a-catching-priority [1]: opening cached thread during catching pri
   let hold_threads_list : Array[Option[(HttpReply) -> Unit]] = [None]
   let tr = StationTransport::{
     request_k: fn(_m, path, _h, _b, k) -> Unit {
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         // Hold global `/threads` listing so station stays in `catching` (`!tallied`) while user opens thread 7!
         hold_threads_list[0] = Some(fn(r : HttpReply) -> Unit { k(effect::Exit::Succeeded(r)) })
         return

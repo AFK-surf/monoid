@@ -67,42 +67,47 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   // Narrow glass controls cast iOS 27's shadow (sf::glass_control_shadow), one in light and dark.
   // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
+  // invar a30f124e: the lock's 34pt mark rasterized a whole pixel high (68×76 at 2×, 304.38 its top, 0.38pt down of
+  // 304 and 0.5pt shorter), the A8 atlas packing tiles a row higher (v 78→77): every other instance where it was.
   // The wide spinner's cycle_look pivot comes from the Float instance bounds, within one ULP
   // of the former Double pivot. At 3× Metal, finding differs in 4 of 9,216,000 pixels and
   // checking in 6, by at most 1/255 per channel. Both dark frames match exactly.
+  // invar ce6dce3c (f2c5cf78): the narrow lists write each instance's 64 floats (format 10, was 4 with 32), so slots
+  // left out before (36..39) show and the rounded cut's own slots (60..63) are there; every instance where it was,
+  // and the narrow waiting page's 3× Metal picture the same to the byte as a30f124e's in light and dark.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 13605:b5b5b623
-    #|waiting wide 14758:83159ea7
-    #|waiting-dark narrow 13527:5a6a3c6c
-    #|waiting-dark wide 14700:b95fc3df
-    #|finding narrow 22470:e1773f69
-    #|finding wide 23942:3db6f7e9
-    #|finding-dark narrow 22397:d402a871
-    #|finding-dark wide 23889:371e5e88
-    #|code narrow 13467:b03b6740
-    #|code wide 14735:7cf55bfe
-    #|code-dark narrow 13344:12d306ed
-    #|code-dark wide 14632:73e2aa48
-    #|wrong narrow 13870:2c4b1f21
-    #|wrong wide 15196:a8fca381
-    #|wrong-dark narrow 13702:8cbf402a
-    #|wrong-dark wide 15048:93d56d41
-    #|checking narrow 20493:e52f9887
-    #|checking wide 21913:e2b04779
-    #|checking-dark narrow 20455:5c5124b9
-    #|checking-dark wide 21895:f9aa36bc
-    #|none narrow 15890:5799084d
-    #|none wide 17267:8f86bcf8
-    #|none-dark narrow 15776:b9eb288
-    #|none-dark wide 17173:8073966a
-    #|failed narrow 8894:66bdea9d
-    #|failed wide 9617:ac75c2da
-    #|failed-dark narrow 8840:f3b12e4e
-    #|failed-dark wide 9583:f4fbef7a
-    #|nocode narrow 13605:b5b5b623
-    #|nocode wide 14758:83159ea7
-    #|nocode-dark narrow 13527:5a6a3c6c
-    #|nocode-dark wide 14700:b95fc3df
+    #|waiting narrow 20450:b508397c
+    #|waiting wide 14772:60034925
+    #|waiting-dark narrow 20372:55527849
+    #|waiting-dark wide 14714:f949cbf1
+    #|finding narrow 29763:1d3b1bc9
+    #|finding wide 23956:d7cddd6f
+    #|finding-dark narrow 29690:192c7f9b
+    #|finding-dark wide 23903:465ebd12
+    #|code narrow 20220:4034274a
+    #|code wide 14749:575d0c4c
+    #|code-dark narrow 20097:9f6a8c27
+    #|code-dark wide 14646:33136476
+    #|wrong narrow 20863:55a7a0d0
+    #|wrong wide 15210:4c74848b
+    #|wrong-dark narrow 20695:480ad509
+    #|wrong-dark wide 15062:16fbe14b
+    #|checking narrow 26998:b79b7b7f
+    #|checking wide 21927:c7e22e5b
+    #|checking-dark narrow 26960:6e1be0ad
+    #|checking-dark wide 21909:b48f368a
+    #|none narrow 23851:8eae0890
+    #|none wide 17281:4d1fb4a6
+    #|none-dark narrow 23737:2ece42c1
+    #|none-dark wide 17187:c2170198
+    #|failed narrow 13435:b6835342
+    #|failed wide 9631:5fd441ac
+    #|failed-dark narrow 13381:33fd5447
+    #|failed-dark wide 9597:499c2728
+    #|nocode narrow 20450:b508397c
+    #|nocode wide 14772:60034925
+    #|nocode-dark narrow 20372:55527849
+    #|nocode-dark wide 14714:f949cbf1
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -155,19 +160,24 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The account page's delete row under a danger zone heading.
   // Narrow glass controls cast iOS 27's shadow (sf::glass_control_shadow), one in light and dark.
   // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
+  // invar a30f124e: the A8 atlas packs the wide ones' icon tiles 1–3 rows higher (v 78→77, 388→385, 238→235, 275→272,
+  // 442→439); every instance on screen where it was, the same to the byte but for that.
+  // invar ce6dce3c (f2c5cf78): on the narrow ones a card's rounded cut is its shape whole (60..63, every corner round
+  // where its foot passes under the window's, 26/27 and 30/31 no longer zeroed) and the square cut the parent's grown
+  // 1pt around it (16..19) so its AA ramp shows; every instance where it was, the wide ones the same to the byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 36980:271a559
-    #|station narrow 65679:f696bb54
-    #|me-reading narrow 30655:e23a0a8c
-    #|settings wide 58173:41ad258f
-    #|station wide 86272:d80d3a38
-    #|me-reading wide 51950:6ad66648
-    #|settings-dark narrow 36963:eba983bd
-    #|station-dark narrow 65387:3a4e3e3b
-    #|me-reading-dark narrow 30732:1c058303
-    #|settings-dark wide 57768:ce4b3b7d
-    #|station-dark wide 85696:f4c84847
-    #|me-reading-dark wide 51675:488d3936
+    #|settings narrow 41137:68c8546
+    #|station narrow 76959:5e95b095
+    #|me-reading narrow 33776:4fa9039f
+    #|settings wide 58173:1a55e216
+    #|station wide 86272:1707dd31
+    #|me-reading wide 51950:a5c62740
+    #|settings-dark narrow 41120:102deba
+    #|station-dark narrow 76667:5ce61638
+    #|me-reading-dark narrow 33853:a2373410
+    #|settings-dark wide 57768:c11668ef
+    #|station-dark wide 85696:1e396388
+    #|me-reading-dark wide 51675:376117fe
     #|
 
   ), "style_ref_wbtest.mbt:186")

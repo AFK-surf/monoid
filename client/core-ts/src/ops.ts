@@ -115,7 +115,7 @@ export const PARAMS: Record<string, string> = {
   "station.interrupted": "",
   "station.resumeInterrupted": "keys?:strings",
   "station.dismissInterrupted": "keys?:strings",
-  "context.setAfresh": "afreshWhenCold?:boolean afreshAbove?:number agyColdAfterHour?:boolean",
+  "context.setAfresh": "afreshWhenCold?:boolean afreshAbove?:number agyColdAfterHour?:boolean afreshAfterCompactions?:number",
   "diagnostics.setLogs": "logs:boolean",
   "elevation.set": "on:boolean",
   "screenService.set": "on:boolean",
@@ -594,7 +594,7 @@ function stationOp(name: string, params: unknown): Request | null {
     // The station's default for a cold cache and its estimated USD threshold, unless the chat chose (`session.settings`
     // `afresh`); its station's routes/context.ts, set by the workspace's owners and admins.
     case "context.setAfresh":
-      return op("PUT", () => "/context/settings", p.pick(["afreshWhenCold", "afreshAbove", "agyColdAfterHour"]), OVERVIEW);
+      return op("PUT", () => "/context/settings", p.pick(["afreshWhenCold", "afreshAbove", "agyColdAfterHour", "afreshAfterCompactions"]), OVERVIEW);
     // Whether it sends its log to still.fail, scrubbed (its station's routes/diagnostics.ts); set by the workspace's
     // owners and admins.
     case "diagnostics.setLogs":

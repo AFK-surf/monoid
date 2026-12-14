@@ -1050,4 +1050,5 @@ export const unix: Platform = {
   hasSpotlight: MACOS,
   hasUnixSockets: true,
   desktopScreen: MACOS ? "helper" : process.platform === "linux" ? "x11" : null,
+  readFileCommand: (path) => ({ command: "cat", args: [path] }),
 };

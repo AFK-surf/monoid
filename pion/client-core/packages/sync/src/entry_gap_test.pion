@@ -344,6 +344,8 @@ test "entry gap SQL failure, rollback, deletion and access loss cannot advance a
   sh.fail_commits = 1
   let read = TRead::Range(999, 999, false)
   let _ = core.history_apply(st, HistoryRead::Entries(7, read), 200, dk_parse(nc_page(999, 999, 1000)))
+  // (the page waits in the account's deferred transaction: its commit, failing, rolls it back)
+  let _ = core.db.flush_soon()
   ch_must(!core.entry_progress(st, 7, read), "rolled back")
   gap_seed(core, 999, 999)
   ch_must(core.entry_progress(st, 7, read), "concurrent fill is real progress")
@@ -873,6 +875,7 @@ test "entry gap only a continuous run of committed upserts preserves evicted key
       if mode == "rollback" { sh.fail_commits = 1 }
       let read = TRead::Range(1, 1, false)
       let _ = core.history_apply(st, HistoryRead::Entries(7, read), 200, dk_parse(nc_page(1, 1, 3000)), window=[true])
+      let _ = core.db.flush_soon()
       ch_must(core.entry_present(st, 7, 1, 1) == Some(mode == "history"), "page commit")
     }
     core.history.suffixes.clear()

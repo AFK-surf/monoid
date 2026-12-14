@@ -8,6 +8,9 @@ import { PUSH_COLUMNS, pushRegistration } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
 
+/** The kept chain's last entry (`lockAllowsStation`: its kind and hash in one read, by the primary key backwards). */
+export const LOCK_LAST_SQL = "SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1";
+
 const CONFLICT_CODES = new Set(["lock_exists", "lock_fork", "lock_does_not_follow"]);
 
 /** How long a device's `last_seen` may lag behind its last credential (`recordDevice`), in seconds. */
@@ -164,14 +167,18 @@ export class DirectoryLocks {
    * read (a station's membership token names no such workspace: grants.ts `membershipFrame`).
    */
   lockAllowsStation(workspace: string, station: string): boolean {
-    if (!this.locked(workspace)) return true;
-    if (this.moved(workspace)) return false;
-    const head = this.lockHead(workspace);
-    if (head === null) return true;
+    // (`locked`, `moved` and `lockHead` each read the same last entry: read once, as each would)
+    this.#lockChecked(workspace);
+    const head = this.#db.one(LOCK_LAST_SQL, workspace);
+    if (!head) return true;
+    const kind = (JSON.parse(head.entry as string) as LockEntry).kind;
+    if (kind === "disable") return true;
+    if (kind === "moved") return false;
+    const hash = head.hash as string;
     let kept = this.#lockStations.get(workspace);
-    if (kept?.hash !== head.hash) {
+    if (kept?.hash !== hash) {
       const state = this.#lockState(workspace);
-      kept = { hash: head.hash, stations: new Set(state === null ? [] : state.stations.keys()) };
+      kept = { hash, stations: new Set(state === null ? [] : state.stations.keys()) };
       this.#lockStations.set(workspace, kept);
     }
     return kept.stations.has(station);

@@ -47,7 +47,9 @@ test "parity(notice-code-e2e): failed turn writes station.notice.modelWhy into e
   }
   let text = text_column(entry_row, "text")
   let notice_raw = text_column(entry_row, "notice")
-  debug_assert(text.starts_with("⚠️ The model failed: API Error"), "notice text: " + text)
+  // (in the station's words, its default language with no config here: turn_notices.pion)
+  let said = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }.tr("station.notice.modelWhy", [("why", why)])
+  debug_assert(text == "⚠️ " + said + "\n\n```\n" + why + "\n```", "notice text: " + text)
   let notice_json = match base_codec::json_parse(notice_raw) { Ok(j) => j; Err(e) => panic("parse notice json: " + e) }
   debug_assert(field(notice_json, "key") == "station.notice.modelWhy", "notice key")
   debug_assert(field(prop(notice_json, "args"), "why") == why, "notice args.why")

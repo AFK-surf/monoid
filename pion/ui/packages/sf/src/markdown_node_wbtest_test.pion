@@ -1314,7 +1314,7 @@ test "Markdown 25-block quote single-frame entry cost drops sharply with slicing
   let b_meas = b1.measured - b0.measured
   let b_bound = b1.bound - b0.bound
 
-  halt::println("QUOTE_25_AB unsliced=(made=\{a_made},laid=\{a_laid},measured=\{a_meas},bound=\{a_bound}) sliced=(made=\{b_made},laid=\{b_laid},measured=\{b_meas},bound=\{b_bound})")
+  ui::log("QUOTE_25_AB unsliced=(made=\{a_made},laid=\{a_laid},measured=\{a_meas},bound=\{a_bound}) sliced=(made=\{b_made},laid=\{b_laid},measured=\{b_meas},bound=\{b_bound})")
   if !(b_made * 4 < a_made && b_laid * 4 < a_laid && b_meas * 4 < a_meas) {
     panic("expected >4x reduction: unsliced=(\{a_made},\{a_laid},\{a_meas}) sliced=(\{b_made},\{b_laid},\{b_meas})")
   }

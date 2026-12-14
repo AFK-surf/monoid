@@ -155,7 +155,14 @@ struct Updates {
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
   mut checking : Bool
+  // Whether the check under way reads the runtimes too (a release out, a setting changed, an update's end: the
+  // station's feed alone).
+  mut checking_runtimes : Bool
   mut again : Bool
+  // Whether the check after the one under way reads the runtimes too (any ask meanwhile wanted them).
+  mut again_runtimes : Bool
+  // An update ended: the station's feed is read as soon as no check goes on (`on_follow_finished`).
+  mut station_check_due : Bool
   // Those waiting for the check under way, and for the one after it.
   waiters : Array[Channel[Result[Unit, (Int, String, Option[String])]]]
   waiters_again : Array[Channel[Result[Unit, (Int, String, Option[String])]]]
@@ -173,6 +180,8 @@ struct Updates {
   mut following : Option[StartedUpdate]
   mut follow_at : Int64
   mut done_until : Int64
+  // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).
+  mut until_at : Int64
   mut last_setting : String
   // How many turns run now (the store's), what a drain waits on.
   mut running : Int

@@ -743,6 +743,9 @@ export class Data {
   readonly #chatsChanged: ((station: string, changes: RowChange[], first: boolean) => void)[] = [];
   /// What reads what is kept of a thread's or a session's read Markdown (`mdStore`), by `station of`.
   readonly #mdSeen = new Marks();
+  /// Moved as every chat kept was let go of (`clearAllKept`): a Markdown store made before reads the device again.
+  #mdGen = 0;
+  readonly #clearedAllHeard: (() => void)[] = [];
   /// The trees read and shown since they were last written (`flushMd`), by station: what showing a chat would write,
   /// written after what pages wait for, never as it is shown (with `#shownWrites`).
   readonly #mdPending = new Map<string, { puts: Map<string, MdPut>; touches: Map<string, number> }>();
@@ -4789,9 +4792,70 @@ export class Data {
     return this.dbs().map((db) => ({ read: db.cacheUsageRead(), titles: (chats, from, most) => db.cacheTitles(chats, from, most) }));
   }
 
-  /// Forgets what is kept of a chat (AccountDb.forgetChat).
+  /// Forgets what is kept of a chat (AccountDb.forgetChat), the room it took given back after (`#roomBack`).
   forgetChat(station: string, thread: number): void {
-    this.of(station)?.forgetChat(station, thread);
+    const db = this.of(station);
+    if (db === undefined) return;
+    db.forgetChat(station, thread);
+    this.#roomBack(db);
+  }
+
+  /// What every chat keeps let go of in each database signed in (`cache.clearAll`, AccountDb.clearAllKept): each
+  /// database's whole or none of it. Once one is committed, what was held of it here goes too (the trees waiting to be
+  /// written, `mdStore`'s reads, those read ahead: `onClearedAll`), what reads its logs shown is told (the `$log` and
+  /// `$said` reads held now, never a walk of what was kept), and the room it took is given back (`#roomBack`). The first
+  /// that could not be written answered (`failed`; every other let go of all the same), whether any was let go of
+  /// (`any`), and of which stations (`cleared`: those of a database let go of, never one rolled back).
+  clearAllKept(): { failed: SqlError | null; any: boolean; cleared: (station: string) => boolean } {
+    let failed: SqlError | null = null;
+    const cleared = new Set<AccountDb>();
+    for (const db of this.dbs()) {
+      const done = db.clearAllKept();
+      if (done instanceof SqlError) failed ??= done;
+      if (done !== "cleared") continue;
+      cleared.add(db);
+      this.#clearedAll(db);
+      this.#roomBack(db, true);
+    }
+    return { failed, any: cleared.size > 0, cleared: (station) => { const db = this.of(station); return db !== undefined && cleared.has(db); } };
+  }
+
+  /// What was held of database `db`'s chats let go of after `clearAllKept` committed, and their readers told.
+  #clearedAll(db: AccountDb): void {
+    for (const [station, p] of this.#mdPending) {
+      if (this.of(station) !== db) continue;
+      // (kept as the same object, emptied: a store made before goes on putting in it, `flushMd`)
+      p.puts.clear();
+      p.touches.clear();
+    }
+    this.#mdGen++;
+    this.#keptUntil.delete(db);
+    for (const key of [...this.#queryReads.keys()]) {
+      const [name, a, b, c] = key.split("\u0000");
+      if (name === "$log" && (a === "entry" || a === "letter" || a === "transcript") && b !== undefined && c !== undefined && this.of(b) === db) {
+        this.#tellQueryKey(key);
+        for (const l of this.#logChanged) l(a, b, c);
+      } else if (name === "$said" && a !== undefined && this.of(a) === db) this.#tellQueryKey(key);
+    }
+    this.#mdSeen.touchAll();
+    for (const l of this.#clearedAllHeard) l();
+  }
+
+  /// Hears what every chat kept let go of (`clearAllKept`): what reads ahead or keeps trees in memory lets go of its own.
+  onClearedAll(listener: () => void): void {
+    this.#clearedAllHeard.push(listener);
+  }
+
+  /// The room `db`'s chats took given back after they were let go of: the file rewritten where most of it is free
+  /// (`roomAgainTask`: again where it keeps its free pages at its end; a first time too where every chat was let go of,
+  /// `all`), and the free pages cut off a part at a time (`room.trim`) after it or instead, as the device is idle
+  /// (`whole`, `force: never`). The first rewrite an open asks (`vacuumTask`) is never asked here.
+  #roomBack(db: AccountDb, all = false): void {
+    const maint = this.#maints.get(db);
+    if (maint === undefined) return;
+    // (the web's worker, whose budget does not give way, rewrites in memory: maintenance.ts `budgetOf`)
+    maint.add(db.roomAgainTask(this.#host.sqlYields !== true, all));
+    maint.add(db.trimTask(ROOM_BACK_PAGES));
   }
 
   /// What a chat shows small, as kept on the device (AccountDb.keptFile), noted as shown now.
@@ -4831,9 +4895,17 @@ export class Data {
     // (when each was last used: no time a reader's words change by)
     const now = () => untracked(() => this.#host.nowMs());
     const pending = this.#mdPendingOf(station);
-    // What this store read of the device (`preload`): found, or not there (null).
+    // What this store read of the device (`preload`): found, or not there (null); let go of as every chat kept was
+    // (`clearAllKept`).
     const read = new Map<string, { used: number; json: string } | null>();
+    let gen = this.#mdGen;
+    const fresh = () => {
+      if (gen === this.#mdGen) return;
+      gen = this.#mdGen;
+      read.clear();
+    };
     const kept = (key: string): { used: number; json: string } | null => {
+      fresh();
       let r = read.get(key);
       if (r === undefined) {
         r = db.keptMd(station, key);
@@ -4843,8 +4915,19 @@ export class Data {
     };
     const refresh = this.onOldMd === null ? null : (text: string) => this.onOldMd?.(station, of, text);
     return {
-      has: (key) => pending.puts.has(key) || (read.has(key) ? read.get(key) !== null : db.hasMd(station, key)),
+      // (one not kept is remembered so, as `preload` remembers it: an older reading's key looked for again as each
+      // text is drawn (markdown.ts `oldMdKey`) asks the database once, as store's md.pion `has` does; what was
+      // remembered let go of once every chat was, `fresh`)
+      has: (key) => {
+        fresh();
+        if (pending.puts.has(key)) return true;
+        if (read.has(key)) return read.get(key) !== null;
+        const there = db.hasMd(station, key);
+        if (!there) read.set(key, null);
+        return there;
+      },
       hasMany: (keys) => {
+        fresh();
         const out = new Set<string>();
         const rest: string[] = [];
         for (const k of keys) {
@@ -4871,6 +4954,7 @@ export class Data {
         return r.json;
       },
       put: (key, json, replaces) => {
+        fresh();
         pending.puts.set(key, { of, key, json, at: Math.floor(now()), ...(replaces === undefined ? {} : { replaces }) });
         pending.touches.delete(key);
         if (replaces !== undefined) {
@@ -4881,6 +4965,7 @@ export class Data {
         this.#mdLater();
       },
       preload: (keys) => {
+        fresh();
         const rest = keys.filter((k) => !pending.puts.has(k) && !read.has(k));
         if (rest.length === 0) return;
         const found = db.keptMdMany(station, rest);

@@ -13,7 +13,8 @@ import "sql_db"
 // - stale waiter pruning on timeout/cancel (`PruneTurnWaiter`) and atomic `moving.waits = "turn"` updates
 // - `OnceBook` `keptSends` / `keepSends` callbacks across `handover.show`
 // - `moveOn` test hook (matching Node `MoveDeps.moveOn`) gating `move.open`, `POST /move`, `station_move`, `handover.begin`
-// - `Moved(keys)` notifications to `CopiesHandle` so arrived chats export on the next backup pass.
+// - `Moved(keys)` notifications to `CopiesHandle` so arrived chats export on the next backup pass, and what a connect
+//   moved here kept for them given (`arrived_awaited`).
 
 let TURN_WAIT_MS : Int64 = 600000L
 
@@ -100,6 +101,7 @@ fn handle_moved_keys(
   profile_logins : ProfileLogins,
   machine_logins : Option[host_upkeep::MachineLogins],
   keys : String,
+  take : (host_connects::ConnectInboundEvent) -> Bool,
 ) -> Unit {
   let mut any = false
   for key in keys.split("\n") {
@@ -115,6 +117,9 @@ fn handle_moved_keys(
   }
   // (a chat come here: its system cards whose request stayed where it was closed before it wakes)
   settle_moved_cards(db, remoting.system_cards(passwords, vault), keys, owner.wall_ms(w))
+  // (what a connect moved here kept for chats on their way, given in order once the last of them is here: workspace.ts
+  // `arrived` as handover.ts shows them)
+  let _ = arrived_awaited(db, data, keys.split("\n"), take)
   publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
 }

@@ -22,7 +22,6 @@
 
 import "base_codec"
 import "effect"
-import "halt"
 import "sf"
 import "sfbase"
 import "sql_db"
@@ -486,7 +485,7 @@ fn fs_hex(c : Int) -> Int {
 
 /// What a run took, said on the test's output.
 fn fs_told(report : String) -> Unit {
-  halt::println(report)
+  ui::log(report)
 }
 
 /// What `journey` took over its seeds, said on the test's output: the least, mean and most, and how many of them

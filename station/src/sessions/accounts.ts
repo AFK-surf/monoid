@@ -206,6 +206,7 @@ export class Accounts {
   private deps: AccountsDeps;
   private health: (id: string) => ProfileHealth = () => ({});
   private checkAgain: (id: string, force?: boolean, reason?: string) => Promise<unknown> = async () => {};
+  private keyReadyFn: ((profile: Profile) => Promise<NoticeCode | null>) | null = null;
   private refreshModelsFn: (id: string) => unknown = () => {};
   private quotaAgain: (id: string) => Promise<unknown> = async () => {};
   private rechecking = new Map<string, Promise<void>>();
@@ -251,6 +252,17 @@ export class Accounts {
   /// Lets the pool have a profile checked again after a runtime on it was refused (accounts/index.ts `recheckProfile`).
   setRecheck(recheck: (id: string, force?: boolean, reason?: string) => Promise<unknown>) {
     this.checkAgain = recheck;
+  }
+
+  /// Lets the pool make a profile's key current before its process is given it (accounts/index.ts `keyReady`).
+  setKeyReady(keyReady: (profile: Profile) => Promise<NoticeCode | null>) {
+    this.keyReadyFn = keyReady;
+  }
+
+  /// A profile's key made current before its process is given it, or what to tell the person when it cannot be
+  /// (accounts/index.ts `keyReady`): null where the module is not here to say.
+  keyReady(profile: Profile): Promise<NoticeCode | null> {
+    return this.keyReadyFn === null ? Promise.resolve(null) : this.keyReadyFn(profile);
   }
 
   /// Lets the pool trigger a non-revoking background model-list refresh after `model_unsupported` (accounts/index.ts `refreshModels`).

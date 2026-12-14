@@ -129,7 +129,7 @@ for (const each of [false, true]) {
     }
     const { host, batches } = stationHost(answers);
     batches.on = !each;
-    const release = host.hold("/admin/api/threads");
+    const release = host.hold("/admin/api/threads?archived=0");
     const core = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
     try {
       const ui = core.connect();
@@ -235,7 +235,7 @@ test("two long threads share one window in their batch answer and resume on focu
     answers["GET /threads/" + id + "/entries?after=1024&limit=50"] = { last: 1025, entries: entries(1025, 1025).map((e) => ({ ...e, thread: id })) };
   }
   const { host } = stationHost(answers);
-  const release = host.hold("/admin/api/threads");
+  const release = host.hold("/admin/api/threads?archived=0");
   const core = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
   try {
     const ui = core.connect();

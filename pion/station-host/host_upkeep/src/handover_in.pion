@@ -212,31 +212,36 @@ fn strs_of_nums(j : base_codec::Json) -> Array[String] { strs(j) }
 // Why a page names what is not this hand-over's (none: all of it is): a session of another chat, or a thread none
 // of its sessions takes part in (`threads`: those its `thread_sessions` brought, by the sender's ids, grown here).
 fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : Array[String], threads : Map[String,Bool]) -> Option[String] {
-  let by_session = ["letter_deliveries","sessions","turns","cut_off_let_be","runtime_sessions","pins","deliveries","usage","usage_files","session_usage"]
+  let by_session = match table {
+    "letter_deliveries" | "sessions" | "turns" | "cut_off_let_be" | "runtime_sessions" | "pins" | "deliveries" | "usage" | "usage_files" | "session_usage" => true
+    _ => false
+  }
+  let key_set : Map[String,Bool] = Map::new()
+  for k in keys { key_set.set(k,true) }
   for r in rows {
     if table == "threads" {
       // (a thread of its own chats: their home thread, never another's or a platform's this station has no connect of)
       let surface = match sql_db::row_val(r,"surface") { Str(x) => x; _ => "" }
       match sql_db::row_val(r,"home") {
-        Str(h) if keys.contains(h) => ()
+        Str(h) if key_set.contains(h) => ()
         _ => return Some("a thread that is not this hand-over's (" + surface + ")")
       }
       if surface != station_store::STILLFAIL_SURFACE && surface != "stillfail" && surface != "ember" { return Some("a platform thread, whose connect does not move with it") }
       continue
     }
     if table == "thread_sessions" {
-      match sql_db::row_val(r,"session") { Str(k) if keys.contains(k) => threads.set(base_codec::json_stringify(sql_db::row_val(r,"thread")),true); _ => return Some("a session that is not this hand-over's") }
+      match sql_db::row_val(r,"session") { Str(k) if key_set.contains(k) => threads.set(base_codec::json_stringify(sql_db::row_val(r,"thread")),true); _ => return Some("a session that is not this hand-over's") }
       continue
     }
     if table == "opened_chats" {
-      let child = sql_db::row_val(r,"child_station") is Str("") && (sql_db::row_val(r,"child") is Str(k) && keys.contains(k))
-      let parent = sql_db::row_val(r,"parent_station") is Str("") && (sql_db::row_val(r,"parent") is Str(k) && keys.contains(k))
+      let child = sql_db::row_val(r,"child_station") is Str("") && (sql_db::row_val(r,"child") is Str(k) && key_set.contains(k))
+      let parent = sql_db::row_val(r,"parent_station") is Str("") && (sql_db::row_val(r,"parent") is Str(k) && key_set.contains(k))
       if !child && !parent { return Some("a chat that is not this hand-over's") }
       continue
     }
-    if by_session.contains(table) {
+    if by_session {
       let col = if table == "sessions" { "key" } else if table == "turns" || table == "runtime_sessions" { "session_key" } else { "session" }
-      match sql_db::row_val(r,col) { Str(k) if keys.contains(k) => (); _ => return Some("a session that is not this hand-over's") }
+      match sql_db::row_val(r,col) { Str(k) if key_set.contains(k) => (); _ => return Some("a session that is not this hand-over's") }
       continue
     }
     if !threads.contains(base_codec::json_stringify(sql_db::row_val(r,"thread"))) { return Some("a thread that is not this hand-over's") }

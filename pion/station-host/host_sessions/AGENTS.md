@@ -77,3 +77,14 @@
   `<data>/run/kept-sends.json` is written once as it hands over, before handover.json, never as a message is kept: a file
   written later would be taken up again by the next process after it removed the first.
 - A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).
+- The station's own words in a chat (a turn that failed or was cut off, an account changed or spent, a stop) are written
+  through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
+  station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
+  lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
+  written straight to the store never reached the Slack or Feishu thread people were in.
+- A connect message is told taken to its platform's reader (`ack`) only once it is kept: written here, or answered by
+  the station its thread went to (any answer, whatever its `delivered` says); one whose route is not settled is left
+  untold, so the platform gives it again and the store keeps it once by its ts. A thread's first station is pinned and
+  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that
+  station takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never
+  because a station went quiet.

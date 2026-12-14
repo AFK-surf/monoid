@@ -7,6 +7,10 @@ import { type DbEnv, type J, K, get, idText, parse, placesFor, str } from "./col
 /// (most of them a moment's work in the background of a session) took one device 297,000 rows, 848 MB.
 export const CLOSED_JOBS_KEPT = 200;
 
+/// A job's row put (`#putJobRow`): `INSERT OR REPLACE` (a new `rowid`) only where the row held differs in any column.
+export const JOB_PUT =
+  "INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM job WHERE station = ?1 AND id = ?2 AND session IS ?3 AND open IS ?4 AND ord IS ?5 AND chat IS ?6 AND json IS ?7)";
+
 export class JobsStore {
   readonly #env: DbEnv;
   /// Jobs written over since the last let go (`pruneClosed`): a database past its room for them has them let go.
@@ -84,8 +88,10 @@ export class JobsStore {
     this.closedWritten++;
   }
 
+  /// Written anew (a new `rowid`, the latest kept) only where the row held differs in any column: one said again as it
+  /// is held writes nothing and keeps its `rowid` (Pion `sync::sql_job_upsert`, the same statement).
   #putJobRow(station: string, id: string, json: string, chat: string | null, open: number, ord: number, session: string | null): void {
-    this.#env.run("INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, ?, ?, ?, ?, ?)", [station, id, session, open, ord, chat, json]);
+    this.#env.run(JOB_PUT, [station, id, session, open, ord, chat, json]);
     this.#env.cache.delete(K("job", station, id));
     this.#env.cache.delete(K("jobitem", station, id));
     const list = this.#env.loadedList(station, "jobs");

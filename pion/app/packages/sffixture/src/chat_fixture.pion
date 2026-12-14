@@ -448,7 +448,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       let rows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("Apple M1 Pro · 2 个 agent 在工作")), (// how it is, as the core says it (StationView stateText, problems)
         "stateText", if away { codec::Json::String("18 分钟前在线") } else { codec::Json::String("2 个 agent 正在运行") }), ("stateBusy", (if (!away) { codec::Json::True } else { codec::Json::False })), ("problems", codec::Json::Array([])), ("version", codec::Json::String("0.1.4765")), ("online", (if (!away) { codec::Json::True } else { codec::Json::False })), (// its machine and network as its card (settings/station_peek.mbt) and its page (src/sfdesk
         // station_page.mbt) show them
-        "host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("MacBook Pro · Apple M1 Pro")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4052000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 72%")), ("big", codec::Json::String("72")), ("unit", codec::Json::String("%")), ("title", codec::Json::String("CPU 空闲")), ("total", codec::Json::String("负载 3.1"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("amber")), ("remaining", codec::Json::String("剩 5.8 G")), ("big", codec::Json::String("5.8")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("内存剩")), ("total", codec::Json::String("共 32 GB"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("磁盘")), ("left", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 420 G")), ("big", codec::Json::String("420")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("磁盘剩")), ("total", codec::Json::String("共 1 TB"))]))])), ("uptimeText", codec::Json::String("已运行 12 天")), ("madeOf", codec::Json::String("Apple M1 Pro · 10 核 · arm64 · macOS 26.1 · willow.local"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("38 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("1.4 MB/s")), ("up", codec::Json::String("96 KB/s")), ("downTotal", codec::Json::String("212 MB")), ("upTotal", codec::Json::String("9.6 MB"))]))), (// (drive-roots: a member's, who browses only the folders it pins)
+        "host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("MacBook Pro · Apple M1 Pro")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4052000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 72%")), ("big", codec::Json::String("72")), ("unit", codec::Json::String("%")), ("title", codec::Json::String("CPU 空闲")), ("total", codec::Json::String("负载 3.1"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("amber")), ("remaining", codec::Json::String("剩 5.8 G")), ("big", codec::Json::String("5.8")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("内存剩")), ("total", codec::Json::String("共 32 GB"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("磁盘")), ("left", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 420 G")), ("big", codec::Json::String("420")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("磁盘剩")), ("total", codec::Json::String("共 1 TB"))]))])), ("uptimeText", codec::Json::String("已运行 12 天")), ("madeOf", codec::Json::String("Apple M1 Pro · 10 核 · arm64 · macOS 26.1 · willow.local")), ("egressText", codec::Json::String("出口 美国"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("38 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("1.4 MB/s")), ("up", codec::Json::String("96 KB/s")), ("downTotal", codec::Json::String("212 MB")), ("upTotal", codec::Json::String("9.6 MB"))]))), (// (drive-roots: a member's, who browses only the folders it pins)
         "overview", if f.mode == "drive-roots" { fixture_station_member() } else { fixture_station_overview() })])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), (// (in the chat-handoff modes marked by an emoji, as the workspace of real size's stations are: what its pick
         // lays out the same there as here, real_size_test's)
         "icon", if away { codec::Json::String("") } else { codec::Json::String("glyph:laptop:teal") }), ("emoji", if away { codec::Json::String("🍁") } else { codec::Json::String("") }), (// (up in the chat-handoff modes, the station to go on with Willow's chat on)
@@ -461,7 +461,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       }
       Some(codec::Json::Array(rows))
     }
-    "chatJobs" => if f.mode == "chat-subchats-jobs" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([]))]))) }
+    "chatJobs" => if f.mode == "chat-subchats-jobs" || f.mode == "chat-colab-gpu-crowded" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([]))]))) }
+    "chatGpus" => Some(fix_chat_gpus(f.mode))
     // what people said in the chat, by the day (the core's `chatOutline`: outline_fixture.mbt)
     // what people said in the chat, by the day (the core's `chatOutline`: outline_fixture.mbt)
     "chatOutline" => fixture_outline(f, params)
@@ -2770,7 +2771,7 @@ fn with_limit_turn(v : codec::Json, moved : Bool) -> codec::Json {
 
 ///|
 /// A quota-spent turn ("chat-turn-quota-before" / "chat-turn-quota"): before, the pill ended in · 上报; after, it ends
-/// in · 继续 (resuming via `session.retry` when pressed) and never falls back to · 上报.
+/// in · 继续 · 停止 (resuming via `session.retry` or stopping auto-retry via `session.cancelRetry`) and never falls back to · 上报.
 fn with_quota_turn(v : codec::Json, after : Bool, resumed : Bool) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
@@ -2780,6 +2781,7 @@ fn with_quota_turn(v : codec::Json, after : Bool, resumed : Bool) -> codec::Json
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your weekly usage limit · resets Nov 30 at 9am (Asia/Tokyo)."))])
       if after && !resumed {
         notice.set("continueSession", codec::Json::String("s-c1"))
+        notice.set("retrySession", codec::Json::String("s-c1"))
       }
       let extra : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("notice", codec::Json::Object(notice))])
       if !after {
@@ -3155,6 +3157,7 @@ pub fn fixture_station_overview() -> codec::Json {
     _ => collections::ordered_map_new()
   }
   o.set("processes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("pid", codec::Json::Number(Double::from_bits(0x40AF6A0000000000UL.reinterpret_as_int64()), Option::None)), ("rssBytes", codec::Json::Number(Double::from_bits(0x41D1E1A300000000UL.reinterpret_as_int64()), Option::None))]))]))
+  o.set("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(2.0, Option::None))])))
   o.set("processesText", codec::Json::String("2 个 agent 进程 · 1.1 GB"))
   // its profiles, as the workspace's list has them (the settings' fixture's)
   o.set("profiles", codec::Json::Array(settings::fixture_profiles()))
@@ -3404,4 +3407,56 @@ fn fixture_moving(f : Fixture, brief : Bool) -> Option[codec::Json] {
     }
   }
   Some(codec::Json::Object(o))
+}
+
+///|
+/// Active Google Colab GPUs fixture for `chat-colab-gpu*` modes; empty on all existing fixtures.
+fn fix_chat_gpus(mode : String) -> codec::Json {
+  let g4 = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("gpu-g4-1")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("stationName", codec::Json::String("Willow")),
+    ("profile", codec::Json::String("colab")),
+    ("account", codec::Json::String("lin@colab.example")),
+    ("title", codec::Json::String("NVIDIA RTX PRO 6000 Blackwell")),
+    ("shortTitle", codec::Json::String("RTX PRO 6000")),
+    ("note", codec::Json::String("lin@colab.example · G4 · 显存 96 GB")),
+    ("usage", codec::Json::String("已运行 1 小时 20 分 · 约 16.47 CU · 12.35 CU/h")),
+    ("infoEnd", codec::Json::String("1 小时 20 分 · 12.35 CU/h")),
+  ]))
+  let l4 = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("gpu-l4-2")),
+    ("station", codec::Json::String("ws1/st2")),
+    ("stationName", codec::Json::String("Maple")),
+    ("profile", codec::Json::String("colab-lab")),
+    ("account", codec::Json::String("lin-lab@colab.example")),
+    ("title", codec::Json::String("NVIDIA L4")),
+    ("shortTitle", codec::Json::String("L4")),
+    ("note", codec::Json::String("lin-lab@colab.example · Maple · L4 · 显存 24 GB")),
+    ("usage", codec::Json::String("已运行 45 分 · 约 3.18 CU · 4.24 CU/h")),
+    ("infoEnd", codec::Json::String("45 分 · 4.24 CU/h")),
+  ]))
+  match mode {
+    "chat-colab-gpu" | "chat-colab-gpu-sheet" | "chat-colab-gpu-pop" | "chat-colab-gpu-info" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-crowded" =>
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("items", codec::Json::Array([g4])),
+      ("capsuleTitle", codec::Json::String("RTX PRO 6000")),
+      ("infoTitle", codec::Json::String("NVIDIA RTX PRO 6000 Blackwell")),
+      ("infoEnd", codec::Json::String("1 小时 20 分 · 12.35 CU/h")),
+    ]))
+    "chat-colab-gpu-multi" | "chat-colab-gpu-multi-sheet" | "chat-colab-gpu-multi-pop" | "chat-colab-gpu-multi-info" | "chat-colab-gpu-multi-info-pop" =>
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("items", codec::Json::Array([g4, l4])),
+      ("capsuleTitle", codec::Json::String("2")),
+      ("infoTitle", codec::Json::String("Colab GPU")),
+      ("infoEnd", codec::Json::String("2 台 · 16.59 CU/h")),
+    ]))
+    _ =>
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("items", codec::Json::Array([])),
+      ("capsuleTitle", codec::Json::String("")),
+      ("infoTitle", codec::Json::String("")),
+      ("infoEnd", codec::Json::String("")),
+    ]))
+  }
 }

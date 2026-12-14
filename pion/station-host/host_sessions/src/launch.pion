@@ -217,9 +217,9 @@ fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_
   }
 }
 
-fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+fn profile_config(w : World, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
   let cfg = disk_json(w,data + "/config.json")?
-  parse_profile_config(cfg,data,id,runtime)
+  parse_profile_config(cfg,data,id,runtime,allow_disabled=allow_disabled)
 }
 
 // A batch walks the original entries, but a lookup by id always parses the first one.
@@ -232,7 +232,7 @@ fn first_profile_positions(raw : Array[base_codec::Json]) -> Map[String, Int] {
   first
 }
 
-fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String, positions~ : Option[Map[String, Int]] = None) -> Result[station_drivers::Profile,String] {
+fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String, positions~ : Option[Map[String, Int]] = None, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
   let entries = match prop(cfg,"profiles") {
     Arr(a) => a
     _ => {
@@ -244,19 +244,19 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
   }
   if let Some(first) = positions {
     return match first.get(id) {
-      Some(i) => parse_profile_entry(entries[i],data,id,runtime)
+      Some(i) => parse_profile_entry(entries[i],data,id,runtime,allow_disabled=allow_disabled)
       None => Err("unknown session profile")
     }
   }
   for j in entries {
-    if field(j,"id") == id { return parse_profile_entry(j,data,id,runtime) }
+    if field(j,"id") == id { return parse_profile_entry(j,data,id,runtime,allow_disabled=allow_disabled) }
   }
   Err("unknown session profile")
 }
 
-fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
+fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
   if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
-  match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
+  if !allow_disabled { match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () } }
   // (a borrowed copy runs on the login its host lends each process: borrow.pion)
   let access = prop(j,"access")
   let home = field(j,"home")
@@ -381,7 +381,6 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
 }
 
 fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, ws : Option[String], home : Option[String]) -> Bool {
-  if is_pool_copy(raw) { return false }
   let at = match ws { Some(v) if v != "" => Some(v); _ => home }
   match at {
     None => true
@@ -579,6 +578,12 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // (codex.ts `prompt`: Ultrafast is a ChatGPT subscription's alone)
   if runtime == "codex" && text_column(row, "speed") == "ultrafast" && !station_drivers::access_kind_eq(profile.access_kind, station_drivers::AccessKind::Subscription) {
     return Err(host_upkeep::config_lang(w, data).tr("station.speed.ultrafast_unavailable", []))
+  }
+  // A runtime is handed a Kimi sign-in's file as it opens, and reads it again only once it runs (drivers.pion
+  // `apiKeyHelper`): one that has run out fails every request, so none starts on it (accounts/index.ts `keyReady`).
+  // A token due is renewed before the start gets here, off the sessions actor (claude_handed.pion `kimi_waiting`).
+  if kimi_signed_in_profile(raw_profile) && !is_borrowed(raw_profile) && !kimi_ready_to_give(profile.home, clock_now_ms(w)) {
+    return Err(host_upkeep::config_lang(w, data).tr("station.profile.kimiSignInAgain", []))
   }
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   // (the machine's login reaches a process only as `take_login` reads it: one with none would run signed out)

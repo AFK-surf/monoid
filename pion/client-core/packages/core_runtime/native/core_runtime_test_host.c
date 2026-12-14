@@ -21,6 +21,16 @@
 #include <string.h>
 #include <time.h>
 
+// ── multi-threaded mode ──
+
+extern void pion_enter_mt(void);
+
+// The runtime's switch to multi-threaded mode, for tests that enter it as an app's host does
+// (`worker_root_ownership_test.pion`): Pion code may not bind `pion_enter_mt` itself.
+void core_runtime_test_enter_mt(void) {
+    pion_enter_mt();
+}
+
 // ── frames the core emitted ──
 
 static char *g_emitted = NULL;

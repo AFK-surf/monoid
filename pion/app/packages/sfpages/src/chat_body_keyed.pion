@@ -677,21 +677,61 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       for mk in order {
         here.set(mk, true)
       }
+      // (what is taken out of the indexes let go of too, once this computing is done and what it read last time is
+      // read no more by it: else a computed out of every index, nothing reading it, would hold what it read, the
+      // chat's own topic among them, for good; the rows' keys and counts first, then the rows they were made of)
+      let evicted_keys : Array[signals::Computed[(Array[String], Bool)]] = []
+      let evicted_slices : Array[signals::Computed[Int]] = []
+      let evicted_parts : Array[signals::Computed[ChatBodyParts]] = []
       let gone = collections::ordered_map_keys_iter(part_keys).filter(fn(mk) { !collections::ordered_map_contains_mapkey(here, mk) }).collect()
       for mk in gone {
         // (its rows' keys read once more, none now: what it owned let go)
         match collections::ordered_map_get_mapkey(part_keys, mk) {
-          Some(p) => signals::untracked(fn() { p.get() }) |> ignore
+          Some(p) => {
+            signals::untracked(fn() { p.get() }) |> ignore
+            evicted_keys.push(p)
+          }
+          Option::None => ()
+        }
+        match collections::ordered_map_get_mapkey(parts, mk) {
+          Some(p) => evicted_parts.push(p)
           Option::None => ()
         }
         parts.remove(mk)
         part_keys.remove(mk)
       }
       for mk in collections::ordered_map_keys_iter(parts).filter(fn(mk) { !collections::ordered_map_contains_mapkey(here, mk) }).collect() {
+        match collections::ordered_map_get_mapkey(parts, mk) {
+          Some(p) => evicted_parts.push(p)
+          Option::None => ()
+        }
         parts.remove(mk)
       }
       for mk in collections::ordered_map_keys_iter(slice_counts).filter(fn(mk) { !collections::ordered_map_contains_mapkey(here, mk) }).collect() {
+        match collections::ordered_map_get_mapkey(slice_counts, mk) {
+          Some(p) => evicted_slices.push(p)
+          Option::None => ()
+        }
         slice_counts.remove(mk)
+      }
+      if evicted_keys.length() + evicted_slices.length() + evicted_parts.length() > 0 {
+        signals::after_computing(fn() {
+          for p in evicted_keys {
+            if !p.watched() {
+              p.dispose()
+            }
+          }
+          for p in evicted_slices {
+            if !p.watched() {
+              p.dispose()
+            }
+          }
+          for p in evicted_parts {
+            if !p.watched() {
+              p.dispose()
+            }
+          }
+        })
       }
     }
     let group_map : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
@@ -1024,6 +1064,38 @@ fn chat_whole(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -
 }
 
 ///|
+/// First message's `seq` in chat `r` matching `ts` (untracked): uses the keyed `ChatMessages` `ts` index when
+/// available without decoding every message, falling back to `view` / `view_of_chat` in non-keyed mode.
+fn chat_said_seq_by_ts(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, ts : String) -> Option[Double] {
+  signals::untracked(fn() {
+    let v = view()
+    if !v.messages.is_empty() {
+      for m in v.messages {
+        if m.ts == ts {
+          return Some(m.seq)
+        }
+      }
+      return Option::None
+    }
+    match sfbase::chat_messages(src, r) {
+      Some(ms) => ms.first_seq_by_ts(ts)
+      Option::None =>
+      match sfbase::view_of_chat(src, r).0 {
+        Some(w) => {
+          for m in w.messages {
+            if m.ts == ts {
+              return Some(m.seq)
+            }
+          }
+          Option::None
+        }
+        Option::None => Option::None
+      }
+    }
+  })
+}
+
+///|
 /// Chat `r`'s messages, its view `view`'s where it holds them, else those `src` keeps by key: read at once, followed by
 /// nothing (a press's).
 fn chat_said_all(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Array[sfbase::Message] {
@@ -1105,24 +1177,22 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
       _ => m
     }
   }
+  let agent_by_key : collections::OrderedMap[String, sfbase::Agent] = collections::ordered_map_new()
+  for a in v.agents {
+    if !collections::ordered_map_contains_mapkey(agent_by_key, a.key) {
+      agent_by_key.set(a.key, a)
+    }
+  }
   let out : Array[sfbase::Agent] = []
+  let out_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let take = fn(by : String) {
-    match collections::arr_search_by(v.agents, fn(a) { a.key == by }) {
-      Some(i) => {
-        let a = v.agents[i]
+    match collections::ordered_map_get_mapkey(agent_by_key, by) {
+      Some(a) => {
         let at_work = a.status == "running" || a.status == "queued"
         let shown = at_work && !v.newer
-        if !at_work && !shown {
-          let mut exists = false
-          for let mut i = 0; i < out.length(); i = i + 1 {
-            if out[i].key == a.key {
-              exists = true
-              break
-            }
-          }
-          if !exists {
-            out.push(sfbase::Agent::{ ..a, status: "queued", started: true })
-          }
+        if !at_work && !shown && !collections::ordered_map_contains_mapkey(out_seen, a.key) {
+          out_seen.set(a.key, true)
+          out.push(sfbase::Agent::{ ..a, status: "queued", started: true })
         }
       }
       None => ()
@@ -1147,18 +1217,13 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
   for o in outs {
     for q in o.quotes {
       guard q.role == "agent" && q.ts != "" else { continue }
-      let mut i = keys.length() - 1
-      while i >= 0 {
-        match msgs.get(keys[i]) {
-          Option::Some(m) if m.ts == q.ts => {
-            if m.card is Some(_) {
-              take(m.by.agent)
-            }
-            break
-          }
+      match msgs.last_key_by_ts(keys, q.ts) {
+        Some(k) =>
+        match msgs.get(k) {
+          Option::Some(m) if m.card is Some(_) => take(m.by.agent)
           _ => ()
         }
-        i = i - 1
+        Option::None => ()
       }
     }
     match last {

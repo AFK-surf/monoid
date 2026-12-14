@@ -6,7 +6,7 @@ Given newline-separated changed repo-relative paths on stdin (or `--all` for
 lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
 
   ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui + core app
-                       tests + sf motion, wasm32)
+                       tests + sf motion, wasm32 of pion/ui and the app's core)
   ui_smoke             pion-app-sfapp-smoke (stillfail + sfstorybook + sfapp smoke/craftsmanship)
   ui_suites            10 heavy pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
@@ -14,7 +14,8 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links + iOS's
                        dual-core switch's and host's C)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station)
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station;
+                       the client core's web packages to wasm32)
   fullstack            pion-app-realsize's full-stack steps (`pion/fullstack`: the app over the real core
                        over the station's own store and reads), run where any of them changes
 
@@ -154,8 +155,10 @@ CONTRACT_EXACT = frozenset({
 # (ending "/") or a file. Found by test_ci_plan_pion_ui.py's reading of each job: the files it names, the actions it
 # uses and the Pion packages it builds, with what they depend on.
 MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    # (what the app's UI links itself whatever the core: its words and their JSON, and their workspaces' manifests)
+    # (what the app's UI links itself whatever the core: its words and their JSON, the shell its on-device
+    # speech-to-text provider reaches the network by, and their workspaces' manifests)
     (("pion/client-core/packages/i18n/", "pion/client-core/packages/words/", "pion/base/packages/base_codec/",
+      "pion/base/packages/shell/",
       "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
@@ -168,8 +171,9 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("pion/station-main/pion.toml", "pion/station-main/pion.lock"), ("fullstack",)),
     # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
     # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
+    # (neither Windows host job sets Node up: check-native-host.sh windows calls neither Node nor native.ts)
     ((".node-version", ".github/actions/node/", "scripts/native.ts"),
-     ("ui_suites", "host", "host_win", "client_core_test", "client_core_contract")),
+     ("ui_suites", "host", "client_core_test", "client_core_contract")),
     # (pion-ui-check's test of this planner reads native.ts's shell)
     (("scripts/native.ts",), ("ui_check",)),
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
@@ -248,6 +252,10 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p in (
             "pion/app/scripts/prune_pion_git_cache.py",
             "pion/app/scripts/test_prune_pion_git_cache.py",
+            # (pion-ui-check's shell syntax gate and its tests, and the upgrade preflight that gate holds to bash 3.2)
+            "pion/app/scripts/check-shell-syntax.py",
+            "pion/app/scripts/test_check_shell_syntax.py",
+            "pion/app/scripts/ci-upgrade-preflight.sh",
         ):
             out["ui_check"] = True
         elif p in (

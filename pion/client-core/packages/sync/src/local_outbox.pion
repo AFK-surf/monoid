@@ -123,6 +123,10 @@ pub struct LocalOutbox {
   message_keys : Map[String, Int]
   awaiting : Map[String, Int]
   queued_messages : OutboxOrder[OutboxMessage]
+  /// How many of the messages held by their key (`by_client`) are `"failed"`: counted as one is held or let go of
+  /// (`index_message`, `unindex_message`), its entry replaced (`replace_queued_message`) and its state set
+  /// (`set_message_state`, the one way a held message's state changes), so `failed_chat_sends` walks none while none failed.
+  mut failed_message_count : Int
   messages_at : OutboxOrder[OutboxMessage]
   threads : OutboxOrder[OutboxMessage]
   by_client : OutboxOrder[OutboxMessage]
@@ -237,6 +241,7 @@ pub fn LocalOutbox::new(
     message_keys: Map::new(),
     awaiting: Map::new(),
     queued_messages: OutboxOrder::new(),
+    failed_message_count: 0,
     messages_at: OutboxOrder::new(),
     threads: OutboxOrder::new(),
     by_client: OutboxOrder::new(),
@@ -679,6 +684,7 @@ pub fn LocalOutbox::set_online(self : LocalOutbox, online : Bool) -> Unit {
 
 fn LocalOutbox::failed_chat_sends(self : LocalOutbox) -> Map[String, Map[Int, String]] {
   let failed : Map[String, Map[Int, String]] = Map::new()
+  if self.failed_message_count == 0 { return failed }
   self.queued_messages.each("", fn(msg : OutboxMessage) -> Unit {
     if msg.state == "failed" {
       let threads = match failed.get(msg.station) {
@@ -786,7 +792,7 @@ fn LocalOutbox::keep_message_ack(self : LocalOutbox, st : String, th : Int, key 
     let m = slot.value
     let prior = m.state
     let seq = m.seq
-    m.state = "sent"
+    self.set_message_state(m, "sent")
     m.seq = Some(n)
     match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       self.write_thread_outbox_in_burst(b, st, th)
@@ -797,7 +803,7 @@ fn LocalOutbox::keep_message_ack(self : LocalOutbox, st : String, th : Int, key 
         return true
       }
       sql::SqlResult::Err(_) => {
-        m.state = prior
+        self.set_message_state(m, prior)
         m.seq = seq
         return false
       }
@@ -985,7 +991,7 @@ fn LocalOutbox::mark_message_transient_failed(
   error_code~ : Option[base_codec::Json] = None,
 ) -> Unit {
   self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, why)
-  msg.state = "failed"
+  self.set_message_state(msg, "failed")
   msg.unreached = true
   msg.error = Some(code)
   msg.raw_json = outbox_raw_coded(msg.raw_json, error_code)
@@ -1176,7 +1182,7 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
   let messages = self.queued_messages.values()
   for m in messages {
     if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      m.state = "sending"
+      self.set_message_state(m, "sending")
       m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
       m.unreached = false
       m.error = None
@@ -1237,7 +1243,7 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
   let messages = self.messages_at.values(station)
   for m in messages {
     if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      m.state = "sending"
+      self.set_message_state(m, "sending")
       m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
       m.unreached = false
       m.error = None

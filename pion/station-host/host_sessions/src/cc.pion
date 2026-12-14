@@ -420,6 +420,7 @@ fn insert_station_notice_with_code(
   attachments : Option[String],
   notice_json_str : String,
   at : Int64,
+  say : Bool = false,
 ) -> Result[Int64, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
     let msg = station_store::NewMessage::{
@@ -443,6 +444,8 @@ fn insert_station_notice_with_code(
       "UPDATE entries SET notice=?1 WHERE thread=?2 AND n=?3",
       [base_codec::json_str(notice_json_str), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n)],
     )?
+    // (a copy that failed is said in the thread it was asked from, as cc.ts `sayFailure` posts it)
+    if say { note_station_said_in_tx(t, thread_id, n, "")? }
     Ok(n)
   })
 }
@@ -466,7 +469,7 @@ fn store_cc_outcomes(db : sql_db::Db, events : Option[MemberEvents], done : CcDo
       }
       Failed(place, err_msg) => {
         let (note, notice_json) = cc_failed_notice(words, place, err_msg)
-        match insert_station_notice_with_code(db, done.origin_thread, None, note, None, base_codec::json_stringify(notice_json), at) {
+        match insert_station_notice_with_code(db, done.origin_thread, None, note, None, base_codec::json_stringify(notice_json), at, say=true) {
           Ok(_) => changed.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(done.origin_thread))]))
           Err(e) => failed("cc: failed to store failure notice: " + e.message)
         }

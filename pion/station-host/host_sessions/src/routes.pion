@@ -75,7 +75,10 @@ pub enum Request {
   Http(Command, host_http::Pending)
   PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
-  ConnectRouteSettled(String, String, String, String, String, Bool)
+  ConnectRouteSettled(String, String, String, String, String, Bool, Bool)
+  // A fresh conversation's station chosen: its route key, connect, channel, thread, the station and its attempt, the
+  // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
+  ConnectRouteChosen(String, String, String, String, String, Int)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
@@ -83,6 +86,9 @@ pub enum Request {
   SubagentsCarried(SubagentsCarried)
   // What a turn's login renewal came to, by its lend key (claude_handed.pion).
   ClaudeHanded(String, Int64, Result[HandedToken, String])
+  // A start's Kimi sign-in made current on the wait pool, by profile (claude_handed.pion `kimi_waiting`; accounts_kimi.pion
+  // `KimiHandedJob`): what waited on it goes on and reads the file as it is now.
+  KimiHanded(String)
   CommitShared(SharedCommit)
   ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)
@@ -95,6 +101,7 @@ pub enum Request {
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
+  ColabQuotaRefresh(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
   RemoteUpkeep(host_upkeep::RemoteMaintenance)
@@ -152,6 +159,11 @@ pub enum Request {
   TaskPlaced(TaskPlaced)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
+  // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in
+  // their platform thread (station_says.pion).
+  StationSaid(Int64, Int64, String)
+  // Station words for a platform thread alone, kept nowhere (station_says.pion `say_station_only`).
+  StationSaysOnly(StationSaysOnly)
   // Quoted Feishu parent message fetched off-actor on `connect_pool` (connect_peer_forward.pion):
   // (inflight_key, ev, parent_id, quoted_text, quoted_files_json).
   FeishuQuotedDone(String, host_connects::ConnectInboundEvent, String, String, String)
@@ -159,7 +171,7 @@ pub enum Request {
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.
   FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
-  AccountClosed(String)
+  AccountClosed(String,Int)
   Written(String,String)
   Background(String,String)
   Read(String,String)

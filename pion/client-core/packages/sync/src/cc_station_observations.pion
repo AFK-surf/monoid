@@ -161,6 +161,7 @@ fn ClientCore::fence_station_observations(self : ClientCore, ws : Option[String]
 pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
   if self.db.flush_due_soon() is sql::SqlResult::Err(_) {
     self.events.handle_deferred_commit_loss()
+    self.pc_sync_losses()
     for st in self.extra_events.keys() {
       match self.extra_events.get(st) {
         Some(ev) => ev.handle_deferred_commit_loss()

@@ -551,7 +551,7 @@ fn profile_max_sessions(p : Option[codec::Json]) -> Bool {
   let kind = settings::text(a, "kind")
   kind == "subscription" ||
   kind == "opencode-go" ||
-  (settings::text(a, "provider") == "kimi-code" && settings::flag(a, "login"))
+  ((settings::text(a, "provider") == "kimi-code" || settings::text(a, "provider") == "kimi-code-global") && settings::flag(a, "login"))
 }
 
 ///|

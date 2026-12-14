@@ -388,7 +388,8 @@ test("a chat index and trigger of an older schema are made again after the first
   assert.equal(openExecs.some((q) => /CREATE INDEX/.test(q)), false, `no index made on cold open: ${openExecs.join(" | ")}`);
   assert.equal(openExecs.some((q) => /^\s*INSERT OR (IGNORE|REPLACE) INTO chat_(agent|tag)/.test(q)), false, "chat_agent and chat_tag not made again on cold open");
   assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), [["1"]], "the remake marked with the trigger made again");
-  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name = 'chat_group'"), [], "the old chat_group dropped, made later");
+  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name = 'chat_group'"), [["chat_group"]], "the old chat_group stays on disk until atomic swap");
+  assert.doesNotMatch(String(sql.all("SELECT sql FROM sqlite_master WHERE name = 'chat_group'")[0]?.[0]), /\bwaiting\b/, "old chat_group not upgraded yet on cold open");
   // Read meanwhile: `chat_group` named by INDEXED BY read without it, the same answer.
   const projects = () => reopened.data.chatCounted(CHAT_READS.projectSummary, { station: ST }).map((r) => [r[0], r[1]]);
   assert.deepEqual(projects(), [["P", 15], ["Q", 15]]);

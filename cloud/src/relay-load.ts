@@ -20,7 +20,7 @@ import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
 import { hasMetricSample, hasRelayCounterSample, relayConns, relayLoad, type Load } from "./relay-metrics";
 import { relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
-import { dirtyRelays, pruneRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES, samplesGone } from "./relay-load-rollup";
+import { dirtyRelays, LOAD_SQL, pruneRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES, samplesGone } from "./relay-load-rollup";
 import { relayToTelemetry } from "./tracing";
 import { allRelayUrls, ownRelay, relayName } from "./relays";
 import type { ProbeLine } from "./probes";
@@ -35,6 +35,8 @@ export class RelayLoad extends DurableObject<Env> {
   #officialRelays: Set<string> | null = null;
   /** The hour the rollups were last pruned in (record): at most once an hour. */
   #prunedHour: number | null = null;
+  /** The hour Hub load was last pruned in by a report (recordHubLoad): at most once an hour, the alarm's besides. */
+  #hubPrunedHour: number | null = null;
   #hasObservedRelays = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -65,7 +67,12 @@ export class RelayLoad extends DurableObject<Env> {
     const now = nowSeconds();
     const { sql } = this.ctx.storage;
     const accepted = this.ctx.storage.transactionSync(() => {
-      pruneHubLoad(sql, now);
+      // (what is older than KEEP is read by nothing: putHubLoad refuses it, readHubLoad reads from after it)
+      const hour = Math.floor(now / 3600);
+      if (this.#hubPrunedHour !== hour) {
+        this.#hubPrunedHour = hour;
+        pruneHubLoad(sql, now);
+      }
       if (!putHubLoad(sql, load, now)) return false;
       // Reports arriving in the same minute share a refresh.
       this.#keepDue("hub/load", hubSlot(now) + HUB_SLOT);
@@ -107,7 +114,7 @@ export class RelayLoad extends DurableObject<Env> {
         try { const h = new URL(url).hostname.toLowerCase(); if (h) hosts.add(h); } catch { /* ignore */ }
       };
       add(ownRelay(this.env));
-      const rows = sql.exec<{ relay: string }>("SELECT DISTINCT relay FROM samples UNION SELECT relay FROM probes").toArray();
+      const rows = sql.exec<{ relay: string }>(LOAD_SQL.known).toArray();
       for (const { relay } of rows) add(relay);
       this.#officialRelays = hosts;
       this.#hasObservedRelays = rows.length > 0;
@@ -199,18 +206,17 @@ export class RelayLoad extends DurableObject<Env> {
 
   /** When a relay's counters last came (status.ts); null: never, or none kept. */
   lastSampled(relay: string): number | null {
-    return this.ctx.storage.sql.exec<{ at: number }>("SELECT at FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0]?.at ?? null;
+    return this.ctx.storage.sql.exec<{ at: number }>(LOAD_SQL.latest, relay).toArray()[0]?.at ?? null;
   }
 
   /** Latest sample timestamp and latest probe lines for each requested relay (for auto-quarantine reconciliation). */
   healthSnapshot(relays: string[]): RelayHealthSnapshot {
     const now = nowSeconds();
-    const sampled = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number }>("SELECT relay, MAX(at) AS at FROM samples GROUP BY relay").toArray().map((r) => [r.relay, r.at] as const));
     const probed = new Map(this.ctx.storage.sql.exec<{ relay: string; at: number; lines: string }>("SELECT relay, at, lines FROM probes WHERE at >= ?", now - KEEP).toArray().map((r) => [r.relay, r] as const));
     const lastSampled: Record<string, number | null> = {};
     const probes: Record<string, { at: number; lines: ProbeLine[] }> = {};
     for (const url of relays) {
-      lastSampled[url] = sampled.get(url) ?? null;
+      lastSampled[url] = this.lastSampled(url);
       const p = probed.get(url);
       if (p) probes[url] = { at: p.at, lines: JSON.parse(p.lines) as ProbeLine[] };
     }

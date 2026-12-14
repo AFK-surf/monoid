@@ -61,7 +61,8 @@ fn fm_sources() -> Array[FmSource] {
     fm_src("deepseek", "DeepSeek", "labs", Some("deepseek"), chat=Some("https://api.deepseek.com")),
     fm_src("qwen", "Qwen", "labs", Some("qwen"), chat=Some("https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")),
     fm_src("moonshotai", "Kimi", "labs", Some("kimi"), chat=Some("https://api.moonshot.ai/v1")),
-    fm_src("kimi-code", "Kimi Code", "labs", Some("kimi"), anthropic=Some("https://api.kimi.com/coding"), chat=Some("https://api.kimi.com/coding/v1")),
+    fm_src("kimi-code", "Kimi Code", "labs", Some("kimi"), anthropic=Some("https://api.kimi.com/coding"), chat=Some("https://api.kimi.com/coding/v1"), responses=Some("https://api.kimi.com/coding/v1")),
+    fm_src("kimi-code-global", "Kimi Code (Global)", "labs", Some("kimi"), anthropic=Some("https://api.kimi.ai/coding"), chat=Some("https://api.kimi.ai/coding/v1"), responses=Some("https://api.kimi.ai/coding/v1")),
     fm_src("zai", "Z.ai", "labs", Some("zhipu"), chat=Some("https://api.z.ai/api/coding/paas/v4")),
     fm_src("minimax", "MiniMax", "labs", Some("minimax"), anthropic=Some("https://api.minimax.io/anthropic")),
     fm_src("xiaomi", "Xiaomi MiMo", "labs", Some("xiaomi"), chat=Some("https://api.xiaomimimo.com/v1")),
@@ -456,7 +457,7 @@ fn fm_sign_in_of(runtime : String, access : String, service : String, plan : Str
   if access == "opencode-go" {
     return ("OpenCode", "opencode")
   }
-  if access == "kimi-code" {
+  if access == "kimi-code" || access == "kimi-code-global" {
     return ("Kimi", "kimi")
   }
   if runtime == "kiro" {

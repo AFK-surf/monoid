@@ -739,6 +739,7 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
   return {
     prepare: leaves.prepare,
     linked: leaves.linked,
+    onNetworkWake: () => leaves.noteNetworkChange(),
     host: inner.host,
     runner: inner.runner,
     tracer: inner.tracer,

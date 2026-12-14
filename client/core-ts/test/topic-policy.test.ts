@@ -30,6 +30,7 @@ const EXPECTED_SENSITIVE = [
   "plugins",
   "rigs",
   "slackTokens",
+  "sttSession",
   "vaultItems",
   "vaultUses",
   "vaults",
@@ -57,6 +58,7 @@ const EXPECTED_HOME_LASTING = ["changelog", "chats", "longJobs"];
 const EXPECTED_VIEWS_KEPT: Record<string, number> = {
   agentCard: 16,
   agentRates: 4,
+  chatGpus: 16,
   chatJobs: 16,
   chatOutline: 8,
   chatRow: 32,
@@ -132,9 +134,9 @@ describe("topic-policy SSOT", () => {
     );
   });
 
-  it("enforces all 19 unconditional sensitive topics and stationPart byParam branches", () => {
+  it("enforces all 20 unconditional sensitive topics and stationPart byParam branches", () => {
     const sensitive = [...topicsWhere((p) => p.retention === "sensitive")].sort();
-    assert.equal(sensitive.length, 19);
+    assert.equal(sensitive.length, 20);
     assert.deepEqual(sensitive, EXPECTED_SENSITIVE);
     for (const name of EXPECTED_SENSITIVE) {
       for (const topicPolicy of [true, false]) {

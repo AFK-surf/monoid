@@ -30,6 +30,19 @@ export type SessionsThreadsHooks = {
 /// The most entries a thread may hold, numbered from 0 up, for `entriesFillBatch` to count them (Pion
 /// `HISTORY_COUNTED_MOST`): past it, or below 0, counting would walk all of a long chat's numbers.
 export const COUNTED_MOST = 512;
+
+/// The columns of a thread's row a put may set, in `threadPut`'s order (Pion `station_events_burst.pion` `THREAD_SET`).
+const THREAD_SET: readonly string[] = ["listed", "last", "read", "unread", "sort_at", "created_at", "surface", "first_member", "json"];
+
+/// A thread's row put in place: where it is held, the columns `set` names alone updated (`ON CONFLICT … DO UPDATE`,
+/// never `INSERT OR REPLACE`, which deletes the row and writes every index of it again), so an index of columns that
+/// did not move is not written (Pion `sync::sql_thread_put`, the same statement).
+export const threadPut = (set: readonly string[]): string =>
+  "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, id) DO UPDATE SET " +
+  set.map((c) => `${c} = excluded.${c}`).join(", ");
+
+/// A thread's sessions as `thread_member` holds them.
+const THREAD_MEMBERS = "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session";
 const LOWEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)";
 const HIGHEST = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)";
 /// `entriesFillBatch`'s statement (Pion `sql_history_entries_batch`, byte for byte).
@@ -591,18 +604,23 @@ export class SessionsThreadsStore {
       if (before.letterRevision > (view.letterRevision ?? 0)) view.letterRevision = before.letterRevision;
       c = this.#threadCols(view);
     }
-    this.#env.run(
-      "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [station, id, isListed, c.last, c.read, c.unread, c.sortAt, c.createdAt, c.surface, c.first, c.json],
-    );
+    const values: SqlValue[] = [isListed, c.last, c.read, c.unread, c.sortAt, c.createdAt, c.surface, c.first, c.json];
+    // Only the columns that moved are set where the row is held, so an index none of them is in is not written (the
+    // ones made of its JSON as it was: those columns are made of nothing else).
+    let set: readonly string[] = THREAD_SET;
+    if (r) {
+      const p = this.#threadCols(before!);
+      const held: SqlValue[] = [r[0] ?? null, r[2] ?? null, r[3] ?? null, r[4] ?? null, p.sortAt, p.createdAt, p.surface, p.first, r[1] ?? null];
+      set = THREAD_SET.filter((_, i) => values[i] !== held[i]);
+    }
+    if (set.length > 0) this.#env.run(threadPut(set), [station, id, ...values]);
     this.#env.cache.delete(K("thread", station, id));
     this.#env.cache.delete(K("lthread", station, id));
     const row = this.#threadRow(station, id, c.json, c.last, c.read, c.unread, false);
     const members = membersOf(view);
     const was = before ? membersOf(before) : [];
     if (members.join("\u0001") !== was.join("\u0001")) {
-      this.#env.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", [station, id]);
-      for (const m of new Set(members)) this.#env.run("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, ?, ?)", [station, m, id]);
+      this.#putMembers(station, id, members);
       for (const m of was) if (!members.includes(m)) this.#leftThread(station, m, id);
     }
     const list = this.#env.loadedList(station, "threads");
@@ -611,6 +629,15 @@ export class SessionsThreadsStore {
     if (isListed || r?.[0] === 1) this.#env.tell({ topic: "threads", station });
     for (const m of new Set([...members, ...was])) this.#tellSession(station, m);
     this.#env.tell({ topic: "thread", station, thread: id });
+  }
+
+  /// A thread's members made what `members` says (Pion `put_thread_members`): of those held, the ones gone deleted and
+  /// the ones new put, never the rest written again.
+  #putMembers(station: string, id: number, members: readonly string[]): void {
+    const held = new Set(this.#env.sql.all(THREAD_MEMBERS, [station, id]).map((r) => r[0] as string));
+    const want = new Set(members);
+    for (const m of held) if (!want.has(m)) this.#env.run("DELETE FROM thread_member WHERE station = ? AND session = ? AND thread = ?", [station, m, id]);
+    for (const m of want) if (!held.has(m)) this.#env.run("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, ?, ?)", [station, m, id]);
   }
 
   #upsertThread(station: string, view: J, list: boolean): void {
@@ -774,7 +801,7 @@ export class SessionsThreadsStore {
 
   /// The sessions of a chat (a thread), in order: by its key alone.
   threadSessions(station: string, thread: number): string[] {
-    return this.#env.sql.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", [station, thread]).map((r) => r[0] as string);
+    return this.#env.sql.all(THREAD_MEMBERS, [station, thread]).map((r) => r[0] as string);
   }
 }
 

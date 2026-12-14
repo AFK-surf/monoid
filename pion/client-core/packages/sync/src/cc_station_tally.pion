@@ -77,8 +77,8 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
     CoreEvent::OutboxQueued(st, th, _, _) => {
       t.chats = true
       t.marks = true
-      match store::get_chat_by_thread(self.db, st, th) {
-        sql::SqlResult::Ok(Some(rec)) => t.key(st, rec.id)
+      match store::get_chat_id_by_thread(self.db, st, th) {
+        sql::SqlResult::Ok(Some(id)) => t.key(st, id)
         _ => t.all_dirty = true
       }
       true

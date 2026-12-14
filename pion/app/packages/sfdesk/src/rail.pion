@@ -208,7 +208,12 @@ fn rail_shown(src : sfbase::Source, w : sfbase::Workspace) -> Array[String] {
 /// place taken out of the rail while it is in view is another entry at their foot, not the same moved there (Rail.tsx's
 /// `added-` key: not moved or taken out, it is not kept), so the rail closes its room where it was and opens it there.
 fn rail_shown_entries(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Bool, String)] {
-  let places = rail_items(src, w.id)
+  // (待处理 over them all while 收件箱 is on: rail_global_attention_node, never one of the workspace's places)
+  let places = if sfbase::inbox_on(src) {
+    collections::arr_filter(rail_items(src, w.id), fn(p) { p != "attention" })
+  } else {
+    rail_items(src, w.id)
+  }
   let in_view = rail_in_view(src, w)
   let shown = collections::arr_map(places, fn(p) { (false, p) })
   if in_view != "" && !places.contains(in_view) && !wide.editing.get() {
@@ -532,9 +537,13 @@ fn rail_reset(src : sfbase::Source, ws : String) -> Unit {
 
 ///|
 /// The place in view that is left out of the rail, if one is: a list shown (我参与的, 监控中, the archive; the chats'
-/// when 对话 is out), the files, a place picked from the rail's menu (setExtra); "" none.
+/// when 对话 is out), the files, a place picked from the rail's menu (setExtra); "" none, and 待处理 while 收件箱 is on.
 fn rail_in_view(src : sfbase::Source, w : sfbase::Workspace) -> String {
   let lit = lit_place()
+  // (待处理 has its bell over the places while 收件箱 is on: never added at their foot)
+  if lit == "attention" && sfbase::inbox_on(src) {
+    return ""
+  }
   let in_view = if lit == "chats" {
     list_place(list_mode(src, w))
   } else if rail_places(src).contains(lit) {

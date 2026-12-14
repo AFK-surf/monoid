@@ -179,7 +179,8 @@ pub fn provider_sources() -> Array[Source] {
     mk_source("deepseek", true, false, false, false, []),
     mk_source("qwen", true, false, false, false, []),
     mk_source("moonshotai", true, false, false, false, []),
-    mk_source("kimi-code", true, false, true, false, []),
+    mk_source("kimi-code", true, true, true, false, []),
+    mk_source("kimi-code-global", true, true, true, false, []),
     mk_source("zai", true, false, false, false, []),
     mk_source("minimax", false, false, true, false, []),
     mk_source("xiaomi", true, false, false, false, []),
@@ -386,7 +387,7 @@ pub fn first_runtime(p : js_json::JValue) -> Result[String, readops_core::ReadEr
       Ok(None) => return Ok("claude")
       Err(err) => return Err(err)
     }
-    if id == "kimi-code" {
+    if id == "kimi-code" || id == "kimi-code-global" {
       match readops_core::jget(access, "login") {
         Some(js_json::JValue::Bool(true)) => return Ok("claude")
         _ => ()

@@ -50,10 +50,11 @@ fn preset_asked(scope_ : String, id : String) -> collections::OrderedMap[String,
 /// someone else's, once whose it is is answered (its `preset`, asked at the press and let go of as the panel opens:
 /// the page holds no topic for it), the screen as it was meanwhile (press_wait). Answered with an error (nothing on
 /// the device has it any more), the panel by its name alone.
-fn preset_menu_open(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], from : sf::Beside) -> Unit {
+fn preset_menu_open(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], from : sf::Beside, on_commit? : () -> Unit) -> Unit {
+  let on_commit = match on_commit { Some(f) => f, None => fn() { } }
   let cur = signals::untracked(v)
   if preset_picked_own(cur) {
-    preset_panel(src, w, address, v, "", "", Option::None, from)
+    preset_panel(src, w, address, v, "", "", Option::None, from, on_commit)
     return
   }
   let opened_picked = settings::text(cur, "preset")
@@ -65,7 +66,7 @@ fn preset_menu_open(src : sfbase::Source, w : sfbase::Workspace, address : Strin
       Option::None => None
     }
     let_go()
-    preset_panel(src, w, address, v, opened_picked, settings::text(one, "whose"), one, from)
+    preset_panel(src, w, address, v, opened_picked, settings::text(one, "whose"), one, from, on_commit)
   }, let_go=let_go)
   |> ignore
 }
@@ -300,7 +301,7 @@ fn PresetPickRow::key(self : PresetPickRow) -> String {
 /// full-width search bar (>= 5 presets), picked other-member preset (with copy button), own presets with icons,
 /// one-line summaries and independent edit buttons (editing without changing the active preset; clicking the active
 /// row toggles it off), and a footer with "+ New preset" and "Other members' presets ›" stepping in-panel.
-fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], opened_picked : String, whose : String, one : Option[codec::Json], from : sf::Beside) -> Unit {
+fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], opened_picked : String, whose : String, one : Option[codec::Json], from : sf::Beside, on_commit : () -> Unit) -> Unit {
   let init_v = signals::untracked(v)
   let picked_sig : signals::Signal[String] = signals::signal(settings::text(init_v, "preset"))
   let picked_station_sig : signals::Signal[String] = signals::signal(settings::text(init_v, "presetStation"))
@@ -426,6 +427,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
           .TheirRow => {
             preset_pick(src, w, "", "")()
             close()
+            on_commit()
           }
           .OwnRow(_, _, p) => {
             let po = Some(p)
@@ -439,6 +441,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
               preset_pick(src, w, id, at)()
             }
             close()
+            on_commit()
           }
         }
       }
@@ -461,6 +464,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
             sf::action_box_node(h, fn() { sf::t("web-main.preset.none") }, fn(_) {
               preset_pick(src, w, "", "")()
               close()
+              on_commit()
             }, fn(btn) {
               sf::style_node(btn, fn() { preset_panel_clear_btn() }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
               btn.shrink(.Is(0.0), loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -604,6 +608,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
         preset_picker_row_node(row_box, picked_name, their_sub, their_dir_name, their_dir_repo, their_maker_id, their_runtime, fn() { true }, fn() { lit("__theirs__") }, fn() {
           preset_pick(src, w, "", "")()
           close()
+          on_commit()
         }, action=("copy", fn() { sf::t("web-main.preset.copyItem", args=[("name", picked_name())]) }, fn(_) {
           let cur_v = signals::untracked(v)
           preset_copy_run(src, w, address, settings::text(cur_v, "preset"), settings::items(cur_v, "stations"), close)
@@ -642,6 +647,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
             preset_pick(src, w, id, at)()
           }
           close()
+          on_commit()
         }, action=("more", fn() { sf::t("web-main.preset.moreItem", args=[("name", display_name())]) }, fn(slot) {
           let po = signals::untracked(row_json)
           let id = settings::text(po, "id")
@@ -711,9 +717,9 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       sf::action_box_node(row, fn() { sf::t("web-main.preset.others") }, fn(_) {
         let cur_v = signals::untracked(v)
         if in_small.v {
-          preset_others_open(src, w, cur_v, from, close_first=close)
+          preset_others_open(src, w, cur_v, from, close_first=close, on_commit=on_commit)
         } else {
-          preset_others_open(src, w, cur_v, from, in_panel=true)
+          preset_others_open(src, w, cur_v, from, in_panel=true, on_commit=on_commit)
         }
       }, fn(btn) {
         sf::style_node(btn, fn() { preset_foot_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
@@ -736,6 +742,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       sf::button_node(slot, fn() { sf::t("web-main.preset.none") }, fn() {
         preset_pick(src, w, "", "")()
         (closes.v)()
+        on_commit()
       }, tone=.Ghost, loc="src/sfpages/presets.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/presets.pion@stillfail")
@@ -744,7 +751,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
 
 ///|
 /// Body content for "Other members' presets" (shared by popover step, sheet step, and standalone panel).
-fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Workspace, address : String, stations : Array[codec::Json], picked : String, said : Option[sfbase::TopicState], cur_said : () -> Option[sfbase::TopicState], let_go : () -> Unit, close : () -> Unit, small : Bool, draw_head : Bool) -> Unit {
+fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Workspace, address : String, stations : Array[codec::Json], picked : String, said : Option[sfbase::TopicState], cur_said : () -> Option[sfbase::TopicState], let_go : () -> Unit, close : () -> Unit, small : Bool, draw_head : Bool, on_commit : () -> Unit) -> Unit {
   ignore(said)
   let cur_others = fn() -> Array[codec::Json] {
     match cur_said() {
@@ -814,6 +821,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
       let_go()
       preset_pick(src, w, id, at)()
       close()
+      on_commit()
     }
   }
   if draw_head && small {
@@ -903,6 +911,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
         let_go()
         preset_pick(src, w, cur_id, cur_at)()
         close()
+        on_commit()
       }, action=("copy", fn() { sf::t("web-main.preset.copyItem", args=[("name", name())]) }, fn(_) {
         let cur_id = signals::untracked(id)
         let cur_at = signals::untracked(at)
@@ -980,8 +989,9 @@ fn preset_copy_run(src : sfbase::Source, w : sfbase::Workspace, address : String
 /// one's own), or a panel of its own where nothing was chosen in one (a fixture's screen: `@sf.panel_nodes`): asked
 /// of the core at the press (`otherPresets`, read of the stations reached then) and opened once all of them have
 /// answered (`reading` over), whole, the screen as it was meanwhile (`press_wait`).
-fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], from : sf::Beside, in_panel? : Bool, close_first? : () -> Unit) -> Unit {
+fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], from : sf::Beside, in_panel? : Bool, close_first? : () -> Unit, on_commit? : () -> Unit) -> Unit {
   let in_panel = match in_panel { Some(x) => x, None => false }
+  let on_commit = match on_commit { Some(f) => f, None => fn() { } }
 
   let lease = src.lease_topic("otherPresets", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) }))
   let let_go = fn() { lease.cancel() }
@@ -1004,7 +1014,7 @@ fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[co
       Option::None => ()
     }
     let body = fn(b : view::View, close : () -> Unit) {
-      preset_others_content(b, src, w, address, stations, picked, said, fn() { lease.follow() }, let_go, close, sf::in_small_panel_node(b), !in_panel && !stepped)
+      preset_others_content(b, src, w, address, stations, picked, said, fn() { lease.follow() }, let_go, close, sf::in_small_panel_node(b), !in_panel && !stepped, on_commit)
     }
     if in_panel {
       sf::panel_go_nodes(sf::t("web-main.preset.others"), body, left=let_go)
@@ -1073,10 +1083,12 @@ fn preset_edit_item(src : sfbase::Source, w : sfbase::Workspace, address : Strin
 /// What a control the picked preset holds fixed (its model, its station) opens as it is pressed: a menu saying so in
 /// its title (`title`), and the two ways to change it, 编辑 the preset (复制「X」为我的预设 for someone else's, never edited
 /// here) and 不用预设 (the user, 2026-11-14: a press that did nothing looked broken).
-fn preset_fixed_menu(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], title : String, from : sf::Beside) -> Unit {
+fn preset_fixed_menu(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], title : String, from : sf::Beside, on_commit? : () -> Unit) -> Unit {
+  let on_commit = match on_commit { Some(f) => f, None => fn() { } }
   let snap = signals::untracked(v)
   sf::menu([Some(if preset_picked_own(snap) { preset_edit_item(src, w, address, v) } else { preset_copy_item(src, w, address, v) }), Some(sf::menu_item_of(sf::t("web-main.preset.none"), fn() {
     sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]; collections::ordered_map_from_array(pairs) }))
+    on_commit()
   }, icon="close"))], from=from, title=title, side=choice_side(from))
 }
 

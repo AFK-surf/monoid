@@ -2697,7 +2697,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
   }))
   let base = sffixture::fixture("settings")
   let t = station_part_tester(fn(p) {
-    preset_others_content(p, base, rig_workspace, "ws1/st1", [], "", state.untracked(), fn() { state.get() }, fn() { }, fn() { }, false, false)
+    preset_others_content(p, base, rig_workspace, "ws1/st1", [], "", state.untracked(), fn() { state.get() }, fn() { }, fn() { }, false, false, fn() { })
   }, w=420.0, h=600.0, platform=0)
   if !(t.find("Alpha Preset") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:2347: expected true") }
   if !(t.find("Beta Preset") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:2348: expected true") }
@@ -3363,4 +3363,298 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   if !(old_calls.length() == 1) { panic("the station that keeps days alone asked: \{old_calls.length()}") }
   if !(settings::text(Some(old_calls[0]), "station").ends_with("st1") && settings::number(Some(old_calls[0]), "evictArchivedAfterDays") == 30.0) { panic("30 days to Willow") }
   if !(sfbase::toast_words() == "已应用到 1 台，1 台离线或版本过旧未更新") { panic("Maple said not updated: \{sfbase::toast_words()}") }
+}
+
+///|
+test "FB-153: runtime install 403 renders inline in that row and pops toast across wide/narrow, 1.3x font, and dark theme" {
+  let err_msg = "只有 workspace 的 owner 或管理员能更新 station 和它的运行时"
+  let updates_json = codec::Json::Array([
+    settings::obj([
+      ("id", settings::str("station")),
+      ("name", settings::str("Station")),
+      ("installed", codec::Json::True),
+      ("version", settings::str("0.1.1288")),
+      ("latest", settings::str("0.1.1300")),
+      ("newer", codec::Json::True),
+      ("channel", settings::str("stable")),
+      ("auto", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("state", settings::str("idle")),
+      ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+      ("shownText", settings::str("0.1.1288")),
+      ("tipText", settings::str("")),
+    ]),
+    settings::obj([
+      ("id", settings::str("codex")),
+      ("name", settings::str("Codex")),
+      ("installed", codec::Json::False),
+      ("newer", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("state", settings::str("idle")),
+      ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+      ("shownText", settings::str("未安装")),
+      ("tipText", settings::str("")),
+    ]),
+    settings::obj([
+      ("id", settings::str("claude")),
+      ("name", settings::str("Claude Code")),
+      ("installed", codec::Json::True),
+      ("version", settings::str("2.1.4")),
+      ("latest", settings::str("2.1.4")),
+      ("newer", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("uninstallable", codec::Json::True),
+      ("state", settings::str("idle")),
+      ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+      ("shownText", settings::str("2.1.4")),
+      ("tipText", settings::str("已是最新")),
+    ]),
+  ])
+  for win in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = win
+    for dark in [false, true] {
+      for scale in [1.0, 1.3] {
+        let at = "w=\{dmath::format_double_shortest(w)} platform=\{platform} dark=\{dark} scale=\{dmath::format_double_shortest(scale)}"
+        let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=2400.0, ready=fn() {
+          settings::station_parts.put("ws1/st1", "settings")
+        }, over=fn(s) {
+          sfbase::Source::{ ..s, topic_read: fn(name, params) {
+            let got = s.topic(name, params).get().snapshot()
+            match got.value {
+              Some(codec::Json::Object(m)) if name == "station" => {
+                let o = m.copy()
+                match collections::ordered_map_get_mapkey(m, "overview") {
+                  Some(codec::Json::Object(ov)) => {
+                    let ovo = ov.copy()
+                    ovo.set("updates", updates_json)
+                    o.set("overview", codec::Json::Object(ovo))
+                  }
+                  _ => ()
+                }
+                sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+              }
+              _ => got
+            }
+          }, call: fn(name, params, done) {
+            if name == "software.update" {
+              done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str(err_msg))])))
+              return
+            }
+            (s.call)(name, params, done)
+          } }
+        })
+        sf::set_dark(Some(dark))
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        t.draw()
+        let audit_before = t.audit()
+        t.click(.Button, label="安装")
+        t.draw()
+        if sfbase::toast_words() != err_msg {
+          sf::set_dark(Option::None)
+          panic("FB-153 toast mismatch (\{at}): got \{utf16::debug_quote(sfbase::toast_words())}")
+        }
+        let words = t.words()
+        let codex_y = match collections::arr_search_by(words, fn(x) { x.0 == "Codex" }) {
+          Some(i) => words[i].2
+          Option::None => { sf::set_dark(Option::None); panic("FB-153 Codex row missing (\{at})") }
+        }
+        let claude_y = match collections::arr_search_by(words, fn(x) { x.0 == "Claude Code" }) {
+          Some(i) => words[i].2
+          Option::None => { sf::set_dark(Option::None); panic("FB-153 Claude Code row missing (\{at})") }
+        }
+        let foot_y = match collections::arr_search_by(words, fn(x) { x.0.contains("上次检查") }) {
+          Some(i) => words[i].2
+          Option::None => { sf::set_dark(Option::None); panic("FB-153 footer missing (\{at})") }
+        }
+        let err_hits = collections::arr_filter(words, fn(x) { x.0.contains("只有 workspace") })
+        if err_hits.length() == 0 {
+          sf::set_dark(Option::None)
+          panic("FB-153 inline error missing (\{at})")
+        }
+        let err_y = err_hits[0].2
+        if !(codex_y < err_y && err_y < claude_y && err_y < foot_y) {
+          sf::set_dark(Option::None)
+          panic("FB-153 error not rendered inline under Codex (\{at}): codex_y=\{dmath::format_double_shortest(codex_y)} err_y=\{dmath::format_double_shortest(err_y)} claude_y=\{dmath::format_double_shortest(claude_y)} foot_y=\{dmath::format_double_shortest(foot_y)}")
+        }
+        for hit in err_hits {
+          if hit.0.ends_with("…") {
+            sf::set_dark(Option::None)
+            panic("FB-153 unexpected ellipsis truncation (\{at}): \{utf16::debug_quote(hit.0)}")
+          }
+        }
+        let audit = t.audit()
+        let new_audit = collections::arr_filter(audit, fn(e) { !audit_before.contains(e) })
+        if new_audit != [] {
+          sf::set_dark(Option::None)
+          panic("FB-153 new audit violations (\{at}): \{repr_array(collections::arr_map(new_audit, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        let squeeze = t.squeeze_faults()
+        if squeeze != [] {
+          sf::set_dark(Option::None)
+          panic("FB-153 squeeze faults (\{at}): \{repr_array(collections::arr_map(squeeze, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        sf::set_dark(Option::None)
+      }
+    }
+  }
+}
+
+///|
+test "FB-153: retrying clears old inline error, updating state hides RPC error, and sibling rows keep independent errors" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let mk_row = fn(id : String, name : String, state : String) -> codec::Json {
+    settings::obj([
+      ("id", settings::str(id)),
+      ("name", settings::str(name)),
+      ("installed", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("state", settings::str(state)),
+      ("shownText", settings::str("未安装")),
+      ("tipText", settings::str("")),
+    ])
+  }
+  let codex_row : signals::Signal[codec::Json] = signals::signal(mk_row("codex", "Codex", "idle"))
+  let gemini_row : signals::Signal[codec::Json] = signals::signal(mk_row("gemini", "Gemini CLI", "idle"))
+  let pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let defer_codex : signals::Ref[Bool] = signals::ref_new(false)
+  let base = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      let id = settings::text(Some(params), "id")
+      if id == "codex" {
+        if defer_codex.v {
+          pending.v = Some(done)
+        } else {
+          done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("Codex 安装被拒绝"))])))
+        }
+      } else {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("Gemini 网络超时"))])))
+      }
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  let tips = sf::TipLayer::new(fn() { Option::None })
+  let t = station_part_tester(fn(p) {
+    software_row_node(p, core, "ws1/st1", fn() { Some(codex_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
+    software_row_node(p, core, "ws1/st1", fn() { Some(gemini_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
+  }, w=390.0, h=600.0, platform=2)
+  let install_buttons = fn() { collections::arr_filter(t.words(), fn(x) { x.0 == "安装" }) }
+  let buttons = install_buttons()
+  if buttons.length() != 2 { panic("FB-153 expected 2 安装 buttons, got \{buttons.length()}") }
+  // 1. Codex fails -> inline error + toast
+  t.tap(buttons[0].1 + buttons[0].3 / 2.0, buttons[0].2 + buttons[0].4 / 2.0)
+  t.draw()
+  if !(t.find("Codex 安装被拒绝") is Some(_)) { panic("FB-153 Codex inline error missing") }
+  if sfbase::toast_words() != "Codex 安装被拒绝" { panic("FB-153 Codex toast mismatch: " + sfbase::toast_words()) }
+  // 2. Gemini fails -> both sibling errors remain visible independently
+  let buttons2 = install_buttons()
+  t.tap(buttons2[1].1 + buttons2[1].3 / 2.0, buttons2[1].2 + buttons2[1].4 / 2.0)
+  t.draw()
+  if !(t.find("Codex 安装被拒绝") is Some(_)) { panic("FB-153 Codex error was overwritten by sibling Gemini") }
+  if !(t.find("Gemini 网络超时") is Some(_)) { panic("FB-153 Gemini inline error missing") }
+  if sfbase::toast_words() != "Gemini 网络超时" { panic("FB-153 Gemini toast mismatch: " + sfbase::toast_words()) }
+  // 3. Retrying Codex immediately clears old Codex error while keeping Gemini error
+  defer_codex.v = true
+  let buttons3 = install_buttons()
+  t.tap(buttons3[0].1 + buttons3[0].3 / 2.0, buttons3[0].2 + buttons3[0].4 / 2.0)
+  t.draw()
+  if t.find("Codex 安装被拒绝") is Some(_) { panic("FB-153 retrying Codex must immediately clear old inline error") }
+  if !(t.find("Gemini 网络超时") is Some(_)) { panic("FB-153 retrying Codex must not clear sibling Gemini error") }
+  // 4. Resolve Codex with failure, then transition to state == "updating" -> hides old RPC error
+  match pending.v {
+    Some(done) => done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("Codex 再次失败"))])))
+    Option::None => panic("FB-153 expected pending Codex call")
+  }
+  t.draw()
+  if !(t.find("Codex 再次失败") is Some(_)) { panic("FB-153 second Codex error missing") }
+  codex_row.set(mk_row("codex", "Codex", "updating"))
+  t.draw()
+  if t.find("Codex 再次失败") is Some(_) { panic("FB-153 updating state must hide stale RPC error") }
+  if !(t.find("Gemini 网络超时") is Some(_)) { panic("FB-153 sibling Gemini error must stay when Codex updates") }
+}
+
+///|
+test "FB-153: software.check failure stays in footer with toast, user_cancelled stays silent, and about_station_node renders once without duplicate" {
+  // 1. software.check failure stays in footer and pops toast
+  let t1 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.check" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t1.run_for(ui::move_most_ms)
+  t1.draw()
+  t1.click(.Button, label="检查更新")
+  t1.draw()
+  let check_msg = sf::t("web-main.versions.checkFailedWhy", args=[("error", "连接超时")])
+  if sfbase::toast_words() != check_msg { panic("FB-153 software.check toast mismatch: " + sfbase::toast_words()) }
+  let w1 = t1.words()
+  let last_row_y = match collections::arr_search_by(w1, fn(x) { x.0 == "Codex" }) {
+    Some(i) => w1[i].2
+    Option::None => panic("FB-153 Codex missing in check test")
+  }
+  let check_err_y = match collections::arr_search_by(w1, fn(x) { x.0.contains("连接超时") }) {
+    Some(i) => w1[i].2
+    Option::None => panic("FB-153 software.check error missing from footer")
+  }
+  if !(check_err_y > last_row_y) { panic("FB-153 software.check error must stay in footer below rows") }
+
+  // 2. user_cancelled renders no inline error and pops no toast
+  let t2 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.update" {
+        done(Err(settings::obj([("code", settings::str("user_cancelled")), ("message", settings::str("已取消"))])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.draw()
+  t2.click(.Button, label="安装")
+  t2.draw()
+  if t2.find("已取消") is Some(_) { panic("FB-153 user_cancelled must not render inline error") }
+  if sfbase::toast_words() != "" { panic("FB-153 user_cancelled must not pop toast, got: " + sfbase::toast_words()) }
+
+  // 3. about.pion single-row failure renders once (no duplicate with about footer) and pops toast
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  set_this_machine("ws1/st1")
+  let base = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("本机更新权限不足"))])))
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  let tips = sf::TipLayer::new(fn() { Option::None })
+  let t3 = station_part_tester(fn(p) {
+    about_station_node(p, core, false, fn() { Option::None }, tips, fn() { 1 })
+  }, w=390.0, h=400.0, platform=2)
+  t3.click(.Button, label="更新")
+  t3.draw()
+  let hits = collections::arr_filter(t3.words(), fn(x) { x.0.contains("本机更新权限不足") })
+  if hits.length() != 1 { panic("FB-153 about_station_node must render error exactly once, got \{hits.length()}") }
+  if sfbase::toast_words() != "本机更新权限不足" { panic("FB-153 about_station_node toast mismatch: " + sfbase::toast_words()) }
 }

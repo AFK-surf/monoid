@@ -102,7 +102,7 @@ test "a row's menu over a core answering its whole row 1 s late: held on 小屏,
     if (match sfbase::app.nav.top() { .Chat(pos) => if (pos.title == "夜里的构建又失败了") { true } else { false }, _ => false }) { panic("assertion failed at whole_row_wbtest.mbt:93: " + at) }
     // what shares it, its whole row's: shared with another workspace, a picture of it, it in Slack
     open_share(t)
-    for item in ["复制会话链接", "分享给其他 workspace", "分享图片", "在 Slack 中打开"] {
+    for item in ["复制链接", "共享给其他工作区", "生成长图", "在 Slack 中打开"] {
       if !(t.find(item) is Some(_)) { panic("assertion failed at whole_row_wbtest.mbt:97: \{at}: \{item}") }
     }
   }

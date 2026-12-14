@@ -265,7 +265,7 @@ set -- "$@" "$TERM_OBJ" "$GVT_LIB"
 # What the native code takes of the system, one linker argument a line: the `[link]`, `[link.$OS]` and
 # `[link.$TARGET]` (pionc's target: `amd64_win` or `arm64_win` for Windows' objects of one machine) of the host package
 # and of every package it depends on, in that order, each once (relative objects and search paths are their package's).
-SYS_ARGS="$("$PY" - "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" << 'PY' | tr -d '\r'
+cat << 'PY' > "$WORK/link-sys-args.py"
 import json, os, re, sys
 
 fetch, root, os_name, target, weak = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5].split()
@@ -308,8 +308,11 @@ def toml(path):
     return secs
 
 
+# (a name can be two packages' (invar's utf16 over pion-packages' utf16, the one it takes as `utf16_pkg`): each kept)
+by_name = {}
 with open(fetch, encoding='utf-8') as f:
-    by_name = {p['name']: p['dir'] for p in json.load(f)['packages']}
+    for p in json.load(f)['packages']:
+        by_name.setdefault(p['name'], []).append(os.path.realpath(p['dir']))
 
 out, seen_args, seen_dirs, order = [], set(), set(), []
 
@@ -330,9 +333,19 @@ def visit(d):
         m = re.search(r'\bpath\s*=\s*"([^"]*)"', v)
         if m:
             visit(os.path.join(d, m.group(1)))
-        elif name in by_name:
-            visit(by_name[name])
         else:
+            # (a dependency named otherwise than its package (`x = { package = "y", ... }`) is package y; of two of that
+            # name, the one other than the package asking it, and of those the one at the subdir it names)
+            pm = re.search(r'\bpackage\s*=\s*"([^"]*)"', v)
+            want = pm.group(1) if pm else name
+            dirs = [x for x in by_name.get(want, []) if x != os.path.realpath(d)]
+            sm = re.search(r'\bsubdir\s*=\s*"([^"]*)"', v)
+            if sm:
+                sub = os.path.normpath(sm.group(1).strip('/'))
+                dirs = [x for x in dirs if x.endswith(os.sep + sub)] or dirs
+            if dirs:
+                visit(dirs[0])
+                continue
             sys.exit('link-stillfail.sh: %s depends on %s, which `pionc fetch pion/app` does not resolve' % (d, name))
 
 
@@ -372,7 +385,7 @@ for d, sec, link in links:
 for a in out:
     print(a)
 PY
-)"
+SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" | tr -d '\r')"
 [ -n "$SYS_ARGS" ] || {
   echo "link-stillfail.sh: no system libraries for $PLATFORM: none of [link], [link.$OS] or [link.$TARGET] of $HOST_PKG or the packages it depends on names any (pionc fetch pion/app said: $FETCH)" >&2
   exit 1

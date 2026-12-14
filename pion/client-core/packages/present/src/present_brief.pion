@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 fn br_get(v : base_codec::Json, k : String) -> base_codec::Json {
   match base_codec::json_get(v, k) {
@@ -613,12 +614,13 @@ fn br_meter(percent : Double, text : String, level : String) -> Array[(String, b
 
 /// `card`: the card of `agent` (a chat's agent as the core holds it), with its live view (null before it is read):
 /// each part only where it has one.
-pub fn agent_card(agent : base_codec::Json, live : base_codec::Json, stations : Array[(String, String)], lang : String) -> base_codec::Json {
-  br_card(agent, live, latest_of(agent, live, stations, lang), lang)
+pub fn agent_card(agent : base_codec::Json, live : base_codec::Json, stations : Array[(String, String)], lang : String, now : Double) -> base_codec::Json {
+  br_card(agent, live, latest_of(agent, live, stations, lang), lang, now=now)
 }
 
-fn br_card(agent : base_codec::Json, live : base_codec::Json, latest : Array[base_codec::Json], lang : String) -> base_codec::Json {
+fn br_card(agent : base_codec::Json, live : base_codec::Json, latest : Array[base_codec::Json], lang : String, now : Double = 0.0) -> base_codec::Json {
   let session = br_get(agent, "session")
+  let cm = views::compaction_metrics(session, now)
   let out : Array[(String, base_codec::Json)] = [
     ("work", work_text(br_get(agent, "turns"), session, lang)),
     ("jobs", jobs_text(br_get(agent, "jobs"), lang)),
@@ -652,16 +654,29 @@ fn br_card(agent : base_codec::Json, live : base_codec::Json, latest : Array[bas
       if context_percent.is_none() {
         meter.push(("unknown", base_codec::json_bool(true)))
       }
-      match br_num(session, "compactions") {
-        Some(c) =>
-        if c > 0.0 {
-          meter.push(("compacted", base_codec::json_str(if c == 1.0 {
-            i18n::tr(lang, "core-views.agent.compacted_one")
-          } else {
-            i18n::tr(lang, "core-views.agent.compacted", args=[("n", ch_num_text(c))])
-          })))
+      if cm.total > 0 {
+        let total_s = cm.total.to_string()
+        meter.push(("compacted", base_codec::json_str(if cm.total == 1 {
+          i18n::tr(lang, "core-views.agent.compacted_one")
+        } else {
+          i18n::tr(lang, "core-views.agent.compacted", args=[("n", total_s)])
+        })))
+        meter.push(("compactions", base_codec::json_int(cm.total)))
+        if cm.recent > 0 {
+          meter.push(("compactionsRecent", base_codec::json_int(cm.recent)))
         }
-        None => ()
+        match cm.level {
+          Some(lvl) => meter.push(("compactionLevel", base_codec::json_str(lvl)))
+          None => ()
+        }
+        meter.push(("compactionText", base_codec::json_str(i18n::tr(lang, "core-views.agent.compactionShort", args=[("n", total_s)]))))
+        let tip = match (cm.recent > 0, cm.avg_minutes) {
+          (true, Some(mins)) => i18n::tr(lang, "core-views.agent.compactionTipFull", args=[("n", total_s), ("recent", cm.recent.to_string()), ("interval", br_minutes_words(mins, lang))])
+          (true, None) => i18n::tr(lang, "core-views.agent.compactionTipRecent", args=[("n", total_s), ("recent", cm.recent.to_string())])
+          (false, Some(mins)) => i18n::tr(lang, "core-views.agent.compactionTipInterval", args=[("n", total_s), ("interval", br_minutes_words(mins, lang))])
+          (false, None) => i18n::tr(lang, "core-views.agent.compactionTipTotal", args=[("n", total_s)])
+        }
+        meter.push(("compactionTip", base_codec::json_str(tip)))
       }
       out.push(("context", base_codec::json_obj(meter)))
     }
@@ -673,6 +688,22 @@ fn br_card(agent : base_codec::Json, live : base_codec::Json, latest : Array[bas
       ("level", base_codec::json_str("amber")),
     ]))
     _ => ()
+  }
+  match cm.level {
+    Some(lvl) => {
+      let shown_count = if cm.total > 0 { cm.total } else { cm.recent }
+      let handoff_text = if cm.recent > 0 {
+        i18n::tr(lang, "core-views.agent.compactionHandoffRecent", args=[("n", shown_count.to_string()), ("recent", cm.recent.to_string())])
+      } else {
+        i18n::tr(lang, "core-views.agent.compactionHandoff", args=[("n", shown_count.to_string())])
+      }
+      attention.push(base_codec::json_obj([
+        ("text", base_codec::json_str(handoff_text)),
+        ("level", base_codec::json_str(lvl)),
+        ("kind", base_codec::json_str("compaction")),
+      ]))
+    }
+    None => ()
   }
   for a in br_arr(br_get(agent, "attention")) {
     if br_str(a, "kind") == Some("quota") {

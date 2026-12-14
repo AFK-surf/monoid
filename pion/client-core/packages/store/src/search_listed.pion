@@ -15,19 +15,29 @@ pub fn sql_search_listed_chats() -> String {
   search_chat_excluded("c", "?3") + " ORDER BY c.id LIMIT ?4"
 }
 
+/// The latest `?3` unarchived chats of stations `?1` that `where` takes, read in `chat_recent`'s order: the unpinned and
+/// the pinned each a walk of their part of the index stopping at `?3` (never every chat of the stations, each record
+/// parsed, sorted whole), merged.
+fn sql_search_recent_with(where_ : String) -> String {
+  let part = fn(pinned : String) -> String {
+    "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM chat AS c " +
+    "WHERE c.archived = 0 AND c.pinned_at " + pinned + " AND c.station IN (SELECT value FROM json_each(?1)) AND " + where_ +
+    " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
+  }
+  "WITH unpinned AS (" + part("IS NULL") + "), pinned AS (" + part("IS NOT NULL") + ") " +
+  "SELECT station, archived, id, thread, last_active, json FROM (SELECT * FROM unpinned UNION ALL SELECT * FROM pinned) " +
+  "ORDER BY last_active DESC, station, id LIMIT ?3"
+}
+
 pub fn sql_search_listed_recent() -> String {
-  "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM json_each(?1) AS scope " +
-  "CROSS JOIN chat AS c ON c.station = scope.value AND c.archived = 0 " +
-  "WHERE coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
-  " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
+  sql_search_recent_with("coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2"))
 }
 
 pub fn sql_search_picker_recent() -> String {
-  "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM json_each(?1) AS scope " +
-  "CROSS JOIN chat AS c ON c.station = scope.value AND c.archived = 0 " +
-  "WHERE coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
-  " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND coalesce(json_extract(c.json, '$.hidden'), 0) <> 1" +
-  " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
+  sql_search_recent_with(
+    "coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
+    " AND json_type(c.json, '$.opener.led') IS NOT 'true' AND coalesce(json_extract(c.json, '$.hidden'), 0) <> 1",
+  )
 }
 
 pub fn sql_search_chat_target() -> String {

@@ -697,3 +697,102 @@ fn sql_exec_batch_comments_nul_and_budget_preemption() {
     assert_eq!(f.count(), 0);
     assert_eq!(f.ask("sql.inTransaction", json!({}))["value"], false);
 }
+
+#[test]
+fn sql_open_applies_safety_pragmas() {
+    let f = fixture();
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA journal_mode" }))["value"], json!([["wal"]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA synchronous" }))["value"], json!([[1]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA locking_mode" }))["value"], json!([["exclusive"]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA cache_size" }))["value"], json!([[-16384]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA wal_autocheckpoint" }))["value"], json!([[4000]]));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA journal_size_limit" }))["value"], json!([[33554432]]));
+    // SQLite reports temp_store = MEMORY as 2.
+    assert_eq!(f.ask("sql.all", json!({ "sql": "PRAGMA temp_store" }))["value"], json!([[2]]));
+}
+
+#[test]
+fn sql_meter_tracks_dirty_pages_and_commits_across_writes_and_reset() {
+    let f = fixture();
+    // Reset after fixture's CREATE TABLE.
+    f.ask("sql.meter", json!({ "take": true }));
+    let empty = f.ask("sql.meter", json!({}))["value"].clone();
+    assert_eq!(empty["dirty_pages"], 0, "{empty}");
+    assert_eq!(empty["cache_write"], 0, "{empty}");
+    assert_eq!(empty["commits"], 0, "{empty}");
+
+    // Read-only query produces neither dirty page writes nor commits.
+    assert_eq!(f.ask("sql.all", json!({ "sql": "SELECT count(*) FROM t" }))["value"], json!([[0]]));
+    let after_read = f.ask("sql.meter", json!({}))["value"].clone();
+    assert_eq!(after_read["dirty_pages"], 0, "{after_read}");
+    assert_eq!(after_read["commits"], 0, "{after_read}");
+
+    // 3 autocommit inserts -> 3 commits and >0 dirty pages written.
+    for i in 0..3 {
+        assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k, n) VALUES (?, ?)", "params": [format!("a{i}"), i] }))["value"], 1);
+    }
+    let after_auto = f.ask("sql.meter", json!({}))["value"].clone();
+    let auto_dirty = after_auto["dirty_pages"].as_u64().unwrap();
+    assert!(auto_dirty > 0, "expected dirty_pages > 0 after autocommit writes: {after_auto}");
+    assert_eq!(after_auto["cache_write"], auto_dirty, "{after_auto}");
+    assert_eq!(after_auto["commits"], 3, "{after_auto}");
+    let insert_entry = f.entry("INSERT INTO t (k, n) VALUES (?+)");
+    assert_eq!(insert_entry["commits"], 3, "{insert_entry}");
+    assert_eq!(insert_entry["dirty_pages"], auto_dirty, "{insert_entry}");
+    assert_eq!(insert_entry["cache_write"], auto_dirty, "{insert_entry}");
+
+    // One explicit transaction with many rows -> +1 commit and more dirty pages.
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "BEGIN IMMEDIATE" })), json!({ "value": null }));
+    for i in 0..200 {
+        assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k, n) VALUES (?, ?)", "params": [format!("tx{i:04}"), i] }))["value"], 1);
+    }
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "COMMIT" })), json!({ "value": null }));
+    let after_tx = f.ask("sql.meter", json!({}))["value"].clone();
+    let tx_dirty = after_tx["dirty_pages"].as_u64().unwrap();
+    assert!(tx_dirty > auto_dirty, "expected dirty_pages to grow after explicit commit: before={auto_dirty}, after={after_tx}");
+    assert_eq!(after_tx["cache_write"], tx_dirty, "{after_tx}");
+    assert_eq!(after_tx["commits"], 4, "{after_tx}");
+
+    // Rolled-back transaction does not increment commits.
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "BEGIN IMMEDIATE" })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k, n) VALUES (?, ?)", "params": ["rb", 1] }))["value"], 1);
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "ROLLBACK" })), json!({ "value": null }));
+    let after_rb = f.ask("sql.meter", json!({}))["value"].clone();
+    assert_eq!(after_rb["commits"], 4, "{after_rb}");
+
+    // Budgeted step commit (`sql.begin` / `sql.end { commit: true }`) increments both commits and dirty_pages.
+    assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 1_000_000 } })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k, n) VALUES (?, ?)", "params": ["step_ok", 1] }))["value"], 1);
+    assert!(f.ask("sql.end", json!({ "commit": true }))["value"]["steps"].is_u64());
+    let after_step = f.ask("sql.meter", json!({}))["value"].clone();
+    let step_dirty = after_step["dirty_pages"].as_u64().unwrap();
+    assert!(step_dirty > tx_dirty, "expected dirty_pages to grow after sql.end commit: before={tx_dirty}, after={after_step}");
+    assert_eq!(after_step["commits"], 5, "{after_step}");
+
+    // Budgeted step rollback does not increment commits.
+    assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 1_000_000 } })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k, n) VALUES (?, ?)", "params": ["step_rb", 1] }))["value"], 1);
+    assert!(f.ask("sql.end", json!({ "commit": false }))["value"]["steps"].is_u64());
+    assert_eq!(f.ask("sql.meter", json!({}))["value"]["commits"], 5);
+
+    // `take: true` returns the accumulated counts and resets them to zero.
+    let taken = f.ask("sql.meter", json!({ "take": true }))["value"].clone();
+    assert_eq!(taken["commits"], 5, "{taken}");
+    assert_eq!(taken["dirty_pages"], step_dirty, "{taken}");
+    assert_eq!(taken["cache_write"], step_dirty, "{taken}");
+    let after_take = f.ask("sql.meter", json!({}))["value"].clone();
+    assert_eq!(after_take["commits"], 0, "{after_take}");
+    assert_eq!(after_take["dirty_pages"], 0, "{after_take}");
+    assert_eq!(after_take["cache_write"], 0, "{after_take}");
+
+    // `reset: true` also resets cleanly after new writes, and closing a connection preserves counts until taken.
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k, n) VALUES (?, ?)", "params": ["post_reset", 1] }))["value"], 1);
+    assert_eq!(f.ask("sql.close", json!({})), json!({ "value": null }));
+    let closed_taken = f.ask("sql.meter", json!({ "reset": true }))["value"].clone();
+    assert_eq!(closed_taken["commits"], 1, "{closed_taken}");
+    assert!(closed_taken["dirty_pages"].as_u64().unwrap() > 0, "{closed_taken}");
+    assert_eq!(closed_taken["cache_write"], closed_taken["dirty_pages"], "{closed_taken}");
+    let final_meter = f.ask("sql.meter", json!({}))["value"].clone();
+    assert_eq!(final_meter["commits"], 0, "{final_meter}");
+    assert_eq!(final_meter["dirty_pages"], 0, "{final_meter}");
+}

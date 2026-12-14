@@ -324,6 +324,116 @@ function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<
   };
 }
 
+const COLAB_GPU_SHORT: Record<string, string> = {
+  T4: "T4",
+  L4: "L4",
+  G4: "RTX PRO 6000",
+  A100: "A100",
+  H100: "H100",
+};
+
+/// Short hardware label for the chat composer capsule (`RTX PRO 6000`, `L4`, `T4`, `v5e-1 TPU`, `CPU`).
+export function colabGpuShort(gpu: string | null): string {
+  if (gpu === null || gpu === "") return t("core-views.present.machine.cpu");
+  if (Object.prototype.hasOwnProperty.call(COLAB_GPU_SHORT, gpu)) return COLAB_GPU_SHORT[gpu]!;
+  const tpu = /^V(\d+)E(\d+)$/.exec(gpu);
+  if (tpu !== null) return t("core-views.present.machine.tpu", { tpu: `v${tpu[1]}e-${tpu[2]}` });
+  return t("core-views.present.machine.gpu", { gpu });
+}
+
+export type ChatGpuInput = {
+  station: string;
+  stationName: string;
+  profile: string;
+  account: string;
+  isCrossStation: boolean;
+  machine: Record<string, unknown>;
+  checkedAt: unknown;
+};
+
+/// Formats active/warm Google Colab pool GPUs serving a chat into a `ChatGpusView` payload.
+export function presentChatGpus(entries: readonly ChatGpuInput[]): Record<string, unknown> {
+  const prepared = entries.map((e) => {
+    const m = e.machine;
+    const gpu = str(m.gpu) ?? null;
+    const pool = isObject(m.pool) ? m.pool : null;
+    const startedAt = pool !== null && finite(pool.startedAt) && pool.startedAt > 0 ? pool.startedAt : null;
+    const rate = finite(m.rateHourly) && m.rateHourly > 0 ? m.rateHourly : null;
+    const presented = presentMachine(m, e.checkedAt);
+    const title = typeof presented.title === "string" ? presented.title : "";
+    const machineNote = typeof presented.note === "string" ? presented.note : "";
+    const machineUsage = typeof presented.usage === "string" ? presented.usage : "";
+    const shortTitle = colabGpuShort(gpu);
+    const note = [
+      e.account,
+      ...(e.isCrossStation && e.stationName !== "" ? [e.stationName] : []),
+      ...(machineNote !== "" ? [machineNote] : []),
+    ].filter(Boolean).join(" · ");
+    const ran = startedAt !== null && finite(e.checkedAt) && e.checkedAt > startedAt ? e.checkedAt - startedAt : null;
+    const minutes = ran === null ? 0 : Math.round(ran / 60_000);
+    const usage = machineUsage !== ""
+      ? machineUsage
+      : startedAt !== null
+        ? t("core-views.present.machine.ranUnderMinute")
+        : "";
+    const compactDuration = ran !== null
+      ? (minutes < 1 ? t("core-views.present.machine.ranUnderMinute") : minutesWords(minutes))
+      : startedAt !== null
+        ? t("core-views.present.machine.ranUnderMinute")
+        : "";
+    const rateText = rate !== null ? t("core-views.present.machine.rate", { cu: rate.toFixed(2) }) : "";
+    const infoEnd = [compactDuration, rateText].filter(Boolean).join(" · ");
+    const id = str(m.id) ?? "";
+    return {
+      sortStarted: startedAt ?? Number.POSITIVE_INFINITY,
+      rate,
+      item: {
+        id,
+        station: e.station,
+        stationName: e.stationName,
+        profile: e.profile,
+        account: e.account,
+        title,
+        shortTitle,
+        note,
+        usage,
+        infoEnd,
+      },
+    };
+  });
+  prepared.sort((a, b) => {
+    if (a.sortStarted !== b.sortStarted) return a.sortStarted - b.sortStarted;
+    if (a.item.station !== b.item.station) return a.item.station < b.item.station ? -1 : 1;
+    if (a.item.profile !== b.item.profile) return a.item.profile < b.item.profile ? -1 : 1;
+    if (a.item.id !== b.item.id) return a.item.id < b.item.id ? -1 : 1;
+    return 0;
+  });
+  const items = prepared.map((p) => p.item);
+  if (items.length === 0) {
+    return { items: [], capsuleTitle: "", infoTitle: "", infoEnd: "" };
+  }
+  if (items.length === 1) {
+    return {
+      items,
+      capsuleTitle: items[0]!.shortTitle,
+      infoTitle: items[0]!.title,
+      infoEnd: items[0]!.infoEnd,
+    };
+  }
+  const countText = t("core-views.present.machine.count", { n: items.length });
+  const allHaveRate = prepared.every((p) => p.rate !== null);
+  const totalRate = allHaveRate ? prepared.reduce((acc, p) => acc + p.rate!, 0) : 0;
+  const infoEnd = allHaveRate
+    ? `${countText} · ${t("core-views.present.machine.rate", { cu: totalRate.toFixed(2) })}`
+    : countText;
+  return {
+    items,
+    capsuleTitle: String(items.length),
+    infoTitle: "Colab GPU",
+    infoEnd,
+  };
+}
+
 /// Every time in a value, in words beside it: an object with some gets `time: { <field>: stamp }`; a quota's windows
 /// are put as they are drawn. A new value where anything is put; a part with nothing put is the part as it was.
 /// An object is copied only as something is first put in it, its keys looked up in sets: walking a station's 150 KB
@@ -451,7 +561,7 @@ export function fieldOf(ty: Ty, field: string): Ty | undefined {
 export function decorateItem(topic: Topic, item: unknown, c: Clock): unknown {
   // (a list's station rows say their times in words themselves, views.ts: none put in to be dropped by their shape)
   if (!ticks(topic) || topic.topic === "stations") return item;
-  return times(topic.topic === "sessions" ? session(item as J) : item, c);
+  return times(topic.topic === "sessions" ? session(item as J, c.now) : item, c);
 }
 
 export function conformTopic(topic: Topic, value: unknown): { ok: unknown } | { error: string } {
@@ -977,7 +1087,47 @@ export function lastByMine(row: J, me: J, slackUsers: string[]): boolean | null 
 }
 
 /// A session's summary with what the clients show of it.
-export function session(s: J): J {
+const COMPACTION_RECENT_MS = 3 * 60 * 60 * 1000;
+
+export type CompactionMetrics = {
+  total: number;
+  recent: number;
+  avgMinutes: number | null;
+  level: "amber" | "red" | null;
+  badge: string | null;
+};
+
+/// Compaction count, 3-hour recent frequency, average interval, and tension level (`amber` / `red`) for a session.
+export function compactionMetrics(session: unknown, now: number): CompactionMetrics {
+  const rawCount = get(session, "compactions");
+  const total = typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0 ? Math.round(rawCount) : 0;
+  const rawTimes = get(session, "compactionTimes");
+  const times: number[] = [];
+  if (Array.isArray(rawTimes)) {
+    for (const item of rawTimes) {
+      if (typeof item === "number" && Number.isFinite(item)) times.push(Math.round(item));
+    }
+    times.sort((a, b) => a - b);
+  }
+  let recent = 0;
+  if (now > 0) {
+    const cutoff = now - COMPACTION_RECENT_MS;
+    for (const ts of times) {
+      if (ts >= cutoff) recent += 1;
+    }
+  }
+  let avgMinutes: number | null = null;
+  if (times.length >= 2) {
+    const span = times[times.length - 1]! - times[0]!;
+    if (span > 0) avgMinutes = Math.max(1, Math.round(span / (times.length - 1) / 60_000));
+  }
+  const level: "amber" | "red" | null =
+    total >= 10 || recent >= 5 ? "red" : total >= 5 || recent >= 3 ? "amber" : null;
+  const badge = level !== null ? `${total > 0 ? total : recent}×` : null;
+  return { total, recent, avgMinutes, level, badge };
+}
+
+export function session(s: J, now: number): J {
   if (!isObject(s)) return s;
   const { text, tone, lead, rest } = statusOf(s);
   const o = s as J;
@@ -997,8 +1147,10 @@ export function session(s: J): J {
   const turn = get(s, "lastTurn");
   const waitingOpen =
     strOf("runtimeSessionId") !== null && isObject(turn) && turn.endedAt == null && str(turn.declared) === "waiting";
+  const cm = compactionMetrics(s, now);
+  const { compactions: _compactions, compactionLevel: _compactionLevel, compactionBadge: _compactionBadge, ...base } = o;
   return {
-    ...o,
+    ...base,
     statusText: text,
     ...(lead !== null ? { statusLead: lead, statusRest: rest } : {}),
     tone,
@@ -1014,6 +1166,8 @@ export function session(s: J): J {
     efforts: format.efforts(runtime),
     canCompact: between && actions.includes("compact"),
     canClear: (between || waitingOpen) && actions.includes("clear"),
+    ...(cm.total > 0 ? { compactions: cm.total } : {}),
+    ...(cm.level !== null && cm.badge !== null ? { compactionLevel: cm.level, compactionBadge: cm.badge } : {}),
   };
 }
 
@@ -1376,7 +1530,8 @@ export function profile(p: J): J {
   // What it is, in a word (a page's facts): the machine's own login, custom ACP harness, its provider, else its kind of account.
   o.kindText = o.machine === true ? t("core-views.present.profile.machine") : o.runtime === "acp" ? t("core-views.flow.acp") : (o.providerName ?? accessLabel(str(kind) ?? ""));
   // Who a sign-in goes to and the steps' words for it, as the add-profile pages say them (`signInOf`).
-  const signInAccess = kind === "opencode-go" ? "opencode-go" : get(o.access, "provider") === "kimi-code" ? "kimi-code" : "";
+  const prov = get(o.access, "provider");
+  const signInAccess = kind === "opencode-go" ? "opencode-go" : prov === "kimi-code" || prov === "kimi-code-global" ? String(prov) : "";
   const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "", str(get(o.access, "plan")) ?? "");
   o.signInProvider = signIn.provider;
   o.signInKind = signIn.kind;
@@ -1474,7 +1629,7 @@ export function signInOf(runtime: string, access = "", service = "", plan = ""):
   // steps' words its own: no code shown, the address the browser ends on pasted back)
   if (plan === ULTRA_PLAN || (plan === "" && ULTRA_RUNTIMES.includes(runtime))) return { provider: "Google", kind: "google-ultra" };
   if (access === "opencode-go") return { provider: "OpenCode", kind: "opencode" };
-  if (access === "kimi-code") return { provider: "Kimi", kind: "kimi" };
+  if (access === "kimi-code" || access === "kimi-code-global") return { provider: "Kimi", kind: "kimi" };
   // (own keys alone: a profile whose runtime or access is `constructor` is no sign-in, never a prototype's)
   const own = <T>(o: Record<string, T>, k: string): T | undefined => (Object.hasOwn(o, k) ? o[k] : undefined);
   const kiro = runtime === "kiro" ? own(KIRO_SIGN_IN, access) : undefined;
@@ -1848,10 +2003,10 @@ export function decorate(topic: Topic, value: unknown, c: Clock): unknown {
   const v = value as J;
   switch (topic.topic) {
     case "sessions":
-      if (Array.isArray(v)) value = v.map((s) => (shaped.has(s) ? s : session(s)));
+      if (Array.isArray(v)) value = v.map((s) => (shaped.has(s) ? s : session(s, c.now)));
       break;
     case "session":
-      if (isObject(v) && v.session !== undefined) value = { ...v, session: session(v.session) };
+      if (isObject(v) && v.session !== undefined) value = { ...v, session: session(v.session, c.now) };
       break;
     case "overview":
       if (isObject(v)) value = overview(v as J, c, typeof topic.station === "string" ? topic.station : null);

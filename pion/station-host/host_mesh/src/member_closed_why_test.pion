@@ -5,6 +5,7 @@ import "base_codec"
 import "host_shim"
 import "mesh_door"
 import "station_cloud"
+import "station_common"
 
 fn mcw_admitted(tag : String, conn : Int64, dev : String) -> Plane {
   let sk = seed_of(37)
@@ -12,7 +13,7 @@ fn mcw_admitted(tag : String, conn : Int64, dev : String) -> Plane {
   let p = stream_test_plane("/mesh-closed-why-" + tag, "", false)
   let st = match p.client.store.state { Some(s) => s; None => panic("no state") }
   p.client.store.state = Some(station_cloud::CloudState::{ ..st, workspace: ws, grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([ml_jwk(sk, "k1")]))]), revocations: [] })
-  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p.members.doors.set(conn, door)
   let now = 1700000000L
   let jwt = credential_by(sk, "k1", [

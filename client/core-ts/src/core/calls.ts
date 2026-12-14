@@ -151,6 +151,7 @@ export type Call =
   /// Where words are in a kept book.
   | { kind: "readerSearch"; id: number; query: string; limit: number }
   | { kind: "cacheClear"; station: string; thread: number }
+  | { kind: "cacheClearAll" }
   /// What the device keeps of the drives' files let go (drive-kept.ts).
   | { kind: "driveKeptClear" }
   /// A chat's file kept on the device let go (drive-kept.ts `chat`).
@@ -375,7 +376,7 @@ export function counts(call: Call, name: string): boolean {
     case "rig":
       return call.call.kind !== "log";
     case "plugin":
-      return true;
+      return call.call.kind !== "sttAudio";
     case "lock":
       return call.name !== "state" && call.name !== "toggle" && call.name !== "dismiss" && call.name !== "pair" && call.name !== "pairCode" && call.name !== "pairCancel";
     case "lockPrompt":
@@ -483,6 +484,7 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "moved_core_bytes",
   "moved_core_top",
   "moved_core_max_bytes",
+  "sampled",
   "stations_bucket",
   "chats_bucket",
   "stage_frames",
@@ -503,6 +505,7 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "screens",
   "os_major",
   "low_power",
+  "thermal_status",
   "gpu_stage_frames",
   "gpu_stage_every",
   "gpu_main_ms",
@@ -1680,6 +1683,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       ]);
       return { kind: "cacheClear", station: p.station as string, thread: p.thread as number };
     }
+    case "cache.clearAll":
+      return { kind: "cacheClearAll" };
     case "station.preview": {
       const p = read(params, [
         ["station", S, "req"],

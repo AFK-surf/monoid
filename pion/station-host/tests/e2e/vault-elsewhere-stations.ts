@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { pair, type Launched } from "./fault-replica-retire-harness.ts";
+import { pair, toldAgent, type Launched } from "./fault-replica-retire-harness.ts";
 
 export const TOKEN = "tok-elsewhere-0123456789abcdef";
 
@@ -37,12 +37,12 @@ export const profile = { id: "p", name: "p", runtime: "claude", home: "homes/p",
 export async function stations(orchardEnv: Record<string, string> = {}) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const two = await pair(["cedar", "orchard"], [{ language: "zh", profiles: [profile], connects: [] }, { language: "zh", profiles: [profile], connects: [] }], [{}, orchardEnv], [false, false], grantKeys);
-  const chat = await chatOn(two.stations[0], two.a.id, two.a.data, signMemberJwt);
+  const chat = await chatOn(two.stations[0], two.a.id, two.a.data, signMemberJwt, two.out);
   return { two, ...chat, close: async () => { await chat.close(); for (const s of two.stations) await s.stop().catch(() => {}); } };
 }
 
-/// bob, a member on the member door of `cedar` (station `id`, its data `data`), with a chat there.
-export async function chatOn(cedar: Launched, id: string, data: string, signMemberJwt: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"]) {
+/// bob, a member on the member door of `cedar` (station `id`, its data `data`, its agents' `FAKE_OUT` `out`), with a chat there.
+export async function chatOn(cedar: Launched, id: string, data: string, signMemberJwt: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"], out?: string) {
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const bob = (await openAdminConn(ep, id, `127.0.0.1:${cedar.meshPort()}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u_bob", email: "bob@x.com" }))).conn;
@@ -58,7 +58,8 @@ export async function chatOn(cedar: Launched, id: string, data: string, signMemb
   const workspace = (db.prepare("SELECT workspace FROM sessions WHERE key = ?").get(key) as { workspace: string }).workspace;
   const mcp = (name: string, args: Record<string, unknown>) => mcpCall(cedar.door, token, name, args);
   const cardOf = (request: string) => db.prepare("SELECT text, card FROM entries WHERE card LIKE ? ORDER BY n DESC LIMIT 1").get(`%${request}%`) as { text: string; card: string } | undefined;
-  const told = (like: string) => (db.prepare("SELECT text FROM entries WHERE author_kind = 'station' AND text LIKE ? ORDER BY n DESC LIMIT 1").get(like) as { text: string } | undefined)?.text;
+  // (what the agent was told as its station notice, secrets.ts `#settle`: hub.notify; never an entry of its chat)
+  const told = (re: RegExp) => out === undefined ? null : toldAgent(out, re);
   const requestOf = (text: string) => /request (r_[0-9A-Z]+)/.exec(text)?.[1] ?? assert.fail(`no request in: ${text}`);
   const pending = async () => (await call(bob, "GET", "/vault/requests")).json.requests as any[];
   /// bob's token kept on cedar's plain library.

@@ -220,7 +220,7 @@ fn nt_audit(t : ui::Tester, time : Int, copy : Int, act : Int, dot : Int) -> Arr
     f.contains("stillfail/src/sfpages/" + file) &&
     f.contains("to be pressed in, under 36")
   }
-  let kinds : Array[(String, (String) -> Bool, Int)] = [("time", fn(f) { room(f, ["1 分钟前"], "message_head_node.pion") }, time), ("copy", fn(f) { room(f, ["复制"], "message_notice_node.pion") }, copy), ("act", fn(f) { room(f, ["安装", "上报", "取消", "重试", "继续", "重新分配账号", "重新登录", "设置代理", "用 npm 修复", "更新", "软件设置"], "message_notice_node.pion") }, act), ("dot", // (the dot is the library's notice_end_action_node's, asked for by the notice's page)
+  let kinds : Array[(String, (String) -> Bool, Int)] = [("time", fn(f) { room(f, ["1 分钟前"], "message_head_node.pion") }, time), ("copy", fn(f) { room(f, ["复制"], "message_notice_node.pion") }, copy), ("act", fn(f) { room(f, ["安装", "上报", "取消", "重试", "继续", "停止", "重新分配账号", "重新登录", "设置代理", "用 npm 修复", "更新", "软件设置"], "message_notice_node.pion") }, act), ("dot", // (the dot is the library's notice_end_action_node's, asked for by the notice's page)
     fn(f) {
       f.starts_with("words \"·\"") &&
       f.contains("ui/src/controls/chat_notice_pill_node.pion") &&
@@ -448,6 +448,50 @@ test "继续 on an external-limit notice takes precedence over 上报 and resume
   if !(t.query(.Button, label="上报") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:561: external notice has no 上报 once cont clears") }
   let faults = nt_audit(t, 0, 0, 0, 0)
   if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:563: " + faults.join(" | ")) }
+}
+
+///|
+test "quota-spent auto-retry notice offers both 继续 (session.retry) and 停止 (session.cancelRetry); disabled read only/offline; gone once stopped" {
+  let calls : Array[(String, codec::Json)] = []
+  let cont = signals::signal(true)
+  let retry = signals::signal(true)
+  let m = fn() { nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=cont.get(), retry=retry.get()) }
+  let t = nt_new(760.0, nt_src(Option::None, calls), m)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="继续") is Some(_)) { panic("expected 继续 button on quota-spent notice") }
+  if !(t.query(.Button, label="停止") is Some(_)) { panic("expected 停止 button on quota-spent notice") }
+  if !(t.query(.Button, label="取消") is Option::None) { panic("must show 停止 rather than 取消 alongside 继续") }
+  t.click(.Button, label="继续")
+  t.frame()
+  let retried = collections::arr_filter(calls, fn(c) { c.0 == "session.retry" })
+  if !(retried.length() == 1) { panic("expected 1 session.retry call") }
+  if !(settings::text(Some(retried[0].1), "key") == "s-c1") { panic("session.retry key") }
+  t.click(.Button, label="停止")
+  t.frame()
+  let canceled = collections::arr_filter(calls, fn(c) { c.0 == "session.cancelRetry" })
+  if !(canceled.length() == 1) { panic("expected 1 session.cancelRetry call") }
+  if !(settings::text(Some(canceled[0].1), "key") == "s-c1") { panic("session.cancelRetry key") }
+  if !(settings::number(Some(canceled[0].1), "thread") == 7.0) { panic("session.cancelRetry thread") }
+  if !(settings::number(Some(canceled[0].1), "seq") == 9.0) { panic("session.cancelRetry seq") }
+  cont.set(false)
+  retry.set(false)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="继续") is Option::None) { panic("继续 gone once stopped") }
+  if !(t.query(.Button, label="停止") is Option::None) { panic("停止 gone once stopped") }
+  for pair in [(true, false), (false, true)] { let (ro, off) = pair;
+    let blocked_calls : Array[(String, codec::Json)] = []
+    let t2 = nt_new(760.0, nt_src(Option::None, blocked_calls, read_only=ro), fn() {
+      nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true, retry=true)
+    }, view=nt_view(offline=off))
+    t2.run_for(ui::move_most_ms)
+    if !(t2.get(.Button, label="继续").disabled) { panic("继续 disabled when ro/offline") }
+    if !(t2.get(.Button, label="停止").disabled) { panic("停止 disabled when ro/offline") }
+    t2.tap_text("停止")
+    t2.frame()
+    if !(blocked_calls.length() == 0) { panic("no calls when ro/offline") }
+    let faults = nt_audit(t2, 0, 0, 0, 2)
+    if !(faults.is_empty()) { panic("audit faults: " + faults.join(" | ")) }
+  }
 }
 
 ///|

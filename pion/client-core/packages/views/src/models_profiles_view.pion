@@ -339,7 +339,7 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
   }
   if j_bool(access, "login") {
     let prov = j_str(access, "provider")
-    return if prov == "kimi-code" { "kimi" } else { "opencode" }
+    return if prov == "kimi-code" || prov == "kimi-code-global" { "kimi" } else { "opencode" }
   }
   if akind == "api-provider" && served(j_str(access, "provider")) {
     return "local"

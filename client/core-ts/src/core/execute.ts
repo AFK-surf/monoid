@@ -188,7 +188,8 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           span.end();
           return Effect.succeed(null);
         }
-        // (pion/client-core's `cc_calls_client.pion` gate, 1:1; the app sends only past `hang_summary_should_send`)
+        // (pion/client-core's `cc_calls_client.pion` gate, 1:1; the app sends only past `hang_summary_should_send`, or a
+        // window a finger moved in it sampled, `hang_drag_window_sampled`)
         const num = (k: string): number => {
           const v = call.attrs[k];
           return typeof v === "number" ? v : 0;
@@ -201,7 +202,9 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           num("present_jank") >= 3 ||
           num("true_gpu_over_8") >= 5 ||
           num("late_vsync") >= 3 ||
-          num("moved_over_8") + num("moved_laid_over_8") >= 5
+          num("moved_over_8") + num("moved_laid_over_8") >= 5 ||
+          // (`sampled`: one of the windows a finger moved in that the app sends whatever it holds, an even fifth of them)
+          (call.attrs.sampled === true && num("moved_frames") + num("moved_laid_frames") > 0)
         ) {
           const span = inner.tracer.always("ui.hang_summary", Kind.Internal);
           span.set("stillfail.duration_ms", Math.round(call.durationMs));

@@ -63,6 +63,7 @@ test "each periodic step has one caller in the station, so none runs twice" {
   one("run_archive_upkeep_if_due", ["pion/station-host/host_upkeep/src/maintenance.pion"])
   one("ask_job_upkeep", [admin, main, rig])
   one("ask_remote_upkeep", [main, rig])
+  one("prune_expired_jobs_step", [patrol])
 }
 
 test "scheduled and manual passes share a result and a failed pass releases the gate" {

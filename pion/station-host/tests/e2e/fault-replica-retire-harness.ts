@@ -165,6 +165,21 @@ export const sha = (b: Buffer | string) => createHash("sha256").update(b).digest
 
 export const TOOLS = ["sh", "ps", "mv", "cat", "curl", "sleep", "echo", "printf", "env", "git", "ls", "find", "sort", "rm", "mkdir", "cp", "dirname", "basename", "sed", "tr", "head", "wc", "uname", "lsof"];
 
+/// What binOf's fake Claude Code was prompted with, under `FAKE_OUT` `out`, oldest first: each prompt's words as one
+/// text (a station notice comes as `<message via="station" …>`, sessions/chat.ts).
+export function promptsIn(out: string): string[] {
+  const words = (v: unknown): string[] => typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(words) : v !== null && typeof v === "object" ? Object.values(v).flatMap(words) : [];
+  const files = existsSync(out) ? readdirSync(out).filter((f) => /^prompt-.*-\d+\.json$/.test(f)) : [];
+  const n = (f: string) => Number(/-(\d+)\.json$/.exec(f)![1]);
+  return files.sort((x, y) => n(x) - n(y)).map((f) => { try { return words(JSON.parse(readFileSync(join(out, f), "utf8"))).join("\n"); } catch { return ""; } });
+}
+
+/// The last station notice an agent was told matching `re`, or null.
+export function toldAgent(out: string, re: RegExp): string | null {
+  const notices = promptsIn(out).flatMap((p) => [...p.matchAll(/<message via="station"[^>]*>\n([\s\S]*?)\n<\/message>/g)].map((m) => m[1]!));
+  return notices.filter((t) => re.test(t)).at(-1) ?? null;
+}
+
 /// A PATH of the tools a station runs, Node not among them, with a fake Claude Code whose every prompt posts
 /// `<prefix>-<n>` and all_done to the thread it was asked in (n counts a session's prompts across its processes and
 /// stations), keeping a transcript where Claude Code keeps one so the session can be taken up elsewhere.
@@ -502,7 +517,7 @@ export async function pair(names: [string, string], configs: [object, object], e
   };
   /// How each runtime process began, in order: its station, `new` or `resume`, its runtime session.
   const started = () => (existsSync(join(out, "started")) ? readFileSync(join(out, "started"), "utf8").trim().split("\n") : []);
-  return { a, b, stations: [first, second] as [Launched, Launched], start, store, started };
+  return { a, b, stations: [first, second] as [Launched, Launched], start, store, started, out };
 }
 
 /// The texts of the messages of a thread, as the station's admin API reads them.

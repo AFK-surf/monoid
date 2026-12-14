@@ -586,7 +586,8 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS sessions_put_away ON sessions (archived_at, key) WHERE archived_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
-    "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
+    "DROP INDEX IF EXISTS sessions_by_creator;" +
+    "DROP INDEX IF EXISTS jobs_ended;",
   )?;
   add_thread_sessions_joined_index(db)?
   add_effort_index(db)?
@@ -1061,8 +1062,13 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_other_active_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_queue_index(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_runs(db) { Ok(_) => (), Err(e) => return Err(e) }
-  match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_workload_ended(db) { Ok(_) => (), Err(e) => return Err(e) }
+  let wl_ready = match job_workload_ended_ready(db) { Ok(v) => v, Err(e) => return Err(e) }
+  if wl_ready {
+    match retire_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
+  } else {
+    match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
+  }
   match install_turn_workload_ended(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_ends(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_session_up_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }

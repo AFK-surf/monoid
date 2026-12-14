@@ -235,7 +235,7 @@ export class Requests {
   /// Told of each answer whose body was read whole (any status), its body's bytes as they came over the link, and the
   /// bytes its request sent (`first-round.ts`).
   onReplied: (station: StationAddr, path: string, status: number, bytes: number, sent: number) => void = () => {};
-  /// Told of the bytes a stream brought as they come (`first-round.ts`).
+  /// Told of the bytes a stream brought as they come (`first-round.ts`), and of none where it was unchanged (304).
   onStreamed: (station: StationAddr, path: string, bytes: number) => void = () => {};
   /// Told of a station's answer that the chat asked of went to another station (`409 {error, moved}`: station/src/api/
   /// routes/hub.ts `Moved`), before the request fails (`chat_moved`), so what fails of it is aimed there (views/moved.ts).
@@ -612,6 +612,8 @@ export class Requests {
       const tooOld = stationTooOld(reply.headers, path);
       if (tooOld !== null) return yield* Effect.fail(tooOld);
       if (reply.status === 304 && options?.ifNoneMatch) {
+        // (unchanged: nothing came, which is what it weighed: read-slots.ts)
+        this.onStreamed(station, path, 0);
         return { ...reply, came: { bytes: 0 } };
       }
       if (reply.status < 200 || reply.status >= 300) {

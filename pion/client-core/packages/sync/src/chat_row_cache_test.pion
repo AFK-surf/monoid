@@ -104,7 +104,10 @@ test "chatRow keeps four single stations and reuses every station of a longer li
     ts_must(store::upsert_station_doc(core.db, station(i), "overview", doc, confirmed=Some(1L)) is sql::SqlResult::Ok(_), "write distinct overviews")
   }
   let query = "SELECT part IS NOT NULL, part FROM station_part"
+  // (what `store::station_part_source` holds beneath is let go of before each read, so the reads counted are the
+  // ones this core's own rows and list miss)
   let check_row = fn(i : Int, reads : Int) -> Unit {
+    core.db.row_caches.remove("station_part_hot_val")
     let start = s.ran.length()
     let part = core.chat_row_part(station(i)).unwrap_or(base_codec::Json::Null)
     ts_must(j_int(part, "running", fallback=-1) == i + 1, "show the right station " + names[i])
@@ -120,6 +123,7 @@ test "chatRow keeps four single stations and reuses every station of a longer li
     cf_brief(station(3), names[3]), cf_brief(station(4), names[4]),
   ]
   for pass in 0..<2 {
+    core.db.row_caches.remove("station_part_hot_val")
     let start = s.ran.length()
     let shown = core.chat_station_parts(listed)
     ts_must(shown.length() == 5, "keep the whole list")

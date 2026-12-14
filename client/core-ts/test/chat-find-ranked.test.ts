@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import {
   CHAT_FIND_HIDDEN,
+  CHAT_FIND_KEPT_MOST,
   CHAT_FIND_LED,
   CHAT_FIND_PENDING,
   ChatFindState,
@@ -201,4 +202,38 @@ test("ranked reuses a promoted body match with common BMP station and chat keys"
   write(["甲", 30, "hit", 0, "上海"]);
   assert.equal(settle(), false);
   assert.deepEqual(check("reuse"), ["s/首页", "上海/甲", "上海/乙"]);
+});
+
+// Answers kept are let go of oldest first asked first: one made again keeps its place.
+test("ranked keeps CHAT_FIND_KEPT_MOST answers, letting the first asked go first", (t) => {
+  const word = (i: number) => `x${i}y`;
+  const seed: Change[] = [];
+  for (let i = 0; i <= CHAT_FIND_KEPT_MOST + 1; i++) seed.push(["c" + i, 100 + i, word(i)]);
+  const { sql, state, write, settle, read } = fixture(t, seed);
+  const all = sql.all.bind(sql);
+  let walks = 0;
+  sql.all = (stmt, params) => {
+    if (stmt.includes("FROM chat_find")) walks++;
+    return all(stmt, params);
+  };
+  const ask = (i: number) => {
+    walks = 0;
+    const hits = read(state, { words: [word(i)] });
+    assert.deepEqual(hits.map((h) => h.id), ["c" + i], word(i));
+    return walks === 0 ? "kept" : "walked";
+  };
+  for (let i = 0; i < CHAT_FIND_KEPT_MOST; i++) assert.equal(ask(i), "walked");
+  for (let i = 0; i < CHAT_FIND_KEPT_MOST; i++) assert.equal(ask(i), "kept");
+  // The first asked is made again (its row moved): kept again in its place, the oldest still.
+  write(["c0", 500, word(0)]);
+  assert.equal(settle(), false);
+  assert.equal(ask(0), "walked");
+  assert.equal(ask(1), "kept");
+  // One more lets go of the first asked, though it was the last made.
+  assert.equal(ask(CHAT_FIND_KEPT_MOST), "walked");
+  assert.equal(ask(1), "kept");
+  assert.equal(ask(0), "walked");
+  // And that one, kept anew, let go of the next oldest.
+  assert.equal(ask(2), "kept");
+  assert.equal(ask(1), "walked");
 });

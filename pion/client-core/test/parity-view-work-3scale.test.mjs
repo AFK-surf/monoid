@@ -521,7 +521,11 @@ test("chat list renders reuse the confirmed stations' parts and list markers", a
       const listed = () => pion.log.filter(x => x.sql === "SELECT 1 FROM list WHERE station = ? AND list = 'chats'");
       const expected = new Set(scale.wsView.stations.map(s => "ws/" + s.id));
       assert.equal(expected.size, n);
-      assert.deepEqual(new Set(parts().map(x => x.params[0])), expected);
+      // (a part attaching already read is held beneath, `store::station_part_source`: the first render reads each
+      // listed station's part at most once, and no other station's)
+      const firstParts = parts().map(x => x.params[0]);
+      assert.ok(firstParts.every(a => expected.has(a)), JSON.stringify(firstParts));
+      assert.equal(new Set(firstParts).size, firstParts.length);
       assert.deepEqual(new Set(listed().map(x => x.params[0])), expected);
       for (const process of ["cold", "running"]) {
         body.agents[0].process = process;

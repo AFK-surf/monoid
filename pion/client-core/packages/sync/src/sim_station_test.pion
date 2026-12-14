@@ -665,7 +665,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == store::sql_note_opened() {
     self.log_use.set(p_str(p, 0) + " " + p_str(p, 1) + " " + p_str(p, 2), p_int64(p, 3))
     changed = 1
-  } else if stmt == sql_entry_put() {
+  } else if stmt == sql_entry_put() || stmt == "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)" {
     let st = p_str(p, 0)
     let th = p_int(p, 1)
     let n = p_int(p, 2)
@@ -1267,7 +1267,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?" {
     self.lists.set(p_str(p, 0), true)
     changed = 1
-  } else if stmt == "INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)" {
+  } else if stmt == store::sql_log_put("letter") {
     self.letter_rows.set(p_str(p, 0) + " " + p_int(p, 1).to_string() + " " + p_int(p, 2).to_string(), p_str(p, 3))
     changed = 1
   } else if stmt == LEGACY_ATTACHMENT_LIST {
@@ -1367,7 +1367,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt == sql_thread_upsert() {
+  } else if sql_is_thread_put(stmt) {
     let key = p_str(p, 0) + ":" + p_int(p, 1).to_string()
     self.threads.set(key, p_str(p, 10))
     self.thread_listed.set(key, p_int(p, 2))
@@ -1386,6 +1386,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
   } else if stmt == "DELETE FROM thread_member WHERE station = ? AND thread = ?" {
     self.thread_members.remove(p_str(p, 0) + " " + p_int64(p, 1).to_string())
+  } else if stmt == "DELETE FROM thread_member WHERE station = ? AND session = ? AND thread = ?" {
+    let key = p_str(p, 0) + " " + p_int64(p, 2).to_string()
+    let session = p_str(p, 1)
+    let kept : Array[String] = []
+    for m in self.thread_members.get(key).unwrap_or([]) {
+      if m == session { changed = 1 } else { kept.push(m) }
+    }
+    self.thread_members.set(key, kept)
   } else if stmt == "INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, ?, ?)" {
     let key = p_str(p, 0) + " " + p_int64(p, 2).to_string()
     let members = self.thread_members.get(key).unwrap_or([])
@@ -1943,6 +1951,27 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
           Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(key_only), base_codec::json_str(j)]))
           None => ()
         }
+      }
+    }
+  } else if stmt == store::sql_pref_prefix() {
+    let ws_prefix = p_str(p, 0) + ":"
+    let lo = p_str(p, 1)
+    let hi = p_str(p, 2)
+    let matched : Array[String] = []
+    for i in 0..<self.pref_order.length() {
+      let fk = self.pref_order[i]
+      if fk.starts_with(ws_prefix) {
+        let key_only = fk.slice(ws_prefix.length(), fk.length())
+        if key_only >= lo && key_only < hi && self.prefs.contains(fk) {
+          matched.push(key_only)
+        }
+      }
+    }
+    matched.sort()
+    for key_only in matched {
+      match self.prefs.get(ws_prefix + key_only) {
+        Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(key_only), base_codec::json_str(j)]))
+        None => ()
       }
     }
   } else if stmt == store::sql_search_messages_station() || stmt == store::sql_search_messages_all() {
@@ -3027,6 +3056,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt.starts_with("INSERT INTO shared_meta") {
     self.shared_visibility.set(p_str(p, 0), (p_int(p, 4), p_int(p, 5)))
     self.shared_identity.set(p_str(p, 0), (p_str(p, 1), p_str(p, 2)))
+  } else if stmt == "SELECT me, selves, hidden_known, muted_known FROM shared_meta WHERE station = ?" {
+    match self.shared_identity.get(p_str(p, 0)) {
+      Some((me, selves)) => {
+        let (hidden, muted) = self.shared_visibility.get(p_str(p, 0)).unwrap_or((0, 0))
+        rows.push(base_codec::json_arr([base_codec::json_str(me), base_codec::json_str(selves), base_codec::json_int(hidden), base_codec::json_int(muted)]))
+      }
+      None => ()
+    }
   } else if stmt == "SELECT me, selves FROM shared_meta WHERE station = ?" {
     match self.shared_identity.get(p_str(p, 0)) {
       Some((me, selves)) => rows.push(base_codec::json_arr([base_codec::json_str(me), base_codec::json_str(selves)]))
@@ -3178,7 +3215,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
   } else if stmt.contains("FROM moved") {
     ()
-  } else if stmt == store::sql_chat_by_thread() || stmt == store::sql_search_chat_thread() {
+  } else if stmt == store::sql_chat_by_thread() || stmt == store::sql_search_chat_thread() || stmt == store::sql_chat_id_by_thread() {
     let st = p_str(p, 0)
     let th = p_int(p, 1)
     for i in 0..<self.chat_order.length() {
@@ -3188,6 +3225,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
             Some(t) => if t == th {
               if stmt == store::sql_search_chat_thread() {
                 rows.push(sim_search_chat_row(c))
+              } else if stmt == store::sql_chat_id_by_thread() {
+                rows.push(base_codec::json_arr([base_codec::json_str(c.id)]))
               } else {
                 rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_str(c.json)]))
               }
@@ -3952,7 +3991,13 @@ test "E2E 1: cold open writes nothing (3 stmts), then SimStation snapshot + SSE 
   "id: ev-12\nevent: read\ndata: {\"workspace\":\"ws-1\",\"thread\":7,\"n\":3}\n\n"
   station.push_sse(batch_sse)
   let (_s2, _w2, tx_count) = sim_db.counts_since(sql_before)
-  sim_station_must(tx_count == 1, "multi-event SSE batch must commit in 1 Burst transaction")
+  // (one write step: its own transaction, or one savepoint of the account's deferred batch the session list read on
+  // connecting left open)
+  let mut steps = tx_count
+  for i in sql_before..<sim_db.ran.length() {
+    if sim_db.ran[i].starts_with("SAVEPOINT ") { steps += 1 }
+  }
+  sim_station_must(steps == 1, "multi-event SSE batch must commit in 1 Burst transaction")
   sim_station_must(wakes[0] - wakes_before == 1, "FrameOutbox must coalesce entire SSE batch into 1 frame wake")
   let drained = core.drain_frame()
   sim_station_must(drained.length() == 3, "FrameOutbox drained 3 typed CoreEvents (2 EntryAdded + 1 ThreadReadChanged)")
@@ -5058,6 +5103,7 @@ test "E2E 12: ClientCore wired to packages/views projects chats, chat, workspace
 
   let _ = store::upsert_workspace(db, "ws-views", "{\"name\":\"Views WS\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@still.fail\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\"}]}", confirmed=Some(1000.to_int64()))
   let _ = store::upsert_station_doc(db, "ws-views/st1", "overview", "{\"id\":\"st1\",\"name\":\"Tokyo Studio\",\"online\":true,\"apiProviders\":[{\"secret\":\"strip-me\"}]}", confirmed=Some(1000.to_int64()))
+  let _ = store::put_thread_json(db, "st1", 7, "{\"id\":7,\"last\":0}")
   let _ = store::put_account_doc(db, "accounts", "[{\"id\":\"a1\",\"email\":\"alice@still.fail\",\"name\":\"Alice\",\"token\":\"secret-tok\"}]")
   let _ = store::put_account_doc(db, "active_account", "\"a1\"")
   let _ = store::put_account_doc(db, "vaults:ws-views", "{\"vaults\":[{\"id\":\"v1\",\"name\":\"Personal\",\"owner\":\"u-alice\",\"ownerName\":\"Alice\",\"mine\":true,\"members\":[],\"station\":\"ws-views/st1\",\"stationName\":\"Tokyo Studio\",\"items\":2,\"devices\":1,\"open\":true,\"keyed\":true,\"missing\":0,\"recoverable\":false}],\"requests\":[],\"refused\":[]}")

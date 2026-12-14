@@ -436,6 +436,46 @@ fn station_cold_custom(core : settings::Core, address : String, cost : Double) -
 }
 
 ///|
+/// A custom compaction threshold is entered in its own editor.
+fn station_compactions_count(raw : String) -> Option[Int] {
+  let s = raw.trim().to_string()
+  guard s != "" else { return Option::None }
+  match utf16::parse_int(s) {
+    Ok(n) if n >= 0 => Some(n)
+    _ => Option::None
+  }
+}
+
+///|
+fn station_compactions_custom(core : settings::Core, address : String, current : Int) -> Unit {
+  let field_ = ui::Field::new(text=if current > 0 { current.to_string() } else { "" })
+  let title = sf::t("web-pages.stations.context.afreshCompactionsField")
+  let count = fn() { station_compactions_count(field_.text()) }
+  open_dialog_nodes(sf::t("web-pages.stations.context.afreshCompactions"), fn(v, _) {
+    sf::field_node(v, fn() { title }, hint=fn() { sf::t("web-pages.stations.context.afreshCompactionsHint") }, fn(f) {
+      sf::input_node(f, field_, placeholder="0", label=title) |> ignore
+    }, loc="src/sfpages/station_page.pion@stillfail")
+  }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/station_page.pion@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.save") }, fn() {
+      match count() {
+        Some(n) => {
+          settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshAfterCompactions", codec::Json::Number(n.to_double(), Option::None))]))
+          shut()
+        }
+        Option::None => ()
+      }
+    }, tone=.Primary, busy=fn() { settings::is_doing(core, ["context.setAfresh"], [("station", address)]) }, disabled=fn() {
+      match count() {
+        Some(n) => n == current
+        Option::None => true
+      }
+    }, loc="src/sfpages/station_page.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
 /// A workspace's mark before its name.
 // moved to 00_init_order.pion: st_ws_mark
 

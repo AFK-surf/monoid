@@ -776,7 +776,7 @@ test "multi-select options card at 320w and 390w with 1.3x font scale: zero trun
   t_multi.run_for(ui::move_most_ms)
   let n_multi = collections::opt_unwrap(ui::view_tree()).alive()
   let delta = n_multi - n_single
-  halt::println("MULTI_VS_SINGLE_NODES single=\{n_single} multi=\{n_multi} delta=\{delta}")
+  ui::log("MULTI_VS_SINGLE_NODES single=\{n_single} multi=\{n_multi} delta=\{delta}")
   if delta > 8 { panic("multi-select node delta \{delta} exceeded 8 (single=\{n_single}, multi=\{n_multi})") }
   decision_reply_reset()
 }

@@ -219,6 +219,9 @@ struct Presented {
   serial : Int
   shows : Shows
   from : Anchor
+  // (what the focus goes back to as it closes, where it is a node: `from` but where a page stands it apart from what
+  // opened it, a rectangle or the window's middle, its opener still the node pressed)
+  opener : Anchor
   mut open : Bool
   line : ui::Field
   gone : () -> Unit
@@ -514,17 +517,23 @@ fn run_in_present_window(wid : Int, body : () -> Unit) -> Unit {
 }
 
 ///|
-fn present(shows : Shows, from : Anchor, line? : String, gone? : () -> Unit) -> Unit {
+fn present(shows : Shows, from : Anchor, line? : String, gone? : () -> Unit, opener? : Anchor) -> Unit {
   let line = match line { Some(v2) => v2, None => "" }
   let gone = match gone { Some(v2) => v2, None => fn() { } }
-  match resolve_present_window(from) {
-    Some(wid) => run_in_present_window(wid, fn() { present_in_window(shows, from, line, gone) })
+  let opener = match opener { Some(v2) => v2, None => from }
+  // (the window it is in: what opened it's where that is a node, though it stands apart from it)
+  let win_anchor = match from {
+    Anchor::Node(_) => from
+    _ => opener
+  }
+  match resolve_present_window(win_anchor) {
+    Some(wid) => run_in_present_window(wid, fn() { present_in_window(shows, from, line, gone, opener) })
     Option::None => ()
   }
 }
 
 ///|
-fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> Unit) -> Unit {
+fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> Unit, opener : Anchor) -> Unit {
 
   let held_flag = presented_held.v
   presented_held.v = false
@@ -659,6 +668,7 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     serial: presented_count.v,
     shows: shows,
     from: from,
+    opener: opener,
     open: true,
     line: ui::Field::new(text=line),
     gone: gone,
@@ -797,7 +807,7 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// `dock_first`: hint that an auto-height sheet on Small is expected to open docked full-width (`>= 75%` of viewport
 /// height), avoiding a Frame 0 floating-to-docked re-measure without enabling `grows` detent resizing; `rise()` still
 /// resolves the true floating-vs-docked state from measured layout height before the sheet rises into view.
-pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool) -> Unit {
+pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor) -> Unit {
   let w = match w { Some(v) => v, None => panel_w }
   let fits = match fits { Some(v) => v, None => false }
   let heads_itself = match heads_itself { Some(v) => v, None => false }
@@ -856,7 +866,7 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
     solid_sheet: solid_sheet,
     on_back: back,
     nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end },
-  }), from, gone=gone)
+  }), from, gone=gone, opener?=opener)
 }
 
 ///|
@@ -1606,7 +1616,7 @@ fn back_under(p : Presented) -> Bool {
     gone_all(q)
   }
   let before = presented_count.v
-  present(u.shows, u.from, gone=u.gone)
+  present(u.shows, u.from, gone=u.gone, opener=u.opener)
   match collections::arr_last(presented_now.v) {
     Some(q) if presented_count.v > before => {
       q.under = u.under

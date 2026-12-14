@@ -239,13 +239,6 @@ fn Finder::is_file_with(
   }
 }
 
-fn Finder::is_file(self : Finder, path : String) -> Bool {
-  match self.stat(path) {
-    Some("file") => true
-    _ => false
-  }
-}
-
 fn Finder::is_dir_with(
   self : Finder,
   path : String,
@@ -264,19 +257,12 @@ fn Finder::is_dir(self : Finder, path : String) -> Bool {
   }
 }
 
-fn Finder::storage(self : Finder, path : String) -> String {
-  match self.stat(path) {
-    Some(_) => path
-    None => path + ".zst"
-  }
-}
-
 fn Finder::kept(self : Finder, path : String) -> Bool {
-  self.is_file(self.storage(path))
+  self.kept_direct_with(path, fn(op, args) { self.client.shell_sync_json(op, args) })
 }
 
-/// Semantically identical to `kept(path)` (a non-file at `path` shadows `path + ".zst"`),
-/// using 1 `stat` instead of 2 when `path` exists.
+/// Whether the transcript at `path` is kept, as a file there or, with nothing there, as `path + ".zst"` (a non-file at
+/// `path` shadows `path + ".zst"`): one `stat` when `path` exists.
 fn Finder::kept_direct_with(
   self : Finder,
   path : String,
@@ -442,25 +428,46 @@ fn Finder::placed_in(
   id : String,
   places : Array[String],
 ) -> Option[String] {
+  self.placed_in_with(runtime, dir, id, places, fn(op, args) { self.client.shell_sync_json(op, args) })
+}
+
+/// A place itself first, then where it really is: its real path is asked only when the place itself holds nothing.
+fn Finder::placed_in_with(
+  self : Finder,
+  runtime : String,
+  dir : String,
+  id : String,
+  places : Array[String],
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Option[String] {
   if runtime != "claude" {
     return None
   }
+  let kept_in = fn(at : String) -> Option[String] {
+    match claude_project(at) {
+      Some(project) => {
+        let path = self.join([dir, project, id + ".jsonl"])
+        if self.kept_direct_with(path, sync_fn) { Some(path) } else { None }
+      }
+      None => None
+    }
+  }
   for i in 0..<places.length() {
     let place = places[i]
-    let ways : Array[String] = match self.real(place) {
-      Some(at) => if at == place { [place] } else { [place, at] }
-      None => [place]
+    match kept_in(place) {
+      Some(path) => return Some(path)
+      None => ()
     }
-    for j in 0..<ways.length() {
-      match claude_project(ways[j]) {
-        Some(project) => {
-          let path = self.join([dir, project, id + ".jsonl"])
-          if self.kept(path) {
-            return Some(path)
+    match self.real_with(place, sync_fn) {
+      Some(at) => {
+        if at != place {
+          match kept_in(at) {
+            Some(path) => return Some(path)
+            None => ()
           }
         }
-        None => ()
       }
+      None => ()
     }
   }
   None

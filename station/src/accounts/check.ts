@@ -185,7 +185,7 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
     const key = String(access?.key ?? "").trim();
     optional(access?.login, "boolean", "a boolean");
     // A Kimi Code sign-in has none: its token is in its home (accounts/kimi.ts).
-    const signedIn = kind === "api-provider" && provider === "kimi-code" && access?.login === true;
+    const signedIn = kind === "api-provider" && (provider === "kimi-code" || provider === "kimi-code-global") && access?.login === true;
     if (needsKey(kind as any, provider) && key === "" && !signedIn) throw new Error(`profile ${p.id}: access ${kind} needs a key`);
     profileIds.push(p.id);
   }

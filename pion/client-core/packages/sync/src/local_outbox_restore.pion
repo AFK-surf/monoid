@@ -135,7 +135,7 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
   }
   if refused {
     self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::RestoreFailed)
-    msg.state = "failed"
+    self.set_message_state(msg, "failed")
     msg.unreached = false
     msg.error = Some(reason)
     msg.raw_json = j_set_field(msg.raw_json, "restoreFailed", base_codec::json_bool(true))

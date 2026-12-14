@@ -109,10 +109,7 @@ fn doc_logs_enabled(doc : base_codec::Json) -> Bool {
 
 fn config_logs_enabled(data : String) -> Bool {
   match host_native::config_snapshot(data) {
-    Ok(b) => match base_codec::json_parse(b.raw) {
-      Ok(doc) => doc_logs_enabled(doc)
-      Err(_) => true
-    }
+    Ok(b) => b.telemetry_logs_enabled
     Err(_) => true
   }
 }

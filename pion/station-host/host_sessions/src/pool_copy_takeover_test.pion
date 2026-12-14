@@ -35,7 +35,7 @@ test "Node pool copies remain visible and unavailable after Pion takes over" {
   let pool_view = view(pool)
   let share = prop(pool_view,"share")
   debug_assert(field(share,"origin") == "pool" && field(share,"hostWorkspace") == "pool-ws" && field(share,"poolName") == "Pool", "pool source survives the handover")
-  debug_assert(prop(share,"reachable") is Bool(false) && prop(share,"pausable") is Bool(true), "unsupported on Pion, with the local pause control")
+  debug_assert(prop(share,"reachable") is Bool(true) && prop(share,"pausable") is Bool(true), "pool copy is reachable on Pion, with the local pause control")
   debug_assert(prop(share,"poolSettings") is Null && prop(pool_view,"claudeArtifacts") is Bool(false), "effective Artifacts is off without offering pool settings")
   debug_assert(copy_serves(pool,ws,home) && !copy_serves(pool,None,home), "stay visible only in the workspace the copy names")
   let ordinary_view = view(ordinary)
@@ -45,12 +45,16 @@ test "Node pool copies remain visible and unavailable after Pion takes over" {
   let pool_profile = match parse_profile_config(cfg,dir,"pool-s1","claude") { Ok(p) => p; Err(e) => panic(e) }
   let ordinary_profile = match parse_profile_config(cfg,dir,"s2","claude") { Ok(p) => p; Err(e) => panic(e) }
   debug_assert(!pool_profile.claude_artifacts && ordinary_profile.claude_artifacts, "effective launch profiles agree with the overview")
-  debug_assert(!profile_allowed_in(pool,pool_profile,ws,home) && !profile_allowed_in(pool,pool_profile,None,None), "cannot launch a pool copy, even without workspace context")
+  debug_assert(profile_allowed_in(pool,pool_profile,ws,home) && !profile_allowed_in(pool,pool_profile,None,home), "pool copy follows share.workspaces restrictions")
   debug_assert(profile_allowed_in(ordinary,ordinary_profile,ws,home) && !profile_allowed_in(ordinary,ordinary_profile,None,home), "ordinary copies keep their workspace restrictions")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init schema")
   let owner = wt_test_owner(dir)
-  debug_assert(select_profile_with_config(None,db,owner,cfg,home,1000L,"claude",None,ws,["pool-s1"],[],false).is_err(), "the pool copy cannot be picked")
+  match select_profile_with_config(None,db,owner,cfg,home,1000L,"claude",None,ws,["pool-s1"],[],false) {
+    Ok(p) => debug_assert(p.id == "pool-s1", "picked the pool copy in its authorized workspace")
+    Err(e) => panic(e)
+  }
+  debug_assert(select_profile_with_config(None,db,owner,cfg,home,1000L,"claude",None,home,["pool-s1"],[],false).is_err(), "the pool copy cannot be picked outside share.workspaces")
   match select_profile_with_config(None,db,owner,cfg,home,1000L,"claude",None,ws,["s2"],[],false) {
     Ok(p) => debug_assert(p.id == "s2", "picked the ordinary borrowed copy")
     Err(e) => panic(e)

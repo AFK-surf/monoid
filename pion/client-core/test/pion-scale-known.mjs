@@ -42,7 +42,6 @@ export const KNOWN_RUN = {
   "profilesOverview | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
-  "search | stations | 73f69479692acd80 | calls": 27,
   "search | stations | bbab11d12e271074 | calls": 27,
   "search | stations | c98d03fcc610badc | calls": 24,
   "settings | stations | 42302604cbbbd0eb | steps": 481,
@@ -91,20 +90,15 @@ export const KNOWN_TEN = {
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
   "modelCache/h6 | stations | * | perOutSteps": 32133,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
-  "otherPresets | stations | 12e98cc9dd610dfc | new": 16,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
-  "otherPresets | stations | 9d10c05ed93a7a74 | new": 16,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
   "profilesOverview | stations | * | perOutSteps": 32133,
   "profilesOverview | stations | 52d7e567bb4eb7e2 | stepsPerG": 32133,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 43,
-  "search | stations | 73f69479692acd80 | calls": 55,
   "search | stations | bbab11d12e271074 | calls": 55,
   "search | stations | c98d03fcc610badc | calls": 80,
-  "settings | stations | 386796e4d2692cf3 | steps": 341,
-  "settings | stations | 386796e4d2692cf3 | stepsMax": 341,
   "settings | stations | 42302604cbbbd0eb | steps": 1531,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 1531,
   "stationMove chats most | stations | * | perOutCalls": 49,
@@ -139,8 +133,6 @@ export const WHY = {
     "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, usage (its statements' steps grow with the stations named), usageWorkload and its 30d and station kinds (steps 24 → 240), profile, stationMove chats most, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
   "0ef1b4a4a0feb376":
     "Run once a station or a row more as the data grows (station). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "12e98cc9dd610dfc":
-    "A station's software part (station_part.software). otherPresets at fifty stations reads one station's software again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
   "13fc0b7b76050789":
     "Each named station's usage rollup (usage_rollup, address IN json_each): a run's steps grow with the workspace's stations (26 → 98 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "183936e5fd467a1b":
@@ -151,8 +143,6 @@ export const WHY = {
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Ten times (fleet, stations): the most steps of one station's run (204 → 416), under SLACK and STEP_FREE at three times. Mender: the database performance line.",
   "3cf891224572cdc2":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "386796e4d2692cf3":
-    "The workspace's preferences read whole (workspace_pref by workspace): they grow with its stations (a run 125 → 341 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
@@ -161,12 +151,8 @@ export const WHY = {
     "Its steps a run grow with the data (json_each, station). Ten times (modelCache/h6, stations): its steps a run (3351 → 32133) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "67fabeb8c86340ff":
     "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
-  "73f69479692acd80":
-    "Run once a station or a row more as the data grows (station_part). Mender: the database performance line, ordering it by what core.held shows in use.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "9d10c05ed93a7a74":
-    "A station's row part (station_part.row). otherPresets at fifty stations reads one station's row again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
   "a011e9354ec6a5d1":
     "Per-station overview and kept profile row scan for fleet (`kept_stations_for_profiles`), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "bbab11d12e271074":

@@ -648,31 +648,19 @@ fn restore_held_chat(out : Array[(ChatDay, Array[ChatItem])], day : ChatDay, ite
 ///|
 /// Count only visible rows before the local row in its new group. A deferred row takes no slot.
 /// The other rows keep their relative order, even if a remote update changed their ranks.
-fn place_here(out : Array[(ChatDay, Array[ChatItem])], days : Array[ChatDay], di : Int, i : Int, item : ChatItem) -> Unit {
+fn place_here(out : Array[(ChatDay, Array[ChatItem])], days : Array[ChatDay], di : Int, i : Int, item : ChatItem, rank : collections::OrderedMap[String, Int], out_at : collections::OrderedMap[String, Int]) -> Unit {
   let d = days[di]
-  let mut into = -1
-  for k, o in out {
-    if o.0.key == d.key {
-      into = k
-      break
-    }
-  }
+  let mut into = collections::ordered_map_get_mapkey(out_at, d.key).unwrap_or(-1)
   if into < 0 {
     let mut at = out.length()
     for k, o in out {
-      let mut later = false
-      for j, x in days {
-        if x.key == o.0.key {
-          later = j > di
-          break
-        }
-      }
-      if later {
+      if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) > di {
         at = k
         break
       }
     }
     collections::arr_insert(out, at, (d, []))
+    held_groups_at(out, out_at)
     into = at
   }
   let items = out[into].1
@@ -685,6 +673,26 @@ fn place_here(out : Array[(ChatDay, Array[ChatItem])], days : Array[ChatDay], di
     if collections::ordered_map_contains_mapkey(visible, row_name(d.items[j])) { slot += 1 }
   }
   collections::arr_insert(items, slot, item)
+}
+
+///|
+/// Each day's key and its first place among `days`: where a group goes is found by it, never by a walk of the days.
+fn held_day_rank(days : Array[ChatDay]) -> collections::OrderedMap[String, Int] {
+  let rank : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for j, d in days {
+    if !collections::ordered_map_contains_mapkey(rank, d.key) { rank.set(d.key, j) }
+  }
+  rank
+}
+
+///|
+/// `out_at` made again the first place of each group's key in `out`, as a group came into it: rows are put in their
+/// group by it, never by a walk of the groups (a group comes far less often than a row).
+fn held_groups_at(out : Array[(ChatDay, Array[ChatItem])], out_at : collections::OrderedMap[String, Int]) -> Unit {
+  out_at.clear()
+  for k, o in out {
+    if !collections::ordered_map_contains_mapkey(out_at, o.0.key) { out_at.set(o.0.key, k) }
+  }
 }
 
 ///|
@@ -782,17 +790,26 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
         }
       }
     }
-    // An empty group cannot block a page at the end of the last surviving group.
-    if !hover || !items.is_empty() {
+    // An empty group cannot block a page at the end of the last surviving group,
+    // while a valid 0-item project group still present in `meta` stays visible.
+    let survive_empty = d.group_kind != "" && match collections::ordered_map_get_mapkey(meta, d.key) {
+      Some(m) => m.chat_count > 0
+      Option::None => false
+    }
+    if !hover || !items.is_empty() || survive_empty {
       out.push((collections::ordered_map_get_mapkey(meta, d.key).unwrap_or(d), items))
     }
   }
+  let rank = held_day_rank(days)
+  let out_at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  held_groups_at(out, out_at)
   if hover && undo is Some((name, anchor, at)) &&
   !collections::ordered_map_contains_mapkey(held, name) &&
   collections::ordered_map_get_mapkey(fresh, name) is Some(item) {
     for d in days {
       if collections::arr_any(d.items, fn(row) { row_name(row) == name }) {
         restore_held_chat(out, d, item, anchor, at)
+        held_groups_at(out, out_at)
         held.set(name, true)
         break
       }
@@ -814,13 +831,41 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
         if d.group_kind != "" {
           row_day.set(rk, lbl)
         }
-        place_here(out, days, di, i, item)
+        place_here(out, days, di, i, item, rank, out_at)
         held.set(rk, true)
       }
     }
   }
   let mut left = held.length()
   for di, d in days {
+    if d.items.is_empty() {
+      if d.group_kind != "" && d.chat_count > 0 && !collections::ordered_map_contains_mapkey(out_at, d.key) {
+        if !hover {
+          let mut at = out.length()
+          for k, o in out {
+            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) > di {
+              at = k
+              break
+            }
+          }
+          collections::arr_insert(out, at, (d, []))
+          held_groups_at(out, out_at)
+        } else if left == 0 {
+          let mut all_before = true
+          for o in out {
+            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) >= di {
+              all_before = false
+              break
+            }
+          }
+          if all_before {
+            out.push((d, []))
+            out_at.set(d.key, out.length() - 1)
+          }
+        }
+      }
+      continue
+    }
     for i, item in d.items {
       if collections::ordered_map_contains_mapkey(held, row_name(item)) {
         left -= 1
@@ -829,39 +874,24 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
       if hover && left > 0 {
         continue
       }
-      let mut found_into : Option[Int] = Option::None
-      for k, o in out {
-        if o.0.key == d.key {
-          found_into = Some(k)
-          break
-        }
-      }
-      let into = match found_into {
+      let into = match collections::ordered_map_get_mapkey(out_at, d.key) {
         Some(k) => k
         Option::None if hover => {
           out.push((d, []))
+          out_at.set(d.key, out.length() - 1)
           out.length() - 1
         }
         Option::None => {
           // before the first day shown that comes after it now
           let mut at = out.length()
           for k, o in out {
-            let mut later : Option[Int] = Option::None
-            for j, x in days {
-              if x.key == o.0.key {
-                later = Some(j)
-                break
-              }
-            }
-            match later {
-              Some(j) if j > di => {
-                at = k
-                break
-              }
-              _ => ()
+            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) > di {
+              at = k
+              break
             }
           }
           collections::arr_insert(out, at, (d, []))
+          held_groups_at(out, out_at)
           at
         }
       }
@@ -874,22 +904,26 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
       }
     }
   }
-  let result = collections::arr_map(collections::arr_filter(out, fn(o) { o.1.length() > 0 }), fn(o : (ChatDay, Array[ChatItem])) {
-    let head : ChatDay = o.0
-    if head.group_kind == "" || row_day.is_empty() {
-      ChatDay::{ ..head, items: o.1 }
-    } else {
-      let breaks : Array[(Int, String)] = []
-      let mut last_lbl = ""
-      for i, item in o.1 {
-        let lbl = collections::ordered_map_get_mapkey(row_day, row_name(item)).unwrap_or("")
-        if lbl != "" && lbl != last_lbl {
-          breaks.push((i, lbl))
-          last_lbl = lbl
+  let result = collections::arr_map(
+    collections::arr_filter(out, fn(o) {
+      o.1.length() > 0 || (o.0.group_kind != "" && o.0.chat_count > 0 && collections::ordered_map_contains_mapkey(meta, o.0.key))
+    }),
+    fn(o : (ChatDay, Array[ChatItem])) {
+      let head : ChatDay = o.0
+      if head.group_kind == "" || row_day.is_empty() {
+        ChatDay::{ ..head, items: o.1 }
+      } else {
+        let breaks : Array[(Int, String)] = []
+        let mut last_lbl = ""
+        for i, item in o.1 {
+          let lbl = collections::ordered_map_get_mapkey(row_day, row_name(item)).unwrap_or("")
+          if lbl != "" && lbl != last_lbl {
+            breaks.push((i, lbl))
+            last_lbl = lbl
+          }
         }
+        ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
       }
-      ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
-    }
   })
   shown_days.set(key, result)
   held_from.set(key, days)

@@ -13,6 +13,8 @@
 // - The worker sleeps only when nothing is due: no queued message, no pending `mb_core_wake`, and no
 //   timer deadline reached. It is woken by `mb_core_send`, `mb_core_wake`, its timer deadline, or
 //   `mb_core_stop`, and never polls.
+// - Each time it is about to sleep after work it gives memory back (`mb_core_register_trim`), never between two
+//   queued messages.
 
 #ifdef _MSC_VER
 #include "win_pthread.h" // pion/base/packages/shell/native: no <pthread.h> or clock_gettime in the MSVC runtime
@@ -106,6 +108,23 @@ void mb_core_register_driver(const mb_core_driver_t *driver);
 typedef int64_t (*mb_core_driver_wake_fn)(void *user_ctx);
 
 void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx);
+
+// ── Memory trim slot ──
+//
+// The core's worker thread keeps freed memory in caches of its own (the Pion runtime's per-thread slab lists), which
+// only that thread gives back: a trim the UI thread makes reaches it only as it trims itself. So each time the worker
+// is about to sleep after work (an `on_send` or `on_wake` since it last slept), with the queue empty and no wake
+// pending, it calls one of these with the internal mutex unlocked, then looks at the queue again before sleeping:
+// - `on_trim_all` (`pion_rt_trim`: every cache, the process's included) when there was work since the last one and
+//   `mb_core_set_trim_interval_ms` (30 s by default) has passed since it last ran; with work left untrimmed, the
+//   worker wakes for it once that interval is up;
+// - else `on_trim_thread` (`pion_rt_trim_thread`: this thread's caches, one atomic read when nothing asked for a trim).
+// Either may be NULL; `mb_core_register_trim(NULL, NULL)` stops them. Neither runs between queued messages, so a burst
+// costs nothing more. They take no context: a function replaced while it runs only returns.
+typedef void (*mb_core_trim_fn)(void);
+
+void mb_core_register_trim(mb_core_trim_fn on_trim_thread, mb_core_trim_fn on_trim_all);
+void mb_core_set_trim_interval_ms(int64_t interval_ms);
 void mb_core_register_screen_ack_wait(
     mb_core_driver_screen_ack_wait_fn on_screen_ack_wait,
     void *user_ctx);
@@ -178,6 +197,12 @@ static int g_in_flight_wake = 0;
 static volatile int64_t g_queued = 0;
 // How long the message `on_send` runs now waited in the queue (ms), set by the worker before each `on_send`.
 static int64_t g_taken_wait_ms = 0;
+
+static mb_core_trim_fn g_trim_thread_fn = NULL;
+static mb_core_trim_fn g_trim_all_fn = NULL;
+// Least time between two `on_trim_all` calls.
+#define CORE_TRIM_ALL_INTERVAL_MS ((int64_t)30000)
+static int64_t g_trim_interval_ns = CORE_TRIM_ALL_INTERVAL_MS * 1000000LL;
 
 static void init_cond_once(void) {
     pthread_condattr_t attr;
@@ -317,6 +342,35 @@ void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx) {
     pthread_mutex_unlock(&g_lock);
 }
 
+void mb_core_register_trim(mb_core_trim_fn on_trim_thread, mb_core_trim_fn on_trim_all) {
+    ensure_cond_init();
+    pthread_mutex_lock(&g_lock);
+    g_trim_thread_fn = on_trim_thread;
+    g_trim_all_fn = on_trim_all;
+    // a sleeping worker works out again what it waits for
+    if (g_started && !g_stopping) {
+        pthread_cond_signal(&g_cond);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void mb_core_set_trim_interval_ms(int64_t interval_ms) {
+    if (interval_ms < 0) {
+        interval_ms = 0;
+    }
+    if (interval_ms > CORE_WAKE_DELAY_MOST_MS) {
+        interval_ms = CORE_WAKE_DELAY_MOST_MS;
+    }
+    ensure_cond_init();
+    pthread_mutex_lock(&g_lock);
+    g_trim_interval_ns = interval_ms * 1000000LL;
+    // a sleeping worker works out again when its whole trim is due
+    if (g_started && !g_stopping) {
+        pthread_cond_signal(&g_cond);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
 void mb_core_wake(void) {
     ensure_cond_init();
     pthread_mutex_lock(&g_lock);
@@ -407,6 +461,11 @@ static void *core_worker_main(void *arg) {
     g_wake_pending = 1;
     // Messages handled since the last `on_wake`.
     int sent_since_wake = 0;
+    // Work (`on_start`, `on_send`, `on_wake`) since the last `on_trim_all`, and since the worker last trimmed before
+    // sleeping.
+    int did_work_since_trim = 1;
+    int idle_trimmed = 0;
+    int64_t last_full_trim_ns = 0;
     for (;;) {
         if (g_stopping) {
             break;
@@ -444,6 +503,8 @@ static void *core_worker_main(void *arg) {
             // (what the message waited is its own: anything run after it, a wake or a routed delivery, says none)
             g_taken_wait_ms = 0;
             pthread_mutex_lock(&g_lock);
+            did_work_since_trim = 1;
+            idle_trimmed = 0;
             // `on_send` may have scheduled timers: ask `on_wake` for the new deadline once the queue
             // is drained (the queue is checked first, so a burst coalesces into one call).
             if (g_wake_fn != NULL) {
@@ -466,6 +527,8 @@ static void *core_worker_main(void *arg) {
             pthread_mutex_unlock(&g_lock);
             int64_t delay_ms = wake_fn(wake_ctx);
             pthread_mutex_lock(&g_lock);
+            did_work_since_trim = 1;
+            idle_trimmed = 0;
             g_in_flight_wake = 0;
             pthread_cond_broadcast(&g_wake_done);
             // A slot replaced or cleared meanwhile must not get the old callback's deadline.
@@ -474,7 +537,38 @@ static void *core_worker_main(void *arg) {
             }
             continue;
         }
-        if (g_has_deadline) {
+        // Nothing to do: give memory back before sleeping (see `mb_core_register_trim`), then look again, so a
+        // message or wake that came meanwhile is taken before any sleep.
+        mb_core_trim_fn trim_all = g_trim_all_fn;
+        mb_core_trim_fn trim_thread = g_trim_thread_fn;
+        int full_waits = did_work_since_trim && trim_all != NULL;
+        int64_t full_at = last_full_trim_ns + g_trim_interval_ns;
+        if (full_waits || (!idle_trimmed && trim_thread != NULL)) {
+            if (now == 0) {
+                now = mono_now_ns();
+            }
+            int full_due = full_waits && (last_full_trim_ns == 0 || now >= full_at);
+            if (full_due || !idle_trimmed) {
+                mb_core_trim_fn trim = full_due ? trim_all : trim_thread;
+                if (full_due) {
+                    did_work_since_trim = 0;
+                }
+                idle_trimmed = 1;
+                if (trim != NULL) {
+                    pthread_mutex_unlock(&g_lock);
+                    trim();
+                    pthread_mutex_lock(&g_lock);
+                    if (full_due) {
+                        last_full_trim_ns = mono_now_ns();
+                    }
+                }
+                continue;
+            }
+        }
+        if (full_waits && (!g_has_deadline || full_at < g_deadline_ns)) {
+            // Work left untrimmed: wake for `on_trim_all` once its interval is up (`now` read just above).
+            timed_wait_locked(full_at, now);
+        } else if (g_has_deadline) {
             timed_wait_locked(g_deadline_ns, now);
         } else {
             pthread_cond_wait(&g_cond, &g_lock);
