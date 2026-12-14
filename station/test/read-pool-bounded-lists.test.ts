@@ -2,8 +2,9 @@
 // (`chats`/`sessions`/`threads`) and `policyChecks` stay `bulk` so they cannot starve `interactive` reads;
 // default 3-slot `Readers` strictly reserves the 3rd slot for `interactive` reads even when slow `bulk`
 // (`recentConnectPeople`) and slow `bounded` (`threads`) occupy the first two slots; `background: true` stays `bulk`;
-// concurrent `threads` reads coalesce strictly per real `Viewer` scope; and `waitWarm` waits for `moved.slots[0]`
-// ready or fails open.
+// concurrent `threads` reads coalesce strictly per real `Viewer` scope; `waitWarm` waits for all kept `moved`
+// warm slots (`Math.min(2, size)`) or fails open; and `IDLE_MS` keeps 2 warm `moved` slots while reclaiming slot 3
+// (and `trimIdle()` still reclaims all idle slots).
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -292,73 +293,204 @@ test("default Readers(dir) without STILLFAIL_READERS reserves 3rd slot strictly 
   assert.ok(queuedChangedThreadsStart.at >= 5000, `queued bulk changed(threads) must not steal 3rd interactive slot (started at ${queuedChangedThreadsStart.at}ms)`);
 });
 
-test("waitWarm resolves on slots[0] ready and cleans up timer, and fails open on timeout or exit", async (t) => {
+test("waitWarm resolves when kept moved slots (Math.min(2, size)) are ready (out-of-order) and fails open on timeout, exit, or trimIdle", async (t) => {
+  const prev = process.env.STILLFAIL_READERS;
+  delete process.env.STILLFAIL_READERS;
   const dir = mkdtempSync(join(tmpdir(), "read-pool-wait-warm-"));
   const stub = writeIdleStub(dir);
   const readers = new Readers(dir);
   readers.mbReader = stub;
-  const readersExit = new Readers(dir);
-  readersExit.mbReader = stub;
-  let exitWorker: MbReader | null = null;
+  const readersOne = new Readers(dir, 1);
+  readersOne.mbReader = stub;
+  const readersExit0 = new Readers(dir);
+  readersExit0.mbReader = stub;
+  const readersExit1 = new Readers(dir);
+  readersExit1.mbReader = stub;
+  const readersTrim = new Readers(dir);
+  readersTrim.mbReader = stub;
+  const extraWorkers: MbReader[] = [];
   t.after(async () => {
+    if (prev === undefined) delete process.env.STILLFAIL_READERS;
+    else process.env.STILLFAIL_READERS = prev;
     readers.close();
-    readersExit.close();
-    if (exitWorker !== null) await exitWorker.terminate();
+    readersOne.close();
+    readersExit0.close();
+    readersExit1.close();
+    readersTrim.close();
+    for (const w of extraWorkers) await w.terminate();
     rmSync(dir, { recursive: true, force: true });
   });
 
   let now = 0;
-  const timers: { at: number; fn: () => void; cancelled: boolean }[] = [];
+  const timers: { ms: number; at: number; fn: () => void; cancelled: boolean }[] = [];
   t.mock.method(wall, "now", () => now);
   t.mock.method(wall, "after", (ms: number, fn: () => void) => {
-    const entry = { at: now + ms, fn, cancelled: false };
+    const entry = { ms, at: now + ms, fn, cancelled: false };
     timers.push(entry);
     return () => { entry.cancelled = true; };
   });
+  const activeDeadlines = () => timers.filter((tm) => !tm.cancelled && tm.ms === 2000).length;
 
-  // Case 1: timeout fail-open when ready never arrives.
+  const movedSlotsOf = (r: Readers) => (r as unknown as { moved: { slots: { worker: MbReader; ready?: boolean }[] } }).moved.slots;
+
+  // Case 1: default size = 3 warms 2 moved slots; timeout fails open when ready never arrives.
   readers.warm();
+  const movedSlots = movedSlotsOf(readers);
+  assert.equal(movedSlots.length, 2, "default size=3 warm() starts 2 moved slots");
   let timedOut = false;
   const pTimeout = readers.waitWarm(2000).then(() => { timedOut = true; });
   await Promise.resolve();
-  assert.equal(timedOut, false, "waitWarm waits while slots[0] is not ready");
-  assert.equal(timers.filter((tm) => !tm.cancelled).length, 1, "one deadline timer armed");
+  assert.equal(timedOut, false, "waitWarm waits while warm slots are not ready");
+  assert.equal(activeDeadlines(), 1, "one deadline timer armed");
   now = 2000;
   timers[0]!.fn();
   await pTimeout;
   assert.equal(timedOut, true, "waitWarm resolves fail-open on timeout");
-  assert.equal(timers.filter((tm) => !tm.cancelled).length, 0, "deadline timer cleaned up on timeout");
+  assert.equal(activeDeadlines(), 0, "deadline timer cleaned up on timeout");
 
-  // Case 2: resolves immediately when slots[0] emits ready and cancels deadline timer.
+  // Case 2: out-of-order ready — slots[1] ready alone keeps waiting; slots[0] ready resolves and cancels timer.
   let becameReady = false;
   const pReady = readers.waitWarm(2000).then(() => { becameReady = true; });
   await Promise.resolve();
-  assert.equal(becameReady, false, "waitWarm waits before ready message");
-  assert.equal(timers.filter((tm) => !tm.cancelled).length, 1, "one deadline timer armed");
-  const movedSlots = (readers as unknown as { moved: { slots: { worker: MbReader }[] } }).moved.slots;
-  assert.equal(movedSlots.length, 1, "warm started slots[0]");
+  assert.equal(becameReady, false, "waitWarm waits before ready messages");
+  assert.equal(activeDeadlines(), 1, "one deadline timer armed");
+  movedSlots[1]!.worker.emit("message", { ready: { loadedMs: 1, openedMs: 1, slowUs: 200_000 } });
+  await Promise.resolve();
+  assert.equal(becameReady, false, "waitWarm still waits when only slots[1] is ready");
+  assert.equal(activeDeadlines(), 1, "deadline timer still armed while slots[0] is not ready");
   movedSlots[0]!.worker.emit("message", { ready: { loadedMs: 1, openedMs: 1, slowUs: 200_000 } });
   await pReady;
-  assert.equal(becameReady, true, "waitWarm resolves immediately when slots[0] emits ready");
-  assert.equal(timers.filter((tm) => !tm.cancelled).length, 0, "deadline timer cancelled on ready (no leak)");
+  assert.equal(becameReady, true, "waitWarm resolves immediately once both warm slots are ready");
+  assert.equal(activeDeadlines(), 0, "deadline timer cancelled on ready (no leak)");
 
   // Case 3: already ready resolves immediately without arming any timer.
   const beforeTimers = timers.length;
   await readers.waitWarm(2000);
   assert.equal(timers.length, beforeTimers, "already-ready waitWarm arms no timer");
 
-  // Case 4: early worker exit resolves waitWarm fail-open immediately and cancels deadline timer.
-  readersExit.warm();
-  let exitedEarly = false;
-  const pExit = readersExit.waitWarm(2000).then(() => { exitedEarly = true; });
+  // Case 4: size = 1 warms only 1 moved slot and resolves as soon as slots[0] is ready.
+  readersOne.warm();
+  const oneSlots = movedSlotsOf(readersOne);
+  assert.equal(oneSlots.length, 1, "size=1 warm() starts only 1 moved slot");
+  let oneReady = false;
+  const pOne = readersOne.waitWarm(2000).then(() => { oneReady = true; });
   await Promise.resolve();
-  assert.equal(exitedEarly, false, "waitWarm waits before worker exit");
-  assert.equal(timers.filter((tm) => !tm.cancelled).length, 1, "one deadline timer armed before exit");
-  const exitSlots = (readersExit as unknown as { moved: { slots: { worker: MbReader }[] } }).moved.slots;
-  assert.equal(exitSlots.length, 1, "warm started slots[0] for exit case");
-  exitWorker = exitSlots[0]!.worker;
-  exitWorker.emit("exit", 1);
-  await pExit;
-  assert.equal(exitedEarly, true, "waitWarm resolves fail-open immediately when slots[0] exits");
-  assert.equal(timers.filter((tm) => !tm.cancelled).length, 0, "deadline timer cancelled on exit (no leak)");
+  assert.equal(oneReady, false, "size=1 waitWarm waits before slots[0] ready");
+  oneSlots[0]!.worker.emit("message", { ready: { loadedMs: 1, openedMs: 1, slowUs: 200_000 } });
+  await pOne;
+  assert.equal(oneReady, true, "size=1 waitWarm resolves when slots[0] is ready");
+  assert.equal(activeDeadlines(), 0, "size=1 deadline timer cancelled");
+
+  // Case 5: early exit of either warm slot (slots[0] or slots[1]) resolves waitWarm fail-open immediately.
+  for (const [label, target, exitIdx] of [["slots[0]", readersExit0, 0], ["slots[1]", readersExit1, 1]] as const) {
+    target.warm();
+    let exitedEarly = false;
+    const pExit = target.waitWarm(2000).then(() => { exitedEarly = true; });
+    await Promise.resolve();
+    assert.equal(exitedEarly, false, `${label}: waitWarm waits before exit`);
+    assert.equal(activeDeadlines(), 1, `${label}: one deadline timer armed`);
+    const slots = movedSlotsOf(target);
+    assert.equal(slots.length, 2, `${label}: warm started 2 slots`);
+    const w = slots[exitIdx]!.worker;
+    extraWorkers.push(w);
+    w.emit("exit", 1);
+    await pExit;
+    assert.equal(exitedEarly, true, `${label}: waitWarm resolves fail-open immediately on early exit`);
+    assert.equal(activeDeadlines(), 0, `${label}: deadline timer cancelled on exit`);
+  }
+
+  // Case 6: trimIdle() while waitWarm is pending settles waiters immediately and cancels deadline timer.
+  readersTrim.warm();
+  let trimmedEarly = false;
+  const pTrim = readersTrim.waitWarm(2000).then(() => { trimmedEarly = true; });
+  await Promise.resolve();
+  assert.equal(trimmedEarly, false, "waitWarm waits before trimIdle");
+  assert.equal(activeDeadlines(), 1, "one deadline timer armed before trimIdle");
+  assert.equal(readersTrim.trimIdle(), 2, "trimIdle reclaims both warm slots");
+  await pTrim;
+  assert.equal(trimmedEarly, true, "waitWarm resolves fail-open immediately on trimIdle");
+  assert.equal(activeDeadlines(), 0, "deadline timer cancelled on trimIdle");
+});
+
+test("IDLE_MS keeps 2 warm moved slots, reclaims slot 3, serves 2 concurrent steady reads with zero spawn, preserves 3-tier isolation, and trimIdle reclaims all", async (t) => {
+  const prev = process.env.STILLFAIL_READERS;
+  delete process.env.STILLFAIL_READERS;
+  t.after(() => {
+    if (prev === undefined) delete process.env.STILLFAIL_READERS;
+    else process.env.STILLFAIL_READERS = prev;
+  });
+
+  const { readers, starts, timers, drain } = movedHarness(
+    t,
+    undefined,
+    new Set(["summary", "recentConnectPeople", "threads"]),
+  );
+  const viewer = makeViewer();
+  const movedSlotsOf = () => (readers as unknown as { moved: { slots: { worker: MbReader; held: unknown }[] } }).moved.slots;
+
+  // Track MbReader.prototype.terminate calls without killing the real stub until test cleanup,
+  // while still simulating process exit so line.slots updates identically to production.
+  const terminated: MbReader[] = [];
+  const origTerminate = MbReader.prototype.terminate;
+  t.mock.method(MbReader.prototype, "terminate", function (this: MbReader) {
+    terminated.push(this);
+    const p = origTerminate.call(this);
+    this.emit("exit", 0);
+    return p;
+  });
+
+  // 1. Warm starts 2 moved slots; firing IDLE_MS (none armed yet or after reads) keeps both.
+  readers.warm();
+  assert.equal(movedSlotsOf().length, 2, "warm() starts 2 moved slots");
+  const [warm0, warm1] = movedSlotsOf();
+  assert.ok(warm0 && warm1);
+
+  // 2. Drive 3 concurrent reads (bulk + bounded + interactive) to lazily start slot 3, then drain all reads + IDLE_MS timers.
+  const rBulk = readers.read("recentConnectPeople", { viewer }, "en");
+  const rBounded = readers.read("threads", { viewer, session: null }, "en");
+  const rInteractive = readers.read("job", { id: "j-3tier" }, "en");
+  assert.equal(movedSlotsOf().length, 3, "3-tier concurrent reads lazily spawn slot 3 for interactive");
+  const slot2 = movedSlotsOf()[2]!;
+  drain();
+  await Promise.all([rBulk, rBounded, rInteractive]);
+
+  assert.equal(movedSlotsOf().length, 2, "IDLE_MS keeps warm slots[0] and slots[1] and reclaims slot 3");
+  assert.equal(movedSlotsOf()[0], warm0, "original warm slot 0 retained across IDLE_MS");
+  assert.equal(movedSlotsOf()[1], warm1, "original warm slot 1 retained across IDLE_MS");
+  assert.deepEqual(terminated, [slot2.worker], "only slot 3 was terminated by IDLE_MS");
+
+  // 3. Steady-state 2-way concurrency (reproduces production slow summary + turnNotices): zero new spawn(), 0ms wait.
+  starts.length = 0;
+  const steadySummary = readers.read("summary", { viewer }, "en");
+  const steadyNotices = readers.read("turnNotices", { viewer, session: "s1", turns: [1] }, "en");
+  assert.equal(movedSlotsOf().length, 2, "2 concurrent steady reads spawn zero new readers");
+  assert.equal(movedSlotsOf()[0], warm0, "warm slot 0 reused");
+  assert.equal(movedSlotsOf()[1], warm1, "warm slot 1 reused");
+  drain();
+  await Promise.all([steadySummary, steadyNotices]);
+  const summaryStart = starts.find((s) => s.ask.op === "summary")!;
+  const noticesStart = starts.find((s) => s.ask.op === "turnNotices")!;
+  assert.equal(noticesStart.at - summaryStart.at, 0, "turnNotices starts immediately on warm slot 1 with 0ms wait");
+
+  // 4. 3-tier isolation still works after steady state: bulk + bounded occupy warm0/warm1, interactive lazily takes slot 3, then IDLE_MS reclaims slot 3.
+  starts.length = 0;
+  terminated.length = 0;
+  const isoBulk = readers.read("recentConnectPeople", { viewer }, "en");
+  const isoBounded = readers.read("threads", { viewer, session: null }, "en");
+  const isoInteractive = readers.read("chatMarks", { viewer }, "en");
+  assert.equal(movedSlotsOf().length, 3, "interactive lazily spawns slot 3 when both warm slots are busy");
+  const isoSlot2 = movedSlotsOf()[2]!;
+  drain();
+  await Promise.all([isoBulk, isoBounded, isoInteractive]);
+  const isoBulkStart = starts.find((s) => s.ask.op === "recentConnectPeople")!;
+  const isoMarksStart = starts.find((s) => s.ask.op === "chatMarks")!;
+  assert.equal(isoMarksStart.at - isoBulkStart.at, 0, "interactive chatMarks starts immediately on slot 3");
+  assert.equal(movedSlotsOf().length, 2, "IDLE_MS reclaims slot 3 again while keeping both warm slots");
+  assert.deepEqual(terminated, [isoSlot2.worker], "only slot 3 terminated after 3-tier burst");
+  assert.equal(timers.filter((tm) => !tm.cancelled).length, 0, "no leaked idle timers after drain");
+
+  // 5. trimIdle() under memory pressure reclaims both idle warm slots.
+  const trimmedCount = readers.trimIdle();
+  assert.ok(trimmedCount >= 2, `trimIdle() must reclaim both idle warm slots (got ${trimmedCount})`);
+  assert.equal(movedSlotsOf().length, 0, "moved.slots is empty after trimIdle()");
 });
