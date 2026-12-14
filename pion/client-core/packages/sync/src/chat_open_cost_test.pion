@@ -499,3 +499,36 @@ test "inline preview in a chat read from SQLite: the first placed file alone, ne
   let published = present::held_preview_of([entry], "chat", "hidden")
   co_must(!base_codec::json_stringify(published).contains("inlinePreview"), "no preview text in a published picture")
 }
+
+// What a chat's first opening and its opening again (the page let go of, its Markdown kept) ask of SQLite at most:
+// counted statements, never timed, so a change that asks more of the database on the way to a chat's first view
+// fails here with what it asked (25 each now: a first opening 2 over for a statement a change may move between them;
+// an opening again none). Lower them as a change asks fewer.
+let CO_COLD_MAX : Int = 27
+let CO_WARM_MAX : Int = 25
+
+fn co_asked(s : sqlite_shell::SqliteShell, from : Int) -> String {
+  let lines : Array[String] = []
+  for i in from..<s.ran.length() { lines.push("  " + i.to_string() + ": " + s.ran[i]) }
+  lines.join("\n")
+}
+
+test "a chat's first opening and its opening again ask no more statements of SQLite than they do now" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-budget", 3)
+  let from = s.ran.length()
+  let v = co_chat(core, 7)
+  let cold = s.ran.length() - from
+  co_must(co_messages(v).length() == 30, "the page drawn: " + co_messages(v).length().to_string())
+  co_must(cold <= CO_COLD_MAX, "a first opening asked " + cold.to_string() + " statements, at most " + CO_COLD_MAX.to_string() + ":\n" + co_asked(s, from))
+  core.flush_all_md_stores()
+  let _ = core.db.flush_soon()
+  // (the page let go of, as its last subscription goes, and opened again)
+  core.chat_pages.clear()
+  let at = s.ran.length()
+  let again = co_chat(core, 7)
+  let warm = s.ran.length() - at
+  co_must(co_messages(again).length() == 30, "the page drawn again")
+  co_must(warm <= CO_WARM_MAX, "an opening again asked " + warm.to_string() + " statements, at most " + CO_WARM_MAX.to_string() + ":\n" + co_asked(s, at))
+}

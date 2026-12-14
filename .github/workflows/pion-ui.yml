@@ -328,6 +328,8 @@ jobs:
             sh pion/app/scripts/check-invar-pin.sh
             sh pion/app/scripts/check-toolchain.sh
             sh pion/app/scripts/check-toolchain.sh --self-test
+            # (what macOS's bash 3.2, its /bin/bash and /bin/sh, cannot parse in pion/app/scripts' shell scripts)
+            python3 pion/app/scripts/check-shell-syntax.py
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
             # (every network op's arguments as the Pion side and bridge.ts send them, against what client/shell reads)
@@ -557,7 +559,7 @@ jobs:
           PID_PY_PLAN=$!
           python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
           PID_PY_JAVA=$!
-          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
+          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
           RC_CHECK=0
           { "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" && "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; } || RC_CHECK=$?
@@ -3840,18 +3842,6 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
-      # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks: here,
-      # where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui)
-      - name: Build client-core web packages (wasm32)
-        run: |
-          set -euo pipefail
-          T0="$(date +%s)"
-          for p in sync views present vault passwords; do
-            "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
-          done
-          ls -lh "$RUNNER_TEMP"/client_core_*.wasm
-          echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - T0 ))s"
-
       # (the TypeScript core's packages, for the stateful parity: it runs that core itself)
       - uses: ./.github/actions/setup
         with:
@@ -3874,6 +3864,21 @@ jobs:
             echo "parity_cli: $(( $(date +%s) - T1 ))s"
             (
               set -euo pipefail
+              # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks:
+              # here, where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui.
+              # Beside the Node parity below, which needs no pionc, and waited for before the scale gate's own build)
+              (
+                set -euo pipefail
+                TW="$(date +%s)"
+                for p in sync views present vault passwords; do
+                  "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
+                done
+                ls -lh "$RUNNER_TEMP"/client_core_*.wasm
+                echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
+              ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
+              PID_WASM=$!
+              # (a parity that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
+              trap 'wait "$PID_WASM" 2>/dev/null || true' EXIT
               T2="$(date +%s)"
               node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
               echo "Stateful parity: $(( $(date +%s) - T2 ))s"
@@ -3888,6 +3893,12 @@ jobs:
                 pion/client-core/test/parity-real-size.test.mjs \
                 pion/client-core/test/parity-view-work-3scale.test.mjs
               echo "Real-size and 3-scale parity: $(( $(date +%s) - T5 ))s"
+              # (the scale gate's --profile=alloc build starts only once the wasm32 builds ended; a failed one still
+              # lets the gate run and say how it ended, and fails this lane after it)
+              RC_WASM=0
+              wait "$PID_WASM" || RC_WASM=$?
+              trap - EXIT
+              echo "client-core wasm32 ended: $RC_WASM"
               # The scale gate starts its own workers. Run it last, with the same parity_cli and the pinned
               # pionc for --profile=alloc. Only this gate uses a private TMPDIR here.
               scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -3898,6 +3909,7 @@ jobs:
               echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
               TIMEFORMAT="Account and station scale gate: %3R s"
               time node --test pion/client-core/test/pc-scale-gate.test.mjs
+              [ "$RC_WASM" -eq 0 ] || { echo "client-core wasm32 failed ($RC_WASM): wasm.log"; exit "$RC_WASM"; }
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_STATEFUL=$!
             (
@@ -3927,7 +3939,7 @@ jobs:
           echo "Live contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_BESIDE" || rc=1
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
+          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
           exit "$rc"
 
       - name: Warn if job exceeded 60s budget

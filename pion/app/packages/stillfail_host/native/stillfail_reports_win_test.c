@@ -1,7 +1,7 @@
 // Windows host preferences, crash records, watchdog, UTF-8 slices and Cloud Trace details.
 // Built and run on any OS, e.g.
 // `cc -Wall -Wextra -Werror -std=c11 pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c`
-// (CI: `pion-ui-check` on Linux, `pion-app-host-windows` with clang for x86_64-pc-windows-msvc).
+// (CI: `pion-ui-check` on Linux, `pion-app-host-windows-arm64` with clang for x86_64-pc-windows-msvc).
 
 #ifndef SF_REPORTS_PURE
 #define SF_REPORTS_PURE

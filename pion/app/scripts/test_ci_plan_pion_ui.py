@@ -353,6 +353,9 @@ class PlanPionUiTest(unittest.TestCase):
         for p in (
             "pion/app/scripts/prune_pion_git_cache.py",
             "pion/app/scripts/test_prune_pion_git_cache.py",
+            "pion/app/scripts/check-shell-syntax.py",
+            "pion/app/scripts/test_check_shell_syntax.py",
+            "pion/app/scripts/ci-upgrade-preflight.sh",
         ):
             self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS}, msg=p)
 

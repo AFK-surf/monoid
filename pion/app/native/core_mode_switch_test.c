@@ -7,7 +7,7 @@
  *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native \
  *     pion/app/native/core_mode_switch_test.c -lpthread -o /tmp/core_mode_switch_test && /tmp/core_mode_switch_test
  *
- * On Windows (`pion-ui.yml`'s `pion-app-host-windows`), the same over Windows' own lock, condition and thread:
+ * On Windows (`pion-ui.yml`'s `pion-app-host-windows-arm64`), the same over Windows' own lock, condition and thread:
  *   clang -std=c11 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
  *     pion/app/native/core_mode_switch_test.c -o core_mode_switch_test.exe && core_mode_switch_test.exe */
 #ifndef _WIN32
