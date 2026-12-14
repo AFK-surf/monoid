@@ -1390,11 +1390,46 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     assert.ok(start >= 0, `missing ${job} job`);
     const rest = mainPion.slice(start + job.length + 5);
     const body = rest.slice(0, /\n  [a-z0-9_-]+:\n/.exec(rest)?.index ?? rest.length);
-    const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\) & p_other=\$!/.exec(body);
+    const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\) & p_other=\$!/.exec(body);
     assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
-    assert.deepEqual(other[2]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
+    assert.deepEqual(other[3]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
+    // (the natives' subshell alone gets PION_TOKEN, and only where it may build the cli from Pion)
+    assert.equal(Boolean(other[2]), parts.includes("cli"), `${job}: PION_TOKEN goes to its natives only for a cli`);
+    // The step's tokens are taken into unexported variables before anything starts, and handed on by name alone.
+    const tokensAt = body.indexOf("\n          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}\n          unset GH_TOKEN PION_TOKEN\n");
+    assert.ok(tokensAt >= 0 && tokensAt < body.indexOf(" & p_shell=$!") && tokensAt < other.index, `${job}: unset GH_TOKEN PION_TOKEN before anything starts`);
+    const pnpmAt = body.search(/pnpm --dir /);
+    assert.ok(pnpmAt < 0 || pnpmAt > tokensAt, `${job}: pnpm starts after the tokens are unset`);
+    assert.doesNotMatch(body, /^\s*export GIT_CONFIG/m, `${job}: no git credentials exported in the step's shell`);
+    const uses = [...body.matchAll(/\$\{?(?:GH|PION)_TOKEN\b/g)].map((m) => body.slice(body.lastIndexOf("\n", m.index!) + 1, body.indexOf("\n", m.index!)).trim());
+    assert.deepEqual(uses, ["gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}", "gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}"], `${job}: the tokens are read once`);
+    for (const m of body.matchAll(/(?:^|[\s(])pionc (?:build|run|test|fmt)(?: --?[\w-]+(?: [\w-]+)?)* pion\//gm)) {
+      const line = body.slice(body.lastIndexOf("\n", m.index!) + 1, body.indexOf("\n", m.index!));
+      // (or the function or subshell it runs in exports them for itself)
+      const scope = body.slice(Math.max(0, body.lastIndexOf("() {\n", m.index!), body.lastIndexOf("(\n", m.index!)), m.index!);
+      assert.ok(line.includes('env ${git_auth[@]+"${git_auth[@]}"} pionc') || /\[ "\$\{#git_auth\[@\]\}" -eq 0 \] \|\| export "\$\{git_auth\[@\]\}"/.test(scope),
+        `${job}: ${line.trim()} is given the git credentials`);
+    }
+    // Every reader of the natives waits for the subshell first.
+    if (job === "station-host-sessions") {
+      assert.match(body, /"\$p_other"\)\n\s+p_other=""\n\s+\[ "\$st" -eq 0 \] \|\| \{[^\n]+exit 1; \}\n\s+natives_ready\n\s+natives=ready\n/, `${job}: run_lanes takes the natives as p_other ends`);
+      for (const lane of ["shards_lane", "suites_lane"]) {
+        assert.match(body, new RegExp(`if \\[ "\\$natives" = ready \\] && [^\\n]+; then\\n\\s+[a-z_]+=1; ${lane} & `), `${job}: ${lane} waits for the natives`);
+      }
+      // At most two compiles at once: p_other and hub_rig's build start it, and each later one takes a free slot.
+      assert.match(body, /if \[ -n "\$p_other" \]; then slots\+=\("\$p_other"\); fi\n\s+build_hub_rig & p_bhr=\$!\n\s+slots\+=\("\$p_bhr"\)\n/);
+      for (const lane of ["build_upkeep & p_bup", "mesh_lane & p_mesh", "contracts_lane & p_contracts"]) {
+        const at = body.indexOf(lane);
+        assert.ok(at > 0, `${job}: ${lane}`);
+        const head = body.slice(body.lastIndexOf("if ", at), at);
+        assert.match(head, /^if \[ "\$\{#slots\[@\]\}" -lt 2 \] && /, `${job}: ${lane} only into a free slot`);
+        assert.equal(body.split(lane).length, 2, `${job}: ${lane} starts in one place`);
+      }
+    } else {
+      assert.match(body, /\n\s+wait "\$p_other" \|\| \{ p_other=""; cat "\$RUNNER_TEMP\/acq-other\.log" "\$RUNNER_TEMP\/natives-other\.log" 2>\/dev\/null; exit 1; \}\n\s+p_other=""\n\s+at "natives ready"\n/, `${job}: waits for p_other before the natives are read`);
+    }
     assert.doesNotMatch(body, /cp -n "\$f" "\$STILLFAIL_NATIVE_INBOX\/"/, `${job}: no inbox merged before one ensure`);
-    assert.match(body, /\n\s+node scripts\/native\.ts ensure shell-station:linux-x64 > "\$RUNNER_TEMP\/natives-shell\.log" 2>&1 /, `${job}: shell-station alone before the build`);
+    assert.match(body, /\n\s+GH_TOKEN="\$gh_token" node scripts\/native\.ts ensure shell-station:linux-x64 > "\$RUNNER_TEMP\/natives-shell\.log" 2>&1 /, `${job}: shell-station alone before the build`);
     const otherAt = other.index;
     const readyAt = body.indexOf(`at "natives ready"`);
     const firstBuild = body.search(/pionc build /);

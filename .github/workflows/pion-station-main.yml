@@ -253,16 +253,27 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          p_pnpm="" p_shell="" p_other=""
-          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} 2>/dev/null || true' EXIT
-          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
+          # PION_TOKEN to the toolchain's bootstrap and to a cli built here from Pion, its git credentials (git_auth) to
+          # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
+          git_auth=()
+          if [ -n "$pion_token" ]; then
+            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
+          fi
+          p_pnpm="" p_shell="" p_other="" p_codec="" p_fmt="" p_test="" p_bin="" p_rss=""
+          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} 2>/dev/null || true' EXIT
+          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # Phase 1 (fmt, codecgen, slab RSS, the workspace unit tests it runs, host_main's build) reads none of
           # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so they are acquired and
           # ensured from an inbox of their own beside Phase 1, not before it. native.ts locks each part's directory and
-          # its pruning. (PION_TOKEN stays: a cli not prebuilt for this tree is built here from Pion, whose pins it
-          # fetches.)
+          # its pruning. (PION_TOKEN goes with it: a cli not prebuilt for this tree is built here from Pion, whose pins
+          # it fetches.)
           (
             set -euo pipefail
+            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh cli launcher > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -270,41 +281,37 @@ jobs:
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           p_shell=""
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
+          GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           at "shell ready"
-          if [ -n "$PION_TOKEN" ]; then
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-            export GIT_CONFIG_VALUE_0
-          fi
           export PATH="$(dirname "$compiler"):$PATH"
           # Phase 1: fmt + codecgen checks + station pnpm install + the host_main ELF build in parallel with workspace
           # unit tests (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard;
           # host_upkeep/host_connects unit tests run in station-host-upkeep, host_mesh unit tests in
           # station-host-sessions, and the standalone pionc integration contract suites are split between the two, so
           # every job stays comfortably below the 3m cap). Phase 3 needs only the
-          # binary, pnpm install and the natives, so it starts as soon as they are done, beside the unit tests still running.
-          env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-            pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          # binary, pnpm install and the natives, so it starts as soon as they are done, beside the unit tests still
+          # running.
+          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           export CODECGEN="$RUNNER_TEMP/host-codecgen"
           (
+            [ "${#git_auth[@]}" -eq 0 ] || export "${git_auth[@]}"
             PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
             pionc build pion/tools/codecgen -o "$CODECGEN"
             "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_mesh --out pion/station-host/host_mesh/src/protocol_codec_gen.pion
             "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_devices/proto/grant_proto --out pion/station-host/host_devices/proto/grant_proto/src/schema_codec_gen.pion
             sh pion/station-host/host_upkeep/codecs.sh check
           ) & p_codec=$!
-          pionc fmt --check pion/station-host & p_fmt=$!
-          pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
+          env ${git_auth[@]+"${git_auth[@]}"} pionc fmt --check pion/station-host & p_fmt=$!
+          env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
-          pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
+          env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           (
             prefix="$(dirname "$(dirname "$compiler")")"
             cc -std=c11 -O2 -Wall -Wextra -Werror -I "$prefix/share/pion/runtime" \
@@ -315,6 +322,7 @@ jobs:
           rc=0
           bin_ok=1
           wait "$p_bin" || { echo "FAILED: host_main build rc=$?"; rc=1; bin_ok=0; }
+          p_bin=""
           wait "$p_pnpm" || { echo "FAILED: pnpm install rc=$?"; cat "$RUNNER_TEMP/pnpm.log"; rc=1; bin_ok=0; }
           p_pnpm=""
           at "host_main built"
@@ -385,7 +393,7 @@ jobs:
               if [ "$rc_cli" -eq 0 ]; then
                 acv_dir="$RUNNER_TEMP/admin-cli-vault-contract"
                 rm -rf "$acv_dir"
-                pionc run pion/station-host/host_vault/tests -- "$acv_dir" admin-cli "$binary" >> "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
+                env ${git_auth[@]+"${git_auth[@]}"} pionc run pion/station-host/host_vault/tests -- "$acv_dir" admin-cli "$binary" >> "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
                 rm -rf "$acv_dir"
               fi
               exit "$rc_cli"
@@ -403,14 +411,18 @@ jobs:
               node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
           fi
           wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
+          p_codec=""
           wait "$p_fmt" || { echo "FAILED: pionc fmt --check rc=$?"; rc=1; }
+          p_fmt=""
           wait "$p_test" || { echo "FAILED: pionc test rc=$?"; rc=1; }
+          p_test=""
           at "phase 1 done"
           p_life=""
           if [ "$bin_ok" -eq 1 ]; then
             timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
           fi
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
+          p_rss=""
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
             at "lifecycle ended"
@@ -471,26 +483,38 @@ jobs:
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
-      # Two lanes, at most two pionc builds at once on the runner's 4 cores (hub_rig + the host_upkeep contract, then
-      # either of them + p_mesh or p_contracts, then p_mesh + p_contracts): hub_rig (built, then 4 shards beside the mesh contract and the host_mesh unit tests one
-      # after the other, the latter reusing the host_mesh CAS the former filled, nothing built twice); the host_upkeep
-      # contract (built, then its two Node suites beside the vault, runtime, streams, plugins and devices contracts one
-      # after another). Only hub_rig's shards and the two Node suites run runner, cli or archive-rs: those are acquired
-      # and ensured from an inbox of their own beside both builds, waited for only before the shards and the suites.
-      # station-host-upkeep runs under the same plan key (host_upkeep) and keeps the host_upkeep unit tests, the
-      # connects contract and the host_connects unit tests.
+      # Two lanes, at most two pionc compiles at once on the runner's 4 cores (run_lanes below): hub_rig (built, then 4
+      # shards beside the mesh contract and the host_mesh unit tests one after the other, the latter reusing the
+      # host_mesh CAS the former filled, nothing built twice); the host_upkeep contract (built, then its two Node suites
+      # beside the vault, runtime, streams, plugins and devices contracts one after another). Only hub_rig's shards and
+      # the two Node suites run runner, cli or archive-rs: those are acquired and ensured from an inbox of their own
+      # beside both builds, waited for only before the shards and the suites. station-host-upkeep runs under the same
+      # plan key (host_upkeep) and keeps the host_upkeep unit tests, the connects contract and the host_connects unit
+      # tests.
       - name: Run hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks and host_mesh unit tests
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
+          # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
+          # PION_TOKEN to the toolchain's bootstrap and to a cli built here from Pion, its git credentials (git_auth) to
+          # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
+          git_auth=()
+          if [ -n "$pion_token" ]; then
+            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
+          fi
           p_shell="" p_other="" p_bhr="" p_bup="" p_mesh="" p_shards="" p_contracts="" p_up=""
           trap 'kill ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-} 2>/dev/null || true' EXIT
-          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          # (PION_TOKEN stays: a cli not prebuilt for this tree is built here from Pion, whose pins it fetches.)
+          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          # (PION_TOKEN goes with it: a cli not prebuilt for this tree is built here from Pion, whose pins it fetches.
+          # That build is a pionc one: run_lanes counts p_other among the two it lets run at once.)
           (
             set -euo pipefail
+            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner cli > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -498,35 +522,31 @@ jobs:
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           p_shell=""
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
+          GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           at "shell ready"
-          if [ -n "${PION_TOKEN:-}" ]; then
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-            export GIT_CONFIG_VALUE_0
-          fi
           export PATH="$(dirname "$compiler"):$PATH"
           deadline="@$((JOB_END - 15))"
           shards=4
           hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
           rm -f "$hub_rig_bin" "$upkeep_bin"
-          (
+          build_hub_rig() {
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /'
+            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /' || return 1
             at "hub_rig built"
-          ) & p_bhr=$!
-          # hub_rig no longer builds: the mesh contract, then the host_mesh unit tests on the CAS it just filled, take
-          # its pionc slot (they read none of the natives below).
+          }
+          # The mesh contract, then the host_mesh unit tests on the CAS it just filled, once hub_rig no longer builds (they
+          # read none of the natives below).
           mesh_lane() {
             set -o pipefail
+            [ "${#git_auth[@]}" -eq 0 ] || export "${git_auth[@]}"
             rc_m=0
             bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_m=1
             at "mesh contract ended"
@@ -559,15 +579,16 @@ jobs:
             [ "$rc_um" -eq 0 ] || rc_m=1
             return "$rc_m"
           }
-          (
+          build_upkeep() {
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /'
+            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /' || return 1
             at "host_upkeep contract built"
-          ) & p_bup=$!
-          # The vault, runtime, streams, plugins and devices contracts, one after another, once the contract no longer
-          # builds: beside the mesh lane the runner never compiles more than two things at once.
+          }
+          # The vault, runtime, streams, plugins and devices contracts, one after another, once the host_upkeep contract
+          # built.
           contracts_lane() {
             set -o pipefail
+            [ "${#git_auth[@]}" -eq 0 ] || export "${git_auth[@]}"
             rc_c=0
             rebox_db="$RUNNER_TEMP/vault-rebox-contract.db"
             f6_dir="$RUNNER_TEMP/vault-feature6-contract"
@@ -617,47 +638,68 @@ jobs:
             at "host_upkeep integration and replica_heap_bounded ended"
             return "$rc_up"
           }
-          # Each lane starts as soon as what it needs is there, whichever of the two builds and the natives comes first
-          # (`wait -n -p` takes a job that ended before it was called too): the mesh lane on hub_rig's build, the
-          # contracts on the host_upkeep contract's, hub_rig's shards and the two Node suites on their build and the natives.
-          rc=0 hr="" up="" natives=""
-          left=("$p_bhr" "$p_bup" "$p_other")
-          while [ "${#left[@]}" -gt 0 ]; do
-            ended="" st=0
-            wait -n -p ended "${left[@]}" || st=$?
-            rest=()
-            for pid in "${left[@]}"; do [ "$pid" = "$ended" ] || rest+=("$pid"); done
-            left=(${rest[@]+"${rest[@]}"})
-            case "$ended" in
-              "$p_bhr")
-                p_bhr=""
-                if [ "$st" -eq 0 ]; then hr=built; else hr=failed; rc=1; fi
-                mesh_lane & p_mesh=$!
-                ;;
-              "$p_bup")
-                p_bup=""
-                if [ "$st" -eq 0 ]; then up=built; contracts_lane & p_contracts=$!; else up=failed; rc=1; fi
-                ;;
-              "$p_other")
-                p_other=""
-                [ "$st" -eq 0 ] || { cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
-                at "natives ready"
-                STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
-                STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)
-                ARCHIVE_RS=$(node scripts/native.ts file archive-rs linux-x64)
-                export STILLFAIL_RUNNER STILLFAIL_CLI ARCHIVE_RS
-                natives=ready
-                ;;
-              *) echo "unexpected job $ended ended (status $st)"; exit 1 ;;
-            esac
-            if [ "$natives" = ready ] && [ "$hr" = built ]; then hr=running; shards_lane & p_shards=$!; fi
-            if [ "$natives" = ready ] && [ "$up" = built ]; then up=running; suites_lane & p_up=$!; fi
-          done
-          wait "$p_mesh" || rc=1
-          p_mesh=""
-          if [ -n "$p_shards" ]; then wait "$p_shards" || rc=1; p_shards=""; fi
-          if [ -n "$p_contracts" ]; then wait "$p_contracts" || rc=1; p_contracts=""; fi
-          if [ -n "$p_up" ]; then wait "$p_up" || rc=1; p_up=""; fi
+          natives_ready() {
+            at "natives ready"
+            STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
+            STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)
+            ARCHIVE_RS=$(node scripts/native.ts file archive-rs linux-x64)
+            export STILLFAIL_RUNNER STILLFAIL_CLI ARCHIVE_RS
+          }
+          # >>> run_lanes (test/native-missing-plan.test.ts runs it on stub lanes)
+          # At most two pionc compiles at once on the runner's 4 cores: p_other (a cli built here), hub_rig's and the
+          # host_upkeep contract's builds, the mesh lane and the contracts lane each hold a slot until they end, taken in
+          # that order as slots free; hub_rig's shards and the two Node suites (no compile) start once their build and the
+          # natives are there. A build that fails starts nothing of its own; a failed natives' download ends the step.
+          run_lanes() {
+            local ended st pid
+            local -a rest
+            rc=0 hr=building up="" mesh="" contracts="" natives="" shards_on="" suites_on=""
+            slots=()
+            if [ -n "$p_other" ]; then slots+=("$p_other"); fi
+            build_hub_rig & p_bhr=$!
+            slots+=("$p_bhr")
+            while [ "${#slots[@]}" -gt 0 ]; do
+              ended="" st=0
+              wait -n -p ended "${slots[@]}" || st=$?
+              [ -n "$ended" ] || { echo "run_lanes: wait -n named no job (status $st)"; exit 1; }
+              rest=()
+              for pid in "${slots[@]}"; do [ "$pid" = "$ended" ] || rest+=("$pid"); done
+              slots=(${rest[@]+"${rest[@]}"})
+              case "$ended" in
+                "$p_other")
+                  p_other=""
+                  [ "$st" -eq 0 ] || { cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
+                  natives_ready
+                  natives=ready
+                  ;;
+                "$p_bhr") p_bhr=""; if [ "$st" -eq 0 ]; then hr=built; else hr=failed; rc=1; fi ;;
+                "$p_bup") p_bup=""; if [ "$st" -eq 0 ]; then up=built; else up=failed; rc=1; fi ;;
+                "$p_mesh") p_mesh=""; [ "$st" -eq 0 ] || rc=1 ;;
+                "$p_contracts") p_contracts=""; [ "$st" -eq 0 ] || rc=1 ;;
+                *) echo "run_lanes: unexpected job $ended ended (status $st)"; exit 1 ;;
+              esac
+              if [ "${#slots[@]}" -lt 2 ] && [ -z "$up" ]; then
+                up=building; build_upkeep & p_bup=$!; slots+=("$p_bup")
+              fi
+              # (the mesh lane once hub_rig no longer builds, built or not: it needs nothing of hub_rig's)
+              if [ "${#slots[@]}" -lt 2 ] && [ -z "$mesh" ] && [ "$hr" != building ]; then
+                mesh=on; mesh_lane & p_mesh=$!; slots+=("$p_mesh")
+              fi
+              if [ "${#slots[@]}" -lt 2 ] && [ -z "$contracts" ] && [ "$up" = built ]; then
+                contracts=on; contracts_lane & p_contracts=$!; slots+=("$p_contracts")
+              fi
+              if [ "$natives" = ready ] && [ "$hr" = built ] && [ -z "$shards_on" ]; then
+                shards_on=1; shards_lane & p_shards=$!
+              fi
+              if [ "$natives" = ready ] && [ "$up" = built ] && [ -z "$suites_on" ]; then
+                suites_on=1; suites_lane & p_up=$!
+              fi
+            done
+            if [ -n "$p_shards" ]; then wait "$p_shards" || rc=1; p_shards=""; fi
+            if [ -n "$p_up" ]; then wait "$p_up" || rc=1; p_up=""; fi
+          }
+          # <<< run_lanes
+          run_lanes
           rm -f "$hub_rig_bin" "$upkeep_bin"
           at "hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks and host_mesh unit tests ended"
           exit "$rc"
@@ -1073,14 +1115,25 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
+          # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
+          # PION_TOKEN to the toolchain's bootstrap alone, its git credentials (git_auth) to
+          # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
+          git_auth=()
+          if [ -n "$pion_token" ]; then
+            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
+          fi
           p_pnpm="" p_shell="" p_other=""
           trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} 2>/dev/null || true' EXIT
           ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # The host links shell-station alone: runner, mesh, launcher, the client shell and the relay are the checks'
           # (given as they start), so they are acquired and ensured from an inbox of their own beside the host's build.
           (
             set -euo pipefail
+            export GH_TOKEN="$gh_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh launcher shell > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -1088,20 +1141,14 @@ jobs:
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
-          # (the host's pion.lock checkouts alone get the git credentials: given to its build, never exported)
-          git_auth=()
-          if [ -n "$PION_TOKEN" ]; then
-            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)")
-          fi
+          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           p_shell=""
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
+          GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
           at "shell ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
@@ -1118,9 +1165,8 @@ jobs:
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           p_pnpm=""
-          # The checks never see the private packages' token; only the two builds of the client core below are given the
-          # git credentials (core-station.test.ts builds it again with pionc).
-          unset PION_TOKEN
+          # (only the two builds of the client core below are given the git credentials: core-station.test.ts builds it
+          # again with pionc)
           # (rows_parity's comparer held to what it must find, no station started: its tests/e2e/AGENTS.md says whose
           # a red one is)
           source /dev/stdin <<< "$TAP_SUITES"
@@ -1217,14 +1263,25 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
+          # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
+          # PION_TOKEN to the toolchain's bootstrap alone, its git credentials (git_auth) to
+          # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
+          git_auth=()
+          if [ -n "$pion_token" ]; then
+            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
+          fi
           p_shell="" p_other="" p_bhc="" p_hc="" p_unit=""
           trap 'kill ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-} 2>/dev/null || true' EXIT
-          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # The host_connects tests' build links shell-station alone: runner and archive-rs are the runs' and the unit
           # tests' (cold_compat's interop reads ARCHIVE_RS), so they are acquired and ensured from an inbox of their own
           # beside that build, waited for only before the unit tests and the runs.
           (
             set -euo pipefail
+            export GH_TOKEN="$gh_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -1232,20 +1289,15 @@ jobs:
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           p_shell=""
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
+          GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           at "shell ready"
-          if [ -n "${PION_TOKEN:-}" ]; then
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-            export GIT_CONFIG_VALUE_0
-          fi
           export PATH="$(dirname "$compiler"):$PATH"
           deadline="@$((JOB_END - 15))"
           # Two lanes, at most two pionc builds at once: the host_upkeep unit tests; the host_connects tests built, then
@@ -1256,7 +1308,7 @@ jobs:
           rm -f "$hc_bin"
           (
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
+            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
             at "host_connects tests built"
           ) & p_bhc=$!
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
@@ -1267,7 +1319,7 @@ jobs:
             set -o pipefail
             rc_u=0
             ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
-              bash scripts/with-timeout.sh "$deadline" pionc test --json --package host_upkeep pion/station-host \
+              bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_upkeep pion/station-host \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
@@ -1311,7 +1363,7 @@ jobs:
                 set -o pipefail
                 rc_u2=0
                 bash scripts/with-timeout.sh "$deadline" \
-                  pionc test --json --package host_connects pion/station-host \
+                  env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_connects pion/station-host \
                   > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
                 python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
           import json, sys
@@ -1406,14 +1458,25 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
+          # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
+          # PION_TOKEN to the toolchain's bootstrap alone, its git credentials (git_auth) to
+          # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
+          git_auth=()
+          if [ -n "$pion_token" ]; then
+            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
+          fi
           p_pnpm="" p_shell="" p_other=""
           trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} 2>/dev/null || true' EXIT
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # The host links shell-station alone: launcher, mesh and runner are the suites' (given as they start), so they
           # are acquired and ensured from an inbox of their own beside the host's build, not before it.
           (
             set -euo pipefail
+            export GH_TOKEN="$gh_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -1421,13 +1484,7 @@ jobs:
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
-          # (the host's pion.lock checkouts alone get the git credentials: given to its build, never exported)
-          git_auth=()
-          if [ -n "$PION_TOKEN" ]; then
-            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)")
-          fi
+          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           at "compiler ready"
@@ -1435,7 +1492,7 @@ jobs:
           p_shell=""
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
+          GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
           at "shell ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
@@ -1449,8 +1506,6 @@ jobs:
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
           at "natives ready"
-          # The suites never see the private packages' token or git credentials.
-          unset PION_TOKEN
           wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           p_pnpm=""
           at "packages installed"
@@ -1540,14 +1595,25 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
+          # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
+          # PION_TOKEN to the toolchain's bootstrap alone, its git credentials (git_auth) to
+          # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
+          git_auth=()
+          if [ -n "$pion_token" ]; then
+            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
+          fi
           p_pnpm="" p_shell="" p_other=""
           trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} 2>/dev/null || true' EXIT
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # The host links shell-station alone: launcher, mesh and runner are the suites' (given as they start), so they
           # are acquired and ensured from an inbox of their own beside the host's build, not before it.
           (
             set -euo pipefail
+            export GH_TOKEN="$gh_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -1555,13 +1621,7 @@ jobs:
           ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
-          # (the host's pion.lock checkouts alone get the git credentials: given to its build, never exported)
-          git_auth=()
-          if [ -n "$PION_TOKEN" ]; then
-            git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-              "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)")
-          fi
+          compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           at "compiler ready"
@@ -1569,7 +1629,7 @@ jobs:
           p_shell=""
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
+          GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
           at "shell ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
@@ -1580,8 +1640,6 @@ jobs:
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
           at "natives ready"
-          # The suites never see the private packages' token or git credentials.
-          unset PION_TOKEN
           wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           p_pnpm=""
           at "packages installed"
