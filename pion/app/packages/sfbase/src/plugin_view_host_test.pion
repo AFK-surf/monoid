@@ -101,7 +101,7 @@ test "plugin view: a module or manifest not the registry's is refused before any
   // (a manifest naming another module, or no such applet)
   pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest.replace(pvt_sha(), other), fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:audit"), "manifest of another module: " + pvt_stopped(v))
   let w = plugin_view_of("ws-b", "st1", "monoid.example.view-counter", "other")
-  pvt_must(plugin_view_load(w, pvt_sha(), fx::view_counter_manifest, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(w).starts_with("refused:no sidebar applet"), "no such view: " + pvt_stopped(w))
+  pvt_must(plugin_view_load(w, pvt_sha(), fx::view_counter_manifest, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(w).starts_with("refused:no plugin view "), "no such view: " + pvt_stopped(w))
   pvt_must(v.inst is None && w.inst is None, "nothing begun")
 }
 
@@ -193,16 +193,22 @@ test "plugin view: stopped, it lets go of its instance and module at once and ta
   pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, fx::view_counter_granted, pvt_wasm()) is Ok(_) && v.state.untracked() == PluginViewState::Live && pvt_count(v) == 1, "again, the count it was handed")
 }
 
-test "plugin view: a sidebar applet the workspace did not grant, or cannot tell apart, never begins" {
+test "plugin view: a sidebar applet or main page the workspace did not grant, or cannot tell apart, never begins" {
   plugin_views_clear()
   let v = plugin_view_of("ws-h", "st1", "monoid.example.view-counter", "counter")
-  for granted in ["[]", "[{\"key\":\"ui.view\",\"params\":[\"message_card\",\"Counter\"]}]", "[{\"key\":\"ui.view\",\"params\":[\"sidebar_applet\",\"Other\"]}]", "[{\"key\":\"kv\",\"params\":[]}]"] {
-    pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no sidebar applet") && v.inst is None && v.bytes is None, "granted " + granted + ": " + pvt_stopped(v))
+  for granted in ["[]", "[{\"key\":\"ui.view\",\"params\":[\"message_card\",\"Counter\"]}]", "[{\"key\":\"ui.view\",\"params\":[\"sidebar_applet\",\"Other\"]}]", "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Counter\"]}]", "[{\"key\":\"kv\",\"params\":[]}]"] {
+    pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no plugin view ") && v.inst is None && v.bytes is None, "granted " + granted + ": " + pvt_stopped(v))
   }
   pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, "{", pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:"), "grants that are no list")
   let one = "{ \"slot\": \"sidebar_applet\", \"id\": \"counter\", \"title\": \"Counter\" }"
   let two = fx::view_counter_manifest.replace(one, one + ", { \"slot\": \"sidebar_applet\", \"id\": \"twin\", \"title\": \"Counter\" }")
-  pvt_must(two != fx::view_counter_manifest && plugin_view_load(v, pvt_sha(), two, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no sidebar applet"), "two of one title: neither")
+  pvt_must(two != fx::view_counter_manifest && plugin_view_load(v, pvt_sha(), two, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no plugin view "), "two of one title: neither")
+  // (a main_page slot view loads when granted as main_page, and is refused when granted only as sidebar_applet)
+  let mp_manifest = fx::view_counter_manifest.replace("\"slot\": \"sidebar_applet\"", "\"slot\": \"main_page\"")
+  let mp_granted = "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Counter\"]}]"
+  let mv = plugin_view_of("ws-h-mp", "st1", "monoid.example.view-counter", "counter")
+  pvt_must(plugin_view_load(mv, pvt_sha(), mp_manifest, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(mv).starts_with("refused:no plugin view "), "main_page refused under sidebar_applet grant: " + pvt_stopped(mv))
+  pvt_must(plugin_view_load(mv, pvt_sha(), mp_manifest, mp_granted, pvt_wasm()) is Ok(_) && mv.state.untracked() == PluginViewState::Live && mv.title.untracked() == "Counter", "main_page loads when granted: " + pvt_stopped(mv))
   // (what it runs under is the manifest cut to its grants: kv asked for and not granted is none)
   let kv = fx::view_counter_manifest.replace("\"limits\":", "\"capabilities\": { \"kv\": { \"scope\": \"workspace\", \"maxBytes\": 4096 } },\n  \"limits\":")
   pvt_must(plugin_view_load(v, pvt_sha(), kv, fx::view_counter_granted, pvt_wasm()) is Ok(_), "granted its view alone: " + pvt_stopped(v))

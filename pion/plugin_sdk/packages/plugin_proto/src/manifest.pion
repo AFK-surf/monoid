@@ -49,7 +49,11 @@ pub let MAX_CONCURRENT_OPS : Int64 = 16L
 pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
-pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "settings_panel"]
+pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "main_page", "settings_panel"]
+/// Built-in rail icon names a plugin view may declare (`ViewContrib.icon`).
+pub let VIEW_ICONS : Array[String] = [
+  "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
+]
 pub let HOOK_EVENTS : Array[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
@@ -111,6 +115,7 @@ pub struct ViewContrib {
   pub id : String
   pub title : String
   pub mime : String
+  pub icon : String
 }
 
 pub struct ToolContrib {
@@ -502,6 +507,11 @@ pub fn is_ident(s : String) -> Bool {
   true
 }
 
+/// Built-in rail icon name allowlist for a plugin view (`VIEW_ICONS`).
+pub fn is_icon_name(s : String) -> Bool {
+  contains_str(VIEW_ICONS, s)
+}
+
 fn is_printable_text(s : String, max : Int) -> Bool {
   if s.length() > max || !is_valid_utf8(s) {
     return false
@@ -733,14 +743,14 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           }
           _ => ()
         }
-        if check_keys(v, x, p, ["slot", "id", "title", "mime"]) {
+        if check_keys(v, x, p, ["slot", "id", "title", "mime", "icon"]) {
           let slot = req_str(v, x, "slot", p)
           if slot.length() > 0 && !contains_str(VIEW_SLOTS, slot) {
             v.add(p + ".slot", "invalid", "unknown slot `" + slot + "`")
           }
           let id = opt_str(v, x, "id", p, "")
-          if slot == "sidebar_applet" && id.length() == 0 {
-            v.add(p + ".id", "missing", "a sidebar applet names its id")
+          if (slot == "sidebar_applet" || slot == "main_page") && id.length() == 0 {
+            v.add(p + ".id", "missing", "a " + slot + " view names its id")
           } else if id.length() > 0 && !is_ident(id) {
             v.add(p + ".id", "invalid", "must match [a-z][a-z0-9_]{0,63}")
           }
@@ -752,6 +762,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           }
           let title = opt_str(v, x, "title", p, "")
           let mime = opt_str(v, x, "mime", p, "")
+          let icon = opt_str(v, x, "icon", p, "")
           if !is_printable_text(title, 64) {
             v.add(p + ".title", "invalid", "at most 64 bytes of printable text")
           }
@@ -761,7 +772,10 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           if !is_printable_text(mime, 128) || mime.index_of(" ") >= 0 {
             v.add(p + ".mime", "invalid", "must be a MIME type")
           }
-          views.push(ViewContrib::{ slot, id, title, mime })
+          if icon.length() > 0 && !is_icon_name(icon) {
+            v.add(p + ".icon", "invalid", "unknown view icon `" + icon + "`")
+          }
+          views.push(ViewContrib::{ slot, id, title, mime, icon })
         }
       }
     }

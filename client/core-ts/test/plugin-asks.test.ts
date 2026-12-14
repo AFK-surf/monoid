@@ -410,7 +410,7 @@ test("one whose manifest names a point this core does not know is never approved
   for (const c of [{ future_panel: { x: 1 } }, { views: [{ slot: "future_slot" }] }, { hooks: { events: ["chat.archived"] } }, { provider: { kind: "future" } }]) {
     assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, contributes: { ...base.contributes, ...c } })), JSON.stringify(c));
   }
-  assert.ok(knowsEveryPoint(JSON.stringify({ ...base, contributes: { ...base.contributes, views: [{ slot: "sidebar_applet" }], hooks: { events: ["chat.created"] }, provider: { kind: "signal" } } })));
+  assert.ok(knowsEveryPoint(JSON.stringify({ ...base, contributes: { ...base.contributes, views: [{ slot: "sidebar_applet" }, { slot: "main_page" }], hooks: { events: ["chat.created"] }, provider: { kind: "signal" } } })));
   assert.ok(!knowsEveryPoint("not json") && !knowsEveryPoint("[]") && !knowsEveryPoint(JSON.stringify({ ...base, contributes: 1 })));
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, schema: 2 })) && !knowsEveryPoint(JSON.stringify({ ...base, schema: "1" })), "schema 1 alone");
   assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, abi: "monoid-plugin-v2" })) && !knowsEveryPoint(JSON.stringify({ ...base, future: 1 })), "its ABI and keys alone");
