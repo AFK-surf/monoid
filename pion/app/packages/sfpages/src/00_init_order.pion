@@ -17142,16 +17142,27 @@ let si_state_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, da
 // origin: station_info_node.mbt:464:1:37:37
 let si_meta_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))), w=ui::Len::Full)
 
-// origin: station_mcp_node.mbt:8:1:38:38
-fn st_mcp_status_wrap() -> ui::Style {
-  css_kept("row align=ACenter gap=S1_5")
+// A server row's transport mark (18 in its 20 box), its chevron, and how wide its station's name may grow on its
+// second line before it is cut.
+let mcp_icon_size : Double = 18.0
+
+let mcp_chevron_size : Double = 14.0
+
+let mcp_station_max_w : Double = 150.0
+
+// A server's name on its row: the row's strong ink while it is on, muted while stopped.
+let st_mcp_name : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+let st_mcp_name_off : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
+
+// A server row's second line and its error's: under its name (its mark's 20 box and 12 after it).
+fn st_mcp_sub_row() -> ui::Style {
+  css_kept("row w=Full pl=S8 gap=S2_5 align=ACenter")
 }
 
-// origin: station_mcp_node.mbt:12:1:37:37
-let st_mcp_status : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
-
-// origin: station_mcp_node.mbt:16:1:41:41
-let st_mcp_status_err : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, wrap=false)
+fn st_mcp_err_line() -> ui::Style {
+  css_kept("w=Full pl=S8")
+}
 
 // origin: station_mcp_node.mbt:20:1:34:34
 let st_mcp_err : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Danger, w=ui::Len::Full)

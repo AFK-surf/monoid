@@ -576,6 +576,7 @@ fn fixture_reset() -> Unit {
   fixture_open.desk = ""
   fx_connect_step.v = "team"
   fx_telegram_paired.v = false
+  fx_mcp_changes.v = []
   fx_group_typed.clear()
   fx_group_made.v = false
   fx_google.v = ""
@@ -676,6 +677,22 @@ pub fn fixture_motion(step : Int) -> Unit {
 /// How often the made-up settings changed: added to the fixture's own version.
 pub fn fixture_version() -> Int {
   fx.version
+}
+
+///|
+/// MCP 服务's made-up stations changed on their own by `change` (fx_mcp_stations'), for its tests: told to what follows
+/// the made-up core's topics.
+pub fn fixture_mcp(change : String) -> Unit {
+  fx_mcp_changes.v.push(change)
+  fx_changed()
+}
+
+///|
+/// MCP 服务's made-up stations as fx_mcp_stations has them again, none of fixture_mcp's changes: told to what follows the
+/// made-up core's topics.
+pub fn fixture_mcp_reset() -> Unit {
+  fx_mcp_changes.v = []
+  fx_changed()
 }
 
 ///|
@@ -922,6 +939,76 @@ fn fx_remote_tabs(station : String) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(fixture_remote_made(station), fn(id) { id.starts_with("browser:") }), fn(id) {
     obj([("id", str(id)), ("kind", str("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("openUrl", codec::Json::True), ("site", str("")), ("title", str("新标签页")), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None)), ("line", str("空白标签页")), ("link", str(""))])
   })
+}
+
+///|
+/// The workspace's stations as MCP 服务 is shown them (MBUI_FIXTURE=settings-mcp[-<case>]): eight, Willow and Oak up and
+/// hosting servers of every state (running, failing, stopped, connecting; shared and not), five up hosting none, Ash
+/// away. `-shared`: every server shared; `-empty`: none hosted anywhere (Ash away still); `-away`: every station away,
+/// none of their servers known; `-reading`: Pine up and not read yet beside Willow's and Oak's; `-willowaway`: Willow
+/// away, its servers as it last said them. Each of them, `oakaway`, `githuboff` (github stopped) and `oakgithub` (a
+/// github of Oak's own), also as fixture_mcp changes them while a page shows them.
+fn fx_mcp_stations(mode : String) -> Array[codec::Json] {
+  // (the mode's cases, each a word after `settings-mcp-`, and the changes since)
+  let cases : Array[String] = []
+  for c in utf16::substr(mode, start=12, end=utf16::len(mode)).split("-") {
+    cases.push(c.to_string())
+  }
+  let changed = fn(c : String) { cases.contains(c) || fx_mcp_changes.v.contains(c) }
+  let all_shared = changed("shared")
+  let empty = changed("empty")
+  let away = changed("away")
+  let reading = changed("reading")
+  // (Willow away, what it last said of its servers kept; Oak away; github stopped elsewhere meanwhile)
+  let willow_away = changed("willowaway")
+  let oak_away = changed("oakaway")
+  let github_off = changed("githuboff")
+  let oak_github = changed("oakgithub")
+  let num = fn(n : Int) { codec::Json::Number(n.to_double(), Option::None) }
+  let srv = fn(name : String, transport : String, target : String, status : String, tools : Int, shared : Bool, error : String) {
+    let pairs : Array[(String, codec::Json)] = [("name", str(name)), ("transport", str(transport))]
+    if transport == "stdio" {
+      let parts = target.split(" ")
+      pairs.push(("command", str(collections::arr_get(parts, 0).unwrap_or(""))))
+      pairs.push(("args", codec::Json::Array(collections::arr_map(collections::array_slice_clamp(parts, 1, parts.length()), fn(a) { str(a) }))))
+    } else {
+      pairs.push(("url", str(target)))
+    }
+    pairs.push(("enabled", if status == "disabled" { codec::Json::False } else { codec::Json::True }))
+    pairs.push(("shared", if shared || all_shared { codec::Json::True } else { codec::Json::False }))
+    pairs.push(("status", str(status)))
+    pairs.push(("toolCount", num(tools)))
+    pairs.push(("tools", codec::Json::Array([])))
+    pairs.push(("error", if error == "" { codec::Json::Null } else { str(error) }))
+    obj(pairs)
+  }
+  let station = fn(n : Int, name : String, icon : String, up : Bool, servers : Option[Array[codec::Json]]) {
+    let id = "mc" + n.to_string()
+    let pairs : Array[(String, codec::Json)] = [("station", str("ws1/" + id)), ("id", str(id)), ("name", str(name)), ("icon", str(icon)), ("online", if up && !away { codec::Json::True } else { codec::Json::False }), ("problems", codec::Json::Array([]))]
+    match servers {
+      Some(list) if !away => pairs.push(("overview", obj([("mcpServers", codec::Json::Array(if empty { [] } else { list }))])))
+      _ => ()
+    }
+    obj(pairs)
+  }
+  [
+    station(1, "Willow", "glyph:desktop", !willow_away, Some([
+      srv("github", "stdio", "npx -y @modelcontextprotocol/server-github", if github_off { "disabled" } else { "ready" }, 12, true, ""),
+      srv("docs", "http", "https://docs.example.com/mcp", "failed", 0, false, "HTTP 502: the server at docs.example.com did not answer the MCP handshake"),
+      srv("legacy-search", "sse", "https://api.example.com/mcp/sse", "disabled", 0, false, ""),
+    ])),
+    station(2, "Oak", "glyph:mini", !oak_away, Some(collections::arr_concat([
+      srv("browser", "stdio", "npx -y @playwright/mcp", "ready", 21, true, ""),
+      srv("notes", "http", "https://api.example.com/mcp", "connecting", 0, false, ""),
+      srv("sqlite", "stdio", "uvx mcp-server-sqlite --db-path /srv/data/app.db", "ready", 0, false, ""),
+    ], if oak_github { [srv("github", "stdio", "npx -y @modelcontextprotocol/server-github", "ready", 12, false, "")] } else { [] }))),
+    station(3, "Pine", "glyph:laptop", true, if reading { Option::None } else { Some([]) }),
+    station(4, "Birch", "glyph:linux", true, Some([])),
+    station(5, "Cedar", "glyph:window", true, Some([])),
+    station(6, "Maple", "glyph:macos", true, Some([])),
+    station(7, "Elm", "glyph:desktop", true, Some([])),
+    station(8, "Ash", "glyph:laptop", false, Option::None),
+  ]
 }
 
 ///|
@@ -1769,6 +1856,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     // (the jobs page with jobs waiting for room: their own group first)
     "settings-jobs-queued" => "jobs"
+    // (MCP 服务 of a workspace of many stations, each of its cases: fx_mcp_stations)
+    _ if m.starts_with("settings-mcp") => "mcp"
     _ =>
     if m.starts_with("settings-") {
       utf16::substr(m, start=9, end=utf16::len(m))
@@ -3511,6 +3600,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "stations" =>
     if fx.none {
       Some(codec::Json::Array([]))
+    } else if mode.starts_with("settings-mcp") {
+      Some(codec::Json::Array(fx_mcp_stations(mode)))
     } else {
       // (settings-stations-motion: 3 comes, then Maple goes)
       let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }

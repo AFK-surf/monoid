@@ -262,6 +262,9 @@ let fx_connect_step : signals::Ref[String] = signals::ref_new("team")
 // (the Telegram pairing step's code used: its account paired, the code gone, as the station tells it)
 let fx_telegram_paired : signals::Ref[Bool] = signals::ref_new(false)
 
+// how MCP 服务's made-up stations changed since they were read (fixture_mcp; "": as fx_mcp_stations has them)
+let fx_mcp_changes : signals::Ref[Array[String]] = signals::ref_new([])
+
 // origin: fixture.mbt:577:1:43:55
 let fx_progress : signals::Ref[(Double, String, Bool)] = signals::ref_new((10.0, "require", false))
 
