@@ -44,6 +44,11 @@ test "history sweeps read only thread last on a warm slice of 2000 entries" {
   hrb_must(cold.length() == 0 && hrb_count_batch_queries(sh.ran) == 1, "one cold aggregate")
   sh.ran.clear()
   hrb_must(hs_paths(core, ids) == cold, "same plan on second sweep")
+  hrb_must(sh.ran.length() == 0, "a warm sweep holds spans and positions: no statement")
+  // Positions let go of with a write of `thread`: one last-only read.
+  hrb_must(core.db.run("UPDATE thread SET read = read WHERE station = ? AND id = 1", params=[base_codec::json_str(DL_ST)]) is sql::SqlResult::Ok(1), "thread write")
+  sh.ran.clear()
+  hrb_must(hs_paths(core, ids) == cold, "same plan on third sweep")
   hrb_must(hrb_count_batch_queries(sh.ran) == 0 && sh.ran.length() == 1, "one warm query")
   core.stop()
 }
@@ -67,7 +72,7 @@ test "history mixed slices preserve order, repeated ids, holes and current last"
   hrb_must(hs_paths(core, ids) == cold && hrb_count_batch_queries(sh.ran) == 0, "same warm plan without aggregation")
   core.history.entry_spans.remove(entry_span_key(DL_ST, 2))
   sh.ran.clear()
-  hrb_must(hs_paths(core, ids) == cold && hrb_count_batch_queries(sh.ran) == 1 && sh.ran.length() == 2, "one query per partition")
+  hrb_must(hs_paths(core, ids) == cold && hrb_count_batch_queries(sh.ran) == 1 && sh.ran.length() == 1, "one query for the span let go of, positions held")
   hrb_must(core.db.run("UPDATE thread SET last = 40 WHERE station = ? AND id = 2", params=st) is sql::SqlResult::Ok(1), "caught up")
   sh.ran.clear()
   hrb_must(hs_paths(core, [2]).length() == 0 && hrb_count_batch_queries(sh.ran) == 0, "thread last is always fresh")
@@ -132,6 +137,7 @@ test "history partial hits append no reads if either SQL batch fails" {
   let _ = hs_paths(core, [1])
   for query in ["SELECT k.value, COALESCE(t.last, 0) FROM", store::sql_history_entries_batch()] {
     fail[0] = query
+    core.history.thread_lasts.clear()
     let reads : Array[HistoryRead] = []
     hrb_must(!core.history_threads_slice(DL_ST, [1, 2, 1], reads, HoleProbes::new()), "error propagated")
     hrb_must(reads.length() == 0 && core.entry_span_cached(DL_ST, 2).is_none(), "no partial output")
@@ -151,7 +157,7 @@ test "history keeps 167 slices warm across a single entry commit" {
       let plan = hs_paths(core, ids)
       hrb_must(plan.length() == (if pass == 1 && batch == 0 { 63 } else { 64 }), "one complete thread after commit")
     }
-    hrb_must(sh.ran.length() == 167 && hrb_count_batch_queries(sh.ran) == (if pass == 0 { 167 } else { 0 }), "one batch per slice")
+    hrb_must(sh.ran.length() == (if pass == 0 { 167 } else { 0 }) && hrb_count_batch_queries(sh.ran) == (if pass == 0 { 167 } else { 0 }), "one batch per cold slice, none warm")
     if pass == 0 {
       hrb_must(core.events.apply_thread_entries(1, shape_parse(cw_entries(DL_ST, 1, 1, 1))) is sql::SqlResult::Ok(1), "append to empty thread")
       hrb_must(core.history.entry_spans.length() == 10688 && core.history.entry_span_gen == core.db.table_generation("entry"), "one generation for all spans")
@@ -184,7 +190,7 @@ test "history mixed slice probes a thread past 512 while its short neighbor stay
   hrb_must(core.entry_span_cached(DL_ST, 1) == Some(Some((1, 600, -1))), "cache uncounted long span")
   hrb_must(hrb_path(core.history_probe_step(DL_ST, probes)) == "/threads/1/entries?from=41&to=41" && probes.length() == 0, "second window finds the gap")
   sh.ran.clear()
-  hrb_must(hs_paths(core, [2]).length() == 0 && sh.ran.length() == 1 && hrb_count_batch_queries(sh.ran) == 0, "short neighbor remains warm")
+  hrb_must(hs_paths(core, [2]).length() == 0 && sh.ran.length() == 0, "short neighbor remains warm")
   core.stop()
 }
 

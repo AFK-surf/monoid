@@ -89,6 +89,52 @@ fn entry_span_drop_stations(spans : Map[String, Option[(Int, Int, Int)]], statio
   }
 }
 
+/// Drop all cached thread positions belonging to `stations`.
+fn thread_last_drop_stations(lasts : Map[String, Int], stations : Array[String]) -> Unit {
+  if stations.length() == 0 { return }
+  for k in lasts.keys() {
+    for st in stations {
+      if k.starts_with(st + "\n") {
+        lasts.remove(k)
+        break
+      }
+    }
+  }
+}
+
+/// Every write of `thread` (or its `ROLLBACK`) moves its generation, so any other lets go of every position held.
+fn ClientCore::sync_thread_lasts(self : ClientCore) -> Unit {
+  let h = self.history
+  let gen = self.db.table_generation("thread")
+  if h.thread_last_db_id != self.db.id || h.thread_last_gen != gen {
+    h.thread_lasts.clear()
+    h.thread_last_db_id = self.db.id
+    h.thread_last_gen = gen
+  }
+}
+
+/// A thread's `thread.last` as last read under this `thread` generation. A read-only handle holds none: another
+/// program may write the file under it.
+fn ClientCore::thread_last_cached(self : ClientCore, st : String, id : Int) -> Option[Int] {
+  if self.db.is_read_only() { return None }
+  self.sync_thread_lasts()
+  self.history.thread_lasts.get(entry_span_key(st, id))
+}
+
+/// Hold a position read under `thread_gen`, only while that generation is still the table's.
+fn ClientCore::thread_last_put(self : ClientCore, st : String, id : Int, thread_gen : Int64, last : Int) -> Unit {
+  if self.db.is_read_only() { return }
+  self.sync_thread_lasts()
+  if thread_gen != self.history.thread_last_gen { return }
+  let k = entry_span_key(st, id)
+  let kept = self.history.thread_lasts
+  // Reset once per full cache, as `entry_span_put` does.
+  if kept.length() >= ENTRY_SPAN_CACHE_LIMIT && !kept.contains(k) {
+    kept.clear()
+  }
+  kept.set(k, last)
+}
+
 fn ClientCore::sync_entry_spans(self : ClientCore) -> Unit {
   let h = self.history
   let gen = self.db.table_generation("entry")
