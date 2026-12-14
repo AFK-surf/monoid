@@ -106,7 +106,7 @@ decide() {
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi
   # Standalone workflows that never affect launcher-windows, check-station, check-core, or check-mac.
-  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)'
+  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)'
   # The launcher's and the screen's tests on Windows (launcher-windows: the launcher's own code there, a renew under
   # stillfail-station-w; the screen's service pipe and view), for a change to either, to the Windows installer that
   # hands over through the launcher, or to CI's own files.
@@ -131,7 +131,8 @@ decide() {
   # for it to hold back (that the rig still makes the corpus is check.sh's "the checked-in real-size corpus made again",
   # the core's typecheck of real-size-corpus-names.ts, and main's scale-corpus.yml).
   pion_scale=false
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(pion/client-core/(packages/|pion\.(toml|lock)$|scripts/(real-size-corpus|maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|pion/(base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/|client/core-ts/(pnpm-lock\.yaml|package\.json|src/hosts/(sql-meter|wasm-sql)\.ts)$|web/src/core/(sql-meter|wasm-sql)\.ts$|client/core-ts/test/(real-size(-asked)?|views-rig)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$)'; then pion_scale=true; fi
+  local pion_scale_excl='(_test\.pion$|_wbtest_test\.pion$|/(README|AGENTS|CLAUDE)\.md$)'
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(pion/client-core/(pion\.(toml|lock)$|scripts/(real-size-corpus|maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|pion/(base|rules|sched)/pion\.(toml|lock)$|client/core-ts/(pnpm-lock\.yaml|package\.json|src/hosts/(sql-meter|wasm-sql)\.ts)$|web/src/core/(sql-meter|wasm-sql)\.ts$|client/core-ts/test/(real-size(-asked)?|views-rig)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$)' || has_but '^(pion/(client-core|base|rules|sched)/packages/|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/)' "$pion_scale_excl"; }; then pion_scale=true; fi
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
@@ -164,9 +165,9 @@ decide() {
     check_rust=false
     check_rust_matrix='{"include":[]}'
   fi
-  # Run the Windows on ARM64 PowerShell installer tests when the test file itself changes (without triggering a station release on main).
+  # Run the Windows on ARM64 PowerShell installer tests when any file in its transitive closure changes (without triggering a station release on main).
   win_installer_test=false
-  if has '^cloud/test/install-windows\.test\.ts$'; then win_installer_test=true; fi
+  if has '^(cloud/(package\.json|test/install-windows\.test\.ts|src/(install-windows|i18n|here)\.ts)|client/i18n/(brand\.ts|catalog/[^/]+/(common|cloud)\.json)|bin/stillfail\.ps1|\.node-version|scripts/plan\.sh)$' || has_but '^\.github/' "$standalone_wf"; then win_installer_test=true; fi
   # Run the station's Windows tests (ui-windows, station-win-arm64, station-win-arm64-tests) when only those tests change,
   # which plan no station (and release none on main).
   station_windows_test=false
@@ -177,7 +178,7 @@ decide() {
   # the core's core.wasm run by the web's worker host, web/src/core/)
   cold_start=false
   local cold_start_test_excl='(_test\.pion$|_wbtest_test\.pion$|/tests?/|/(README|AGENTS|CLAUDE)\.md$)'
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(client/i18n/|client/(base64|calendar|client-auth|collate|delta-apply|device-topics|format|host-sql|json|whitespace)\.ts$|shared/|web/src/core/|package\.json$|pnpm-lock\.yaml$|pion/app/(web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$)|pion/(ui|client-core)/pion\.(toml|lock)$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)' || has_but '^pion/(app|ui|client-core)/packages/' "$cold_start_test_excl"; }; then cold_start=true; fi
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(client/(base64|calendar|client-auth|collate|delta-apply|device-topics|format|host-sql|json|whitespace)\.ts$|shared/|web/src/core/|package\.json$|pnpm-lock\.yaml$|pion/app/(web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$)|pion/(ui|client-core)/pion\.(toml|lock)$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)' || has_but '^client/i18n/' '^client/i18n/catalog/[^/]+/(station(\.refused)?|cloud|android-(chat|settings)|desktop)\.json$' || has_but '^pion/(app|ui|client-core)/packages/' "$cold_start_test_excl"; }; then cold_start=true; fi
   # Skip standalone check-base / check-linux runners when every changed path is proven a no-op for their heavy steps
   # (inline lightweight guards run in plan instead, backed by STILLFAIL_NO_PREP=1 in scripts/check.sh).
   check_base=true
