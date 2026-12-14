@@ -124,7 +124,8 @@ pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
 /// messages' text: a marker kept there would read as nothing as it is given again.
 fn bus_on() -> Unit {
   if bus_supported() && hostapi::env("MBUI_DRAW_LOG") != "1" {
-    core_bus_gen.v = core_bus::enable()
+    // (views typed where the app reads them so, and nothing keeps the messages' text: a run's trace)
+    core_bus_gen.v = core_bus::enable(typed=typed_views_on.v && tracer.v is Option::None)
   } else {
     bus_off()
   }
@@ -137,6 +138,16 @@ fn bus_off() -> Unit {
     core_bus::disable()
     core_bus_gen.v = 0
   }
+  typed_forget()
+}
+
+///|
+/// Whether the views the core may hand this app typed (the `chats` list) come so from the next start on: their
+/// value then holds what the list says beside its rows alone, and the rows are read of `typed_of` (sfbase's). Not for
+/// an app that prints or keeps the values' text (MBUI_CORE_DUMP, a run's trace, MBUI_DRAW_LOG: those take JSON), nor
+/// one that reads the list's JSON itself (the TUI).
+pub fn typed_views(on : Bool) -> Unit {
+  typed_views_on.v = on
 }
 
 ///|

@@ -334,6 +334,8 @@ fn main() -> Unit {
   // (how what the core says is taken, the same in a replay: sfapp's core_taking)
   sfcore::listening.v = sfapp::core_taking()
   // (this machine's station changed, as its native call posts it: heard by sfbase's app frame, local_station_posted)
+  // (the chats list's rows handed typed by the core, never as JSON, unless its values are printed: MBUI_CORE_DUMP)
+  core::typed_views(!dump)
   if core_linked() == 0 || !sfcore::start() {
     sfapp::host_setup()
     ui::run_legacy_ctx(run_title(), fn(c) {

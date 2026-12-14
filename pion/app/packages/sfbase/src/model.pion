@@ -489,8 +489,12 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
 /// rows; client/core-ts views.ts `stationOn`, which this follows): offline, it is not swiped away; gone for its update,
 /// its second line says so unless it needs the viewer. The row as it is while its station says nothing of it.
 fn station_on(item : ChatItem, station : Option[codec::Json]) -> ChatItem {
-  let offline = settings::opt_text(station, "offline")
-  let reconnecting = settings::opt_text(station, "reconnecting")
+  station_on_said(item, settings::opt_text(station, "offline"), settings::opt_text(station, "reconnecting"), settings::flag(station, "updating"))
+}
+
+///|
+/// station_on's, of what its station says: offline, reconnecting, gone for its update.
+fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Option[String], updating : Bool) -> ChatItem {
   if offline is Option::None && reconnecting is Option::None {
     return item
   }
@@ -502,7 +506,7 @@ fn station_on(item : ChatItem, station : Option[codec::Json]) -> ChatItem {
     Some(_) => ChatItem::{ ..item, reconnecting }
     Option::None => item
   }
-  if !settings::flag(station, "updating") {
+  if !updating {
     return item
   }
   if item.state_lead == "need" {

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "kit"
@@ -5057,42 +5058,15 @@ pub let chats_scale_seen : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
 // origin: rows.mbt:416:1:39:39
 // origin-probes: mbt_idx_probe=444:20;mbt_val_probe=434:31,444:24;mbt_val_set_probe=439:19,445:8
-let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", fn(v, was) {
-  let jsons : Array[codec::Json] = []
-  let buckets = if settings::field(Some(v), "groups") is Some(codec::Json::Array(_)) {
-    settings::items(Some(v), "groups")
-  } else {
-    settings::items(Some(v), "days")
-  }
-  for d in buckets {
-    for j in settings::items(Some(d), "items") {
-      jsons.push(j)
-    }
-  }
-  let read = made_again(jsons, match was {
-    Some(w) => w.read
-    // (a list asked anew (another of a workspace's lists, a workspace switched to): its rows as the list read before
-    // had them, the same JSON where the core's delta kept them, taken as they were made)
-    // (a list asked anew (another of a workspace's lists, a workspace switched to): its rows as the list read before
-    // had them, the same JSON where the core's delta kept them, taken as they were made)
-    Option::None => chats_read_last.v
-  }, chat_row_key, chat_item)
-  chats_read_last.v = read
-  chats_scale_seen.v = (settings::items(Some(v), "stations").length(), jsons.length() + settings::number(Some(v), "more").to_int())
-  // (each row's JSON to what was made of it, in the order the days hold them; as its station's state makes it)
-  let stations = stations_said(v)
-  let at = signals::ref_new(0)
-  let view = chats_view_by(v, fn(_) {
-    let item = read[at.v].1
-    at.v += 1
-    if stations.is_empty() {
-      item
-    } else {
-      station_on(item, collections::ordered_map_get_mapkey(stations, item.station))
-    }
-  })
-  ChatsRead::{ view: view, read: read }
-})
+let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", chats_read_work)
+
+/// The rows chats_read made last of a list handed typed, of whichever list: what a list asked anew is made from.
+// monoid-process-global: rows made of the core's rows, the same whichever window reads them (as chats_read_last)
+let chats_typed_last : signals::Ref[Array[(core_bus::TypedChatItem, ChatItem)]] = signals::ref_new([])
+
+/// The typed view a `chats` value came with (the app's host: `core::typed_of`); none where no host hands any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_) { Option::None })
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")

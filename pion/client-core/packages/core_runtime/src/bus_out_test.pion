@@ -34,6 +34,7 @@ fn bo_text(f : core_bus::CoreBusFrame) -> String {
       protocol::CoreEvent::Delta(id, out, from, kept)
     }
     core_bus::CoreFrameKind::Waiting(id) => protocol::CoreEvent::Waiting(id)
+    core_bus::CoreFrameKind::Typed(_, _) => panic("a typed frame where none goes")
     core_bus::CoreFrameKind::Same(id) => protocol::CoreEvent::Same(id)
     core_bus::CoreFrameKind::Unsubscribed(id, t) => protocol::CoreEvent::Unsubscribed(id, t)
     core_bus::CoreFrameKind::Ok(id, v) => protocol::CoreEvent::Ok(id, bo_base(v), None)
