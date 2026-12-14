@@ -188,3 +188,36 @@ test("a provider's keys on this device: read as the Pion core reads them, refuse
     assert.ok(r._tag === "Failure" && r.failure.code === "unsupported", name);
   }
 });
+
+test("a provider built in: asked of no station, its hash may be left out, its config flat, its keys scoped `builtin`; read as the Pion core reads them", async () => {
+  const ID = "monoid.stt.dashscope";
+  const SHA = "3b5c07cf5e9fed3a49660ab37e591f482fe75583f2910eed8e0e22b4e9233b25";
+  const base = { workspace: WS, station: "builtin", id: ID, encoding: "pcm_s16le" };
+  assert.deepEqual(parsePlugin("plugin.stt.device.start", base), { kind: "sttDevice", op: "start", workspace: WS, station: "builtin" });
+  assert.ok(parsePlugin("plugin.stt.device.start", { ...base, sha256: SHA, config: { region: "intl", model: "paraformer-realtime-v2", n: 3, on: true } }));
+  assert.ok(parsePlugin("plugin.stt.device.start", { ...base, sha256: null, config: null }));
+  const many = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`k${i}`, "v"]));
+  assert.ok(parsePlugin("plugin.stt.device.start", { ...base, config: many }), "16 keys fit");
+  for (const p of [
+    { sha256: "xyz" },
+    { station: "st1" },
+    { config: [] },
+    { config: "region=intl" },
+    { config: { region: { nested: true } } },
+    { config: { region: 1.5 } },
+    { config: { "bad key": "v" } },
+    { config: { ...many, k16: "v" } },
+    { config: { a: "x".repeat(2050) } },
+  ] as Record<string, unknown>[]) {
+    assert.throws(() => parsePlugin("plugin.stt.device.start", { ...base, ...p }), JSON.stringify(p).slice(0, 60));
+  }
+  // (a station's provider still names its module)
+  assert.throws(() => parsePlugin("plugin.stt.device.start", { ...base, station: "st1" }), "a station's needs its hash");
+  assert.deepEqual(parsePlugin("plugin.stt.device.secretStatus", { workspace: WS, id: ID, keys: ["api_key"], scope: "builtin" }), { kind: "sttDevice", op: "secretStatus", workspace: WS, station: "" });
+  assert.ok(parsePlugin("plugin.stt.device.setSecret", { workspace: WS, id: ID, key: "api_key", value: "sk-test-1234567890", scope: null }));
+  assert.throws(() => parsePlugin("plugin.stt.device.clearSecret", { workspace: WS, id: ID, key: "api_key", scope: "workspace" }), "another scope");
+  for (const c of [parsePlugin("plugin.stt.device.start", base)!, parsePlugin("plugin.stt.device.secretStatus", { workspace: WS, id: ID, keys: ["api_key"], scope: "builtin" })!]) {
+    const r = await Effect.runPromise(Effect.result(runPlugin({} as never, c)));
+    assert.ok(r._tag === "Failure" && r.failure.code === "unsupported", JSON.stringify(c));
+  }
+});

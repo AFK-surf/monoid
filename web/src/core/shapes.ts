@@ -2368,6 +2368,11 @@ export interface PrefsView {
 	 */
 	speechPorts?: string;
 	/**
+	 * The choices each speech-to-text plugin is given on this device (a built-in provider's region or model), by
+	 * `<plugin id>.<name>`: each a string of at most 128 bytes, 32 at most.
+	 */
+	speechConfig?: Record<string, string>;
+	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
 	 */

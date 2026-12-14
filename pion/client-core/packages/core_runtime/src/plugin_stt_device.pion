@@ -8,7 +8,10 @@
 // map alone (let go of with it) and added by `SttHost` only where its manifest says (`plan_secret`: over TLS to the
 // hosts it names), nothing echoing one reaching the plugin or the person. Sessions are held in memory alone, by id, let
 // go of as they end; each one's timers fire on the runtime's clock (`next_due`, `fire_due`), one sleep at a time a
-// session, never a loop of their own.
+// session, never a loop of their own. A provider the app carries built in (`ask.builtin`, builtin_stt.pion) is its
+// module and manifest, granted all it asks for and its alpha API taken, then checked and run as any other; its keys
+// are kept under the workspace `builtin` (`sync::stt_builtin_station`), this person's on this device whatever the
+// workspace, and the person's choices for it (`ask.config`) are handed with every op.
 
 import "base_codec"
 import "crypto"
@@ -128,6 +131,18 @@ fn stt_device_open_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDe
   if d.held.length() >= stt_device_most {
     return k(Err(("stt_busy", "too many voice inputs at once")))
   }
+  let ask = if ask.builtin {
+    let b = match builtin_stt_resolve(ask.plugin) {
+      Ok(b) => b
+      Err(e) => return k(Err(e))
+    }
+    if ask.sha256 != "" && ask.sha256 != b.sha256 {
+      return k(Err(("plugin_refused", "module hash " + b.sha256 + " is not the one asked for " + ask.sha256)))
+    }
+    sync::SttDeviceAsk::{ ..ask, ws: sync::stt_builtin_station, sha256: b.sha256, manifest: b.manifest, granted: b.granted, module: b.module, alpha: true }
+  } else {
+    ask
+  }
   let m = match plugin_stt_check(ask.sha256, ask.manifest, ask.granted, ask.module, ask.alpha) {
     Ok(m) => m
     Err(why) => return k(Err(("plugin_refused", why)))
@@ -206,7 +221,7 @@ fn stt_device_open(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDevi
       }
     },
   }
-  let host = match SttHost::open(session, m, ask.module, net, proto::NetOpts::local(ask.ports), secret, ev, fn() { d.sh.rt.now() }) {
+  let host = match SttHost::open(session, m, ask.module, net, proto::NetOpts::local(ask.ports), secret, ev, fn() { d.sh.rt.now() }, config=stt_config_json(ask.config)) {
     Ok(h) => h
     Err(why) => return Err(("plugin_refused", why))
   }
@@ -219,6 +234,15 @@ fn stt_device_open(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDevi
   }
   stt_device_arm(d, session)
   Ok((session, host.mode))
+}
+
+/// The person's choices for a provider as the plugin is handed them (`plugin_proto`'s float-free JSON: `config` holds
+/// strings, booleans and whole numbers alone); `{}` where none.
+fn stt_config_json(c : base_codec::Json) -> proto::Json {
+  match proto::parse_json(base_codec::json_stringify(c)) {
+    Ok(proto::Json::Obj(fs)) => proto::Json::Obj(fs)
+    _ => proto::obj([])
+  }
 }
 
 /// A sleep armed for `session`'s next due where it moved: fired then, and armed again after.

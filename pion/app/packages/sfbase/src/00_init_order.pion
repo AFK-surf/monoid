@@ -6757,6 +6757,7 @@ let words_keys : String =
 "web-main.composer.speech.finishing\u{1e}" +
 "web-main.composer.speech.label\u{1e}" +
 "web-main.composer.speech.noDictation\u{1e}" +
+"web-main.composer.speech.noKey\u{1e}" +
 "web-main.composer.speech.releaseCancel\u{1e}" +
 "web-main.composer.speech.settings\u{1e}" +
 "web-main.composer.speech.unavailable\u{1e}" +
@@ -8952,9 +8953,24 @@ let words_keys : String =
 "web-pages.plugins.bitwarden.unlockPin\u{1e}" +
 "web-pages.plugins.bitwarden.vaultSourceHeading\u{1e}" +
 "web-pages.plugins.bitwarden.vaultSourceTitle\u{1e}" +
+"web-pages.plugins.cloudStt.dashscope.name\u{1e}" +
+"web-pages.plugins.cloudStt.dashscope.summary\u{1e}" +
+"web-pages.plugins.cloudStt.gemini.name\u{1e}" +
+"web-pages.plugins.cloudStt.gemini.summary\u{1e}" +
+"web-pages.plugins.cloudStt.grok.name\u{1e}" +
+"web-pages.plugins.cloudStt.grok.summary\u{1e}" +
+"web-pages.plugins.cloudStt.lead\u{1e}" +
+"web-pages.plugins.cloudStt.model\u{1e}" +
+"web-pages.plugins.cloudStt.model.funAsr\u{1e}" +
+"web-pages.plugins.cloudStt.model.paraformer\u{1e}" +
+"web-pages.plugins.cloudStt.note\u{1e}" +
+"web-pages.plugins.cloudStt.region\u{1e}" +
+"web-pages.plugins.cloudStt.regionCn\u{1e}" +
+"web-pages.plugins.cloudStt.regionIntl\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
 "web-pages.plugins.leadWorkspace\u{1e}" +
 "web-pages.plugins.section.builtin\u{1e}" +
+"web-pages.plugins.section.speech\u{1e}" +
 "web-pages.plugins.section.workspace\u{1e}" +
 "web-pages.plugins.sectionVault\u{1e}" +
 "web-pages.plugins.speechDictation.enableLabel\u{1e}" +
@@ -12010,6 +12026,7 @@ let en_packed : String =
 "Transcribing…\u{1e}" +
 "Voice input: hold to talk\u{1e}" +
 "No dictation on this device: choose a plugin\u{1e}" +
+"Add an API key in the plugin's settings first\u{1e}" +
 "Release to cancel\u{1e}" +
 "Plugin settings\u{1e}" +
 "Voice input isn't available here\u{1e}" +
@@ -14205,9 +14222,24 @@ let en_packed : String =
 "PIN\u{1e}" +
 "External providers\u{1e}" +
 "Bitwarden plugin\u{1e}" +
+"Alibaba Model Studio\u{1e}" +
+"Fun-ASR from this device, typing as you speak\u{1e}" +
+"Google Gemini\u{1e}" +
+"Gemini Live from this device, typing as you speak\u{1e}" +
+"xAI Grok\u{1e}" +
+"Grok from this device, typing as you speak\u{1e}" +
+"Hold the microphone in the composer to talk: the words land in your draft as you speak, for you to check, never sent for you.\u{1e}" +
+"Model\u{1e}" +
+"Fun-ASR Realtime\u{1e}" +
+"Paraformer v2\u{1e}" +
+"Runs in a Wasm sandbox on this device, its audio going straight to {hosts}. The key stays in this device's secure storage; the app adds it to the encrypted connection itself, and it never passes through our servers.\u{1e}" +
+"Region\u{1e}" +
+"Chinese mainland\u{1e}" +
+"International\u{1e}" +
 "Enable built-in plugins on demand to extend your workspace.\u{1e}" +
 "Turn on built-in plugins and manage the plugins installed in your workspace.\u{1e}" +
 "Built-in\u{1e}" +
+"Speech to text\u{1e}" +
 "Workspace plugins\u{1e}" +
 "Built-in\u{1e}" +
 "Enable system dictation\u{1e}" +
@@ -17251,6 +17283,7 @@ let ja_packed : String =
 "文字に変換中…\u{1e}" +
 "音声入力：押したまま話す\u{1e}" +
 "この端末には音声入力がありません。プラグインを選んでください\u{1e}" +
+"先にプラグインの設定で API キーを入力してください\u{1e}" +
 "指を離すとキャンセル\u{1e}" +
 "プラグイン設定\u{1e}" +
 "ここでは音声入力を使えません\u{1e}" +
@@ -19446,9 +19479,24 @@ let ja_packed : String =
 "PIN\u{1e}" +
 "外部プロバイダー\u{1e}" +
 "Bitwarden プラグイン\u{1e}" +
+"Alibaba Model Studio\u{1e}" +
+"端末から Fun-ASR に直接つなぎ、話しながら文字にします\u{1e}" +
+"Google Gemini\u{1e}" +
+"端末から Gemini Live に直接つなぎ、話しながら文字にします\u{1e}" +
+"xAI Grok\u{1e}" +
+"端末から Grok に直接つなぎ、話しながら文字にします\u{1e}" +
+"入力欄のマイクを押したまま話すと、話すそばから文字が下書きに入ります。確認してから送信でき、自動では送信されません。\u{1e}" +
+"モデル\u{1e}" +
+"Fun-ASR リアルタイム\u{1e}" +
+"Paraformer v2\u{1e}" +
+"この端末の Wasm サンドボックスで動作し、音声は {hosts} に直接送られます。キーはこの端末の安全な保管場所にだけ保存され、アプリが暗号化接続に直接付け加えます。当社のサーバーを経由することはありません。\u{1e}" +
+"リージョン\u{1e}" +
+"中国本土\u{1e}" +
+"国際版\u{1e}" +
 "組み込みプラグインを必要に応じて有効にし、ワークスペースを拡張します。\u{1e}" +
 "組み込みプラグインを有効にし、ワークスペースにインストールしたプラグインを管理します。\u{1e}" +
 "組み込み\u{1e}" +
+"音声の文字起こし\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
 "組み込みプラグイン\u{1e}" +
 "システムの音声入力を使う\u{1e}" +
@@ -22492,6 +22540,7 @@ let ko_packed : String =
 "변환 중…\u{1e}" +
 "음성 입력: 길게 눌러 말하기\u{1e}" +
 "이 기기에는 받아쓰기가 없습니다. 플러그인을 고르세요\u{1e}" +
+"먼저 플러그인 설정에서 API 키를 입력하세요\u{1e}" +
 "손을 떼면 취소\u{1e}" +
 "플러그인 설정\u{1e}" +
 "여기서는 음성 입력을 쓸 수 없습니다\u{1e}" +
@@ -24687,9 +24736,24 @@ let ko_packed : String =
 "PIN\u{1e}" +
 "외부 제공자\u{1e}" +
 "Bitwarden 플러그인\u{1e}" +
+"Alibaba Model Studio\u{1e}" +
+"기기에서 Fun-ASR에 바로 연결해 말하는 대로 글자로 바꿉니다\u{1e}" +
+"Google Gemini\u{1e}" +
+"기기에서 Gemini Live에 바로 연결해 말하는 대로 글자로 바꿉니다\u{1e}" +
+"xAI Grok\u{1e}" +
+"기기에서 Grok에 바로 연결해 말하는 대로 글자로 바꿉니다\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 말하는 대로 텍스트가 초안에 들어갑니다. 확인한 뒤 보내며, 자동으로 보내지 않습니다.\u{1e}" +
+"모델\u{1e}" +
+"Fun-ASR 실시간\u{1e}" +
+"Paraformer v2\u{1e}" +
+"이 기기의 Wasm 샌드박스에서 실행되며 음성은 {hosts}(으)로 바로 갑니다. 키는 이 기기의 보안 저장소에만 보관되고 앱이 암호화된 연결에 직접 붙이며, 저희 서버를 거치지 않습니다.\u{1e}" +
+"리전\u{1e}" +
+"중국 본토\u{1e}" +
+"국제\u{1e}" +
 "필요에 따라 내장 플러그인을 켜서 워크스페이스 기능을 확장합니다.\u{1e}" +
 "내장 플러그인을 켜고 워크스페이스에 설치된 플러그인을 관리합니다.\u{1e}" +
 "기본 제공\u{1e}" +
+"음성 텍스트 변환\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
 "내장 플러그인\u{1e}" +
 "시스템 받아쓰기 사용\u{1e}" +
@@ -27733,6 +27797,7 @@ let zh_packed : String =
 "正在转写…\u{1e}" +
 "语音输入：按住说话\u{1e}" +
 "这台设备没有系统听写，请选一个插件\u{1e}" +
+"请先在插件设置里填写 API 密钥\u{1e}" +
 "松手取消\u{1e}" +
 "前往插件设置\u{1e}" +
 "这里用不了语音输入\u{1e}" +
@@ -29928,9 +29993,24 @@ let zh_packed : String =
 "PIN 码\u{1e}" +
 "外部密钥提供者\u{1e}" +
 "Bitwarden 插件\u{1e}" +
+"阿里百炼\u{1e}" +
+"本机直连 Fun-ASR，边说边转成文字\u{1e}" +
+"Google Gemini\u{1e}" +
+"本机直连 Gemini Live，边说边转成文字\u{1e}" +
+"xAI Grok\u{1e}" +
+"本机直连 Grok，边说边转成文字\u{1e}" +
+"在输入框按住麦克风说话：文字会实时落进草稿供你核对，不会自动发送。\u{1e}" +
+"模型\u{1e}" +
+"Fun-ASR 实时\u{1e}" +
+"Paraformer v2\u{1e}" +
+"在本机的 Wasm 沙箱中运行，音频直连 {hosts}。密钥只存在这台设备的系统安全存储里，由应用在加密连接时代为加上，不经过我们的服务器。\u{1e}" +
+"服务区域\u{1e}" +
+"中国内地\u{1e}" +
+"国际站\u{1e}" +
 "按需开启内置插件，扩展工作区能力。\u{1e}" +
 "按需开启内置插件，管理工作区安装的插件。\u{1e}" +
 "内置插件\u{1e}" +
+"语音转文字\u{1e}" +
 "工作区插件\u{1e}" +
 "内置插件\u{1e}" +
 "启用系统听写\u{1e}" +
@@ -32974,6 +33054,7 @@ let zh_tw_packed : String =
 "正在轉寫…\u{1e}" +
 "語音輸入：按住說話\u{1e}" +
 "這台裝置沒有系統聽寫，請選一個外掛\u{1e}" +
+"請先在外掛設定裡填寫 API 密鑰\u{1e}" +
 "放開取消\u{1e}" +
 "前往外掛設定\u{1e}" +
 "這裡無法使用語音輸入\u{1e}" +
@@ -35169,9 +35250,24 @@ let zh_tw_packed : String =
 "PIN 碼\u{1e}" +
 "外部金鑰提供者\u{1e}" +
 "Bitwarden 外掛\u{1e}" +
+"阿里百煉\u{1e}" +
+"本機直連 Fun-ASR，邊說邊轉成文字\u{1e}" +
+"Google Gemini\u{1e}" +
+"本機直連 Gemini Live，邊說邊轉成文字\u{1e}" +
+"xAI Grok\u{1e}" +
+"本機直連 Grok，邊說邊轉成文字\u{1e}" +
+"在輸入框按住麥克風說話：文字會即時落進草稿供你核對，不會自動傳送。\u{1e}" +
+"模型\u{1e}" +
+"Fun-ASR 即時\u{1e}" +
+"Paraformer v2\u{1e}" +
+"在本機的 Wasm 沙箱中執行，音訊直連 {hosts}。密鑰只存在這台裝置的系統安全儲存裡，由應用程式在加密連線時代為加上，不經過我們的伺服器。\u{1e}" +
+"服務區域\u{1e}" +
+"中國內地\u{1e}" +
+"國際站\u{1e}" +
 "依需求開啟內建外掛，擴展工作區能力。\u{1e}" +
 "依需求開啟內建外掛，管理工作區安裝的外掛。\u{1e}" +
 "內建外掛\u{1e}" +
+"語音轉文字\u{1e}" +
 "工作區外掛\u{1e}" +
 "內建外掛\u{1e}" +
 "啟用系統聽寫\u{1e}" +

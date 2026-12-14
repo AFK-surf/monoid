@@ -332,3 +332,53 @@ test "speech: the microphone offered only for a way turned on that this device t
   speech_begin(src, "d8", speech_choice_of(Option::None), "", "", [], fn(_) { })
   spi_must(speech_failure.untracked().0 == "unconfigured" && told.is_empty() && core.calls.is_empty(), "off: nothing begun")
 }
+
+fn spi_builtin(id : String) -> SpeechChoice {
+  SpeechChoice::{ mode: SpeechMode::Device, plugin: id, station: speech_builtin_station, ports: "" }
+}
+
+test "speech: a provider built in is offered on a device whose core runs plugins, reads no plugin topic, and is begun in the workspace in view" {
+  let all = SpeechCan::{ native: false, pcm: true, device: true }
+  let web = SpeechCan::{ native: true, pcm: true, device: false }
+  for id in speech_builtin_ids() {
+    spi_must(speech_is_builtin(spi_builtin(id)) && speech_offered(spi_builtin(id), all), "offered: " + id)
+    spi_must(!speech_offered(spi_builtin(id), web), "never on a browser: " + id)
+    spi_must(speech_plugin_params(spi_builtin(id)) is Option::None, "no plugin topic: " + id)
+  }
+  spi_must(!speech_is_builtin(spi_builtin("monoid.stt.whisper")) && !speech_offered(spi_builtin("monoid.stt.whisper"), all), "none other built in")
+  spi_must(!speech_offered(speech_choice_of(Option::None), all), "off by default: no microphone")
+  let prefs = Some(settings::obj([
+    ("speechMode", settings::str("device")),
+    ("speechPlugin", settings::str("monoid.stt.dashscope")),
+    ("speechStation", settings::str("builtin")),
+    (
+      "speechConfig",
+      settings::obj([
+        ("monoid.stt.dashscope.region", settings::str("intl")),
+        ("monoid.stt.dashscope.model", settings::str("paraformer-realtime-v2")),
+        ("monoid.stt.gemini.model", settings::str("gemini-2.5-flash")),
+      ]),
+    ),
+  ]))
+  let c = speech_choice_of(prefs)
+  spi_must(speech_is_builtin(c), "the prefs say a provider built in")
+  let config = speech_config_of(prefs, c.plugin)
+  spi_must(config.stringify() == "{\"region\":\"intl\",\"model\":\"paraformer-realtime-v2\"}", "its own choices alone: " + config.stringify())
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d9", c, "zh-CN", "", ["pcm_s16le"], fn(_) { }, ws_now="ws-9", config~)
+  spi_must(core.calls.length() == 1 && core.calls[0].0 == "plugin.stt.device.start", "asked of the core on this device")
+  let p = Some(core.calls[0].1)
+  spi_must(settings::text(p, "workspace") == "ws-9" && settings::text(p, "station") == "builtin" && settings::text(p, "id") == "monoid.stt.dashscope", "in the workspace in view, of no station")
+  spi_must(settings::text(p, "sha256") == "" && settings::text(settings::field(p, "config"), "region") == "intl", "no hash, its choices handed on")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-0123456789abcdef01234567")), ("mode", settings::str("stream"))])))
+  spi_must(speech_phase.untracked() == SpeechPhase::Listening && speech_session.untracked() == ("ws-9", "", "stt-0123456789abcdef01234567"), "hearing")
+  speech_finish(src, false)
+  spi_must(core.calls[core.calls.length() - 1].0 == "plugin.stt.device.end" && settings::text(Some(core.calls[core.calls.length() - 1].1), "station") == "builtin", "ended as begun")
+  // (no workspace in view: said, nothing asked)
+  spi_reset()
+  let (src2, core2) = spi_core()
+  speech_begin(src2, "d9", c, "", "", [], fn(_) { })
+  spi_must(speech_failure.untracked().0 == "unconfigured" && core2.calls.is_empty(), "no workspace: nothing begun")
+}

@@ -29,7 +29,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
 }
 
@@ -40,7 +40,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
+  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
 }
 
 fn is_list_filter_value(s : String) -> Bool {
@@ -161,6 +161,35 @@ let speech_name_most : Int = 300
 fn is_valid_speech_name(s : String) -> Bool {
   let n = utf16_len(s)
   n > 0 && n <= speech_name_most
+}
+
+/// `speechConfig` (`prefs.ts` `speechConfigOk`): the choices a speech-to-text plugin is given, by `<plugin id>.<name>`
+/// (`[a-z0-9._-]{1,80}`), each a string of at most 128 UTF-8 bytes, 32 at most.
+fn is_valid_speech_config(v : base_codec::Json) -> Bool {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  if fs.length() > 32 {
+    return false
+  }
+  for f in fs {
+    let (k, x) = f
+    if k.length() == 0 || k.length() > 80 {
+      return false
+    }
+    for i in 0..<k.length() {
+      let c = k.code_unit_at(i)
+      if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45) {
+        return false
+      }
+    }
+    match x {
+      base_codec::Json::Str(t) => if t.to_bytes().length() > 128 { return false }
+      _ => return false
+    }
+  }
+  true
 }
 
 /// `speechPorts` (`prefs.ts` `speechPortsOk`): up to eight local ports, comma-separated, each 1 to 65535 with no
@@ -1002,6 +1031,10 @@ pub fn apply_prefs_patch(
   match prefs.get("speechPorts") {
     Some(base_codec::Json::Str(s)) => if !is_valid_speech_ports(s) { return Err("invalid:speechPorts") }
     Some(_) => return Err("invalid:speechPorts")
+    None => ()
+  }
+  match prefs.get("speechConfig") {
+    Some(c) => if !is_valid_speech_config(c) { return Err("invalid:speechConfig") }
     None => ()
   }
   match prefs.get("reports") {

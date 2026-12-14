@@ -137,7 +137,7 @@ test "plugin.stt.device: a slot beside the primary runs on the primary's runner,
   b.stt_device_share(a)
   match b.plugins.stt_device {
     Some(h) => {
-      (h.open_k)(SttDeviceAsk::{ account: "u-b", ws: "ws-b", plugin: "p", sha256: "", manifest: "", granted: "", module: Bytes::new(0), encoding: "pcm_s16le", sample_rate: 16000L, channels: 1L, locale: "", hints: [], ports: [], alpha: true }, SttDeviceTold::{ heard: fn(_s, _w, _f) { }, ended: fn(_r, _c, _m) { } }, fn(_) { })
+      (h.open_k)(SttDeviceAsk::{ account: "u-b", ws: "ws-b", plugin: "p", sha256: "", manifest: "", granted: "", module: Bytes::new(0), encoding: "pcm_s16le", sample_rate: 16000L, channels: 1L, locale: "", hints: [], ports: [], alpha: true, builtin: false, config: base_codec::json_obj([]) }, SttDeviceTold::{ heard: fn(_s, _w, _f) { }, ended: fn(_r, _c, _m) { } }, fn(_) { })
       sdv_must(opened == ["ws-b"], "the slot's session asked of the primary's runner")
     }
     None => panic("cc_plugin_stt_device_test failed: the slot runs none")
@@ -218,4 +218,71 @@ test "plugin.stt.device: a session opened as its keys were read, the account gon
   sdv_must(core.stt_device_opened_stale(2L, host, "stt-0123456789abcdef01234567", f, ws, gen, "u-before"), "another account than it was asked under: stale")
   sdv_must(ended == ["stt-0123456789abcdef01234567:cancel"], "the session let go of at once: " + ended.join(","))
   sdv_must(core.stt_device_opened_stale(3L, host, "stt-0123456789abcdef01234568", f, ws, gen + 1, "u-alice"), "another authorization: stale")
+}
+
+test "plugin.stt.device: a provider built in is asked of no station, its hash may be left out, its config flat and handed on" {
+  let rt = effect::Runtime::new()
+  let core = pgt_open_core(rt, "acct-stt-builtin", "member", LwStation::new(rt))
+  let ws = LW_WS
+  let asked : Array[SttDeviceAsk] = []
+  core.set_stt_device_host(SttDeviceHost::{
+    open_k: fn(a, _t, k) { asked.push(a); k(Err(("plugin_refused", "not here"))) },
+    audio: fn(_s, _b, _ms) { false },
+    end: fn(_s, _r, _m) { false },
+    secrets_status: fn(_a, _w, _p, _keys, k) { k(Ok([])) },
+    secret_set: fn(_a, _w, _p, _k, _v, k) { k(Ok(())) },
+    secret_clear: fn(_a, _w, _p, _k, k) { k(Ok(())) },
+  })
+  let start = fn(n : Int, rest : String) -> String {
+    sdv_wire(core, "{\"id\":" + n.to_string() + ",\"call\":\"plugin.stt.device.start\",\"params\":{\"workspace\":\"" + ws + "\",\"station\":\"builtin\",\"id\":\"monoid.stt.dashscope\",\"encoding\":\"pcm_s16le\"" + rest + "}}")
+  }
+  let _ = start(1, ",\"config\":{\"region\":\"intl\",\"model\":\"paraformer-realtime-v2\",\"n\":3,\"on\":true}")
+  sdv_must(asked.length() == 1, "asked of the host, no station read: " + asked.length().to_string())
+  sdv_must(asked[0].builtin && asked[0].sha256 == "" && asked[0].module.length() == 0 && asked[0].ws == ws, "built in, the host's own module")
+  sdv_must(base_codec::json_stringify(asked[0].config) == "{\"region\":\"intl\",\"model\":\"paraformer-realtime-v2\",\"n\":3,\"on\":true}", "config handed on: " + base_codec::json_stringify(asked[0].config))
+  let _ = start(2, ",\"sha256\":\"" + sdv_sha + "\",\"config\":null")
+  sdv_must(asked.length() == 2 && asked[1].sha256 == sdv_sha && base_codec::json_stringify(asked[1].config) == "{}", "a hash said is handed on, no config is {}")
+  let mut big = ""
+  for _ in 0..<2050 {
+    big = big + "x"
+  }
+  let mut many = ""
+  for i in 0..<17 {
+    many = many + (if i > 0 { "," } else { "" }) + "\"k" + i.to_string() + "\":\"v\""
+  }
+  let mut n = 3
+  for bad in [
+    ",\"sha256\":\"xyz\"", ",\"config\":[]", ",\"config\":\"region=intl\"", ",\"config\":{\"region\":{\"nested\":true}}",
+    ",\"config\":{\"region\":1.5}", ",\"config\":{\"bad key\":\"v\"}", ",\"config\":{" + many + "}", ",\"config\":{\"a\":\"" + big + "\"}",
+  ] {
+    let r = start(n, bad)
+    sdv_must(r.contains("\"code\":\"invalid_params\""), "refused: " + r)
+    n += 1
+  }
+  sdv_must(asked.length() == 2, "none refused reached the host")
+  // (a station's provider still names its module)
+  let r = sdv_wire(core, "{\"id\":20,\"call\":\"plugin.stt.device.start\",\"params\":{\"workspace\":\"" + ws + "\",\"station\":\"st1\",\"id\":\"monoid.stt.dashscope\",\"encoding\":\"pcm_s16le\"}}")
+  sdv_must(r.contains("\"code\":\"invalid_params\""), "a station's needs its hash: " + r)
+}
+
+test "plugin.stt.device: a built-in provider's keys kept under `builtin` whatever the workspace, another scope refused" {
+  let rt = effect::Runtime::new()
+  let core = pgt_open_core(rt, "acct-stt-builtin-key", "member", LwStation::new(rt))
+  let ws = LW_WS
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_stt_device_host(sdv_secret_host(kept, []))
+  let out : Array[String] = []
+  core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { out.push(j) })
+  let call = fn(n : Int, name : String, rest : String) -> String {
+    let r = sdv_wire(core, "{\"id\":" + n.to_string() + ",\"call\":\"plugin.stt.device." + name + "\",\"params\":{\"workspace\":\"" + ws + "\",\"id\":\"monoid.stt.grok\"" + rest + "}}")
+    if r != "" { r } else if out.length() > 0 { out[out.length() - 1] } else { "" }
+  }
+  let set = call(1, "setSecret", ",\"key\":\"api_key\",\"value\":\"xai-test-0123456789\",\"scope\":\"builtin\"")
+  sdv_must(set.contains("\"ok\":true") && kept.get("u-alice|builtin|monoid.stt.grok|api_key") is Some(_), "kept under builtin: " + set)
+  sdv_must(call(2, "secretStatus", ",\"keys\":[\"api_key\"],\"scope\":\"builtin\"").contains("\"api_key\":true"), "said kept under builtin")
+  sdv_must(call(3, "secretStatus", ",\"keys\":[\"api_key\"]").contains("\"api_key\":false"), "never the workspace's own")
+  let bad = call(4, "clearSecret", ",\"key\":\"api_key\",\"scope\":\"workspace\"")
+  sdv_must(bad.contains("\"code\":\"invalid_params\"") && kept.length() == 1, "another scope refused: " + bad)
+  sdv_must(call(5, "clearSecret", ",\"key\":\"api_key\",\"scope\":null").contains("\"ok\":true") && kept.length() == 1, "null is the workspace's")
+  sdv_must(call(6, "clearSecret", ",\"key\":\"api_key\",\"scope\":\"builtin\"").contains("\"ok\":true") && kept.length() == 0, "let go of")
 }

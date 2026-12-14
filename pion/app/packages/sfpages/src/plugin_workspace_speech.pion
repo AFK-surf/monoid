@@ -169,7 +169,8 @@ fn plugin_workspace_speech_node(b : view::View, core : settings::Core, here : ()
 ///|
 /// One key's row: its label, the hosts it goes to, whether it is kept; pressed, it opens under it a masked field to
 /// keep one and a way to let it go, shut again once kept; `again` reads whether it is kept once either is answered.
-fn speech_key_row_node(b : view::View, core : settings::Core, ws : () -> String, id : String, key : () -> (String, String, String), is_kept : () -> Bool, again : () -> Unit) -> Unit {
+/// `key_scope` `builtin`: a provider built in's, the person's on this device whatever the workspace.
+fn speech_key_row_node(b : view::View, core : settings::Core, ws : () -> String, id : String, key : () -> (String, String, String), is_kept : () -> Bool, again : () -> Unit, key_scope~ : String = "") -> Unit {
   let field = ui::Field::new()
   let busy : signals::Signal[Bool] = signals::signal(false)
   let open : signals::Signal[Bool] = signals::signal(false)
@@ -177,6 +178,9 @@ fn speech_key_row_node(b : view::View, core : settings::Core, ws : () -> String,
   let typed : signals::Signal[Bool] = signals::signal(false)
   let act = fn(name : String, extra : Array[(String, codec::Json)], what : String) {
     let fields : Array[(String, codec::Json)] = [("workspace", settings::str(signals::untracked(ws))), ("id", settings::str(id)), ("key", settings::str(signals::untracked(key).0))]
+    if key_scope != "" {
+      fields.push(("scope", settings::str(key_scope)))
+    }
     for x in extra {
       fields.push(x)
     }
