@@ -418,7 +418,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     if (options.textOnly) args.push("--strict-mcp-config", "--tools", "", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome");
     if (ours) args.push("--disallowedTools", DISALLOWED.join(","));
     // A key the station renews in a file (a Kimi sign-in's token, minutes long): Claude Code's key helper reads it,
-    // again every minute and after a 401 (Claude Code runs it in a POSIX shell, Git Bash on Windows).
+    // again every minute and after a 401 (in a POSIX shell, or under the cmd.exe Windows gives it: keyHelperCommand).
     const file = keyFile(options.profile);
     const fast = fastFor(options);
     const artifacts = artifactsFor(options);

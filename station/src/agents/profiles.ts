@@ -42,9 +42,9 @@ export const kimiSignedIn = (p: Profile): boolean => accessKind(p) === "api-prov
 export const keyFile = (p: Profile): string | undefined => (kimiSignedIn(p) ? join(p.home, KIMI_TOKEN_FILE) : undefined);
 /// The command Claude Code runs for its key (`apiKeyHelper`), on the shell it runs it with: `cat` where that is a POSIX
 /// one, `type` under the cmd.exe Windows gives it — whose PATH has no `cat` (Git adds only its `cmd`, not `usr/bin`), and
-/// where a missing `cat` fails every request of the session as a sign-in that needs renewing (pion `key_helper_command`).
-export const keyHelperCommand = (file: string, on: string = process.platform): string =>
-  on === "win32" ? `cmd /c type "${file}"` : `cat '${file.replaceAll("'", `'\\''`)}'`;
+/// where a missing `cat` fails every request of the session as a sign-in that needs renewing (pion `claude_key_helper`).
+export const keyHelperCommand = (file: string, on: string = platform.os): string =>
+  on === "windows" ? `cmd /c type "${file.replaceAll('"', "")}"` : `cat '${file.replaceAll("'", `'\\''`)}'`;
 /// Where a Google Vertex AI profile's service account JSON is written for `agy` (`GOOGLE_APPLICATION_CREDENTIALS`).
 export const vertexKeyFile = (home: string): string => join(home, "agy", "vertex-credentials.json");
 /// Parses a Google Cloud service account JSON key; returns its project id when valid, else null.

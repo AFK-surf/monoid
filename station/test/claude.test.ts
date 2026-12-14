@@ -564,7 +564,10 @@ describe("the Claude Code driver", { concurrency: true }, () => {
 
   test("a Kimi sign-in's key helper reads its file with the shell Claude Code runs it in", () => {
     assert.equal(keyHelperCommand("/home/kimi it's/token", "linux"), "cat '/home/kimi it'\\''s/token'");
-    assert.equal(keyHelperCommand("C:\\Users\\kimi\\kimi-code.token", "win32"), 'cmd /c type "C:\\Users\\kimi\\kimi-code.token"');
+    assert.equal(keyHelperCommand("/home/kimi/token", "macos"), "cat '/home/kimi/token'");
+    assert.equal(keyHelperCommand("C:\\Users\\kimi\\kimi-code.token", "windows"), 'cmd /c type "C:\\Users\\kimi\\kimi-code.token"');
+    // As cmd_quote on the Pion station does: a quote in the file is dropped, so both stations stay 1:1.
+    assert.equal(keyHelperCommand('C:\\a"b\\token', "windows"), 'cmd /c type "C:\\ab\\token"');
   });
 
   test("a failed result is told apart by what claude said; is_error decides, not subtype", async () => {
