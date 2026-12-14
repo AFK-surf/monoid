@@ -29,7 +29,7 @@ import { chars } from "./live.ts";
 import { CLAUDE_TOKEN_MARGIN_MS, machineClaudeToken, type Env, type MachineToken } from "./machine-logins.ts";
 import { fileCredentialsSoon, takeBack, takeBackMissing } from "./no-keychain.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession } from "./own-process.ts";
-import { accessKind, expandRoute, isMachine, keyFile, profileEnv, profileFast, profileModel, takesFast } from "./profiles.ts";
+import { accessKind, expandRoute, isMachine, keyFile, keyHelperCommand, profileEnv, profileFast, profileModel, takesFast } from "./profiles.ts";
 import { runnerBinarySoon, type RunnerInfo } from "./runner.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import type { AgentsHost } from "./mb-agents.ts";
@@ -426,7 +426,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
       ...(ours ? SETTINGS : {}),
       // With the station's tools, its subagents kept from speaking, whatever a settings file of the machine says of hooks.
       ...(options.textOnly ? {} : { disableAllHooks: false, hooks: hooksOf(ours ? SETTINGS.hooks : {}, SILENT_SUBAGENTS) }),
-      ...(file === undefined ? {} : { apiKeyHelper: `cat '${file.replaceAll("'", `'\\''`)}'` }),
+      ...(file === undefined ? {} : { apiKeyHelper: keyHelperCommand(file) }),
       // The most context it runs with: it compacts on its own at it (its window for the model, clamped to the model's).
       ...(options.context === undefined ? {} : { autoCompactWindow: options.context }),
       // Said either way: one turned on by hand in its home (/fast) would otherwise stay on.

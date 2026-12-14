@@ -22,6 +22,17 @@ pub let MCP_TOKEN_VAR : String = "STILLFAIL_MCP_TOKEN"
 // 1. Claude Code (`claude`)
 // ---------------------------------------------------------------------------
 
+/// The command Claude Code runs for its key (`apiKeyHelper`): `cat` under a POSIX shell, `type` under the cmd.exe
+/// Windows gives it, whose PATH has no `cat` (Git adds only its `cmd`, not `usr/bin`) -- a missing one failing every
+/// request as a sign-in to renew (1:1 with `station/src/agents/profiles.ts` `keyHelperCommand`).
+pub fn claude_key_helper(file : String, os_name : String) -> String {
+  if os_name == "win32" || os_name == "windows" {
+    "cmd /c type " + cmd_quote(file)
+  } else {
+    "cat " + posix_quote(file)
+  }
+}
+
 pub fn claude_scrubbed() -> Array[String] {
   [
     "ANTHROPIC_API_KEY",
@@ -326,7 +337,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     settings_entries.push(("hooks", base_codec::json_obj(hook_entries)))
   }
   match kf {
-    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str("cat " + posix_quote(f))))
+    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str(claude_key_helper(f, opts.os_name))))
     None => ()
   }
   match opts.context {
