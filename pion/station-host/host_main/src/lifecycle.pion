@@ -15,6 +15,9 @@ enum Control { Signal; ChannelReady; Directory; Previous }
 fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
   let monitor = HealthMonitor::new()
+  let writes = HealthWrites::new()
+  let health_path = dir + "/health.json"
+  let pid = getpid()
   let mut res : Result[Unit, String] = Ok(())
   match plane {
     Some(p) => {
@@ -22,7 +25,10 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       let probe_box : host_runtime::Mailbox[Bool] = host_runtime::Mailbox::new(1)?
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
-        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box))
+        spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes))
+        // (no health.json after the supervision: the next owner's is the one to stand)
+        writes.stop()
         // (however the supervision ended, a signal or the launcher gone too: the presence socket first, before the
         // drains the stop goes on with, presence_retire.pion; a launcher's handover already retired it)
         p.retire_presence(control.handover.load() == 1)
@@ -32,7 +38,11 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       probe_box.release(w)
     }
     None => {
-      res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None)
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes))
+        writes.stop()
+      })
     }
   }
   r.close(w)
@@ -214,7 +224,7 @@ fn supervise_loop_with(
   Ok(())
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile) -> Result[Unit, String] {
   if !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -224,7 +234,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
   let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
-    host_upkeep::write_private_retrying(w, p, body, p_id, seq)
+    host_upkeep::write_private_retrying(w, p, body, p_id, seq, durable=false)
   }
   let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
   let mon = match monitor { Some(hm) => hm; None => HealthMonitor::new() }
@@ -272,16 +282,26 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         }
         _ => ()
       }
-      let update = health(w, pid, ver, plane=plane, monitor=Some(mon))
-      supervise_write_health_with(dir, update, getpid(), seq, Some(events), token, write_health, log_health_err)?
-      match control.heartbeat_line() {
-        Some(ping) => if tcp_write(w, control.fd, ping) != ping.length() {
-          control.finish_pending_vault()
-          return Ok(false)
+      let ping = fn() -> Bool {
+        match control.heartbeat_line() {
+          Some(line) => if tcp_write(w, control.fd, line) != line.length() {
+            control.finish_pending_vault()
+            return false
+          }
+          None => ()
         }
-        None => ()
+        true
       }
-      Ok(true)
+      let make = fn() -> String { health(w, pid, ver, plane=plane, monitor=Some(mon)) }
+      match writes {
+        Some(hw) => heartbeat_health_with(ping, make, seq, hw, events, token)
+        // (no writer thread: written here, after the ping all the same)
+        None => {
+          if !ping() { return Ok(false) }
+          supervise_write_health_with(dir, make(), getpid(), seq, Some(events), token, write_health, log_health_err)?
+          Ok(true)
+        }
+      }
     },
     on_channel_ready: fn() -> Result[Bool, String] {
       control.read(w, data, dir, on_retire=fn(handover : Bool) -> Unit { match plane { Some(p) => p.retire_presence(handover); None => () } })

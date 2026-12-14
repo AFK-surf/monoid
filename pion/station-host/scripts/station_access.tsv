@@ -501,6 +501,7 @@ spawn	host_main/src/devices_connects.pion	pump_serial_device	host_runtime::subsc
 spawn	host_main/src/devices_connects.pion	run_member_duplex_dispatcher	handle_member_duplex_open,q.done_worker	resource	1
 spawn	host_main/src/devices_connects.pion	run_phone_reverse_handoff_worker	bridge_phone_reverse_tunnel	resource	1
 spawn	host_main/src/lifecycle.pion	supervise	run_peer_probe_worker	resident	1
+spawn	host_main/src/lifecycle.pion	supervise	run_health_writer	resident	2
 spawn	host_main/src/main.pion	serve_doors	WaitingTracker::new,local_status_report	resident	1
 spawn	host_main/src/main.pion	serve_doors	el.probe_start	startup	1
 spawn	host_main/src/main.pion	serve_doors	exports.recv,Some	resident	1

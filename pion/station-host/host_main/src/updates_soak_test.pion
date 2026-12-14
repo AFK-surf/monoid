@@ -96,13 +96,25 @@ fn sk_verdict(trimmed : Option[Int], evicted : Option[Int], handover : Option[St
   host_upkeep::SelfMemVerdict::{ trimmed, evicted_warm: evicted, handover, front }
 }
 
-test "until: the memory breaker trips on the governor's relief, a handover, or the station past min(soft, 1.5 GiB)" {
+test "until: the memory breaker trips on a handover or the station past min(soft, 1.5 GiB), never on relief alone" {
   let quiet = sk_verdict(None, None, None, None)
   let total = 32L * host_upkeep::SELF_MEM_GIB
   debug_assert(!soak_breaker_tripped(quiet, 1536L * host_upkeep::SELF_MEM_MIB, total), "at 1.5 GiB: not over")
   debug_assert(soak_breaker_tripped(quiet, 1536L * host_upkeep::SELF_MEM_MIB + 1L, total), "past 1.5 GiB")
-  debug_assert(soak_breaker_tripped(sk_verdict(Some(0), None, None, None), 0L, total), "trimmed for pressure or the soft limit")
-  debug_assert(soak_breaker_tripped(sk_verdict(None, Some(1), None, None), 0L, total), "evicted for pressure")
+  // (the machine's pressure from others' processes: trimmed and evicted, the station itself small)
+  let relief = sk_verdict(Some(0), Some(1), None, None)
+  debug_assert(!soak_breaker_tripped(relief, 394L * host_upkeep::SELF_MEM_MIB, total), "relief alone with the station small")
+  debug_assert(!soak_breaker_tripped(sk_verdict(Some(0), None, None, None), 0L, total), "trimmed alone")
+  debug_assert(!soak_breaker_tripped(sk_verdict(None, Some(1), None, None), 0L, total), "evicted alone")
+  debug_assert(soak_breaker_tripped(relief, 1536L * host_upkeep::SELF_MEM_MIB + 1L, total), "relief with the station past 1.5 GiB")
+  debug_assert(soak_breaker_tripped(sk_verdict(Some(0), None, Some("asked"), None), 0L, total), "a handover asked beside a trim")
+  // (a small machine: its soft limit below 1.5 GiB is the bound)
+  let small = 2L * host_upkeep::SELF_MEM_GIB
+  let soft = host_upkeep::soft_limit_of(small)
+  if soft < 1536L * host_upkeep::SELF_MEM_MIB {
+    debug_assert(!soak_breaker_tripped(relief, soft, small), "at the soft limit: not over")
+    debug_assert(soak_breaker_tripped(quiet, soft + 1L, small), "past the soft limit")
+  }
   debug_assert(soak_breaker_tripped(sk_verdict(None, None, Some("asked"), None), 0L, total), "a handover asked")
   debug_assert(!soak_breaker_tripped(sk_verdict(None, None, None, Some("asked")), 0L, total), "the front's own restart is not the station's memory")
 }
