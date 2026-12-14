@@ -827,8 +827,25 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/app/TOOLCHAIN",
         "pion/app/TOOLCHAIN_SEED",
     }),
+    # (`pion-ui.yml`'s "Key the client-core CAS by its sources and pionc": every directory its `hashFiles` names, and
+    # the pin its pionc is built at; a path ending in `/` stands for every file under it)
+    "client_core_test": frozenset({
+        "pion/client-core/",
+        "pion/base/",
+        "pion/rules/",
+        "pion/plugin_sdk/packages/plugin_proto/",
+        "pion/plugin_registry/packages/plugin_registry/",
+        "pion/station/packages/sqlite_ffi/",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+    }),
 }
-_ALL_CACHE_SEED_PATHS = tuple(sorted({p for ps in MAIN_CACHE_SEED_INPUTS.values() for p in ps}))
+# (as `git diff -- <path>` takes them: a directory names every file under it)
+_ALL_CACHE_SEED_PATHS = tuple(sorted({p.rstrip("/") for ps in MAIN_CACHE_SEED_INPUTS.values() for p in ps}))
+
+
+def _cache_seed_matches(path: str, seed: str) -> bool:
+    return path.startswith(seed) if seed.endswith("/") else path == seed
 
 SCHEDULE_WARM_GROUPS = (
     "ui_check",
@@ -1085,7 +1102,7 @@ def _cache_seed_dirty(paths: list[str]) -> dict[str, str]:
         if not p:
             continue
         for g, seed_paths in MAIN_CACHE_SEED_INPUTS.items():
-            if g not in dirty and p in seed_paths:
+            if g not in dirty and any(_cache_seed_matches(p, seed) for seed in seed_paths):
                 dirty[g] = p
     return dirty
 
@@ -1133,16 +1150,12 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     find_mg_for_tree, mg_passed_for_tree = _make_mg_matcher(api, repo, token, mg_cands, jobs_of, deadline, log)
     mg_run, mg_jobs, mg_ev = find_mg_for_tree(head_tree)
     mg_passed: set[str] = set()
-    recent_seed: list[str] | None = None
     if mg_run is not None:
         log(f"merge_group tree match: run {mg_run['id']} (#{mg_run['run_number']}) at tree {head_tree[:12]}")
         mg_passed = {g for g in ALL_KEYS if mg_ev.get(g) is None and _exact_runs(g, mg_jobs)}
-        if mg_passed == set(ALL_KEYS):
-            recent_seed = _recent_cache_seed_paths()
-            if recent_seed == []:
-                for k in ALL_KEYS:
-                    log(f"{k}: skip (passed in merge_group run {mg_run['id']} at same tree {head_tree[:12]})")
-                return {k: False for k in ALL_KEYS}
+    # (main's baseline is always read, even where merge_group passed every group at this tree: whether a group must
+    # still run to save main's caches is told by what changed since the run that last saved them, however many
+    # commits back that is, never by a fixed window of commits)
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event=push"
                   f"&exclude_pull_requests=true&per_page=20", token, deadline)
@@ -1174,11 +1187,22 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
         if valid_base:
             paths = _changes(sha, "HEAD")
             log(f"{len(paths)} files changed since the baseline")
-            cache_seed_dirty = _cache_seed_dirty(paths)
+            cache_seed_dirty = {g: f"after {ascii(p)} changed" for g, p in _cache_seed_dirty(paths).items()}
             if base.get("run_attempt") != 1:
                 evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_KEYS}
             else:
                 evidence = group_evidence(api_jobs)
+            # (a group the baseline neither passed nor skipped as planned may not have saved main's caches; a skip is
+            # taken as planned only where `_reuse_skips` takes it so: a run cancelled after its plan began skips every
+            # job after the plan, each as one skipped as planned looks)
+            plan_clean = (
+                base.get("conclusion") == "success"
+                and base.get("run_attempt") == 1
+                and _plan_passed(api_jobs)
+            )
+            for g in MAIN_CACHE_SEED_INPUTS:
+                if g not in cache_seed_dirty and evidence.get(g) is not None and not (plan_clean and _planned_skip(g, api_jobs)):
+                    cache_seed_dirty[g] = f"(baseline run {base['id']} did not finish {g})"
             prior_chain = _prior_push_chain(raw_runs, repo, run_id, run_number, base, passed)
             changed = _input_changes(paths, sparse)
             out, why = _apply_evidence(changed, evidence)
@@ -1196,10 +1220,15 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     else:
         log("no earlier run of main given its jobs: fallback to all for groups without merge_group evidence")
     if not valid_base:
-        if recent_seed is None:
+        if base is None and not raw_runs:
+            # (main's first run of this workflow: what its recent commits changed, or every cache where unreadable)
             recent_seed = _recent_cache_seed_paths()
-        if recent_seed:
-            cache_seed_dirty = _cache_seed_dirty(recent_seed)
+            if recent_seed is None:
+                cache_seed_dirty = {g: "(main's history cannot be read)" for g in MAIN_CACHE_SEED_INPUTS}
+            else:
+                cache_seed_dirty = {g: f"after {ascii(p)} changed" for g, p in _cache_seed_dirty(recent_seed).items()}
+        else:
+            cache_seed_dirty = {g: "(no verified main baseline)" for g in MAIN_CACHE_SEED_INPUTS}
 
     head_disqualified: set[str] = set()
     if mg_run is not None:
@@ -1208,7 +1237,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
                 if k in cache_seed_dirty:
                     out[k] = True
                     why[k] = (
-                        f"refresh main cache after {ascii(cache_seed_dirty[k])} changed; "
+                        f"refresh main cache {cache_seed_dirty[k]}; "
                         f"merge_group does not save main caches"
                     )
                     head_disqualified.add(k)
@@ -1242,7 +1271,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
                 if k not in anc_changed:
                     if k in cache_seed_dirty:
                         why[k] = (
-                            f"refresh main cache after {ascii(cache_seed_dirty[k])} changed; "
+                            f"refresh main cache {cache_seed_dirty[k]}; "
                             f"merge_group does not save main caches"
                         )
                         remaining.discard(k)

@@ -35,27 +35,11 @@ fn pfh_lines() -> Int {
 /// The kinds of list 71's frames from the `from`th frame on, read by their JSON `id`.
 fn pfh_kinds_from(from : Int) -> Array[String] {
   let out : Array[String] = []
-  let mut i = 0
-  for l in emitted_text().split("\n") {
-    if l.length() == 0 {
+  for said in pf_said_of(71L) {
+    if said.0 <= from {
       continue
     }
-    i += 1
-    if i <= from {
-      continue
-    }
-    let fr = match base_codec::json_parse(l) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(e) => panic("profile foreground: a frame is not JSON: " + e)
-    }
-    match base_codec::json_get(fr, "id") {
-      Some(base_codec::Json::Num(d, _)) => {
-        if d.to_int64() != 71L {
-          continue
-        }
-      }
-      _ => continue
-    }
+    let fr = said.1
     let kind = if base_codec::json_get(fr, "value").is_some() {
       "value"
     } else if base_codec::json_get(fr, "delta").is_some() {

@@ -25,20 +25,33 @@ export function buildPion(dir) {
 
 export const spaced = (s) => s.replace(/\s+/g, " ").trim();
 
+/// Statements a `nodeSql` handle keeps prepared at most, by their text: a fixture's inserts are prepared once, not once
+/// a row. SQLite prepares a kept statement again itself where the schema moved since (`sqlite3_prepare_v2`), and every
+/// `run` and `all` binds its own parameters and steps to its end, so a kept one answers as one prepared anew.
+const PREPARED_MOST = 256;
+
 export function nodeSql(file) {
   const db = new DatabaseSync(file);
   const extState = { dirty: false };
+  const runs = new Map();
+  const reads = new Map();
+  const prepared = (kept, sql, arrays) => {
+    let s = kept.get(sql);
+    if (s === undefined) {
+      if (kept.size >= PREPARED_MOST) kept.clear();
+      s = db.prepare(sql);
+      if (arrays) s.setReturnArrays(true);
+      kept.set(sql, s);
+    }
+    return s;
+  };
   return {
     raw: db,
     extState,
     exec: (sql) => { extState.dirty = true; return db.exec(sql); },
-    run: (sql, params = []) => { extState.dirty = true; return Number(db.prepare(sql).run(...params).changes ?? 0); },
-    all: (sql, params = []) => {
-      const s = db.prepare(sql);
-      s.setReturnArrays(true);
-      return s.all(...params);
-    },
-    close: () => db.close(),
+    run: (sql, params = []) => { extState.dirty = true; return Number(prepared(runs, sql, false).run(...params).changes ?? 0); },
+    all: (sql, params = []) => prepared(reads, sql, true).all(...params),
+    close: () => { runs.clear(); reads.clear(); db.close(); },
   };
 }
 
