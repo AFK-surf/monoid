@@ -371,17 +371,10 @@ pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (A
 // moved to 00_init_order.pion: foot_rows_lent
 
 ///|
-/// Hover fill for an interactive row inside `parent`: on a dark floating overlay (`floating_host_lent`), uses the softer
-/// translucent overlay tint (`A(Fg, O5)`) shared by panel rows; elsewhere uses standard `Hover`.
-pub fn panel_row_hover_color(parent : view::View) -> () -> Int64 {
-  let in_overlay = parent.lent(floating_host_lent) is Some(_)
-  fn() {
-    if in_overlay && theme().dark {
-      ui::tree_theme().color(.A(.Fg, .O5))
-    } else {
-      ui::tree_theme().color(.Hover)
-    }
-  }
+/// Hover fill for an interactive row inside `parent`: the theme's `Hover` everywhere, on a dark floating overlay too (a
+/// softer tint of its own left it under the contrast floor every dark theme holds hover to: lit_grounds).
+pub fn panel_row_hover_color(_parent : view::View) -> () -> Int64 {
+  fn() { ui::tree_theme().color(.Hover) }
 }
 
 ///|
