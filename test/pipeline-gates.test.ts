@@ -240,13 +240,19 @@ test("forks and drafts skip every pipeline job, including checks with status fun
     for (const job of jobs) assert.equal(evalJob(job, skipped, opts), false, job);
   }
   for (const opts of [pr, queue]) {
-    for (const job of ["plan", "check-base", "gate"]) assert.equal(evalJob(job, {}, opts), true, job);
-    assert.equal(evalJob("gate", { "check-base": "failure" }, opts), true);
+    const withChecks = { ...opts, outputs: { check_base: "true", check_linux: "true" } };
+    for (const job of ["plan", "check-base", "gate"]) assert.equal(evalJob(job, {}, withChecks), true, job);
+    assert.equal(evalJob("gate", { "check-base": "failure" }, withChecks), true);
+    const skippedChecks = { ...opts, outputs: { check_base: "false", check_linux: "false" } };
+    assert.equal(evalJob("check-base", {}, skippedChecks), false, "check-base skipped when check_base=false");
+    assert.equal(evalJob("check-linux", {}, skippedChecks), false, "check-linux skipped when check_linux=false");
+    assert.equal(evalJob("gate", { "check-base": "skipped", "check-linux": "skipped" }, skippedChecks), true, "gate runs when noop checks skipped");
   }
 });
 
 test("the queue runs affected Linux suites and platform checks on the combined tree", () => {
-  const outputs = { station: "true", api: "true", station_tests: "true", core_tests: "true", check_rust: "true",
+  const outputs = { station: "true", api: "true", bundle: "true", check_base: "true", check_linux: "true",
+    station_tests: "true", core_tests: "true", check_rust: "true",
     station_host_sessions: "true", pion_scale: "true", cold_start: "true", side_core: "true" };
   for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
     assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);

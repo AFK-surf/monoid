@@ -99,6 +99,7 @@ step() {
 }
 # prep <name> <command…>: something steps wait for (`after <name>`), started now in the background, once.
 prep() {
+  [ -z "${STILLFAIL_NO_PREP:-}" ] || { echo "check.sh: STILLFAIL_NO_PREP=1 forbids prep/wasm_pkg ($*)" >&2; exit 1; }
   [ -e "$tmp/prep.$1.log" ] && return 0
   : > "$tmp/prep.$1.log"
   name=$1; shift
@@ -276,6 +277,7 @@ after_cloud_types() {
 # prebuilt for its source (scripts/native.ts iroh-pkg). A machine that can neither get nor build it checks the web
 # against stand-ins for the two modules it imports from there; main's deploy checks the real ones.
 wasm_pkg() {
+  [ -z "${STILLFAIL_NO_PREP:-}" ] || { echo "check.sh: STILLFAIL_NO_PREP=1 forbids prep/wasm_pkg ($*)" >&2; exit 1; }
   pkg=web/src/core/iroh-pkg
   if node scripts/native.ts iroh-pkg > /dev/null 2>"$tmp/native.log"; then return 0; fi
   sed 's/^/    /' "$tmp/native.log"
