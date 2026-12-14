@@ -534,5 +534,5 @@ fn MeshStationTransport::screen_open_k(
         }
       },
     )
-  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace)
+  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, asker="screen")
 }
