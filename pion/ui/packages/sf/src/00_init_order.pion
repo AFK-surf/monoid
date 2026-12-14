@@ -7294,6 +7294,11 @@ let pick_high_narrow : ui::Style = ui::style(min_h=.Fixed(narrow_rows.pick))
 // origin: tokens.mbt:2746:5:34:34
 pub let menu_row_over : Double = 7.0
 
+///|
+/// How far apart a menu's rows stand (not menu_row_gap: that is the gap inside a row), so the hover ground of one never
+/// meets the next one's; the same in a level sliding out (menu_leaving_level_node).
+pub let menu_rows_apart : Double = 1.0
+
 // origin: tokens.mbt:2761:5:27:27
 pub let rule_w : Double = 0.5
 
