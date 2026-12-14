@@ -63,6 +63,11 @@ fn ffi_send_bytes(json : String, bytes : Bytes) -> Unit {
   )
 }
 
+/// The web's core runs in a worker of its own (no memory shared): every frame comes as JSON, never on a bus.
+fn bus_supported() -> Bool {
+  false
+}
+
 fn ffi_stop() -> Unit {
   web_core_stop()
 }

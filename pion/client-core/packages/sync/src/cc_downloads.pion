@@ -415,11 +415,7 @@ fn ClientCore::own_downloads(self : ClientCore) -> (Array[views::DownloadRow], A
 
 /// The list told again where it is shown, by key (`#invalidate`: a keyed change of what changed).
 fn ClientCore::downloads_changed(self : ClientCore) -> Unit {
-  let out = self.refresh_topic_wire("downloads")
-  for i in 0..<out.length() {
-    let (j, b) = out[i]
-    self.emit_wire_out(j, bytes=b)
-  }
+  self.push_topic_changes("downloads")
 }
 
 fn ClientCore::download_percent(self : ClientCore, d : Download) -> Int {

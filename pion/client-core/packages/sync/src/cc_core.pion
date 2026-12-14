@@ -284,6 +284,7 @@ pub struct ClientCore {
   pending_drawn_pages_by_station : Map[String, Map[String, Bool]]
   subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
+  mut event_sink : Option[(protocol::CoreEvent, Option[protocol::WireOutGen]) -> Bool]
   pending_wire_events : Array[PendingWireEvent]
   lock_digest_by_ws : Map[String, String]
   lock_sec_digest_by_ws : Map[String, String]
@@ -750,6 +751,7 @@ pub fn ClientCore::new(
     pending_drawn_pages_by_station: Map::new(),
     subchats_deps: Map::new(),
     wire_sink: None,
+    event_sink: None,
     pending_wire_events: [],
     lock_digest_by_ws: Map::new(),
     lock_sec_digest_by_ws: Map::new(),
