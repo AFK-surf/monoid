@@ -647,22 +647,31 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(res["host_engines"])
 
         # Every host_unit-triggering path (including i18n, codecgen, and mb-harness) must enable
-        # station_host_sessions=true in scripts/plan.sh so pipeline.yml never skips host_sessions.
-        for path in (
-            "pion/station-host/host_sessions/src/waiting_timers_test.pion",
-            "client/i18n/catalog/zh/station.json",
-            "pion/tools/codecgen/pion.toml",
-            "station/test/mb-harness.ts",
+        # station_host_sessions=true in scripts/plan.sh on merge_group; pull_request keeps direct
+        # host_sessions paths enabled and defers indirect paths to merge_group.
+        for path, expected_pr in (
+            ("pion/station-host/host_sessions/src/waiting_timers_test.pion", "true"),
+            ("client/i18n/catalog/zh/station.json", "false"),
+            ("pion/tools/codecgen/pion.toml", "false"),
+            ("station/test/mb-harness.ts", "false"),
         ):
             self.assertTrue(planner.plan_paths([path])["host_unit"], f"expected host_unit for {path}")
-            out = subprocess.check_output(
+            out_mq = subprocess.check_output(
+                ["bash", "scripts/plan.sh"],
+                cwd=REPO_ROOT,
+                input=f"{path}\n",
+                text=True,
+                env={**os.environ, "GITHUB_REF": "refs/heads/gh-readonly-queue/main/pr-1", "GITHUB_EVENT_NAME": "merge_group"},
+            )
+            self.assertIn("station_host_sessions=true", out_mq.splitlines(), f"merge_group plan.sh missed {path}")
+            out_pr = subprocess.check_output(
                 ["bash", "scripts/plan.sh"],
                 cwd=REPO_ROOT,
                 input=f"{path}\n",
                 text=True,
                 env={**os.environ, "GITHUB_REF": "refs/pull/1/merge", "GITHUB_EVENT_NAME": "pull_request"},
             )
-            self.assertIn("station_host_sessions=true", out.splitlines(), f"plan.sh missed {path}")
+            self.assertIn(f"station_host_sessions={expected_pr}", out_pr.splitlines(), f"pull_request plan.sh for {path}")
 
         # Pipeline only repeats host_sessions tests on main workflow_dispatch, not main push.
         for path in ("station/native/launcher/src/main.rs", "scripts/check.sh"):

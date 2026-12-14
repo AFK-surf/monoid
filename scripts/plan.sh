@@ -175,7 +175,7 @@ decide() {
       check_base=false
       check_linux=false
     else
-      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
+      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|pion/client-core/test/core-alloc-budget\.txt$|\.github/workflows/(pion-ui|pion-station|pion-station-main|mq-cancel-stale|preview|beta-station)\.yml$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
       local pure_excl='^(pion/app/packages/settings/src/usage_real\.pion$|pion/app/packages/sfrealsize/src/|pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$|pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|pion/client-core/packages/passwords/|pion/client-core/packages/views/src/card_shown_parity|pion/client-core/packages/sync/src/plugins_|pion/client-core/packages/protocol/src/topic_policy|pion/base/packages/(base_codec|wire)/)'
       local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.pion$"
       local linux_safe="${pure_safe}|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$"
@@ -238,6 +238,16 @@ decide() {
     launcher_windows=false
     station_windows_test=false
     win_installer_test=false
+    if [ "$station_tests" = true ]; then
+      if ! has '^(station/|scripts/(check\.sh|station-slice\.sh|share-stripped-tests\.mjs|scale-gate\.ts)$)' && ! has_but '^\.github/' "$standalone_wf"; then
+        station_tests=false
+      fi
+    fi
+    if [ "$station_host_sessions" = true ]; then
+      if ! has '^(pion/station-host/host_sessions/|\.github/workflows/pipeline\.yml$)'; then
+        station_host_sessions=false
+      fi
+    fi
     if [ "$cold_start" = true ]; then
       if ! has '^(web/src/core/|pion/app/web/|pion/app/scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$|pion/app/TOOLCHAIN$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)' && ! has_but '^pion/client-core/(packages/|pion\.(toml|lock)$)' "$cold_start_test_excl"; then
         cold_start=false

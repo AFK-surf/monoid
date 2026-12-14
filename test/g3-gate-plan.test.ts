@@ -989,13 +989,42 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/scripts/test_ci_plan_pion_ui.py",
     "pion/app/scripts/mac-app.sh",
     "pion/app/scripts/mac-dmg-layout.py",
+    "pion/client-core/test/core-alloc-budget.txt",
+    ".github/workflows/pion-ui.yml",
+    ".github/workflows/pion-station.yml",
+    ".github/workflows/pion-station-main.yml",
+    ".github/workflows/mq-cancel-stale.yml",
+    ".github/workflows/preview.yml",
+    ".github/workflows/beta-station.yml",
     "docs/development.md",
     "docs/releases/0.1.0.md",
     "README.md",
   ]) {
-    const out = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
-    assert.equal(out.check_base, "false", `check_base false for ${p}`);
-    assert.equal(out.check_linux, "false", `check_linux false for ${p}`);
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.check_base, "false", `PR check_base false for ${p}`);
+    assert.equal(pr.check_linux, "false", `PR check_linux false for ${p}`);
+    const mq = runPlan([p]);
+    assert.equal(mq.check_base, "false", `merge_group check_base false for ${p}`);
+    assert.equal(mq.check_linux, "false", `merge_group check_linux false for ${p}`);
+  }
+  for (const p of [
+    "pion/client-core/test/core-alloc-budget.txt",
+    ".github/workflows/pion-ui.yml",
+    ".github/workflows/pion-station.yml",
+    ".github/workflows/pion-station-main.yml",
+    ".github/workflows/mq-cancel-stale.yml",
+    ".github/workflows/preview.yml",
+    ".github/workflows/beta-station.yml",
+  ]) {
+    const onMain = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.equal(onMain.check_base, "true", `main check_base true for ${p}`);
+    assert.equal(onMain.check_linux, "true", `main check_linux true for ${p}`);
+    const onDispatch = runPlan([p], { GITHUB_EVENT_NAME: "workflow_dispatch" });
+    assert.equal(onDispatch.check_base, "true", `workflow_dispatch check_base true for ${p}`);
+    assert.equal(onDispatch.check_linux, "true", `workflow_dispatch check_linux true for ${p}`);
+    const onAll = runPlan([p], { range: "all", GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(onAll.check_base, "true", `range=all check_base true for ${p}`);
+    assert.equal(onAll.check_linux, "true", `range=all check_linux true for ${p}`);
   }
   {
     const hostTest = runPlan(["pion/station-host/host_sessions/src/foo_test.pion"], { GITHUB_EVENT_NAME: "pull_request" });
@@ -1123,9 +1152,12 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "client/i18n/notice-codes.json",
     "client/i18n/notice-edit-vectors.json",
   ]) {
+    const mq = runPlan([p]);
+    assert.equal(mq.station_tests, "true", `merge_group station_tests true for ${p}`);
+    assert.equal(mq.station, "true", `merge_group station true for ${p}`);
     const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
-    assert.equal(pr.station_tests, "true", `station_tests true for ${p}`);
-    assert.equal(pr.station, "true", `station true for ${p}`);
+    assert.equal(pr.station_tests, "false", `PR station_tests deferred for ${p}`);
+    assert.equal(pr.station, "true", `PR station true for ${p}`);
   }
   for (const p of [
     "client/i18n/catalog/en/common.json",
@@ -1240,4 +1272,53 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   assert.match(pipeline, /sh scripts\/undone\.sh "\$base" HEAD/);
   assert.match(check, /prep\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
   assert.match(check, /wasm_pkg\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
+
+  // 7. pull_request indirect test tiering for station_tests and station_host_sessions,
+  // preserving full merge_group coverage and keeping check_base enabled for deferred indirect paths.
+  for (const p of [
+    "station/src/cli.ts",
+    "station/test/foo.test.ts",
+    "scripts/check.sh",
+    ".github/workflows/pipeline.yml",
+  ]) {
+    assert.equal(runPlan([p]).station_tests, "true", `merge_group station_tests true for direct path ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_tests, "true", `PR station_tests kept for direct path ${p}`);
+  }
+  for (const p of [
+    "shared/lock.ts",
+    "pion/station/packages/sql_db/src/sql_db.pion",
+    "pion/base/packages/base_codec/src/json.pion",
+    "scripts/native.ts",
+    "client/shell/src/net.rs",
+    "client/i18n/catalog/zh/station.json",
+  ]) {
+    assert.equal(runPlan([p]).station_tests, "true", `merge_group station_tests true for indirect path ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_tests, "false", `PR station_tests deferred for indirect path ${p}`);
+  }
+
+  for (const p of [
+    "pion/station-host/host_sessions/src/actor.pion",
+    ".github/workflows/pipeline.yml",
+  ]) {
+    assert.equal(runPlan([p]).station_host_sessions, "true", `merge_group station_host_sessions true for direct path ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_host_sessions, "true", `PR station_host_sessions kept for direct path ${p}`);
+  }
+  for (const p of [
+    "station/src/main.ts",
+    "pion/station-host/host_upkeep/src/copies.pion",
+    "pion/station/packages/sql_db/src/sql_db.pion",
+    "scripts/native.ts",
+  ]) {
+    assert.equal(runPlan([p]).station_host_sessions, "true", `merge_group station_host_sessions true for indirect path ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_host_sessions, "false", `PR station_host_sessions deferred for indirect path ${p}`);
+  }
+
+  for (const p of [
+    "shared/lock.ts",
+    "pion/station/packages/sql_db/src/sql_db.pion",
+    "scripts/native.ts",
+  ]) {
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.check_base, "true", `PR check_base must stay true after indirect tiering for ${p}`);
+  }
 });
