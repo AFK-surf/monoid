@@ -38,3 +38,18 @@ test "MAR keeps local tools, host isolation and speaking policy distinct" {
   debug_assert(prop(quiet,"host_isolated") is Bool(true) && prop(quiet,"text_only") is Bool(true))
   debug_assert(b::json_stringify(prop(quiet,"mcp_servers")) == "[]")
 }
+
+test "MAR asks for parallel tool calls and passes the chosen effort as is" {
+  let p = d::Profile::{ ..d::Profile::default("local",None,"/example/home"), access_kind:d::AccessKind::ApiProvider,
+    access_provider:Some("ollama"),access_endpoint:Some("http://127.0.0.1:19111") }
+  let base = d::OpenOptions::new("k",p,"/example","http://127.0.0.1:8080/mcp","tool-grant","/example",
+    fn(_ : String) -> Bool { false },fn() -> String { "revision" })
+  let opts = d::OpenOptions::{ ..base,model:Some("test"),model_context:Some(8192),model_output:Some(2048),
+    data_dir:"/example",text_only:true }
+  let exec = prop(mar_json(mar_setup(opts).unwrap_or("")),"execution")
+  debug_assert(b::json_stringify(prop(exec,"capabilities")) == "{\"image\":false,\"streaming\":true,\"parallel_tool_calls\":true}")
+  debug_assert(b::json_stringify(prop(exec,"thinking")) == "{\"mode\":\"off\"}")
+  let high = prop(mar_json(mar_setup(d::OpenOptions::{ ..opts,effort:Some("high") }).unwrap_or("")),"execution")
+  debug_assert(b::json_stringify(prop(high,"thinking")) == "{\"mode\":\"effort\",\"value\":\"high\"}")
+  debug_assert(cmft_fallback_efforts("mar").join(",") == "low,medium,high")
+}

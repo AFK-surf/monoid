@@ -9,8 +9,11 @@ export function fallback(runtime: string): string[] {
   if (runtime === "dsh") return ["low", "medium", "high", "max"];
   // Pi takes any of these and clamps it to what its model supports.
   if (runtime === "grok" || runtime === "pi") return ["low", "medium", "high", "xhigh", "max"];
+  // MAR passes the level as is to Anthropic (output_config.effort), OpenAI Responses (reasoning.effort) and Chat
+  // Completions (reasoning_effort): only these three are taken by all of them; xhigh and max are refused by some.
+  if (runtime === "mar") return ["low", "medium", "high"];
   // Cursor sets no effort: its models are picked by name alone.
-  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy" || runtime === "kiro" || runtime === "fx" || runtime === "acp" || runtime === "mar") return [];
+  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy" || runtime === "kiro" || runtime === "fx" || runtime === "acp") return [];
   // Devin's models are a family at its thinking levels: each model's own list comes with it (modelEfforts).
   return ["low", "medium", "high", "xhigh", "max"];
 }

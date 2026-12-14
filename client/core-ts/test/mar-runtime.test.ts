@@ -14,7 +14,7 @@ test("MAR uses an existing account only where listed and needs a model", () => {
   assert.deepEqual(RUNTIMES.slice(12), ["acp", "mar"]);
   assert.equal(runtimeLabel("mar"), "Monoid Agent Runtime");
   assert.equal(runtimeShort("mar"), "MAR");
-  assert.deepEqual(fallback("mar"), []);
+  assert.deepEqual(fallback("mar"), ["low", "medium", "high"]);
   assert.ok(!stationRuntimes({ updates: [] }).includes("mar"));
   const listed = stationRuntimes({ updates: [{ id: "mar", installed: true }] });
   assert.ok(listed.includes("mar"));
