@@ -1101,7 +1101,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)) }, loc="src/controls/page_node.pion@ui")
       k.lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false }) |> ignore
       corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
-      settings_rows_rule_node(k)
+      settings_rows_rule_node(k, corner_inset)
       rows(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1130,7 +1130,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
         |> ignore
       }
       corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
-      settings_rows_rule_node(card)
+      settings_rows_rule_node(card, pad)
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2222,7 +2222,7 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
       corner_card_node(k, page_card_corner, inset=fn() { card_pad })
       // (a card of settings' rows: a line between each two in Comma's look)
       if rows {
-        settings_rows_rule_node(k)
+        settings_rows_rule_node(k, card_pad)
       }
       body(k)
     }, loc="src/controls/page_node.pion@ui")
