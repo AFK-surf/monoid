@@ -925,3 +925,21 @@ function allLetGo(done: { failed: unknown; any: boolean }): void {
   assert.equal(done.failed, null);
   assert.equal(done.any, true);
 }
+
+// pion/client-core's generator (`gen-maint.mjs`) writes the Pion core's register and statements of its own copies
+// (`maintenance.json`, `maint-sql.mjs`), read without this core: they are this core's, byte for byte.
+test("the Pion core's register and statements are this core's", async () => {
+  const scripts = new URL("../../../pion/client-core/scripts/", import.meta.url);
+  const { readFileSync } = await import("node:fs");
+  assert.equal(readFileSync(new URL("maintenance.json", scripts), "utf8"), readFileSync(new URL("../src/db/maintenance.json", import.meta.url), "utf8"));
+  const pion = await import(new URL("maint-sql.mjs", scripts).href);
+  const ours: Record<string, unknown> = { ...(await import("../src/db/chat-counts.ts")), ...(await import("../src/db/entry-things.ts")), ...(await import("../src/db/md-layout.ts")) };
+  const shared = Object.keys(pion).filter((k) => typeof pion[k] !== "function");
+  for (const k of shared) assert.deepEqual(pion[k], ours[k], k);
+  assert.ok(shared.length >= 14, shared.join(", "));
+  const said = (f: unknown) => f as (...a: boolean[]) => string;
+  for (const p of [false, true]) {
+    assert.equal(said(pion.projectCounts)(p), said(ours.projectCounts)(p));
+    for (const g of [false, true]) for (const w of [false, true]) assert.equal(said(pion.listCounts)(p, g, w), said(ours.listCounts)(p, g, w));
+  }
+});

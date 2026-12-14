@@ -1,5 +1,6 @@
 // The account keeps the old table live until the last batch and the switch have committed.
-// gen-maint.mjs shares this SQL with store/md_layout.pion, including the on-disk cursor.
+// gen-maint.mjs shares this SQL with store/md_layout.pion, including the on-disk cursor, of its copy in
+// pion/client-core/scripts/maint-sql.mjs (held to this by test/maintenance.test.ts).
 import type { Sql } from "../host.ts";
 
 const columns = "(station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, key))";

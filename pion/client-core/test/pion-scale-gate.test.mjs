@@ -1,7 +1,6 @@
 // What the Pion core runs of its database as each way the app asks a topic is first answered, held to what it sends as
 // the workspace grows (scripts/scale-gate.ts), as topic-work.test.ts holds the TypeScript core's: the same workspace at
-// the same sizes (client/core-ts/test/real-size.ts's `Size`, 1 and each knob three times), made by the TypeScript core's
-// own rig (pion-scale-corpus.mjs, kept by what it is made of) and opened by this core (the two cores' databases are byte for byte the same schema), each statement counted
+// the same sizes (1 and each knob three times), made by pion-scale-corpus.mjs (kept by what it is made of) and opened by this core (the two cores' databases are byte for byte the same schema), each statement counted
 // by the statement kernel (its `sql.*` answered by SQLite's WASM build with the meter, wasm-sql-support.mjs).
 //
 // A run of the corpus is replayed once (its steps: what the stations and the cloud said, the app's calls), then each way
@@ -24,8 +23,7 @@ import { Pion } from "./parity-b6d2-budgets-support.mjs";
 import { FACTOR, KNOBS, SIZES, corpusDir, corpusIn } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
 import { Replay, loadRealSize, seedOf } from "./real-size-replay.mjs";
-import { migrate, ensureChatColumns } from "../../../client/core-ts/src/db/schema.ts";
-import { projectCounts, listCounts } from "../../../client/core-ts/src/db/chat-counts.ts";
+import { listCounts, projectCounts } from "../scripts/maint-sql.mjs";
 import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
@@ -171,11 +169,12 @@ test("wasmSql external writes invalidate warm hot-table row_caches and list_cach
   }
 });
 
-test("TS and Pion count steps stay flat at 200 and 2,000 chats in the same 64 buckets", () => {
+test("the Pion core's count statements stay flat at 200 and 2,000 chats in the same 64 buckets", async () => {
   const sql = wasmSql("");
+  const pion = new Pion(bin);
   try {
-    migrate(sql);
-    ensureChatColumns(sql, () => ({ state: null, watched: false }));
+    // (the account's database as the Pion core makes it: its tables, indexes and the counts' triggers)
+    await pion.call(sql, "budget.open", { workspace: "ws-counts", station: "ws-counts/s", email: "lin@example.com", sub: "s1", openAccount: true });
     const ids = JSON.stringify(["s"]);
     const baseline = new Map();
     for (const size of [200, 2000]) {
@@ -186,27 +185,28 @@ test("TS and Pion count steps stay flat at 200 and 2,000 chats in the same 64 bu
           (i/4)%2,(i/8)%2,(i/16)%2,(i/32)%2,CASE i%3 WHEN 0 THEN 'run' ELSE 'idle' END,
           i%2,0,i%2,CASE i%3 WHEN 0 THEN 'done' ELSE 'alert' END,'{}',5 FROM x`);
       assert.deepEqual(sql.all("SELECT count(*),sum(n) FROM chat_counts"), [[64, size]]);
-      for (const pion of [false, true]) {
-        const args = [ids, 0, 0, 0, 0, "", 0];
-        for (const [q, params] of [[listCounts(pion, false, false), args], [listCounts(pion, true, pion), args], [projectCounts(pion), [ids]]]) {
-          const plan = sql.all("EXPLAIN QUERY PLAN " + q, params).map((row) => row[3]).join("\n");
-          assert.match(plan, /SEARCH (b|chat_counts) USING PRIMARY KEY/);
-          if (q.includes("SELECT l.last_active")) {
-            assert.match(plan, /SCAN b\nCORRELATED SCALAR SUBQUERY \d+\nSEARCH l USING COVERING INDEX chat_group/);
-          }
-          sql.meter.table(true);
-          assert.ok(sql.all(q, params).length > 0);
-          const [e] = sql.meter.table(true).entries;
-          assert.equal(e.calls, 1);
-          assert.equal(e.fullscan, 0);
-          assert.equal(e.autoindex, 0);
-          if (size === 200) baseline.set(e.fp, e.steps);
-          else assert.ok(e.steps <= baseline.get(e.fp) * 1.05, `${e.fp} grew from ${baseline.get(e.fp)} to ${e.steps}`);
+      const args = [ids, 0, 0, 0, 0, "", 0];
+      // (the list's counts, its groups' with each group's latest, and the projects': what `store`'s chat_filter.pion and
+      // chat_tag.pion run, maint_gen.pion's `CHAT_COUNTS_LIST`, `CHAT_COUNTS_GROUPS`, `CHAT_COUNTS_PROJECTS`)
+      for (const [q, params] of [[listCounts(true, false, false), args], [listCounts(true, true, true), args], [projectCounts(true), [ids]]]) {
+        const plan = sql.all("EXPLAIN QUERY PLAN " + q, params).map((row) => row[3]).join("\n");
+        assert.match(plan, /SEARCH (b|chat_counts) USING PRIMARY KEY/);
+        if (q.includes("SELECT l.last_active")) {
+          assert.match(plan, /SCAN b\nCORRELATED SCALAR SUBQUERY \d+\nSEARCH l USING COVERING INDEX chat_group/);
         }
+        sql.meter.table(true);
+        assert.ok(sql.all(q, params).length > 0);
+        const [e] = sql.meter.table(true).entries;
+        assert.equal(e.calls, 1);
+        assert.equal(e.fullscan, 0);
+        assert.equal(e.autoindex, 0);
+        if (size === 200) baseline.set(e.fp, e.steps);
+        else assert.ok(e.steps <= baseline.get(e.fp) * 1.05, `${e.fp} grew from ${baseline.get(e.fp)} to ${e.steps}`);
       }
     }
-    assert.equal(baseline.size, 6);
+    assert.equal(baseline.size, 3);
   } finally {
+    await pion.finished();
     sql.close();
   }
 });

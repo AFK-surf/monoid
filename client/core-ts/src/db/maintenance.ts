@@ -42,8 +42,8 @@ export type TaskSpec = {
   readonly min: number;
 };
 
-/// Every task, in the order they run where none is ahead of another (maintenance.json, which pion/client-core's
-/// `maint_gen.pion` is made of: `pion/client-core/scripts/gen-maint.mjs`).
+/// Every task, in the order they run where none is ahead of another (maintenance.json, whose copy beside
+/// `pion/client-core/scripts/gen-maint.mjs` pion/client-core's `maint_gen.pion` is made of: test/maintenance.test.ts).
 export const TASKS: readonly TaskSpec[] = (TASKS_JSON as { tasks: TaskSpec[] }).tasks;
 export const SPEC = new Map(TASKS.map((t) => [t.name, t]));
 
