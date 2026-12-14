@@ -532,7 +532,7 @@ def stage_via_android_pion(
     app_dir: Path,
     invar_dir: Path,
     out_dir: Path,
-    core_mode: str,
+    stillfail_core: str,
     variant: str,
 ) -> dict:
     """Run `android-pion.sh` in `ANDROID_PION_STAGE_ONLY=1` mode and return its staged `apk.json`."""
@@ -541,9 +541,9 @@ def stage_via_android_pion(
     env["ANDROID_PION_APP_DIR"] = str(app_dir)
     env["ANDROID_PION_INVAR"] = str(invar_dir)
     env["ANDROID_PION_OUT"] = str(out_dir)
-    env["STILLFAIL_CORE"] = core_mode
+    env["STILLFAIL_CORE"] = stillfail_core
     env["VARIANT"] = variant
-    run_checked(["bash", str(stage_script)], f"android-pion.sh stage (STILLFAIL_CORE={core_mode})", env=env)
+    run_checked(["bash", str(stage_script)], f"android-pion.sh stage (STILLFAIL_CORE={stillfail_core})", env=env)
     apk_json = out_dir / "apk.json"
     if not apk_json.is_file():
         raise GateError(f"android-pion.sh did not write {apk_json}")

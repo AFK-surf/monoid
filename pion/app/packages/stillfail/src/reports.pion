@@ -106,22 +106,16 @@ fn hang_drag_window_sampled(s : ui::HangSummary) -> Bool {
 }
 
 ///|
-/// Sets the entrypoint core label ("pion", "ts", or "dual" resolved dynamically via `sfbase::core_mode_host`).
+/// Sets the entrypoint core label ("pion", "ts").
 pub fn set_core_kind(kind : String) -> Unit {
   core_kind_ref.v = kind
 }
 
 ///|
-/// Active core runtime for this process ("pion" | "ts", or "" when unknown); on dual builds resolves dynamically
-/// through `sfbase::core_mode_host` so fallback from Pion to Hermes truthfully reports "ts".
+/// Active core runtime for this process ("pion" | "ts", or "" when unknown).
 fn active_core_kind() -> String {
-  match signals::untracked(fn() { sfbase::core_mode_host.get() }) {
-    Some(h) => if sfbase::core_mode_active_pion((h.status)()) { "pion" } else { "ts" }
-    Option::None => {
-      let k = core_kind_ref.v
-      if k == "pion" || k == "ts" { k } else { "" }
-    }
-  }
+  let k = core_kind_ref.v
+  if k == "pion" || k == "ts" { k } else { "" }
 }
 
 ///|

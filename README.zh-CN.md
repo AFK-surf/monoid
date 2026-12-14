@@ -99,14 +99,14 @@ Standard 可用邀请码解锁，或推荐 3 位好友解锁：每位好友通�
 
 - **station（`station/`、`pion/station/`）**：运行在内置 Node 上的 TypeScript 服务，搭配预编译原生组件（Rust 编写的 launcher、runner、mesh、screen，以及 macOS 上的 Swift Helper）和 Pion 编写的读取与索引程序（`pion/station/`，负责所有读取、索引构建与 agent 输出解析）。纯 Pion 实现的 station（`pion/station-host/`，基于 `pion/station-main/` 的包）随版本一起发布，可选启用。station 保持 agent 会话跨重启不中断，主动出站连接 Slack、飞书与 Comma，并将对话保存在本地 SQLite 中。除加密的 iroh mesh 外，外界没有任何入口可以连入 station。
 - **workspace 与云端（`cloud/`）**：workspace 将成员与 station 组织在一起。云端（Cloudflare Workers 或自托管 `workerd`）仅承担账号系统职责：账号、workspace、成员凭证、station 名录和加密中继。对话内容从不进入云端数据库。
-- **客户端（`pion/app/`、`pion/ui/`、`client/core-ts/`、`pion/client-core/`）**：Android、iOS、macOS、Windows、Linux 与网页共用同一套 app，使用 Pion 在 `AFK-surf/invar` 上编写。原生端安装包同时内置纯 Pion 核心（`pion/client-core/`）与 TypeScript 核心（`client/core-ts/`，运行在 Hermes 中），每个进程启动时选定其一：测试版默认使用 Pion 核心，正式版默认 Hermes 并可手动开启 Pion，启动异常时自动回退 Hermes（源码构建时也可通过 `STILLFAIL_CORE=pion` 只带 Pion 核心）；网页版在 worker 中运行 TypeScript 核心。客户端核心负责本地缓存 workspace 数据并通过 mesh 与各 station 同步。
+- **客户端（`pion/app/`、`pion/ui/`、`client/core-ts/`、`pion/client-core/`）**：Android、iOS、macOS、Windows、Linux 与网页共用同一套 app，使用 Pion 在 `AFK-surf/invar` 上编写。所有原生端（Android、iOS、macOS、Windows、Linux）只运行纯 Pion 核心（`pion/client-core/`），不含任何 Hermes，也没有第二个核心可切换或回退；网页版在 worker 中运行编译为 WebAssembly 的同一核心。TypeScript 核心（`client/core-ts/`）是 Pion 核心对齐的参照实现。客户端核心负责本地缓存 workspace 数据并通过 mesh 与各 station 同步。
 
 ## 仓库结构
 
 | 路径 | 内容 |
 | --- | --- |
 | `station/` | station 服务（agent runtime、Slack / 飞书 / Comma、任务、文件、屏幕、密钥库）、原生组件（`station/native/`）与 Docker 镜像配置（`station/docker/`） |
-| `client/` | 共享客户端 core（`core-ts/`）及其 Hermes 宿主（`hermes-host/`）、Rust 原生外壳（`shell/`）、浏览器端 iroh（`iroh-wasm/`）与多语言文案（`i18n/`） |
+| `client/` | 网页端客户端 core 及 Pion core 的对照实现（`core-ts/`）、Rust 原生外壳（`shell/`）、浏览器端 iroh（`iroh-wasm/`）与多语言文案（`i18n/`） |
 | `apps/extension/` | Chrome / Edge 浏览器扩展，可将网页、链接和选中文本发送到对话（[README](apps/extension/README.md)） |
 | `libs/` | `mesh-transport`（Rust 编写的 mesh 数据包传输层） |
 | `pion/` | Pion 工作区：跨平台客户端（`app`：Android、iOS、macOS、Windows、Linux、网页）及其组件库（`ui`）、终端客户端（`tui`）、station 读取与索引程序（`station`）、纯 Pion station（`station-host`、`station-main`、`station-test-harness`）、`client-core`、station 命令行（`cli`）、自动更新器（`updater`）、调度（`sched`）、插件（`plugin_sdk`、`plugin_registry`）及其 Wasm 解释器（`wasm_vm`）、安全锁与密钥库规则（`rules`）、`base` 与 `tools` |

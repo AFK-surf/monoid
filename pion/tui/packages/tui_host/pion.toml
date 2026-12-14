@@ -19,7 +19,7 @@ c_sources = [
   "native/tui_core_runtime.c",
   "../../../client-core/packages/core_runtime/native/core_secure_posix.c",
 ]
-cc_flags = ["-I../../../../client/hermes-host"]
+cc_flags = ["-I../../../client-core/packages/core_abi/native"]
 libs = ["pthread", "dl", "m"]
 
 [link.macos]
@@ -31,7 +31,7 @@ c_sources = [
   "native/tui_core_runtime.c",
   "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
 ]
-cc_flags = ["-fobjc-arc", "-I../../../../client/hermes-host", "-I../../../app/native"]
+cc_flags = ["-fobjc-arc", "-I../../../client-core/packages/core_abi/native", "-I../../../app/native"]
 libs = ["pthread", "iconv", "resolv"]
 frameworks = ["Foundation", "Security", "LocalAuthentication", "CoreFoundation", "SystemConfiguration"]
 

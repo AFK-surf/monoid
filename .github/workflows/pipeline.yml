@@ -1741,19 +1741,12 @@ jobs:
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o "$RUNNER_TEMP/stillfail_reports_apple_test" > "$RUNNER_TEMP/apple-reports.log" 2>&1 && "$RUNNER_TEMP/stillfail_reports_apple_test" >> "$RUNNER_TEMP/apple-reports.log" 2>&1; then echo "· Apple memory runaway reports test … ok"
             else echo "· Apple memory runaway reports test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-reports.log"; status=1; fi
           fi
-          # (an app carrying both cores, STILLFAIL_CORE=dual: the switch and its watchdog, the dual host's one choice of
-          # core and every call to it, and iOS's silent push over either core, plain and -DSTILLFAIL_CORE_DUAL: ASan/UBSan)
-          if touches '^(pion/app/native/core_mode_switch(_test)?\.[ch]$|pion/app/packages/stillfail_host/native/stillfail_host_(dual|pushed_apple)(_test)?\.[cm]$)'; then
+          # (iOS's silent push over the Pion core: ASan/UBSan)
+          if touches '^pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$'; then
             d=pion/app/packages/stillfail_host/native
-            if { clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test" &&
-                 "$RUNNER_TEMP/core_mode_switch_test" &&
-                 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native $d/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test" &&
-                 "$RUNNER_TEMP/stillfail_host_dual_test" &&
-                 clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_test" &&
-                 "$RUNNER_TEMP/pushed_test" &&
-                 clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -DSTILLFAIL_CORE_DUAL -Ipion/app/native -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_dual_test" &&
-                 "$RUNNER_TEMP/pushed_dual_test"; } > "$RUNNER_TEMP/apple-dual.log" 2>&1; then echo "· Dual-core switch, host and push tests … ok"
-            else echo "· Dual-core switch, host and push tests … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-dual.log"; status=1; fi
+            if { clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_test" &&
+                 "$RUNNER_TEMP/pushed_test"; } > "$RUNNER_TEMP/apple-pushed.log" 2>&1; then echo "· iOS silent push test … ok"
+            else echo "· iOS silent push test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-pushed.log"; status=1; fi
           fi
           # (macOS Move to Applications decision, localization & atomic install: Foundation+AppKit + ASan/UBSan)
           if touches '^pion/app/packages/stillfail_host/native/stillfail_move_applications_mac(_test)?\.m$'; then
@@ -2149,8 +2142,8 @@ jobs:
             vendor
             client/shell
             client/iroh-wasm
-            client/hermes-host
             client/i18n
+            pion/client-core/packages/core_abi/native
             pion/station-host
             pion/station
             pion/station-main

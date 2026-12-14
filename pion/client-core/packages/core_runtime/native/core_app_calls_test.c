@@ -10,7 +10,7 @@
 //   of them); an answer
 //   to a call made before pion_core_secure_close dropped;
 // - picked.*: answered `unsupported` (no picked file is held on Linux).
-// cc -Wall -Wextra -Werror -I<client/hermes-host> core_app_calls_test.c <invar>/packages/host/native/linux_listen.c -lpthread
+// cc -Wall -Wextra -Werror -I<pion/client-core/packages/core_abi/native> core_app_calls_test.c <invar>/packages/host/native/linux_listen.c -lpthread
 // (add -fsanitize=address,undefined or -fsanitize=thread)
 #define PION_CORE_IN_PION_APP 1
 #include "core_secure_posix.c"

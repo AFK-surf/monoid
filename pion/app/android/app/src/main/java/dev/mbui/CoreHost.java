@@ -1051,8 +1051,8 @@ final class CoreHost {
     }
 
     /**
-     * This build's number (the APK's versionCode), by which an app carrying both cores keeps which build fell back to
-     * Hermes (pion/app/native/core_mode_switch.h, read by stillfail_host_android.c); "" where it cannot be read.
+     * This build's number (the APK's versionCode), kept as a JNI entry the native host may call; "" where it cannot be
+     * read.
      */
     static String build() {
         try {

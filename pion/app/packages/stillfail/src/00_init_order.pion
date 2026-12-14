@@ -203,7 +203,7 @@ let host_has_reports : signals::Ref[Bool] = signals::ref_new(false)
 // origin: reports.mbt:25:1:33:45
 let max_hang_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
-/// Static core entrypoint label ("pion", "ts", or "dual" resolved dynamically via `sfbase::core_mode_host`).
+/// Static core entrypoint label ("pion", "ts").
 let core_kind_ref : signals::Ref[String] = signals::ref_new("")
 
 /// How many hang summary windows a finger moved in have closed (`hang_drag_window_sampled`): every fifth, from the first,

@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -222,10 +221,8 @@ test "a workspace's size is said in bands alone, at their bounds" {
 }
 
 ///|
-test "active_core_kind resolves static entrypoints and dual-core fallback, and hang_summary keeps >60s cumulative decode" {
+test "active_core_kind resolves static entrypoints, and hang_summary keeps >60s cumulative decode" {
   let prev_kind = core_kind_ref.v
-  let prev_host = signals::untracked(fn() { sfbase::core_mode_host.get() })
-  sfbase::core_mode_host.set(Option::None)
   set_core_kind("")
   if active_core_kind() != "" {
     panic("unknown core_kind must stay empty")
@@ -234,24 +231,14 @@ test "active_core_kind resolves static entrypoints and dual-core fallback, and h
   if active_core_kind() != "pion" {
     panic("static pion core_kind failed")
   }
+  // An unknown label is never emitted as it is.
+  set_core_kind("dual")
+  if active_core_kind() != "" {
+    panic("unknown core_kind must be omitted")
+  }
   set_core_kind("ts")
   if active_core_kind() != "ts" {
     panic("static ts core_kind failed")
-  }
-  // Dual build without core_mode_host must not emit literal "dual".
-  set_core_kind("dual")
-  if active_core_kind() != "" {
-    panic("unresolved dual core_kind must be omitted")
-  }
-  // Dual build with core_mode_host: bit 2 set => pion, cleared (fallback to Hermes) => ts.
-  let dual_bits = signals::ref_new(3)
-  sfbase::core_mode_host.set(Some(sfbase::CoreModeHost::{ status: fn() { dual_bits.v }, set: fn(_) { true } }))
-  if active_core_kind() != "pion" {
-    panic("dual active pion must report pion")
-  }
-  dual_bits.v = 9
-  if active_core_kind() != "ts" {
-    panic("dual fallback to Hermes must report ts")
   }
 
   let summary = ui::HangSummary::{
@@ -296,7 +283,6 @@ test "active_core_kind resolves static entrypoints and dual-core fallback, and h
 
   // Restore globals.
   core_kind_ref.v = prev_kind
-  sfbase::core_mode_host.set(prev_host)
 }
 
 ///|

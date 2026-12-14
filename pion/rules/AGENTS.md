@@ -25,7 +25,7 @@
   first diagnostic within that theorem. Broken imports, syntax errors and timeouts must fail the check.
 - No package calls `debug_assert`, which `pionc test --release` leaves out whole (`pion/client-core/scripts/check-structure.mjs` refuses it here too): tests check with a `panic` of the file's own (`<package>_must`), and `pion-ui.yml` runs them as `--release` builds alone.
 
-- While the Hermes and web clients use `client/core-ts/src/rules-frozen.js`, keep all rule results identical.
+- While the web's TypeScript reference uses `client/core-ts/src/rules-frozen.js`, keep all rule results identical.
   `pion/rules/test/paired.mjs` freezes rule semantics against `client/core-ts/src/rules-frozen.js` until Phase 2B deletes `client/core-ts/`.
   Compare every export and every fork world with that client as well as the independent TypeScript models.
   Keep the frozen JS comparison in tests only. Run the parity and handle GC suites together.

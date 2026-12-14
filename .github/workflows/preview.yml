@@ -1,5 +1,5 @@
 # still.fail preview (pion/app's `preview` variant: fail.still.mbui, "still.fail preview", an app of its own beside
-# the released and beta ones), the pure-Pion UI on the Pion core (iOS's carrying the Hermes core beside it): on main,
+# the released and beta ones), the pure-Pion UI on the Pion core, nothing of Hermes in any app: on main,
 # each push that changes what it is built
 # from is out in a few minutes, on GitHub's own runners, without waiting for the pipeline's checks: its Windows app's
 # installer, signed (/releases/latest/win-mbui, win-arm64-mbui), its Linux app tarred with its installer for x64 and
@@ -10,23 +10,22 @@
 # update by them.
 # A workflow of its own, not a job of pipeline.yml: nothing of the pipeline waits for it or fails with it. A feed moves
 # only once its file is fetched back from where it is served, the same bytes.
-# What stays between runs, by content, in the Actions cache: pionc's CAS per job slot (.github/actions/pion-ui), and
-# for iOS's Hermes core core.hbc by its inputs (HBC_CACHE), React Native's Hermes for Apple and its hermesc (by the
-# versions core.sh pins). The core's shell is still.fail's natives (scripts/native.ts shell, shell-apple), fetched by
-# its key, never built here; iOS's Hermes engine, one file compiled in 1-2 s, is made in each run.
+# What stays between runs, by content, in the Actions cache: pionc's CAS per job slot (.github/actions/pion-ui). The
+# core's shell is still.fail's natives (scripts/native.ts shell, shell-apple), fetched by its key, never built here.
 name: preview
 on:
   push:
     branches: [main]
     paths:
-      - "client/hermes-host/**"
       - "pion/updater/**"
-      - "pion/base/packages/base_codec/**"
+      - "pion/base/**"
+      - "pion/client-core/**"
+      - "pion/rules/**"
+      - "pion/sched/**"
       - "pion/station/TOOLCHAIN"
       - "client/**"
       - "web/public/avatars/index.json"
       - "shared/**"
-      # (not the four config files pion/app/scripts/core.sh HBC_TREES ends with, on purpose: it says why)
       - "vendor/**"
       - "scripts/native.ts"
       - "scripts/release-put.sh"
@@ -394,15 +393,13 @@ jobs:
       # (scripts/native.ts: GitHub's release API, asked when the release's download fails, with the job's token, not
       # the runners' shared address's anonymous quota: 403 there, main eb3f3a3a's ios, 43992166607)
       GH_TOKEN: ${{ github.token }}
-      HBC_CACHE: ${{ github.workspace }}/.ci/hbc
-      HBC_CACHE_KEEP: '3'
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       # (the shell's cargo build in the checkout, as mac-app.sh's is, for the cache below)
       CARGO_TARGET_DIR: ${{ github.workspace }}/pion/app/out/core-target
     steps:
       # (when the job is cut, its timeout-minutes above, for its build's own limit to the second (scripts/with-timeout.sh),
       # less the 1-5 s of "Set up job" before it and what GitHub counts past them (less 8); the SDK checked in the same
-      # step, and the compiler's version, for the engine's key below)
+      # step)
       - name: The job's end, its compiler and iOS's SDK 27.1 or later
         run: |
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
@@ -410,8 +407,6 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
           set -o pipefail
-          cc=$(xcrun --sdk iphoneos clang++ --version)
-          echo "IOS_CLANG_VERSION=${cc%%$'\n'*}" >> "$GITHUB_ENV"
           v=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
@@ -421,41 +416,8 @@ jobs:
       - name: The build's mark
         id: start
         run: echo "$$-$(date +%s)-$RANDOM" > "$RUNNER_TEMP/build-tree"
-      # (Hermes for Apple and its hermesc by the versions core.sh pins, as pipeline.yml's desktop job keeps them)
-      - id: hermes
-        run: echo "key=$(grep -E '^HERMES_(RN|APPLE_URL|APPLE_SHA256)=' pion/app/scripts/core.sh | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/Library/Caches/stillfail-build
-            pion/app/out/core/hermesc
-          key: mbui-hermes-apple-${{ steps.hermes.outputs.key }}
-      # core.hbc in a cache of its own, as the linux and windows jobs keep it
-      - uses: actions/cache/restore@v6
-        id: hbc
-        with:
-          path: .ci/hbc
-          key: mbui-ios-hbc-${{ github.sha }}
-          restore-keys: mbui-ios-hbc-
-      # (the core's packages only for a core.hbc not kept for this commit's inputs: they are only esbuild's and Babel's,
-      # and the core is unchanged in most runs)
-      - id: core
-        run: if bash pion/app/scripts/core.sh hermes-kept apple; then echo "kept=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: ./.github/actions/setup
-        with: { pnpm: "${{ steps.core.outputs.kept != 'true' }}" }
-      # core.hbc not kept: made at once, in the background (pnpm's packages, esbuild, hermesc: ~57 s), beside the restores
-      # below, which it shares nothing with. Its processes carry the build's mark, stopped with the rest when the build is
-      # cut.
-      - name: Start the core's bytecode (core.sh hermes apple, beside the restores)
-        if: steps.core.outputs.kept != 'true'
-        run: |
-          H=$RUNNER_TEMP/ios-hermes
-          mkdir -p "$H"
-          MBUI_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree") SF_SRC=$PWD nohup bash -c '
-            bash pion/app/scripts/core.sh hermes apple > "$0/log" 2>&1
-            echo $? > "$0/status.tmp" && mv "$0/status.tmp" "$0/status"
-          ' "$H" > /dev/null 2>&1 < /dev/null &
-          echo "$!" > "$H/pid"
+      # (node for scripts/native.ts, which finds the shell by its key)
+      - uses: ./.github/actions/node
       # (its icon, drawn by scripts/mac-icon.swift run with swift and compiled by actool, made once for that script, as
       # the build does, not again on each fresh runner)
       - uses: actions/cache@v6
@@ -473,30 +435,6 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      # (the device's engine, core.sh's libmbui_core_dual.a (STILLFAIL_CORE=dual's) for aarch64-apple-ios, keyed by all it is made of, as
-      # pipeline.yml's desktop-build keeps the Mac's: its sources and the headers they include, core.sh, the compiler,
-      # the iOS it is for and Hermes; only that exact key is taken. Saved by main alone, below; mbui-testflight.yml takes
-      # it by the same key)
-      - name: The iOS engine's key
-        id: ios-engine-key
-        run: |
-          set -o pipefail
-          cc=${IOS_CLANG_VERSION:-}
-          [ -n "$cc" ] || cc=$(xcrun --sdk iphoneos clang++ --version)
-          cc=${cc%%$'\n'*}
-          sources=$(shasum -a 256 client/hermes-host/apple_core.mm client/hermes-host/engine/ready_queue.h client/hermes-host/engine/fatal.h \
-            client/hermes-host/apple_collate.h pion/app/native/electron_sealed.h client/hermes-host/core_api.h \
-            client/hermes-host/listen_api.h pion/app/scripts/core.sh)
-          key=$(printf '%s\n' 'ios 17.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
-          echo "key=mbui-ios-engine-dual-$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
-        id: ios-engine
-        with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
-          key: ${{ steps.ios-engine-key.outputs.key }}
-      # (newer than every source and than core.sh, as engine() asks)
-      - if: steps.ios-engine.outputs.cache-hit == 'true'
-        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for ios.sh's link
       # (link-stillfail.sh ios: pionc's ios_arm64), main's kept as mbui-testflight.yml's release's seed
       - id: pion-ui
@@ -512,27 +450,15 @@ jobs:
           restore-keys: |
             shell-apple-target-v2-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-
             shell-apple-target-v2-ios-arm64-
-      # (cut 36 s before the job is, for the upload, the keys and the saves after it; the core for a device first, its
-      # core.hbc from the step that began it or HBC_CACHE's. The .ipa: the app moved into Payload/ and back, not copied,
-      # and zipped fast (-1: upload-artifact zips it again))
+      # (cut 36 s before the job is, for the upload and the saves after it; the core's shell for a device first, then
+      # the app (ios.sh: the Pion core alone, check-zero-hermes.sh). The .ipa: the app moved into Payload/ and back, not
+      # copied, and zipped fast (-1: upload-artifact zips it again))
       - name: The iOS app for a device, as an .ipa
         id: build
         run: |
           export MBUI_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree")
           MBUI_IOS_SDK=iphoneos MBUI_IOS_ID=fail.still.mbui SF_SRC=$PWD bash scripts/with-timeout.sh @$((JOB_END - 36)) bash -ec '
-            bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-ios
-            touch "$RUNNER_TEMP/ios-engine-made"
-            H=$RUNNER_TEMP/ios-hermes
-            if [ -f "$H/pid" ]; then
-              while [ ! -s "$H/status" ]; do
-                kill -0 "$(cat "$H/pid")" 2>/dev/null || { [ -s "$H/status" ] && break; cat "$H/log" 2>/dev/null || true; exit 1; }
-                sleep 1
-              done
-              cat "$H/log"
-              [ "$(cat "$H/status")" = 0 ] || exit 1
-            else
-              bash pion/app/scripts/core.sh hermes apple
-            fi
+            bash pion/app/scripts/core.sh shell-apple aarch64-apple-ios
             bash pion/app/scripts/ios.sh build
             cd pion/app/out/ios-device && rm -rf Payload *.ipa && mkdir Payload && mv MBUI.app Payload/
             zip -1qry stillfail-mbui.ipa Payload && mv Payload/MBUI.app . && rm -rf Payload && ls -la stillfail-mbui.ipa'
@@ -565,50 +491,12 @@ jobs:
             kill -KILL $p 2>/dev/null || true
             sleep 1
           done
-      # (main's core.hbc kept on its own, read by every image's runs: hbc above)
-      - name: The core's bytecode's key
-        if: always() && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
-        run: |
-          left=$(( JOB_END - $(date +%s) ))
-          if [ -z "$(ls -A .ci/hbc 2>/dev/null)" ]; then
-            echo "no core's bytecode to save"
-          elif [ "$left" -gt 20 ]; then
-            echo "HBC_KEY=mbui-ios-hbc-$(sh pion/app/scripts/held.sh .ci/hbc)" >> "$GITHUB_ENV"
-          else
-            echo "the core's bytecode not saved (${left} s left)"
-          fi
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc.outputs.cache-matched-key
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: .ci/hbc
-          key: ${{ env.HBC_KEY }}
       # (its CAS, main's, where it changed: the next push's and mbui-testflight.yml's release's seed)
       - if: always() && !cancelled() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: preview-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
-      # (main's, when it compiled the engine here: once core.sh apple-native went through, a build cut after it too; a
-      # 292 KB save, 1-3 s, only with room left before the job is cut)
-      - id: ios-engine-room
-        if: always() && github.ref == 'refs/heads/main' && steps.ios-engine.outputs.cache-hit != 'true' && steps.build.outcome != 'skipped'
-        run: |
-          left=$(( JOB_END - $(date +%s) ))
-          room=12; [ "${{ steps.build.outcome }}" != success ] || room=18
-          if [ -f "$RUNNER_TEMP/ios-engine-made" ] && [ -s pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a ] && [ "$left" -gt "$room" ]; then
-            echo "save=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "the iOS engine not saved (${left} s left, ${room} needed)"
-          fi
-      - if: always() && steps.ios-engine-room.outputs.save == 'true'
-        uses: actions/cache/save@v6
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
-          key: ${{ steps.ios-engine-key.outputs.key }}
 
   windows:
     needs: [what, updater-cross]

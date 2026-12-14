@@ -420,7 +420,7 @@ extern void mb_core_attach_pion_runtime(void);
 /* pionc's entry of this program (`--entry-symbol stillfail_pion_main`). */
 extern int stillfail_pion_main(int argc, char **argv);
 
-/* `client/hermes-host/core_api.h`, as `core_pion.c` answers it. */
+/* `pion/client-core/packages/core_abi/native/core_api.h`, as `core_pion.c` answers it. */
 typedef void (*host_core_message_fn)(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx);
 extern void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, host_core_message_fn on_message,
                           void *ctx);

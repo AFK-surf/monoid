@@ -38,9 +38,8 @@
 # <exe>.raw.zst: what later releases' deltas are made from), its hash in the signed words.
 set -eu
 # The feeds installed apps update from carry pion/app's apps on the Pion core alone (STILLFAIL_CORE=pion, the default:
-# nothing of Hermes, pion/app/scripts/check-zero-hermes.sh). An environment that asks for another core (ts or dual,
-# whose apps carry Hermes; iOS's TestFlight alone still does, and goes on no feed of this script's) is refused before
-# anything is built, signed or put, whatever is asked of this script.
+# nothing of Hermes, pion/app/scripts/check-zero-hermes.sh). An environment that asks for another core is refused
+# before anything is built, signed or put, whatever is asked of this script.
 case "${STILLFAIL_CORE:-pion}" in
   pion) ;;
   *) echo "release.sh: the release feeds ship STILLFAIL_CORE=pion alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;

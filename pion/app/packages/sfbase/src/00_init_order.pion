@@ -5332,10 +5332,6 @@ pub let reporting_host : signals::Signal[Option[ReportingHost]] = signals::signa
 // origin: settings_core.mbt:234:1:47:54
 let reporting_said : signals::Signal[Option[Bool]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
-pub let core_mode_host : signals::Signal[Option[CoreModeHost]] = signals::signal_ref(Option::None)
-
-let core_mode_said : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-
 // origin: shell.mbt:138:1:65:84
 let back_hold : signals::Ref[Option[(Int, () -> Bool, (() -> Unit) -> Bool)]] = signals::ref_new(Option::None)
 
@@ -8584,14 +8580,6 @@ let words_keys : String =
 "web-pages.connects.wizard.platform\u{1e}" +
 "web-pages.connects.wizard.platformLead\u{1e}" +
 "web-pages.connects.wizard.stationNote\u{1e}" +
-"web-pages.coreMode.enginePion\u{1e}" +
-"web-pages.coreMode.engineTs\u{1e}" +
-"web-pages.coreMode.fellBack\u{1e}" +
-"web-pages.coreMode.note\u{1e}" +
-"web-pages.coreMode.notice\u{1e}" +
-"web-pages.coreMode.saveFailed\u{1e}" +
-"web-pages.coreMode.saved\u{1e}" +
-"web-pages.coreMode.title\u{1e}" +
 "web-pages.devices.detailTitle\u{1e}" +
 "web-pages.devices.label.name\u{1e}" +
 "web-pages.devices.revokeTitle\u{1e}" +
@@ -13648,14 +13636,6 @@ let en_packed : String =
 "Choose a platform\u{1e}" +
 "Pick the platform first, then where it runs.\u{1e}" +
 "Runs on this station\u{1e}" +
-"pure Pion core\u{1e}" +
-"classic core\u{1e}" +
-"This version had a problem starting, so it switched back to the classic core. Turn this on to try again\u{1e}" +
-"Running the {engine} now. A change takes effect when the app restarts\u{1e}" +
-"The pure Pion core had a problem starting, so the app switched back to the classic core\u{1e}" +
-"Couldn't save this setting. Try again\u{1e}" +
-"Saved. Restart the app to use it\u{1e}" +
-"Pure Pion core\u{1e}" +
 "Device details\u{1e}" +
 "Name\u{1e}" +
 "Revoke access\u{1e}" +
@@ -18700,14 +18680,6 @@ let ja_packed : String =
 "プラットフォームを選択\u{1e}" +
 "接続するプラットフォームを選んでから、実行場所を選びます。\u{1e}" +
 "この Station で実行\u{1e}" +
-"純 Pion コア\u{1e}" +
-"クラシックコア\u{1e}" +
-"このバージョンは起動時に問題が起きたため、クラシックコアに自動で戻しました。オンにすると再試行できます\u{1e}" +
-"現在は{engine}で動作中です。切り替えはアプリの再起動後に反映されます\u{1e}" +
-"純 Pion コアの起動で問題が起きたため、クラシックコアに自動で戻しました\u{1e}" +
-"この設定を保存できませんでした。もう一度お試しください\u{1e}" +
-"保存しました。アプリを再起動すると反映されます\u{1e}" +
-"純 Pion コア\u{1e}" +
 "デバイスの詳細\u{1e}" +
 "名前\u{1e}" +
 "アクセス権を取り消す\u{1e}" +
@@ -23752,14 +23724,6 @@ let ko_packed : String =
 "플랫폼 선택\u{1e}" +
 "연결할 플랫폼을 고른 뒤 실행 위치를 고릅니다.\u{1e}" +
 "이 Station에서 실행\u{1e}" +
-"순수 Pion 코어\u{1e}" +
-"클래식 코어\u{1e}" +
-"이 버전은 시작 중 문제가 생겨 클래식 코어로 자동 전환되었습니다. 켜서 다시 시도할 수 있습니다\u{1e}" +
-"현재 {engine}로 실행 중입니다. 변경 사항은 앱을 다시 시작하면 적용됩니다\u{1e}" +
-"순수 Pion 코어 시작 중 문제가 생겨 클래식 코어로 자동 전환되었습니다\u{1e}" +
-"이 설정을 저장하지 못했습니다. 다시 시도해 주세요\u{1e}" +
-"저장했습니다. 앱을 다시 시작하면 적용됩니다\u{1e}" +
-"순수 Pion 코어\u{1e}" +
 "기기 상세 정보\u{1e}" +
 "이름\u{1e}" +
 "접근 권한 철회\u{1e}" +
@@ -28804,14 +28768,6 @@ let zh_packed : String =
 "选择平台\u{1e}" +
 "先选要接入的平台，再选它在哪里运行。\u{1e}" +
 "在此 Station 上运行\u{1e}" +
-"纯 Pion 核心\u{1e}" +
-"经典核心\u{1e}" +
-"本版本因启动异常已自动切回经典核心，可手动重试\u{1e}" +
-"当前运行{engine}，切换后重启应用生效\u{1e}" +
-"纯 Pion 核心启动异常，已自动切回经典核心\u{1e}" +
-"没能保存这个设置，请再试一次\u{1e}" +
-"已保存，重启应用后生效\u{1e}" +
-"纯 Pion 核心\u{1e}" +
 "设备详情\u{1e}" +
 "名称\u{1e}" +
 "收回设备权限\u{1e}" +
@@ -33856,14 +33812,6 @@ let zh_tw_packed : String =
 "選擇平台\u{1e}" +
 "先選要接入的平台，再選它在哪裡執行。\u{1e}" +
 "在此 Station 上執行\u{1e}" +
-"純 Pion 核心\u{1e}" +
-"經典核心\u{1e}" +
-"此版本因啟動異常已自動切回經典核心，可手動重試\u{1e}" +
-"目前執行{engine}，切換後重新啟動應用程式生效\u{1e}" +
-"純 Pion 核心啟動異常，已自動切回經典核心\u{1e}" +
-"無法儲存這個設定，請再試一次\u{1e}" +
-"已儲存，重新啟動應用程式後生效\u{1e}" +
-"純 Pion 核心\u{1e}" +
 "裝置詳情\u{1e}" +
 "名稱\u{1e}" +
 "收回裝置權限\u{1e}" +

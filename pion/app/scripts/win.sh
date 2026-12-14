@@ -10,7 +10,7 @@
 # to that by check-zero-hermes.sh at its build, `put` and `setup`.
 #   scripts/win.sh [build]          the app
 #   scripts/win.sh run | put        run it; the shell and ghostty-vt.dll put beside it
-#   scripts/win.sh collate           the host's order of names (client/hermes-host/win_collate.h) checked
+#   scripts/win.sh collate           the host's order of names (pion/client-core's win_collate.h) checked
 #   scripts/win.sh sealed            the desktop app's sealed values opened (pion/app/native/win_electron_sealed.h) checked
 #   scripts/win.sh hello             Windows Hello as secure.* asks it (pion/app/native/win_hello.h) checked
 #   scripts/win.sh setup             the installer (windows/setup.c) with the app built and put packed after it
@@ -218,32 +218,31 @@ put() {
   sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" "$dir/ghostty-vt.dll" || return 1
   ls -la "$dir"
 }
-# collate: the order of names the core asks of the host (client/hermes-host/win_collate.h), checked by
-# client/hermes-host/core/collate_test_win.c
+# collate: the order of names the core asks of the host (pion/client-core/packages/core_runtime/native/win_collate.h),
+# checked by win_collate_test.c beside it
 collate() {
   local out=$A/out/collate
   mkdir -p "$out"
-  (cd "$HERMES_HOST" && cl.exe -nologo -O2 -W3 -I. core/collate_test_win.c -Fe"$(cygpath -w "$out/collate_test_win.exe")" \
+  (cd "$SF_SRC/pion/client-core/packages/core_runtime/native" && cl.exe -nologo -O2 -W3 -I. win_collate_test.c -Fe"$(cygpath -w "$out/collate_test_win.exe")" \
     -Fo"$(cygpath -w "$out/")" > "$out/build.log") || { cat "$out/build.log"; return 1; }
   "$out/collate_test_win.exe"
 }
 # sealed: the desktop app's sealed values opened in its place (pion/app/native/win_electron_sealed.h), checked by
-# client/hermes-host/core/sealed_test_win.c
+# pion/app/native/win_electron_sealed_test.c
 sealed() {
   local out=$A/out/sealed
   mkdir -p "$out"
-  (cd "$HERMES_HOST" && cl.exe -nologo -O2 -W3 -I"$(cygpath -w "$NATIVE")" core/sealed_test_win.c -Fe"$(cygpath -w "$out/sealed_test_win.exe")" \
+  (cd "$NATIVE" && cl.exe -nologo -O2 -W3 -I. win_electron_sealed_test.c -Fe"$(cygpath -w "$out/sealed_test_win.exe")" \
     -Fo"$(cygpath -w "$out/")" > "$out/build.log") || { cat "$out/build.log"; return 1; }
   "$out/sealed_test_win.exe"
 }
 # hello: Windows Hello as the core's secure.* asks it (pion/app/native/win_hello.h), checked by
-# client/hermes-host/core/hello_test_win.c (pure C at
-# -W4 -WX), and the program it makes needing no Visual C++ redistributable (check_crt: WinRT's
-# runtimeobject.lib is the system's own)
+# pion/app/native/win_hello_test.c (pure C at -W4 -WX), and the program it makes needing no Visual C++ redistributable
+# (check_crt: WinRT's runtimeobject.lib is the system's own)
 hello() {
   local out=$A/out/hello
   mkdir -p "$out"
-  (cd "$HERMES_HOST" && cl.exe -nologo -O2 -W4 -WX -I"$(cygpath -w "$NATIVE")" core/hello_test_win.c -Fe"$(cygpath -w "$out/hello_test_win.exe")" \
+  (cd "$NATIVE" && cl.exe -nologo -O2 -W4 -WX -I. win_hello_test.c -Fe"$(cygpath -w "$out/hello_test_win.exe")" \
     -Fo"$(cygpath -w "$out/")" > "$out/build.log") || { cat "$out/build.log"; return 1; }
   check_crt "$out/hello_test_win.exe" || return 1
   "$out/hello_test_win.exe"

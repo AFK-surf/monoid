@@ -130,7 +130,7 @@ for part in $parts; do
       d=$(mktemp -d) || exit 1
       trap 'rm -rf "$d"' EXIT
       n=pion/client-core/packages/core_abi/native &&
-        cc -O1 -Wall -Wextra -Werror -I client/hermes-host -I "$n" -o "$d/core_abi_test" "$n/core_abi_test.c" "$n/core_pion.c" -lpthread &&
+        cc -O1 -Wall -Wextra -Werror -I pion/client-core/packages/core_abi/native -I "$n" -o "$d/core_abi_test" "$n/core_abi_test.c" "$n/core_pion.c" -lpthread &&
         "$d/core_abi_test"
     ) || status=1 ;;
     # The Pion core's thread replayed at real size, each step it takes held to CORE_STEP_BUDGET_MS (8 by default): a
