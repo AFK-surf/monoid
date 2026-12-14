@@ -3212,7 +3212,8 @@ export class Store {
   cloudChatBack(threads: readonly number[]): void {
     this.#with((changes) => {
       this.#tx(() => this.db.prepare("UPDATE threads SET cloud_evicted_at = NULL WHERE id IN (SELECT value FROM json_each(?1))").run(JSON.stringify(threads)));
-      for (const id of threads) changes.push({ type: "thread", id, entries: [] });
+      // (`quiet`, as `cloudEvict`: what it says is the same, so no device is told to read it again)
+      for (const id of threads) changes.push({ type: "thread", id, entries: [], quiet: true });
     });
   }
 
