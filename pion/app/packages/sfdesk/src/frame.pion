@@ -612,8 +612,9 @@ fn side_brand_h(bar : Bool, top : Double) -> Double {
   if bar {
     0.0
   } else if comma_tape_row_on_bar() {
-    // (in Comma's look on the tape: comma_tape_brand)
-    comma_tape_brand()
+    // (in Comma's look on the tape: comma_tape_brand, what of it is under none taken off its first row's room over it,
+    // band_new_tape_over)
+    sf::dmax(0.0, comma_tape_brand())
   } else if comma_under_band() {
     // (in Comma's look under its window bar, as far over the rail's first place beside it as ever)
     comma_band_under() - side_over_rail + (if side_full_height(bar) { top } else { 0.0 })
