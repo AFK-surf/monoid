@@ -13328,7 +13328,7 @@ let en_packed : String =
 "Pause (Space)\u{1e}" +
 "Play (Space)\u{1e}" +
 "Rotate\u{1e}" +
-"Ends the current process; the next message starts fresh and reads back what it needs\u{1e}" +
+"Keeps tasks and waits; moves to a new context that reads back what it needs and carries on\u{1e}" +
 "Ends the process; the next message starts a new session\u{1e}" +
 "Keeps a summary and frees up context\u{1e}" +
 "Compacting context; the chat says when it's done\u{1e}" +
@@ -13443,7 +13443,7 @@ let en_packed : String =
 "No online stations support backup settings\u{1e}" +
 "Version 0.1.{build}\u{1e}" +
 "No updates yet\u{1e}" +
-"The current process will end while keeping the chat and history. The next message will start a new session and automatically read back what it needs.\u{1e}" +
+"Keeps the chat, its history, running tasks and waits, and moves to a new context that automatically reads back what it needs and carries on. Work under way goes on in the new context instead of stopping.\u{1e}" +
 "Start afresh for this agent?\u{1e}" +
 "Archive\u{1e}" +
 "Archive chat\u{1e}" +
@@ -18612,7 +18612,7 @@ let ja_packed : String =
 "一時停止（Space）\u{1e}" +
 "再生（Space）\u{1e}" +
 "回転\u{1e}" +
-"現在のプロセスを終了し、次のメッセージで必要な内容を読み直して続行します\u{1e}" +
+"タスクと待機を保持し、新しいコンテキストで自動的に読み直して続行します\u{1e}" +
 "現在のプロセスを終了し、次のメッセージから新しいセッションを開始します\u{1e}" +
 "要約を保持してコンテキストの空き容量を増やします\u{1e}" +
 "コンテキストを圧縮しています。完了するとチャットでお知らせします\u{1e}" +
@@ -18727,7 +18727,7 @@ let ja_packed : String =
 "バックアップ設定に対応したオンラインの Station がありません\u{1e}" +
 "バージョン 0.1.{build}\u{1e}" +
 "更新履歴はまだありません\u{1e}" +
-"現在のプロセスは終了しますが、チャットと履歴は保持されます。次のメッセージで新しいセッションを開始し、必要な内容を自動で読み直して続行します。\u{1e}" +
+"チャット、履歴、実行中のタスクと待機は保持されます。新しいコンテキストに切り替え、必要な内容を自動で読み直して続行します。進行中の作業は止まらず、新しいコンテキストで続きます。\u{1e}" +
 "この agent のコンテキストを新しくしますか？\u{1e}" +
 "アーカイブ\u{1e}" +
 "チャットをアーカイブ\u{1e}" +
@@ -23896,7 +23896,7 @@ let ko_packed : String =
 "일시정지 (Space)\u{1e}" +
 "재생 (Space)\u{1e}" +
 "화면 회전\u{1e}" +
-"현재 프로세스를 종료하고 다음 메시지에서 필요한 내용을 다시 읽어 이어서 진행합니다\u{1e}" +
+"작업과 대기를 유지하고 새 컨텍스트에서 자동으로 다시 읽어 이어서 진행합니다\u{1e}" +
 "현재 프로세스를 종료하고 다음 메시지부터 새 세션을 시작합니다\u{1e}" +
 "요약을 유지하고 컨텍스트 공간을 확보합니다\u{1e}" +
 "컨텍스트를 압축하는 중입니다. 완료되면 대화에 표시됩니다\u{1e}" +
@@ -24011,7 +24011,7 @@ let ko_packed : String =
 "백업 설정을 지원하는 온라인 Station이 없습니다\u{1e}" +
 "현재 버전 0.1.{build}\u{1e}" +
 "아직 업데이트 기록 없음\u{1e}" +
-"현재 프로세스는 종료되지만 대화와 기록은 유지됩니다. 다음 메시지에서 새 세션을 시작하고 필요한 내용을 자동으로 다시 읽어 이어서 진행합니다.\u{1e}" +
+"대화, 기록, 실행 중인 작업과 대기는 유지됩니다. 새 컨텍스트로 전환해 필요한 내용을 자동으로 다시 읽고 이어서 진행합니다. 진행 중인 작업은 멈추지 않고 새 컨텍스트에서 계속됩니다.\u{1e}" +
 "이 에이전트의 컨텍스트를 새로 시작할까요?\u{1e}" +
 "보관\u{1e}" +
 "대화 보관\u{1e}" +
@@ -29180,7 +29180,7 @@ let zh_packed : String =
 "暂停（空格）\u{1e}" +
 "播放（空格）\u{1e}" +
 "横竖互换\u{1e}" +
-"结束当前进程，新会话自动读回需要的内容接着做\u{1e}" +
+"保留任务与等待，切到新上下文并自动读回接着做\u{1e}" +
 "结束当前进程，下一条消息开始新的会话\u{1e}" +
 "保留摘要，释放上下文空间\u{1e}" +
 "正在压缩上下文，完成后会在对话中提示\u{1e}" +
@@ -29295,7 +29295,7 @@ let zh_packed : String =
 "当前没有支持备份配置的在线 Station\u{1e}" +
 "当前版本 0.1.{build}\u{1e}" +
 "暂无更新记录\u{1e}" +
-"当前进程将结束，保留对话与历史，下一条消息将开新会话并自动读回需要的内容接着做。\u{1e}" +
+"保留对话、历史与在跑的任务、等待；切到新的上下文，自动读回需要的内容接着做。正在做的事会在新上下文里接着做，不会停下。\u{1e}" +
 "换新此 agent 的上下文？\u{1e}" +
 "归档\u{1e}" +
 "归档对话\u{1e}" +
@@ -34464,7 +34464,7 @@ let zh_tw_packed : String =
 "暫停（空白鍵）\u{1e}" +
 "播放（空白鍵）\u{1e}" +
 "橫直互換\u{1e}" +
-"結束目前程序，新會話自動讀回需要的內容接著做\u{1e}" +
+"保留任務與等待，切到新上下文並自動讀回接著做\u{1e}" +
 "結束目前處理程序，下一則訊息開始新的工作階段\u{1e}" +
 "保留摘要，釋放上下文空間\u{1e}" +
 "正在壓縮上下文，完成後會在對話中提示\u{1e}" +
@@ -34579,7 +34579,7 @@ let zh_tw_packed : String =
 "目前沒有支援備份設定的線上 Station\u{1e}" +
 "目前版本 0.1.{build}\u{1e}" +
 "暫無更新紀錄\u{1e}" +
-"目前程序將結束，保留對話與歷史，下一條訊息將開新會話並自動讀回需要的內容接著做。\u{1e}" +
+"保留對話、歷史與執行中的任務、等待；切到新的上下文，自動讀回需要的內容接著做。正在做的事會在新上下文裡接著做，不會停下。\u{1e}" +
 "換新此 agent 的上下文？\u{1e}" +
 "封存\u{1e}" +
 "封存對話\u{1e}" +

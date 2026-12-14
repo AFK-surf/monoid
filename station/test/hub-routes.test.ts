@@ -677,7 +677,7 @@ test("stopping, evicting, warming and changing a session", async () => {
     assert.deepEqual(await r.ask("POST", "/sessions/nope/compact"), [404, { error: "unknown session nope", errorCode: { key: "station.refused.chat.gone" } }]);
     r.store.setRuntimeSessionId(made.key, null);
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/clear`), [409, { error: "暂无上下文" }]);
-    assert.deepEqual((await r.ask("GET", `/sessions/${made.key}`))[1].session.contextActions, ["compact", "clear"]);
+    assert.deepEqual((await r.ask("GET", `/sessions/${made.key}`))[1].session.contextActions, ["compact", "clear", "afresh"]);
 
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { fast: "yes" }), [400, { error: en("station.admin.badFast"), errorCode: { key: "station.admin.badFast" } }]);
     // Kept to less context than its model's window, and back to all of it; none too small for its runtime.

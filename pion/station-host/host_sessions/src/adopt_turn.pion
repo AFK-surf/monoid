@@ -68,8 +68,12 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // session's, or a Codex app-server its profile's sessions share) is followed; every other turn left under way (one
 // `handed` names, or a running session's) is ended as cut off. `crash_resume`: a restart no update made, the station
 // set to take up what it cut off (config.json `resumeAfterCrash`, hub.ts `recover`).
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new()) -> Unit {
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new()) -> Unit {
   register_adopted_served_sessions(w, db, owner)
+  // (a turn a person's afresh is stopping is followed as a switching one is: stopped quietly, gone on with after)
+  let quiet : Map[String, String] = Map::new()
+  for k in switching.keys() { quiet.set(k, switching[k]) }
+  for k in afresh.keys() { quiet.set(k, afresh[k]) }
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   for id in owner.left.keys() { ids.push(id) }
@@ -85,7 +89,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
               let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
             } else {
               io_eprintln(w, "handover: a turn left under way not taken up (" + why + ")")
-              left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching~)
+              left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching=quiet)
             }
           }
         }
@@ -94,8 +98,9 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
   }
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
-  follow_codex_turns(w, s, e, db, owner, handed, crash_resume~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=switching, interrupt_pending~)
+  follow_codex_turns(w, s, e, db, owner, handed, crash_resume~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=quiet, interrupt_pending~)
   resume_handed_switching(owner, switching, stop_requested~)
+  resume_handed_afresh(owner, afresh, stop_requested~, settle=fn(k : String, t : String, left : Option[(Int64, Int64, Int64)]) -> Unit { let _ = afresh_at_handover(Some(w), e, db, owner, k, t, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), handed_wait=left) }, mid_waiting~)
   // A handed-over turn already marked `stopRequested` whose runner exited before adoption ends stopped (never cut off / auto-resumed).
   finish_unadopted_stop_requested_with(Some(w), e, db, owner, stop_requested, owner.wall_ms(w), fn(msg : String) -> Unit { io_eprintln(w, msg) })
   adopt_cut_off_turns_with(

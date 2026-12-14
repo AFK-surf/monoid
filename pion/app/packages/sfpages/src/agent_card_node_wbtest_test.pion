@@ -662,7 +662,7 @@ test "desktop agent card compaction attention note and context menu offer non-de
   let same = fn(j : codec::Json) { j }
   let calls : Array[(String, codec::Json)] = []
   let base_src = agent_src(same, fn(s) {
-    agent_said_as(s, [("canCompact", codec::Json::True), ("canClear", codec::Json::True)])
+    agent_said_as(s, [("canCompact", codec::Json::True), ("canClear", codec::Json::True), ("canAfresh", codec::Json::True)])
   }, fn(v) {
     match v {
       Some(codec::Json::Object(o)) => {
@@ -713,6 +713,7 @@ test "desktop agent card compaction attention note and context menu offer non-de
   let s_json = Some(codec::Json::Object(collections::ordered_map_from_array([
     ("canCompact", codec::Json::True),
     ("canClear", codec::Json::True),
+    ("canAfresh", codec::Json::True),
   ])))
   open_context_actions(src, agent_ref(), agent_at, s_json, .At(20.0, 20.0, 40.0, 20.0))
   t.run_for(ui::move_most_ms)
@@ -722,6 +723,62 @@ test "desktop agent card compaction attention note and context menu offer non-de
   if !(y_compact < y_afresh && y_afresh < y_clear) {
     panic("expected compact < afresh < clear in context menu")
   }
+  sf::presenters_reset()
+}
+
+///|
+test "desktop agent card at work goes on afresh (canAfresh) from its tile and compaction note, never offering the red clear" {
+  sf::presenters_reset()
+  let same = fn(j : codec::Json) { j }
+  let calls : Array[(String, codec::Json)] = []
+  let base_src = agent_src(same, fn(s) {
+    agent_said_as(s, [("canCompact", codec::Json::False), ("canClear", codec::Json::False), ("canAfresh", codec::Json::True)])
+  }, fn(v) {
+    match v {
+      Some(codec::Json::Object(o)) => {
+        let copy = o.copy()
+        copy.set("context", codec::Json::Object(collections::ordered_map_from_array([
+          ("percent", codec::Json::Number(31.0, Option::None)),
+          ("text", codec::Json::String("62K / 200K")),
+          ("level", codec::Json::String("ok")),
+          ("compactionLevel", codec::Json::String("amber")),
+          ("compactionText", codec::Json::String("压缩 6 次")),
+        ])))
+        copy.set("attention", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("text", codec::Json::String("上下文已压缩 6 次，建议交接新对话")),
+            ("level", codec::Json::String("amber")),
+            ("kind", codec::Json::String("compaction")),
+          ])),
+        ]))
+        Some(codec::Json::Object(copy))
+      }
+      _ => v
+    }
+  })
+  let src = sfbase::Source::{ ..base_src, call: fn(name, params, cb) {
+    calls.push((name, params))
+    cb(Ok(codec::Json::Object(collections::ordered_map_new())))
+  } }
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  // 1) its compaction note goes on afresh while it works: session.clear { readBack: true }
+  t.tap_text("上下文已压缩 6 次，建议交接新对话")
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.chat.afreshConfirm")) is Option::None { panic("a turn at work: its compaction note must open the afresh confirm dialog") }
+  t.tap_text(sf::t("web-main.chat.afresh"))
+  t.run_for(ui::move_most_ms)
+  if !(calls.length() == 1 && calls[0].0 == "session.clear" && settings::flag(Some(calls[0].1), "readBack")) {
+    panic("a turn at work: confirming afresh must call session.clear with readBack=true")
+  }
+  // 2) its context tile, pressed on a card made anew, opens the menu: 换新上下文 alone, neither 压缩上下文 nor the
+  // red 清空上下文
+  sf::presenters_reset()
+  let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  t.tap_text(sf::t("web-main.chat.agentCard.context"))
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.chat.afresh")) is Option::None { panic("a turn at work: its context menu must offer 换新上下文") }
+  if t.find(sf::t("web-pages.chat.clear")) is Some(_) { panic("a turn at work: its context menu must not offer the red 清空上下文") }
+  if t.find(sf::t("web-pages.chat.compact")) is Some(_) { panic("a turn at work: its context menu must not offer 压缩上下文") }
   sf::presenters_reset()
 }
 

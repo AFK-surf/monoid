@@ -142,7 +142,7 @@ function summaryWith(s: Store, key: string, l: Lists): Json {
   v.participants = people(s, l.participants.get(key) ?? []);
   // What can be done to its context by hand (POST /sessions/:key/compact, /clear): its runtime's (agents/runtime.ts
   // `compact`). None from a station from before.
-  v.contextActions = row.runtime === "claude" || row.runtime === "codex" ? ["compact", "clear"] : ["clear"];
+  v.contextActions = row.runtime === "claude" || row.runtime === "codex" ? ["compact", "clear", "afresh"] : ["clear", "afresh"];
   // Keeping watch (jobs::watching): the pages say so.
   const watch = l.watches.get(key);
   if (watch !== undefined) v.watch = watch;

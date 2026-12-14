@@ -382,6 +382,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     if acp_switch {
       let _ = t.run("UPDATE sessions SET runtime_session_id=NULL,compactions=NULL,context_before=NULL WHERE key=?1",[k])?
       let _ = t.run("DELETE FROM session_compactions WHERE session=?1",[k])?
+      let _ = t.run("DELETE FROM session_read_back WHERE session=?1",[k])?
     } else {
       let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1",[k])?
     }

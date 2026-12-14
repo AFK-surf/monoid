@@ -190,7 +190,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
   let host_held = sfbase::topic_value_held(src, host_topic, host_params)
   let host = fn() { host_held.get() }
   let compacts = fn() { settings::flag(s(), "canCompact") }
-  let clears = fn() { settings::flag(s(), "canClear") }
+  let clears = fn() { settings::flag(s(), "canClear") || settings::flag(s(), "canAfresh") }
   // (what is under way and what failed a moment ago, as the core's `doing` says: useContextActions)
   let calls = ["session.compact", "session.clear"]
   let busy = fn() { sfbase::core_doing(src, calls, on) }

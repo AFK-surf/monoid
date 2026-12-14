@@ -829,7 +829,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     sf::reveal_part_node(col, fn() { settings::items(card(), "latest").length() > 0 }, fn(l) { agent_lines_node(l, card) }, loc="src/sfapp/sheets.pion@stillfail")
     sf::reveal_part_node(col, fn() { settings::items(card(), "attention").length() > 0 }, fn(n) {
       agent_notes_node(n, card, 0.0, px=agent_words_in, pb=agent_notes_under, on_compaction=fn() {
-        if !sfbase::chat_moving(src, r) && settings::flag(s(), "canClear") {
+        if !sfbase::chat_moving(src, r) && settings::flag(s(), "canAfresh") {
           Some(fn() {
             close()
             sfpages::confirm_afresh_context(src, r, key, doing_key=context_key("session.clear", r.station, key), haptic=true)

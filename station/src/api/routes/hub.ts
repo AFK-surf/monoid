@@ -798,8 +798,9 @@ export const routes = (tools: Tools): Route[] => {
             case "evict":
               await a.hub.evict(key);
               return ok({ ok: true });
-            // Its context compacted (begun: its end is said in its chat), or cleared (`readBack`: to go on afresh, its
-            // cache over); refused while it runs.
+            // Its context compacted (begun: its end is said in its chat), or cleared; refused while it runs. `readBack`:
+            // to go on afresh, never refused for a turn under way, whose work goes on in the new conversation
+            // (sessions_actors `actor_run_afresh.pion`).
             case "compact":
             case "clear": {
               session(s, key, r);

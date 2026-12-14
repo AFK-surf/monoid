@@ -1,0 +1,409 @@
+// A person's afresh (`clear` with `readBack`, `actor_run_afresh.pion`): never a stop. A turn under way is stopped quietly
+// and its context rotated as it ends, gone on with in the new conversation (A), or left as it said: waiting (B, a turn
+// that said it waits and went on), done or needing a person; between turns it is rotated at once, its wait and jobs kept
+// (C, D). A clear without `readBack` stays the clear it was (E: `clear_while_waiting_test.pion`).
+
+import "base_codec"
+import "sessions_core"
+
+fn af_ask(c : CwScript, id : Int) -> base_codec::Json {
+  c.s.actors.heard("{\"call\":" + id.to_string() + ",\"actor\":\"s1\",\"method\":\"clear\",\"args\":[false,true],\"now\":1200}", c.s.disp)
+  c.drive()
+  match cw_returned(c.s, id) {
+    Some(r) => r
+    None => panic("afresh answered nothing")
+  }
+}
+
+/// The last `store.setRuntimeSessionId` asked from `from` on, its arguments.
+fn af_rotated(s : NodeScript, from : Int) -> Option[Array[base_codec::Json]] {
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in from..<s.rpcs.length() {
+    let (_, name, args) = s.rpcs[i]
+    if name == "store.setRuntimeSessionId" {
+      out = Some(args)
+    }
+  }
+  out
+}
+
+fn af_rotated_back(s : NodeScript, from : Int) -> Bool {
+  match af_rotated(s, from) {
+    Some(args) => args.length() >= 3 && is_json_null(args[1]) && sessions_core::truthy(args[2])
+    None => false
+  }
+}
+
+/// The `store.endTurn` asked from `from` on: (outcome, its state, its wait).
+fn af_ended(s : NodeScript, from : Int) -> (String, String, base_codec::Json) {
+  for i in from..<s.rpcs.length() {
+    let (_, name, args) = s.rpcs[i]
+    if name == "store.endTurn" && args.length() >= 5 {
+      return (str_or(sessions_core::str_of(Some(args[1])), ""), str_or(sessions_core::str_of(Some(args[3])), ""), args[4])
+    }
+  }
+  ("", "", base_codec::json_null())
+}
+
+fn af_complete(c : CwScript) -> Unit {
+  c.busy = false
+  c.s.now = 1300.0
+  c.s.actors.heard("{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"completed\"}},\"generation\":1,\"actor\":\"s1\",\"read\":null,\"now\":1300}", c.s.disp)
+  c.drive()
+}
+
+test "afresh A: a turn at work is stopped quietly, rotated as it ends and gone on with in the new conversation" {
+  let (c, a) = cw_running("null")
+  c.pending_left = false
+  let r = af_ask(c, 3)
+  assert_run(is_json_null(sessions_core::field_of(r, "value")), "taken, never busy: " + base_codec::json_stringify(r))
+  assert_run(c.s.has_rpc("agent.abort"), "the turn is stopped")
+  assert_run(a.afresh_after == Some("turn-1") && a.stop_requested, "kept for that turn")
+  assert_run(!c.s.has_rpc("store.setRuntimeSessionId"), "nothing rotated while it runs")
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(cw_said(c.s, from, "station.notice.stopped") < 0, "never said stopped")
+  assert_run(cw_first(c.s, from, "deps.stopJobs") < 0 && cw_first(c.s, from, "store.stopWait") < 0, "its jobs and wait kept")
+  assert_run(af_rotated_back(c.s, from), "rotated, read_back kept on its row")
+  assert_run(a.read_back, "and in memory")
+  let said = cw_said(c.s, from, "station.notice.afreshContinuing")
+  let words = sw_words(c.s, from, "GO_ON_AFTER_AFRESH")
+  let opened = cw_first(c.s, from, "node.open")
+  let rotated = cw_first(c.s, from, "store.setRuntimeSessionId")
+  assert_run(said >= 0 && words > rotated && opened > rotated, "said going on, then gone on with in a new process: " + said.to_string() + " " + words.to_string() + " " + opened.to_string())
+  assert_run(is_some(a.turn) && !is_some(a.afresh_after), "a turn runs, nothing kept")
+}
+
+test "afresh A: a message waiting as the stopped turn ends starts the next turn in the new conversation instead" {
+  let (c, a) = cw_running("null")
+  let _ = af_ask(c, 3)
+  c.pending_left = true
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  let rotated = cw_first(c.s, from, "store.setRuntimeSessionId")
+  let opened = cw_first(c.s, from, "node.open")
+  assert_run(rotated >= 0 && opened > rotated, "rotated before the message's turn opens: " + rotated.to_string() + " " + opened.to_string())
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_AFRESH") < 0, "not told to go on: the message is the next turn")
+  assert_run(cw_first(c.s, from, "store.dropPending") < 0 && is_some(a.turn), "the message kept and handed")
+}
+
+test "afresh A: a turn that said a state before the stop landed keeps it, rotated, never gone on with" {
+  for state in ["{\"kind\":\"all_done\"}", "{\"kind\":\"need_help\"}"] {
+    let (c, a) = cw_running(state)
+    c.pending_left = false
+    let _ = af_ask(c, 3)
+    let from = c.s.rpcs.length()
+    af_complete(c)
+    let (outcome, ended, _) = af_ended(c.s, from)
+    assert_run(outcome == "completed" && ended != "", "ended as it said: " + outcome + " " + ended)
+    assert_run(af_rotated_back(c.s, from) && cw_said(c.s, from, "station.notice.afresh") >= 0, "rotated, said afresh " + state)
+    assert_run(sw_words(c.s, from, "GO_ON_AFTER_AFRESH") < 0 && !is_some(a.turn), "nothing started " + state)
+  }
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  c.pending_left = false
+  // (asked while it said it waits: the turn is stopped quietly too, B)
+  let _ = af_ask(c, 3)
+  let from = c.s.rpcs.length()
+  af_complete(c)
+  assert_run(af_rotated_back(c.s, from) && cw_said(c.s, from, "station.notice.afreshWaiting") >= 0, "rotated, its wait said kept")
+  assert_run(is_some(a.waiting) && !is_some(a.turn), "it waits on, nothing started")
+}
+
+test "afresh A: a turn that said done or needing a person, stopped before it ended, ends as it said, never stopped" {
+  for state in ["{\"kind\":\"all_done\"}", "{\"kind\":\"need_help\"}"] {
+    let (c, a) = cw_running(state)
+    c.pending_left = false
+    let _ = af_ask(c, 3)
+    let from = c.s.rpcs.length()
+    cw_end(c)
+    let (outcome, ended, _) = af_ended(c.s, from)
+    assert_run(outcome == "completed" && ended != "", "ended completed as it said: " + outcome + " " + ended + " " + state)
+    assert_run(cw_said(c.s, from, "station.notice.stopped") < 0, "never said stopped " + state)
+    assert_run(af_rotated_back(c.s, from) && cw_said(c.s, from, "station.notice.afresh") >= 0, "rotated, said afresh " + state)
+    assert_run(sw_words(c.s, from, "GO_ON_AFTER_AFRESH") < 0 && !is_some(a.turn), "nothing started " + state)
+  }
+}
+
+test "afresh B: a turn that said it waits and went on ends waiting, never stopped, its wait and jobs kept" {
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  c.pending_left = false
+  let r = af_ask(c, 3)
+  assert_run(is_json_null(sessions_core::field_of(r, "value")), "taken: " + base_codec::json_stringify(r))
+  assert_run(c.s.has_rpc("agent.abort") && a.afresh_after == Some("turn-1"), "stopped quietly")
+  assert_run(!c.s.has_rpc("store.dropPending") && !c.s.has_rpc("deps.stopJobs"), "never the person's stop")
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  let (outcome, ended, wait) = af_ended(c.s, from)
+  assert_run(outcome == "completed" && ended == "waiting" && sessions_core::num_of(Some(wait)) == Some(600.0), "ended waiting as it said: " + outcome + " " + ended + " " + base_codec::json_stringify(wait))
+  assert_run(cw_said(c.s, from, "station.notice.stopped") < 0, "never said stopped")
+  assert_run(cw_first(c.s, from, "deps.stopJobs") < 0 && cw_first(c.s, from, "store.stopWait") < 0, "its jobs and wait kept")
+  assert_run(af_rotated_back(c.s, from) && cw_said(c.s, from, "station.notice.afreshWaiting") >= 0, "rotated, said its wait is kept")
+  assert_run(is_some(a.waiting), "its wait armed")
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_AFRESH") < 0 && !is_some(a.turn), "nothing started before its wait ends")
+}
+
+test "afresh C and D: between turns rotated at once, a wait kept, nothing started" {
+  // C: a turn ended saying it waits
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  c.pending_left = false
+  af_complete(c)
+  assert_run(is_some(a.waiting) && !is_some(a.turn), "it waits between turns")
+  let from = c.s.rpcs.length()
+  let r = af_ask(c, 4)
+  assert_run(is_json_null(sessions_core::field_of(r, "value")), "taken: " + base_codec::json_stringify(r))
+  assert_run(cw_first(c.s, from, "deps.stopJobs") < 0 && cw_first(c.s, from, "store.stopWait") < 0, "its jobs and wait kept")
+  assert_run(af_rotated_back(c.s, from) && cw_said(c.s, from, "station.notice.afreshWaiting") >= 0, "rotated, said its wait is kept")
+  assert_run(is_some(a.waiting) && !is_some(a.turn) && !c.s.has_rpc("agent.abort"), "still waiting, nothing stopped or started")
+  // D: a turn ended done
+  let (d, b) = cw_running("{\"kind\":\"all_done\"}")
+  d.pending_left = false
+  af_complete(d)
+  let start = d.s.rpcs.length()
+  let _ = af_ask(d, 4)
+  assert_run(af_rotated_back(d.s, start) && cw_said(d.s, start, "station.notice.afresh") >= 0, "rotated, said afresh")
+  assert_run(cw_said(d.s, start, "station.notice.afreshWaiting") < 0 && !is_some(b.turn) && cw_first(d.s, start, "node.open") < 0, "nothing started")
+}
+
+test "afresh: a stop its runtime refused, or no context, refuses it and keeps nothing; a person's stop after it is a stop" {
+  let (c, a) = cw_running("null")
+  c.abort_fails = true
+  let r = af_ask(c, 3)
+  assert_run(sessions_core::text_of(r, "value") == "station.context.busy", "busy: " + base_codec::json_stringify(r))
+  assert_run(!is_some(a.afresh_after) && !a.stop_requested && is_some(a.turn), "nothing kept, the turn goes on")
+  let (e, b) = cw_running("null")
+  e.known = false
+  let r2 = af_ask(e, 3)
+  assert_run(sessions_core::text_of(r2, "value") == "station.context.empty", "empty: " + base_codec::json_stringify(r2))
+  assert_run(!e.s.has_rpc("agent.abort") && !is_some(b.afresh_after), "nothing stopped")
+  let (f, g) = cw_running("null")
+  let _ = af_ask(f, 3)
+  f.s.actors.heard("{\"call\":4,\"actor\":\"s1\",\"method\":\"stop\",\"args\":[],\"now\":1250}", f.s.disp)
+  f.drive()
+  assert_run(!is_some(g.afresh_after), "the stop lets the afresh go")
+  let from = f.s.rpcs.length()
+  cw_end(f)
+  assert_run(cw_said(f.s, from, "station.notice.stopped") >= 0 && !af_rotated_back(f.s, from), "said stopped, nothing rotated")
+}
+
+test "afresh: handed over as a switch is, the turn it stopped rotated once it ends on the next station" {
+  let (c, _) = cw_running("null")
+  let _ = af_ask(c, 3)
+  c.s.actors.heard("{\"call\":5,\"actor\":\"s1\",\"method\":\"snapshot\",\"args\":[],\"now\":1250}", c.s.disp)
+  c.drive()
+  let snap = match cw_returned(c.s, 5) {
+    Some(r) => sessions_core::field_of(r, "value")
+    None => panic("snapshot answered nothing")
+  }
+  assert_run(is_opt_json_true(sessions_core::jget(snap, "afreshing")) && !is_some(sessions_core::jget(snap, "switching")), "afreshing: " + base_codec::json_stringify(snap))
+  let (next, b) = sw_adopted("agy", ",\"stopRequested\":false,\"afreshAfter\":\"turn-1\"")
+  assert_run(b.afresh_after == Some("turn-1") && b.stop_requested && !is_some(b.switch_after), "taken up stopping for the afresh")
+  next.pending_left = false
+  let from = next.s.rpcs.length()
+  cw_end(next)
+  assert_run(cw_said(next.s, from, "station.notice.stopped") < 0 && af_rotated_back(next.s, from), "rotated there, never said stopped")
+  assert_run(sw_words(next.s, from, "GO_ON_AFTER_AFRESH") >= 0 && is_some(b.turn), "gone on with there")
+}
+
+fn af_settled_stopped(s : NodeScript, from : Int) -> Bool {
+  for i in from..<s.rpcs.length() {
+    let (_, name, args) = s.rpcs[i]
+    if name == "deps.settled" && args.length() >= 2 && sessions_core::str_of(Some(args[1])) == Some("stopped") {
+      return true
+    }
+  }
+  false
+}
+
+fn af_fail(c : CwScript) -> Unit {
+  c.busy = false
+  c.s.now = 1300.0
+  c.s.actors.heard("{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"other\",\"message\":\"stream closed\"}},\"generation\":1,\"actor\":\"s1\",\"read\":null,\"now\":1300}", c.s.disp)
+  c.drive()
+}
+
+test "afresh A: its opener is never told it stopped, a person's stop still is" {
+  let (c, _) = cw_running("null")
+  c.pending_left = false
+  let _ = af_ask(c, 3)
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(!af_settled_stopped(c.s, from), "an afresh is no stop to its opener")
+  let (d, _) = cw_running("null")
+  d.pending_left = false
+  d.s.actors.heard("{\"call\":4,\"actor\":\"s1\",\"method\":\"stop\",\"args\":[],\"now\":1250}", d.s.disp)
+  d.drive()
+  let start = d.s.rpcs.length()
+  cw_end(d)
+  assert_run(af_settled_stopped(d.s, start), "a person's stop is told as one")
+}
+
+test "afresh: a failure as the stopped turn ends is its old context's: let go of, the work going on in the new one" {
+  let (c, a) = cw_running("null")
+  c.pending_left = false
+  let _ = af_ask(c, 3)
+  let from = c.s.rpcs.length()
+  af_fail(c)
+  let (outcome, _, _) = af_ended(c.s, from)
+  assert_run(outcome == "aborted", "ended as stopped for the afresh, never failed: " + outcome)
+  assert_run(cw_said(c.s, from, "station.notice.stopped") < 0 && af_rotated_back(c.s, from), "rotated, never said stopped")
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_AFRESH") >= 0 && is_some(a.turn), "gone on with in the new conversation")
+  let (d, b) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  d.pending_left = false
+  let _ = af_ask(d, 3)
+  let start = d.s.rpcs.length()
+  af_fail(d)
+  let (outcome2, ended2, _) = af_ended(d.s, start)
+  assert_run(outcome2 == "completed" && ended2 == "waiting", "a turn that said it waits ends waiting: " + outcome2 + " " + ended2)
+  assert_run(is_some(b.waiting) && !is_some(b.turn), "its wait kept, nothing started")
+}
+
+test "afresh B: the wait kept goes on from what was left of it, not anew" {
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  c.pending_left = false
+  assert_run(is_some(a.mid_waiting), "a wait said mid-turn is armed")
+  let left = a.mid_waiting_until - 1300.0
+  let _ = af_ask(c, 3)
+  cw_end(c)
+  assert_run(is_some(a.waiting), "its wait armed")
+  c.s.actors.heard("{\"call\":9,\"actor\":\"s1\",\"method\":\"snapshot\",\"args\":[],\"now\":1300}", c.s.disp)
+  c.drive()
+  let snap = match cw_returned(c.s, 9) {
+    Some(r) => sessions_core::field_of(r, "value")
+    None => panic("snapshot answered nothing")
+  }
+  let ms = num_or(sessions_core::num_of(sessions_core::jget(snap, "waitingMs")), -1.0)
+  assert_run(ms >= 0.0 && ms <= left && ms < 600000.0, "what was left of it: " + ms.to_string() + " of " + left.to_string())
+}
+
+test "afresh: rotated, its process is not warmed ahead of the turn that reads its work back" {
+  let (c, a) = cw_running("{\"kind\":\"all_done\"}")
+  c.pending_left = false
+  af_complete(c)
+  let _ = af_ask(c, 4)
+  assert_run(a.read_back, "to read its work back")
+  let from = c.s.rpcs.length()
+  c.s.actors.heard("{\"call\":5,\"actor\":\"s1\",\"method\":\"warm\",\"args\":[],\"now\":1400}", c.s.disp)
+  c.drive()
+  assert_run(cw_first(c.s, from, "node.open") < 0 && cw_first(c.s, from, "store.setRuntimeSessionId") < 0, "nothing opened, read_back kept")
+  assert_run(a.read_back, "still to read its work back")
+}
+
+fn af_settled(s : NodeScript, from : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<s.rpcs.length() {
+    let (_, name, args) = s.rpcs[i]
+    if name == "deps.settled" && args.length() >= 2 {
+      out.push(str_or(sessions_core::str_of(Some(args[1])), ""))
+    }
+  }
+  out
+}
+
+test "afresh: a context that cannot be rotated is never gone on with in the old one, what waits stays waiting" {
+  let (c, a) = cw_running("null")
+  let _ = af_ask(c, 3)
+  c.rotate_fails = true
+  c.pending_left = true
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(cw_first(c.s, from, "store.setRuntimeSessionId") >= 0, "a rotation was tried")
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_AFRESH") < 0, "not gone on with")
+  assert_run(cw_first(c.s, from, "node.open") < 0 && cw_first(c.s, from, "node.pendingAndFormat") < 0, "nothing started in the old context, the message left waiting")
+  assert_run(!is_some(a.turn) && cw_said(c.s, from, "station.notice.stopped") < 0 && a.afresh_pending, "idle, never said stopped, the rotation kept to do")
+  assert_run(af_settled(c.s, from).length() == 0, "its opener told nothing")
+  // (what comes next rotates first; while it cannot be, nothing starts)
+  let next = c.s.rpcs.length()
+  c.s.actors.heard("{\"call\":5,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1400}", c.s.disp)
+  c.drive()
+  assert_run(cw_first(c.s, next, "node.open") < 0 && !is_some(a.turn) && a.afresh_pending, "still held")
+  c.rotate_fails = false
+  let after = c.s.rpcs.length()
+  c.s.actors.heard("{\"call\":6,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1500}", c.s.disp)
+  c.drive()
+  let rotated = cw_first(c.s, after, "store.setRuntimeSessionId")
+  let opened = cw_first(c.s, after, "node.open")
+  assert_run(af_rotated_back(c.s, after) && rotated >= 0 && opened > rotated, "rotated first, then opened in the new context: " + rotated.to_string() + " " + opened.to_string())
+  assert_run(!a.afresh_pending && is_some(a.turn), "started once, nothing kept to do")
+}
+
+test "afresh: a done or a need whose context cannot be rotated is told once as such, never as stopped, and starts nothing" {
+  for state in [("{\"kind\":\"all_done\"}", "all_done"), ("{\"kind\":\"need_help\"}", "need_human")] {
+    let (decl, told) = state
+    let (c, a) = cw_running(decl)
+    let _ = af_ask(c, 3)
+    c.rotate_fails = true
+    c.pending_left = true
+    let from = c.s.rpcs.length()
+    cw_end(c)
+    let settled = af_settled(c.s, from)
+    assert_run(settled == [told], "told once as " + told + ": " + settled.join(","))
+    assert_run(cw_said(c.s, from, "station.notice.stopped") < 0 && cw_first(c.s, from, "node.open") < 0 && !is_some(a.turn), "never stopped, nothing started " + told)
+  }
+}
+
+test "afresh: a wait kept as its context could not be rotated starts nothing in the old one when it is over, then goes on in a new one" {
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  let _ = af_ask(c, 3)
+  c.rotate_fails = true
+  c.pending_left = false
+  cw_end(c)
+  assert_run(is_some(a.waiting) && a.afresh_pending, "its wait kept, the rotation kept to do")
+  let (tid, _) = c.s.timers[c.s.timers.length() - 1]
+  let from = c.s.rpcs.length()
+  let timers_before = c.s.timers.length()
+  c.s.actors.heard("{\"due\":" + tid.to_string() + ",\"now\":700000}", c.s.disp)
+  c.drive()
+  assert_run(cw_first(c.s, from, "node.open") < 0 && !is_some(a.turn), "its wait over: nothing started in the old context")
+  assert_run(is_some(a.waiting) && a.afresh_pending && c.s.timers.length() > timers_before, "its wait asked again after a while")
+  // (the fault gone: the wait asked again goes on by itself, no message nor kick)
+  c.rotate_fails = false
+  c.pending_left = false
+  let (tid2, _) = c.s.timers[c.s.timers.length() - 1]
+  let after = c.s.rpcs.length()
+  c.s.actors.heard("{\"due\":" + tid2.to_string() + ",\"now\":760000}", c.s.disp)
+  c.drive()
+  let rotated = cw_first(c.s, after, "store.setRuntimeSessionId")
+  let opened = cw_first(c.s, after, "node.open")
+  assert_run(af_rotated_back(c.s, after) && rotated >= 0 && opened > rotated, "rotated, then opened: " + rotated.to_string() + " " + opened.to_string())
+  let mut opens = 0
+  for i in after..<c.s.rpcs.length() {
+    let (_, name, _) = c.s.rpcs[i]
+    if name == "node.open" { opens = opens + 1 }
+  }
+  assert_run(opens == 1, "opened once: " + opens.to_string())
+  assert_run(!a.afresh_pending && is_some(a.turn), "gone on once in the new context")
+}
+
+test "afresh: a turn that said it waits and ended by itself as the stop came keeps what was left of its wait" {
+  let (c, a) = cw_running("{\"kind\":\"waiting\",\"seconds\":600}")
+  c.pending_left = false
+  let left = a.mid_waiting_until - 1300.0
+  let _ = af_ask(c, 3)
+  af_complete(c)
+  c.s.actors.heard("{\"call\":9,\"actor\":\"s1\",\"method\":\"snapshot\",\"args\":[],\"now\":1300}", c.s.disp)
+  c.drive()
+  let snap = match cw_returned(c.s, 9) {
+    Some(r) => sessions_core::field_of(r, "value")
+    None => panic("snapshot answered nothing")
+  }
+  let ms = num_or(sessions_core::num_of(sessions_core::jget(snap, "waitingMs")), -1.0)
+  assert_run(ms > 0.0 && ms <= left && ms < 600000.0, "what was left of it: " + ms.to_string() + " of " + left.to_string())
+}
+
+test "afresh owed: handed over to the next station, which rotates before anything starts" {
+  let (c, a) = cw_running("null")
+  let _ = af_ask(c, 3)
+  c.rotate_fails = true
+  c.pending_left = false
+  cw_end(c)
+  assert_run(a.afresh_pending, "owed")
+  c.s.actors.heard("{\"call\":8,\"actor\":\"s1\",\"method\":\"snapshot\",\"args\":[],\"now\":1400}", c.s.disp)
+  c.drive()
+  let snap = match cw_returned(c.s, 8) {
+    Some(r) => sessions_core::field_of(r, "value")
+    None => panic("snapshot answered nothing")
+  }
+  assert_run(is_opt_json_true(sessions_core::jget(snap, "afreshPending")), "handed as owed: " + base_codec::json_stringify(snap))
+  let (_, b) = sw_adopted("agy", ",\"stopRequested\":false,\"afreshPending\":true")
+  assert_run(b.afresh_pending, "owed on the next station")
+}

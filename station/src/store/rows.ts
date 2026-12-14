@@ -98,6 +98,8 @@ export type SessionRow = {
   /// Epoch-ms timestamps of the most recent compactions (bounded to COMPACTION_TIMES_MAX, ascending).
   compactionTimes?: number[];
   runtimeSessionId: string | null; workspace: string; cwd: string | null;
+  /// Its context rotated to go on afresh and no conversation since (`session_read_back`): its next one reads its work back.
+  readBack?: true;
   /// Which of the station's workspaces its chat is in: null is its home workspace (sessions
   /// from before, and those made outside any workspace's request). Not the `workspace` above, its directory.
   ws: string | null;
@@ -664,6 +666,7 @@ export function toSession(r: Json): SessionRow {
     ...(typeof r.compactions === "number" && r.compactions > 0 ? { compactions: r.compactions } : {}),
     ...(compactionTimes.length > 0 ? { compactionTimes } : {}),
     runtimeSessionId: r.runtime_session_id,
+    ...(r.read_back === 1 && r.runtime_session_id === null ? { readBack: true as const } : {}),
     workspace: r.workspace, cwd: r.cwd ?? null, ws: r.ws ?? null, token: r.token, running: r.running === 1, createdAt: r.created_at,
     lastActiveAt: r.last_active_at, archivedAt: r.archived_at, archivedBy: r.archived_by, shownAt: r.shown_at,
     ...(typeof r.came_from === "string" && r.came_from !== "" ? { from: r.came_from } : {}),

@@ -51,7 +51,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
     progress_reminded: Map::new(),
     active_progress: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(),
+    read_back: Map::new(), afresh_pending: Map::new(),
     long_chat_pending: Map::new(),
     hooks: None,
     waiting: Map::new(),
