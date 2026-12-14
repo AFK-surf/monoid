@@ -46,6 +46,50 @@ static void stq_unlock(stq_lock_t *l) { pthread_mutex_unlock(l); }
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 
+// An app (`sql_native`, `-DSTQ_USE_SF_SQLITE3`) calls the bundled SQLite under the names `libstillfail_shell` exports
+// it by (client/shell/src/sqlite_ffi.rs): its `cdylib` exports no `sqlite3_*`, and a system `libsqlite3` in the same
+// process never answers for these.
+#ifdef STQ_USE_SF_SQLITE3
+#define sqlite3_open_v2 sf_sqlite3_open_v2
+#define sqlite3_close_v2 sf_sqlite3_close_v2
+#define sqlite3_busy_timeout sf_sqlite3_busy_timeout
+#define sqlite3_exec sf_sqlite3_exec
+#define sqlite3_errmsg sf_sqlite3_errmsg
+#define sqlite3_errcode sf_sqlite3_errcode
+#define sqlite3_errstr sf_sqlite3_errstr
+#define sqlite3_changes sf_sqlite3_changes
+#define sqlite3_total_changes64 sf_sqlite3_total_changes64
+#define sqlite3_get_autocommit sf_sqlite3_get_autocommit
+#define sqlite3_wal_checkpoint_v2 sf_sqlite3_wal_checkpoint_v2
+#define sqlite3_backup_init sf_sqlite3_backup_init
+#define sqlite3_backup_step sf_sqlite3_backup_step
+#define sqlite3_backup_finish sf_sqlite3_backup_finish
+#define sqlite3_prepare_v2 sf_sqlite3_prepare_v2
+#define sqlite3_finalize sf_sqlite3_finalize
+#define sqlite3_reset sf_sqlite3_reset
+#define sqlite3_clear_bindings sf_sqlite3_clear_bindings
+#define sqlite3_step sf_sqlite3_step
+#define sqlite3_stmt_readonly sf_sqlite3_stmt_readonly
+#define sqlite3_stmt_status sf_sqlite3_stmt_status
+#define sqlite3_progress_handler sf_sqlite3_progress_handler
+#define sqlite3_busy_handler sf_sqlite3_busy_handler
+#define sqlite3_db_status sf_sqlite3_db_status
+#define sqlite3_bind_parameter_count sf_sqlite3_bind_parameter_count
+#define sqlite3_bind_null sf_sqlite3_bind_null
+#define sqlite3_bind_int64 sf_sqlite3_bind_int64
+#define sqlite3_bind_double sf_sqlite3_bind_double
+#define sqlite3_bind_text sf_sqlite3_bind_text
+#define sqlite3_bind_blob sf_sqlite3_bind_blob
+#define sqlite3_column_count sf_sqlite3_column_count
+#define sqlite3_column_name sf_sqlite3_column_name
+#define sqlite3_column_type sf_sqlite3_column_type
+#define sqlite3_column_int64 sf_sqlite3_column_int64
+#define sqlite3_column_double sf_sqlite3_column_double
+#define sqlite3_column_text sf_sqlite3_column_text
+#define sqlite3_column_blob sf_sqlite3_column_blob
+#define sqlite3_column_bytes sf_sqlite3_column_bytes
+#endif
+
 extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
 extern int sqlite3_close_v2(sqlite3 *db);
 extern int sqlite3_busy_timeout(sqlite3 *db, int ms);

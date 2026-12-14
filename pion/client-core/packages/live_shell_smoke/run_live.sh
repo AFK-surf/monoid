@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Build and run `live_shell_smoke` linked against real Rust `libstillfail_shell` (`rusqlite` WAL + Tokio), twice: its
-# SQLite answered in the process as the apps answer it (`sql_native`, over the shell's own `sqlite3_*`), then asked of
+# SQLite answered in the process as the apps answer it (`sql_native`, over the shell's own `sf_sqlite3_*`), then asked of
 # the shell (`--sqlite=shell`).
 # Usage: sh pion/client-core/packages/live_shell_smoke/run_live.sh [target_dir]
 #   STILLFAIL_SHELL_LIB=<libstillfail_shell.a|.so|.dylib> names the shell to link (its `.libs` beside it, where there is
