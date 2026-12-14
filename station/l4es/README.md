@@ -26,7 +26,9 @@ A **macOS** serverless station (the `system: "macos"` of a create) runs L4ES's o
 workspace cannot add a macOS image of its own, as its golden disk is L4ES's operator's. Nothing of this directory is in
 it. The cloud gives the sandbox a boot command (`SBX_XNU_BOOT_COMMAND`, cloud `src/l4es.ts` `macosBootCommand`), which
 macOS runs at each boot as `monoid-station-start` runs on Linux, and as `station/docker/entrypoint.sh` restarts a station
-after an update. Exit 42 ends the command with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF=1`). The
+after an update. Exit 42 ends the command with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF=1`). An install
+that fails is tried again every 10 s. After `stillfail uninstall` the command installs nothing and ends with 0: the
+sandbox powers off, and each wake powers it off again, so delete the station to make a new one. The
 station's data stays on the sandbox's own disk, which the semi-persistent sandbox keeps while stopped: a volume reaches
 macOS only over NFS, where the station's SQLite databases are not safe. When L4ES reclaims that disk, the station is lost
 and is deleted and made again.
