@@ -285,9 +285,9 @@ function threadView(
   return v;
 }
 
-/// The threads of the viewer's workspace (of one session).
-function threadViews(s: Store, viewer: Viewer, session: string | null): Json[] {
-  const visible = store.listThreads(s, viewer.email, session, null, "count", viewer);
+/// The threads of the viewer's workspace (of one session; without `includeArchived`, only live chats').
+function threadViews(s: Store, viewer: Viewer, session: string | null, includeArchived = true): Json[] {
+  const visible = store.listThreads(s, viewer.email, session, null, "count", viewer, undefined, includeArchived);
   // A pending chat would otherwise make the reader rebuild this whole list once for each unprepared session.
   store.requireCcSessions(s, visible.flatMap((t) => t.thread.surface === store.STILLFAIL_SURFACE
     ? t.sessions.map((m) => m.session) : []));
@@ -297,9 +297,9 @@ function threadViews(s: Store, viewer: Viewer, session: string | null): Json[] {
   return visible.map((t) => threadView(s, t, shares, openers));
 }
 
-/// GET /threads?session=: the threads (of one session).
-export function threads(s: Store, viewer: Viewer, session: string | null, lang: Lang): Json[] {
-  return threadViews(s, viewer, session);
+/// GET /threads?session=&archived=0: the threads (of one session; `archived=0` only live chats').
+export function threads(s: Store, viewer: Viewer, session: string | null, lang: Lang, includeArchived = true): Json[] {
+  return threadViews(s, viewer, session, includeArchived);
 }
 
 /// GET /threads/:id (admin/mod.rs): the id an i64, the thread there.

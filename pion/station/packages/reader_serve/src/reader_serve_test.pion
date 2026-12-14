@@ -151,6 +151,39 @@ test "segment, query_pairs, batched, route_read, and changed_read" {
   }
 }
 
+test "threads archived=0 adds archived false, others keep the args as before" {
+  let viewer = base_codec::json_obj([("email", base_codec::json_str("p@x"))])
+  match route_read("/admin/api/threads", [("archived", "0")], viewer, "en") {
+    Route::Read(op, args) => {
+      eq_str(op, "threads")
+      eq_str(base_codec::json_stringify(field_or_null(args, "archived")), "false")
+      eq_str(base_codec::json_stringify(field_or_null(args, "session")), "null")
+    }
+    _ => panic("expected threads")
+  }
+  match route_read("/admin/api/threads", [], viewer, "en") {
+    Route::Read(_, args) => eq_str(base_codec::json_stringify(args), "{\"viewer\":{\"email\":\"p@x\"},\"session\":null,\"lang\":\"en\"}")
+    _ => panic("expected threads")
+  }
+  match route_read("/admin/api/threads", [("archived", "1"), ("session", "s1")], viewer, "en") {
+    Route::Read(_, args) => eq_str(base_codec::json_stringify(args), "{\"viewer\":{\"email\":\"p@x\"},\"session\":\"s1\",\"lang\":\"en\"}")
+    _ => panic("expected threads")
+  }
+  match changed_read("/admin/api/changed/threads", [("archived", "0")], viewer, "en", "{\"held\":{\"7\":\"h\"}}".to_bytes(), ["claude"]) {
+    Route::Read(op, args) => {
+      eq_str(op, "changed")
+      eq_str(base_codec::json_stringify(field_or_null(args, "op")), "\"threads\"")
+      eq_str(base_codec::json_stringify(field_or_null(args, "id")), "\"id\"")
+      eq_str(base_codec::json_stringify(field_or_null(field_or_null(args, "args"), "archived")), "false")
+    }
+    _ => panic("expected changed")
+  }
+  match changed_read("/admin/api/changed/threads", [], viewer, "en", "{\"held\":{}}".to_bytes(), ["claude"]) {
+    Route::Read(_, args) => eq_str(base_codec::json_stringify(field_or_null(field_or_null(args, "args"), "archived")), "null")
+    _ => panic("expected changed")
+  }
+}
+
 test "title_of 80 code points including emoji surrogate pairs, client_of, and quotes_of" {
   let sb = StringBuilder::new()
   sb.write_string("  ")

@@ -32,7 +32,7 @@ fn tlb_seed(core : ClientCore, rt : effect::Runtime, fs : FileStation, n : Int) 
   let link = core.history_link(DL_ST)
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(n, false))).to_bytes())
   let _ = rt.run_ready()
   hrb_must(answers == [true] && link.thread_held.is_some(), "first GET /threads built ThreadHeld")
@@ -56,7 +56,7 @@ test "thread list batch write: 300 changed threads apply in 10 slices with batch
   // The station names 1..300 changed; 301..400 are gone from its list.
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="POST /changed/threads")
+  let answers = tl_ask(core, rt, fs, path="POST /changed/threads?archived=0")
   sh.ran.clear()
   sh.ran_steps.clear()
   fs.reply(200, [], tl_changed_body(tlb_changed(300, 12)))
@@ -120,7 +120,7 @@ test "thread list batch write: a new message, a read and a removal between slice
 
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="POST /changed/threads")
+  let answers = tl_ask(core, rt, fs, path="POST /changed/threads?archived=0")
   fs.reply(200, [], tl_changed_body(tlb_changed(300, 12)))
   let first = [0]
   let _ = rt.run_ready_while(fn() -> Bool {

@@ -775,11 +775,11 @@ export class Readers {
       return this.saidRead("threads", args, lang, false, false, signal);
     }
     for (const k of Object.keys(args)) {
-      if (k !== "viewer" && k !== "session" && k !== "lang") {
+      if (k !== "viewer" && k !== "session" && k !== "lang" && k !== "archived") {
         return this.saidRead("threads", args, lang, false, false, signal);
       }
     }
-    const a = args as { viewer?: unknown; session?: unknown; lang?: unknown };
+    const a = args as { viewer?: unknown; session?: unknown; lang?: unknown; archived?: unknown };
     const rawViewer = a.viewer;
     if (rawViewer === null || rawViewer === undefined || typeof rawViewer !== "object" || Array.isArray(rawViewer)) {
       return this.saidRead("threads", args, lang, false, false, signal);
@@ -831,6 +831,7 @@ export class Readers {
       !isValidLockDevice(viewer.lockDevice) ||
       (viewer.home !== undefined && typeof viewer.home !== "boolean") ||
       !isOptStr(a.session) ||
+      (a.archived !== undefined && typeof a.archived !== "boolean") ||
       (a.lang !== undefined && typeof a.lang !== "string")
     ) {
       return this.saidRead("threads", args, lang, false, false, signal);
@@ -849,6 +850,7 @@ export class Readers {
       optStr(viewer.role),
       optStr(a.session),
       resolvedLang,
+      a.archived === false ? "0" : "a",
     ]);
     return this.coalesce(this.inFlightThreads, key, (sharedSignal) => this.saidRead("threads", args, lang, false, false, sharedSignal), signal);
   }

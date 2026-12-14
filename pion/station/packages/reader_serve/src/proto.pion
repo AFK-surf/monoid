@@ -539,14 +539,16 @@ pub fn route_read(
       Some(c) => base_codec::json_str(c)
       None => base_codec::json_null()
     }
-    Route::Read(
-      "threads",
-      base_codec::json_obj([
-        ("viewer", viewer),
-        ("session", sess),
-        ("lang", l),
-      ]),
-    )
+    let fields : Array[(String, base_codec::Json)] = [
+      ("viewer", viewer),
+      ("session", sess),
+      ("lang", l),
+    ]
+    // `archived=0`: only the threads a live chat is in (station/src/api/routes/sessions.ts `threadsOf`).
+    if param_is(pairs, "archived", "0") {
+      fields.push(("archived", base_codec::json_bool(false)))
+    }
+    Route::Read("threads", base_codec::json_obj(fields))
   } else if n == 5 && parts[3] == "threads" {
     Route::Read(
       "thread",

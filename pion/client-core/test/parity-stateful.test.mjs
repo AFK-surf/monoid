@@ -1118,7 +1118,7 @@ for (const mode of ["live", "resume", "missed", "unchanged", "legacy"]) {
       }
       const missed = mode === "missed" || mode === "unchanged";
       await tell(missed ? "missed" : "chat-changed", missed ? {} : { thread: 7 }, "abcdef.5");
-      if (missed) assert.ok(pair.answers[0].reads.some((r) => r.path === "/changed/threads"));
+      if (missed) assert.ok(pair.answers[0].reads.some((r) => r.path === "/changed/threads?archived=0"));
       const entries = ["/threads/7/entries?revisedAfter=0&limit=8", [2]];
       const letters = ["/threads/7/letters?revisedAfter=0&limit=8", [1]];
       const file = changed ? replacement : reportFile;

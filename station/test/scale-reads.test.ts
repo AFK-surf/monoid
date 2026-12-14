@@ -151,6 +151,7 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["sessions", "sessions", { connect: null, archived: false, viewer, lang: "en" }],
     ["session", "session", { key, viewer }],
     ["threads", "threads", { viewer, session: null, lang: "en" }],
+    ["threads active", "threads", { viewer, session: null, lang: "en", archived: false }],
     ["thread", "thread", { id: String(thread), viewer }],
     ["turnNotices", "turnNotices", { key, since: 0, ended: null, lang: "en", now }],
     ["saidNotices", "saidNotices", { thread, entries: [{ n: 1, kind: "message", authorKind: "person", author: "pat@example.com", text: "hello", at: now }], since: 0, lang: "en", now }],
@@ -171,6 +172,7 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["changed sharedChats", "changed", { op: "sharedChats", args: { viewer, sessions: null, threads: null }, id: "id", held: {} }],
     ["changed sessions", "changed", { op: "sessions", args: { connect: null, archived: false, viewer, lang: "en" }, id: "key", held: {} }],
     ["changed threads", "changed", { op: "threads", args: { viewer, session: null, lang: "en" }, id: "id", held: {} }],
+    ["changed threads active", "changed", { op: "threads", args: { viewer, session: null, lang: "en", archived: false }, id: "id", held: {} }],
   ];
 }
 

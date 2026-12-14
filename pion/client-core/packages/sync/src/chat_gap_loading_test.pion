@@ -188,7 +188,7 @@ fn cgl_station(
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(base_codec::json_arr([summary])).to_bytes() }))
         return
       }
@@ -653,7 +653,7 @@ test "chat gap: an unread opening's range had in part asks the rest, and a faile
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         // (held: the chat's own reads alone)
         return
       }
@@ -845,7 +845,7 @@ test "chat gap: a catch-up read answered with part or none of what is after it a
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         return
       }
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
@@ -898,7 +898,7 @@ test "chat gap: a cold open whose fallback entries read hangs gives up past JSON
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_entries_range_body(7, 1, 3, 3)).to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         return
       }
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
@@ -1096,7 +1096,7 @@ fn cgl_held_once(top : Int, hold : String, held : Array[(effect::Exit[HttpReply]
         k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
         return
       }
-      if path == "/threads" {
+      if path == "/threads?archived=0" {
         return
       }
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))

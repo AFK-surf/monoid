@@ -211,6 +211,8 @@ export const ANSWER_GROWS: Record<string, string> = {
     "A device's list read whole by design: the device keeps the list whole and reads it again by what changed (changed/*). 50 \u2192 150 items.",
   "changed threads":
     "A device's list read whole by design: the device keeps the list whole and reads it again by what changed (changed/*). 500 \u2192 1500 items.",
+  "changed threads active":
+    "A device's list of live chats' threads read whole by design: the device keeps it whole and reads it again by what changed (changed/*); it follows the live chats, never the archive. 50 \u2192 150 items.",
   "chats":
     "A device's interactive read answering every item of the station whole: a defect (to be paged). 50 \u2192 150 items.",
   "chats archived":
@@ -223,4 +225,6 @@ export const ANSWER_GROWS: Record<string, string> = {
     "A device's list read whole by design: the device keeps the list whole and reads it again by what changed (changed/*). 500 \u2192 1500 items.",
   "threads":
     "A device's list read whole by design: the device keeps the list whole and reads it again by what changed (changed/*). 500 \u2192 1500 items.",
+  "threads active":
+    "A device's list of live chats' threads read whole by design: the device keeps it whole and reads it again by what changed (changed/*); it follows the live chats, never the archive. 50 \u2192 150 items.",
 };

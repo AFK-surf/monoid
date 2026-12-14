@@ -105,8 +105,9 @@ pub fn chat_record_for_session_any(db : sql::Sql, station : String, session : St
   None
 }
 
+/// still.fail's own chats (`titles.ts` `OWN_SURFACES`, `history_reads.pion` `OWN_IN`), and the web's.
 fn is_own_surface(surface : String) -> Bool {
-  surface == "chat" || surface == "web"
+  surface == "chat" || surface == "ember" || surface == "stillfail" || surface == "web"
 }
 
 fn own_thread_from_detail(db : sql::Sql, station : String, key : String) -> Option[Int] {
@@ -190,6 +191,13 @@ pub fn archived_session_needs_threads(db : sql::Sql, station : String, key : Str
     sql::SqlResult::Ok(rows) => rows.length() == 0
     sql::SqlResult::Err(_) => false
   }
+}
+
+/// An archived session with no chat row here and no detail read yet: its thread is in no list the station sends
+/// (`/threads?archived=0`), so only its detail, read as it is opened, names it.
+pub fn is_archived_session_without_chat(db : sql::Sql, station : String, key : String) -> Bool {
+  let agent = raw_agent_from_session_tables(db, station, key).unwrap_or(base_codec::json_null())
+  j_opt_int64(agent, "archivedAt").is_some() && chat_record_for_session_any(db, station, key).is_none() && store::session_detail(db, station, key).is_none()
 }
 
 /// The session keys taking part in a thread (`views.ts` `members`).

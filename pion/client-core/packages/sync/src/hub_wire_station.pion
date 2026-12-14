@@ -970,7 +970,8 @@ fn HubWrappedStation::request_wrote_again_k(
       received = hs
       true
     }, fn(chunk : Bytes) -> Bool {
-      if chunk.length() > mesh::max_body - size {
+      // What `hub_wire_stream` hands on is already decoded: held to what a direct answer may decode to.
+      if chunk.length() > STATION_DECODE_MOST - size {
         return false
       }
       chunks.push(chunk)
@@ -1034,7 +1035,8 @@ fn HubWrappedStation::buffered_k(
       received = hs
       true
     }, fn(chunk : Bytes) -> Bool {
-      if chunk.length() > mesh::max_body - size {
+      // What `hub_wire_stream` hands on is already decoded: held to what a direct answer may decode to.
+      if chunk.length() > STATION_DECODE_MOST - size {
         return false
       }
       chunks.push(chunk)

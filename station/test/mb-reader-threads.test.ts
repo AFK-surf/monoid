@@ -63,6 +63,11 @@ test("the reader reads a session's page and the threads as the worker does", { s
   say(slack, "person", "U1", "from slack");
   say(slack, "person", "U2", "another");
   db.prepare("INSERT INTO identities (viewer, slack_user, at) VALUES ('p@x', 'U1', 1)").run();
+  // A chat whose only session is archived, neither hidden nor with a home: in the whole list, not in the live one.
+  session("old", { ws: "w" });
+  const old = store.openThread("ember", "CHAT", "old", "Old", null).id;
+  store.joinThread(old, "old", "ember");
+  say(old, "person", "p@x", "in old");
   const far = store.openThread("ember", "CHAT", "f", "Far", null).id;
   store.joinThread(far, "far", "ember");
   say(far, "person", "z@x", "elsewhere");
@@ -77,6 +82,9 @@ test("the reader reads a session's page and the threads as the worker does", { s
   for (let i = 0; i < 55; i++)
     db.prepare("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) VALUES (?,'a1',?,'true','/',?,?,?,?,0,'/dev/null',0)")
       .run(`j${i}`, `job ${i}`, i === 2 ? 9000 : null, `t${i}`, i < 3 ? "running" : "exited", i === 5 ? 50 : 100 + i);
+  // What was said above brings a chat back: archived and hidden as they stand after it.
+  db.prepare("UPDATE sessions SET archived_at = 60 WHERE key IN ('sub', 'old')").run();
+  db.prepare("UPDATE threads SET hidden_at = 50 WHERE id = ?").run(sub);
   const readers = (mb: string | null) => {
     const r = readersOf(data, mb);
     r.names.set("p@x", "Pat");
@@ -89,7 +97,12 @@ test("the reader reads a session's page and the threads as the worker does", { s
     const out: unknown[] = [];
     for (const lang of ["zh", "en"] as const) {
       for (const viewer of [{ email: "p@x", workspace: "w", home: true }, { email: "q@x", workspace: "x", home: false }, { email: "z@x", workspace: "x" }]) {
-        for (const s of [null, "a1", "a2", "sub", "far", "came", "gone", "arriving", "nobody"]) out.push(await read(r, "threads", { viewer, session: s, lang }, lang));
+        for (const s of [null, "a1", "a2", "sub", "old", "far", "came", "gone", "arriving", "nobody"]) {
+          out.push(await read(r, "threads", { viewer, session: s, lang }, lang));
+          // GET /threads?archived=0: only live chats' threads, unless one session's are asked
+          out.push(await read(r, "threads", { viewer, session: s, lang, archived: false }, lang));
+        }
+        out.push(await read(r, "changed", { op: "threads", args: { viewer, session: null, lang, archived: false }, id: "id", held: { [String(chat)]: "x", [String(sub)]: "x" } }, lang));
         for (const id of [String(chat), String(sub), `+${slack}`, String(far), ...moved.map(String), "abc", "99999999999999999999", "-1", "0099"]) out.push(await read(r, "thread", { id, viewer, lang }, lang));
         for (const key of ["a1", "a2", "sub", "far", "came", "gone", "arriving", "nobody"])
           for (const [turns, jobs] of [[undefined, undefined], ["2", "now"], ["abc", undefined], ["1234567", "now"]])
@@ -105,6 +118,23 @@ test("the reader reads a session's page and the threads as the worker does", { s
     for (const sign of ["\"cc\":[", "\"channelName\":\"general\"", "\"xshare\":{", "\"opener\":{\"session\":\"a1\",\"title\":\"Chat\",\"led\":true}", "\"name\":\"7\"", "\"name\":\"w3\"", "\"letters\":1", "\"lettersLast\":1", "\"unread\":2", "\"autoTitle\":\"Auto\"",
       "\"home\":\"a1\"", "\"status\":404", "\"name\":\"Una\"", "\"jobs\":[", "\"turns\":[", "\"port\":9000", "\"name\":\"Pat\"", "\"from\":\"stB\"", "in came"])
       assert.ok(said.includes(sign), sign);
+    // what each list names: the live one leaves out the hidden chat of an archived home and the archived chat
+    const ids = (list: unknown) => (list as { id: number }[]).map((t) => t.id).sort((a, b) => a - b);
+    const sorted = (xs: number[]) => xs.slice().sort((a, b) => a - b);
+    const pat = { email: "p@x", workspace: "w", home: true };
+    const q = { email: "q@x", workspace: "x", home: false };
+    assert.deepEqual(ids(await read(program, "threads", { viewer: pat, session: null, lang: "en" }, "en")), sorted([chat, sub, slack, old, moved[0]!]));
+    assert.deepEqual(ids(await read(program, "threads", { viewer: pat, session: null, lang: "en", archived: false }, "en")), sorted([chat, slack, moved[0]!]));
+    assert.deepEqual(ids(await read(program, "threads", { viewer: q, session: null, lang: "en", archived: false }, "en")), [far]);
+    // asked at once, the whole list and the live one are never one read (pool.ts `threadsRead`'s coalescing key)
+    const [whole, live] = await Promise.all([{}, { archived: false }].map((a) => read(program, "threads", { viewer: pat, session: null, lang: "en", ...a }, "en")));
+    assert.deepEqual([ids(whole), ids(live)], [sorted([chat, sub, slack, old, moved[0]!]), sorted([chat, slack, moved[0]!])]);
+    // one archived session's threads are still read whole, as its page and a device opening it ask
+    assert.deepEqual(ids(await read(program, "threads", { viewer: pat, session: "sub", lang: "en", archived: false }, "en")), [sub]);
+    assert.deepEqual(ids(await read(program, "threads", { viewer: pat, session: "old", lang: "en", archived: false }, "en")), [old]);
+    // POST /changed/threads?archived=0: what is held and no longer live leaves the order (the device unlists it)
+    const changed = await read(program, "changed", { op: "threads", args: { viewer: pat, session: null, lang: "en", archived: false }, id: "id", held: {} }, "en") as { order: number[] };
+    assert.deepEqual(sorted(changed.order), sorted([chat, slack, moved[0]!]));
   } finally {
     worker.close(); program.close();
     store.close();

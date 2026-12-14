@@ -184,7 +184,9 @@ fn ClientCore::ask_thread_list(
     None => None
   }
   let sent_held = if body.is_some() { held } else { None }
-  let path = if body.is_some() { "/changed/threads" } else { "/threads" }
+  // Live chats' threads first (`archived=0`); an archived one is read by its session as it is opened. A station from
+  // before reads past the parameter and answers them all.
+  let path = if body.is_some() { "/changed/threads?archived=0" } else { "/threads?archived=0" }
   let may = fn() -> Bool {
     if !valid() || !writable() { return false }
     match held {
