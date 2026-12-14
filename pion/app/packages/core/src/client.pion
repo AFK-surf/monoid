@@ -276,6 +276,18 @@ fn Sub::holds(self : Sub) -> Bool {
 }
 
 ///|
+/// Whether any subscription holds `v` as its value, what it shows as kept, or what it holds unread is read onto: a
+/// typed view that came with it is kept while one does (typed_prune).
+fn Client::holds_value(self : Client, v : codec::Json) -> Bool {
+  collections::ordered_map_values_iter(self.subs).any(fn(s) {
+    s.value is Some(x) && physical_equal(x, v) || s.held is Some(h) && physical_equal(h, v) ||
+    s.later is Some(l) && l.base is Some(b) && physical_equal(b, v) ||
+    s.drag_later is Some(d) && d.base is Some(b) && physical_equal(b, v)
+  }) ||
+  collections::ordered_map_values_iter(self.kept).any(fn(k) { k.0.base is Some(b) && physical_equal(b, v) })
+}
+
+///|
 /// Its value read as it is, what came for it while let go of and not read yet applied (Sub::later).
 fn Sub::catch_up(self : Sub) -> Unit {
   match self.later {
@@ -2268,7 +2280,7 @@ fn head_id(text : String) -> Option[Int] {
 fn head_of(text : String) -> Option[(Int, Bool)] {
   // (a frame of the core's bus: its marker says its id and kind, `v` a whole value, `d` what changed)
   match bus_mark(text) {
-    Some((_, _, id, tag)) => return if id < 1000000000L && (tag == 118 || tag == 100) { Some((id.to_int(), tag == 118)) } else { Option::None }
+    Some((_, _, id, tag)) => return if id < 1000000000L && (tag == 118 || tag == 100 || tag == 116) { Some((id.to_int(), tag != 100)) } else { Option::None }
     Option::None => ()
   }
   let lead = "{\"id\":"

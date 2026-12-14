@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -78,6 +79,18 @@ let parsed_left : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new
 /// The generation of the core's bus this app's core says its frames on (`core_bus::enable`), 0 while none: what a
 /// marker of another (a core stopped since) says is never taken (bus_wire.pion).
 let core_bus_gen : signals::Ref[Int] = signals::ref_new(0)
+
+/// Whether the app reads the views its core may hand it typed as such (`typed_views`): asked of the bus as the core
+/// starts (`bus_on`).
+let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
+
+/// The typed views that came on the bus, each with the value made of what it said beside its rows (`typed_of`):
+/// newest last; those of a value a subscription holds kept, the others let go of past `typed_kept_most`.
+let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
+
+/// How many typed views no subscription holds are kept: those taken off the bus whose message is on its way to the
+/// subscription (left for the frame, `parsed_left`). What a list shows as kept keeps its own (sfbase's last_said).
+let typed_kept_most : Int = 4
 
 // origin: core.mbt:384:1:28:40
 let probe_env : signals::Ref[Int] = signals::ref_new(-1)

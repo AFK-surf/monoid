@@ -1,0 +1,217 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+
+// White-box tests of the typed views on the core's bus (`core_bus::CoreFrameKind::Typed`): a `chats` list handed
+// typed is taken as a whole value whatever way its message goes (taken as it comes, let be for a later whole value,
+// for an id nothing holds, kept for a subscription let go of and shown again as kept, waiting for a drag to stop,
+// stale by its generations), its value what the list says beside its rows alone, its rows found by that very value
+// (`typed_of`), and what no subscription holds let go of on the core's thread.
+
+///|
+fn tw_list(n : Int, tag : String) -> base_codec::Json {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<n {
+    rows.push(base_codec::json_obj([("id", base_codec::json_str("c" + i.to_string())), ("station", base_codec::json_str("ws/st1")), ("title", base_codec::json_str(tag + i.to_string()))]))
+  }
+  base_codec::json_obj([
+    ("days", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Today")), ("items", base_codec::json_arr(rows))])])),
+    ("stations", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("ws/st1"))])])),
+    ("more", base_codec::json_int(3)),
+    ("marker", base_codec::json_str(tag)),
+  ])
+}
+
+///|
+fn tw_frame(id : Int, j : base_codec::Json, conn : Option[Int64], auth_gen : Option[Int]) -> core_bus::CoreBusFrame {
+  let snap = core_bus::typed_chats_from_base(j, Map::new())
+  core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chats(snap)), conn, auth_gen, vault_gen: None }
+}
+
+///|
+fn tw_mark(id : Int, j : base_codec::Json) -> String {
+  core_bus::send(core_bus_gen.v, tw_frame(id, j, Some(7L), Some(2)))
+}
+
+///|
+/// The typed list `v` came with: its rows' titles and its marker.
+fn tw_rows(v : Option[codec::Json]) -> String {
+  guard v is Some(head) else { return "none" }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Chats(snap)) => {
+      let sb = StringBuilder::new()
+      for d in snap.days {
+        for r in d.items {
+          sb.write_string(r.title + ",")
+        }
+      }
+      sb.write_string(";" + head.stringify())
+      sb.to_string()
+    }
+    None => "untyped;" + head.stringify()
+  }
+}
+
+///|
+fn tw_on() -> Unit {
+  typed_views_on.v = true
+  tracer.v = Option::None
+  bus_on()
+}
+
+///|
+fn tw_auth() -> Unit {
+  let auth = "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}"
+  if !receive_said(auth, Option::None) { receive(auth, Option::None) }
+}
+
+///|
+fn tw_off() -> Unit {
+  bus_off()
+  typed_views_on.v = false
+  parsed_left.v = Option::None
+}
+
+///|
+test "typed views come only where the app asked for them and keeps no text of its messages" {
+  typed_views_on.v = false
+  bus_on()
+  if core_bus::typed_enabled() { panic("typed without asking") }
+  bus_off()
+  typed_views_on.v = true
+  tracer.v = Some(fn(_) { })
+  bus_on()
+  if core_bus::typed_enabled() { panic("typed while a trace keeps the messages' text") }
+  bus_off()
+  tracer.v = Option::None
+  bus_on()
+  if !core_bus::typed_enabled() || core_bus_gen.v <= 0 { panic("not typed though asked") }
+  bus_off()
+  if core_bus::typed_enabled() { panic("typed after the bus went off") }
+  typed_views_on.v = false
+}
+
+///|
+test "a typed list taken as a whole value: its value what it says beside its rows, its rows found by that value" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("chats")
+  let first = tw_mark(s.id, tw_list(2, "a"))
+  if head_of(first) != Some((s.id, true)) || head_any_id(first) != Some(s.id) { panic("a typed marker's head") }
+  if !receive_said(first, Option::None) { panic("not taken as it came") }
+  if tw_rows(s.value) != "a0,a1,;{\"stations\":[{\"station\":\"ws/st1\"}],\"more\":3,\"marker\":\"a\"}" || s.version != 1 || s.waiting {
+    panic("first typed value read wrong: " + tw_rows(s.value))
+  }
+  // (a typed value made moot by a later one: let be, its frame dropped, never read)
+  let t1 = tw_mark(s.id, tw_list(1, "b"))
+  let t2 = tw_mark(s.id, tw_list(3, "c"))
+  if receive_supersede([Some((t1, Option::None)), Some((t2, Option::None))]) != [1, -1] { panic("supersede of typed markers") }
+  if !receive_said(t2, Option::None) { panic("the later not taken") }
+  if tw_rows(s.value) != "c0,c1,c2,;{\"stations\":[{\"station\":\"ws/st1\"}],\"more\":3,\"marker\":\"c\"}" || core_bus::waiting() != 0 {
+    panic("later typed value: " + tw_rows(s.value))
+  }
+  // (one for an id nothing holds: let go of at once)
+  if !receive_said(tw_mark(999, tw_list(1, "x")), Option::None) || core_bus::waiting() != 0 { panic("stray typed frame kept") }
+  // (stale by its generation: dropped, the value as it was)
+  let stale = core_bus::send(core_bus_gen.v, tw_frame(s.id, tw_list(1, "old"), Some(7L), Some(1)))
+  if !receive_said(stale, Option::None) { receive(stale, Option::None) }
+  if tw_rows(s.value).contains("old") { panic("a stale typed frame taken") }
+  // (an error: no value, nothing typed found)
+  let err = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Err(s.id.to_int64(), core_bus::from_base(base_codec::json_obj([("code", base_codec::json_str("x")), ("message", base_codec::json_str("y"))]))), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(err, Option::None) { receive(err, Option::None) }
+  if s.value is Some(_) || s.error is None { panic("an error after a typed value") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "a typed list let go of and kept is shown again as kept with its rows, and its frames read only then" {
+  let sent : Array[String] = []
+  let c = Client::new(fn(x) { sent.push(x) })
+  c.keep(fn(name, _) { if name == "chats" { 16 } else { 0 } })
+  c.show_kept(fn(name) { name == "chats" })
+  tw_on()
+  if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
+  let s = c.subscribe("chats")
+  if !c.receive(tw_mark(s.id, tw_list(1, "a"))) { panic("first") }
+  c.unsubscribe(s)
+  // (what came after it was let go of: kept as its frame, read as it is kept)
+  if !c.later(tw_mark(s.id, tw_list(2, "b"))) { panic("later") }
+  match s.later {
+    Some(l) => if l.items.length() != 1 || !(l.items[0] is LaterItem::Frame(_)) { panic("kept as its marker") }
+    None => panic("nothing kept")
+  }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) {
+    panic("receipt")
+  }
+  let again = c.subscribe("chats")
+  if again.version != -2 || tw_rows(again.value) != "b0,b1,;{\"stations\":[{\"station\":\"ws/st1\"}],\"more\":3,\"marker\":\"b\"}" {
+    panic("shown as kept: " + tw_rows(again.value))
+  }
+  if !sent[sent.length() - 1].contains("\"have\":\"k:1\"") { panic("asked without what is kept") }
+  // (the core says it holds the same: what is shown is its own, rows and all)
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Same(again.id.to_int64()), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) {
+    panic("same")
+  }
+  if again.version != 1 || !tw_rows(again.value).starts_with("b0,b1,") { panic("same lost its rows: " + tw_rows(again.value)) }
+  tw_off()
+}
+
+///|
+test "a typed list waiting for a drag to stop is kept as its frame and taken as it rests" {
+  serve(fn(_) { }) |> ignore
+  let now = signals::ref_new(1000.0)
+  decode_clock_override.v = Some(fn() { now.v })
+  decode_fg_check.v = Option::None
+  wire_moving_at.v = -1.0
+  let timers : Array[(Int, () -> Unit)] = []
+  set_drag_flush_scheduler(Some(fn(ms, run) { timers.push((ms, run)) }))
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("chats")
+  if !receive_said(tw_mark(s.id, tw_list(1, "a")), Option::None) { panic("first") }
+  set_wire_moving()
+  if !receive_said(tw_mark(s.id, tw_list(2, "b")), Option::None) { panic("must wait while a finger drags") }
+  if !tw_rows(s.value).starts_with("a0,;") { panic("changed while it waits") }
+  match s.drag_later {
+    Some(l) => if l.items.length() != 1 || !(l.items[0] is LaterItem::Frame(_)) { panic("kept as its frame") }
+    None => panic("nothing waits")
+  }
+  now.v = now.v + 500.0
+  flush_drag_deferred()
+  if !tw_rows(s.value).starts_with("b0,b1,;") || s.version != 2 { panic("not taken as it rests: " + tw_rows(s.value)) }
+  set_drag_flush_scheduler(Option::None)
+  decode_clock_override.v = Option::None
+  wire_moving_at.v = -1.0
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed views no subscription holds are let go of past the most kept, and all as it stops" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("chats")
+  core_bus::drain_trash()
+  for i in 0..<(typed_kept_most + 10) {
+    if !receive_said(tw_mark(s.id, tw_list(1, "v" + i.to_string())), Option::None) { panic("taken") }
+  }
+  if typed_heads.length() != typed_kept_most + 1 && typed_heads.length() != typed_kept_most {
+    panic("kept " + typed_heads.length().to_string())
+  }
+  // (the one the subscription holds is kept, whatever its age)
+  if !tw_rows(s.value).contains("v" + (typed_kept_most + 9).to_string()) { panic("the value held lost its rows") }
+  bus_off()
+  if typed_heads.length() != 0 { panic("kept after a stop") }
+  if typed_of(collections::opt_unwrap(s.value)) is Some(_) { panic("found after a stop") }
+  typed_views_on.v = false
+  parsed_left.v = Option::None
+  serve_end()
+  client.reset()
+}
