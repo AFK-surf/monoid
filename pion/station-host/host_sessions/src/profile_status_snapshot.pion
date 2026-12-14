@@ -34,6 +34,21 @@ fn ProfileStatusSnapshot::load(db : sql_db::Db) -> ProfileStatusSnapshot {
   ProfileStatusSnapshot::{ rows: rows }
 }
 
+// One profile's row alone, for a judgment of that profile only: one statement however many of its fields are read.
+fn ProfileStatusSnapshot::load_one(db : sql_db::Db, id : String) -> ProfileStatusSnapshot {
+  let rows : Map[String, ProfileStatusRow] = Map::new()
+  match db.first("SELECT check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)]) {
+    Ok(Some(row)) => rows.set(id, ProfileStatusRow::{ check_text: text_column(row, "check_json"), quota_text: text_column(row, "quota_json"), parsed: None })
+    _ => ()
+  }
+  ProfileStatusSnapshot::{ rows: rows }
+}
+
+// The snapshot a caller already took for this judgment, else one taken now.
+fn ProfileStatusSnapshot::given_or_load(given : Option[ProfileStatusSnapshot], db : sql_db::Db) -> ProfileStatusSnapshot {
+  match given { Some(s) => s; None => ProfileStatusSnapshot::load(db) }
+}
+
 fn ProfileStatusSnapshot::status(self : ProfileStatusSnapshot, id : String) -> ParsedProfileStatus {
   let row = match self.rows.get(id) {
     Some(r) => r

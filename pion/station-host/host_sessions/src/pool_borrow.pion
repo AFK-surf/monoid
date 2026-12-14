@@ -54,10 +54,11 @@ fn workspace_runtime_candidates(
   runtime : String,
   ws : Option[String],
   home : Option[String],
+  snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> Array[station_drivers::Profile] {
   let out : Array[station_drivers::Profile] = []
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return out }
-  let snap = ProfileStatusSnapshot::load(db)
+  let snap = ProfileStatusSnapshot::given_or_load(snap, db)
   for entry in raw {
     let id = field(entry, "id")
     if id == "" { continue }
@@ -81,8 +82,9 @@ fn resolve_pool_scope(
   listed : Array[String],
   ws : Option[String],
   home : Option[String],
+  snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> (Array[String], Bool) {
-  let candidates = workspace_runtime_candidates(w, db, cfg, data, runtime, ws, home)
+  let candidates = workspace_runtime_candidates(w, db, cfg, data, runtime, ws, home, snap~)
   let strict = any_candidate_serves_model(candidates, model)
   if listed.length() == 0 { return ([], strict) }
   for p in candidates {
@@ -140,16 +142,18 @@ fn maybe_return_to_pool(
   model : Option[String],
   listed : Array[String],
   ws : Option[String],
+  snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> Option[String] {
   if listed.length() == 0 || has_name(listed, prof_id) { return None }
-  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home)
+  let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
+  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~)
   if eff_listed.length() == 0 { return None }
   let cur_billed = match failover_profile_config(w_opt, cfg, owner.data, prof_id, rt) {
     Ok(p) => station_drivers::billed_per_use(p)
     Err(_) => false
   }
   let has_existing_ctx = text_column(row, "runtime_session_id") != ""
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, snap~) {
     Ok(back) if back.id != prof_id => {
       let upgrading_to_paid = cur_billed && !station_drivers::billed_per_use(back)
       if has_existing_ctx && !upgrading_to_paid && !session_cheap_to_leave(db, key, now_ms) {
