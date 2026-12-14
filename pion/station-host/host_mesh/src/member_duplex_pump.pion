@@ -23,6 +23,8 @@ struct MemberDuplex {
   sid : Int64
   key : String
   is_peer : Bool
+  // A peer stream only a full station of its workspace keeps (`eligible`); else rigs' too (`eligible_peer_http`).
+  full_peer : Bool
   in_box : host_runtime::Mailbox[DuplexIn]
   cancel : host_runtime::CancelToken
   plane_done : Channel[Bool]

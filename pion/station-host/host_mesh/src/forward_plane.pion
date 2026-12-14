@@ -698,9 +698,17 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
         _ => ()
       }
       if eligible(self.client.store,ws,s.peer,secs).is_none() { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
-      let port=station_common::json_int_field(head,"port").unwrap_or(0)
-      if !tcp || port<1 || port>65535 { self.refuse_served(s,400,"only forwarded TCP connections are served here"); return }
+      let port=match base_codec::json_get(head,"port") { Some(p) => station_mesh::parse_strict_port(p).unwrap_or(0); None => 0 }
+      if port<1 { self.refuse_served(s,400,"port: 1 to 65535"); return }
       match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
+      // A web request or WebSocket (peer-http.ts `answer`): served on a loopback port by host_main.
+      if !tcp {
+        match station_common::json_str_field(head,"path") {
+          Some(path) if path.starts_with("/") => self.peer_http_duplex_open(s,ws,head,path)
+          _ => self.refuse_served(s,400,"path: from /")
+        }
+        return
+      }
       if station_common::json_bool_field(head,"probe").unwrap_or(false) {
         s.stage=SEnd
         self.fwd_issue(Serving(s),mesh_door::direct_istream_write(s.stream,head_line(status_line(200))))

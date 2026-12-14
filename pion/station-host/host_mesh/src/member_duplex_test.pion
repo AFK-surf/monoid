@@ -112,6 +112,7 @@ test "member duplex: close_on_app_eof drains peer trailing data and reclaims fro
     sid: sid,
     key: "k1",
     is_peer: false,
+    full_peer: false,
     in_box: in_box,
     cancel: host_runtime::CancelToken::new(),
     plane_done: plane_done,
