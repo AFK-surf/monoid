@@ -284,6 +284,7 @@ fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
   self.woke.staged_shared_tag = None
   self.shared_events.clear()
   self.marks_reads.clear()
+  self.rd.clear_hot()
 }
 
 fn StationEvents::put_shared_meta(self : StationEvents, b : sql::Burst, viewer : SharedViewer) -> sql::SqlResult[Unit] {
@@ -554,10 +555,12 @@ fn shared_row_place(row : base_codec::Json) -> Option[Double] {
   }
 }
 
-fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None, known : Option[ChatRowsKnown] = None) -> sql::SqlResult[ChatPut] {
+/// `hot`: a live burst's, its row read through those held across bursts (`HotChatRows`).
+fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None, known : Option[ChatRowsKnown] = None, hot : Bool = false) -> sql::SqlResult[ChatPut] {
+  let hot = if hot { Some(self.rd.hot_chats) } else { None }
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
-    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns())
+    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~)
   }
   let cid = j_str(payload, "id")
   let named = shared_field(payload, "named")
@@ -594,7 +597,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     })
   }
   let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known)
-  upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns())
+  upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns(), hot~)
 }
 
 /// A station's viewer, its aliases and what it knows of hidden and muted chats (`shared_meta`), read together.
@@ -661,17 +664,19 @@ struct HeldMarksCache {
   wanted : Option[Array[base_codec::Json]]
   // (the keys read since `gen`, `kind:k`)
   read : Map[String, Bool]
+  // (a live burst's: the station's marks held across bursts, read through)
+  mut memo : Option[SharedMarksMemo]
 }
 
 fn HeldMarksCache::new() -> HeldMarksCache {
-  HeldMarksCache::{ marks: None, gen: -1L, wanted: None, read: Map::new() }
+  HeldMarksCache::{ marks: None, gen: -1L, wanted: None, read: Map::new(), memo: None }
 }
 
 fn HeldMarksCache::for_rows(rows : Array[base_codec::Json]) -> HeldMarksCache {
   let shared : Array[base_codec::Json] = []
   for row in rows { if is_shared_chat_row(row) { shared.push(row) } }
   let wanted = if shared.length() <= SHARED_MARKS_SCOPED_MAX { Some(scoped_shared_mark_keys(shared)) } else { None }
-  HeldMarksCache::{ marks: None, gen: -1L, wanted, read: Map::new() }
+  HeldMarksCache::{ marks: None, gen: -1L, wanted, read: Map::new(), memo: None }
 }
 
 /// The shared rows a burst of a station's events tells (`chat-shared`).
@@ -733,16 +738,18 @@ fn HeldMarksCache::get(
       Some(missing)
     }
   }
-  let found = match keys {
-    Some(pairs) if pairs.length() == 0 => Map::new()
-    _ => match shared_marks_in_burst(b, station, keys~) {
-      sql::SqlResult::Err(e) => {
-        self.marks = None
-        self.read.clear()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(m) => m
+  let read = match (keys, self.memo) {
+    (Some(pairs), _) if pairs.length() == 0 => sql::SqlResult::Ok(Map::new())
+    (Some(pairs), Some(memo)) => marks_read_held(memo, b, station, pairs)
+    _ => shared_marks_in_burst(b, station, keys~)
+  }
+  let found = match read {
+    sql::SqlResult::Err(e) => {
+      self.marks = None
+      self.read.clear()
+      return sql::SqlResult::Err(e)
     }
+    sql::SqlResult::Ok(m) => m
   }
   match self.marks {
     Some(held) => {

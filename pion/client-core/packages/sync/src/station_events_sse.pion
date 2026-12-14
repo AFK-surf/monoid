@@ -722,7 +722,7 @@ fn StationEvents::apply_one_sse_event(
         None => None
       }
     } else { None }
-    match self.upsert_chat_shared_in_burst(b, payload, held_marks=marks) {
+    match self.upsert_chat_shared_in_burst(b, payload, held_marks=marks, hot=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         self.note_chat_put(put)
@@ -730,7 +730,7 @@ fn StationEvents::apply_one_sse_event(
           return sql::SqlResult::Ok(0)
         }
         self.woke.shared_dirty_gen += 1
-        match write_sync_tag_in_burst(b, self.station, "shared", None) {
+        match self.drop_shared_tag_in_burst(b) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }

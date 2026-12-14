@@ -226,3 +226,62 @@ fn ChatExistingRow::held(self : ChatExistingRow) -> Option[base_codec::Json] {
     None => None
   }
 }
+
+/// The columns SQLite makes of a chat's record (`store::chat_columns`), as its JSON says them: 1:1 with each
+/// expression there.
+struct ChatMadeCols {
+  hidden : Int64
+  led : Int64
+  title : Option[String]
+  archived_mark : Int64
+  archived_at : Option[Double]
+  project : Option[String]
+  origin_thread : Option[Double]
+}
+
+fn chat_made_cols(merged : base_codec::Json) -> ChatMadeCols {
+  let archived = base_codec::json_get(merged, "archived")
+  ChatMadeCols::{
+    hidden: match base_codec::json_get(merged, "hidden") {
+      Some(base_codec::Json::Bool(true)) => 1L
+      _ => 0L
+    },
+    led: match base_codec::json_get(merged, "opener") {
+      Some(opener) => match base_codec::json_get(opener, "led") {
+        Some(base_codec::Json::Bool(true)) => 1L
+        _ => 0L
+      }
+      None => 0L
+    },
+    title: match base_codec::json_get(merged, "title") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    },
+    archived_mark: match archived {
+      Some(base_codec::Json::Obj(_)) => 1L
+      _ => 0L
+    },
+    archived_at: match archived {
+      Some(arch_obj) if arch_obj is base_codec::Json::Obj(_) => match base_codec::json_get(arch_obj, "at") {
+        None | Some(base_codec::Json::Null) => match base_codec::json_get(merged, "lastActiveAt") {
+          Some(base_codec::Json::Num(n, _)) => Some(n)
+          _ => None
+        }
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      _ => None
+    },
+    project: match base_codec::json_get(merged, "project") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    },
+    origin_thread: match base_codec::json_get(merged, "origin") {
+      Some(orig) => match base_codec::json_get(orig, "thread") {
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      None => None
+    },
+  }
+}

@@ -434,7 +434,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let burst_wrote = [false]
   let mirror_losses_before = self.mirror.soon_losses
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    let held_marks = HeldMarksCache::for_told(told)
+    let held_marks = self.hot_burst_begin(b, told)
     let mut applied = 0
     for i in 0..<told.length() {
       let item = match told[i] {
