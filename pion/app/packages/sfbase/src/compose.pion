@@ -671,6 +671,12 @@ pub fn Writing::pending_text(self : Writing) -> Int {
 }
 
 ///|
+/// Monotonic local content edit count for draft `w`, bumped whenever text, files, or quotes change locally.
+pub fn writing_local_seq(w : Writing) -> Int {
+  w.state.local_content_seq
+}
+
+///|
 /// What is typed, told to the core as it is typed (`composer.text`).
 pub fn writing_text(src : Source, w : Writing, words : String) -> Unit {
   if writing_waiting(src, w) {

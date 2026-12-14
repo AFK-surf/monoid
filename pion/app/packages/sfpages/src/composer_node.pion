@@ -4002,7 +4002,8 @@ pub fn parse_btw_command(raw : String) -> Option[String] {
 ///|
 /// Handles `/btw [question]` from an existing chat's composer: clears the current draft and opens the workspace's new
 /// chat beside the chat (side_ask: a side chat, `w` wide), its draft prefilled with an `@[title]` reference to the
-/// current chat (plus any question text), without sending. Preserves any existing new-chat draft on a following line.
+/// current chat (plus any question text). When `question` is non-empty, sends it immediately once the side chat is
+/// ready (preserving any unrelated unsent side draft); bare `/btw` only opens and prefills without sending.
 fn open_btw_new_chat(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::ChatView], d : sfbase::Writing, question : String, w : Double) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
@@ -4010,5 +4011,5 @@ fn open_btw_new_chat(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbas
   }
   sfbase::refs_put(d.key, d.field, "")
   sfbase::writing_text(src, d, "")
-  side_ask(src, r, v, question, Option::None, w)
+  side_ask(src, r, v, question, Option::None, w, send=question != "")
 }
