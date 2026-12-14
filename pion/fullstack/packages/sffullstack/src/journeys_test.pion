@@ -512,18 +512,44 @@ fn fs_report(journey : String, varies : Bool = true) -> Unit {
   }
 }
 
-test "fullstack: a message sent while the Hub's upstream is half-dead is sent once and never left sending (20 seeds)" {
-  effect::for_seeds(20, fs_send_journey)
+/// `run` over its seeds 11 to 20: the second half of a journey's 20 seeds, a test of its own so the two halves run side
+/// by side. A failure names the journey's seed, and the seed this test replays it by.
+fn fs_second_ten(run : (Int) -> Option[String]) -> Unit {
+  effect::for_seeds(10, fn(s) {
+    match run(s + 10) {
+      Some(err) => Some("the journey's seed \{s + 10} (this test's \{s}): " + err)
+      None => None
+    }
+  })
+}
+
+test "fullstack: a message sent while the Hub's upstream is half-dead is sent once and never left sending (seeds 1 to 10 of 20)" {
+  effect::for_seeds(10, fs_send_journey)
   fs_report("send")
 }
 
-test "fullstack: a chat's read mark stuck on a half-dead Hub is kept and its unread line steady (20 seeds)" {
-  effect::for_seeds(20, fs_read_journey)
+test "fullstack: a message sent while the Hub's upstream is half-dead is sent once and never left sending (seeds 11 to 20 of 20)" {
+  fs_second_ten(fs_send_journey)
+  fs_report("send")
+}
+
+test "fullstack: a chat's read mark stuck on a half-dead Hub is kept and its unread line steady (seeds 1 to 10 of 20)" {
+  effect::for_seeds(10, fs_read_journey)
   fs_report("read")
 }
 
-test "fullstack: an image comes over the P2P link while the Hub's upstream is half-dead (20 seeds)" {
-  effect::for_seeds(20, fs_image_journey)
+test "fullstack: a chat's read mark stuck on a half-dead Hub is kept and its unread line steady (seeds 11 to 20 of 20)" {
+  fs_second_ten(fs_read_journey)
+  fs_report("read")
+}
+
+test "fullstack: an image comes over the P2P link while the Hub's upstream is half-dead (seeds 1 to 10 of 20)" {
+  effect::for_seeds(10, fs_image_journey)
+  fs_report("image")
+}
+
+test "fullstack: an image comes over the P2P link while the Hub's upstream is half-dead (seeds 11 to 20 of 20)" {
+  fs_second_ten(fs_image_journey)
   fs_report("image")
 }
 

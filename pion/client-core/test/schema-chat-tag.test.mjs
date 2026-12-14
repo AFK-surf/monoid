@@ -4,6 +4,7 @@
 // written at the next open, and the triggers keeping both as records change.
 //
 //   PIONC=<pionc> node --test pion/client-core/test/schema-chat-tag.test.mjs
+//   PION_PARITY_BIN=<parity_cli> node --test ...  (a parity_cli already built, as CI's contract job gives it)
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -183,8 +184,12 @@ let bin;
 let dir;
 before(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-chat-tag-"));
-  bin = path.join(dir, "parity_cli");
-  execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
+  if (process.env.PION_PARITY_BIN) {
+    bin = process.env.PION_PARITY_BIN;
+  } else {
+    bin = path.join(dir, "parity_cli");
+    execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
+  }
   pion = new Pion(bin);
 });
 after(() => {

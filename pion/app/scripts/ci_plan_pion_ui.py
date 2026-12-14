@@ -5,14 +5,15 @@ Given newline-separated changed repo-relative paths on stdin (or `--all` for
 `workflow_dispatch`, `workflow_call`, or git diff errors), emits `key=true|false`
 lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
 
-  ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui + core app
-                       tests + sf motion, wasm32 of pion/ui and the app's core)
+  ui_check             pion-ui-check's UI steps (static gates incl. the three-way shell contract, pionc check, pion/ui +
+                       core app tests + sf motion, wasm32 of pion/ui and the app's core)
   ui_smoke             pion-app-sfapp-smoke (stillfail + sfstorybook + sfapp smoke/craftsmanship)
   ui_suites            10 heavy pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
-  client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
+  client_core_test     pion-client-core-test (pion/client-core, schema/perf/math-font parity), and pion-ui-check's pion/rules and
+                       pion/sched steps
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station;
                        the client core's web packages to wasm32)
   fullstack            pion-app-realsize's full-stack steps (`pion/fullstack`: the app over the real core
@@ -295,7 +296,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 out["ui_suites"] = True
         elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
             # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
-            # no UI, host or contract depends on them)
+            # no UI, host or contract depends on them; tested in pion-ui-check's steps client_core_test turns on)
             out["client_core_test"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
@@ -357,12 +358,27 @@ REALSIZE_FULLSTACK_STEPS = (
     "Run ./.github/actions/ensure-sqlite-dev",
     "Run sffullstack (the whole stack's journeys)",
 )
+UI_CHECK_UI_STEPS = (
+    "Test the Windows jobs' read-ahead (.github/win-warm.py)",
+    "Static gates, repo access & build pinned pionc (--release, cache miss only)",
+    "Fetch Pion git dependencies & check formatting",
+    "The Pion core's app calls on a real loopback listener (kept.read, listen.*, picked.*)",
+    "Restore Pion CAS",
+    "Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds",
+)
+UI_CHECK_RULES_SCHED_STEPS = (
+    "Build pinned pionc for pion/rules and pion/sched (cache miss only)",
+    "Restore shared Zig 0.16.0 toolchain",
+    "Restore Zig arm64 sysroot cache",
+    "Restore qemu-aarch64-static cache",
+    "Check and test pion/rules and pion/sched (amd64, and arm64 under qemu-user)",
+)
 
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
-# passed, each with the steps of it the group alone gates (pion-app-realsize runs for two groups, each its own
-# steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
+# passed, each with the steps of it the group alone gates (pion-app-realsize and pion-ui-check run for two groups
+# each, each group its own steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
-    "ui_check": {"pion-ui-check": ()},
+    "ui_check": {"pion-ui-check": UI_CHECK_UI_STEPS},
     "ui_smoke": {"pion-app-sfapp-smoke": ()},
     "ui_suites": {
         "pion-app-sfpages": (),
@@ -378,7 +394,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "host": {"pion-app-host-build": ()},
     "host_win": {"pion-app-host-windows": (), "pion-app-host-windows-arm64": ()},
-    "client_core_test": {"pion-client-core-test": ()},
+    "client_core_test": {"pion-client-core-test": (), "pion-ui-check": UI_CHECK_RULES_SCHED_STEPS},
     "client_core_contract": {"pion-client-core-contract": ()},
     "fullstack": {"pion-app-realsize": REALSIZE_FULLSTACK_STEPS},
 }
