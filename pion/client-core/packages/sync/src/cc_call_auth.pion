@@ -227,7 +227,7 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
   }
   // (a workspace's plugins: every `plugin.*` call but an ask read and a module read writes, held to the workspace it names:
   // `views/plugins.ts`)
-  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" {
+  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" || name == "plugin.stt.start" || name == "plugin.stt.audio" || name == "plugin.stt.end" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   if name == "plugin.inspectAsk" || name == "plugin.module" {

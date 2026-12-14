@@ -423,6 +423,7 @@ impl Inner {
             | "tcp.write"
             | "tcp.end"
             | "unix.open"
+            | "dns.resolve"
             | "reset" => self.run_net(op, &a, bytes).await,
             "zstd.compress"
             | "zstd.unpack"

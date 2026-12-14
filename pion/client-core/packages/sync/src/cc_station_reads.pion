@@ -817,6 +817,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.rigs_devices_heard(name, st, data)
   } else if name == "machine-logins" || name == "login-screen" {
     self.machine_logins_told(st, name, data)
+  } else if name == "stt.transcript" || name == "stt.ended" {
+    // (what a speech-to-text session begun here heard: `plugin-stt.ts` `installStt`'s `event`)
+    self.stt_told(st, name, data)
   } else if name == "job-log" {
     // (a job's log as it grew: `#event`'s `job-log`)
     self.job_log_told(st, data)

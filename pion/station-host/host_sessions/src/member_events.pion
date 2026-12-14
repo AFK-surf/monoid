@@ -603,6 +603,24 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
   }
 }
 
+/// An event told as it happens to the members' streams `to` reaches, and kept nowhere: no id, never in the log a
+/// stream resumes from, never handed over (a speech-to-text session's words: plugin_stt_door.pion).
+fn MemberEvents::tell_now(self : MemberEvents, name : String, data : base_codec::Json, to : base_codec::Json) -> Unit {
+  let text = "event: " + name + "\ndata: " + base_codec::json_stringify(data) + "\n\n"
+  let same_members : Array[Int64] = []
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    if !self.reaches(c.ask.viewer,c.lang,to) { continue }
+    if c.compat.full {
+      same_members.push(token)
+    } else {
+      let piece = project_sse_piece(c.compat, text)
+      if piece == text { same_members.push(token) } else if piece != "" { let _ = c.ask.more(piece, false) }
+    }
+  }
+  self.to_members(same_members, text)
+}
+
 fn MemberEvents::wants_ping(self : MemberEvents) -> Bool {
   !self.samples.followers.ping.tokens.is_empty() || !self.samples.followers.local_ping.tokens.is_empty()
 }

@@ -61,6 +61,10 @@ test "call auth: each call's target as callAuthTarget resolves it" {
   // workspace it names
   ca_must(t("plugin.inspectAsk", "{\"workspace\":\"w1\",\"station\":\"s1\",\"ask\":\"pa_1\"}") == "r w1 - -", "plugin.inspectAsk")
   ca_must(t("plugin.module", "{\"workspace\":\"w1\",\"station\":\"s1\",\"id\":\"dev.example.view\",\"sha256\":\"" + pgt_hex("ab") + "\"}") == "r w1 - -", "plugin.module")
+  // (a speech-to-text session's calls write on the station: held to the workspace they name)
+  for n in ["plugin.stt.start", "plugin.stt.audio", "plugin.stt.end"] {
+    ca_must(t(n, "{\"workspace\":\"w1\",\"station\":\"s1\"}") == "w w1 - -", n)
+  }
   ca_must(t("plugin.approveInstall", "{\"workspace\":\"w1\",\"station\":\"s1\"}") == "w w1 - -", "plugin.approveInstall")
   ca_must(t("plugin.rejectInstall", "{\"workspace\":\"w1\",\"station\":\"s1\"}") == "w w1 - -", "plugin.rejectInstall")
   ca_must(t("plugin.setEnabled", "{\"workspace\":\"w1\",\"station\":\"s1\"}") == "w w1 - -", "plugin.setEnabled")

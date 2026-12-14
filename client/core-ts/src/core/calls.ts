@@ -376,7 +376,7 @@ export function counts(call: Call, name: string): boolean {
     case "rig":
       return call.call.kind !== "log";
     case "plugin":
-      return true;
+      return call.call.kind !== "sttAudio";
     case "lock":
       return call.name !== "state" && call.name !== "toggle" && call.name !== "dismiss" && call.name !== "pair" && call.name !== "pairCode" && call.name !== "pairCancel";
     case "lockPrompt":

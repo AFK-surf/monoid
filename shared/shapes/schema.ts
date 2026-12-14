@@ -154,4 +154,5 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   devices: "DevicesView",
   plugins: "PluginsView",
   plugin: { opt: "PluginView" },
+  sttSession: { opt: "SttSessionView" },
 };
