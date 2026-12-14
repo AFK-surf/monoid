@@ -1035,6 +1035,8 @@ export function ensureChatColumns(
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const listedSql = snap.indexes.get("chat_listed");
   const groupSql = snap.indexes.get("chat_group");
+  const projActiveSql = snap.indexes.get("chat_project_active");
+  const tagActiveSql = snap.indexes.get("chat_tag_active");
   const recentSql = snap.indexes.get("chat_recent");
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
@@ -1061,6 +1063,10 @@ export function ensureChatColumns(
     groupSql !== undefined &&
     /\bwaiting\b/.test(groupSql) &&
     /\bpinned_at\b/.test(groupSql) &&
+    projActiveSql !== undefined &&
+    /\bmine\s*=\s*1\s+AND\s+unread\s*=\s*1\b/i.test(projActiveSql) &&
+    tagActiveSql !== undefined &&
+    /\bmine\s*=\s*1\s+AND\s+unread\s*=\s*1\b/i.test(tagActiveSql) &&
     recentSql !== undefined &&
     /WHERE archived = 0/.test(recentSql) &&
     archiveSql !== undefined &&
@@ -1116,6 +1122,14 @@ export function ensureChatColumns(
     const groupWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_group'");
     if (groupWas.length > 0 && (!/\bwaiting\b/.test(String(groupWas[0]![0])) || !/\bpinned_at\b/.test(String(groupWas[0]![0])))) {
       outdated.add("chat_group");
+    }
+    const projActiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_project_active'");
+    if (projActiveWas.length > 0 && !/\bmine\s*=\s*1\s+AND\s+unread\s*=\s*1\b/i.test(String(projActiveWas[0]![0]))) {
+      outdated.add("chat_project_active");
+    }
+    const tagActiveWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_tag_active'");
+    if (tagActiveWas.length > 0 && !/\bmine\s*=\s*1\s+AND\s+unread\s*=\s*1\b/i.test(String(tagActiveWas[0]![0]))) {
+      outdated.add("chat_tag_active");
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
     let tagTableAltered = false;
@@ -1279,7 +1293,7 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
   return [
     ["chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
     ["chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
-    ["chat_project_active", "chat", "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1)"],
+    ["chat_project_active", "chat", "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"],
     ["chat_mine", "chat", "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"],
     ["chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led, pinned_at) WHERE archived = 0 AND coalesce(led, 0) = 0"],
     ["chat_visible", "chat", "CREATE INDEX IF NOT EXISTS chat_visible ON chat (station, (mine = 1), pinned_at DESC, last_active DESC, ord, id, archived, mine, hidden, led, thread, session) WHERE archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0"],
@@ -1300,7 +1314,7 @@ function chatIndexes(): readonly (readonly [string, string, string])[] {
     ["chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"],
     ["chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"],
     ["chat_tag_window", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0"],
-    ["chat_tag_active", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1)"],
+    ["chat_tag_active", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"],
     ["chat_tag_unread", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
     ["chat_tag_station", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0"],
     ["chat_tag_row", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id)"],

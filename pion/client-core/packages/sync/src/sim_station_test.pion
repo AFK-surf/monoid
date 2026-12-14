@@ -6461,7 +6461,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
         if unread_only && c.unread != 1 { continue }
         let j = match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }
         let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-        if active_only && c.pinned_at.is_none() && store::row_state(agents).is_none() && c.asks != 1 { continue }
+        let is_mine_row = match base_codec::json_get(j, "mine") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+        if active_only && c.pinned_at.is_none() && store::row_state(agents).is_none() && c.asks != 1 && !(is_mine_row && c.unread == 1) { continue }
         if want_mine {
           let m = match base_codec::json_get(j, "mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
           if !m { continue }
@@ -6505,7 +6506,11 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
   let groups = stmt.contains("GROUP BY c.station, c.project") || stmt.contains("GROUP BY t.station, proj") || stmt.contains("GROUP BY grp, proj")
   let overlaid = stmt == store::sql_chat_overlaid()
   let tagged = stmt.contains("FROM chat_tag AS t")
-  let unread_only = stmt.contains(".unread = 1")
+  let unread_only = if groups {
+    stmt == store::sql_chat_group_summary(true) || stmt == store::sql_chat_group_summary_tag(true)
+  } else {
+    stmt.contains(".unread = 1")
+  }
   let one_station = counts || groups
   // (where the statement's terms are among its parameters)
   let (tag, mode, project, limit) = if overlaid {
@@ -6631,7 +6636,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
         }
       }
       let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-      let is_act = if c.pinned_at.is_some() || store::row_state(agents).is_some() || c.asks == 1 { 1 } else { 0 }
+      let is_mine = match base_codec::json_get(j, "mine") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+      let is_act = if c.pinned_at.is_some() || store::row_state(agents).is_some() || c.asks == 1 || (is_mine && c.unread == 1) { 1 } else { 0 }
       sums.set(key, (was.0 + 1, was.1 + c.asks, was.2 + (if c.unread > 0 || c.tone == Some("done") || unread_only { 1 } else { 0 }), if c.last_active > was.3 { c.last_active } else { was.3 }, was.4 + is_act))
     } else if rows.length() < limit {
       let pj = match c.pinned_at {

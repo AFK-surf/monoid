@@ -201,24 +201,17 @@ fn row_group_flags(row : base_codec::Json, asking : Option[Bool], toned : Option
   (running, alert, asks, unread)
 }
 
-/// Whether a row is in the default priority set (`rowIsPriority`): pinned, non-stopped (`state` set), unsent, or asking.
-fn row_is_priority(row : base_codec::Json, asking : Option[Bool] = None) -> Bool {
+/// Whether a row is in the default priority set (`rowIsPriority`): pinned, non-stopped (`state` set), unsent, asking,
+/// or viewer's own unread (`tone == "done"`).
+fn row_is_priority(row : base_codec::Json, asking : Option[Bool] = None, toned : Option[Option[String]] = None) -> Bool {
   if j_bool(row, "pinned") || j_bool(row, "unsent") {
     return true
   }
   if j_opt_str(row, "state").is_some() {
     return true
   }
-  match asking {
-    Some(a) => a
-    None => j_opt_str(row, "tone") == Some("wait") || (match base_codec::json_get(row, "decision") {
-      Some(d) => match d {
-        base_codec::Json::Obj(_) => !j_bool(d, "dismissed")
-        _ => false
-      }
-      None => false
-    })
-  }
+  let (_, _, asks, unread) = row_group_flags(row, asking, toned)
+  asks || unread
 }
 
 /// A row made here added to its group's counts (`addRowToGroupTotals`): one read apart or asked for here, which the
@@ -245,7 +238,7 @@ fn group_totals_add_row(
   if unread {
     g.unread_count += 1
   }
-  if row_is_priority(row, asking=Some(asks)) {
+  if row_is_priority(row, asking=Some(asks), toned=toned) {
     g.active_count += 1
   }
   if last_active > g.latest_active_at {
@@ -450,13 +443,14 @@ pub struct GroupPaging {
   pub open_station : String
   pub open_thread : Option[Int]
   pub open_session : Option[String]
+  pub expand_all : Bool
   pub key : String
 }
 
 /// The paging of a workspace's list (`#chatsMade`'s): its prefs' `groupCollapsed` as written (`""` none; one that
 /// cannot be read collapses none), the chat open in it (`openChat`'s station and key: `thread:<n>` its thread, else its
 /// session), each group's rows told (`chats.window`).
-pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows : Map[String, Int]) -> GroupPaging {
+pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows : Map[String, Int], expand_all : Bool = false) -> GroupPaging {
   let mut all = false
   let except : Array[String] = []
   if collapsed.length() > 0 {
@@ -485,7 +479,7 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     }
     _ => ()
   }
-  let parts : Array[base_codec::Json] = [base_codec::json_str(collapsed)]
+  let parts : Array[base_codec::Json] = [base_codec::json_str(collapsed), base_codec::json_bool(expand_all)]
   let told = rows.keys()
   sort_strings(told)
   for k in told {
@@ -498,6 +492,7 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     open_station: station,
     open_thread: thread,
     open_session: session,
+    expand_all,
     key: base_codec::json_stringify(base_codec::json_arr(parts)),
   }
 }
@@ -582,8 +577,9 @@ fn push_group_bucket(buckets : Array[(Int, Array[String])], cap : Int, key : Str
 
 /// The groups the window is read of, by what SQLite counts of each (`#window`'s paged reads):
 /// `(active_buckets, take_active_of, stopped_buckets, take_stopped_of)`.
-/// Priority rows are read via `window_groups_active` (`take_active`), and only groups whose quota exceeds `active`
-/// (`need_stopped > 0`) read `window_groups` with `LIMIT take` (pigeonhole guarantees `>= need_stopped` stopped rows).
+/// Whole-group fast path (`take >= count`) reads one `window_groups` pass; partial truncation reads priority rows
+/// (pinned / non-stopped / asking / viewer unread) via `window_groups_active`, and only reads `window_groups` when
+/// expanded past active (`need_stopped > 0`).
 fn group_reads_of(
   totals : Map[String, GroupCounts],
   paging : GroupPaging,
@@ -601,20 +597,31 @@ fn group_reads_of(
   for key in group_order_of(keys) {
     if paging.collapsed(key) { continue }
     let (count, active) = match totals.get(key) { Some(c) => (c.chat_count, c.active_count); None => (0, 0) }
-    let mut cap = paging.rows_of(key)
-    if active > cap { cap = active }
-    if count < cap { cap = count }
+    let cap = if paging.expand_all {
+      count
+    } else {
+      let mut c = paging.rows_of(key)
+      if active > c { c = active }
+      if count < c { c = count }
+      c
+    }
+    if cap <= 0 { continue }
     let take = if rem < cap { rem } else { cap }
     if take > 0 {
-      let take_active = if active < take { active } else { take }
-      let need_stopped = take - take_active
-      if take_active > 0 {
-        take_active_of.set(key, take_active)
-        push_group_bucket(active_buckets, take_active, key)
-      }
-      if need_stopped > 0 {
+      if take >= count {
         take_stopped_of.set(key, take)
         push_group_bucket(stopped_buckets, take, key)
+      } else {
+        let take_active = if active < take { active } else { take }
+        let need_stopped = take - take_active
+        if take_active > 0 {
+          take_active_of.set(key, take_active)
+          push_group_bucket(active_buckets, take_active, key)
+        }
+        if need_stopped > 0 {
+          take_stopped_of.set(key, take)
+          push_group_bucket(stopped_buckets, take, key)
+        }
       }
       rem -= take
     }
@@ -623,9 +630,9 @@ fn group_reads_of(
   (active_buckets, take_active_of, stopped_buckets, take_stopped_of)
 }
 
-/// Read candidate window rows for a project-grouped paged list: batched `query_chat_window_groups_active` for priority
-/// buckets, conditional `query_chat_window_groups` only when `need_stopped > 0`; the chat open is read apart
-/// (`ListReads::open_cand`).
+/// Read candidate window rows for a project-grouped paged list: whole-group fast path via `query_chat_window_groups`,
+/// partial truncation via batched `query_chat_window_groups_active` for priority buckets and conditional
+/// `query_chat_window_groups` only when `need_stopped > 0`; the chat open is read apart (`ListReads::open_cand`).
 fn read_grouped_window_rows(
   db : sql::Sql,
   wq : store::ChatWindowQuery,
@@ -915,9 +922,14 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
       out.push(make_group(key, kind, label, project, bucket, totals, shown~))
       continue
     }
-    let mut cap = paging.rows_of(key)
-    if active > cap { cap = active }
-    if count < cap { cap = count }
+    let cap = if paging.expand_all {
+      count
+    } else {
+      let mut c = paging.rows_of(key)
+      if active > c { c = active }
+      if count < c { c = count }
+      c
+    }
     if stopped {
       more += cap
       continue

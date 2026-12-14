@@ -92,7 +92,7 @@ const matching = (raw: boolean) => {
 // Each side starts at the overlay key. The same row can appear on both sides.
 const point = (kind: "thread" | "session") => {
   const key = "substr(k.value, instr(k.value, char(1)) + 1)";
-  return `SELECT CAST(c.rowid AS TEXT), c.station, c.project, ${values("c").slice(1, 6).join(", ")}, c.last_active, ${values("c")[7]}
+  return `SELECT CAST(c.rowid AS TEXT), c.station, c.project, ${values("c").slice(1, 6).join(", ")}, c.last_active, (CASE WHEN c.state IS NOT NULL OR coalesce(c.asks, 0) = 1 OR c.pinned_at IS NOT NULL OR (c.mine = 1 AND c.unread = 1) THEN 1 ELSE 0 END)
   FROM json_each(?${kind === "thread" ? 8 : 9}) AS k CROSS JOIN chat AS c INDEXED BY chat_${kind}
   WHERE c.station = substr(k.value, 1, instr(k.value, char(1)) - 1)
     AND c.${kind} = ${kind === "thread" ? `CAST(${key} AS INTEGER)` : key}
@@ -126,12 +126,13 @@ export function listCounts(pion: boolean, groups: boolean, withLatest: boolean):
     if (pion) return `SELECT b.station, sum(b.n), sum(b.run) ${source} GROUP BY b.station`;
     return `SELECT b.station, sum(b.n), sum(b.run) > 0, sum(b.run) ${source} GROUP BY b.station`;
   }
+  const activeExpr = "sum(CASE WHEN b.mine = 1 AND b.unread = 1 THEN b.n ELSE b.active END)";
   const grouped = `${source} GROUP BY b.station, b.project, b.project_null`;
-  if (!withLatest) return `SELECT b.station, ${project}, sum(b.n), sum(b.${run}), sum(b.asks), sum(b.done), sum(b.alert), sum(b.active) ${grouped}`;
+  if (!withLatest) return `SELECT b.station, ${project}, sum(b.n), sum(b.${run}), sum(b.asks), sum(b.done), sum(b.alert), ${activeExpr} ${grouped}`;
   const cols = `b.station, ${project}, b.n, b.run, b.asks, b.done, ${latest(visible("l"))}, b.alert, b.active`;
   const projects = `FROM (
     SELECT b.station, b.project, b.project_null, sum(b.n) AS n, sum(b.${run}) AS run,
-      sum(b.asks) AS asks, sum(b.done) AS done, sum(b.alert) AS alert, sum(b.active) AS active ${grouped}
+      sum(b.asks) AS asks, sum(b.done) AS done, sum(b.alert) AS alert, ${activeExpr} AS active ${grouped}
   ) AS b`;
   if (pion) return `SELECT json_group_array(json_array(${cols})) ${projects}`;
   return `SELECT ${cols} ${projects}`;
