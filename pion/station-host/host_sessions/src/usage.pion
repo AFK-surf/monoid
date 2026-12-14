@@ -57,6 +57,8 @@ fn keep_usage_at(db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key :
   let pid = base_codec::json_str(id)
   // (what the transaction kept: whether its copies go by it otherwise now)
   let moved : Array[Bool] = []
+  // (the quota hour written: told to `PACE_READ_CACHE` once the transaction committed)
+  let wrote : Array[(Int64,String)] = []
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let mut stored : Option[base_codec::Json] = None
     let previous = match t.first("SELECT quota_json FROM profile_status WHERE profile=?",[pid])? {
@@ -78,10 +80,13 @@ fn keep_usage_at(db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key :
     let _ = t.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?,?,?) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[pid,base_codec::json_str(q.to_json()),ts])?
     let wins : Array[base_codec::Json] = []
     for window in q.windows { wins.push(window.to_json_value()) }
-    let _ = t.run("INSERT INTO profile_quota_hours(profile,hour,windows_json,at) VALUES(?,?,?,?) ON CONFLICT(profile,hour) DO UPDATE SET windows_json=excluded.windows_json,at=excluded.at",[pid,hh,base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(wins))),ts])?
+    let wins_json = base_codec::json_stringify(base_codec::json_arr(wins))
+    let _ = t.run("INSERT INTO profile_quota_hours(profile,hour,windows_json,at) VALUES(?,?,?,?) ON CONFLICT(profile,hour) DO UPDATE SET windows_json=excluded.windows_json,at=excluded.at",[pid,hh,base_codec::json_str(wins_json),ts])?
     let _ = t.run("DELETE FROM profile_quota_hours WHERE profile=? AND hour<?-192",[pid,hh])?
+    wrote.push((at/3600000L,wins_json))
     Ok(())
   })?
+  for q in wrote { pace_read_note_quota_upsert(owner.data,id,q.0,at,q.1) }
   if moved.length() == 0 { return Ok(None) }
   tokens.told_now(owner,id,generation)
   Ok(Some((id,moved[0])))
