@@ -480,3 +480,80 @@ test "a sub-chat at work's clock: how long its turn has run, nothing where that 
   let w = subchat_clock_words(Some(now - 130.0 * m), now)
   if w != sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130.0 * m))]) { panic("ran: " + w) }
 }
+
+///|
+test "scroll popover and side panel: 展开其余 stays at top without jumping or leaving stale bottom room" {
+  let items : Array[sfbase::OpenedChat] = []
+  for i in 1..<21 {
+    items.push(subchat_of("d" + i.to_string(), lead="done"))
+  }
+  for mode in ["popover", "panel"] {
+    let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal(items)
+    let t = ui::Tester::new(fn(_c) { }, w=400.0, h=600.0, platform=0, loc="src/sfpages/subchats_node_wbtest_test.pion:495:13-495:85@stillfail")
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      root.box(fn(h) {
+        h.width(.Is(Some(360.0)), loc="src/sfpages/subchats_node_wbtest_test.pion@stillfail") |> ignore
+        if mode == "panel" {
+          h.height(.Is(Some(500.0)), loc="src/sfpages/subchats_node_wbtest_test.pion@stillfail") |> ignore
+          subchats_list_node(h, fn() { opened.get() }, fills=true)
+        } else {
+          subchats_list_node(h, fn() { opened.get() }, scroll_most=fn() { 420.0 })
+        }
+      }, loc="src/sfpages/subchats_node_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let first_before = collections::opt_unwrap(t.query(.Button, label="子会话 d1")).rect
+    let more_label = subchats_more_words(17, false)
+    let less_label = subchats_more_words(17, true)
+    t.click(.Button, label=more_label)
+    t.run_for(ui::move_most_ms)
+    // Top row must stay in place right after expanding instead of jumping to the bottom.
+    let first_after = collections::opt_unwrap(t.query(.Button, label="子会话 d1")).rect
+    if !((first_after.1 - first_before.1).abs() < 2.0) {
+      panic("assertion failed: \{mode}: d1 moved after 展开其余: before=\{dmath::format_double_shortest(first_before.1)} after=\{dmath::format_double_shortest(first_after.1)}")
+    }
+    if !(t.find("子会话 d4") is Some(_)) {
+      panic("assertion failed: \{mode}: d4 must appear immediately below the latest 3")
+    }
+    // Scroll down to the bottom, back up, and down again: 收起其余 must sit near the bottom edge with no stale blank gap.
+    for _ in 0..<12 {
+      t.wheel(180.0, 220.0, 180.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let less_bot1 = collections::opt_unwrap(t.query(.Button, label=less_label)).rect
+    let vp_bottom = if mode == "panel" { 500.0 } else { first_before.1 + 420.0 }
+    let gap1 = vp_bottom - (less_bot1.1 + less_bot1.3)
+    if !(gap1 <= 64.0) {
+      panic("assertion failed: \{mode}: unexpected empty gap under 收起其余 after scrolling to bottom: gap=\{dmath::format_double_shortest(gap1)}")
+    }
+    for _ in 0..<12 {
+      t.wheel(180.0, 220.0, -180.0)
+      t.run_for(ui::move_most_ms)
+    }
+    for _ in 0..<12 {
+      t.wheel(180.0, 220.0, 180.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let less_bot2 = collections::opt_unwrap(t.query(.Button, label=less_label)).rect
+    let gap2 = vp_bottom - (less_bot2.1 + less_bot2.3)
+    if !(gap2 <= 64.0) {
+      panic("assertion failed: \{mode}: stale gap after scrolling up and back down: gap=\{dmath::format_double_shortest(gap2)}")
+    }
+    // Fold back: latest 3 and 展开其余 return to top without un-tucking search.
+    t.click(.Button, label=less_label)
+    t.run_for(ui::move_most_ms)
+    let first_folded = collections::opt_unwrap(t.query(.Button, label="子会话 d1")).rect
+    if !((first_folded.1 - first_before.1).abs() < 2.0) {
+      panic("assertion failed: \{mode}: d1 shifted after 收起其余: before=\{dmath::format_double_shortest(first_before.1)} folded=\{dmath::format_double_shortest(first_folded.1)}")
+    }
+    if !(t.query(.Button, label=more_label) is Some(_)) {
+      panic("assertion failed: \{mode}: expected 展开其余 after folding back")
+    }
+    if !(list_faults(t) == []) {
+      panic("assertion failed: \{mode}: unexpected list faults after fold cycle")
+    }
+  }
+}
