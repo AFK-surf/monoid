@@ -956,6 +956,7 @@ const OP_VECTORS = [
   ["workspace.removeMember", { account: "acc-1", workspace: "ws-1", member: "u-1" }],
   ["workspace.enroll", { account: "acc-1", workspace: "ws-1", name: "Mac" }],
   ["workspace.createProvisionKey", { account: "acc-1", workspace: "ws-1", name: "CI", days: 30 }],
+  ["workspace.revokeProvisionKey", { account: "acc-1", workspace: "ws-1", key: "pk_1" }],
   ["workspace.renameStation", { account: "acc-1", workspace: "ws-1", station: "st-1", name: "Tokyo" }],
   ["workspace.removeStation", { account: "acc-1", workspace: "ws-1", station: "st-1" }],
   ["workspace.feedbackReply", { account: "acc-1", workspace: "ws-1", id: "FB-12", text: "Thanks!" }],

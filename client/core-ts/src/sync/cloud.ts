@@ -1639,8 +1639,13 @@ export class CloudSync {
         ? view.role
         : (isObject(was) && typeof was.role === "string" ? was.role : this.#roleIn(id));
       const isManager = role === "owner" || role === "admin";
-      const prevSm = isManager ? core.data.workspaceMemberships(id) : undefined;
-      nextView = prevSm !== undefined ? { ...rest, station_memberships: prevSm } : rest;
+      if (!isManager) {
+        const { provision_keys: _pk, l4es: _l4, ...memberView } = rest;
+        nextView = memberView;
+      } else {
+        const prevSm = core.data.workspaceMemberships(id);
+        nextView = prevSm !== undefined ? { ...rest, station_memberships: prevSm } : rest;
+      }
     }
     this.errors.delete(id);
     this.forgetGoneStations(id, nextView);

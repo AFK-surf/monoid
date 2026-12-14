@@ -1643,6 +1643,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-add-people" => up("add-people", "", 0)
     // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
     "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
+    "settings-provision-keys" => fixture_open.desk = "provision-keys"
     "settings-serverless-new" => fixture_open.desk = "serverless-new"
     "settings-serverless-remove-only" => fixture_open.desk = "serverless-remove-only"
     "settings-workspace-mark" => up("workspace-mark", "", 0)
@@ -1800,7 +1801,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -3694,6 +3695,35 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
               } else if mode != "settings-workspace-l4es-bound" {
                 let _ = next.set("managed", codec::Json::Array([joined]))
               }
+              Some(codec::Json::Object(next))
+            }
+            _ => Some(view)
+          }
+        } else if mode == "settings-provision-keys" || mode == "settings-workspace-provision-keys" {
+          match view {
+            codec::Json::Object(fields) => {
+              let next = fields.copy()
+              let k1 = obj([
+                ("id", str("pk_01DEMOKEY00000000000000001")),
+                ("workspace", str("ws1")),
+                ("name", str("Production fleet")),
+                ("prefix", str("sfpk_demo1234")),
+                ("created_by", str("u-lin")),
+                ("created_by_email", str("lin@example.com")),
+                ("created_at", codec::Json::Number(1796544000.0, None)),
+                ("expires_at", codec::Json::Number(1799136000.0, None)),
+                ("last_used_at", codec::Json::Number(1796630400.0, None)),
+              ])
+              let k2 = obj([
+                ("id", str("pk_01DEMOKEY00000000000000002")),
+                ("workspace", str("ws1")),
+                ("name", str("Staging runners")),
+                ("prefix", str("sfpk_demo5678")),
+                ("created_by", str("u-chen")),
+                ("created_by_email", str("chen@example.com")),
+                ("created_at", codec::Json::Number(1796600000.0, None)),
+              ])
+              let _ = next.set("provision_keys", codec::Json::Array([k1, k2]))
               Some(codec::Json::Object(next))
             }
             _ => Some(view)

@@ -207,7 +207,15 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           if name == "" { sf::t("web-pages.settings.l4es.unbound") } else { name }
         })
       }) |> ignore
-    })
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.provisionKeys.title") }, fn() {
+          ws_provision_keys_panel(core, signals::untracked(here), .Node(row))
+        }, value=fn() {
+          let n = settings::items(view(), "provision_keys").length()
+          if n == 0 { sf::t("web-pages.settings.provisionKeys.none") } else { sf::t("android-settings.count", args=[("n", n.to_string())]) }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
     "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
     // leaving or deleting it, in red at the foot, asked first

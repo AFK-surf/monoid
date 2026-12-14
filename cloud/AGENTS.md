@@ -5,8 +5,7 @@
   roles, invitations, the list of a workspace's stations, each whole or one that only runs tasks (a rig, listed with
   the member whose it is; who may use it is that member's signature, checked by the machine, never the cloud's to say;
   listing it as the other kind changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
-  provisioning keys a workspace's managers give a console to enroll whole stations with (`src/directory/stations.ts`:
-  each works only while its maker manages the workspace and is not blocked, and opens `/v1/provision/*` alone),
+  provisioning keys (`src/directory/stations.ts`: workspace-scoped until revoked, expired, or workspace deleted; `/v1/provision/*` only, enrolls as `pk:<id>`),
   still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config, a relay putting itself on it only with a token the operator
   made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. An enrolled IPv4 relay whose row
   has an operator-configured `move_to` allowlist may move its own URL to an allowed target IPv4 (or IPv4:port) via

@@ -9901,6 +9901,27 @@ let words_keys : String =
 "web-pages.settings.profiles.lead\u{1e}" +
 "web-pages.settings.profiles.offlineAdd\u{1e}" +
 "web-pages.settings.profiles.usedBy\u{1e}" +
+"web-pages.settings.provisionKeys.copy\u{1e}" +
+"web-pages.settings.provisionKeys.create\u{1e}" +
+"web-pages.settings.provisionKeys.created\u{1e}" +
+"web-pages.settings.provisionKeys.createdAt\u{1e}" +
+"web-pages.settings.provisionKeys.creator\u{1e}" +
+"web-pages.settings.provisionKeys.empty\u{1e}" +
+"web-pages.settings.provisionKeys.expiresAt\u{1e}" +
+"web-pages.settings.provisionKeys.lastUsedAt\u{1e}" +
+"web-pages.settings.provisionKeys.lockNotice\u{1e}" +
+"web-pages.settings.provisionKeys.name\u{1e}" +
+"web-pages.settings.provisionKeys.namePlaceholder\u{1e}" +
+"web-pages.settings.provisionKeys.neverUsed\u{1e}" +
+"web-pages.settings.provisionKeys.newName\u{1e}" +
+"web-pages.settings.provisionKeys.none\u{1e}" +
+"web-pages.settings.provisionKeys.onceNotice\u{1e}" +
+"web-pages.settings.provisionKeys.prefix\u{1e}" +
+"web-pages.settings.provisionKeys.revoke\u{1e}" +
+"web-pages.settings.provisionKeys.revokeConfirm\u{1e}" +
+"web-pages.settings.provisionKeys.revoked\u{1e}" +
+"web-pages.settings.provisionKeys.secret\u{1e}" +
+"web-pages.settings.provisionKeys.title\u{1e}" +
 "web-pages.settings.search\u{1e}" +
 "web-pages.settings.search.perStation\u{1e}" +
 "web-pages.settings.serverless.add\u{1e}" +
@@ -15170,6 +15191,27 @@ let en_packed : String =
 "A profile is the account agents use to run models: a subscription, or a key for a model service. Each profile runs on its station, and {name} sets up which runtimes it can use.\u{1e}" +
 "Offline. Add it once it's online\u{1e}" +
 "Used by {n}\u{1f}Used by 1\u{1e}" +
+"Copy key\u{1e}" +
+"Create\u{1e}" +
+"Provisioning key created\u{1e}" +
+"Created\u{1e}" +
+"Created by\u{1e}" +
+"No active provisioning keys yet. Create one so a console can enroll stations for this workspace.\u{1e}" +
+"Expires\u{1e}" +
+"Last used\u{1e}" +
+"Locked workspace: pass lock {lock} when enrolling.\u{1e}" +
+"Name\u{1e}" +
+"e.g. Production fleet\u{1e}" +
+"Never\u{1e}" +
+"New key name\u{1e}" +
+"None\u{1e}" +
+"Copy this key now. It won't be shown again.\u{1e}" +
+"Prefix\u{1e}" +
+"Revoke\u{1e}" +
+"This key stops enrolling new stations immediately. Existing stations stay connected.\u{1e}" +
+"Provisioning key revoked\u{1e}" +
+"Key\u{1e}" +
+"Provisioning keys\u{1e}" +
 "Search settings\u{1e}" +
 "{name} (set on each station's page)\u{1e}" +
 "New serverless station\u{1e}" +
@@ -20427,6 +20469,27 @@ let ja_packed : String =
 "Profile は agent がモデルを実行するために使うアカウント（サブスクリプションまたはモデルサービスのキー）です。各 Profile は所属する station 上で動作し、利用できるランタイムは {name} が自動的に設定します。\u{1e}" +
 "オフラインです。オンラインになってから追加してください\u{1e}" +
 "{n} 件の接続で使用中\u{1e}" +
+"キーをコピー\u{1e}" +
+"作成\u{1e}" +
+"プロビジョニングキーを作成しました\u{1e}" +
+"作成日時\u{1e}" +
+"作成者\u{1e}" +
+"有効なプロビジョニングキーはまだありません。作成すると、コンソールからこのワークスペースへ station を自動登録できます。\u{1e}" +
+"有効期限\u{1e}" +
+"最終使用\u{1e}" +
+"セーフモードが有効です。登録時にロック識別子 {lock} を指定してください。\u{1e}" +
+"名前\u{1e}" +
+"例：本番フリート\u{1e}" +
+"未使用\u{1e}" +
+"新しいキーの名前\u{1e}" +
+"なし\u{1e}" +
+"このキーは今だけ表示されます。閉じた後は再表示できません。\u{1e}" +
+"プレフィックス\u{1e}" +
+"失効\u{1e}" +
+"このキーは直ちに無効になり、新しい station を登録できなくなります。既存の station はそのまま維持されます。\u{1e}" +
+"プロビジョニングキーを失効しました\u{1e}" +
+"キー\u{1e}" +
+"プロビジョニングキー\u{1e}" +
 "設定を検索\u{1e}" +
 "{name}（各 Station のページで設定）\u{1e}" +
 "サーバーレス Station を作成\u{1e}" +
@@ -25684,6 +25747,27 @@ let ko_packed : String =
 "Profile은 agent가 모델을 실행할 때 사용하는 계정으로, 구독이거나 모델 서비스의 키입니다. 각 Profile은 해당 station에서 실행되며 사용할 수 있는 런타임은 {name}에서 자동으로 설정합니다.\u{1e}" +
 "오프라인 상태입니다. 온라인이 되면 추가하세요\u{1e}" +
 "연결 {n}개에서 사용 중\u{1e}" +
+"키 복사\u{1e}" +
+"생성\u{1e}" +
+"프로비저닝 키를 생성했습니다\u{1e}" +
+"생성 시각\u{1e}" +
+"생성자\u{1e}" +
+"활성 프로비저닝 키가 아직 없습니다. 키를 생성하면 콘솔에서 이 워크스페이스에 station을 자동 등록할 수 있습니다.\u{1e}" +
+"만료 시각\u{1e}" +
+"최근 사용\u{1e}" +
+"안전 모드가 켜져 있습니다. 등록 시 잠금 식별자 {lock}를 함께 전달하세요.\u{1e}" +
+"이름\u{1e}" +
+"예: 프로덕션 클러스터\u{1e}" +
+"사용 기록 없음\u{1e}" +
+"새 키 이름\u{1e}" +
+"없음\u{1e}" +
+"지금 이 키를 복사하세요. 창을 닫으면 다시 표시되지 않습니다.\u{1e}" +
+"접두사\u{1e}" +
+"철회\u{1e}" +
+"철회 즉시 이 키로는 새 station을 등록할 수 없습니다. 이미 등록된 station은 유지됩니다.\u{1e}" +
+"프로비저닝 키를 철회했습니다\u{1e}" +
+"키\u{1e}" +
+"프로비저닝 키\u{1e}" +
 "설정 검색\u{1e}" +
 "{name} (각 Station 페이지에서 설정)\u{1e}" +
 "새 서버리스 Station\u{1e}" +
@@ -30941,6 +31025,27 @@ let zh_packed : String =
 "Profile 是 agent 用来运行模型的账号：一份订阅，或一个模型服务的 key。每个 Profile 在其所在的 station 上运行，可使用哪些运行时由 {name} 自动配置。\u{1e}" +
 "离线，上线后再添加\u{1e}" +
 "{n} 个连接正在使用\u{1e}" +
+"复制密钥\u{1e}" +
+"创建\u{1e}" +
+"配置密钥已创建\u{1e}" +
+"创建时间\u{1e}" +
+"创建人\u{1e}" +
+"暂无有效的配置密钥。创建后可供控制台为当前工作区自动入组 station。\u{1e}" +
+"过期时间\u{1e}" +
+"最近使用\u{1e}" +
+"当前工作区已开启安全模式，入组时请携带锁标识：{lock}\u{1e}" +
+"名称\u{1e}" +
+"例如：生产集群\u{1e}" +
+"尚未使用\u{1e}" +
+"新建密钥名称\u{1e}" +
+"无\u{1e}" +
+"请立即复制此密钥，关闭后将不再显示明文。\u{1e}" +
+"前缀\u{1e}" +
+"吊销\u{1e}" +
+"吊销后该密钥将立即失效，无法再用于入组新 station，已入组的 station 不受影响。\u{1e}" +
+"配置密钥已吊销\u{1e}" +
+"密钥\u{1e}" +
+"配置密钥\u{1e}" +
 "搜索设置\u{1e}" +
 "{name}（在各台 Station 的页面里设置）\u{1e}" +
 "新建无服务器 Station\u{1e}" +
@@ -36198,6 +36303,27 @@ let zh_tw_packed : String =
 "Profile 是 agent 用來執行模型的帳號：一份訂閱，或一個模型服務的 key。每個 Profile 在其所在的 station 上執行，可使用哪些執行環境由 {name} 自動設定。\u{1e}" +
 "離線，上線後再新增\u{1e}" +
 "{n} 個連線正在使用\u{1e}" +
+"複製金鑰\u{1e}" +
+"建立\u{1e}" +
+"配置金鑰已建立\u{1e}" +
+"建立時間\u{1e}" +
+"建立者\u{1e}" +
+"尚無有效的配置金鑰。建立後可供主控台為目前工作區自動入組 station。\u{1e}" +
+"到期時間\u{1e}" +
+"最近使用\u{1e}" +
+"目前工作區已開啟安全模式，入組時請攜帶鎖定識別：{lock}\u{1e}" +
+"名稱\u{1e}" +
+"例如：正式環境叢集\u{1e}" +
+"尚未使用\u{1e}" +
+"新增金鑰名稱\u{1e}" +
+"無\u{1e}" +
+"請立即複製此金鑰，關閉後將不再顯示明文。\u{1e}" +
+"前綴\u{1e}" +
+"撤銷\u{1e}" +
+"撤銷後此金鑰將立即失效，無法再用於入組新 station，已入組的 station 不受影響。\u{1e}" +
+"配置金鑰已撤銷\u{1e}" +
+"金鑰\u{1e}" +
+"配置金鑰\u{1e}" +
 "搜尋設定\u{1e}" +
 "{name}（在各台 Station 的頁面裡設定）\u{1e}" +
 "新建無伺服器 Station\u{1e}" +

@@ -931,6 +931,8 @@ function cloudOp(name: string, params: unknown): Request | null {
     // in a locked workspace with the lock's head as this device holds it, as an enrollment's (core/execute.ts).
     case "workspace.createProvisionKey":
       return op("POST", () => `${ws()}/provision-keys`, p.pick(["name", "days"]));
+    case "workspace.revokeProvisionKey":
+      return op("DELETE", () => `${ws()}/provision-keys/${p.at("key")}`, null);
     case "workspace.renameStation":
       return op("PATCH", () => `${ws()}/stations/${p.at("station")}`, p.pick(["name", "emoji", "icon"]));
     case "workspace.removeStation":

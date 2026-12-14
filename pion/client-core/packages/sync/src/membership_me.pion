@@ -170,6 +170,7 @@ pub fn merge_me_summary_into_workspace_row(
   let me_name = j_str(me_ws_item, "name")
   let me_role = j_str(me_ws_item, "role")
   let is_demoted_member = me_role == "member"
+  let is_non_manager = me_role != "" && me_role != "owner" && me_role != "admin"
   let me_emoji = base_codec::json_get(me_ws_item, "emoji")
   let me_icon = base_codec::json_get(me_ws_item, "icon")
   let me_relays = base_codec::json_get(me_ws_item, "relays")
@@ -190,6 +191,8 @@ pub fn merge_me_summary_into_workspace_row(
       out.push((k, base_codec::json_arr([])))
     } else if is_demoted_member && k == "lock_requests" {
       out.push((k, base_codec::json_int(0)))
+    } else if is_non_manager && (k == "provision_keys" || k == "l4es") {
+      ()
     } else if k == "emoji" {
       match me_emoji {
         Some(base_codec::Json::Str(e)) => out.push((k, base_codec::json_str(e)))
