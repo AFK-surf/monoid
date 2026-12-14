@@ -214,7 +214,7 @@ pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, 
   let key = heard_pref_key(address)
   let raw = base_codec::json_stringify(base_codec::json_str(id))
   // (one held for the commit is older than this one: never written over it)
-  heard_pending_forget(b.db, workspace, key)
+  let _ = heard_pending_forget(b.db, workspace, key)
   match b.run(sql_pref_put(), params=[base_codec::json_str(workspace), base_codec::json_str(key), base_codec::json_str(raw)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
@@ -277,11 +277,17 @@ pub fn heard_pending_get(db : sql::Sql, workspace : String, key : String) -> Opt
   }
 }
 
-/// Let go of what is held of `workspace`'s `key`: it is written or deleted otherwise.
-pub fn heard_pending_forget(db : sql::Sql, workspace : String, key : String) -> Unit {
+/// Let go of what is held of `workspace`'s `key`: it is written or deleted otherwise. Whether one was held (and so
+/// what the table keeps of it is not what was last said of it).
+pub fn heard_pending_forget(db : sql::Sql, workspace : String, key : String) -> Bool {
   match heard_pending_map(db) {
-    Some(map) => map.remove(heard_pending_key(workspace, key))
-    None => ()
+    Some(map) => {
+      let k = heard_pending_key(workspace, key)
+      if map.get(k).is_none() { return false }
+      map.remove(k)
+      true
+    }
+    None => false
   }
 }
 
