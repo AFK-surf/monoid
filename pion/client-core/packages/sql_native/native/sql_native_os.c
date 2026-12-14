@@ -59,25 +59,64 @@ static int is_sep(char c) {
 #endif
 }
 
-// `path` and every directory above it made where they are not (`std::fs::create_dir_all`): 0, or the error number.
+#ifdef _WIN32
+// After the segments of `p` from `at` on (each ended by a separator, or the end): where the next begins.
+static size_t past_segments(const char *p, size_t n, size_t at, int segments) {
+    while (segments-- > 0) {
+        while (at < n && !is_sep(p[at])) {
+            at++;
+        }
+        if (at < n) {
+            at++;
+        }
+    }
+    return at;
+}
+#endif
+
+// How much of `path` is its root, never a directory to make: on Windows a drive (`C:`), a UNC share
+// (`\\server\share\`), or either behind the long-path prefix (`\\?\C:\`, `\\?\UNC\server\share\`); elsewhere none.
+static size_t root_of(const char *p, size_t n) {
+#ifdef _WIN32
+    size_t at = 0;
+    if (n >= 4 && is_sep(p[0]) && is_sep(p[1]) && (p[2] == '?' || p[2] == '.') && is_sep(p[3])) {
+        at = 4;
+        if (n - at >= 4 && (p[at] == 'U' || p[at] == 'u') && (p[at + 1] == 'N' || p[at + 1] == 'n') &&
+            (p[at + 2] == 'C' || p[at + 2] == 'c') && is_sep(p[at + 3])) {
+            return past_segments(p, n, at + 4, 2);
+        }
+    } else if (n >= 2 && is_sep(p[0]) && is_sep(p[1])) {
+        return past_segments(p, n, 2, 2);
+    }
+    if (n - at >= 2 && p[at + 1] == ':') {
+        return at + 2;
+    }
+    return at;
+#else
+    (void)p;
+    (void)n;
+    return 0;
+#endif
+}
+
+// `path` and every directory above it made where they are not (`std::fs::create_dir_all`), its root (`root_of`) never
+// asked for: 0, or the error number.
 int32_t sqn_mkdir_p(const char *path) {
     if (path == NULL || path[0] == '\0') {
         return EINVAL;
     }
     size_t n = strlen(path);
+    size_t root = root_of(path, n);
+    if (root >= n) {
+        return 0;
+    }
     char *buf = (char *)malloc(n + 1);
     if (buf == NULL) {
         return ENOMEM;
     }
     memcpy(buf, path, n + 1);
-    for (size_t i = 1; i < n; i++) {
+    for (size_t i = root + 1; i < n; i++) {
         if (is_sep(buf[i]) && !is_sep(buf[i - 1])) {
-#ifdef _WIN32
-            // ("C:" alone is a drive, not a directory to make)
-            if (i == 2 && buf[1] == ':') {
-                continue;
-            }
-#endif
             buf[i] = '\0';
             int rc = make_one(buf);
             buf[i] = path[i];
