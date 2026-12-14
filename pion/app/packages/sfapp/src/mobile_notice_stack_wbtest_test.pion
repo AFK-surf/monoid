@@ -1230,3 +1230,78 @@ fn mns_held_picture_lifted(t : ui::Tester, platform : Int, name : String, drawer
     panic("platform \{platform}: \{name}: lifted picture (\{p[1]}..\{p[1] + p[3]}) not between the drawer's top \{drawer_top} and the menu's \{menu_top}")
   }
 }
+
+///|
+/// The button labelled `label` whole in the last frame below `y` (in a drawer or sheet over the page): its rect.
+fn mns_button_below(t : ui::Tester, label : String, y : Double) -> Option[(Double, Double, Double, Double)] {
+  match collections::arr_iter(t.all(.Button, label=label)).find_first(fn(b) { b.rect.1 > y }) {
+    Some(b) => Some(b.rect)
+    Option::None => Option::None
+  }
+}
+
+///|
+test "mobile: a notice drawer's and a side chat sheet's composer have the chat's station and its agent's model over them, as its page has; each pressed opens its own card's sheet over the drawer, the drawer in place" {
+  for platform in [1, 2] {
+    new_run()
+    // (the chat's agent on a model of its own, its name apart from the agent's)
+    let base = sffixture::fixture("home")
+    let neon = wide_bar_neon_over()
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { neon(name, base.topic(name, params).get().snapshot()) } }
+    let t = mns_tester(src, platform)
+    let depth = sfbase::app.nav.depth()
+    mns_tap_notice(t, "mns-bar", "带站点的通知", "/o/ws1/st1/s-c1\n4")
+    if !(notice_drawer_open.v is Some(_)) { panic("platform \{platform}: no notice drawer") }
+    let drawer = mns_drawer_ground(t, 390.0)
+    let send = match mns_button_below(t, sf::t("web-main.composer.send"), drawer.1) {
+      Some(r) => r
+      Option::None => panic("platform \{platform}: no composer in the drawer")
+    }
+    let station_label = "Willow"
+    let agent_label = "Gemini 4 Neon · high"
+    for label in [station_label, agent_label] {
+      let b = match mns_button_below(t, label, drawer.1) {
+        Some(r) => r
+        Option::None => panic("platform \{platform}: no \{label} over the drawer's composer")
+      }
+      // (over the composer, whole in the window)
+      if !(b.1 + b.3 <= send.1 && b.1 + b.3 > send.1 - 60.0 && b.0 >= 0.0 && b.0 + b.2 <= 390.0) { panic("platform \{platform}: \{label} at \{b.0},\{b.1} not over the composer at \{send.1}") }
+    }
+    // (the model's own words in it, not the agent's name)
+    if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "Gemini 4 Neon" && w.2 > send.1 - 60.0 && w.2 < send.1 }) { panic("platform \{platform}: the agent's model not over the composer") }
+    let faults = t.corner_faults()
+    if !faults.is_empty() { panic("platform \{platform}: corner faults \{faults.join(" | ")}") }
+    // (each pressed: its own card's sheet over the drawer (the agent's its account and history, the station's its
+    // files and the machine's details), the drawer where it was, the page stack as it was)
+    let shows = fn(words : Array[String], below : Double) {
+      collections::arr_iter(words).all(fn(word) { collections::arr_iter(t.words()).any(fn(w) { w.0 == word && w.2 > below }) })
+    }
+    for item in [(agent_label, ["账号", "历史"], ["机器详情"]), (station_label, ["机器详情", "文件"], ["账号"])] {
+      let (label, own, other) = item
+      let b = collections::opt_unwrap(mns_button_below(t, label, drawer.1))
+      let before = sf::last_presented()
+      t.tap(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      if !(sf::last_presented() > before && sf::presented_open_of(sf::last_presented())) { panic("platform \{platform}: \{label} opened nothing over the drawer") }
+      if !shows(own, 300.0) { panic("platform \{platform}: \{label} opened no card of its own (\{own.join(", ")})") }
+      if collections::arr_iter(other).any(fn(word) { shows([word], 300.0) }) { panic("platform \{platform}: \{label} opened the other's card") }
+      let over = mns_drawer_ground(t, 390.0)
+      if (over.1 - drawer.1).abs() > 0.5 || over.1 + over.3 < 844.0 { panic("platform \{platform}: the drawer moved under \{label}'s sheet: \{drawer.1} -> \{over.1}") }
+      if sfbase::app.nav.depth() != depth { panic("platform \{platform}: \{label} pushed a page") }
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if !(notice_drawer_open.v is Some(_)) { panic("platform \{platform}: back closed the drawer with \{label}'s sheet") }
+    }
+    // (a side chat's sheet: the same over its composer)
+    t.back()
+    t.run_for(ui::move_most_ms)
+    let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    open_side_sheet(src, chat, sfpages::side_tab_of(chat))
+    t.run_for(ui::move_most_ms)
+    for label in [station_label, agent_label] {
+      if mns_button_below(t, label, 100.0) is Option::None { panic("platform \{platform}: no \{label} over the side chat sheet's composer") }
+    }
+    let side_faults = t.corner_faults()
+    if !side_faults.is_empty() { panic("platform \{platform}: side sheet corner faults \{side_faults.join(" | ")}") }
+  }
+}

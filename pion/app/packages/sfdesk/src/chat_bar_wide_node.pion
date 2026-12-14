@@ -715,7 +715,8 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 /// - Right segment(s) (Agent): pointer hover opens the pure Agent card (`sfpages::agent_card_node`); click / tap and
 ///   touch hold open it held, as the Station's is. Its execution history opens beside the chat from the card's own row
 ///   (`side_tab_open`), which closes the card first.
-fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
+  let side_pane = side_pane.unwrap_or(false)
   let n = group.agents.length()
   guard n > 0 else { return }
   let t = parent
@@ -801,11 +802,11 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
         let marked = marked_of(a.key)
         g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::hover_ground_node(g, extra=marked)
-        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history=open_history) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said, marked=Some(marked))
       } else {
         sf::hover_ground_node(g)
-        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history=open_history) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said)
       }
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -1067,7 +1068,8 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
 /// - Left: frequent controls (segmented Station | Agent capsule via `wide_station_agents_capsule`, or `wide_station_tag` when no agent)
 /// - Right: live/active controls (Active Jobs, Driven Screen, Led Sub-chats) under a single `show` so ordinary chats
 ///   with none pay at most one idle slot node. Popovers for Jobs and Sub-chats anchor upward (`side=Top`).
-fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
+  let side_pane = side_pane.unwrap_or(false)
   let own_ = own_here()
   let view = fn() { sfbase::chat_view_now(src, r) }
   let station_held = sfbase::chat_station_held(src, r)
@@ -1142,7 +1144,8 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   let gpus = signals::computed(fn(_) { sfbase::parse_chat_gpus(gpus_held.get()) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   let has_gpus = fn() { gpus.get().items.length() > 0 }
   let own = fn() { !sf::native_on() }
-  let has_right = fn() { (own() && (has_services() || driven())) || has_subchats() || has_gpus() }
+  // (in a side chat: its station and agents alone, none of the window's own popovers, nothing of its jobs or GPUs read)
+  let has_right = fn() { !side_pane && ((own() && (has_services() || driven())) || has_subchats() || has_gpus()) }
   o
   .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -1151,7 +1154,9 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   .gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .padding(.Is((2.0, 0.0, 2.0, 6.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
-  o.reacts(at_start=false, has_gpus, fn(on) { if !on { own_.gpus_open.set(false) } }) |> ignore
+  if !side_pane {
+    o.reacts(at_start=false, has_gpus, fn(on) { if !on { own_.gpus_open.set(false) } }) |> ignore
+  }
   // Left group: one segmented 30pt liquid glass capsule per station (Station | Agent(s)) with independent hit zones.
   o.each(at_once=true, fn() {
     let all = agents()
@@ -1198,7 +1203,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             agents().length() > 1 && front == key
           }
         }
-        wide_station_agents_capsule(k, src, r, group, station, via_now, is_offline, is_updating, offline_note, badge_of, marked_of, tips, stint)
+        wide_station_agents_capsule(k, src, r, group, station, via_now, is_offline, is_updating, offline_note, badge_of, marked_of, tips, stint, side_pane=side_pane)
       }
     }
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
