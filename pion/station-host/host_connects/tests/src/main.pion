@@ -410,6 +410,9 @@ pub fn main(w : World) -> Int {
     for i in 3..<args.length() { reqs.push(args[i]) }
     return run_interop_verify(w, args[2], reqs)
   }
+  if args.length() == 5 && args[1] == "--weixin-state" {
+    return run_weixin_state_interop(w, args[2], args[3], args[4])
+  }
   if args.length() >= 2 && args[1] == "--screen-stream" {
     match test_screen_stream_release_parity(w) {
       Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
