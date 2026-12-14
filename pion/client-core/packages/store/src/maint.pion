@@ -5,7 +5,8 @@
 // a budget the shell interrupts it at (`sql`'s `within_step`), a step out of its budget rolled back and the next of its
 // task half the size (no less than its least), twice again after `MAINT_GROW_AFTER` that held. A task of one statement
 // (`whole`) goes only in a quiet (`maint_whole_may`), after `MAINT_TRIES` interruptions at the first short quiet, and
-// one whose readers wait (not `never`) at the third open it is left at, right after the first views (forced). What a
+// one whose readers wait (not `never`) at the third open it is left at, right after the first views (forced); one
+// `never` is not forced while a page is shown, nor while none is where the budget gives way (not `web`). What a
 // task did is the database's own; the register keeps only a whole task's interruptions and opens (`meta`
 // `task <name>`).
 
@@ -59,8 +60,8 @@ pub struct MaintQuiet {
 }
 
 /// What a whole task that is next needs to run now (`wholeMay`): 0 wait for a quiet, 1 in it under a budget, 2 with
-/// no budget.
-pub fn maint_whole_may(spec : MaintSpec, tries : Int, opens : Int, quiet : Option[MaintQuiet], now : Int64) -> Int {
+/// no budget. `web`: the host's budget does not give way (the web's worker; `wholeMay`'s `yields` is `!web`).
+pub fn maint_whole_may(spec : MaintSpec, tries : Int, opens : Int, quiet : Option[MaintQuiet], now : Int64, web : Bool = true) -> Int {
   let q = match quiet {
     None => return 1
     Some(q) => q
@@ -73,8 +74,11 @@ pub fn maint_whole_may(spec : MaintSpec, tries : Int, opens : Int, quiet : Optio
   }
   let idle = now - q.since
   if spec.never {
+    // (never forced while a page is shown; while none is, a host whose budget gives way keeps it, so coming back to the
+    // app still interrupts a long index build or VACUUM, while the web's worker, whose budget is a short timer, runs it
+    // with none)
     if q.hidden && idle >= MAINT_IDLE_HIDDEN_MS {
-      return 2
+      return if web { 2 } else { 1 }
     }
     return if idle >= MAINT_IDLE_MS { 1 } else { 0 }
   }
@@ -416,6 +420,12 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
     return db.exec_index(SLACK_SAID_USER_DDL)
   }
   sql::SqlResult::Ok(())
+}
+
+/// Whether an index an open left to after the first views is a small table's, what a list waits for (`index:<name>`,
+/// forced as `index` is), not a large log's (`log.index:<name>`, never forced: account.ts `maintTasks`).
+pub fn maint_is_small_index(name : String) -> Bool {
+  name == THREAD_UNREAD_NAME || name == THREAD_LISTED_ID_NAME || name == SESSION_LISTED_KEY_NAME
 }
 
 /// The large tables' indexes an open left to after the first views (`ensure_log_numbers_on_open` made only those of
