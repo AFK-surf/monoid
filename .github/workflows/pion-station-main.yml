@@ -540,10 +540,10 @@ jobs:
           echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
           echo "ARCHIVE_RS=$(node scripts/native.ts file archive-rs linux-x64)" >> "$GITHUB_ENV"
       # Two lanes, at most two pionc builds at once on the runner's 4 cores: hub_rig (built, then 4 shards); the
-      # host_upkeep contract (built, then its two Node suites beside the vault, runtime, streams and plugins contracts one
-      # after another). station-host-upkeep runs under the same plan key (host_upkeep) and keeps the host_upkeep unit
-      # tests, the connects, devices and mesh contracts and the host_mesh/host_connects unit tests.
-      - name: Run hub_rig, host_upkeep, vault, runtime, streams and plugins checks
+      # host_upkeep contract (built, then its two Node suites beside the vault, runtime, streams, plugins, devices and
+      # mesh contracts one after another). station-host-upkeep runs under the same plan key (host_upkeep) and keeps the
+      # host_upkeep unit tests, the connects contract and the host_mesh/host_connects unit tests.
+      - name: Run hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -597,7 +597,8 @@ jobs:
               env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
                 bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
             ) & p_heap=$!
-            # The vault, runtime, streams and plugins contracts, one after another, once the contract no longer builds:
+            # The vault, runtime, streams, plugins, devices and mesh contracts, one after another, once the contract no
+            # longer builds:
             # the runner never compiles more than two things at once.
             (
               set -o pipefail
@@ -617,7 +618,9 @@ jobs:
               bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/runtime 2>&1 | sed -u 's/^/[runtime] /' || rc_c=1
               bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/streams 2>&1 | sed -u 's/^/[streams] /' || rc_c=1
               bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' || rc_c=1
-              at "vault, runtime, streams and plugins contracts ended"
+              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' || rc_c=1
+              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_c=1
+              at "vault, runtime, streams, plugins, devices and mesh contracts ended"
               exit "$rc_c"
             ) & p_contracts=$!
             rc_up=0
@@ -630,7 +633,7 @@ jobs:
           ) & p_up=$!
           wait "$p_hr" || rc=1
           wait "$p_up" || rc=1
-          at "hub_rig, host_upkeep, vault, runtime, streams and plugins ended"
+          at "hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh ended"
           exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -1124,7 +1127,7 @@ jobs:
           restore-keys: |
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
-      - name: host_upkeep, host_mesh and host_connects unit tests and connects, devices and mesh contracts on Linux
+      - name: host_upkeep, host_mesh and host_connects unit tests and connects contract on Linux
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -1155,9 +1158,9 @@ jobs:
           export STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           deadline="@$((JOB_END - 15))"
           # Two lanes, at most two pionc builds at once: the host_upkeep unit tests; the host_connects tests built, then
-          # their four runs beside the devices and mesh contracts and the host_mesh/host_connects unit tests one after
-          # the other, on the CAS the host_connects tests and the mesh contract just filled. The host_upkeep contract
-          # and the vault, runtime, streams and plugins contracts run in station-host-sessions (same plan key).
+          # their four runs beside the host_mesh/host_connects unit tests, on the CAS the host_connects tests just
+          # filled. The host_upkeep contract and the vault, runtime, streams, plugins, devices and mesh contracts run in
+          # station-host-sessions (same plan key).
           (
             set -euo pipefail
             hc_bin="$RUNNER_TEMP/host-connects-tests-linux-x64"
@@ -1175,10 +1178,6 @@ jobs:
             ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
             (
               set -o pipefail
-              rc_dm=0
-              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' || rc_dm=1
-              bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_dm=1
-              at "devices and mesh contracts ended"
               rc_u2=0
               bash scripts/with-timeout.sh "$deadline" \
                 pionc test --json --package host_mesh --package host_connects pion/station-host \
@@ -1206,14 +1205,13 @@ jobs:
                       print(f"[unit-mesh-connects] {line}")
           PY
               at "host_mesh and host_connects unit tests ended"
-              [ "$rc_u2" -eq 0 ] || rc_dm=1
-              exit "$rc_dm"
-            ) & p_dm=$!
+              exit "$rc_u2"
+            ) & p_u2=$!
             wait "$p_hc1" || rc_hc=1
             wait "$p_hc2" || rc_hc=1
             wait "$p_hc3" || rc_hc=1
             wait "$p_hc4" || rc_hc=1
-            wait "$p_dm" || rc_hc=1
+            wait "$p_u2" || rc_hc=1
             rm -f "$hc_bin"
             exit "$rc_hc"
           ) & p_hc=$!
@@ -1250,7 +1248,7 @@ jobs:
           rc=0
           wait "$p_hc" || rc=1
           wait "$p_unit" || rc=1
-          at "host_upkeep, host_mesh and host_connects unit tests and connects, devices and mesh contracts ended"
+          at "host_upkeep, host_mesh and host_connects unit tests and connects contract ended"
           exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas

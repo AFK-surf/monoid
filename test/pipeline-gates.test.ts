@@ -728,9 +728,10 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
   }
   // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
-  // host_upkeep contract and the vault, runtime, streams and plugins contracts are station-host-sessions'.
+  // host_upkeep contract and the vault, runtime, streams, plugins, devices and mesh contracts are station-host-sessions'.
   for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc run pion\/station-host\/host_vault\/tests /,
-    /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /]) {
+    /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /,
+    /pionc run pion\/station-host\/host_devices\/tests\/integration /, /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
   }
   // The host_mesh/host_connects unit tests run in station-host-upkeep after the host_connects tests built, on the CAS
@@ -740,8 +741,6 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
   const unitAt = upkeep.search(meshConnectsUnit);
   assert.ok(hcBuilt >= 0 && unitAt > hcBuilt, "host_mesh/host_connects unit tests run after the host_connects tests built");
-  assert.ok(unitAt > upkeep.search(/pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/),
-    "host_mesh/host_connects unit tests run after the mesh contract");
   assert.match(sessions, /archive-rs:linux-x64/);
   assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
   // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
