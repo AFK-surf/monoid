@@ -234,11 +234,13 @@ pub let HISTORY_COUNTED_MOST : Int = 512
 
 /// `history_entries_batch`'s statement: each thread's `thread.last`, how many of its entries are held where it is small
 /// (`cnt`, -1 where `max_n > 512` or `min_n < 0`), and its lowest and highest held, each evaluated once per input id via
-/// a materialized CTE (`entry_n` for `entry`, `sqlite_autoindex_thread_1` for `thread`, zero temp B-tree).
+/// a materialized CTE (`entry_n` for `entry`, `sqlite_autoindex_thread_1` for `thread`, zero temp B-tree); a thread
+/// holding none or one number (`lo = hi`, the key unique) is counted without a third look (`ENTRIES_FILL_BATCH`, byte
+/// for byte).
 pub fn sql_history_entries_batch() -> String {
   let lo = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)"
   let hi = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)"
-  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN COALESCE(s.lo, 0) >= 0 AND COALESCE(s.hi, 0) <= 512 THEN (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.lo IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN CASE WHEN s.lo = s.hi THEN 1 ELSE (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) END ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
 }
 
 /// Batch summary of `ids`'s `thread.last` and held `entry` span (`cnt`, `min_n`, `max_n`), preserving input order

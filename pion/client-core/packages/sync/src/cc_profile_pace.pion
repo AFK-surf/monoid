@@ -602,11 +602,12 @@ fn ClientCore::profile_pace_shown(self : ClientCore, topic : protocol::Topic) ->
     self.read_profile_pace(topic_text(topic, "station"), force=true)
   } else {
     let ws = topic_scope(self, topic)
-    match store::list_workspace_stations_merged(self.db, ws) {
-      sql::SqlResult::Ok(stations) => {
-        for station in stations {
-          if self.pace_topic_matches(topic, station.address) {
-            self.read_profile_pace(station.address, force=true)
+    // (the stations' addresses alone: none of their overviews read)
+    match store::list_workspace_station_addresses(self.db, ws) {
+      sql::SqlResult::Ok(addresses) => {
+        for addr in addresses {
+          if self.pace_topic_matches(topic, addr) {
+            self.read_profile_pace(addr, force=true)
           }
         }
       }
