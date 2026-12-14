@@ -343,7 +343,8 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
       if jtrue(request,"allowAuto") { base_codec::json_obj_set(made,"allowAuto",base_codec::json_bool(true)) } else { remove_key(made,"allowAuto") }
       base_codec::json_obj_set(made,"stale",base_codec::json_bool(true))
       self.state.borrowed.set(id,made)
-      self.bump(id)
+      // (its host's new version: a lend asked of it before still stands, as `lent_here` checks its host)
+      self.refresh(id)
     }
   }
   self.state.save(w,self.data)?
