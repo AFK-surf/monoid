@@ -94,6 +94,9 @@ struct StreamProbe {
   mut epoch : Int64
   // its opening's span (`station.connect`), begun as it is asked for: the loop that takes it ends it as it opens
   mut trace : Option[(ClientReports, ClientSpan)]
+  // the serving P2P link its head came on (0 on the Hub or with none), taken as the head comes: never before the
+  // transport chose the link it opened on
+  mut link_uid : Int
 }
 
 /// What failed a stream's opening, said as its span's `error.type` (`station.connect`, `station.reconnect`): one of these
@@ -215,7 +218,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
   }
   let p = StreamProbe::{
     path, since: self.last_event_id, fiber: None, deadline: None, opened: false, cancelled: false, head: None,
-    hub: false, chunks: [], ended: None, sink: None, epoch: self.stream_epoch, trace,
+    hub: false, chunks: [], ended: None, sink: None, epoch: self.stream_epoch, trace, link_uid: 0,
   }
   self.handoff.probe = Some(p)
   let ev_stream = self.event_stream
@@ -230,6 +233,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       Some(s) => (s.on_headers)(h)
       None => if !p.cancelled {
         p.head = Some(h)
+        p.link_uid = if p.hub { 0 } else { self.current_serving_link_uid() }
         opened()
       }
     }
@@ -462,6 +466,17 @@ fn StationEvents::take_probe(self : StationEvents, epoch : Int64) -> Option[Stre
       None
     }
     None => None
+  }
+}
+
+/// The serving P2P link that opened this `/events` stream as its head came (0 with none): the one taken over's, taken
+/// as its head came before it was taken (`StreamProbe.link_uid`), else the link serving now, as a head comes. Read in
+/// the head's own turn, never before `connect_k` or `head_race_k` chose the link: one held from before is the link it
+/// replaced.
+fn StationEvents::opened_stream_link_uid(self : StationEvents, adopt : Option[StreamProbe]) -> Int {
+  match adopt {
+    Some(p) if p.link_uid != 0 => p.link_uid
+    _ => self.current_serving_link_uid()
   }
 }
 
