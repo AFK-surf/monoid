@@ -159,7 +159,16 @@ fn chats_band(n : Int) -> String {
 /// and `moved_max` what those parsed while a finger dragged were (core::parsed_moved_top: the topics and calls of the
 /// most bytes, the largest message), each said only where there was one. `sampled` (said only where true) marks one of
 /// the windows a finger moved in sent whatever it holds (hang_drag_window_sampled).
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0) -> codec::Json {
+/// What a running total `now` grew by in this summary's window, the window's start `start` moved to it: what the window
+/// says (core_decode_ms, core_bus_decode_ms), never the total; none where it went back (a core started anew).
+fn hang_window_ms(now : Double, start : signals::Ref[Double]) -> Double {
+  let d = if now >= start.v { now - start.v } else { 0.0 }
+  start.v = now
+  d
+}
+
+///|
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -228,6 +237,11 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   }
   match decode_ms {
     Some(d) if d >= 0.0 => attrs.set("core_decode_ms", codec::Json::Number(bar_round2(d), Option::None))
+    _ => ()
+  }
+  // (what reading the core's bus frames took meanwhile, in front: a native app's reads, which parse no JSON)
+  match bus_decode_ms {
+    Some(d) if d >= 0.0 => attrs.set("core_bus_decode_ms", codec::Json::Number(bar_round2(d), Option::None))
     _ => ()
   }
   let (moved_frames, moved_laid_frames) = s.moved_totals()
@@ -816,6 +830,7 @@ fn reports_start() -> Unit {
   max_hang_ms.v = 0.0
   core::set_decode_foreground(fn() { !hostapi::frame_hidden() && sfbase::any_window_in_front() })
   hang_decode_start_ms.v = core::decode_fg_ms_total()
+  hang_bus_decode_start_ms.v = core::bus_decode_fg_ms_total()
   android_bar_decode_start.v = -1.0
   let init_core_kind = active_core_kind()
   if has_host && init_core_kind != "" {
@@ -932,16 +947,15 @@ fn reports_start() -> Unit {
     report_memory_runaway_live()
     let peak_ms = max_hang_ms.v
     max_hang_ms.v = 0.0
-    let decode_now = core::decode_fg_ms_total()
-    let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
-    hang_decode_start_ms.v = decode_now
+    let decode_ms = hang_window_ms(core::decode_fg_ms_total(), hang_decode_start_ms)
+    let bus_decode_ms = hang_window_ms(core::bus_decode_fg_ms_total(), hang_bus_decode_start_ms)
     // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
     let wire = core::parsed_said()
     let (moved_top, moved_max) = core::parsed_moved_top()
     // (counted whether sent or not, so which windows are sampled never hangs on what they hold or on reporting)
     let drag_sampled = hang_drag_window_sampled(s)
     if (hang_summary_should_send(s) || drag_sampled) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal()))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal()))
     }
   }))
   if !has_host { return }

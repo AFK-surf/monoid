@@ -22,7 +22,11 @@ fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_co
   sub.walks = protocol::DiffWork::new()
   // (what goes next goes whole; what was read of its rows let go of with its value)
   sub.last_typed = None
-  if v is None { sub.chats_memo.clear() }
+  sub.last_typed_chat = None
+  if v is None {
+    sub.chats_memo.clear()
+    sub.chat_memo.clear()
+  }
   let (ag, vg) = runtime_gens(sess, sub.topic)
   sub.auth_gen = ag
   sub.vault_gen = vg
@@ -283,6 +287,8 @@ fn runtime_subscribe(
         asked: if waiting { Some((have, from_id)) } else { None },
         chats_memo: Map::new(),
         last_typed: None,
+        chat_memo: core_bus::ChatMemo::new(),
+        last_typed_chat: None,
       }
       let previous = sess.runtime_subs.get(id)
       sess.runtime_subs.set(id, topic, protocol::topic_key(topic), sub)

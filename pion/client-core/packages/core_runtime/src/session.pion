@@ -37,6 +37,9 @@ struct RuntimeSub {
   // read of (`core_bus::typed_chats_from_base`), and the view that went last (none where the app holds no value of it)
   mut chats_memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)]
   mut last_typed : Option[core_bus::TypedChatsView]
+  // the same of a `chat`'s messages (`core_bus::typed_chat_from_base`), each by its seq and what it was sent as
+  mut chat_memo : core_bus::ChatMemo
+  mut last_typed_chat : Option[core_bus::TypedChatView]
 }
 
 struct DesiredMeshStation {

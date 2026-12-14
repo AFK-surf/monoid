@@ -1127,15 +1127,15 @@ pub fn linger_tick(c : ui::Ctx, src : Source, in_front~ : Bool) -> Unit {
 }
 
 ///|
-/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back, each
-/// given to `go` till it says no more.
-fn said_back(v : ChatView, ms : Option[ChatMessages], go : (Message) -> Bool) -> Unit {
+/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back, what the
+/// list reads of each (ChatSaid, none read whole) given to `go` till it says no more.
+fn said_back(v : ChatView, ms : Option[ChatMessages], go : (ChatSaid) -> Bool) -> Unit {
   match ms {
     Some(ms) if v.messages.is_empty() => {
       let keys = ms.peek_keys()
       let mut i = keys.length() - 1
       while i >= 0 {
-        match ms.peek(keys[i]) {
+        match ms.peek_said(keys[i]) {
           Some(m) => if !go(m) { return }
           Option::None => ()
         }
@@ -1145,7 +1145,7 @@ fn said_back(v : ChatView, ms : Option[ChatMessages], go : (Message) -> Bool) ->
     _ => {
       let mut i = v.messages.length() - 1
       while i >= 0 {
-        if !go(v.messages[i]) {
+        if !go(chat_said_of_message(v.messages[i])) {
           return
         }
         i = i - 1
@@ -1173,7 +1173,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
   let keeps = emit_keeps(em)
   let here = match ms {
     Some(ms) if v.messages.is_empty() =>
-    match collections::opt_bind(collections::arr_last(ms.peek_keys()), fn(k) { ms.peek(k) }) {
+    match collections::opt_bind(collections::arr_last(ms.peek_keys()), fn(k) { ms.peek_said(k) }) {
       Some(m) => m.notice_last_seq
       None => -1.0
     }
@@ -1227,7 +1227,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
       let idle = collections::ordered_map_get_mapkey(rd.idle_here, k).unwrap_or(-1.0)
       let from = signals::ref_new(-1.0)
       said_back(v, ms, fn(m) {
-        if !(m.author_kind == "agent" && m.by.agent == k && m.said && m.seq > idle) {
+        if !(m.author_kind == "agent" && m.by_agent == k && m.said && m.seq > idle) {
           from.v = m.seq
           false
         } else {
@@ -1244,7 +1244,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
     said_back(v, ms, fn(m) {
       guard m.seq > from else { return false }
       if m.author_kind == "agent" &&
-      m.by.agent == k &&
+      m.by_agent == k &&
       !m.mine &&
       !m.system &&
       m.ending != "" &&

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core"
 import "dmath"
 import "hostapi"
 import "signals"
@@ -270,6 +271,18 @@ test "active_core_kind resolves static entrypoints, and hang_summary keeps >60s 
     panic("expected cumulative core_decode_ms=66000.26 preserved")
   }
 
+  // What reading the core's bus frames took said beside it, apart.
+  guard hang_summary_metric_params(summary, 32.5, decode_ms=Some(0.0), bus_decode_ms=Some(62.244)) is codec::Json::Object(top_bus) else {
+    panic("expected object")
+  }
+  guard collections::ordered_map_get_mapkey(top_bus, "attrs") is Some(codec::Json::Object(attrs_bus)) else {
+    panic("expected attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs_bus, "core_bus_decode_ms") == Some(codec::Json::Number(62.24, Option::None))) ||
+  !(collections::ordered_map_get_mapkey(attrs_bus, "core_decode_ms") == Some(codec::Json::Number(0.0, Option::None))) {
+    panic("expected core_bus_decode_ms=62.24 beside core_decode_ms=0")
+  }
+
   // Omitted when absent (never faked as 0).
   guard hang_summary_metric_params(summary, 10.0) is codec::Json::Object(top_none) else {
     panic("expected object")
@@ -277,8 +290,8 @@ test "active_core_kind resolves static entrypoints, and hang_summary keeps >60s 
   guard collections::ordered_map_get_mapkey(top_none, "attrs") is Some(codec::Json::Object(attrs_none)) else {
     panic("expected attrs")
   }
-  if collections::ordered_map_get_mapkey(attrs_none, "core_decode_ms") is Some(_) {
-    panic("core_decode_ms must be omitted when absent")
+  if collections::ordered_map_get_mapkey(attrs_none, "core_decode_ms") is Some(_) || collections::ordered_map_get_mapkey(attrs_none, "core_bus_decode_ms") is Some(_) {
+    panic("core_decode_ms and core_bus_decode_ms must be omitted when absent")
   }
 
   // Restore globals.
@@ -974,4 +987,17 @@ test "an even fifth of the windows a finger moved in is sent marked sampled, qui
     guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else { panic("expected attrs") }
     if collections::ordered_map_get_mapkey(attrs, "sampled") is Some(_) { panic("sampled said where false") }
   }
+}
+
+///|
+test "a summary's window says what the bus's reads grew by in it, never the running total" {
+  let start = signals::ref_new(0.0)
+  if hang_window_ms(10.5, start) != 10.5 || start.v != 10.5 { panic("first window") }
+  if hang_window_ms(10.5, start) != 0.0 { panic("nothing read: none") }
+  if hang_window_ms(73.25, start) != 62.75 || start.v != 73.25 { panic("second window: its own alone") }
+  // (the total gone back, a core started anew: none, the window from there)
+  if hang_window_ms(2.0, start) != 0.0 || start.v != 2.0 { panic("gone back") }
+  // (the bus's reads of a window read by the summary as core::bus_decode_fg_ms_total grows)
+  let bus_start = signals::ref_new(core::bus_decode_fg_ms_total())
+  if hang_window_ms(core::bus_decode_fg_ms_total(), bus_start) != 0.0 { panic("bus window with no read") }
 }

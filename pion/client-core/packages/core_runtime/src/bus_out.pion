@@ -111,30 +111,50 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
   bus_said(ev, gen)
 }
 
-/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list of the app's
-/// own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing app's).
+/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list or a `chat` of
+/// the app's own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing
+/// app's).
 fn typed_sub(sub : RuntimeSub) -> Bool {
-  sub.topic.name == "chats" && bus_id(sub.id) && core_bus::typed_enabled()
+  (sub.topic.name == "chats" || sub.topic.name == "chat") && bus_id(sub.id) && core_bus::typed_enabled()
 }
 
-/// Runtime subscription `sub`'s value `v` said whole, typed (`core_bus::typed_chats_from_base`, its rows read again
-/// only where they changed: `sub.chats_memo`). Where `changed` and the app holds what went last (`sub.last_typed`)
-/// and it shows the same, nothing goes, as no keyed change goes for none (`topics.pion`). False where the bus went
-/// off since `typed_sub` read it: nothing said, nothing noted as said, for the caller to say it as JSON.
+/// What went typed last for `sub` forgotten: the app holds none of it now, and the next goes whole.
+fn typed_forget(sub : RuntimeSub) -> Unit {
+  sub.last_typed = None
+  sub.last_typed_chat = None
+}
+
+/// Runtime subscription `sub`'s value `v` said whole, typed: a `chats` list (`core_bus::typed_chats_from_base`, its rows
+/// read again only where they changed: `sub.chats_memo`), a `chat` (`core_bus::typed_chat_from_base`, its messages
+/// read again only where they changed: `sub.chat_memo`). Where `changed` and the app holds what went last
+/// (`sub.last_typed`, `sub.last_typed_chat`) and it shows the same, nothing goes, as no keyed change goes for none
+/// (`topics.pion`). False where the bus went off since `typed_sub` read it: nothing said, nothing noted as said, for the
+/// caller to say it as JSON.
 fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, changed : Bool = false) -> Bool {
   let bus = core_bus::active_gen()
   if bus <= 0 {
-    sub.last_typed = None
+    typed_forget(sub)
     return false
   }
-  let snap = core_bus::typed_chats_from_base(v, sub.chats_memo)
-  let same = changed && (match sub.last_typed { Some(was) => core_bus::typed_chats_same(was, snap); None => false })
-  sub.last_typed = Some(snap)
-  if same {
-    return true
+  let view = if sub.topic.name == "chat" {
+    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo)
+    let same = changed && (match sub.last_typed_chat { Some(was) => core_bus::typed_chat_same(was, snap); None => false })
+    sub.last_typed_chat = Some(snap)
+    if same {
+      return true
+    }
+    core_bus::TypedView::Chat(snap)
+  } else {
+    let snap = core_bus::typed_chats_from_base(v, sub.chats_memo)
+    let same = changed && (match sub.last_typed { Some(was) => core_bus::typed_chats_same(was, snap); None => false })
+    sub.last_typed = Some(snap)
+    if same {
+      return true
+    }
+    core_bus::TypedView::Chats(snap)
   }
   let g = sess.core.sub_wire_out_gen(sub.topic)
-  let kind = core_bus::CoreFrameKind::Typed(sub.id, core_bus::TypedView::Chats(snap))
+  let kind = core_bus::CoreFrameKind::Typed(sub.id, view)
   bus_send(bus, core_bus::CoreBusFrame::{ kind, conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen }, None)
   true
 }
@@ -156,11 +176,11 @@ fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEven
           emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, v, None))
           return
         }
-        None => sub.last_typed = None
+        None => typed_forget(sub)
       }
       // (what the app holds now is none of what went typed: the next goes whole)
       protocol::CoreEvent::Same(_) => ()
-      _ => sub.last_typed = None
+      _ => typed_forget(sub)
     }
   }
   emit_sub(sess.core, sub.topic, ev)

@@ -50,6 +50,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
       sb.write_string(";" + head.stringify())
       sb.to_string()
     }
+    Some(core_bus::TypedView::Chat(_)) => "chat;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }

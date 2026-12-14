@@ -1,6 +1,8 @@
+import "base_codec"
 import "codec"
 import "collections"
 import "core"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -30,6 +32,24 @@ fn keyed_of(chat : codec::Json) -> signals::KeyedList[String, codec::Json] {
 }
 
 ///|
+/// Chat value `chat`'s messages handed typed, by the same keys (keyed_key's), as a subscription keeps them
+/// (@core.Sub::typed_messages): each read on the core's thread (core_bus::typed_chat_msg), read into JSON as it is read.
+fn typed_messages_of(chat : codec::Json) -> sfbase::ChatMessages {
+  sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  let list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
+  let keys : Array[String] = []
+  let vals : collections::OrderedMap[String, core_bus::TypedChatMsg] = collections::ordered_map_new()
+  for m in settings::items(Some(chat), "messages") {
+    guard base_codec::json_parse(m.stringify()) is base_codec::JsonParseResult::Ok(b) else { panic("not JSON") }
+    let k = keyed_key(m)
+    keys.push(k)
+    vals.set(k, core_bus::typed_chat_msg(b))
+  }
+  list.reset(keys, vals)
+  sfbase::chat_messages_typed_of(signals::keyed_list(), list)
+}
+
+///|
 /// A message's key's text, as the core keys it.
 fn keyed_key(m : codec::Json) -> String {
   let f = fn(name : String) {
@@ -44,11 +64,17 @@ fn keyed_key(m : codec::Json) -> String {
 ///|
 /// Where chat_body_keyed's rows of chat value `chat` are not chat_body_rows' of it made whole.
 fn keyed_faults(chat : codec::Json, name : String, sending? : Array[sfbase::LocalSent]) -> Array[String] {
-  let sending = match sending { Some(v) => v, None => [] }
+  let faults = keyed_faults_by(chat, name, sfbase::chat_messages_of(keyed_of(chat)), sending=sending.unwrap_or([]))
+  // (the same chat handed typed: the same rows, of what the core read of its messages)
+  faults.extend(keyed_faults_by(chat, name + " typed", typed_messages_of(chat), sending=sending.unwrap_or([])))
+  faults
+}
 
+///|
+/// keyed_faults of the chat's messages by key `msgs`.
+fn keyed_faults_by(chat : codec::Json, name : String, msgs : sfbase::ChatMessages, sending~ : Array[sfbase::LocalSent]) -> Array[String] {
   let whole = sfbase::chat_view_made(chat)
   let head = sfbase::ChatView::{ ..whole, messages: [] }
-  let msgs = sfbase::chat_messages_of(keyed_of(chat))
   let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest.mbt:40:13-40:43@stillfail")
   let keyed = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head }, msgs, sending=fn() { sending })
   let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, whole, sfbase::entries_of(whole), sending)

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 import "utf16"
 
@@ -37,6 +38,8 @@ pub struct Sub {
   priv mut keeping : Bool
   priv mut held : Option[codec::Json]
   priv lists : collections::OrderedMap[String, KeyedField]
+  // (a chat's messages as they came typed, made as first asked: Sub::typed_messages)
+  priv mut typed_msgs : Option[TypedMessages]
   priv mut told : Option[Array[codec::Json]]
   priv mut later : Option[Later]
   priv mut drag_later : Option[Later]
@@ -317,7 +320,7 @@ pub fn Sub::followed(self : Sub) -> Sub {
 fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
   let ended = match ended { Some(v) => v, None => false }
 
-  if !ended && self.lists.length() > 0 {
+  if !ended && (self.lists.length() > 0 || self.typed_msgs is Some(_)) {
     signals::start_batch()
     { let it = collections::ordered_map_iter_lazy(self.lists); while true { match (it.next)() { Some((_, l)) => {
       match self.told {
@@ -325,6 +328,10 @@ fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
         Option::None => l.take_whole(self.value)
       }
     }, None => break } } }
+    match self.typed_msgs {
+      Some(t) => t.take(self.value)
+      Option::None => ()
+    }
     self.changes.set(self.version)
     signals::end_batch()
     return
@@ -352,6 +359,39 @@ pub fn Sub::keyed(self : Sub, field : String, key_fields : Array[String]) -> sig
       l.list
     }
   }
+}
+
+///|
+/// Its chat's messages as they came typed (typed_chat.pion), kept by key as its keyed list of `messages` keeps them
+/// where they come as JSON: empty while its value came as JSON. Made as it is first asked, from the value it holds
+/// then; kept while the subscription is.
+pub fn Sub::typed_messages(self : Sub) -> signals::KeyedList[String, core_bus::TypedChatMsg] {
+  match self.typed_msgs {
+    Some(t) => t.list
+    Option::None => {
+      let t = TypedMessages::{ list: signals::keyed_list(same=fn(a, b) { physical_equal(a, b) }), keyed: [] }
+      t.take(self.value)
+      self.typed_msgs = Some(t)
+      t.list
+    }
+  }
+}
+
+///|
+/// The typed messages beside keyed list `list` (one a subscription's Sub::keyed made): its subscription's
+/// (Sub::typed_messages); none where no subscription holds it.
+pub fn Client::typed_messages_beside(self : Client, list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]] {
+  let it = collections::ordered_map_iter_lazy(self.subs)
+  while true {
+    match (it.next)() {
+      Some((_, s)) =>
+      if collections::ordered_map_values_iter(s.lists).any(fn(l) { physical_equal(l.list, list) }) {
+        return Some(s.typed_messages())
+      }
+      None => break
+    }
+  }
+  Option::None
 }
 
 ///|
@@ -1424,6 +1464,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         keeping: false,
         held: Option::None,
         lists: collections::ordered_map_new(),
+        typed_msgs: Option::None,
         told: Option::None,
         later: Option::None,
         drag_later: Option::None,

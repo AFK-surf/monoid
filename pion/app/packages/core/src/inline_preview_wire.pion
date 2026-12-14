@@ -90,6 +90,8 @@ fn preview_frame(m : collections::OrderedMap[String, codec::Json], bytes : Optio
   if collections::ordered_map_get_mapkey(m, "value") is Some(v) && reader.whole(v) is Some(page) {
     let out = m.copy()
     out.set("value", page)
+    // (a chat handed typed: its view found by the value made here from then on, typed_of)
+    typed_rekey(v, page)
     return out
   }
   if collections::ordered_map_get_mapkey(m, "delta") is Some(codec::Json::Array(ops)) {
