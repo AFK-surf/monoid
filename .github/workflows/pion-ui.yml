@@ -3385,7 +3385,8 @@ jobs:
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
             # split into separate files so the wire budgets run in parallel; what the hot steps allocate over the
             # real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls. The live contract job runs
-            # the real-size replay, 3-scale view work and account and station scale gate off these four CPUs)
+            # the real-size replay, 3-scale view work and account and station scale gate off these four CPUs, and the
+            # suites that only ask its release parity_cli (usage CSV, the chat_tag schema) beside its parity)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
@@ -3396,9 +3397,7 @@ jobs:
               pion/client-core/test/core-perf-gate.test.mjs \
               pion/client-core/test/core-alloc-gate.test.mjs \
               pion/client-core/test/parity-b6d2-budgets.test.mjs \
-              pion/client-core/test/parity-b6e3-views.test.mjs \
-              pion/client-core/test/parity-usage-csv.test.mjs \
-              pion/client-core/test/schema-chat-tag.test.mjs
+              pion/client-core/test/parity-b6e3-views.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,
@@ -3882,14 +3881,24 @@ jobs:
             PID_STATEFUL=$!
             (
               set -euo pipefail
+              # (the SQLite scratch files of schema-chat-tag and the parity suites on a tmpfs, as the scale gate's:
+              # on a disk each commit waits on its fsync)
+              parity_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$parity_tmp" ]; then
+                trap 'rm -rf "$parity_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$parity_tmp"
+              fi
               T4="$(date +%s)"
-              # (one file at a time, beside the contract on the same CPUs)
-              node --test --test-concurrency=1 --test-timeout=90000 \
+              # (two files at a time, beside the contract on the same CPUs; the last two moved here from
+              # pion-client-core-test's native lane, which their CPU kept past its 3 minutes on a cold toolchain)
+              node --test --test-concurrency=2 --test-timeout=90000 \
                 pion/client-core/test/parity.test.mjs \
                 pion/client-core/test/parity-l4.test.mjs pion/client-core/test/parity-l5.test.mjs \
                 pion/client-core/test/parity-vault.test.mjs pion/client-core/test/parity-asks.test.mjs \
                 pion/client-core/test/parity-mentions.test.mjs \
-                pion/client-core/test/sfreplay-audit.test.mjs
+                pion/client-core/test/sfreplay-audit.test.mjs \
+                pion/client-core/test/parity-usage-csv.test.mjs \
+                pion/client-core/test/schema-chat-tag.test.mjs
               node pion/client-core/scripts/gen-notice-parity.mjs --check
               node pion/client-core/scripts/gen-tofu-vectors.mjs --check
               echo "Parity suites: $(( $(date +%s) - T4 ))s"
