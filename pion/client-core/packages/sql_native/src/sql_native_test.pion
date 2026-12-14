@@ -397,3 +397,41 @@ test "a statement whose last run failed stays kept and runs again; install a sec
   db.close()
   r.done()
 }
+
+test "a burst's rows read where they stand: no write lock taken, its own writes read, gone with its rollback" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER, s TEXT)"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(1), sql::SqlParam::Text("a")]))
+  let burst = sql::Burst::new(db)
+  let seen : Array[String] = []
+  let read_all = fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    b.query_each("SELECT n, s FROM t ORDER BY n", [], fn(row : sql::SqlRow) -> Bool {
+      seen.push(row.col_int(0).to_string() + row.col_text(1))
+      true
+    })
+  }
+  let _ = ok(burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = read_all(b)
+    must(!b.is_open() && !ok(db.in_transaction()), "a read began a transaction")
+    match b.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(2), sql::SqlParam::Text("b")]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    read_all(b)
+  }))
+  must(seen.join(",") == "1a,1a,2b", seen.join(","))
+  seen.clear()
+  let failed = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = b.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(3), sql::SqlParam::Text("c")])
+    let _ = read_all(b)
+    b.query_each("SELECT nope FROM t", [], fn(_row : sql::SqlRow) -> Bool { true })
+  })
+  match failed { sql::SqlResult::Ok(_) => panic("sql_native: a failed read was taken"); sql::SqlResult::Err(_) => () }
+  must(seen.join(",") == "1a,2b,3c", "the burst read its own write: " + seen.join(","))
+  seen.clear()
+  let _ = read_all(burst)
+  must(seen.join(",") == "1a,2b" && !ok(db.in_transaction()), "the failed burst rolled back: " + seen.join(","))
+  db.close()
+  r.done()
+}
