@@ -134,7 +134,7 @@ test "station tally: a station's overview reads its stations, connects, accounts
   let s3 = StationTally::new()
   tch_must(core.tally_station_event(s3, t3, CoreEvent::LockUpdated(OPS_WS, "h", 0.0, 0)), "the lock is the stations'")
   let locked = tch_refresh_names(core.station_tally_refresh(s3, t3, []))
-  for name in ["lock", "vaults", "rigs", "stations", "station"] {
+  for name in ["lock", "vaults", "rigs", "stations", "station", "chats head"] {
     tch_must(locked.contains(name), "the lock reads again " + name + ": " + locked.join(","))
   }
   tch_must(!locked.contains("connects"), "not the connects: " + locked.join(","))

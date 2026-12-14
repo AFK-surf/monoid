@@ -768,7 +768,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
         own_step_node(b, core, close)
       }
       1 => {
-        joined_line_node(b, fn() { text(station_joined(core, here), "name") }, bare=fn() { joined_unprotected(core, here) is Some(_) })
+        joined_line_node(b, fn() { text(station_joined(core, here), "name") }, bare=fn() { !adding.tasks.get() && flag(station_joined(core, here), "unprotected") })
         joined_safe_node(b, core, here)
         b.show(fn() { joined_is_windows(station_joined(core, here)) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
