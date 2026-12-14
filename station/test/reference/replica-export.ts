@@ -35,7 +35,12 @@ export * from "../../src/replica/export.ts";
 
 export const CHUNK_PLAIN_BYTES = 4 * 1024 * 1024;
 export const TRANSCRIPT_PASS_FILES = 512;
-export const TRANSCRIPT_PASS_BYTES = 32 * 1024 * 1024;
+/// What a pass's transcripts are budgeted (`#packTranscript`'s weighted bytes): a chunk written charges its plain bytes, a
+/// chunk found written an eighth of them rounded up (read and hashed only). A bound at files' ends: a pass starts no
+/// file once what it packed charged this, and packs a file it started whole, whatever it charges (one larger than this
+/// goes in a pass of its own). Where every chunk is found written a pass reads about eight times this, past that by at
+/// most its last file.
+export const TRANSCRIPT_PASS_BYTES = 64 * 1024 * 1024;
 export const TRANSCRIPT_PASS_DELETES = 2000;
 /// Keys or paths a statement when the transcripts of the sessions told are read by them (`#exportTranscriptSessions`).
 const TR_KEYS_CHUNK = 200;
@@ -1936,8 +1941,9 @@ export class Exporter {
     return truncated;
   }
 
-  /// `ws`'s file at `path` packed: its chunks written (or found written), its row put, said. Its bytes, or null where it
-  /// could not be read whole.
+  /// `ws`'s file at `path` packed: its chunks written (or found written), its row put, said. What it charges the pass's
+  /// budget (each chunk written its plain bytes, each found written an eighth of them, rounded up), or null where it could
+  /// not be read whole.
   #packTranscript(
     ws: string,
     path: string,
@@ -1951,6 +1957,7 @@ export class Exporter {
     const chunksDir = join(this.#o.replica, "chunks");
     const chunks: string[] = [];
     let readBytes = 0;
+    let budgetBytes = 0;
     let readFailed = false;
     let fd: number | null = null;
     try {
@@ -1969,6 +1976,8 @@ export class Exporter {
         const cacheKey = alreadyZst ? `raw:${plainHash}` : plainHash;
         const known = this.#state.prepare("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?").get(cacheKey) as { chunk_hash: string } | undefined;
         let ch: string;
+        // (a chunk named before charges an eighth, its file in `chunks/` or not, as the Pion export counts it)
+        budgetBytes += known !== undefined ? Math.floor((n + 7) / 8) : n;
         if (known !== undefined && existsSync(join(chunksDir, known.chunk_hash))) { // sync: in the export's own thread (worker.ts)
           ch = known.chunk_hash;
         } else {
@@ -1992,7 +2001,7 @@ export class Exporter {
     this.#tfCache.delete(ws);
     this.#manifestCache.delete(ws);
     say(ws, path.endsWith(".zst") ? { tr: path, room, size, mtime, mode, chunks, raw: true } : { tr: path, room, size, mtime, mode, chunks });
-    return readBytes;
+    return budgetBytes;
   }
 
   /// A `.db-wal` gone while its database is still a file (`active`: found so this pass): SQLite checkpointed it into the

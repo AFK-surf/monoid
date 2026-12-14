@@ -1,0 +1,113 @@
+// `listing_stat_records` reads what `sfc_listing_stat` answers: each record's kind, stat and name, and None for any
+// record that does not fit (bounded by what is left, never by a sum that could pass INT32_MAX), says a stat of no
+// regular file, an unknown stat flag, no name or a name longer than what is left.
+
+fn lr_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("listing_records: " + msg)
+  }
+}
+
+fn lr_u32(out : Array[Int], v : Int) -> Unit {
+  out.push(v & 0xFF)
+  out.push((v >> 8) & 0xFF)
+  out.push((v >> 16) & 0xFF)
+  out.push((v >> 24) & 0xFF)
+}
+
+fn lr_f64(out : Array[Int], d : Double) -> Unit {
+  let bits = d.to_bits()
+  for i in 0..<8 {
+    out.push(((bits >> (i * 8).to_int64()) & 0xFFL).to_int())
+  }
+}
+
+// One record: kind, whether a stat follows, the stat, the name's length as said and the name.
+fn lr_rec(out : Array[Int], kind : Int, has : Int, st : Option[(Double, Double, Double)], len : Int, name : String) -> Unit {
+  out.push(kind)
+  out.push(has)
+  match st {
+    Some((a, b, c)) => {
+      lr_f64(out, a)
+      lr_f64(out, b)
+      lr_f64(out, c)
+    }
+    None => ()
+  }
+  lr_u32(out, len)
+  let nb = name.to_bytes()
+  for i in 0..<nb.length() {
+    out.push(nb[i].to_int() & 0xFF)
+  }
+}
+
+fn lr_bytes(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = xs[i].to_byte()
+  }
+  b
+}
+
+test "W27 listing_stat_records: records read, a stat only of a regular file" {
+  let xs : Array[Int] = []
+  lr_rec(xs, 102, 1, Some((12.0, 33188.0, 1700000000123.5)), 6, "a.json")
+  lr_rec(xs, 100, 0, None, 3, "sub")
+  lr_rec(xs, 108, 0, None, 4, "link")
+  lr_rec(xs, 111, 0, None, 4, "fifo")
+  lr_rec(xs, 102, 0, None, 8, "消息.j")
+  let raw = lr_bytes(xs)
+  match listing_stat_records(raw, raw.length()) {
+    Some(rs) => {
+      lr_check(rs.length() == 5, "five records")
+      let (n0, k0, s0) = rs[0]
+      lr_check(n0 == "a.json" && k0 == "file" && s0 == Some((12.0, 33188, 1700000000123.5)), "a file with its stat")
+      let (n1, k1, s1) = rs[1]
+      lr_check(n1 == "sub" && k1 == "dir" && s1.is_none(), "a directory")
+      let (_, k2, _) = rs[2]
+      let (_, k3, _) = rs[3]
+      lr_check(k2 == "link" && k3 == "other", "a link, another")
+      let (n4, k4, s4) = rs[4]
+      lr_check(n4 == "消息.j" && k4 == "file" && s4.is_none(), "a file with no stat")
+    }
+    None => panic("listing_records: read")
+  }
+  match listing_stat_records(Bytes::new(0), 0) {
+    Some(rs) => lr_check(rs.length() == 0, "empty")
+    None => panic("listing_records: empty")
+  }
+}
+
+test "W27 listing_stat_records: a record that does not fit is none of a listing" {
+  let bad = fn(xs : Array[Int], what : String) -> Unit {
+    let raw = lr_bytes(xs)
+    lr_check(listing_stat_records(raw, raw.length()).is_none(), what)
+  }
+  let whole : Array[Int] = []
+  lr_rec(whole, 102, 1, Some((1.0, 2.0, 3.0)), 1, "x")
+  // Cut anywhere short of its end.
+  for cut in 1..<whole.length() {
+    let part : Array[Int] = []
+    for i in 0..<cut {
+      part.push(whole[i])
+    }
+    bad(part, "cut at " + cut.to_string())
+  }
+  let one = fn(kind : Int, has : Int, st : Option[(Double, Double, Double)], len : Int, name : String) -> Array[Int] {
+    let xs : Array[Int] = []
+    lr_rec(xs, kind, has, st, len, name)
+    xs
+  }
+  bad(one(100, 1, Some((1.0, 2.0, 3.0)), 1, "x"), "a stat of a directory")
+  bad(one(102, 2, None, 1, "x"), "an unknown stat flag")
+  bad(one(102, 0, None, 0, ""), "no name")
+  bad(one(102, 0, None, 5, "abc"), "a name longer than what is left")
+  bad(one(102, 0, None, 2147483647, "abc"), "a name as long as INT32_MAX")
+  let high = one(102, 0, None, 3, "abc")
+  high[5] = 0x80
+  bad(high, "a length past INT32_MAX")
+  // More said than there is.
+  let raw = lr_bytes(one(102, 0, None, 3, "abc"))
+  lr_check(listing_stat_records(raw, raw.length() + 1).is_none(), "n past the bytes")
+  lr_check(listing_stat_records(raw, -1).is_none(), "n below 0")
+}

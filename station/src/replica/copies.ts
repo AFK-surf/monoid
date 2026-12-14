@@ -69,6 +69,11 @@ export const TRANSCRIPT_GATHER_MS = 30_000;
 /// Between whole sweeps of the transcripts (every file of every session looked at), a gathered burst looks only at the
 /// sessions it changed (`Told.transcriptSessions`); one whole sweep at least this often finds what changed unsaid.
 export const FULL_TRANSCRIPT_SWEEP_MS = 30 * 60_000;
+/// While a head is large, the next transcript gathering waits this long after the last whole transcript pass ended: what
+/// S3 takes at most once a `S3_LEVEL_MIN_MS` anyway, each pass rewriting the head and the chunks of every changed
+/// transcript in between. Small heads, the first change after this quiet, deletions, a whole sweep wanted (what places
+/// want changed), `settle()` and close go as before.
+export const TRANSCRIPT_BURST_MIN_MS = S3_LEVEL_MIN_MS;
 /// A place that could not be brought level is tried again after this, twice as long each time, up to RETRY_MOST_MS.
 export const RETRY_MS = 5_000;
 export const RETRY_MOST_MS = 10 * 60_000;
@@ -372,6 +377,13 @@ export class Copies {
   /// A gathering waits for the pass under way to end (`#gather`): what is told meanwhile goes with it, a deletion at once.
   #gatherAfterPass = false;
   #transcriptGathering: (() => void) | null = null;
+  /// When `#transcriptGathering` comes (-1: none), when the last whole pass telling the transcripts ended (-1: none yet
+  /// this run), whether one is under way (over passes with `more`), and whether a transcript gathering waits for the
+  /// pass under way to end (`#gatherTranscripts`).
+  #transcriptGatherAt = -1;
+  #lastTranscriptPassAt = -1;
+  #transcriptPassing = false;
+  #transcriptGatherAfterPass = false;
   #configSeq = 0;
   readonly #manifestMemo = new Map<string, Promise<Record<string, number>>>();
   #retrying: (() => void) | null = null;
@@ -648,8 +660,7 @@ export class Copies {
     this.#peerUntil = this.#d.fibers.now() + budget;
     this.#again = false;
     this.#stopGathering();
-    this.#transcriptGathering?.();
-    this.#transcriptGathering = null;
+    this.#stopTranscriptGathering();
     this.#retrying?.();
     this.#retrying = null;
     this.#telling?.();
@@ -800,8 +811,7 @@ export class Copies {
     if (tell(this.#told, change)) this.#gather();
     if (change.type === "sessionRemoved") {
       // The head that retires a session must also drop its last transcript references.
-      this.#transcriptGathering?.();
-      this.#transcriptGathering = null;
+      this.#stopTranscriptGathering();
       this.#wantTranscripts = false;
       this.#told.transcripts = true;
     } else if (change.type === "session" || change.type === "conversation") {
@@ -881,15 +891,68 @@ export class Copies {
     return since >= 0 && since < EXPORT_BURST_MIN_MS ? EXPORT_BURST_MIN_MS - since : 0;
   }
 
-  /// An independently debounced transcript scan (never blocks the 1s chat export pass).
+  /// An independently debounced transcript scan (never blocks the 1s chat export pass): `TRANSCRIPT_GATHER_MS`, or while
+  /// a large head's transcripts were just passed, what is left of `TRANSCRIPT_BURST_MIN_MS` since
+  /// (`#transcriptBurstLeft`). One waiting longer than that now (a whole sweep wanted, a deletion told, the clock gone
+  /// back) comes sooner.
   #gatherTranscripts(): void {
     this.#wantTranscripts = true;
-    if (this.#transcriptGathering !== null || this.#retrying !== null || this.#closed) return;
-    this.#transcriptGathering = this.#d.fibers.after(TRANSCRIPT_GATHER_MS, () => { // timer: a debounce of a burst of transcript writes
+    if (this.#closed) return;
+    if (this.#transcriptGatherAfterPass) {
+      if (!this.#wholeTranscripts && this.#burstsHere()) return;
+      this.#transcriptGatherAfterPass = false;
+    }
+    const now = this.#d.fibers.now();
+    this.#scheduleTranscriptGather(now, Math.max(this.#transcriptBurstLeft(now), TRANSCRIPT_GATHER_MS));
+  }
+
+  /// The transcript gathering `wait` from `now`; one waiting longer than that now comes sooner.
+  #scheduleTranscriptGather(now: number, wait: number): void {
+    if (this.#transcriptGathering !== null) {
+      if (this.#transcriptGatherAt <= now + wait) return;
+      this.#stopTranscriptGathering();
+    }
+    if (this.#retrying !== null || this.#closed) return;
+    this.#transcriptGatherAt = now + wait;
+    this.#transcriptGathering = this.#d.fibers.after(wait, () => { // timer: a debounce of a burst of transcript writes
       this.#transcriptGathering = null;
+      this.#transcriptGatherAt = -1;
+      const passing = this.#passing;
+      if (passing !== null && !this.#sweeping && !this.#wholeTranscripts && this.#transcriptPassing && this.#burstsHere()) {
+        // (the pass under way ends a whole transcript pass: what is left of the burst's wait is counted from then)
+        this.#transcriptGatherAfterPass = true;
+        void passing.then(() => {
+          if (!this.#transcriptGatherAfterPass) return;
+          this.#transcriptGatherAfterPass = false;
+          this.#gatherTranscripts();
+        });
+        return;
+      }
+      // (a transcript pass ended while this waited: the burst waits what is left from it, no more)
+      const at = this.#d.fibers.now();
+      const left = this.#transcriptBurstLeft(at);
+      if (left > 0) {
+        this.#scheduleTranscriptGather(at, left);
+        return;
+      }
       this.#transcriptsDue();
       void this.#pass();
     });
+  }
+
+  #stopTranscriptGathering(): void {
+    this.#transcriptGathering?.();
+    this.#transcriptGathering = null;
+    this.#transcriptGatherAt = -1;
+    this.#transcriptGatherAfterPass = false;
+  }
+
+  /// What is left of `TRANSCRIPT_BURST_MIN_MS` since the last whole transcript pass where a burst waits here, else 0
+  /// (none yet, a small head, a deletion told, a whole sweep wanted or under way, longer ago, or the clock went back).
+  #transcriptBurstLeft(now: number): number {
+    if (this.#lastTranscriptPassAt < 0 || !this.#burstsHere() || this.#wholeTranscripts || this.#sweeping) return 0;
+    const since = now - this.#lastTranscriptPassAt;
+    return since >= 0 && since < TRANSCRIPT_BURST_MIN_MS ? TRANSCRIPT_BURST_MIN_MS - since : 0;
   }
 
   /// The transcripts told of as gathered: the sessions changed alone, or a whole sweep where none was this run, it is
@@ -928,11 +991,16 @@ export class Copies {
     if (told.transcripts === true) {
       // (a whole sweep looks at every session: those gathered meanwhile too)
       delete told.transcriptSessions;
-      this.#transcriptGathering?.();
-      this.#transcriptGathering = null;
+      this.#stopTranscriptGathering();
       this.#wantTranscripts = false;
       this.#transcriptSessions.clear();
       this.#wholeTranscripts = false;
+    }
+    // (a pass telling the transcripts, or the run's first sweeping them whole unasked: its end, over passes with
+    // `more`, is what the next transcript burst waits from; a pass failing leaves it as it was before it)
+    const wasTranscriptPassing = this.#transcriptPassing;
+    if (told.transcripts === true || (told.transcriptSessions?.length ?? 0) > 0 || (this.#fullTranscriptsAt < 0 && told.noTranscripts !== true)) {
+      this.#transcriptPassing = true;
     }
     this.#again = false;
     const reason = told.transcripts === true
@@ -984,6 +1052,10 @@ export class Copies {
           this.#sweeping = false;
           this.#fullTranscriptsAt = this.#d.fibers.now();
         }
+        if (!passed.more && this.#transcriptPassing) {
+          this.#transcriptPassing = false;
+          this.#lastTranscriptPassAt = this.#d.fibers.now();
+        }
         if (!passed.more) {
           this.#lastPassAt = this.#d.fibers.now();
           for (const [ws, before] of this.#removalBases) {
@@ -1017,6 +1089,7 @@ export class Copies {
         }
         if (passed.more) this.#again = true;
       } catch (e) {
+        this.#transcriptPassing = wasTranscriptPassing;
         if (this.#closed) {
           if (draining && !this.#s3Stop.signal.aborted) log.warn("copies", "the final export failed", { error: String(e) });
           if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.cancelled", true]], false, { alwaysKeep: true });
@@ -1034,8 +1107,7 @@ export class Copies {
         this.#merge(told);
         this.#again = false;
         this.#stopGathering();
-        this.#transcriptGathering?.();
-        this.#transcriptGathering = null;
+        this.#stopTranscriptGathering();
         if (this.#exportError === null) this.#changed(0);
         this.#exportError = (e as Error).message;
         const wait = Math.min(RETRY_MS * 2 ** this.#exportTries, RETRY_MOST_MS);
@@ -1071,8 +1143,7 @@ export class Copies {
   /// The export done now, and the places levelled: what a test waits for (it does not wait on a timer).
   async settle(): Promise<void> {
     this.#stopGathering();
-    this.#transcriptGathering?.();
-    this.#transcriptGathering = null;
+    this.#stopTranscriptGathering();
     if (this.#wantTranscripts) this.#transcriptsDue();
     do {
       await this.#pass();
