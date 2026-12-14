@@ -1157,6 +1157,14 @@ export class Sharing {
   /// Closed: nothing is followed from then on (a watch begun before, its directory still being looked at, is not made).
   private closed = false;
 
+  /// Ended pool sign-ins carried across a handover (pool-login.ts `carry` / `takeUp`).
+  carryPoolLogins(): Promise<unknown> {
+    return this.poolLogins?.carry() ?? Promise.resolve([]);
+  }
+  takeUpPoolLogins(raw: unknown): void {
+    this.poolLogins?.takeUp(raw);
+  }
+
   async close() {
     this.closed = true;
     for (const stop of this.stops.splice(0)) stop();

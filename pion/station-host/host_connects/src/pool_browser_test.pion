@@ -172,3 +172,13 @@ test "chrome_screen_input key dispatch matches Node keyEvent for Enter, arrows, 
   // KeyUp -> keyUp with vk 67
   debug_assert(tab_string(calls[6].1, "type") == "keyUp" && station_common::json_int_field(calls[6].1, "windowsVirtualKeyCode") == Some(67))
 }
+
+test "pool browser history floor skips leading about:blank entry" {
+  let blank = base_codec::json_obj([input_word("url", "about:blank"), input_int("id", 1)])
+  let page1 = base_codec::json_obj([input_word("url", "https://example.com/login"), input_int("id", 2)])
+  let page2 = base_codec::json_obj([input_word("url", "https://example.com/verify"), input_int("id", 3)])
+  debug_assert(pool_history_floor([]) == 0, "empty history has floor 0")
+  debug_assert(pool_history_floor([blank, page1]) == 1, "leading about:blank raises floor to 1")
+  debug_assert(pool_history_floor([blank, page1, page2]) == 1, "leading about:blank stays at floor 1 with multiple pages")
+  debug_assert(pool_history_floor([page1, page2]) == 0, "non-blank first entry keeps floor 0")
+}
