@@ -758,6 +758,11 @@ pub fn this_machine() -> String {
     Some(h) => h
     Option::None => {
       let raw = hostapi::app_said("local_station")
+      // (the same words as last asked: what they said then, parsed once; a machine with no station asks every time)
+      match machine_said.v {
+        Some((said, h)) if said == raw => return h
+        _ => ()
+      }
       let v = match codec::parse_json(raw) { Ok(x) => x, Err(_) => codec::Json::Null }
       let ws = settings::field(Some(v), "workspace")
       // (not one taken away from here, its data kept, nor one that only runs tasks: the settings' local_station_id)
@@ -770,6 +775,7 @@ pub fn this_machine() -> String {
       if h != "" {
         machine_here.v = Some(h)
       }
+      machine_said.v = Some((raw, h))
       h
     }
   }

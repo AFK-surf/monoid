@@ -78,8 +78,9 @@ fn sched_up(core : settings::Core, here : settings::Here) -> Array[String] {
   match settings::stations_of(core, here).value {
     Some(codec::Json::Array(a)) => {
       let up = collections::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && settings::text(Some(st), "mode") != "tasks" && settings::text(Some(st), "station") != "" })
-      let mine = collections::arr_filter(up, fn(st) { settings::is_this_machine(Some(st)) })
-      let rest = collections::arr_filter(up, fn(st) { !settings::is_this_machine(Some(st)) })
+      let here_id = settings::this_machine_id()
+      let mine = collections::arr_filter(up, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
+      let rest = collections::arr_filter(up, fn(st) { !settings::is_this_machine_of(Some(st), here_id) })
       collections::arr_map(collections::arr_concat(mine, rest), fn(st) { settings::text(Some(st), "station") })
     }
     _ => []

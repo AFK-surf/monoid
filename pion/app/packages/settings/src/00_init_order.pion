@@ -588,6 +588,9 @@ pub let keys_searching : String = " search"
 // origin: local_station.mbt:49:1:55:74
 let local_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
 
+// local_station.pion local_station_parsed: the host's words last parsed and what they parsed to
+let local_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
+
 // local_station.pion local_enroll_failed: what the cloud said refusing this machine's token, "" none
 let local_enroll_error : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 

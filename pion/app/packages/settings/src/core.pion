@@ -590,6 +590,7 @@ pub fn place_left(name : String) -> Unit {
 pub fn reset() -> Unit {
   second_device_dismissed.set([])
   local_said_kept.v = Option::None
+  local_parsed_kept.v = Option::None
   browser_tabs_seen.clear()
   tabs_made.v = 0
   vault_ask_reset()

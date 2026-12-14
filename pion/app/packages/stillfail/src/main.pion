@@ -333,9 +333,7 @@ fn main() -> Unit {
   }
   // (how what the core says is taken, the same in a replay: sfapp's core_taking)
   sfcore::listening.v = sfapp::core_taking()
-  // (this machine's station changed, as its native call posts it, src/host/station_calls.h: the frame built again, its
-  // pages reading it anew)
-  ui::on_message("local_station", fn(_, _) { () })
+  // (this machine's station changed, as its native call posts it: heard by sfbase's app frame, local_station_posted)
   if core_linked() == 0 || !sfcore::start() {
     sfapp::host_setup()
     ui::run_legacy_ctx(run_title(), fn(c) {

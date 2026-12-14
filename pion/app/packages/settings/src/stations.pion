@@ -57,6 +57,18 @@ pub fn meters_said(meters : Array[codec::Json], busy : Bool) -> Array[codec::Jso
 /// Whether station `s` is this machine's (the host's station, one id in every workspace it is in): Station's list puts
 /// it first, tagged 本机 (the user, 2026-11-16).
 pub fn is_this_machine(s : Option[codec::Json]) -> Bool {
+  is_this_machine_of(s, local_station_id())
+}
+
+///|
+/// The id of the station this machine is ("" none), read once for a whole list's rows (is_this_machine_of).
+pub fn this_machine_id() -> String {
+  local_station_id()
+}
+
+///|
+/// Whether station `s` is the one this machine is, its id (this_machine_id) read once by the caller.
+pub fn is_this_machine_of(s : Option[codec::Json], here_id : String) -> Bool {
   let id = text(s, "id")
-  id != "" && local_station_id() == id
+  id != "" && here_id == id
 }
