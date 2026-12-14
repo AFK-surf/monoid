@@ -162,3 +162,23 @@ test "chat-memo: expanded agy attachment message hits memo while un-fetched agy 
   if memo.made != made_after_expand { panic("expanded agy message must hit memo on repeat render, made=" + memo.made.to_string() + " vs " + made_after_expand.to_string()) }
   if j_str(j_arr(cached, "messages")[0], "text") != "expanded agy message body" { panic("cached text mismatch") }
 }
+
+test "chat-md: a key the chat's opening noted is taken by the view it builds, once, and keys the tree it reads" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let st = "ws/a"
+  let text = "**Noted** key, 中文 and 😀"
+  let key = store::md_key(text)
+  fake.md.set(st + ":" + key, (1000L, base_codec::json_stringify(parse_md_ast(text))))
+  let md = store::MdStore::new(db, st)
+  md.remember_key(text, key)
+  let before = mk_md_reads(fake, 0)
+  let (tree, provisional) = md_of_kept(md, text, 7, 2000L)
+  if provisional || base_codec::json_stringify(tree) != base_codec::json_stringify(parse_md_ast(text)) { panic("the kept tree under the noted key") }
+  if md.keys_noted() != 0 { panic("the noted key taken: " + md.keys_noted().to_string()) }
+  if mk_md_reads(fake, before) != 1 { panic("one read of md_kept") }
+  // (read again: from the trees read this run, no key taken or made, nothing read)
+  let again = mk_md_reads(fake, 0)
+  let _ = md_of_kept(md, text, 7, 2000L)
+  if mk_md_reads(fake, again) != 0 { panic("read again from memory") }
+}

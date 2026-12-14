@@ -126,16 +126,37 @@ pub fn utf16_len(text : String) -> Int {
 }
 
 /// Byte-identical key to TypeScript `markdown.ts mdKey` and MoonBit `libs/client-core md_key`:
-/// `<MD_READING>.<utf16_len>.<fnv1a_a_base36>.<fnv1a_b_base36>`. Its UTF-16 units are read in place, twice (their
-/// count seeds `b`), never made into an array: every message of a chat opened is keyed by it.
+/// `<MD_READING>.<utf16_len>.<fnv1a_a_base36>.<fnv1a_b_base36>`. Its UTF-16 units are read in place, never made into
+/// an array: every message of a chat opened is keyed by it. ASCII alone is read once (its bytes are its units, their
+/// count its length, which seeds `b`); a text with any other is read again, its units counted first.
 pub fn md_key(text : String) -> String {
   let n = text.length()
-  let ulen = utf16_len(text)
   let mask = u32_mask_md()
-  let mut a : Int64 = (0x811C.to_int64() << 16) | 0x9DC5.to_int64()
-  let mut b : Int64 = (0x01000193.to_int64() ^ ulen.to_int64()) & mask
+  let a0 : Int64 = (0x811C.to_int64() << 16) | 0x9DC5.to_int64()
   let pa = 0x01000193.to_int64()
   let pb = 0x0100019D.to_int64()
+  let mut a = a0
+  let mut b : Int64 = (0x01000193.to_int64() ^ n.to_int64()) & mask
+  let mut i = 0
+  while i < n {
+    let b0 = text.code_unit_at(i)
+    if b0 >= 0x80 { break }
+    let c = b0.to_int64()
+    a = ((a ^ c) * pa) & mask
+    b = ((b ^ c) * pb) & mask
+    i += 1
+  }
+  if i == n {
+    return md_reading().to_string() + "." + n.to_string() + "." + u32_to_base36(a) + "." + u32_to_base36(b)
+  }
+  md_key_units(text, n, mask, a0, pa, pb)
+}
+
+/// `md_key` of a text that is not ASCII alone: its units counted, then read again.
+fn md_key_units(text : String, n : Int, mask : Int64, a0 : Int64, pa : Int64, pb : Int64) -> String {
+  let ulen = utf16_len(text)
+  let mut a = a0
+  let mut b : Int64 = (0x01000193.to_int64() ^ ulen.to_int64()) & mask
   let mut i = 0
   while i < n {
     let b0 = text.code_unit_at(i)
@@ -378,6 +399,34 @@ pub struct MdStore {
   pub on_stale : Option[(String, Int, String, String, String) -> Unit]
   later_fn : () -> Unit
   mut asked_later : Bool
+  /// Keys made by a chat's opening (`remember_key`), each taken once by the view it builds (`take_key_for`) so a
+  /// message is keyed once; at most `MD_KEY_MEMO_MOST`, all let go of past it.
+  key_memo : Map[String, String]
+}
+
+/// The most keys `MdStore::remember_key` holds before it lets them all go.
+pub let MD_KEY_MEMO_MOST : Int = 512
+
+/// Note `key`, `md_key(text)`, for the next `take_key_for(text)`.
+pub fn MdStore::remember_key(self : MdStore, text : String, key : String) -> Unit {
+  if self.key_memo.length() >= MD_KEY_MEMO_MOST && self.key_memo.get(text).is_none() { self.key_memo.clear() }
+  self.key_memo.set(text, key)
+}
+
+/// `md_key(text)`: the key `remember_key` noted, let go of as it is taken, or made now.
+pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
+  match self.key_memo.get(text) {
+    Some(k) => {
+      self.key_memo.remove(text)
+      k
+    }
+    None => md_key(text)
+  }
+}
+
+/// Keys noted and not yet taken.
+pub fn MdStore::keys_noted(self : MdStore) -> Int {
+  self.key_memo.length()
 }
 
 /// Markdown of `chars` UTF-16 units read afresh (`md_of_kept`'s parse; `markdown.ts` `readAfresh.chars += text.length`):
@@ -423,6 +472,7 @@ pub fn MdStore::new(
     on_stale,
     later_fn: later,
     asked_later: false,
+    key_memo: Map::new(),
   }
 }
 
@@ -681,6 +731,7 @@ pub fn MdStore::clear(self : MdStore) -> Unit {
   self.opened_at.clear()
   self.uses.clear()
   self.use_order.clear()
+  self.key_memo.clear()
   self.budget.size = None
   self.budget.evicting = false
   self.budget.evicted.remove(self.station)

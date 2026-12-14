@@ -165,13 +165,22 @@ int32_t sqn_open_wait_ms(void) {
 }
 
 // Whether `len` bytes at `p` are well-formed UTF-8 (RFC 3629: no overlong forms, surrogates or code points past
-// U+10FFFF), so they are taken as they are, never decoded with replacements.
+// U+10FFFF), so they are taken as they are, never decoded with replacements. ASCII is passed over eight bytes at a time
+// (a word read with `memcpy`: no alignment or aliasing assumed), a word with any high bit read a byte at a time.
 int32_t sqn_utf8_valid(const uint8_t *p, int64_t len) {
     if (p == NULL) {
         return len <= 0;
     }
     int64_t i = 0;
     while (i < len) {
+        if (len - i >= 8) {
+            uint64_t w;
+            memcpy(&w, p + i, 8);
+            if ((w & UINT64_C(0x8080808080808080)) == 0) {
+                i += 8;
+                continue;
+            }
+        }
         uint8_t c = p[i];
         if (c < 0x80) {
             i++;

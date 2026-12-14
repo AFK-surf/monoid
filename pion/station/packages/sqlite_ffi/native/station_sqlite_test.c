@@ -350,22 +350,42 @@ double sqlite3_column_double(sqlite3_stmt *stmt, int i) {
     return 0.0;
 }
 
+// A column's value as the text and blob mocks answer it (`test_borrowed_columns`): "" and 0 else; a NULL value as
+// SQLite answers a SQL NULL; the order they were asked in (a column's bytes are asked after its pointer).
+static const char *g_col_value;
+static int g_col_len;
+static int g_col_null;
+static char g_col_asked[8];
+static int g_col_asks;
+
+static void col_asked(char c) {
+    if (g_col_asks < (int)sizeof(g_col_asked)) {
+        g_col_asked[g_col_asks] = c;
+    }
+    g_col_asks++;
+}
+
 const unsigned char *sqlite3_column_text(sqlite3_stmt *stmt, int i) {
     (void)stmt;
     (void)i;
-    return (const unsigned char *)"";
+    col_asked('t');
+    if (g_col_null) return NULL;
+    return (const unsigned char *)(g_col_value != NULL ? g_col_value : "");
 }
 
 const void *sqlite3_column_blob(sqlite3_stmt *stmt, int i) {
     (void)stmt;
     (void)i;
-    return "";
+    col_asked('b');
+    if (g_col_null) return NULL;
+    return g_col_value != NULL ? g_col_value : "";
 }
 
 int sqlite3_column_bytes(sqlite3_stmt *stmt, int i) {
     (void)stmt;
     (void)i;
-    return 0;
+    col_asked('n');
+    return g_col_null ? 0 : g_col_len;
 }
 
 static void *worker_thread(void *arg) {
@@ -782,7 +802,63 @@ static void test_db_memory(void) {
     REQUIRE(stq_memory_used() > 0);
 }
 
+// Text and blobs borrowed where SQLite holds them: its own pointer, its length after it, nothing for a stale handle or
+// an empty or NULL value; the copying readers still answer the same bytes.
+static void test_borrowed_columns(void) {
+    int64_t db = stq_open("borrow.db", 2 | 64 | 32768, 250);
+    REQUIRE(db > 0);
+    int32_t rc = 0;
+    const char *sql = "SELECT v FROM t";
+    int64_t st = stq_prepare(db, sql, (int32_t)strlen(sql), &rc);
+    REQUIRE(st > 0 && rc == 0);
+    static const char value[] = "h\xc3\xa9llo\0tail";
+    g_col_value = value;
+    g_col_len = (int)sizeof(value) - 1;
+    for (int blob = 0; blob < 2; blob++) {
+        int64_t n = -7;
+        g_col_asks = 0;
+        const void *p = blob ? stq_column_blob_borrowed(st, 0, &n) : stq_column_text_borrowed(st, 0, &n);
+        REQUIRE(p == (const void *)value && n == g_col_len);
+        REQUIRE(g_col_asks == 2 && g_col_asked[0] == (blob ? 'b' : 't') && g_col_asked[1] == 'n');
+        int64_t cn = 0;
+        void *c = blob ? stq_column_blob(st, 0, &cn) : stq_column_text(st, 0, &cn);
+        REQUIRE(c != NULL && c != (void *)value && cn == n && memcmp(c, p, (size_t)n) == 0);
+        stq_free(c);
+        // (no length asked for: still the pointer)
+        REQUIRE((blob ? stq_column_blob_borrowed(st, 0, NULL) : stq_column_text_borrowed(st, 0, NULL)) == (const void *)value);
+    }
+    // (an empty value and a SQL NULL: nothing, 0)
+    g_col_len = 0;
+    int64_t n = -7;
+    REQUIRE(stq_column_text_borrowed(st, 0, &n) == NULL && n == 0);
+    n = -7;
+    REQUIRE(stq_column_blob_borrowed(st, 0, &n) == NULL && n == 0);
+    g_col_len = 5;
+    g_col_null = 1;
+    n = -7;
+    REQUIRE(stq_column_text_borrowed(st, 0, &n) == NULL && n == 0);
+    n = -7;
+    REQUIRE(stq_column_blob_borrowed(st, 0, &n) == NULL && n == 0);
+    g_col_null = 0;
+    // (a stale or unknown handle: nothing, SQLite not asked)
+    REQUIRE(stq_finalize(st) == 0);
+    g_col_asks = 0;
+    n = -7;
+    REQUIRE(stq_column_text_borrowed(st, 0, &n) == NULL && n == 0);
+    n = -7;
+    REQUIRE(stq_column_blob_borrowed(st, 0, &n) == NULL && n == 0);
+    n = -7;
+    REQUIRE(stq_column_text_borrowed(0, 0, &n) == NULL && n == 0);
+    n = -7;
+    REQUIRE(stq_column_blob_borrowed(-1, 0, &n) == NULL && n == 0);
+    REQUIRE(g_col_asks == 0);
+    g_col_value = NULL;
+    g_col_len = 0;
+    REQUIRE(stq_close(db) == 0);
+}
+
 int main(void) {
+    test_borrowed_columns();
     test_db_memory();
     test_release_memory();
     test_budgets();
