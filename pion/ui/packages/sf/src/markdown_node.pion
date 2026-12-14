@@ -488,7 +488,7 @@ fn md_node_blocks(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
       }
     }
   }
-  if blocks.is_empty() && tree is Option::None && markdown_read.v is Some(_) && !collections::ordered_map_contains_mapkey(core_parsed, text) {
+  if blocks.is_empty() && tree is Option::None && markdown_read.v is Some(_) && !md_from_core(text) {
     let label = match language() {
       "zh" | "zh-TW" => "正在排版"
       "ja" => "整形中"
