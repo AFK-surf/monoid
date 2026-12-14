@@ -25,6 +25,11 @@ let TG_MAX_MISSES : Int = 5
 let TG_INITIAL_BACKOFF_MS : Int64 = 1000L
 let TG_MAX_BACKOFF_MS : Int64 = 60000L
 
+// How long a worker waits for the sessions actor's word that an update was kept: longer than a chat platform's socket
+// allows (Slack's 3 s), since an update not taken holds the offset and is read again, and a slow write or a hand-over to
+// another station must not read as refused. A stop is heard within 100 ms all the same (`inbound_taken`).
+pub let TG_TAKEN_MS : Int64 = 30000L
+
 /// What the polling does with a failed request: stop (a person's to put right), wait as Telegram asks, or back off
 /// (`Bool`: whether the status says so yet: the first failures are what a connection does).
 pub enum TgPollStep {
@@ -221,9 +226,56 @@ fn tg_event(
   }
 }
 
+/// A pairing code sent to the sessions actor whose word did not come in time: the update it came in is read again, and
+/// asks this `ack` (never the actor a second time), where a word that came late is waiting.
+struct TgPendingPair {
+  update_id : Int64
+  user : String
+  chat : String
+  ack : Channel[Bool]
+}
+
 struct TgRun {
   /// One entry per wrong pairing code, by Telegram user id.
   mut misses : Array[String]
+  /// The pairing the batch's update stopped on (a batch handles its updates in order: it is the one to come again).
+  mut pending : Option[TgPendingPair]
+}
+
+/// Sends a pairing event and waits for the actor's word. An unsettled one with the event sent is kept in `run` under its
+/// update, so it is read again from its `ack`.
+fn tg_pair_begin(run : TgRun, inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, update_id : Option[Int64], user : String, chat : String, stop : host_runtime::CancelToken, wait_ms : Int64) -> InboundWait {
+  let ack : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
+  if !inbound_send_on(inbound, ev, ack) { return Unsettled }
+  let got = inbound_wait_ack(ack, stop, wait_ms)
+  match (got, update_id) {
+    (Unsettled, Some(id)) => run.pending = Some(TgPendingPair::{ update_id: id, user: user, chat: chat, ack: ack })
+    _ => ()
+  }
+  got
+}
+
+/// The word on the pairing a read-again update stopped on, from its own `ack` (that update is never parsed or sent
+/// again: the code may be spent, the person bound). None when the update is not the pending one. A word that settles
+/// it clears it; an unsettled one keeps it.
+fn TgRun::settle_pending(self : TgRun, update_id : Option[Int64], stop : host_runtime::CancelToken, wait_ms : Int64) -> Option[(TgPendingPair, InboundWait)] {
+  let p = match self.pending {
+    Some(p) => p
+    None => return None
+  }
+  match update_id {
+    Some(id) if id == p.update_id => ()
+    _ => {
+      self.pending = None
+      return None
+    }
+  }
+  let got = inbound_wait_ack(p.ack, stop, wait_ms)
+  match got {
+    Unsettled => ()
+    _ => self.pending = None
+  }
+  Some((p, got))
 }
 
 fn TgRun::miss_count(self : TgRun, user : String) -> Int {
@@ -289,7 +341,7 @@ pub fn run_telegram_worker(
   let is_current = fn() -> Bool {
     !host_runtime::cancelled(stop) && tg_binding_users(w, data, cfg, expected_fp).is_some()
   }
-  let run = TgRun::{ misses: [] }
+  let run = TgRun::{ misses: [], pending: None }
   let status = fn(ev : SocketEvent) -> Unit {
     if is_current() {
       let _ = handle.apply_socket_event(cfg.id, ev)
@@ -299,39 +351,37 @@ pub fn run_telegram_worker(
   // The sessions actor's answer: whether the event was durably taken (for a pairing: whether the code paired).
   let deliver = fn(ev : ConnectInboundEvent) -> Bool {
     if !is_current() { return false }
-    let ack_ch : Channel[Bool] = Channel::new(INBOUND_ACK_ROOM)
-    let stamped = ConnectInboundEvent::{
-      kind: ev.kind,
-      connect_id: ev.connect_id,
-      workspace: ev.workspace,
-      surface: ev.surface,
-      channel: ev.channel,
-      thread_ts: ev.thread_ts,
-      message_ts: ev.message_ts,
-      author: ev.author,
-      text: ev.text,
-      attachments: ev.attachments,
-      is_mention: ev.is_mention,
-      bind_runtime: ev.bind_runtime,
-      bind_profile: ev.bind_profile,
-      explicit_runtime: ev.explicit_runtime,
-      explicit_model: ev.explicit_model,
-      ack: Some(ack_ch),
-      files_json: ev.files_json,
-      quoted: ev.quoted,
-      from_bot: ev.from_bot,
+    inbound_taken(inbound, ev, stop, wait_ms=TG_TAKEN_MS)
+  }
+  let finish_pair = fn(user : String, chat_s : String, wait : InboundWait) -> Result[Unit, String] {
+    match wait {
+      Taken => {
+        run.forget(user)
+        // (the sessions actor kept the binding and never speaks to Telegram itself: it never waits on the network)
+        let _ = telegram_say(token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.paired", [("station", tg_station_name(data))]))
+      }
+      Refused => {
+        run.misses.push(user)
+        let _ = telegram_say(token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.pairInvalid", []))
+      }
+      // (no word in time, a stop or a closed queue decided nothing: the update comes again, no wrong code is counted)
+      Unsettled => return Err("telegram pairing not settled")
     }
-    if !inbound.send(move stamped) { return false }
-    match ack_ch.recv() {
-      Some(ok) => ok
-      None => false
-    }
+    Ok(())
   }
   let handle_update = fn(update : base_codec::Json) -> Result[Unit, String] {
     if !is_current() { return Err("telegram connect stopped") }
     let users = match tg_binding_users(w, data, cfg, expected_fp) {
       Some(u) => u
       None => return Err("telegram connect stopped")
+    }
+    // An update stopped on a pairing whose word was late is answered from that word, before it is parsed.
+    match run.settle_pending(tg_update_id(update), stop, TG_TAKEN_MS) {
+      Some((p, got)) => {
+        if !is_current() { return Err("telegram connect stopped") }
+        return finish_pair(p.user, p.chat, got)
+      }
+      None => ()
     }
     match station_connects::tg_parse_update(update, cfg.telegram_bot_id, cfg.telegram_username, users) {
       Ignore => Ok(())
@@ -348,20 +398,15 @@ pub fn run_telegram_worker(
         }
         if run.miss_count(user.id) >= TG_MAX_MISSES { return Ok(()) }
         let chat_s = chat.to_string()
-        let ok = match code {
-          Some(c) => deliver(tg_event(cfg, "telegram-pair", station_connects::tg_channel_of(chat_s), station_connects::tg_channel_of(chat_s), "pair:" + user.id, user.id, c, false, "", user.name))
-          None => false
+        let wait = match code {
+          Some(c) => {
+            if !is_current() { return Err("telegram connect stopped") }
+            tg_pair_begin(run, inbound, tg_event(cfg, "telegram-pair", station_connects::tg_channel_of(chat_s), station_connects::tg_channel_of(chat_s), "pair:" + user.id, user.id, c, false, "", user.name), tg_update_id(update), user.id, chat_s, stop, TG_TAKEN_MS)
+          }
+          None => Refused
         }
         if !is_current() { return Err("telegram connect stopped") }
-        if ok {
-          run.forget(user.id)
-          // (the sessions actor kept the binding and never speaks to Telegram itself: it never waits on the network)
-          let _ = telegram_say(token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.paired", [("station", tg_station_name(data))]))
-        } else {
-          run.misses.push(user.id)
-          let _ = telegram_say(token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.pairInvalid", []))
-        }
-        Ok(())
+        finish_pair(user.id, chat_s, wait)
       }
       Callback(cb) => {
         // A card's button: said in its thread as the person's message, and the card shows the answer.

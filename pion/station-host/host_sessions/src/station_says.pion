@@ -209,10 +209,16 @@ fn run_station_says_out(w : World, job : ConnectPostJob) -> Unit {
   }
 }
 
+// Where a session failure is never said: WeChat's and Telegram's cursors are held for the message to be taken again.
+// (an edit's kind is `slack-edit` by the time it gets here, so the surface says its transport too)
+fn session_failed_unsaid(kind : String, surface : String, channel : String) -> Bool {
+  kind == "weixin" || kind == "telegram" || kind == "telegram-edit" || surface.starts_with("telegram:") || surface.starts_with("weixin:") || channel == ""
+}
+
 // A message no chat could be begun for, as hub.ts says it in its thread (`station.slack.sessionFailed`): only where the
-// thread has no chat that answers it. WeChat's is not said: its cursor is held for the message to be taken again.
+// thread has no chat that answers it. WeChat's and Telegram's are not said: their cursors are held for the message to be taken again.
 fn say_session_failed(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, error : String) -> Unit {
-  if ev.kind == "weixin" || ev.channel == "" { return }
+  if session_failed_unsaid(ev.kind, ev.surface, ev.channel) { return }
   match db.first(
     "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread = t.id AND m.left_at IS NULL WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 LIMIT 1",
     [base_codec::json_str(ev.surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
