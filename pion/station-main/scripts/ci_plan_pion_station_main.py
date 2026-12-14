@@ -224,6 +224,18 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/client-core/test/fixtures/hub-open.json",
 })
 
+# The Pion core the side scripts drive (e2e/pion-core-driver.ts: login-peer-e2e.ts in the real-binary gate,
+# claude-token-e2e.ts in station-host-token): the driver, the client files it imports, the script that builds the
+# core's stdio driver and the natives only that driver links (the rest of the core is the core-station suite's).
+SIDE_CORE_EXACT = frozenset({
+    "e2e/pion-core-driver.ts",
+    "client/client-auth.ts",
+    "client/delta-apply.ts",
+    "pion/client-core/scripts/build-e2e-stdio.sh",
+    "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
+    "pion/client-core/packages/core_runtime/native/core_secure_e2e.c",
+})
+
 REAL_E2E_EXACT = frozenset({
     "station/side/login-peer-e2e.ts",
     "station/side/multi-workspace-lock-e2e.ts",
@@ -319,6 +331,7 @@ def _is_host_e2e_pr_direct(path: str) -> bool:
 def _is_host_portable_pr_direct(path: str) -> bool:
     return (
         path in REAL_E2E_EXACT
+        or path in SIDE_CORE_EXACT
         or path == "scripts/acquire-pipeline-natives.sh"
         or path == "pion/station-host/scripts/build.sh"
         or path.startswith((
@@ -356,6 +369,11 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             continue
 
         if is_doc_only(p):
+            continue
+
+        if p in SIDE_CORE_EXACT:
+            out["host_portable_x64"] = True
+            out["host_token"] = True
             continue
 
         if p in CORE_E2E_EXACT:
@@ -797,6 +815,8 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "pion/wasm_vm/",
     "pion/client-core/test/",
     "pion/client-core/scripts/",
+    # (the end-to-end runs of scripts/side.sh: their driver, e2e/pion-core-driver.ts, is mapped above)
+    "e2e/",
     "pion/fullstack/",
     "client/core-ts/test/",
     "client/i18n/catalog/",

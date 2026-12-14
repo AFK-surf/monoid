@@ -38,9 +38,11 @@ jobs:
         with: { token: "${{ secrets.PION_TOKEN }}" }
       - uses: ./.github/actions/natives
         with: { harness: 'true' }
-      - if: endsWith(matrix.part, '-pion')
+      # (the locks', rigs' and move's devices are still.fail's Pion core, e2e/pion-core-driver.ts: its stdio driver built
+      # with pionc at pion/app/TOOLCHAIN by scripts/e2e-local.sh, once a part)
+      - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'move'
         uses: ./.github/actions/pion-ui
-        with: { slot: side-pion-core, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: side-pion-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - if: matrix.part == 'core-ts'
         run: pnpm install --frozen-lockfile && cd client/core-ts && pnpm install --frozen-lockfile
       - if: matrix.part == 'station-pion' || matrix.part == 'pion-scale'

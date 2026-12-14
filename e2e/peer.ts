@@ -1,5 +1,5 @@
-// alice's other device in the local still.fail (scripts/e2e-local.sh): still.fail's TS core in Node (client/core-ts
-// hosts/node.ts, on the station's own mesh addon), signed in with the dev cloud's mock account, asked as a UI asks.
+// alice's other device in the local still.fail (scripts/e2e-local.sh): still.fail's Pion core (e2e/pion-core-driver.ts),
+// signed in with the dev cloud's mock account (`dev.signIn`), asked as a UI asks.
 // It makes the chat the app's flows run in and says things in it, so the app sees a chat made and words come from
 // elsewhere; and it reads the chat back, as a check from outside the app.
 //
@@ -8,7 +8,8 @@
 //                                          $E2E_PEER_DATA/chat.json)
 //   node e2e/peer.ts create TITLE-WORDS    another chat, its first message TITLE-WORDS and named by them (Home's new row)
 //   node e2e/peer.ts send TEXT             TEXT said in the chat by this device
-//   node e2e/peer.ts sendfiles TEXT -- F…  TEXT said with files (from $E2E_FILES), each put up first in 4 MB parts
+//   node e2e/peer.ts sendfiles TEXT -- F…  TEXT said with files (from $E2E_FILES), each put up first as the app's
+//                                          composer puts one (`composer.add`, its bytes beside the call)
 //   node e2e/peer.ts createfiles TEXT -- F…  another chat, its first message TEXT with those files
 //   node e2e/peer.ts read                  the chat as this device's core shows it (JSON lines: who, text, files)
 //   node e2e/peer.ts chats [WORDS]         the workspace's chats as Home lists them (JSON: title, session, last), once a
@@ -32,19 +33,16 @@
 //   node e2e/peer.ts stations [WORDS|!WORDS]  the workspace's stations as the cloud has them: STATION <id> <name>
 //                                          emoji=<emoji> icon=<icon>; with WORDS once a line has them (!: none has)
 //
-// E2E_SF_SRC (the still.fail checkout), E2E_ORIGIN (the dev cloud), E2E_PEER_DATA (this core's own data directory).
+// E2E_ORIGIN (the dev cloud), E2E_PEER_DATA (this core's own data directory); E2E_PION_CORE_BIN as
+// pion-core-driver.ts.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { pathToFileURL } from "node:url";
+import { apply, ClientAuthTracker, start } from "./pion-core-driver.ts";
 
-const src = process.env.E2E_SF_SRC!;
 const origin = process.env.E2E_ORIGIN!;
 const dir = process.env.E2E_PEER_DATA!;
 mkdirSync(dir, { recursive: true });
-// (as URLs: a Windows path is no module specifier)
-const { start, ClientAuthTracker } = await import(pathToFileURL(join(src, "client/core-ts/src/hosts/node.ts")).href);
-const { apply } = await import(pathToFileURL(join(src, "client/core-ts/src/delta.ts")).href);
 
 type J = any;
 const auth = new ClientAuthTracker();
@@ -94,21 +92,21 @@ async function callBytes(name: string, params: J, bytes: Uint8Array): Promise<J>
   });
 }
 
-/// A file put up to the station (`station.upload.part`, 4 MB a part, as the app's composer does): the file as the
-/// station keeps it, for a message's attachments.
-async function upload(station: string, path: string): Promise<J> {
+/// A file put up to the station as the app's composer puts one: added to a draft of `key` (`composer.add`, its bytes
+/// beside the call), which sends it up a part at a time; the file as the station keeps it once it is up (the
+/// `composer` topic's `done`), for a message's attachments.
+async function upload(station: string, key: string, path: string): Promise<J> {
   const bytes = new Uint8Array(readFileSync(path));
   const name = path.split("/").pop()!;
-  const id = randomUUID().replace(/-/g, "");
-  let at = 0;
-  for (;;) {
-    const part = bytes.subarray(at, Math.min(bytes.length, at + 4 * 1024 * 1024));
-    const got = await callBytes("station.upload.part", { station, id, name, size: bytes.length, offset: at }, part);
-    if (got?.file) return got.file;
-    const have = typeof got?.have === "number" ? got.have : at + part.length;
-    if (have <= at) throw new Error(`upload of ${name} stood still at ${at}`);
-    at = have;
-  }
+  const id = `peer-${randomUUID().replace(/-/g, "")}`;
+  await callBytes("composer.add", { station, key, files: [{ id, name, size: bytes.length, blob: { hostBytes: [0, bytes.length] } }] }, bytes);
+  const got = await until<{ done?: J; error?: string }>({ topic: "composer", key }, (v) => {
+    const f = (v?.files ?? []).find((x: J) => x.id === id);
+    if (f?.error) return { error: String(f.error) };
+    return f?.done ? { done: f.done } : undefined;
+  }, 300_000);
+  if (got.error !== undefined) throw new Error(`upload of ${name}: ${got.error}`);
+  return got.done;
 }
 
 /// The topic's value once `ok` says it is what is waited for (or the time is up: what it was, in the error).
@@ -137,10 +135,7 @@ function until<T>(topic: J, ok: (v: J) => T | undefined | null | false, ms = 60_
 
 async function signIn(): Promise<{ workspace: string; station: string }> {
   const accounts = await until({ topic: "accounts" }, (v) => v);
-  if (!Array.isArray(accounts) || accounts.length === 0) {
-    const account = await (await fetch(`${origin}/__dev/account?user=alice`)).json();
-    await call("migrate", { accounts: [account] });
-  }
+  if (!Array.isArray(accounts) || accounts.length === 0) await call("dev.signIn", { user: "alice" });
   const workspace = await until({ topic: "workspaces" }, (v) => {
     for (const a of v ?? []) for (const w of a.workspaces ?? []) if (w.name === "Dev") return w.id as string;
     return undefined;
@@ -204,8 +199,10 @@ try {
   } else if (cmd === "createfiles") {
     const cut = rest.indexOf("--");
     const attachments = [];
+    // (a draft of a chat of its own, there to put the files up: a new chat's waits for its first message)
+    const key = `${station}:peer-files-${randomUUID().replace(/-/g, "")}`;
     for (const f of rest.slice(cut + 1)) {
-      const file = await upload(station, join(process.env.E2E_FILES!, f));
+      const file = await upload(station, key, join(process.env.E2E_FILES!, f));
       console.error(`peer: put up ${f}: ${JSON.stringify(file)}`);
       attachments.push(file);
     }
@@ -217,7 +214,7 @@ try {
     const text = rest.slice(0, cut).join(" ");
     const attachments = [];
     for (const f of rest.slice(cut + 1)) {
-      const file = await upload(chat.station, join(process.env.E2E_FILES!, f));
+      const file = await upload(chat.station, `${chat.station}:${chat.session}`, join(process.env.E2E_FILES!, f));
       console.error(`peer: put up ${f}: ${JSON.stringify(file)}`);
       attachments.push(file);
     }

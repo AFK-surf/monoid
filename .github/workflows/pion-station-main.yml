@@ -58,6 +58,11 @@ on:
       - "station/side/login-peer-e2e.ts"
       - "station/side/claude-token-e2e.ts"
       - "station/side/multi-workspace-lock-e2e.ts"
+      # (the Pion core the side scripts above drive: their driver, the auth it stamps calls with, its build)
+      - "e2e/pion-core-driver.ts"
+      - "client/client-auth.ts"
+      - "client/delta-apply.ts"
+      - "pion/client-core/scripts/build-e2e-stdio.sh"
       - "scripts/native.ts"
       - "scripts/acquire-shell-station.sh"
       - "scripts/acquire-pipeline-natives.sh"
@@ -679,7 +684,9 @@ jobs:
           restore-keys: pion-station-zig-sysroot-v1-${{ matrix.target }}-0.16.0-
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        with: { slot: "station-host-portable-${{ matrix.target }}" }
+        # (linux-x64 also builds the client core's stdio driver for its gate: a slot of its own, seeded from
+        # station-host-token's, which builds the same host and core)
+        with: { slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", seed: "${{ matrix.target == 'linux-x64' && 'station-host-token' || '' }}" }
       - name: Acquire the target's shell-station (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -698,10 +705,9 @@ jobs:
             env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
               pnpm --dir station install --frozen-lockfile --prefer-offline
               pnpm --dir cloud install --frozen-lockfile --prefer-offline
-              pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline
             ' > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
             env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner launcher > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
+              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner launcher shell > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
           fi
           bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
           (
@@ -720,6 +726,23 @@ jobs:
             p_pnpm=""
             wait "$p_e2e_nat" || { cat "$RUNNER_TEMP/acq-e2e.log"; exit 1; }
             p_e2e_nat=""
+            # (the gate's side scripts drive still.fail's Pion core (e2e/pion-core-driver.ts): its stdio driver built once
+            # here with the host's compiler, which builds pion/client-core as core-station-harness.ts does, on the shell)
+            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" node scripts/native.ts ensure shell:linux-x64 > "$RUNNER_TEMP/shell-ensure.log" 2>&1 || { cat "$RUNNER_TEMP/shell-ensure.log"; exit 1; }
+            python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$RUNNER_TEMP/host-toolchain"
+            compiler=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
+            core_bin="$RUNNER_TEMP/core_runtime_e2e_stdio"
+            core_out=$(
+              if [ -n "${PION_TOKEN:-}" ]; then
+                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+                export GIT_CONFIG_VALUE_0
+              fi
+              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+                bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh "$core_bin" 2>"$RUNNER_TEMP/core-e2e-build.log"
+            ) || { cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
+            echo "E2E_PION_CORE_BIN=$core_bin" >> "$GITHUB_ENV"
+            echo "E2E_PION_SHELL_LIB_DIR=$(printf '%s\n' "$core_out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)" >> "$GITHUB_ENV"
             if env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
               node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1; then
@@ -745,7 +768,7 @@ jobs:
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
-        with: { mode: save, slot: "station-host-portable-${{ matrix.target }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+        with: { mode: save, slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -991,7 +1014,7 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh launcher shell > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
@@ -1031,6 +1054,15 @@ jobs:
           node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/rows-compare.tap" 2>&1 || { cat "$RUNNER_TEMP/rows-compare.tap"; echo "rows_parity's comparer failed: the PR that turned it red mends it (pion/station-host/tests/e2e/AGENTS.md)"; exit 1; }
           verify_suite token:rows-compare "$RUNNER_TEMP/rows-compare.tap"
           at "rows_parity's comparer ended"
+          # (the core the token check drives (e2e/pion-core-driver.ts): its stdio driver built once with the host's
+          # compiler, its runtime and the core's shell, before the harness below builds the same core from what this put
+          # in pionc's CAS)
+          core_out=$(PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+            sh pion/client-core/scripts/build-e2e-stdio.sh "$RUNNER_TEMP/core_runtime_e2e_stdio" 2>"$RUNNER_TEMP/core-e2e-build.log") || { cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
+          export E2E_PION_CORE_BIN="$RUNNER_TEMP/core_runtime_e2e_stdio"
+          E2E_PION_SHELL_LIB_DIR="$(printf '%s\n' "$core_out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)"
+          export E2E_PION_SHELL_LIB_DIR
+          at "core's stdio driver built"
           # (the real client core against this host, from here on beside the checks below: it builds the core itself,
           # `core-station-harness.ts` `buildCore`, with the host's compiler, its runtime and the core's shell)
           load_suite token:core-station

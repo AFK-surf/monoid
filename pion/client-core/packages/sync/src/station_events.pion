@@ -1218,6 +1218,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.cancel_marks_retry()
   self.paused_for_admission = true
+  self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
   self.stream_epoch += 1L

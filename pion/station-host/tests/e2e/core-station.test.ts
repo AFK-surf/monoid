@@ -26,6 +26,15 @@ test("the core shows a station of this build online and readable, its machine's 
   assert.deepEqual(row.problems ?? [], [], `nothing wrong with a station of this build: ${JSON.stringify(row)}`);
 });
 
+// A station's overview read by the core as its stream opens (`sync.ts` `#first`): a stream opened afresh is told none
+// until it changes, and the core's read of it once waited on the stream's own task (the mesh's waits take the task
+// they are asked on), its answer never told: the account page waited on for ever.
+test("the core reads the overview of a station of this build as its stream opens", { skip: off, timeout: 120_000 }, async () => {
+  const w = await coreAndStation(coreBin);
+  w.core.send({ id: 11, subscribe: { topic: "overview", station: w.st } });
+  await w.core.until(11, (v) => Array.isArray(v?.profiles) && v.claudeTokenSignIn === true, "the station's overview, its accounts and the token sign-in");
+});
+
 // Claude Code refusing the account's key, as it says it (`Invalid API key · Please run /login`): the turn ends failed.
 const REFUSING = `#!/bin/sh
 while IFS= read -r line; do
