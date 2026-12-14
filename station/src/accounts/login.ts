@@ -73,6 +73,7 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { hold as holdUpdates } from "../updates/holds.ts";
 import { platform } from "../platform/index.ts";
 import { started } from "../platform/processes.ts";
 import { callbackError, loopbackOf, poolCallbackPort, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
@@ -196,6 +197,7 @@ type Running = {
   raw: string;
   output: string;
   cancelTimer: () => void;
+  letGo: () => void;
   exited: boolean;
   lang: Lang;
   stop?: () => void;
@@ -513,6 +515,7 @@ export class LoginManager {
       ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: kiroDataDir(profile.home) } } : {}),
       ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
+      letGo: holdUpdates(),
     };
     this.jobs.set(id, running);
     this.emit(id);
@@ -704,7 +707,7 @@ export class LoginManager {
     const now = this.background.now();
     const run = ++this.runs;
     const job: LoginJob = { profile: id, provider, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
-    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
+    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {}, letGo: holdUpdates() };
     this.jobs.set(id, running);
     this.emit(id);
     const current = () => this.jobs.get(id)?.run === run;
@@ -773,7 +776,7 @@ export class LoginManager {
     const handshake = cursorHandshake(this.cursor);
     const run = ++this.runs;
     const job: LoginJob = { profile: id, runtime: "cursor", state: "needs_approval", url: handshake.url, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run };
-    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
+    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {}, letGo: holdUpdates() };
     this.jobs.set(id, running);
     running.cancelTimer = this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut")));
     const current = () => this.jobs.get(id)?.run === run;
@@ -866,6 +869,7 @@ export class LoginManager {
       onCode: flow.exchange,
       ...(flow.callbackCode !== undefined ? { callbackCode: flow.callbackCode } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
+      letGo: holdUpdates(),
     };
     this.jobs.set(id, running);
     try {
@@ -1244,6 +1248,7 @@ export class LoginManager {
     this.jobs.delete(profile);
     running.cancelTimer();
     running.stop?.();
+    running.letGo();
     // (a command still running is waited for before its files are touched: `gone`)
     const gone = !running.exited && running.child ? new Promise<void>((done) => running.child!.once("close", () => done())) : Promise.resolve();
     if (!running.exited && running.child) {

@@ -67,6 +67,11 @@ type Parts = {
 
 type Events = { changed(): void; ended(reason: PoolBrowserEnd): void };
 
+/// Every pool tab starts on `about:blank` so request guards attach before navigation; never treat that initial entry as a Back target.
+function historyFloor(entries: unknown): number {
+  return Array.isArray(entries) && entries.length > 0 && entries[0]?.url === "about:blank" ? 1 : 0;
+}
+
 function describe(target: Target, primary: string) {
   let host = "";
   let path = "";
@@ -177,18 +182,31 @@ export class PoolBrowser {
     if (tab === undefined) return null;
     const history = await this.#p.cdp.send("Page.getNavigationHistory", {}, tab.session).catch(() => null);
     const { host, title } = describe(tab, this.#primary);
+    const entries = Array.isArray(history?.entries) ? history.entries : [];
     const index = Number.isInteger(history?.currentIndex) ? history.currentIndex : -1;
-    return { tabId: id, host, title, canBack: index > 0, canForward: index >= 0 && Array.isArray(history?.entries) && index < history.entries.length - 1, loading: tab.loading };
+    const floor = historyFloor(entries);
+    return { tabId: id, host, title, canBack: index > floor, canForward: index >= 0 && index < entries.length - 1, loading: tab.loading };
   }
 
   async navigate(id: string, action: PoolBrowserNav, valid: () => boolean) {
     const tab = this.#pages.get(id);
     if (tab === undefined || this.#active !== id || !this.open) return;
     const { cdp } = this.#p;
-    if (action === "reload") { await cdp.send("Page.reload", {}, tab.session); return; }
-    const h = await cdp.send("Page.getNavigationHistory", {}, tab.session);
-    const entry = h?.entries?.[h.currentIndex + (action === "back" ? -1 : 1)];
-    if (typeof entry?.id === "number" && valid() && this.#active === id) await cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, tab.session);
+    if (action === "reload") {
+      await cdp.send("Page.reload", {}, tab.session).catch(() => {});
+      this.#changed();
+      return;
+    }
+    const h = await cdp.send("Page.getNavigationHistory", {}, tab.session).catch(() => null);
+    const entries = Array.isArray(h?.entries) ? h.entries : [];
+    const index = Number.isInteger(h?.currentIndex) ? h.currentIndex : -1;
+    const floor = historyFloor(entries);
+    const next = index + (action === "back" ? -1 : 1);
+    const entry = index >= 0 && next >= floor && next < entries.length ? entries[next] : undefined;
+    if (typeof entry?.id === "number" && valid() && this.#active === id) {
+      await cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, tab.session).catch(() => {});
+    }
+    this.#changed();
   }
 
   async view(id: string, fit: PoolBrowserFit): Promise<TabView> {
@@ -331,10 +349,15 @@ export class PoolBrowser {
         if (moved) this.#p.noteNavigation(tab.url);
         this.#changed();
       }
-    } else if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading" || method === "Page.navigatedWithinDocument") {
+    } else if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading" || method === "Page.navigatedWithinDocument" || method === "Page.frameNavigated") {
       const tab = this.#pages.get(this.#sessions.get(sessionId ?? "") ?? "");
       if (tab) {
-        if (method !== "Page.navigatedWithinDocument") tab.loading = method === "Page.frameStartedLoading";
+        if (method === "Page.frameStartedLoading" || method === "Page.frameStoppedLoading") {
+          if (params?.frameId !== undefined && params.frameId !== tab.id) return;
+          tab.loading = method === "Page.frameStartedLoading";
+        } else if (method === "Page.frameNavigated" && params?.frame?.parentId !== undefined) {
+          return;
+        }
         this.#changed();
       }
     }

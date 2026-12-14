@@ -620,3 +620,101 @@ test("status.sock forwards pool browser clipboard frames only when X-Monoid-Pool
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("pool browser skips leading about:blank in navigation history and handles nav errors cleanly", async () => {
+  const { cdp, tabs, browser, primary } = await poolFixture();
+  try {
+    const history = {
+      currentIndex: 1,
+      entries: [
+        { id: 10, url: "about:blank" },
+        { id: 11, url: "https://example.com/login" },
+      ],
+    };
+    const navCalls: Array<{ method: string; params: any }> = [];
+    let failNav = false;
+    cdp.respond = (method, params) => {
+      if (method === "Page.getNavigationHistory") return Promise.resolve({ ...history, entries: [...history.entries] });
+      if (method === "Page.navigateToHistoryEntry") {
+        navCalls.push({ method, params });
+        if (failNav) return Promise.reject(new Error("Cannot navigate"));
+        const idx = history.entries.findIndex((e) => e.id === params.entryId);
+        if (idx >= 0) history.currentIndex = idx;
+        return Promise.resolve({});
+      }
+      if (method === "Page.reload") {
+        navCalls.push({ method, params });
+        if (failNav) return Promise.reject(new Error("Reload aborted"));
+        return Promise.resolve({});
+      }
+      return undefined;
+    };
+
+    // On first real page (index 1 after about:blank), Back must be disabled and navigating back is a no-op.
+    let s = await browser.state(primary);
+    assert.equal(s?.canBack, false);
+    assert.equal(s?.canForward, false);
+    await browser.navigate(primary, "back", () => true);
+    assert.equal(navCalls.length, 0);
+
+    // Navigate to a second real page: Back becomes enabled and goes to entry 11 (not about:blank).
+    history.entries.push({ id: 12, url: "https://example.com/verify" });
+    history.currentIndex = 2;
+    s = await browser.state(primary);
+    assert.equal(s?.canBack, true);
+    assert.equal(s?.canForward, false);
+
+    await browser.navigate(primary, "back", () => true);
+    assert.deepEqual(navCalls.at(-1), { method: "Page.navigateToHistoryEntry", params: { entryId: 11 } });
+    s = await browser.state(primary);
+    assert.equal(s?.canBack, false);
+    assert.equal(s?.canForward, true);
+
+    await browser.navigate(primary, "forward", () => true);
+    assert.deepEqual(navCalls.at(-1), { method: "Page.navigateToHistoryEntry", params: { entryId: 12 } });
+    s = await browser.state(primary);
+    assert.equal(s?.canBack, true);
+    assert.equal(s?.canForward, false);
+
+    // Reload and navigation CDP errors are swallowed without closing the browser.
+    failNav = true;
+    await browser.navigate(primary, "reload", () => true);
+    await browser.navigate(primary, "back", () => true);
+    assert.equal(browser.open, true);
+  } finally {
+    browser.detach();
+    tabs.close();
+  }
+});
+
+test("pool browser tracks main-frame loading and refreshes on main-frame Page.frameNavigated", async () => {
+  const { cdp, tabs, browser, primary } = await poolFixture();
+  try {
+    let changes = 0;
+    browser.watch({ changed: () => { changes++; }, ended() {} });
+    const sid = `session-${primary}`;
+
+    // Main frame starts loading -> loading = true.
+    cdp.emit("Page.frameStartedLoading", { frameId: primary }, sid);
+    assert.equal((await browser.state(primary))?.loading, true);
+
+    // Subframe stops loading -> must NOT clear main frame's loading state.
+    const beforeSub = changes;
+    cdp.emit("Page.frameStoppedLoading", { frameId: "subframe-1" }, sid);
+    assert.equal((await browser.state(primary))?.loading, true);
+    assert.equal(changes, beforeSub);
+
+    // Subframe frameNavigated -> must NOT trigger refresh; main frame frameNavigated -> triggers refresh.
+    cdp.emit("Page.frameNavigated", { frame: { id: "subframe-1", parentId: primary } }, sid);
+    assert.equal(changes, beforeSub);
+    cdp.emit("Page.frameNavigated", { frame: { id: primary } }, sid);
+    assert.equal(changes, beforeSub + 1);
+
+    // Main frame stops loading -> loading = false.
+    cdp.emit("Page.frameStoppedLoading", { frameId: primary }, sid);
+    assert.equal((await browser.state(primary))?.loading, false);
+  } finally {
+    browser.detach();
+    tabs.close();
+  }
+});

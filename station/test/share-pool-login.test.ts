@@ -19,6 +19,7 @@ import { routes as accountRoutes } from "../src/api/routes/accounts.ts";
 import { parsePoolConfig, PoolConfigError, POOL_STATE_BUDGET } from "../src/share/pool.ts";
 import { parsePoolLoginCode, parsePoolLoginDirective, parsePoolLoginStart, POOL_LOGIN_BUSY, POOL_LOGIN_KEPT_MS, POOL_LOGINS_FILE, POOL_LOGIN_UNWRITTEN, POOL_LOGIN_WORDS, POOL_NOT_POOL, PoolLoginRefused, PoolLogins, type PoolLoginDeps, saidUrl, saidUserCode } from "../src/share/pool-login.ts";
 import { tr } from "../src/ops/i18n.ts";
+import { holding } from "../src/updates/holds.ts";
 import { exe, script, temp, upon } from "./accounts-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
 import { WINDOWS } from "../src/platform/index.ts";
@@ -1460,5 +1461,118 @@ test("status socket captures role generation before reading the request body: a 
   } finally {
     await new Promise<void>((resolve) => s.server.close(() => resolve()));
     await logins.close();
+  }
+});
+
+test("account and pool sign-ins hold automatic station updates until they end", async () => {
+  const dir = temp("login-update-hold");
+  const baseHolds = holding();
+  const logins = new LoginManager(dir);
+  try {
+    const job = await logins.startOAuthCode(
+      { id: "svc-example", home: join(dir, "homes", "svc-example"), service: "example" },
+      { authUrl: "https://login.example.com/authorize?state=abc", exchange: async () => {} },
+    );
+    assert.equal(job.state, "needs_code");
+    assert.equal(holding(), baseHolds + 1, "active LoginManager job holds auto-updates");
+    assert.equal(logins.cancel("svc-example"), true);
+    assert.equal(holding(), baseHolds, "cancelling LoginManager job releases its hold");
+  } finally {
+    await logins.close();
+  }
+  assert.equal(holding(), baseHolds);
+
+  let now = 10_000;
+  let state: LoginState = "needs_code";
+  let pending: { created: string | null; error: string | null } | null = { created: null, error: null };
+  let notify = () => {};
+  const pool = new PoolLogins({
+    isPool: () => true,
+    now: () => now,
+    profile: () => undefined,
+    newLogin: async () => ({
+      id: "login-hold1",
+      job: { profile: "login-hold1", runtime: "claude", state, url: "https://claude.ai/oauth/authorize?code=true", userCode: null, error: null, startedAt: now, expiresAt: now + 60_000, run: 1, pool: true },
+    }),
+    startLogin: async () => { throw new Error("unused"); },
+    dropLogin: async () => { state = "cancelled"; return true; },
+    cancel: () => { state = "cancelled"; return true; },
+    job: () => ({ profile: "login-hold1", runtime: "claude", state, url: "https://claude.ai/oauth/authorize?code=true", userCode: null, error: null, startedAt: now, expiresAt: now + 60_000, run: 1, pool: true }),
+    pending: () => pending,
+    submitCode: async () => { throw new Error("unused"); },
+    changes: (fn) => { notify = fn; return () => { notify = () => {}; }; },
+    file: join(dir, "share", POOL_LOGINS_FILE),
+  });
+  try {
+    const started = await pool.start({ id: "plg_hold1", runtime: "claude" });
+    assert.equal(started.state, "needs_code");
+    assert.equal(holding(), baseHolds + 1, "active pool login holds auto-updates");
+
+    // Even after the underlying LoginJob reaches done, PoolLogins stays in verifying until profile creation finishes.
+    state = "done";
+    notify();
+    assert.equal(pool.said()?.state, "verifying");
+    assert.equal(holding(), baseHolds + 1, "pool login keeps hold while verifying new profile");
+
+    pending = { created: "lin-example-com", error: null };
+    notify();
+    const done = await pool.get("plg_hold1");
+    assert.equal(done.state, "done");
+    assert.equal(done.profile_id, "lin-example-com");
+    assert.equal(holding(), baseHolds, "ending pool login releases auto-update hold");
+  } finally {
+    await pool.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(holding(), baseHolds);
+});
+
+test("PoolLogins carry and takeUp preserve ended sign-ins across handover without losing state", async () => {
+  const dir = temp("pool-login-carry");
+  const file = join(dir, "share", POOL_LOGINS_FILE);
+  mkdirSync(join(dir, "share"), { recursive: true });
+  const now = 50_000;
+  let state: LoginState = "needs_code";
+  const makePool = (onRead?: (f: string) => Promise<string>) => new PoolLogins({
+    isPool: () => true,
+    now: () => now,
+    profile: () => undefined,
+    newLogin: async () => ({
+      id: "login-carry1",
+      job: { profile: "login-carry1", runtime: "claude", state, url: "https://claude.ai/oauth/authorize?code=true", userCode: null, error: null, startedAt: now, expiresAt: now + 60_000, run: 1, pool: true },
+    }),
+    startLogin: async () => { throw new Error("unused"); },
+    dropLogin: async () => { state = "cancelled"; return true; },
+    cancel: () => { state = "cancelled"; return true; },
+    job: () => ({ profile: "login-carry1", runtime: "claude", state, url: "https://claude.ai/oauth/authorize?code=true", userCode: null, error: null, startedAt: now, expiresAt: now + 60_000, run: 1, pool: true }),
+    pending: () => ({ created: null, error: null }),
+    submitCode: async () => { throw new Error("unused"); },
+    file,
+    ...(onRead ? { read: onRead } : {}),
+  });
+  const oldPool = makePool();
+  // Simulate the next process opening status.sock before the old process writes pool-logins.json.
+  const nextPool = makePool(async () => {
+    const err: NodeJS.ErrnoException = new Error("ENOENT");
+    err.code = "ENOENT";
+    throw err;
+  });
+  try {
+    await oldPool.start({ id: "plg_carry1", runtime: "claude" });
+    const carried = await oldPool.carry();
+    assert.equal(carried.length, 1);
+    assert.equal(carried[0]?.id, "plg_carry1");
+    assert.equal(carried[0]?.state, "cancelled");
+
+    nextPool.takeUp(carried);
+    const seen = await nextPool.get("plg_carry1");
+    assert.equal(seen.id, "plg_carry1");
+    assert.equal(seen.state, "cancelled");
+    assert.equal(nextPool.said()?.id, "plg_carry1");
+    assert.equal(nextPool.said()?.state, "cancelled");
+  } finally {
+    await oldPool.close();
+    await nextPool.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

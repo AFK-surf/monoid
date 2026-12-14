@@ -1033,6 +1033,7 @@ export const AgentsLive = (control: Control) =>
       const liveCarried = () => hub.live.carried();
       parts.carry("live.plans", async () => (await liveCarried()).plans, (what) => hub.live.takePlans(what));
       parts.carry("live.tails", async () => (await liveCarried()).tails, (what) => hub.live.takeTails(what));
+      parts.carry("pool.logins", () => sharing.carryPoolLogins(), (what) => sharing.takeUpPoolLogins(what));
       hub.threadList = async () => JSON.parse(await readers.read("threadList", {}, "zh"));
       hub.recentChatList = async (ws, home, limit, signal) => JSON.parse(await readers.read("recentChatList", { ws, home, limit }, "zh", { signal }));
       hub.searchChatList = async (ws, home, limit, query, filter) => JSON.parse(await readers.read("searchChatList", { ws, home, limit, query, ...(filter ?? {}) }, "zh"));
