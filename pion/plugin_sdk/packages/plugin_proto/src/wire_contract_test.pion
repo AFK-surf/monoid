@@ -169,12 +169,14 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::UiPatchState(obj([("n", ji(1L))])), "ui_patch", "kind,patch", "kind"),
     (Effect::UiDraftFollowup("hi"), "ui_draft", "kind,text", "kind,text"),
     (Effect::UiStationRpc(11L, "refresh", obj([])), "ui_rpc", "id,kind,op,payload", "id,kind,op"),
+    (Effect::UiEmbed("service", "devbox", "daily-board", ""), "ui_embed", "kind,embedKind,station,jobName", "kind,embedKind,station,jobName"),
+    (Effect::UiEmbed("file", "devbox", "board/today.html", "workspace"), "ui_embed", "kind,embedKind,station,root,path", "kind,embedKind,station,root,path"),
     (Effect::EmitTranscript(12L, 3L, "你好", true), "emit_transcript", "id,kind,segment,text,final", "id,kind,segment,text,final"),
     // (the two optional keys are written only where they are not the default, so an old effect's wire stays as it was)
     (Effect::HttpRequest(13L, "POST", "https://a.example.com/x", [], "AAEC", "", BODY_BASE64), "http", "id,kind,method,url,headers,body,secretRef,bodyEncoding", "id,kind,method,url"),
     (Effect::WsSend(14L, 9L, "AAEC", true), "ws_send", "id,kind,conn,payload,binary", "id,kind,conn,payload"),
   ]
-  ck(frozen.length() == 17, "every variant of Effect, and both optional keys")
+  ck(frozen.length() == 19, "every variant of Effect, and both optional keys")
   for f in frozen {
     let (e, kind, written, required) = f
     let j = effect_json(e)

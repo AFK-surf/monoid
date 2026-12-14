@@ -505,6 +505,7 @@ let context_menu_w : Double = 180.0
 let init_desk : Unit = {
   // (a folder opened from the files' pages as the wide frames have it: files_side_node.mbt)
   sfpages::files_go_said.v = files_go
+  sfbase::service_tab_held_wire.v = service_tab_held
   // what the pages ask of the frame: what a row dragged carries. Said once, as the app starts (reset runs only as a
   // Tester starts: a wire set there is never set in the app)
   sfbase::drag_carried.v = dragged

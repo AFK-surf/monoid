@@ -245,7 +245,7 @@ pub fn plugin_view_words(v : PluginView) -> String {
 /// stopped), and its tree while it may run. Its plugin is read of station `of`, where a route names one, else of the
 /// one the rail's are (plugin_views_station). With 实验性功能's `plugins` off (a link opened it), only that it is not
 /// to be had, nothing read.
-pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String) -> Unit {
+pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, embed? : (view::View, PluginViewEmbed) -> Unit) -> Unit {
   let station = fn(w : String) {
     match of {
       Some(s) if s != "" => s
@@ -280,6 +280,9 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       let (name, params) = plugin_ask(w, st, id)
       root.reacts(fn() { src.topic(name, params).get() }, fn(read) { plugin_view_follow(src, v, w, st, read) })
       sf::style_node(root, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      if embed is Some(_) {
+        root.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+      }
       root.show(fn() { plugin_view_words(v) != "" }, fn(note) {
         sf::style_node(note, fn() { viz_card_box() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
         sf::read_words_node(note, fn() { plugin_view_words(v) }, fn() {
@@ -292,10 +295,40 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       root.show(fn() { v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_) }, fn(t) {
-        t.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
-          sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-          viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
-        }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+        match embed {
+          Some(draw_embed) => {
+            t.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+            t.pick(fn() { v.embed.get() }, fn(eb, emb) {
+              eb.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+              match emb {
+                PluginViewEmbed::None =>
+                eb.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+                  sc.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
+                    sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                    viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
+                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                })
+                |> ignore
+                _ => {
+                  eb.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
+                    sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                    viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
+                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                  eb.box(fn(box) {
+                    box.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+                    draw_embed(box, emb)
+                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                  |> ignore
+                }
+              }
+            }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+          }
+          Option::None =>
+          t.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
+            sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+            viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
+          }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+        }
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     |> ignore

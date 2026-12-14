@@ -143,7 +143,10 @@ const HOOK_EVENTS = ["chat.created", "chat.state_changed", "turn.started", "turn
 const PROVIDER_KINDS = ["credentials", "signal"];
 /// A manifest's keys, its capabilities' and what `workspaceRead` names, as this core knows them (`manifest.pion`).
 const MANIFEST_KEYS = ["schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions"];
-const CAPABILITY_KEYS = ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"];
+const CAPABILITY_KEYS = ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim", "uiServices", "uiFiles"];
+const UI_SERVICE_KEYS = ["station", "jobName"];
+const UI_FILE_KEYS = ["station", "root", "path"];
+const UI_FILE_EXTS = [".html", ".htm", ".md", ".markdown", ".mbui"];
 const WORKSPACE_READ = ["projects", "chats.meta", "members.public", "stations.meta"];
 /// The ABI every plugin of schema 1 speaks (`manifest.pion` `ABI_V1`).
 const ABI_V1 = "monoid-plugin-v1";
@@ -161,13 +164,60 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 /// Whether `v` is absent, or an object of `keys` alone.
 const keysIn = (v: unknown, keys: string[]): boolean => v === undefined || (isObj(v) && Object.keys(v).every((k) => keys.includes(k)));
 
+function isPrintableText(s: string, maxBytes: number): boolean {
+  if (s.length === 0 || utf8(s).length > maxBytes) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return false;
+  }
+  return true;
+}
+
+function isValidUiStation(s: unknown): s is string {
+  return typeof s === "string" && isPrintableText(s, 128) && !s.includes("/") && !s.includes("\\");
+}
+
+function isValidUiRoot(s: unknown): s is string {
+  return typeof s === "string" && isPrintableText(s, 64) && !s.includes("/") && !s.includes("\\") && s !== "." && s !== "..";
+}
+
+function isValidUiFilePath(s: unknown): s is string {
+  if (typeof s !== "string" || !isPrintableText(s, 256)) return false;
+  if (s.startsWith("/") || s.endsWith("/") || s.includes("\\")) return false;
+  for (const seg of s.split("/")) if (seg.length === 0 || seg === "." || seg === "..") return false;
+  const low = s.toLowerCase();
+  return UI_FILE_EXTS.some((ext) => low.endsWith(ext) && low.length > ext.length);
+}
+
 // Whether capabilities `caps` name only what this core knows, each part with the keys and values it takes.
-function knowsCapabilities(caps: Record<string, unknown>): boolean {
+function knowsCapabilities(caps: Record<string, unknown>, hasMainPage: boolean): boolean {
   if (!keysIn(caps, CAPABILITY_KEYS) || !keysIn(caps.http, NET_KEYS) || !keysIn(caps.ws, NET_KEYS) || !keysIn(caps.kv, KV_KEYS)) return false;
   if (isObj(caps.kv) && (!["station", "workspace"].includes(caps.kv.scope as string) || !Number.isInteger(caps.kv.maxBytes) || (caps.kv.maxBytes as number) <= 0 || (caps.kv.maxBytes as number) > MAX_KV_BYTES)) return false;
   if (caps.secrets !== undefined && (!Array.isArray(caps.secrets) || !caps.secrets.every((s) => keysIn(s, SECRET_KEYS) && isObj(s) && (s.mode === undefined || s.mode === "inject" || s.mode === "raw") && keysIn(s.inject, INJECT_KEYS)))) return false;
   if (!keysIn(caps.schedSignal, ["taintPrefix"]) || (isObj(caps.schedSignal) && typeof caps.schedSignal.taintPrefix !== "string")) return false;
   if (caps.identityClaim !== undefined && typeof caps.identityClaim !== "boolean") return false;
+  if (caps.uiServices !== undefined) {
+    if (!Array.isArray(caps.uiServices) || caps.uiServices.length > 8) return false;
+    if (caps.uiServices.length > 0 && !hasMainPage) return false;
+    const seen = new Set<string>();
+    for (const s of caps.uiServices) {
+      if (!isObj(s) || !keysIn(s, UI_SERVICE_KEYS) || !isValidUiStation(s.station) || typeof s.jobName !== "string" || !isPrintableText(s.jobName, 128)) return false;
+      const k = `${s.station}\u0000${s.jobName}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+    }
+  }
+  if (caps.uiFiles !== undefined) {
+    if (!Array.isArray(caps.uiFiles) || caps.uiFiles.length > 8) return false;
+    if (caps.uiFiles.length > 0 && !hasMainPage) return false;
+    const seen = new Set<string>();
+    for (const f of caps.uiFiles) {
+      if (!isObj(f) || !keysIn(f, UI_FILE_KEYS) || !isValidUiStation(f.station) || !isValidUiRoot(f.root) || !isValidUiFilePath(f.path)) return false;
+      const k = `${f.station}\u0000${f.root}\u0000${f.path}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+    }
+  }
   return caps.workspaceRead === undefined || (Array.isArray(caps.workspaceRead) && caps.workspaceRead.every((w) => typeof w === "string" && WORKSPACE_READ.includes(w)));
 }
 
@@ -183,10 +233,11 @@ export function knowsEveryPoint(text: string): boolean {
   }
   if (!isObj(m) || m.schema !== 1 || m.abi !== ABI_V1 || !Object.keys(m).every((k) => MANIFEST_KEYS.includes(k)) || !isObj(m.contributes)) return false;
   if (!keysIn(m.wasm, WASM_KEYS) || !keysIn(m.limits, LIMIT_KEYS)) return false;
-  if (m.capabilities !== undefined && (!isObj(m.capabilities) || !knowsCapabilities(m.capabilities))) return false;
   const c = m.contributes;
   if (!Object.keys(c).every((k) => POINTS.includes(k))) return false;
   if (c.views !== undefined && (!Array.isArray(c.views) || !c.views.every((v) => isObj(v) && typeof v.slot === "string" && VIEW_SLOTS.includes(v.slot)))) return false;
+  const hasMainPage = Array.isArray(c.views) && c.views.some((v) => isObj(v) && v.slot === "main_page");
+  if (m.capabilities !== undefined && (!isObj(m.capabilities) || !knowsCapabilities(m.capabilities, hasMainPage))) return false;
   if (c.hooks !== undefined && (!isObj(c.hooks) || !Array.isArray(c.hooks.events) || !c.hooks.events.every((e) => typeof e === "string" && HOOK_EVENTS.includes(e)))) return false;
   if (c.provider !== undefined && (!isObj(c.provider) || typeof c.provider.kind !== "string" || !PROVIDER_KINDS.includes(c.provider.kind))) return false;
   return true;
