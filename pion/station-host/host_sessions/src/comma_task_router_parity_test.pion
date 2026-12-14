@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -148,7 +149,8 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
   let db2 = match sql_db::Db::create(db_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
   // 2a. Connection 1 holds BEGIN IMMEDIATE write lock -> connection 2 gets busy retry error.
   debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "begin immediate lock")
-  let busy_res = comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2000L)
+  let bridge = host_connects::CommaBridge::new()
+  let busy_res = comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2000L, on_rows=comma_sink(bridge))
   debug_assert(
     match busy_res {
       Err(e) => e.contains("retry the Router request with the same key")
@@ -158,7 +160,7 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
   )
   debug_assert(db.exec("ROLLBACK").is_ok(), "rollback lock")
   // 2b. Connection 2 wins first, then connection 1 writes same key -> both converge on exact same n and 1 message.
-  let (n2, _, oid2) = match comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2001L) {
+  let (n2, _, oid2) = match comma_router_say_in_db(db2, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2001L, on_rows=comma_sink(bridge)) {
     Ok(v) => v
     Err(e) => panic(e)
   }
@@ -166,10 +168,11 @@ test "comma-router-once: EXPLAIN QUERY PLAN, multi-connection race, pre-handover
     Some(id) => { let _ = db2.run("UPDATE comma_router_once SET pending=0 WHERE id=?1 AND pending=1", [sql_db::int64_to_json(id)]) }
     None => panic("expected oid2")
   }
-  let (n1, deliv1, _) = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2002L) {
+  let (n1, deliv1, _) = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "one message", "cm:race-lock", "Router", false, None, "", 2002L, on_rows=comma_sink(bridge)) {
     Ok(v) => v
     Err(e) => panic(e)
   }
+  debug_assert(bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[1],\"sessions\":[]}"], "only the committed Router message moved its thread")
   debug_assert(n1 == n2 && !deliv1, "second connection sees committed write and returns same n without re-delivering")
   let msg_cnt = match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND kind='message'", []) {
     Ok(Some(r)) => json_int64_of(sql_db::row_val(r, "n"))

@@ -360,6 +360,7 @@ fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
     [sql_db::int64_to_json(now_ms), base_codec::json_str(outcome), base_codec::json_str(detail), base_codec::json_str(turn), base_codec::json_str(key)],
   )
   let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)", [base_codec::json_str(key)])
+  owner.comma_bridge.nudge_rows([comma_session_row(key)])
   surface_asked(db, owner, key)
   owner.inbox_changed = true
   wake_turn_waiters(owner, key)

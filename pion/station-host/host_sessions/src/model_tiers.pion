@@ -240,8 +240,9 @@ fn local_bind_pick(
   }
   if fits.length() == 0 { return None }
   let bound_fits : Array[String] = []
+  let snap = ProfileStatusSnapshot::load(db)
   for a in fits {
-    if bound_ids.contains(a.id) && cmft_serves(db, cfg, owner.data, a, runtime, model) {
+    if bound_ids.contains(a.id) && cmft_serves(snap, cfg, owner.data, a, runtime, model) {
       bound_fits.push(a.id)
     }
   }

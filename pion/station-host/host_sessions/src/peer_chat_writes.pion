@@ -18,12 +18,13 @@ fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : S
     return live_profile_for_acp(db,cfg,data,id)
   }
   let named = if named == "" { "" } else { config_profile_named(cfg,named)? }
+  let snap = ProfileStatusSnapshot::load(db)
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
     if id == "" || (named != "" && id != named) || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
     match parse_profile_config(cfg,data,id,runtime) {
       Ok(p) => {
-        let live = live_catalog(db,p)
+        let live = snap.live_catalog(p)
         if station_drivers::profile_serves_model(live,model) { return Ok(live) }
       }
       Err(_) => ()

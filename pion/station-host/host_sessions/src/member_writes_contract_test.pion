@@ -4,6 +4,7 @@
 // on either side without the other fails one of them.
 
 import "base_codec"
+import "host_connects"
 import "sql_db"
 import "station_store"
 
@@ -62,8 +63,11 @@ test "contract(member writes): a message and a read mark are answered and told i
 
   // A read mark: answered and told the same, kept as the furthest read.
   let at = ev.log.at()
+  let bridge = host_connects::CommaBridge::new()
+  ev.on_rows = comma_sink(bridge)
   let r = put_read_mark(db, ev, "lin@example.com", "w1", tid, base_codec::json_obj([("n", base_codec::json_int(3))]), sql_db::int64_to_json(6000L))
   mwc_must(r.status == 200, "the read mark answered " + r.status.to_string())
+  mwc_must(bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[7],\"sessions\":[]}"], "only the read thread moved")
   let answered = mwc_body(r)
   mwc_shape("read.reply", answered, "the read mark's answer")
   let reads = mwc_told(ev, at)

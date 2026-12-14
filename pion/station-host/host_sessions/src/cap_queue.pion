@@ -230,7 +230,7 @@ fn cap_latest_person_msg(db : sql_db::Db, key : String) -> String {
 /// and `newAccountProtection` for `prof_id` — aligning with Node `accountMaxSessions` + `activeMap`.
 fn cap_account_state(
   _w_opt : Option[World],
-  db : sql_db::Db,
+  snap : ProfileStatusSnapshot,
   owner : TurnOwner,
   cfg : base_codec::Json,
   prof_id : String,
@@ -253,7 +253,7 @@ fn cap_account_state(
     }
   }
   let prof = match target_prof { Some(p) => p; None => return None }
-  let target_acc = resolve_account_key(db, prof)
+  let target_acc = snap.resolve_account_key(prof)
   let mut min_cap : Option[Int] = None
   let mut active_total = 0
   let view = owner.borrow.slots_snapshot()
@@ -264,7 +264,7 @@ fn cap_account_state(
     if pid == "" { continue }
     let rt = field(p, "runtime")
     let pr = match parse_profile_config(cfg, owner.data, pid, rt) { Ok(v) => v; Err(_) => continue }
-    if resolve_account_key(db, pr) != target_acc { continue }
+    if snap.resolve_account_key(pr) != target_acc { continue }
     let local_cap = match prop(p, "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => Some(n.to_int()); _ => None }
     let rem_cap = host_upkeep::remote_cap_in(view, p)
     for c_opt in [local_cap, rem_cap] {
@@ -363,7 +363,8 @@ fn cap_check_and_enqueue(
     let _ = queue.remove(key)
     return Some(prof_id)
   }
-  let (prof, prof_name, cap_opt, active, protection, account, local_active) = match cap_account_state(w_opt, db, owner, cfg, prof_id, key) {
+  let snap = ProfileStatusSnapshot::load(db)
+  let (prof, prof_name, cap_opt, active, protection, account, local_active) = match cap_account_state(w_opt, snap, owner, cfg, prof_id, key) {
     Some(v) => v
     None => { let _ = queue.remove(key); return Some(prof_id) }
   }
@@ -389,10 +390,10 @@ fn cap_check_and_enqueue(
     let model = optional(text_column(row, "model"))
     let eff_model = if model.is_some() { model } else { prof.model }
     let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
-    let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=account, agy=is_agy, model=eff_model)
+    let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=account, agy=is_agy, model=eff_model)
     let quota = station_drivers::quota_for_model(health.quota, eff_model)
     let current = station_drivers::ProfileHealth::{ ..health, quota }
-    if station_drivers::profile_usable(current, now_ms) && !station_drivers::quota_unavailable(current) && station_drivers::profile_serves_model(live_catalog(db, prof), model) && sched_route_policy(db, ws) is Ok(None) {
+    if station_drivers::profile_usable(current, now_ms) && !station_drivers::quota_unavailable(current) && station_drivers::profile_serves_model(snap.live_catalog(prof), model) && sched_route_policy(db, ws) is Ok(None) {
       if let Some(next) = cap_alternative(w_opt, db, owner, cfg, home, row, rt, prof_id, now_ms, new_chat=true) {
         return cap_spill(db, owner, row, key, rt, prof_id, next.id)
       }
@@ -431,7 +432,7 @@ fn cap_check_and_enqueue(
     let listed = parse_session_profiles(row)
     match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, only_paid=true, new_chat=cap_first_turn(db, key)) {
       Ok(next_p) if next_p.id != prof_id => {
-        match cap_account_state(w_opt, db, owner, cfg, next_p.id, key) {
+        match cap_account_state(w_opt, snap, owner, cfg, next_p.id, key) {
           Some((np, _, nc, nact, _, _, _)) if !station_drivers::is_session_capped(np, nc, nact) => {
             return cap_spill(db, owner, row, key, rt, prof_id, next_p.id)
           }
@@ -470,7 +471,9 @@ fn cap_check_and_enqueue(
       profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { "" } else { cap_latest_person_msg(db, key) },
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None,
     }
-    let _ = queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info)
+    if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info) is Ok(true) {
+      owner.comma_bridge.nudge_rows([comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
+    }
   }
   None
 }
