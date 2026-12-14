@@ -176,19 +176,18 @@ fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) ->
     let waiting : Array[station_cloud::Rig] = []
     match m.rigs {
       Some(rs) => {
-        let adds_opt = match eff_lock {
-          Some(_) => Some(make_mesh_rig_adds(store, secs))
-          None => None
+        let kept = match eff_lock {
+          Some(_) => read_persisted_rig_adds_for_ws(store, ws)
+          None => Ok(Map::new())
         }
         for r in rs {
           if r.id == "" || r.id == self_id { continue }
-          let is_admitted = match (eff_lock, adds_opt) {
-            (None, _) => true
-            (Some(eff), Some(adds)) => match eff.state {
-              Some(ls) => adds.holds(ws, r.id, r.owner, lock_override=Some((ls, eff.word)))
+          let is_admitted = match eff_lock {
+            None => true
+            Some(eff) => match eff.state {
+              Some(ls) => rig_holds_cached(store, ws, r.id, r.owner, ls, eff.word, secs, match kept { Ok(m) => m.get(r.id); Err(_) => None })
               None => false
             }
-            _ => false
           }
           if is_admitted { admitted.push(r) } else { waiting.push(r) }
         }
