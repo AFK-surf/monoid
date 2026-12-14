@@ -202,7 +202,7 @@ pub fn start_live_connects(
   inbound : Channel[ConnectInboundEvent],
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
-  ctl : Channel[ConnectsCtl],
+  ctl : ConnectsCtlQueue,
   comma_bridge : Option[CommaBridge] = None,
   comma_host : Option[CommaHostInfo] = None,
   group_bridge : Option[GroupBridge] = None,

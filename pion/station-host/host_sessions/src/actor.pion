@@ -201,7 +201,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
     let overview_dirty : Channel[Bool] = Channel::new(64)
     if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_dirty) } }
-    let connects_reload : Channel[host_connects::ConnectsCtl] = Channel::new(8)
+    // (queued without ever waiting: the actor tells the connects before they start, and while they wait on a worker)
+    let connects_reload = host_connects::ConnectsCtlQueue::new()
     // The pauses of connects asked and not told done yet, by the token their end comes back with.
     let pausing : Map[String,Channel[Bool]] = Map::new()
     let slack_answered = SlackAnswered::new()
@@ -768,7 +769,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
           }
           Some(Sys(_, _)) => {
-            match take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }) {
+            let taken = take_actor_request(owner, box, data, fn() -> Unit { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } })
+            watch.at_request(request_kind_of(taken))
+            match taken {
               Some(LeaseArchive(key, at, ws, room, ch)) => { let _ = ch.send(lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts)) }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
               Some(Hold(key,ch)) => {
