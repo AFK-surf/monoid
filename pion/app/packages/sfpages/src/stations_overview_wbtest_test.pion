@@ -429,6 +429,34 @@ test "stations overview cross-workspace groups: by other workspace's name and ow
 }
 
 ///|
+/// Every word drawn as the page is scrolled down from `from` (scrolled_to's) until `until` is drawn: what a list made
+/// only as it comes into view says, a block at a time.
+fn so_seen_down(t : ui::Tester, w : Double, from : String, until : String) -> collections::OrderedMap[String, Bool] {
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  scrolled_to(t, w, from)
+  let x = w / 2.0
+  for _ in 0..<40 {
+    for item in t.words() {
+      seen.set(item.0, true)
+    }
+    if seen.contains(until) {
+      break
+    }
+    t.move_to(x, 450.0)
+    t.wheel(x, 450.0, 300.0)
+  }
+  seen
+}
+
+///|
+/// Whether `words` is drawn in what so_seen_down saw (in a node's words, as Tester::find finds it).
+fn so_seen_has(seen : collections::OrderedMap[String, Bool], words : String) -> Bool {
+  let found = signals::ref_new(false)
+  collections::ordered_map_each(seen, fn(k, _) { if k.contains(words) { found.v = true } })
+  found.v
+}
+
+///|
 test "stations overview on a fleet of nineteen: the strip, the workload's charts, every machine on the board, what needs a person, then the rest" {
   for case in page_cases {
     let (w, platform) = case
@@ -445,20 +473,19 @@ test "stations overview on a fleet of nineteen: the strip, the workload's charts
       scrolled_to(t, w, words)
       if t.find(words) is Option::None { panic(at + ": no " + words) }
     }
-    // (the board: every machine up, its work and meters, then the others by name and every job)
+    // (the board: every machine up, its work and meters, then the others by name and every job; a block of it made
+    // only as it comes into view, so read down it as it scrolls by, from its heading to its jobs)
+    let board = so_seen_down(t, w, "任务与资源大盘", "15 个运行、2 个排队、5 个服务、3 个定时")
     for words in ["任务与资源大盘", "17 台在线", "对话 / 任务", "CPU", "内存", "磁盘", "28 对话  5 任务  1 排队", "21.1G", "142G", "Willow", "Maple", "Cedar", "forge-01", "lab-gpu", "Birch", "Ash", "Juniper", "Pine", "Alder", "Hazel", "Spruce", "build-box", "gpu-01", "arm-runner", "win-ci", "render-node", "未上报资源", "离线 / 未核对（2 台）：Rowan、test-farm-7", "15 个运行、2 个排队、5 个服务、3 个定时"] {
-      scrolled_to(t, w, words)
-      if t.find(words) is Option::None { panic(at + ": no " + words) }
+      if !so_seen_has(board, words) { panic(at + ": no " + words) }
     }
     if w >= 1000.0 {
       for words in ["机器", "21.1G 剩", "62%"] {
-        scrolled_to(t, w, words)
-        if t.find(words) is Option::None { panic(at + ": wide: no " + words) }
+        if !so_seen_has(board, words) { panic(at + ": wide: no " + words) }
       }
     } else if w < 700.0 {
       for words in ["磁盘 21.1G", "CPU 62%", "内存 142G"] {
-        scrolled_to(t, w, words)
-        if t.find(words) is Option::None { panic(at + ": narrow: no " + words) }
+        if !so_seen_has(board, words) { panic(at + ": narrow: no " + words) }
       }
     }
     // (what needs a person, under the board, each to be handled where it stands)
