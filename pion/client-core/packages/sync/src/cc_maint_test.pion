@@ -443,3 +443,180 @@ test "the counts let go of whole in one step within the web's budget, 50,000 of 
   mt_must(mt_rows(db, "SELECT 1 FROM meta WHERE key = '" + store::LOG_RECOUNT + "'").length() == 1, "marked")
   s.dispose()
 }
+
+// A step of the room's keeping out of its budget every time (the app's messages always waiting, as a device whose
+// CPU is held back): its part halved at once down to one item, then backed off, never rolled back again at once.
+
+fn mt_chunk(core : ClientCore) -> Int {
+  match core.maint.keep {
+    Some(r) => r.chunk
+    None => panic("maint: still keeping")
+  }
+}
+
+fn mt_turn(core : ClientCore) -> Option[Int64] {
+  core.maint_turn(core.rt.now(), None, false)
+}
+
+/// The room's keeping alone pending, past its room, every budgeted step out of it.
+fn mt_keep_stuck(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let core = rk_past_room(rt, s)
+  core.maint_only("room.keep")
+  core.maint_begin()
+  mt_waiting(s, true)
+  core
+}
+
+/// Turns at one time until the room's part is one item: each one out of its budget tried again at once.
+fn mt_halve_to_one(core : ClientCore) -> Unit {
+  let mut want = 0
+  let mut c = store::TRANSCRIPT_EVICT_CHUNK
+  while c > 1 {
+    c = c / 2
+    want += 1
+  }
+  let mut outs = 0
+  while mt_chunk(core) > 1 && outs <= want {
+    let r = mt_turn(core)
+    mt_must(r == Some(0L) && core.maint_last_step_name() == "room.keep", "halving: tried again at once, chunk " + mt_chunk(core).to_string())
+    outs += 1
+  }
+  mt_must(outs == want && mt_chunk(core) == 1, "halved to one item in " + outs.to_string() + " outs")
+}
+
+fn mt_keep_task(core : ClientCore) -> MaintTask {
+  for p in core.maint.pending {
+    if p.name == "room.keep" {
+      return p
+    }
+  }
+  panic("maint: room.keep pending")
+}
+
+test "the room's part halved down to one item is tried again at once each time, backed off only once one item is out" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_keep_stuck(rt, s)
+  mt_halve_to_one(core)
+  mt_must(mt_keep_task(core).stuck_outs == 0, "never backed off while halving")
+  mt_must(mt_turn(core) == Some(MAINT_STUCK_BASE_MS), "one item out: backed off")
+  mt_must(mt_keep_task(core).stuck_outs == 1, "stuck once")
+  mt_waiting(s, false)
+  s.dispose()
+}
+
+test "a step stuck at its least backs off twice as long each time to a minute, told stuck once, and goes on as it fits" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_keep_stuck(rt, s)
+  mt_halve_to_one(core)
+  let left = rk_left(core.db)
+  let t0 = core.rt.now()
+  let delays : Array[Int64] = []
+  let mut in_minute = 0
+  let mut r = mt_turn(core)
+  while true {
+    mt_must(core.maint_last_step_name() == "room.keep", "stepped as due")
+    if core.rt.now() - t0 <= 60000L {
+      in_minute += 1
+    }
+    let d = match r {
+      Some(d) if d > 0L => d
+      _ => panic("maint: backed off, never at once")
+    }
+    delays.push(d)
+    let n = delays.length()
+    if n >= 2 && delays[n - 2] == MAINT_STUCK_MAX_MS {
+      break
+    }
+    mt_must(n < 20, "reaches its most")
+    // (nothing stepped before it is due: the host told when)
+    core.rt.advance((d - 1L).to_int())
+    mt_must(mt_turn(core) == Some(1L) && core.maint_last_step_name() == "", "waits out its backoff")
+    core.rt.advance(1)
+    r = mt_turn(core)
+  }
+  // (1 s, 2 s, 4 s, … each twice the last till the most, then the most again)
+  for i in 0..<delays.length() {
+    mt_must(delays[i] == maint_stuck_backoff_ms(i + 1), "backoff " + i.to_string() + ": " + delays[i].to_string())
+    if i > 0 && delays[i - 1] < MAINT_STUCK_MAX_MS {
+      mt_must(delays[i] > delays[i - 1], "longer each time")
+    }
+  }
+  mt_must(delays[0] == MAINT_STUCK_BASE_MS && delays[delays.length() - 1] == MAINT_STUCK_MAX_MS, "1 s first, a minute at most")
+  // (in its first minute stuck: a step at 0 s and at each sum of the backoffs within the minute)
+  let mut want = 1
+  let mut at = 0L
+  let mut k = 1
+  while at + maint_stuck_backoff_ms(k) <= 60000L {
+    at = at + maint_stuck_backoff_ms(k)
+    want += 1
+    k += 1
+  }
+  mt_must(in_minute == want && in_minute <= 10, "steps in its first minute: " + in_minute.to_string())
+  mt_must(rk_left(core.db) == left, "every step rolled back")
+  let mut stuck = 0
+  for t in core.maint_take_told() {
+    if t.outcome == "stuck" {
+      mt_must(t.task == "room.keep", "told of the room's keeping")
+      stuck += 1
+    }
+  }
+  mt_must(stuck == 1, "told stuck once: " + stuck.to_string())
+  // (the budget fits again: on at once, its backoff let go of, to its end)
+  mt_waiting(s, false)
+  core.rt.advance(MAINT_STUCK_MAX_MS.to_int())
+  mt_must(mt_turn(core) == Some(0L), "a step that fits")
+  mt_must(rk_left(core.db) == left - 1, "one item let go of")
+  let t = mt_keep_task(core)
+  mt_must(t.stuck_outs == 0 && t.not_before == 0L, "its backoff let go of")
+  let _ = core.maint_run()
+  mt_must(!core.maint_has("room.keep") && rk_left(core.db) == 0, "kept within the room")
+  let told = core.maint_take_told()
+  mt_must(told.length() == 1 && told[0].task == "room.keep" && told[0].outcome == "done", "told done")
+  s.dispose()
+}
+
+test "a task backed off holds none behind it: another goes at once, to its end, at the same time" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_keep_stuck(rt, s)
+  mt_halve_to_one(core)
+  // (jobs over past what is kept, let go of a few steps' worth)
+  mt_waiting(s, false)
+  mt_run(
+    core.db,
+    "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)",
+    params=[base_codec::json_int(store::CLOSED_JOBS_KEPT + 3 * store::CLOSED_JOBS_STEP)],
+  )
+  core.maint_prune()
+  // (the stuck one first, as the one picked)
+  let prune : Array[MaintTask] = []
+  for p in core.maint.pending {
+    if p.name == "jobs.prune" { prune.push(p) }
+  }
+  mt_must(prune.length() == 1 && core.maint_pending() == 2, "both pending: " + core.maint_names().join(","))
+  core.maint.pending = [mt_keep_task(core), prune[0]]
+  mt_waiting(s, true)
+  let t0 = core.rt.now()
+  mt_must(mt_turn(core) == Some(0L) && core.maint_last_step_name() == "room.keep", "backed off, the other may go now")
+  mt_must(mt_keep_task(core).not_before == t0 + MAINT_STUCK_BASE_MS, "not before a second")
+  mt_waiting(s, false)
+  let left = rk_left(core.db)
+  let mut steps = 0
+  while core.maint_has("jobs.prune") && steps < 50 {
+    mt_must(mt_turn(core) == Some(0L) && core.maint_last_step_name() == "jobs.prune", "the other stepped at once")
+    steps += 1
+  }
+  mt_must(!core.maint_has("jobs.prune") && steps > 1, "the other to its end in " + steps.to_string() + " steps")
+  mt_must(core.rt.now() == t0 && rk_left(core.db) == left, "at the same time, the backed off one never stepped")
+  mt_must(sql::col_int64(mt_rows(core.db, "SELECT count(*) FROM job WHERE open = 0")[0], 0) == store::CLOSED_JOBS_KEPT.to_int64(), "jobs let go of to what is kept")
+  // (then the backed off one alone: due in a second, stepped as it is)
+  let r = mt_turn(core)
+  mt_must(r == Some(MAINT_STUCK_BASE_MS) && core.maint_last_step_name() == "", "due in a second: " + r.unwrap_or(-1L).to_string())
+  mt_waiting(s, true)
+  core.rt.advance(MAINT_STUCK_BASE_MS.to_int())
+  mt_must(mt_turn(core) == Some(maint_stuck_backoff_ms(2)) && core.maint_last_step_name() == "room.keep", "stepped as due, backed off longer")
+  mt_waiting(s, false)
+  s.dispose()
+}
