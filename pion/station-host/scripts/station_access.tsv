@@ -539,6 +539,7 @@ spawn	host_main/src/replica.pion	service_loop	run_exporter_actor	resident	1
 spawn	host_main/src/rig.pion	run_rig_duplex_dispatcher	handle_peer_rig_duplex_open,open.reply_error	resource	1
 spawn	host_main/src/rig.pion	serve_rig	host_mesh::run_mesh_actor,Err	resident	1
 spawn	host_main/src/rig.pion	serve_rig	host_mesh::run_presence,host_native::cloud_files	resident	1
+spawn	host_main/src/rig.pion	serve_rig	host_sessions::run_host_load	resident	1
 spawn	host_main/src/rig.pion	serve_rig	host_sessions::run_rig_remoting,Err	resident	1
 spawn	host_main/src/rig.pion	serve_rig	rig_resources.next_oom_notice,Some	resident	1
 spawn	host_main/src/rig.pion	serve_rig	rig_resources.next_pressure,Some	resident	1
