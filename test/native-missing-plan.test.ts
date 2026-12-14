@@ -1513,9 +1513,13 @@ test("pion-tui.yml and pion-wasm-vm.yml do not double-trigger internal PRs on bo
 // the PR, before main's pipeline builds the TUI with `--locked`.
 test("pion-tui.yml runs on and checks out every local package the TUI reaches", () => {
   const yml = readFileSync(join(root, ".github/workflows/pion-tui.yml"), "utf8");
+  // Each line without its comment: a `#` outside a string to the line's end.
+  const uncommented = (text: string) =>
+    text.split("\n").map((line) => line.replace(/^((?:[^#"']|"[^"]*"|'[^']*')*)#.*$/, "$1")).join("\n");
   const section = (text: string, name: string) =>
     text.split(new RegExp(`^\\[${name.replace(".", "\\.")}\\]\\s*$`, "m"))[1]?.split(/^\s*\[/m)[0] ?? "";
-  const manifest = (dir: string) => readFileSync(join(root, dir, "pion.toml"), "utf8");
+  const manifest = (dir: string) => uncommented(readFileSync(join(root, dir, "pion.toml"), "utf8"));
+  const pathOf = (line: string) => /\bpath\s*=\s*(?:"([^"]+)"|'([^']+)')/.exec(line)?.slice(1).find(Boolean);
   const workspaceOf = (dir: string) => {
     for (let up = dirname(dir); up !== "." && up.startsWith("pion"); up = dirname(up)) {
       try {
@@ -1525,11 +1529,13 @@ test("pion-tui.yml runs on and checks out every local package the TUI reaches", 
     return undefined;
   };
   const packages = new Set<string>();
+  // The workspace manifests an inherited dependency is read from: changing one moves what the TUI locks.
+  const workspaceManifests = new Set<string>();
   const visit = (dir: string) => {
     if (packages.has(dir)) return;
     packages.add(dir);
     for (const line of section(manifest(dir), "dependencies").split("\n")) {
-      const path = /\bpath\s*=\s*"([^"]+)"/.exec(line)?.[1];
+      const path = pathOf(line);
       if (path) {
         visit(posix.normalize(posix.join(dir, path)));
         continue;
@@ -1538,9 +1544,10 @@ test("pion-tui.yml runs on and checks out every local package the TUI reaches", 
       if (!inherited) continue;
       const ws = workspaceOf(dir);
       assert.ok(ws, `${dir}: ${inherited} inherits from a workspace, but none encloses it`);
+      workspaceManifests.add(`${ws}/pion.toml`);
       const entry = section(manifest(ws), "workspace.dependencies").split("\n").find((l) => new RegExp(`^\\s*${inherited}\\s*=`).test(l));
       assert.ok(entry, `${ws}: no [workspace.dependencies] entry for ${inherited} (${dir})`);
-      const wsPath = /\bpath\s*=\s*"([^"]+)"/.exec(entry)?.[1];
+      const wsPath = pathOf(entry);
       if (wsPath) visit(posix.normalize(posix.join(ws, wsPath)));
     }
   };
@@ -1548,6 +1555,7 @@ test("pion-tui.yml runs on and checks out every local package the TUI reaches", 
   visit("pion/tui/packages/monoid_app");
   assert.ok(packages.has("pion/client-core/packages/core_runtime"), "the walk reaches core_runtime");
   assert.ok(packages.has("pion/station/packages/sqlite_ffi"), "the walk follows workspace-inherited paths");
+  assert.ok(workspaceManifests.has("pion/app/pion.toml"), "the walk notes the workspaces it inherits from");
 
   const listUnder = (head: RegExp) => {
     const found = head.exec(yml);
@@ -1578,6 +1586,17 @@ test("pion-tui.yml runs on and checks out every local package the TUI reaches", 
       assert.ok(paths.some((g) => globCovers(g, dir)), `pion-tui.yml ${event}.paths misses ${dir}/**`);
     }
     assert.ok(sparse.some((e) => sparseCovers(e, dir)), `pion-tui.yml sparse-checkout misses /${dir}/`);
+  }
+  const fileCovered = (glob: string, file: string) =>
+    glob === file || (glob.endsWith("/**") && file.startsWith(glob.slice(0, -2)));
+  const sparseFileCovered = (entry: string, file: string) =>
+    entry === `/${file}` || (entry.endsWith("/") && `/${file}`.startsWith(entry)) ||
+    (entry === "/pion/**/pion.toml" && file.startsWith("pion/") && file.endsWith("/pion.toml"));
+  for (const file of [...workspaceManifests].sort()) {
+    for (const [event, paths] of Object.entries(triggers)) {
+      assert.ok(paths.some((g) => fileCovered(g, file)), `pion-tui.yml ${event}.paths misses ${file}`);
+    }
+    assert.ok(sparse.some((e) => sparseFileCovered(e, file)), `pion-tui.yml sparse-checkout misses /${file}`);
   }
   assert.deepEqual(triggers.push, triggers.pull_request, "push and pull_request watch the same paths");
 });
