@@ -367,17 +367,21 @@ fn open_jobs_prune(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 ///|
 /// The workspace's long jobs (OpenJobs, open_jobs') as nodes in `v`, in 待处理 on every screen but beside the rail's
 /// bell and in the list the sidebar's foot opens: the viewer's own, each group under its heading, three of it and the
-/// rest under 还有 N 个 (pressed: all of it); then the others' folded under 其他运行中 · N; nothing while there are
-/// none. A row pressed closes what it is in (`close`). Its rows as 待处理's own are, or `alone` (open_job_row_alone).
+/// rest under 还有 N 个 (pressed: all of it); then the others' folded under 其他运行中 · N, or, with none of the
+/// viewer's own, the others' open as the viewer's would be (a fold alone would only ask for a second press); nothing
+/// while there are none. A row pressed closes what it is in (`close`). Its rows as 待处理's own are, or `alone`
+/// (open_job_row_alone).
 fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, alone? : Bool) -> Unit {
   let alone = match alone { Some(x) => x, None => false }
 
+  let own = fn() { open_jobs_groups(src, w, "groups") }
   let others = fn() { open_jobs_groups(src, w, "otherGroups") }
   // (what was stopped here let go of as the core no longer lists it)
   v.reacts(fn() { src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value }, fn(_) { open_jobs_prune(src, w) })
   sf::style_node(v, fn() { open_jobs_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
   open_jobs_groups_node(v, src, w, "groups", close, alone)
-  v.show(fn() { others().length() > 0 }, fn(o) {
+  v.show(fn() { own().length() == 0 && others().length() > 0 }, fn(o) { open_jobs_groups_node(o, src, w, "otherGroups", close, alone) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+  v.show(fn() { own().length() > 0 && others().length() > 0 }, fn(o) {
     let open = fn() { open_jobs_others.contains(w.id) }
     let label = fn() { open_jobs_others_text(src, w, open_jobs_count(others())) }
     sf::action_box_node(o, label, fn(_) {
