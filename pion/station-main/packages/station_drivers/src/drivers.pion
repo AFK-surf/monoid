@@ -1705,12 +1705,11 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       chosen_model = Some(m)
     }
     Some(DshRoute::Deepseek) => {
+      // Leave `models` unset so dsh keeps its built-in catalog and official /models listing.
+      // Overriding `models` with a bare `{ id }` resets `inputModalities` to `["text"]` and disables live discovery.
       let ds_cfg : Array[(String, base_codec::Json)] = [("apiKeyEnv", base_codec::json_str("DEEPSEEK_API_KEY"))]
       let m = match model {
-        Some(mv) => {
-          ds_cfg.push(("models", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(mv))])])))
-          mv
-        }
+        Some(mv) => mv
         None => "deepseek-v4-flash"
       }
       let reasoning = dsh_deepseek_effort(opts.effort)
