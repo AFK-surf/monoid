@@ -387,6 +387,16 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           worst_vol_switches: 3,
           worst_invol_switches: 12,
           worst_major_faults: 0,
+          worst_blocks_made: 14,
+          worst_glyphs_drawn: 230,
+          atlas_resets: 2,
+          scale_changes: 1,
+          sp_hits: 15,
+          sp_misses: 3,
+          sp_last_reason: 9,
+          sp_last_sub: 3221225472,
+          sp_last_age: 2,
+          sp_last_shown: 1,
           chat_title: "must-be-dropped",
         },
       },
@@ -488,6 +498,16 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.deepEqual(
       ["true_gpu_ms", "timed_true_gpu_ms", "timed_true_gpu_frames", "worst_vol_switches", "worst_invol_switches", "worst_major_faults"].map((k) => hang0[`stillfail.${k}`]),
       [2881.01, 192.5, 30, 3, 12, 0],
+    );
+    // what the worst frame's glyphs came of and the glyph atlas's and scale's resets in the window, allowed
+    assert.deepEqual(
+      ["worst_blocks_made", "worst_glyphs_drawn", "atlas_resets", "scale_changes"].map((k) => hang0[`stillfail.${k}`]),
+      [14, 230, 2, 1],
+    );
+    // how Android's frames went at drawing a part of the surface alone, allowed
+    assert.deepEqual(
+      ["sp_hits", "sp_misses", "sp_last_reason", "sp_last_sub", "sp_last_age", "sp_last_shown"].map((k) => hang0[`stillfail.${k}`]),
+      [15, 3, 9, 3221225472, 2, 1],
     );
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);

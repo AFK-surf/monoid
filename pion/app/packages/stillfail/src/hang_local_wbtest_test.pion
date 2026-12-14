@@ -667,16 +667,17 @@ test "hang_summary_metric_params says Apple's presenting stages and the system, 
 }
 
 ///|
-test "hang_summary_metric_params says Android's window as it did before Apple's stages, to the byte, but for its worst frame's glyph time" {
+test "hang_summary_metric_params says Android's window as it did before Apple's stages, to the byte, but for its worst frame's glyph time and glyph counts" {
   // (what main said of this window before the stages were added: Android fills no stage, and its host says no system;
   // since: the worst frame's glyph time, `worst_glyph_ms`, its CPU time unknown here and left out, and no GPU stage
-  // timed by this window's host, so none of them)
+  // timed by this window's host, so none of them; since: what its glyphs came of, `worst_blocks_made` and
+  // `worst_glyphs_drawn`, and the one time its glyph atlas started over, `atlas_resets`)
   let s = sealed_summary(3, 41.256, [
     present_sample_of(2, 3, 12.345, 25.004),
     present_sample_of(1, 1, 30.0, 8.0),
   ])
   let j = codec::Json::Object(attrs_of(hang_summary_metric_params(s, 10.0, decode_ms=Some(3.456), wire=(37, 41_250, 12, 9_004), scale=(20, 230)))).stringify()
-  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0}"
+  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0,\"worst_blocks_made\":1,\"worst_glyphs_drawn\":5,\"atlas_resets\":1}"
   if j != before {
     panic("Android's attributes changed: " + j)
   }
@@ -793,6 +794,112 @@ test "hang_summary_metric_params says the worst frame's CPU time, its longest pa
   }
   if !(collections::ordered_map_get_mapkey(far, "worst_note") == Some(codec::Json::String("tree layout"))) {
     panic("the name kept beside an outlier's ms")
+  }
+}
+
+///|
+test "hang_summary_metric_params says what the worst frame's glyphs came of, and the atlas's and scale's resets only where some" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_glyphs_params(attrs, ui::WorstFrameGlyphs::{ blocks_made: 14, glyphs_drawn: 230 })
+  attr_is(attrs, "worst_blocks_made", 14.0)
+  attr_is(attrs, "worst_glyphs_drawn", 230.0)
+  // (a frame that made no block and drew no glyph: both 0s said, as invar's own summary says them)
+  let zero : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_glyphs_params(zero, ui::WorstFrameGlyphs::{ blocks_made: 0, glyphs_drawn: 0 })
+  attr_is(zero, "worst_blocks_made", 0.0)
+  attr_is(zero, "worst_glyphs_drawn", 0.0)
+  // (a count not said, negative: left out)
+  let unsaid : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_glyphs_params(unsaid, ui::WorstFrameGlyphs::{ blocks_made: -1, glyphs_drawn: -1 })
+  for k in ["worst_blocks_made", "worst_glyphs_drawn"] {
+    if collections::ordered_map_get_mapkey(unsaid, k) is Some(_) {
+      panic(k + " not said: left out")
+    }
+  }
+  // the atlas started over twice and the scale changed once: both said
+  let resets : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_glyph_resets_params(resets, (2, 1))
+  attr_is(resets, "atlas_resets", 2.0)
+  attr_is(resets, "scale_changes", 1.0)
+  // none (or invar's (0, 0) for a summary not one of the recent kept): left out, so a quiet window costs no bytes
+  let quiet : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_glyph_resets_params(quiet, (0, 0))
+  if quiet.length() != 0 {
+    panic("no reset: none said")
+  }
+  // one without the other
+  let atlas : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_glyph_resets_params(atlas, (3, 0))
+  attr_is(atlas, "atlas_resets", 3.0)
+  if collections::ordered_map_get_mapkey(atlas, "scale_changes") is Some(_) {
+    panic("scale_changes 0: left out")
+  }
+  // a real invar window's summary: its worst frame's block and glyphs, the one time its glyph atlas started over,
+  // and no scale change
+  let s = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(sattrs, "worst_blocks_made", 1.0)
+  attr_is(sattrs, "worst_glyphs_drawn", 5.0)
+  attr_is(sattrs, "atlas_resets", 1.0)
+  if collections::ordered_map_get_mapkey(sattrs, "scale_changes") is Some(_) {
+    panic("scale_changes 0: left out")
+  }
+}
+
+///|
+test "hang_summary_metric_params says how the frames went at drawing a part of the surface alone, only where the host said it" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(attrs, hostapi::SurfacePart::{
+    hits: 10,
+    misses: 1,
+    last_reason: 9,
+    last_sub: 0xc0000000L,
+    last_age: 2,
+    last_shown: 2,
+  })
+  attr_is(attrs, "sp_hits", 10.0)
+  attr_is(attrs, "sp_misses", 1.0)
+  attr_is(attrs, "sp_last_reason", 9.0)
+  // (a uint32 whole, above Int's range: said as it is)
+  attr_is(attrs, "sp_last_sub", 3221225472.0)
+  attr_is(attrs, "sp_last_age", 2.0)
+  attr_is(attrs, "sp_last_shown", 2.0)
+  // a buffer's age not asked (-1): left out, the rest said; a hit's reason 0 said
+  let aged : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(aged, { ..hostapi::SurfacePart::unknown(), hits: 4, misses: 0, last_reason: 0, last_sub: 0L, last_age: -1, last_shown: 1 })
+  attr_is(aged, "sp_misses", 0.0)
+  attr_is(aged, "sp_last_reason", 0.0)
+  attr_is(aged, "sp_last_sub", 0.0)
+  if collections::ordered_map_get_mapkey(aged, "sp_last_age") is Some(_) {
+    panic("sp_last_age not asked: left out")
+  }
+  // a host that never says it (every host but Android's): none of them
+  let none : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(none, hostapi::SurfacePart::unknown())
+  if none.length() != 0 {
+    panic("surface part unknown: none said")
+  }
+  // end to end through a real invar window: the hits and misses summed over its samples, the last frame's the later's
+  let s = sealed_summary(0, 0.0, [
+    { ..present_sample_of(1, 2, 12.0, 16.7), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 10, misses: 1, last_reason: 0, last_sub: 3L, last_age: 2, last_shown: 2 } },
+    { ..present_sample_of(0, 0, 9.0, 8.4), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 5, misses: 2, last_reason: 9, last_sub: 0xc0000000L, last_age: -1, last_shown: 1 } },
+  ])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(sattrs, "sp_hits", 15.0)
+  attr_is(sattrs, "sp_misses", 3.0)
+  attr_is(sattrs, "sp_last_reason", 9.0)
+  attr_is(sattrs, "sp_last_sub", 3221225472.0)
+  attr_is(sattrs, "sp_last_shown", 1.0)
+  if collections::ordered_map_get_mapkey(sattrs, "sp_last_age") is Some(_) {
+    panic("the later frame's age not asked: left out")
+  }
+  // and a window whose host said none of it: none of them
+  let n = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
+  let nattrs = attrs_of(hang_summary_metric_params(n, 10.0))
+  for k in ["sp_hits", "sp_misses", "sp_last_reason", "sp_last_sub", "sp_last_age", "sp_last_shown"] {
+    if collections::ordered_map_get_mapkey(nattrs, k) is Some(_) {
+      panic(k + " with no surface part said: left out")
+    }
   }
 }
 
