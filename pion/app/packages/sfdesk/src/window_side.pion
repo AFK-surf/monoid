@@ -222,7 +222,7 @@ fn drawer_key_r() -> Double {
   if sf::comma_look_now() {
     sf::comma_control_corner
   } else {
-    sf::bar_key_side / 2.0
+    sf::bar_key_side() / 2.0
   }
 }
 
@@ -246,7 +246,7 @@ fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::Chat
     bar.shrink(.Is(0.0), loc="src/sfdesk/window_side.pion@stillfail").moves_window(.By(ui::window_inset_now)) |> ignore
     // (in a drawer's round corner: its close as far in from its top and its end as keeps it concentric with it)
     if corner_room > 0.0 {
-      let down = corner_room - (ui::Space::px(.S11) - sf::bar_key_side) / 2.0
+      let down = corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
       bar.margin(.Is((0.0, down, corner_room - side_bar_end, 0.0)), loc="src/sfdesk/window_side.pion@stillfail") |> ignore
     }
     bar.box(fn(t) {
