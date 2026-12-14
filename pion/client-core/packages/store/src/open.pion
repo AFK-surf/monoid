@@ -192,6 +192,8 @@ fn preload_chat_markdown(
           if every || !here {
             let k = md_key(text)
             keyed.set(text, k)
+            // (the view this opening builds keys the same text again: it takes this one)
+            store.remember_key(text, k)
             keys.push(k)
           }
         }

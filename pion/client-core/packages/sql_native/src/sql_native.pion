@@ -362,6 +362,9 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
     }
     let mut rows = 0
     let mut failed : Option[Failed] = None
+    // (the row a reader is handed, made at its statement's first row and handed again for each row after: its columns
+    // are the statement's)
+    let mut standing : Option[sql::SqlRow] = None
     self.depth += 1
     while true {
       let rc = st.step()
@@ -373,7 +376,17 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
             break
           }
           Sink::Rows(out) => out.push(row_json(st.handle))
-          Sink::Each(on_row) => if !on_row(sql::SqlRow::standing(st.handle, COLS)) { break }
+          Sink::Each(on_row) => {
+            let row = match standing {
+              Some(r) => r
+              None => {
+                let r = sql::SqlRow::standing(st.handle, COLS)
+                standing = Some(r)
+                r
+              }
+            }
+            if !on_row(row) { break }
+          }
         }
       } else if rc == sqlite_ffi::SQLITE_DONE {
         break

@@ -1637,6 +1637,47 @@ void *stq_column_blob(int64_t stmt_h, int32_t index, int64_t *out_len) {
     return copy_bytes(p, n, out_len);
 }
 
+// Column `index`'s text (or blob) where SQLite holds it, `*out_len` its bytes: nothing allocated or copied. Good only
+// till the statement steps, resets or is finalized, or the column is read as another kind; never `stq_free`d. NULL
+// (and 0) for a stale handle, a SQL NULL or empty value, or SQLite out of memory, as `stq_column_text` answers them.
+const void *stq_column_text_borrowed(int64_t stmt_h, int32_t index, int64_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    sqlite3_stmt *stmt = lookup_stmt(stmt_h);
+    if (stmt == NULL) {
+        return NULL;
+    }
+    const unsigned char *p = sqlite3_column_text(stmt, (int)index);
+    int n = sqlite3_column_bytes(stmt, (int)index);
+    if (p == NULL || n <= 0) {
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = (int64_t)n;
+    }
+    return (const void *)p;
+}
+
+const void *stq_column_blob_borrowed(int64_t stmt_h, int32_t index, int64_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    sqlite3_stmt *stmt = lookup_stmt(stmt_h);
+    if (stmt == NULL) {
+        return NULL;
+    }
+    const void *p = sqlite3_column_blob(stmt, (int)index);
+    int n = sqlite3_column_bytes(stmt, (int)index);
+    if (p == NULL || n <= 0) {
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = (int64_t)n;
+    }
+    return p;
+}
+
 static void build_sci_candidate(char *buf, size_t cap, const char *digs, int k, int exp) {
     int p = 0;
     buf[p++] = digs[0];

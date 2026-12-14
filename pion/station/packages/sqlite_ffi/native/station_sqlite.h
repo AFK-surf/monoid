@@ -110,6 +110,9 @@ int64_t stq_column_int64(int64_t stmt, int32_t index);
 double stq_column_double(int64_t stmt, int32_t index);
 void *stq_column_text(int64_t stmt, int32_t index, int64_t *out_len);
 void *stq_column_blob(int64_t stmt, int32_t index, int64_t *out_len);
+// Borrowed: SQLite's own bytes, good till the statement steps, resets or is finalized; never `stq_free`d.
+const void *stq_column_text_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
+const void *stq_column_blob_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
 
 void *stq_format_js_double(double value, int64_t *out_len);
 void stq_free(void *ptr);
