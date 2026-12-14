@@ -865,10 +865,18 @@ async function putHeadTo(place: Place, ws: string, origin: string, gen: string, 
   k.head = bytes.length <= HEAD_PATCH_MOST ? { digest, bytes } : { digest };
 }
 
+// Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
+// so a first upload of every chunk never makes them all again on disk at once.
+export const CHUNK_SOURCE_BATCH = 8;
+
+const isEnoent = (e: unknown): boolean =>
+  (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
+
 /// Brings `place` level with this station's own copy of `ws`: its batches and the chats' files first, a partial head
 /// while transcripts are lacking (`partialHead`), the transcripts, its head, then what is not named any more goes.
 /// `known`: what the place held after it was levelled last (null: asked of it now). `onPartial`: told as the partial
-/// head is put, how far it goes and how many transcripts are still to send. `onProgress`: told what the place holds as it
+/// head is put, how far it goes and at most how many transcripts are still to send (those lacking but the ones found
+/// missing so far: later batches are not asked for ahead, which would make the whole chunk cache again). `onProgress`: told what the place holds as it
 /// is known and after each batch or file sent, with how many this call sent, so a caller can go on from there when a
 /// later step fails.
 export async function level(
@@ -1012,26 +1020,38 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
       }
     }
   }
-  const lackingCount = lackingChat.length + lackingTranscripts.length;
-  const sources = lackingCount === 0
-    ? new Map<string, string>()
-    : await own.sources(lackingTranscripts.length === 0 ? lackingChat : lackingChat.length === 0 ? lackingTranscripts : [...lackingChat, ...lackingTranscripts]);
-  let sendableTranscripts = 0;
-  for (const h of lackingTranscripts) if (sources.has(h)) sendableTranscripts++;
+  // Transcript chunks come from the exporter's bounded chunk cache, which keeps each asked-for chunk until the next ask:
+  // asked a few at a time (`CHUNK_SOURCE_BATCH`, as live-publish.ts), never all at once, or a first copy of a station's
+  // transcripts grows the cache back to all of them before one is sent.
+  // (an attachment a transcript also names comes from the chunk cache too, kept or not: asked for as the chunks)
+  const isChunk = (h: string) => resolvedTf !== undefined && Object.hasOwn(resolvedTf, h);
+  const localChat = lackingChat.filter((h) => !isChunk(h));
+  const sharedChat = lackingChat.filter(isChunk);
+  const localSources = localChat.length === 0 ? new Map<string, string>() : await own.sources(localChat);
   let missing = 0;
   let missingTranscripts = 0;
-  const send = async (hash: string, isTranscript: boolean): Promise<void> => {
-    const source = sources.get(hash);
+  const putFile = (hash: string, source: string) =>
+    place.putFile(ws, origin, hash, source, Object.hasOwn(ownFiles, hash) ? "attachment" : "chunk", ownFiles[hash] ?? ownTf?.[hash]);
+  // `isTranscript`: one this place is to hold as a transcript, never skipped when gone; `chunk`: one the chunk cache may
+  // have evicted since it was named, asked for again once.
+  const send = async (hash: string, isTranscript: boolean, chunk: boolean, source: string | undefined): Promise<void> => {
     if (source === undefined) {
       missing++;
       if (isTranscript) missingTranscripts++;
       return;
     }
     try {
-      await place.putFile(ws, origin, hash, source, Object.hasOwn(ownFiles, hash) ? "attachment" : "chunk", ownFiles[hash] ?? ownTf?.[hash]);
+      try {
+        await putFile(hash, source);
+      } catch (e) {
+        // (the chunk cache evicted the file since it was named: named again, it is made again)
+        if (!(chunk && isEnoent(e))) throw e;
+        const again = (await own.sources([hash])).get(hash);
+        if (again === undefined) throw e;
+        await putFile(hash, again);
+      }
     } catch (e) {
-      const enoent = (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
-      if (isSkippableSendFileError(e) && !(enoent && isTranscript)) {
+      if (isSkippableSendFileError(e) && !(isEnoent(e) && isTranscript)) {
         log.warn("replica", "skipping single unverified/missing file during level", { hash: hash.slice(0, 12), error: (e as Error).message });
         missing++;
         if (isTranscript) missingTranscripts++;
@@ -1043,20 +1063,34 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
     uploaded++;
     opts.onProgress?.(k, uploaded);
   };
-  for (const hash of lackingChat) await send(hash, ownTf !== undefined && Object.hasOwn(ownTf, hash));
+  for (const hash of localChat) await send(hash, false, false, localSources.get(hash));
+  for (let i = 0; i < sharedChat.length; i += CHUNK_SOURCE_BATCH) {
+    const batch = sharedChat.slice(i, i + CHUNK_SOURCE_BATCH);
+    const found = await own.sources(batch);
+    for (const hash of batch) await send(hash, ownTf !== undefined && Object.hasOwn(ownTf, hash), true, found.get(hash));
+  }
   // The chats as far as they go now, before the transcripts still to send: a first copy of a station's transcripts is
   // hundreds of thousands of files, and its chats waited behind them for a day (2026-11-23). This head names only the
-  // transcripts the place holds, and says it is partial, so that the whole one is put after them.
-  if (sendableTranscripts > 0 && k.to !== own.head.to) {
-    const partial = partialHead(own.head, k.files, resolvedTf);
-    await putHeadTo(place, ws, origin, own.head.gen, partial, k);
-    k.to = own.head.to;
-    k.made = -1;
-    k.keptTargetFiles = undefined;
-    k.keptTargetHead = undefined;
-    opts.onPartial?.(own.head.to, sendableTranscripts);
+  // transcripts the place holds, and says it is partial, so that the whole one is put after them. It is put before the
+  // first transcript there is to send; none to send, none is put.
+  let partialSent = false;
+  for (let i = 0; i < lackingTranscripts.length; i += CHUNK_SOURCE_BATCH) {
+    const batch = lackingTranscripts.slice(i, i + CHUNK_SOURCE_BATCH);
+    const found = await own.sources(batch);
+    if (!partialSent && k.to !== own.head.to && batch.some((h) => found.has(h))) {
+      partialSent = true;
+      let unfound = 0;
+      for (const h of batch) if (!found.has(h)) unfound++;
+      const partial = partialHead(own.head, k.files, resolvedTf);
+      await putHeadTo(place, ws, origin, own.head.gen, partial, k);
+      k.to = own.head.to;
+      k.made = -1;
+      k.keptTargetFiles = undefined;
+      k.keptTargetHead = undefined;
+      opts.onPartial?.(own.head.to, lackingTranscripts.length - i - unfound);
+    }
+    for (const hash of batch) await send(hash, true, true, found.get(hash));
   }
-  for (const hash of lackingTranscripts) await send(hash, true);
   // D72a invariant: outgoing wire `put("head")` continues to carry inline `transcriptFiles` (never switches wire to
   // `transcriptManifest`) so any rollback to an older station never misinterprets the head, and copies at the same
   // `to` across targets with different `includeTranscripts` settings never conflict.
