@@ -41,7 +41,7 @@ import "utf16"
 // more than a tenth over it and by `real_size_change_floor` or more fails, as much under it asks for it to be brought
 // down, a row not there fails with the line to write, and one there no longer measured asks for it to be taken out. A
 // frame that takes a change and builds nothing is a row of zeros, kept: a change the screen does not show costs
-// nothing, and one that comes to cost something fails. Each window's screens are four tests (`real_size_part`), so CI
+// nothing, and one that comes to cost something fails. Each window's screens are nine tests (`real_size_part`), so CI
 // runs them side by side: one window's screens in one test took 100 s, as long as the other 64 tests of the package
 // on four CPUs together (2026-12-14).
 //
@@ -274,10 +274,10 @@ fn real_size_modes() -> Array[String] {
 }
 
 ///|
-/// The sweep's screens in four parts, each a test of its own. The first is Home and the screens the shell's ways Home
+/// The sweep's screens in nine parts, each a test of its own. The first is Home and the screens the shell's ways Home
 /// does not read are given on (a row's own chat on the chat, the stations on the board, the workspace on its place):
 /// every shell way given in the first part, the others give none but the board's own (`real_size_given_here`), as one sweep of every screen did. The
-/// rest are dealt round the other three. A row given on another screen than before is found by the bars' files: its
+/// rest are dealt round the other eight. A row given on another screen than before is found by the bars' files: its
 /// old row measured no longer, its new one not there.
 fn real_size_part(part : Int) -> Array[String] {
   let first = ["home", "chat", "board", "place"]
@@ -289,7 +289,7 @@ fn real_size_part(part : Int) -> Array[String] {
   let mut i = 0
   for m in modes {
     if !first.contains(m) {
-      if i % 3 == part - 1 {
+      if i % 8 == part - 1 {
         out.push(m)
       }
       i = i + 1
@@ -470,10 +470,10 @@ test "the station filter fixtures become the same model panel on the real worksp
 }
 
 ///|
-test "the sweep's four parts are every screen once, and every row of the bars' files is of a window and a screen the sweep opens" {
+test "the sweep's nine parts are every screen once, and every row of the bars' files is of a window and a screen the sweep opens" {
   let all = real_size_modes()
   let parts : Array[String] = []
-  for part in [0, 1, 2, 3] {
+  for part in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
     for m in real_size_part(part) {
       parts.push(m)
     }
@@ -499,41 +499,91 @@ test "the sweep's four parts are every screen once, and every row of the bars' f
 }
 
 ///|
-test "every screen on a workspace of real size in a phone's window (1/4: Home, the chat, the board, the place): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a phone's window (1/9: Home, the chat, the board, the place): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[0], 0)
 }
 
 ///|
-test "every screen on a workspace of real size in a phone's window (2/4): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a phone's window (2/9): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[0], 1)
 }
 
 ///|
-test "every screen on a workspace of real size in a phone's window (3/4): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a phone's window (3/9): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[0], 2)
 }
 
 ///|
-test "every screen on a workspace of real size in a phone's window (4/4): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a phone's window (4/9): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[0], 3)
 }
 
 ///|
-test "every screen on a workspace of real size in a wide window (1/4: Home, the chat, the board, the place): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a phone's window (5/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 4)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (6/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 5)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (7/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 6)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (8/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 7)
+}
+
+///|
+test "every screen on a workspace of real size in a phone's window (9/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[0], 8)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (1/9: Home, the chat, the board, the place): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[1], 0)
 }
 
 ///|
-test "every screen on a workspace of real size in a wide window (2/4): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a wide window (2/9): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[1], 1)
 }
 
 ///|
-test "every screen on a workspace of real size in a wide window (3/4): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a wide window (3/9): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[1], 2)
 }
 
 ///|
-test "every screen on a workspace of real size in a wide window (4/4): its opening's most frame and each change's frame, held to their bars" {
+test "every screen on a workspace of real size in a wide window (4/9): its opening's most frame and each change's frame, held to their bars" {
   real_size_sweep(real_size_windows[1], 3)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (5/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 4)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (6/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 5)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (7/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 6)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (8/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 7)
+}
+
+///|
+test "every screen on a workspace of real size in a wide window (9/9): its opening's most frame and each change's frame, held to their bars" {
+  real_size_sweep(real_size_windows[1], 8)
 }
