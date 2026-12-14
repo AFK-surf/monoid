@@ -1319,14 +1319,14 @@ export class Store {
   // ── sessions ──
 
   getSession(key: string): SessionRow | null {
-    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.key = ?", key);
+    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times, CASE WHEN s.runtime_session_id IS NULL THEN EXISTS (SELECT 1 FROM session_read_back WHERE session = s.key) ELSE 0 END AS read_back FROM sessions s WHERE s.key = ?", key);
     return r ? toSession(r) : null;
   }
 
   /// The sessions of `keys` that there are, read in one statement.
   sessionsOf(keys: readonly string[]): SessionRow[] {
     if (keys.length === 0) return [];
-    return this.#all("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?))", JSON.stringify(keys)).map(toSession);
+    return this.#all("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times, CASE WHEN s.runtime_session_id IS NULL THEN EXISTS (SELECT 1 FROM session_read_back WHERE session = s.key) ELSE 0 END AS read_back FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?))", JSON.stringify(keys)).map(toSession);
   }
 
   /// A session's workspace (null: the home one's), undefined where there is no such session: asked for each change
@@ -1356,7 +1356,7 @@ export class Store {
   readonly #tokenKey = new Map<string, string>();
 
   sessionByToken(token: string): SessionRow | null {
-    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.token = ?", token);
+    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times, CASE WHEN s.runtime_session_id IS NULL THEN EXISTS (SELECT 1 FROM session_read_back WHERE session = s.key) ELSE 0 END AS read_back FROM sessions s WHERE s.token = ?", token);
     return r ? toSession(r) : null;
   }
 
@@ -1570,10 +1570,13 @@ export class Store {
     // transcript recovers the original. Without the index no older station could have made such a change.
     const first = hasRuntimeOrderIndex(this.db)
       ? "(SELECT runtime FROM runtime_sessions INDEXED BY runtime_sessions_ordered WHERE session_key = ?9 ORDER BY at, rowid LIMIT 1), " : "";
-    const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL, read_back = NULL" : "";
+    const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL" : "";
     this.#with((changes) => {
       this.#run(`UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
-      if (resetTranscript) this.#run("DELETE FROM session_compactions WHERE session = ?", key);
+      if (resetTranscript) {
+        this.#run("DELETE FROM session_compactions WHERE session = ?", key);
+        this.#run("DELETE FROM session_read_back WHERE session = ?", key);
+      }
       changes.push({ type: "session", key });
     });
   }
@@ -1638,11 +1641,13 @@ export class Store {
   /// null: none now (its context cleared by hand); those it ran in stay in `runtime_sessions`. Where its context stands
   /// changes with it (read/usage.ts `usageNow`), and how often it compacted counts afresh with another. `readBack`: none
   /// now as it goes on afresh, its next conversation told to read its work back (`read_back`, kept over restarts and
-  /// handovers); any id written lets that go.
+  /// handovers, in `session_read_back`); any id written lets that go.
   setRuntimeSessionId(key: string, id: string | null, readBack = false): void {
     this.#with((changes) => {
       this.#run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", id, key);
-      this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1, read_back = CASE WHEN ?1 IS NULL AND ?3 = 1 THEN 1 END WHERE key = ?2", id, key, id === null && readBack ? 1 : 0);
+      this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", id, key);
+      if (id === null && readBack) this.#run("INSERT OR IGNORE INTO session_read_back (session) SELECT key FROM sessions WHERE key = ?", key);
+      else this.#run("DELETE FROM session_read_back WHERE session = ?", key);
       changes.push({ type: "session", key }, { type: "conversation", key });
     });
   }
@@ -3521,6 +3526,7 @@ export class Store {
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
         this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
         this.#run("DELETE FROM session_compactions WHERE session = ?", key);
+        this.#run("DELETE FROM session_read_back WHERE session = ?", key);
         this.#capAdmittedOf.delete(key);
         // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
         for (const r of this.#all("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ? AND led IS NOT 0 RETURNING child_station, child", key)) {

@@ -1693,7 +1693,7 @@ fn ActorsGen::refuse_clear_k(
   }
 }
 
-/// Its context cleared now (`read_back`: to go on afresh, kept on its row too), said in its chat as `said`; refused while
+/// Its context cleared now (`read_back`: to go on afresh, kept in the store too), said in its chat as `said`; refused while
 /// a turn, an update or a compaction runs, or with no context. `keep_waiting`: what it waits on (its wait, its jobs, its
 /// place in a queue) stays as it is, the new conversation taking it up as it comes (a person's afresh).
 pub fn ActorsGen::clear_now_k(
@@ -1788,7 +1788,7 @@ pub fn ActorsGen::clear_now_k(
                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                               effect::Exit::Succeeded(_) => {
-                                // (`readBack` kept on its row too: a restart or a handover reads its work back as well)
+                                // (`readBack` kept in the store too: a restart or a handover reads its work back as well)
                                 self.store_k(
                                   a,
                                   "setRuntimeSessionId",
@@ -3501,7 +3501,7 @@ pub fn ActorsGen::called_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
         // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it,
-        // which would take its read-back with a conversation told nothing: hub.ts `warm` for one kept on its row,
+        // which would take its read-back with a conversation told nothing: hub.ts `warm` for one kept in the store,
         // host_sessions `warm_now` alike)
         if is_some(a.agent) || is_some(a.codex_update) || a.read_back {
           tk(effect::Exit::Succeeded(()))

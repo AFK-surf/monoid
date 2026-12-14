@@ -135,7 +135,7 @@ test "handover stop: settle_for_handover_at and finish_remaining_active_stopping
     out.join(" | ")
   }
   let session_of = fn(key : String) -> (String, Int64, Int64) {
-    match db.first("SELECT runtime_session_id, read_back, running FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    match db.first("SELECT s.runtime_session_id, (SELECT 1 FROM session_read_back b WHERE b.session=s.key) AS read_back, s.running FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => (text_column(r, "runtime_session_id"), int_column(r, "read_back"), int_column(r, "running"))
       _ => ("missing", -2L, -2L)
     }

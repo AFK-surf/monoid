@@ -380,8 +380,9 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     let chosen_profiles = if runtime == "acp" { Some([profile.id]) } else { json_profiles(profiles_json) }
     let _ = station_store::set_session_runtime(t,key,runtime,profile.id,pinned,json_opt_text(model),json_opt_text(effort),json_flag(settings_flag(prop(change,"fast"))),json_whole(context),profiles=Some(chosen_profiles))?
     if acp_switch {
-      let _ = t.run("UPDATE sessions SET runtime_session_id=NULL,compactions=NULL,context_before=NULL,read_back=NULL WHERE key=?1",[k])?
+      let _ = t.run("UPDATE sessions SET runtime_session_id=NULL,compactions=NULL,context_before=NULL WHERE key=?1",[k])?
       let _ = t.run("DELETE FROM session_compactions WHERE session=?1",[k])?
+      let _ = t.run("DELETE FROM session_read_back WHERE session=?1",[k])?
     } else {
       let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1",[k])?
     }

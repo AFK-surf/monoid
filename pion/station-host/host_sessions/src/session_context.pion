@@ -82,18 +82,24 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
 }
 
 // Whether session `key`'s next conversation reads its work back: as this process rotated it to go on afresh, or as its
-// row kept it (`sessions.read_back`, store.ts `setRuntimeSessionId`) over a restart or a handover from either engine.
+// store kept it (`session_read_back`, store.ts `setRuntimeSessionId`) over a restart or a handover from either engine:
+// a row there counts only while the session has no runtime session.
 fn reads_back(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if owner.read_back.get(key).unwrap_or(false) { return true }
-  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND read_back=1 AND COALESCE(runtime_session_id,'')=''", [base_codec::json_str(key)]) {
+  match db.first("SELECT 1 FROM session_read_back b JOIN sessions s ON s.key=b.session WHERE b.session=?1 AND COALESCE(s.runtime_session_id,'')=''", [base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     _ => false
   }
 }
 
-// `reads_back` of a session row read whole (`SELECT *`).
-fn row_reads_back(owner : TurnOwner, row : Map[String,base_codec::Json], key : String) -> Bool {
-  owner.read_back.get(key).unwrap_or(false) || (int_column(row, "read_back") == 1L && text_column(row, "runtime_session_id") == "")
+// `reads_back` of a session row read whole (`SELECT *`): the side table asked only where the row has no runtime session.
+fn row_reads_back(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String) -> Bool {
+  if owner.read_back.get(key).unwrap_or(false) { return true }
+  if text_column(row, "runtime_session_id") != "" { return false }
+  match db.first("SELECT 1 FROM session_read_back WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
 }
 
 fn told_long_chat_of(db : sql_db::Db, told : (Array[(Int64,String)],Bool)) -> Option[String] {
@@ -554,13 +560,14 @@ fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now 
   }
 }
 
-// `read_back`: its next conversation reads its work back, kept on its row over a restart or a handover (store.ts
-// `setRuntimeSessionId`).
+// `read_back`: its next conversation reads its work back, kept in `session_read_back` over a restart or a handover
+// (store.ts `setRuntimeSessionId`); a clear lets it go.
 fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : String, said : String, at : Int64, read_back~ : Bool = true) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(left)
-  let changed = db.run("UPDATE sessions SET compactions=NULL,runtime_session_id=NULL,read_back=?3 WHERE key=?1 AND runtime_session_id=?2",[k,id,if read_back { base_codec::json_int(1) } else { base_codec::json_null() }])?
+  let changed = db.run("UPDATE sessions SET compactions=NULL,runtime_session_id=NULL WHERE key=?1 AND runtime_session_id=?2",[k,id])?
   if changed == 0 { return Ok(false) }
+  let _ = db.run(if read_back { "INSERT OR IGNORE INTO session_read_back (session) VALUES (?1)" } else { "DELETE FROM session_read_back WHERE session=?1" },[k])?
   let _ = db.run("DELETE FROM session_compactions WHERE session=?1",[k])?
   // (its account not said, as Node's actor says none (sessions_actors `ranIn` with null): the runtime session keeps the
   // account it ran on, which the session may have left since without running on the new one yet)
@@ -599,7 +606,7 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   if !is_warm_kind(kind) { return Ok(()) }
   // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it, which
   // would take `read_back` with a conversation told nothing: sessions_actors `warm` alike)
-  if row_reads_back(owner, row, key) { return Ok(()) }
+  if row_reads_back(db, owner, row, key) { return Ok(()) }
   let bin = match runner_binary(w,owner.assets,data=owner.data) { Some(b) if b != "" => b; _ => return Ok(()) }
   // (a login not ready is not waited for: none started, its read asked for the next start; the machine's is never
   // started unread, claude_handed.pion)

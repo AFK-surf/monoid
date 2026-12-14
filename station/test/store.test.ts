@@ -1151,7 +1151,8 @@ test("a new database has the current columns and usage defaults before upgrades"
   t.after(() => db.close());
   db.exec(SCHEMA);
   db.exec(`SELECT ws FROM archive_policy;
-           SELECT told_notes, ws, came_from, began_on, cloud_evicted_at, read_back FROM sessions;
+           SELECT told_notes, ws, came_from, began_on, cloud_evicted_at FROM sessions;
+           SELECT session FROM session_read_back;
            SELECT cloud_evicted_at FROM threads;
            SELECT profile, person, thread FROM turns;
            SELECT counter_cutoff, counter_anchor, speed FROM usage_files;
@@ -2644,7 +2645,7 @@ test("unreadCount and messageCount use covering index entries_said and skip lett
   assert.equal(store.messageCount(thread.id), 123, "messageCount remains uncapped");
 });
 
-test("a context rotated to go on afresh keeps read_back on its row until its next conversation, a clear none", () => {
+test("a context rotated to go on afresh keeps read_back beside its row until its next conversation, a clear none", () => {
   const store = memory();
   session(store, "a");
   store.setRuntimeSessionId("a", "r1");
@@ -2656,19 +2657,29 @@ test("a context rotated to go on afresh keeps read_back on its row until its nex
   store.setRuntimeSessionId("a", null, true);
   store.setRuntimeSessionId("a", null);
   assert.equal(store.getSession("a")!.readBack, undefined, "a clear reads nothing back");
+  store.setRuntimeSessionId("a", null, true);
+  assert.equal(store.sessionsOf(["a"])[0]!.readBack, true, "read in a batch too");
+  store.deleteSession("a");
+  assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM session_read_back").get() as { n: number }).n, 0, "gone with its session");
 });
 
-test("a database from before read_back gains it on open", () => {
+test("a database from before session_read_back gains it on open, its sessions never widened", () => {
   const path = join(tempdir(), "before-read-back.db");
   const db = new DatabaseSync(path);
-  db.exec(SCHEMA.replace(", cloud_evicted_at INTEGER, read_back INTEGER);", ", cloud_evicted_at INTEGER);"));
+  const side = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;";
+  assert.ok(SCHEMA.includes(side));
+  db.exec(SCHEMA.replace(side, ""));
   db.exec("PRAGMA user_version = 13");
-  assert.ok(!(db.prepare("SELECT name FROM pragma_table_info('sessions')").all() as { name: string }[]).some((r) => r.name === "read_back"));
+  const colsOf = (d: DatabaseSync) => (d.prepare("SELECT name FROM pragma_table_info('sessions')").all() as { name: string }[]).map((r) => r.name);
+  const before = colsOf(db);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_read_back'").get(), undefined);
   db.close();
   const store = Store.open(path, null);
   store.close();
   const again = new DatabaseSync(path);
-  const cols = (again.prepare("SELECT name FROM pragma_table_info('sessions')").all() as { name: string }[]).map((r) => r.name);
+  const made = again.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_read_back'").get();
+  const after = colsOf(again);
   again.close();
-  assert.equal(cols.at(-1), "read_back", cols.join(","));
+  assert.ok(made, "the side table is made");
+  assert.deepEqual(after, before, "sessions keeps its columns");
 });

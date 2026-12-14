@@ -165,7 +165,7 @@ struct TurnOwner {
   // `interruptedByRestart`).
   interrupted : Map[String,Bool]
   // Sessions whose context a person cleared to go on afresh (`readBack`), told so as their next conversation starts
-  // (session_context.pion); kept on their row too (`sessions.read_back`, `reads_back`) for the process after.
+  // (session_context.pion); kept in the store too (`session_read_back`, `reads_back`) for the process after.
   read_back : Map[String,Bool]
   // Sessions a person's afresh could not rotate as its turn ended (session_context.pion `afresh_pending_set`): rotated
   // before anything starts in them (`ensure_pending_afresh`), nothing started in the old context while it cannot be.
@@ -279,7 +279,7 @@ fn session_has_prior_turns(db : sql_db::Db, key : String, current_turn : String)
 // the current turn and a single known source before omitting the read-back note.
 fn warm_first_message(db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String) -> Bool {
   let id = text_column(row, "runtime_session_id")
-  if turn == "" || id == "" || row_reads_back(owner, row, key) || text_column(row, "cwd") != "" || session_has_prior_turns(db, key, turn) { return false }
+  if turn == "" || id == "" || row_reads_back(db, owner, row, key) || text_column(row, "cwd") != "" || session_has_prior_turns(db, key, turn) { return false }
   match db.first(
     "SELECT 1 FROM turns t JOIN runtime_sessions r ON r.session_key=t.session_key AND r.id=?3 " +
     "WHERE t.session_key=?1 AND t.id=?2 AND t.ended_at IS NULL AND t.profile=?4 " +
@@ -324,7 +324,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     match dl.bin {
       Some(bin) if bin != "" => {
         let turn_cancel = turn_cancels(dl.spec.runtime)
-        let fresh = dl.afresh_note.is_some() || row_reads_back(owner, dl.row, dl.key)
+        let fresh = dl.afresh_note.is_some() || owner.read_back.get(dl.key).unwrap_or(false) || dl.read_back
         match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false}) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
         owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
@@ -479,6 +479,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let plan_row = st.plan_row
   let prompt = st.prompt
   let pending_long = st.pending_long
+  let read_back = row_reads_back(db, owner, row, key)
   let profile_id = text_column(row,"profile")
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
   let (spec,home,instructions) = match preplanned {
@@ -579,7 +580,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         if pending_long { owner.long_chat_pending.set(key, turn) }
         owner.active.set(key, run)
         owner.borrow.sync_local_active(owner)
-        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, pending_long, bin: None })
+        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None })
         let box = owner.box
         let assets = owner.assets
         let wait_key = key
@@ -598,7 +599,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   } else {
     None
   }
-  finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, pending_long, bin: resolved_bin })
+  finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin })
 }
 
 // Why a compact is not done now: said over HTTP as it always was (`text`), and in its chat by its words (`notice`) where

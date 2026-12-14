@@ -122,7 +122,7 @@ export type SessionStore = {
   endCutOff?(key: string): number;
   setRunning(key: string, running: boolean): void;
   setSessionContextBefore(key: string, before: number | null): void;
-  /// `readBack`: none now as it goes on afresh, kept on its row (`read_back`) so a restart or a handover reads it back too.
+  /// `readBack`: none now as it goes on afresh, kept in the store (`session_read_back`) so a restart or a handover reads it back too.
   setRuntimeSessionId(key: string, id: string | null, readBack?: boolean): void;
   /// Its runtime session compacted its context once more (optional: a store from before counts none).
   noteCompacted?(key: string): void;

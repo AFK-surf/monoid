@@ -20,7 +20,7 @@ fn af_said(db : sql_db::Db, key : String) -> String {
 }
 
 fn af_row(db : sql_db::Db, key : String) -> (String, Int64) {
-  match db.first("SELECT runtime_session_id, read_back FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+  match db.first("SELECT s.runtime_session_id, (SELECT 1 FROM session_read_back b WHERE b.session=s.key) AS read_back FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => (text_column(r, "runtime_session_id"), int_column(r, "read_back"))
     _ => ("?", -2L)
   }
@@ -124,12 +124,13 @@ test "afresh C and D: between turns rotated at once, a wait kept" {
   engine.close()
 }
 
-test "afresh: read_back kept on its row is read back after a restart, and let go with the next conversation" {
+test "afresh: read_back kept in the store is read back after a restart, and let go with the next conversation" {
   let dir = scratch("afresh-restart")
   let (engine, db) = clear_engine(dir)
   let key = "chat:c1"
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'rs-1',NULL,1,'agy')", [base_codec::json_str(key)]).is_ok(), "ran in one")
-  debug_assert(db.run("UPDATE sessions SET runtime_session_id=NULL, read_back=1 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "rotated by the process before")
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id=NULL WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "rotated by the process before")
+  debug_assert(db.run("INSERT INTO session_read_back (session) VALUES (?1)", [base_codec::json_str(key)]).is_ok(), "kept to read its work back")
   let owner = wt_test_owner(dir)
   debug_assert(!owner.read_back.contains(key), "a new process: nothing in memory")
   debug_assert(reads_back(db, owner, key), "read from its row")
@@ -227,7 +228,7 @@ test "afresh B through the turn's end: what was left of its wait goes on, and a 
   }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("row") }
   let fresh = wt_test_owner(dir)
-  debug_assert(row_reads_back(fresh, row, key), "a rotated row reads back: warm_now leaves it for the turn")
+  debug_assert(row_reads_back(db, fresh, row, key), "a rotated row reads back: warm_now leaves it for the turn")
   engine.close()
 }
 

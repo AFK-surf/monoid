@@ -1352,12 +1352,15 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
     const open2 = chat.agents.find((a) => a.session.key === "s-agy-open2").session;
     assert.equal(open2.canClear, true, "a turn with no end said is open too");
     const busy = chat.agents.find((a) => a.session.key === "s-claude").session;
-    assert.deepEqual([busy.canCompact, busy.canClear, busy.canAfresh], [false, false, false], "a turn at work cannot, on a station from before");
-    assert.equal(open.canAfresh, false, "a station from before offers no afresh, only the red clear");
+    assert.deepEqual([busy.canCompact, busy.canClear, busy.canAfresh], [false, false, undefined], "a turn at work cannot, on a station from before");
+    assert.ok(!("canAfresh" in busy), "a session that cannot go on afresh carries no canAfresh");
+    assert.equal(open.canAfresh, undefined, "a station from before offers no afresh, only the red clear");
+    assert.ok(!("canAfresh" in open), "nor says it cannot");
     const afresh = chat.agents.find((a) => a.session.key === "s-afresh").session;
     assert.deepEqual([afresh.canCompact, afresh.canClear, afresh.canAfresh], [false, false, true], "a turn at work goes on afresh where its station offers it");
     const none = chat.agents.find((a) => a.session.key === "s-afresh-none").session;
-    assert.equal(none.canAfresh, false, "nothing to go on afresh from without a context");
+    assert.equal(none.canAfresh, undefined, "nothing to go on afresh from without a context");
+    assert.ok(!("canAfresh" in none), "and says nothing of it");
   }
 });
 

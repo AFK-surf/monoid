@@ -98,7 +98,7 @@ export type SessionRow = {
   /// Epoch-ms timestamps of the most recent compactions (bounded to COMPACTION_TIMES_MAX, ascending).
   compactionTimes?: number[];
   runtimeSessionId: string | null; workspace: string; cwd: string | null;
-  /// Its context rotated to go on afresh and no conversation since (`read_back`): its next one reads its work back.
+  /// Its context rotated to go on afresh and no conversation since (`session_read_back`): its next one reads its work back.
   readBack?: true;
   /// Which of the station's workspaces its chat is in: null is its home workspace (sessions
   /// from before, and those made outside any workspace's request). Not the `workspace` above, its directory.
