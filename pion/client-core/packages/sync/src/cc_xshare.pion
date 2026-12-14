@@ -463,7 +463,7 @@ fn ClientCore::xshare_put_thread(self : ClientCore, station : String, thread : I
     }
   }
   let view = xs_with(xs_with(xs_with(xs_with(held, "last", opt(rec.last)), "read", opt(rec.read)), "unread", opt(rec.unread)), "xshare", xshare)
-  let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     put_thread_in_burst(b, station, view, None)
   })
 }

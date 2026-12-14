@@ -3991,7 +3991,13 @@ test "E2E 1: cold open writes nothing (3 stmts), then SimStation snapshot + SSE 
   "id: ev-12\nevent: read\ndata: {\"workspace\":\"ws-1\",\"thread\":7,\"n\":3}\n\n"
   station.push_sse(batch_sse)
   let (_s2, _w2, tx_count) = sim_db.counts_since(sql_before)
-  sim_station_must(tx_count == 1, "multi-event SSE batch must commit in 1 Burst transaction")
+  // (one write step: its own transaction, or one savepoint of the account's deferred batch the session list read on
+  // connecting left open)
+  let mut steps = tx_count
+  for i in sql_before..<sim_db.ran.length() {
+    if sim_db.ran[i].starts_with("SAVEPOINT ") { steps += 1 }
+  }
+  sim_station_must(steps == 1, "multi-event SSE batch must commit in 1 Burst transaction")
   sim_station_must(wakes[0] - wakes_before == 1, "FrameOutbox must coalesce entire SSE batch into 1 frame wake")
   let drained = core.drain_frame()
   sim_station_must(drained.length() == 3, "FrameOutbox drained 3 typed CoreEvents (2 EntryAdded + 1 ThreadReadChanged)")

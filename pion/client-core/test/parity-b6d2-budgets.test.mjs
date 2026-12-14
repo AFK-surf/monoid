@@ -5058,7 +5058,7 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
 // chat of every job of every station up (`cc_job_chats.pion`): those are read together, of the columns of `chat_named_id`,
 // `chat_session` and `chat_agent` alone, two statements however many jobs there are and no record read whole. A job told
 // again as it is held (a stream opened again, a station saying it twice) tells nothing: no page made again.
-test("a job moving names twelve stations' jobs' chats in two statements at 1x, 3x and 10x the jobs, and one told again as held makes nothing", async () => {
+test("a job moving names twelve stations' jobs' chats from what was read as no chat moved, at 1x, 3x and 10x the jobs, and one told again as held makes nothing", async () => {
   const ids = Array.from({ length: 12 }, (_, i) => `jc-${i}`);
   const addrs = ids.map((id) => `${workspace}/${id}`);
   const startedAt = now - 3 * 3600000;
@@ -5176,9 +5176,10 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x, 3
   if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ once, triple, tenfold }));
   assert.deepEqual(triple, once, "the same statements at 3x the jobs");
   assert.deepEqual(tenfold, once, "the same statements at 10x the jobs");
-  // (`longJobs` + coalesced `fleet` remote-owner lookup: each takes one statement for the chats named and one for
-  // the sub-agents' chats; never a chat's record whole)
-  assert.deepEqual([once.moved.named, once.moved.agent, once.moved.chatWhole], [2, 2, 0], JSON.stringify(once));
+  // (`longJobs` + coalesced `fleet` remote-owner lookup: what their first views read of the chats named and the
+  // sub-agents' chats is kept while no chat or agent row moves (`JobChatsMemo`), so a job moving reads none again;
+  // never a chat's record whole)
+  assert.deepEqual([once.moved.named, once.moved.agent, once.moved.chatWhole], [0, 0, 0], JSON.stringify(once));
   assert.deepEqual([once.again.named, once.again.agent, once.again.chatWhole], [0, 0, 0], JSON.stringify(once));
   assert.deepEqual([once.snapSame.named, once.snapSame.agent, once.snapSame.chatWhole], [0, 0, 0], JSON.stringify(once));
 });

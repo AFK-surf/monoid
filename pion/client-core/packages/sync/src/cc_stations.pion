@@ -866,6 +866,11 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
   self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L
+  // (a session list, a session's detail or a history page asked before the stop answers nothing: what its station says
+  // late is never written, nor left in a deferred batch the stop's own flush below no longer commits)
+  self.transcripts.epoch += 1L
+  self.history.epoch += 1L
+  self.job_chats_memo.clear()
   self.history.clear_thread_lists()
   // (the account's gates and what waits for them: nothing read again on a core stopped)
   self.limited_forget()

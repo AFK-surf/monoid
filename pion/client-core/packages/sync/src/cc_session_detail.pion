@@ -79,6 +79,22 @@ fn ClientCore::session_detail_threads_put(self : ClientCore, st : String, body :
   }
 }
 
+/// A session's detail and its threads kept as its station answered them, both in the account's deferred transaction
+/// (each its own savepoint): whether the detail changed, and whether it named any thread.
+fn ClientCore::session_detail_keep(self : ClientCore, st : String, key : String, body : base_codec::Json, cut : Int64 = -1L) -> (Bool, Bool) {
+  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[(Bool, Bool)] {
+    let changed = store::session_detail_put(self.db, st, key, body)
+    sql::SqlResult::Ok((changed, self.session_detail_threads_put(st, body, cut=cut)))
+  }) {
+    sql::SqlResult::Ok(kept) => kept
+    // (the deferred transaction could not be begun: written as before, each its own)
+    sql::SqlResult::Err(_) => {
+      let changed = store::session_detail_put(self.db, st, key, body)
+      (changed, self.session_detail_threads_put(st, body, cut=cut))
+    }
+  }
+}
+
 /// `#took` of a session's detail as its station answered it: kept with the turns its summary said as it was read; a
 /// refusal while none is held its error.
 fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String, status : Int, body : base_codec::Json, cut : Int64 = -1L) -> Unit {
@@ -90,8 +106,7 @@ fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String,
       None => -1
     }
     self.transcripts.detail_turns.set(tkey, turns)
-    let changed = store::session_detail_put(self.db, st, key, body)
-    let threads_changed = self.session_detail_threads_put(st, body, cut=cut)
+    let (changed, threads_changed) = self.session_detail_keep(st, key, body, cut=cut)
     let anchor = views::conversation_of_session(self.db, st, key)
     if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
       self.session_detail_read(st, anchor)
