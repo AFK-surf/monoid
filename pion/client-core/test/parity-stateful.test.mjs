@@ -1141,3 +1141,31 @@ for (const mode of ["live", "resume", "missed", "unchanged", "legacy"]) {
     }
   });
 }
+
+// (the inbox's chats kept read, `inbox.keep` / `inbox.clearRead`, `inbox-marks.ts` `keptReadItem` and
+// `marks_kept.pion`: listed read and counted nowhere in full, never in a summary, taken out again; the station has no
+// `/inbox-state` yet, so each keeps it on the device)
+test("inbox kept read: a chat read in the inbox listed read, a summary without it, cleared, the same of both cores", async () => {
+  const pair = await Pair.of("inbox-kept", base);
+  try {
+    await pair.say({ id: 5, call: "prefs.set", params: { experimental: { inbox: true } } });
+    await pair.say({ id: 9, subscribe: { topic: "workspaceMarks" } });
+    await pair.say({ id: 10, subscribe: { topic: "workspaceMarks", summary: true } });
+    same(pair, 9, "the marks before");
+    await pair.say({ id: 11, call: "inbox.keep", params: { workspace: "ws", key: "chat:ws/st/k1", seq: 3 } });
+    const kept = same(pair, 9, "the marks with a chat kept read");
+    const item = kept.workspaces.ws.items.find((i) => i.read === true);
+    assert.ok(item, `a chat kept read is listed: ${JSON.stringify(kept.workspaces.ws)}`);
+    assert.deepEqual([item.kind, item.station, item.session, item.thread, item.seq, item.dismissKey, item.at], ["done", "ws/st", "k1", 7, 3, "chat:ws/st/k1", 7]);
+    assert.equal(kept.workspaces.ws.unread, 0);
+    assert.equal(kept.badge, 0);
+    const summary = same(pair, 10, "the summary with a chat kept read");
+    assert.deepEqual(summary.workspaces.ws.items, []);
+    assert.equal(summary.workspaces.ws.itemCount, 0);
+    await pair.say({ id: 12, call: "inbox.clearRead", params: { workspace: "ws", keys: ["chat:ws/st/k1"] } });
+    const cleared = same(pair, 9, "the marks once cleared");
+    assert.equal(cleared.workspaces.ws.items.some((i) => i.read === true), false);
+  } finally {
+    pair.close();
+  }
+});

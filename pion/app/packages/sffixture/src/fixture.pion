@@ -1867,10 +1867,10 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "workspaceMarks" if board_mode(f.mode) => Some(board_marks())
     "workspaceMarks" if f.mode.starts_with("home-workspaces") => Some(fix_many_workspaces_marks())
     // (triage-phase2: Phase 2 inbox with the system items answered in place, snoozed footer, and live dismiss/snooze)
-    "workspaceMarks" if f.mode == "triage-phase2" => Some(fix_triage_phase2_marks(f_inbox_dismissed(f), f_inbox_snoozed(f)))
+    "workspaceMarks" if f.mode == "triage-phase2" || f.mode == "triage-linear" => Some(fix_triage_phase2_marks(f_inbox_dismissed(f), f_inbox_snoozed(f), kept=f_inbox_kept(f), read=f_inbox_read(f), linear=f.mode == "triage-linear"))
     // (triage-*: what a phone goes through in 待处理, cards answered in place)
     "workspaceMarks" if f.mode.starts_with("triage-") => Some(fix_triage_marks())
-    "notices" if f.mode == "triage-place" || f.mode == "triage-phase2" => Some(fix_triage_phase2_notices())
+    "notices" if f.mode == "triage-place" || f.mode == "triage-phase2" || f.mode == "triage-linear" => Some(fix_triage_phase2_notices())
     "workspaceMarks" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([(// (each with what the other has waiting)
       "ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("wait", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("alert")), ("others", codec::Json::String("done"))]))), ("ws2", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("others", codec::Json::String("alert"))])))]))), (// what the badge counts, as the core says it (the prefs' badgeKinds, or their defaults)
@@ -2453,7 +2453,7 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
-  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "home-foot-inbox" {
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" {
     // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on)
     ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
   } else {
@@ -2521,6 +2521,34 @@ fn f_inbox_dismissed(f : Fixture) -> collections::OrderedMap[String, Bool] {
     Option::None => {
       let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       fixture_inbox_dismissed.set(id, m)
+      m
+    }
+  }
+}
+
+///|
+/// The chats of the triage inbox read (`chat.read`), by `<station>#<thread>`.
+fn f_inbox_read(f : Fixture) -> collections::OrderedMap[String, Bool] {
+  let id = fixture_id(f)
+  match fixture_inbox_read.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+      fixture_inbox_read.set(id, m)
+      m
+    }
+  }
+}
+
+///|
+/// The chats read in the inbox kept there (true) or taken out (false), by their keys (`inbox.keep`, `inbox.clearRead`).
+fn f_inbox_kept(f : Fixture) -> collections::OrderedMap[String, Bool] {
+  let id = fixture_id(f)
+  match fixture_inbox_kept.get(id) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+      fixture_inbox_kept.set(id, m)
       m
     }
   }
@@ -3106,6 +3134,43 @@ pub fn fixture(mode : String) -> sfbase::Source {
           let undo = settings::flag(Some(params), "undo")
           if key != "" {
             if undo { f_inbox_dismissed(f).remove(key) } else { f_inbox_dismissed(f).set(key, true) }
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        // (a chat read in the triage inbox: read, as its station keeps it, apart from being kept in the inbox)
+        "chat.read" if f.mode == "triage-phase2" || f.mode == "triage-linear" => {
+          let st = settings::text(Some(params), "station")
+          let th = settings::number(Some(params), "thread")
+          if st != "" {
+            f_inbox_read(f).set(st + "#" + th.to_int64().to_string(), true)
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        // (a chat of the triage inbox shown at its end: read, as the core reads what is shown)
+        "client.focus" if f.mode == "triage-phase2" || f.mode == "triage-linear" => {
+          let chat = settings::field(Some(params), "chat")
+          if settings::flag(chat, "end") && settings::text(chat, "session") != "" {
+            f_inbox_read(f).set(settings::text(chat, "station") + "/" + settings::text(chat, "session"), true)
+            f.changed()
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "inbox.keep" => {
+          let key = settings::text(Some(params), "key")
+          if key != "" {
+            f_inbox_kept(f).set(key, !settings::flag(Some(params), "remove"))
+          }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        "inbox.clearRead" => {
+          for k in settings::items(Some(params), "keys") {
+            match k {
+              codec::Json::String(key) if key != "" => f_inbox_kept(f).set(key, false)
+              _ => ()
+            }
           }
           f.changed()
           done(Ok(codec::Json::Object(collections::ordered_map_new())))

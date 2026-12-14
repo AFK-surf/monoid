@@ -8,7 +8,7 @@
 //   read again that comes out of the same text and `failsGone[ws]` keeps the object it made before.
 // - each workspace's overlaid mark, held by the mark it was given (by reference), its `inbox_state_shown` (by
 //   reference), the badge's kinds, the language and the system items: the same object handed back while none of
-//   them moved, the clock went no back and passed no snooze's end it counted as running (`next_until`).
+//   them (nor the chats kept read, as they are listed) moved, the clock went no back and passed no snooze's end it counted as running (`next_until`).
 // - the whole overlaid view, handed back as it went while each workspace's mark, the badge and the rest of it are
 //   as they were, so a page's change walk (`delta.pion`) stops at its root.
 
@@ -33,6 +33,9 @@ struct InboxMarkHeld {
   bk : Option[base_codec::Json]
   lang : String
   sys : Array[base_codec::Json]
+  /// The chats kept read as they were listed (`inbox_kept_items`): one archived, silenced, renamed or let go of since
+  /// makes the mark again.
+  kept_items : Array[base_codec::Json]
   made_at : Int64
   next_until : Option[Int64]
   out : base_codec::Json

@@ -293,6 +293,15 @@ fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v :
       _ => false
     }
   }
+  // (archived beside the inbox: let go of there too once it is, kept read again as it is undone where it was: read
+  // before the list goes on from it)
+  let from_inbox = side_place() == "attention" && sfbase::inbox_on(src)
+  let row = if from_inbox { attention_row_of(src, w, r) } else { Option::None }
+  let was_kept = match row {
+    Some(i) => attention_read_kept(i)
+    Option::None => false
+  }
+  let (archived, undone) = attention_archive_kept(src, r.station, r.session, from_inbox, was_kept)
   if here() {
     if side_place() == "attention" {
       attention_advance(src, w, r)
@@ -313,12 +322,16 @@ fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v :
     Option::None => ()
   }
   // said at once, by its title (the core's list has it gone); why not, when not
-  sfbase::toast_later(sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), action=sf::t("android-chat.archived.undo"), run=sfbase::archive_undo(src, p))
+  let undo = sfbase::archive_undo(src, p)
+  sfbase::toast_later(sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), action=sf::t("android-chat.archived.undo"), run=fn() {
+    undo()
+    undone()
+  })
   let acted = sfbase::acted_here_archive(r, true)
   (src.call)("chat.archive", codec::Json::Object(p), fn(res) {
     sfbase::acted_here_done(acted, res is Ok(_))
     match res {
-      Ok(_) => ()
+      Ok(_) => archived()
       Err(e) => sfbase::toast_later(sf::t("web-pages.chat.archiveFailed", args=[("error", sfbase::error_words(e))]))
     }
   })

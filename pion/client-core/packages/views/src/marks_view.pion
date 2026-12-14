@@ -722,6 +722,10 @@ pub fn project_workspace_marks(
       }
       st_names.set(sr.address, sname)
     }
+    kept.station_names.set(ws_id, st_names)
+    let st_rank : Map[String, Int] = Map::new()
+    for i, a in st_addrs { st_rank.set(a, i) }
+    kept.station_rank.set(ws_id, st_rank)
 
     let st_states : Array[MarksStation] = []
     let station_revs : Array[Int] = []

@@ -61,7 +61,7 @@ fn attention_unread_in(flat : Array[(String, String, codec::Json)]) -> Array[cod
   for x in flat {
     let i = x.2
     let v = Some(i)
-    if settings::text(v, "kind") == "done" && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) {
+    if settings::text(v, "kind") == "done" && !attention_read_kept(i) && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) {
       out.push(i)
     }
   }
@@ -126,7 +126,8 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     let items_c = signals::computed(fn(_) { collections::arr_map(flat_c.get().0, fn(x) { (x.0, x.2) }) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     let unread = fn() { attention_unread_in(flat_c.get().0) }
-    attention_head_node(q, src, w, tips, unread)
+    let read = fn() { attention_read_in(flat_c.get().0) }
+    attention_head_node(q, src, w, tips, unread, read)
     // the list: urgency-grouped, straight to the bottom with 12pt breathing room
     let lines = fn() -> Array[PlaceLine] {
       let out : Array[PlaceLine] = []
@@ -232,7 +233,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 if attention_is_system(it) {
                   attention_open_system(src, w, ws_id, it)
                 } else {
-                  attention_open_beside(it)
+                  attention_open_beside(it, src=src)
                 }
               })
             }
@@ -377,7 +378,7 @@ fn attention_empty_words() -> String {
 ///|
 /// Compact single-row desktop header: `待处理` title + right icons (filter, read-all, settings) + Underline tabs +
 /// on-demand workspace clear pill (0px when showing all workspaces).
-fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, unread : () -> Array[codec::Json]) -> Unit {
+fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, unread : () -> Array[codec::Json], read : () -> Array[codec::Json]) -> Unit {
   let counts = signals::computed(fn(_) { attention_tab_counts(src, w) }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention_side_node.pion@stillfail")
   q.box(fn(head) {
     sf::style_node(head, fn() { att_side_head() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
@@ -396,13 +397,21 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
         keys.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
             let list = signals::untracked(unread)
+            // (the inbox on: each read where it is, the chat open left open)
             match attention_open_chat() {
-              Some(r) if collections::arr_iter(list).any(fn(i) { attention_is(i, r) }) => {
+              Some(r) if !sfbase::inbox_on(src) && collections::arr_iter(list).any(fn(i) { attention_is(i, r) }) => {
                 attention_read_all(src, list)
                 attention_advance(src, w, r)
               }
               _ => attention_read_all(src, list)
             }
+          }, tips=tips, size=28.0, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        // 清除已读: there while the list shows any row read and kept
+        keys.show(at_once=true, fn() { read().length() > 0 }, fn(cb) {
+          sf::icon_button_node(cb, "trash", fn() { sf::t("web-main.attention.clearReadN", args=[("n", read().length().to_string())]) }, fn() {
+            attention_clear_read(src, w, signals::untracked(read))
           }, tips=tips, size=28.0, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention_side_node.pion@stillfail")

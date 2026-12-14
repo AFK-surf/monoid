@@ -2,7 +2,7 @@
 // projects the system items answered in place (`lock_pair`/`lock_pending`, `vault_ask`: each opens its sheet over the
 // inbox) into `WorkspaceMark`. Nothing that would lead away from the inbox (an account to sign in again, a connect, a
 // station down, an invitation, a billed fallback) is an item: those stay on their own pages and the chat list's foot.
-import { type InboxState } from "../inbox-state.ts";
+import { type InboxKept, type InboxState, newerKept } from "../inbox-state.ts";
 import { arr as arrU, get as getU, isObject } from "../util.ts";
 import { badgeOf, Counts } from "./marks.ts";
 
@@ -42,6 +42,16 @@ export function shortErrHash(text: string): string {
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h.toString(16).padStart(8, "0");
+}
+
+/// The chat an item is of, whatever key it is dismissed by (`chat:<station>/<session>`, or its thread's where it has no
+/// session): what a chat kept read in the inbox is matched against, so a chat listed for something else is listed once.
+export function chatIdentityKey(item: J): string {
+  const station = str(get(item, "station")) ?? "";
+  const session = str(get(item, "session"));
+  if (session !== null) return `chat:${station}/${session}`;
+  const thread = get(item, "thread");
+  return `chat:${station}/thread:${typeof thread === "number" ? thread : ""}`;
 }
 
 export function chatDismissKey(item: J): string {
@@ -172,6 +182,18 @@ function urgencyOf(item: J): number {
           : -1;
 }
 
+/// Two read or unread of one time in the order 待处理 lists them (marks.ts: by their station's place, then their row's
+/// id), so a chat kept read stays where it was unread; any other two as they came.
+function doneTie(stationRank: ((address: string) => number) | null, a: J, b: J): number {
+  if (stationRank === null || urgencyOf(a) !== 2 || urgencyOf(b) !== 2) return 0;
+  const ra = stationRank(str(a.station) ?? "");
+  const rb = stationRank(str(b.station) ?? "");
+  if (ra !== rb) return ra < rb ? -1 : 1;
+  const sa = str(a.session) ?? "";
+  const sb = str(b.session) ?? "";
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
 function badgeCountsKind(prefs: J, kind: string): boolean {
   const bk = isObject(prefs) && isObject(prefs.badgeKinds) ? prefs.badgeKinds : null;
   if (bk !== null && bk.on === false) return false;
@@ -180,7 +202,52 @@ function badgeCountsKind(prefs: J, kind: string): boolean {
   return bk === null || bk.done !== false;
 }
 
-/// Applies `inboxState` filtering (dismiss + snooze) and optional system items to a `WorkspaceMark`.
+/// The chats kept read in the inbox, in key order.
+export function liveKept(state: InboxState): [string, { at: number; seq?: number }][] {
+  const out: [string, { at: number; seq?: number }][] = [];
+  const kept = state.kept;
+  if (kept === undefined) return out;
+  for (const key of Object.keys(kept).sort()) {
+    const e = kept[key]!;
+    out.push([key, e]);
+  }
+  return out;
+}
+
+/// What a chat kept read is listed as (`read: true`, its `dismissKey` the chat it is now: `chatIdentityKey`), or null
+/// where it is not listed: no such chat, another workspace's, archived, silenced or led (marks.ts `keptReadItem`).
+export type KeptResolver = (key: string, entry: { at: number; seq?: number }) => J | null;
+
+/// The chats kept read, each once by the chat it is now (its key's, or where its stations said it went), the latest
+/// entry naming it ruling (`newerKept`) whatever key it is under. In key order of each chat's first key. Every entry is
+/// read by its key alone.
+export function keptItems(state: InboxState, keptOf: KeptResolver): J[] {
+  const kept = state.kept;
+  if (kept === undefined) return [];
+  const won = new Map<string, { entry: InboxKept; item: J }>();
+  const order: string[] = [];
+  for (const key of Object.keys(kept).sort()) {
+    const entry = kept[key]!;
+    const item = keptOf(key, entry);
+    if (item === null) continue;
+    const canon = chatIdentityKey(item);
+    const was = won.get(canon);
+    if (was === undefined) {
+      won.set(canon, { entry, item });
+      order.push(canon);
+    } else if (newerKept(was.entry, entry) !== was.entry) won.set(canon, { entry, item });
+  }
+  const out: J[] = [];
+  for (const canon of order) {
+    const w = won.get(canon)!;
+    out.push(w.item);
+  }
+  return out;
+}
+
+/// Applies `inboxState` filtering (dismiss + snooze) and optional system items to a `WorkspaceMark`; in full (not
+/// `summary`) with the inbox on, the chats kept read in it too (`kept`, each as `keptOf` says it, listed after the rest
+/// of its kind as it was read: `read: true`, never counted in the badge, the tone or the counts).
 /// Returns `mark` unchanged (0 allocations) when `inboxState` is empty and `systemItems` is empty.
 export function applyInboxPhase2Mark(
   mark: J,
@@ -189,9 +256,13 @@ export function applyInboxPhase2Mark(
   prefs: J,
   now: number,
   summary: boolean,
+  inboxOn = false,
+  keptOf: KeptResolver | null = null,
+  stationRank: ((address: string) => number) | null = null,
 ): J {
   const hasState = Object.keys(state.dismissed).length > 0 || Object.keys(state.snoozed).length > 0;
-  if (!hasState && systemItems.length === 0) return mark;
+  const keptLive = !summary && inboxOn && keptOf !== null ? liveKept(state) : [];
+  if (!hasState && systemItems.length === 0 && keptLive.length === 0) return mark;
 
   const baseItems = arr(mark.items);
   const kept: J[] = [];
@@ -201,8 +272,14 @@ export function applyInboxPhase2Mark(
   let deltaUnread = 0;
   let deltaBadge = 0;
 
+  // (the chats listed for something else, or snoozed: a chat kept read is not listed again beside them)
+  const seenChats = keptLive.length > 0 ? new Set<string>() : null;
   for (const it of baseItems) {
     const dk = chatDismissKey(it);
+    if (seenChats !== null) {
+      seenChats.add(dk);
+      seenChats.add(chatIdentityKey(it));
+    }
     const leg = str(get(it, "failure"));
     const seq = typeof get(it, "seq") === "number" ? (it.seq as number) : null;
     if (isDismissedKey(state, dk, leg)) {
@@ -239,8 +316,22 @@ export function applyInboxPhase2Mark(
     if (!summary) kept.push(sys);
   }
 
-  if (!summary && systemItems.length > 0 && kept.length > 1) {
-    kept.sort((a, b) => urgencyOf(a) - urgencyOf(b) || b.at - a.at);
+  let addedKept = 0;
+  for (const item of keptLive.length > 0 ? keptItems(state, keptOf!) : []) {
+    const key = chatIdentityKey(item);
+    if (seenChats!.has(key)) continue;
+    seenChats!.add(key);
+    const until = activeSnoozeUntil(state, key, now, typeof item.seq === "number" ? item.seq : null);
+    if (until !== null) {
+      snoozedItems.push({ ...item, snoozedUntil: until });
+      continue;
+    }
+    kept.push(item);
+    addedKept++;
+  }
+
+  if (!summary && (systemItems.length > 0 || addedKept > 0) && kept.length > 1) {
+    kept.sort((a, b) => urgencyOf(a) - urgencyOf(b) || b.at - a.at || doneTie(stationRank, a, b));
   }
 
   const alert = Math.max(0, (mark.alert ?? 0) + deltaAlert);

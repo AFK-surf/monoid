@@ -125,7 +125,8 @@ fn attention_mark_count(mark : Option[codec::Json]) -> Int {
     _ => {
       let mut n = 0
       for i in settings::items(mark, "items") {
-        if !attention.gone.contains(attention_key(i)) {
+        // (a chat read and kept in the inbox wants nothing: never counted)
+        if !attention_read_kept(i) && !attention.gone.contains(attention_key(i)) {
           n += 1
         }
       }
@@ -141,7 +142,7 @@ fn attention_mark_tone(mark : Option[codec::Json]) -> String {
     _ => {
       let mut urgent = 3
       for i in settings::items(mark, "items") {
-        if attention.gone.contains(attention_key(i)) {
+        if attention_read_kept(i) || attention.gone.contains(attention_key(i)) {
           continue
         }
         let u = match settings::text(Some(i), "kind") {
@@ -365,6 +366,9 @@ pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
   } else {
     for g in attention_groups(src, w, true) {
       for i in g.2 {
+        if attention_read_kept(i) {
+          continue
+        }
         let u = match settings::text(Some(i), "kind") {
           "alert" => 0
           "wait" => 1
@@ -403,6 +407,37 @@ fn attention_key(i : codec::Json) -> String {
 }
 
 ///|
+/// Whether a row of 待处理 is a chat read and kept in it (the core's `read`: `inbox.keep`, the inbox on), listed until
+/// taken out (×, 清除已读) and counted nowhere: no number, colour or dot of the bell's, no 下一条 of a window's.
+fn attention_read_kept(i : codec::Json) -> Bool {
+  settings::flag(Some(i), "read")
+}
+
+///|
+/// A row of 待处理 (an unread chat's, `remove` false: read here, kept in the inbox read where it is; `remove`: taken out
+/// of the inbox) said to the core (`inbox.keep`, by its `dismissKey`): `ok`/`failed` as its answer comes.
+fn attention_keep(src : sfbase::Source, i : codec::Json, remove : Bool, ok? : () -> Unit, failed? : () -> Unit) -> Unit {
+  let v = Some(i)
+  let pairs : Array[(String, codec::Json)] = [
+    ("workspace", codec::Json::String(settings::text(v, "workspace"))),
+    ("key", codec::Json::String(attention_dismiss_key(i))),
+  ]
+  if remove {
+    pairs.push(("remove", codec::Json::True))
+  } else {
+    match settings::field(v, "seq") {
+      Some(codec::Json::Number(seq, _)) => pairs.push(("seq", codec::Json::Number(seq, Option::None)))
+      _ => ()
+    }
+  }
+  sfbase::act(src, sf::t(if remove { "web-main.attention.remove" } else { "web-main.attention.read" }), "", "inbox.keep", codec::Json::Object(collections::ordered_map_from_array(pairs)), ok=fn(_) {
+    match ok { Some(f) => f(); Option::None => () }
+  }, failed=fn() {
+    match failed { Some(f) => f(); Option::None => () }
+  })
+}
+
+///|
 /// Workspace `ws`'s mark as the core says it (its name, its mark, its 待处理).
 fn attention_mark(src : sfbase::Source, ws : String) -> Option[codec::Json] {
   settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), ws)
@@ -411,8 +446,16 @@ fn attention_mark(src : sfbase::Source, ws : String) -> Option[codec::Json] {
 ///|
 /// The unread 待处理 lists, read up to their last message: gone at once, back if that could not be done.
 fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
+  let kept = sfbase::inbox_on(src)
   for i in list {
     let v = Some(i)
+    // (the inbox on: each read where it is, kept in it read, never gone from the list: `inbox.keep` before `chat.read`,
+    // so the core never shows it neither unread nor kept)
+    if kept && !attention_is_system(i) {
+      attention_keep(src, i, false)
+      sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])))
+      continue
+    }
     let key = attention_key(i)
     attention_hide_in_flight(key)
     sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
@@ -506,7 +549,7 @@ fn attention_any(src : sfbase::Source) -> Bool {
           continue
         }
         for i in settings::items(Some(mark), "items") {
-          if !attention.gone.contains(attention_key(i)) {
+          if !attention_read_kept(i) && !attention.gone.contains(attention_key(i)) {
             return true
           }
         }
@@ -664,7 +707,19 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
         at = k
       }
     }
-    sfbase::review_begin(stops, at)
+    // (the inbox on: each unread chat gone on to kept there read first, as one pressed is: never gone from it as its
+    // chat reads it)
+    sfbase::review_begin(stops, at, on_enter=fn(stop) {
+      if !sfbase::inbox_on(src) { return }
+      let items = signals::untracked(fn() { attention_items_of(src, w, ws) })
+      for it in items {
+        let c = attention_chat(it)
+        if c.station == stop.chat.station && c.session == stop.chat.session && settings::text(Some(it), "kind") == "done" && !attention_read_kept(it) {
+          attention_keep(src, it, false)
+          return
+        }
+      }
+    })
   }
   signals::end_batch()
 }
@@ -708,7 +763,7 @@ fn attention_unread(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec:
   let out : Array[codec::Json] = []
   for g in attention_view(src, w) {
     for i in g.2 {
-      if settings::text(Some(i), "kind") == "done" && settings::number(Some(i), "thread") > 0.0 && settings::field(Some(i), "seq") is Some(codec::Json::Number(_, _)) {
+      if settings::text(Some(i), "kind") == "done" && !attention_read_kept(i) && settings::number(Some(i), "thread") > 0.0 && settings::field(Some(i), "seq") is Some(codec::Json::Number(_, _)) {
         out.push(i)
       }
     }
@@ -786,9 +841,14 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       }))
     }
     if kind == "done" {
-      match attention_read_one(src, it) {
-        Some(f) => out.push((sf::t("web-main.attention.read"), "check", sf::t("web-main.attention.read"), f))
-        Option::None => ()
+      // (the inbox on: read or not, taken out of it (×) rather than read; marking one read is its menu's)
+      match attention_remove(src, it) {
+        Some(f) => out.push((sf::t("web-main.attention.remove"), "close", sf::t("web-main.attention.remove"), f))
+        Option::None =>
+        match attention_read_one(src, it) {
+          Some(f) => out.push((sf::t("web-main.attention.read"), "check", sf::t("web-main.attention.read"), f))
+          Option::None => ()
+        }
       }
       match attention_archive(src, it) {
         Some(f) => out.push((sf::t("web-main.attention.archive"), "archive", sf::t("web-main.attention.archive"), f))
@@ -841,8 +901,9 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
             _ => ui::tree_theme().color(.Warn)
           }
         }), loc="src/sfdesk/attention.pion@stillfail")
+        // (read and kept: its place kept clear, so the title stays where it was)
         .edge(.By(fn() {
-          if settings::text(v(), "kind") == "done" {
+          if settings::text(v(), "kind") == "done" && !attention_read_kept(i()) {
             (1.5, ui::tree_theme().color(sf::mark_blue))
           } else {
             (0.0, 0L)
@@ -854,7 +915,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       slot.says(.By(fn() {
         let key = match settings::text(v(), "kind") {
           "alert" => "web-main.attention.alertOne"
-          "done" => "web-main.chatMark.done"
+          "done" => if attention_read_kept(i()) { "web-main.attention.readMark" } else { "web-main.chatMark.done" }
           _ => "web-main.attention.waitOne"
         }
         Some(view::said(.Image, label=sf::t(key)))
@@ -874,7 +935,10 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       // Line 1: Title + right-aligned cross-workspace label (plain subtle text, no box) & relative time.
       col.box(fn(head) {
         sf::style_node(head, fn() { att_head() }, loc="src/sfdesk/attention.pion@stillfail")
-        sf::words_node(head, title, fn() { att_title }, loc="src/sfdesk/attention.pion@stillfail")
+        // (read and kept: its title in the regular weight, muted but where it is open beside the list)
+        sf::words_node(head, title, fn() {
+          if !attention_read_kept(i()) { att_title } else if sf::lit_in_node(r) || lit() { att_title_read_on } else { att_title_read }
+        }, loc="src/sfdesk/attention.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail")
         .basis(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail")
@@ -1010,8 +1074,13 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       out.push(None)
     }
     if kind == "done" {
+      // (marking it read keeps it where it is: nothing to go on from)
       match attention_read_one(src, it) {
-        Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.attention.read"), icon="check", fn() { f(); done(it) })))
+        Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.attention.read"), icon="check", fn() { f(); if !sfbase::inbox_on(src) { done(it) } })))
+        Option::None => ()
+      }
+      match attention_remove(src, it) {
+        Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.attention.remove"), icon="close", fn() { f(); done(it) })))
         Option::None => ()
       }
       match attention_archive(src, it) {
@@ -1242,17 +1311,24 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   let counts = signals::computed(fn(_) { attention_tab_counts(src, w) }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
   let flat_c = signals::computed(fn(_) { attention_flat_items(src, w) }, loc="src/sfdesk/attention.pion@stillfail")
   let unread = fn() { attention_unread_in(flat_c.get().0) }
+  let read = fn() { attention_read_in(flat_c.get().0) }
   match bar_actions {
     Some(set_acts) =>
     set_acts(fn(k) {
       // (临时免打扰's key is there whatever else is: a workspace alone and nothing unread keep it)
-      k.show(at_once=true, fn() { sfbase::inbox_on(src) && (!src.read_only || attention_spaces(src, w).length() > 1 || unread().length() > 0) }, fn(slot) {
+      k.show(at_once=true, fn() { sfbase::inbox_on(src) && (!src.read_only || attention_spaces(src, w).length() > 1 || unread().length() > 0 || read().length() > 0) }, fn(slot) {
         sf::bar_pill_group_node(slot, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
           attention_space_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
           attention_rest_key_node(pill, src, tips?=tips, size=34.0, icon_size=18.0)
           pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
             sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
               attention_read_all(src, signals::untracked(unread))
+            }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
+            |> ignore
+          }, loc="src/sfdesk/attention.pion@stillfail")
+          pill.show(at_once=true, fn() { read().length() > 0 }, fn(cb) {
+            sf::icon_button_node(cb, "trash", fn() { sf::t("web-main.attention.clearReadN", args=[("n", read().length().to_string())]) }, fn() {
+              attention_clear_read(src, w, signals::untracked(read))
             }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/attention.pion@stillfail")
@@ -1337,6 +1413,12 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
         pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
             attention_read_all(src, signals::untracked(unread))
+          }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/attention.pion@stillfail")
+        pill.show(at_once=true, fn() { read().length() > 0 }, fn(cb) {
+          sf::icon_button_node(cb, "trash", fn() { sf::t("web-main.attention.clearReadN", args=[("n", read().length().to_string())]) }, fn() {
+            attention_clear_read(src, w, signals::untracked(read))
           }, tips?=tips, size=34.0, icon_size=18.0, loc="src/sfdesk/attention.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention.pion@stillfail")
@@ -1439,6 +1521,10 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
               let tab_items = collections::arr_filter(signals::untracked(fn() { attention_items_of(src, w, ws_id) }), fn(x) {
                 attention_in_tab(tab, settings::text(Some(x), "kind"))
               })
+              // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)
+              if sfbase::inbox_on(src) && settings::text(Some(it), "kind") == "done" && !attention_read_kept(it) {
+                attention_keep(src, it, false)
+              }
               attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
             })
           }
