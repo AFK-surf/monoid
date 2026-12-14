@@ -1666,7 +1666,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   .ground(.By(fn() { theme().p.code_ground }), loc="src/controls/markdown_node.pion@ui")
   |> ignore
   if comma_look_set.untracked() {
-    p.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/markdown_node.pion@ui") |> ignore
+    p.edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/markdown_node.pion@ui") |> ignore
   }
   // (its code in a box of its own: wrapped at its width, or on its lines as written in one that scrolls across, what
   // is over it staying)
@@ -2188,7 +2188,7 @@ pub fn command_tabs_node(
     .radius(.Is(look_corner(row_corner)), loc=l)
     .clips(.Is(true), loc=l)
     .ground(.By(fn() { if theme().dark { alpha(0x000000FFL, 0.24) } else { theme().p.card } }), loc=l)
-    .edge(.By(fn() { (1.0, theme().p.line) }), loc=l)
+    .edge(.By(fn() { (comma_surface_edge_w, theme().p.line) }), loc=l)
     |> ignore
     let copy_button = fn(v : view::View) {
       action_box_node(v, fn() { md_copy_words(copied.get()) }, fn(_) {

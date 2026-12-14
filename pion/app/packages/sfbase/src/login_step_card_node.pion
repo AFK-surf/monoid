@@ -291,7 +291,8 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
             let t = sf::theme()
             if sf::lit_node(m) { if t.dark { t.p.raised } else { t.p.paper } } else { t.p.canvas }
           }), loc="src/sfbase/login_step_card_node.pion@stillfail")
-          .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfbase/login_step_card_node.pion@stillfail")
+          // (its key's outline a control's, a point: sf::comma_control_edge_w)
+          .edge(.By(fn() { (sf::comma_control_edge_w, sf::theme().p.line) }), loc="src/sfbase/login_step_card_node.pion@stillfail")
           .shadow(.By(fn() { sf::comma_shadow_xs() }), loc="src/sfbase/login_step_card_node.pion@stillfail")
           |> ignore
         }

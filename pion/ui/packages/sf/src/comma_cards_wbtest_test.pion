@@ -88,7 +88,7 @@ test "comma cards: the open one stands apart by its ground and a line 3:1 agains
     let side = theme().p.sidebar
     let (open_g, open_e, open_w) = cc_card(t, 0)
     let (rest_g, rest_e, rest_w) = cc_card(t, 1)
-    cc_fail(fails, open_w == 1.0 && rest_w == 1.0, "dark \{dark}: a hairline each")
+    cc_fail(fails, open_w == comma_surface_edge_w && rest_w == comma_surface_edge_w, "dark \{dark}: a surface's half-point line each")
     cc_fail(fails, open_g != rest_g, "dark \{dark}: the open one's ground its own")
     cc_fail(fails, cc_contrast(open_e, side) >= 3.0, "dark \{dark}: the open one's line \{cc_contrast(open_e, side)}:1 against the sidebar")
     cc_fail(fails, cc_contrast(open_e, open_g) >= 3.0, "dark \{dark}: the open one's line \{cc_contrast(open_e, open_g)}:1 against its ground")

@@ -641,7 +641,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         .gap(.Is(0.0), loc="src/controls/page_wide_node.pion@ui")
         .radius(.Is(look_corner(corner)), loc="src/controls/page_wide_node.pion@ui")
         .clips(.Is(true), loc="src/controls/page_wide_node.pion@ui")
-        .edge(.By(fn() { (1.0, theme().p.line) }), loc="src/controls/page_wide_node.pion@ui")
+        .edge(.By(fn() { (comma_surface_edge_w, theme().p.line) }), loc="src/controls/page_wide_node.pion@ui")
         .lends(flush_list_lent, true)
         |> ignore
       } else {
@@ -657,8 +657,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
       k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_wide_node.pion@ui").lends(part_at, PartAt::{ ..at, list: !card, card: card }) |> ignore
       if comma_made && !flush {
         k
-        .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_wide_node.pion@ui")
-        .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_wide_node.pion@ui")
+        .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
       }
       rows(k)

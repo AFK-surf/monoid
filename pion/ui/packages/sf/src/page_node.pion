@@ -1116,8 +1116,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       |> ignore
       if comma_made {
         card
-        .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-        .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+        .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
       corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
@@ -2194,7 +2193,7 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
       k
       .padding(.Is((card_pad, card_pad, card_pad, if footed { card_foot_in(button_height()) } else { card_pad })), loc="src/controls/page_node.pion@ui")
       .gap(.Is(page_card_gap), loc="src/controls/page_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/page_node.pion@ui")
+      .radius(.By(page_card_corner), loc="src/controls/page_node.pion@ui")
       .lends(part_at, PartAt::{ ..at, list: false, card: true })
       |> ignore
       if glass {
@@ -2203,14 +2202,12 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
       } else {
         let comma_made = comma_look_set.untracked()
         k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui") |> ignore
+        // (Comma's settings card: a surface's half-point line, no shadow)
         if comma_made {
-          k
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
-          |> ignore
+          k.edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui") |> ignore
         }
       }
-      corner_card_node(k, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
+      corner_card_node(k, page_card_corner, inset=fn() { card_pad })
       body(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

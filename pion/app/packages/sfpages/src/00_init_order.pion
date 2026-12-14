@@ -7442,7 +7442,7 @@ fn rs_tile_pair() -> ui::Style {
 
 // origin: resources.mbt:346:1:31:31
 fn rs_tile_box() -> ui::Style {
-  style_kept("rs_tile_box", fn() { ui::style(w=sf::grow, min_w=.S36, px=.S3, pt=.S2_5, pb=.S2, gap=.S0_5, radius=.Xl3, bg=.Card) })
+  style_kept("rs_tile_box", fn() { sf::comma_card_style(ui::style(w=sf::grow, min_w=.S36, px=.S3, pt=.S2_5, pb=.S2, gap=.S0_5, radius=.Xl3, bg=.Card)) })
 }
 
 // origin: resources.mbt:351:1:32:32
