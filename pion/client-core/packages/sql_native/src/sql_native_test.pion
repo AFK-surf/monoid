@@ -25,10 +25,10 @@ struct Rig {
   asked : Array[String]
 }
 
-fn rig() -> Rig {
+fn rig(under : String = "") -> Rig {
   install()
   let asked : Array[String] = []
-  let dir = "/tmp/sql-native-test-" + sqn_mono_us().to_string()
+  let dir = "/tmp/sql-native-test-" + clock_monotonic_us().to_string() + under
   let sh = shell::Shell::with_hooks(
     effect::Runtime::new(),
     0L,
@@ -328,4 +328,72 @@ test "a shell with no directory of its own, or no driver set, is asked as ever" 
   let _ = db.query_each("SELECT 1", [], fn(_r : sql::SqlRow) -> Bool { rows += 1; true })
   must(asked.join(",") == "sql.open,sql.all", asked.join(","))
   uninstall()
+}
+
+test "a directory whose path holds ? or # is a path, never a URI's query or fragment, as the shell opens it" {
+  let r = rig(under="/q?mode=ro#x")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?)", [sql::SqlParam::Int(1)]))
+  let rows = ok(db.all("PRAGMA database_list"))
+  let file = sql::col_text(rows[0], 2)
+  must(file.ends_with("/q?mode=ro#x/databases/acct.db"), "opened " + file)
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "an exec of more than one statement, or one changing the schema, lets the kept statements go; a transaction's own words keep them" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.all("SELECT n FROM t"))
+  let _ = ok(db.all("SELECT count(*) FROM t"))
+  let kept = kept_count(db.id)
+  must(kept == 2, "kept " + kept.to_string())
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("  savepoint s1"))
+  let _ = ok(db.exec("RELEASE SAVEPOINT s1"))
+  let _ = ok(db.exec("/* c */ COMMIT"))
+  must(kept_count(db.id) == kept, "a transaction's words let go of " + (kept - kept_count(db.id)).to_string())
+  let _ = ok(db.exec("BEGIN; CREATE TABLE u (x); COMMIT"))
+  must(kept_count(db.id) == 0, "a batch beginning with BEGIN kept " + kept_count(db.id).to_string())
+  db.close()
+  r.done()
+}
+
+test "a budgeted read inside a transaction that SQLite cannot prepare says SQLite's error, never in_transaction" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  match db.all_within(sql::budget(steps=Some(1000L)), "SELECT nope FROM t") {
+    sql::Within::Failed(e) => must(e.message.contains("no such column"), e.message)
+    sql::Within::Refused(w) => panic("sql_native: refused " + w)
+    _ => panic("sql_native: a read that cannot be prepared ran")
+  }
+  let _ = ok(db.exec("COMMIT"))
+  db.close()
+  r.done()
+}
+
+test "a statement whose last run failed stays kept and runs again; install a second time changes nothing" {
+  let r = rig()
+  install()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  must(db.use_native, "still the driver's after a second install")
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY)"))
+  let q = "INSERT INTO t VALUES (?)"
+  let _ = ok(db.run_typed(q, [sql::SqlParam::Text("a")]))
+  let kept = kept_count(db.id)
+  let (_, _, before, _) = sqlite_ffi::table_use()
+  match db.run_typed(q, [sql::SqlParam::Text("a")]) {
+    sql::SqlResult::Ok(_) => panic("sql_native: a duplicate key went in")
+    sql::SqlResult::Err(e) => must(e.message.contains("UNIQUE"), e.message)
+  }
+  let _ = ok(db.run_typed(q, [sql::SqlParam::Text("b")]))
+  let (_, _, after, _) = sqlite_ffi::table_use()
+  must(kept_count(db.id) == kept && after == before, "the failed statement was prepared again: " + before.to_string() + " -> " + after.to_string())
+  db.close()
+  r.done()
 }

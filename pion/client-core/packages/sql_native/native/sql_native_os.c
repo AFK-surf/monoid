@@ -1,10 +1,7 @@
 // What `sql_native` needs of the system beside SQLite (`station_sqlite.c`): the databases' directory made, a database's
-// files removed, how long an account's database is waited for as it opens (client/shell/src/sql.rs `open_wait`), a
-// monotonic clock, and whether a column's text is valid UTF-8 (its fast path past a lossy decode).
-
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)
-#define _POSIX_C_SOURCE 200809L // clock_gettime under -std=c11
-#endif
+// files removed, how long an account's database is waited for as it opens (client/shell/src/sql.rs `open_wait`), and
+// whether a column's text is valid UTF-8 (its fast path past a lossy decode). Paths are UTF-8; on Windows each is
+// taken as UTF-16 (`_wmkdir`, `_wunlink`), so a directory under a name in any script is the one SQLite opens.
 
 #include <errno.h>
 #include <stdint.h>
@@ -18,21 +15,40 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
+#endif
+
+#ifdef _WIN32
+// `path` (UTF-8) as UTF-16 in a buffer of the caller's to free; NULL where it is not UTF-8 or memory runs out.
+static wchar_t *wide_of(const char *path) {
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (n <= 0) {
+        return NULL;
+    }
+    wchar_t *w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+    if (w != NULL && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, n) <= 0) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
 #endif
 
 static int make_one(const char *path) {
 #ifdef _WIN32
-    if (_mkdir(path) == 0 || errno == EEXIST) {
-        return 0;
+    wchar_t *w = wide_of(path);
+    if (w == NULL) {
+        return EINVAL;
     }
+    int rc = _wmkdir(w) == 0 || errno == EEXIST ? 0 : (errno != 0 ? errno : EIO);
+    free(w);
+    return rc;
 #else
     if (mkdir(path, 0777) == 0 || errno == EEXIST) {
         return 0;
     }
-#endif
     return errno != 0 ? errno : EIO;
+#endif
 }
 
 static int is_sep(char c) {
@@ -82,38 +98,30 @@ int32_t sqn_unlink_if_exists(const char *path) {
         return EINVAL;
     }
 #ifdef _WIN32
-    if (_unlink(path) == 0 || errno == ENOENT) {
-        return 0;
+    wchar_t *w = wide_of(path);
+    if (w == NULL) {
+        return EINVAL;
     }
+    int rc = _wunlink(w) == 0 || errno == ENOENT ? 0 : (errno != 0 ? errno : EIO);
+    free(w);
+    return rc;
 #else
     if (unlink(path) == 0 || errno == ENOENT) {
         return 0;
     }
-#endif
     return errno != 0 ? errno : EIO;
+#endif
 }
 
 // How long (ms) an account's database is waited for as it opens: none in a window of the app's own (`MBUI_WINDOW`
 // set), which holds them all as long as it runs; else as long as a statement waits.
 int32_t sqn_open_wait_ms(void) {
+#ifdef _WIN32
+    wchar_t w[2];
+    return GetEnvironmentVariableW(L"MBUI_WINDOW", w, 2) > 0 ? 0 : 5000;
+#else
     const char *w = getenv("MBUI_WINDOW");
     return w != NULL && w[0] != '\0' ? 0 : 5000;
-}
-
-// The monotonic clock in microseconds.
-int64_t sqn_mono_us(void) {
-#ifdef _WIN32
-    static LARGE_INTEGER freq;
-    LARGE_INTEGER now;
-    if (freq.QuadPart == 0) {
-        QueryPerformanceFrequency(&freq);
-    }
-    QueryPerformanceCounter(&now);
-    return (int64_t)((now.QuadPart / freq.QuadPart) * 1000000 + ((now.QuadPart % freq.QuadPart) * 1000000) / freq.QuadPart);
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000 + (int64_t)ts.tv_nsec / 1000;
 #endif
 }
 

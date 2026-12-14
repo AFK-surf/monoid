@@ -24,10 +24,13 @@ fn main() -> Unit {
   // Reference `core_runtime` so its package initializers and `pub extern "C"` driver
   // exports (`pion_core_runtime_*`) are linked into this executable.
   let _ = core_runtime::pion_core_runtime_on_wake
+  // (and `sql_native`'s, which Android's native host calls before any core thread starts: stillfail_host_android.c)
+  let _ = sql_native::pion_sql_native_install
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
-  // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any)
+  // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any; where the host
+  // installed it already, as Android's does, nothing more)
   sql_native::install()
   pion_stillfail_host_attach()
   stillfail::set_core_kind("pion")

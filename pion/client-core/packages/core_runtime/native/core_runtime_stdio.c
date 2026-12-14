@@ -13,8 +13,8 @@
 // caller can check it got the one it asked for.
 //
 // `PION_DIRECT_SQLITE=1` answers the core's SQLite in the process, as the apps do (`sql_native`'s
-// `pion_sql_native_install`, linked where the program was built with it: `core-perf-bench.mjs`); unset or `0` asks the
-// Rust shell for every statement. Which one runs is said on stderr too (`core_runtime_stdio: sqlite direct|shell`).
+// `pion_sql_native_install`, where the program was built with it and compiled `-DPION_SQL_NATIVE_LINKED`:
+// `core-perf-bench.mjs`; elsewhere the program refuses it); unset or `0` asks the Rust shell for every statement. Which one runs is said on stderr too (`core_runtime_stdio: sqlite direct|shell`).
 
 #include <pthread.h>
 #include <stdint.h>
@@ -27,8 +27,9 @@
 extern void mb_core_attach_pion_runtime(void);
 extern void pion_enter_mt(void);
 extern uint32_t pion_mt_flag;
-// (`sql_native`'s, where the program links it)
-extern void pion_sql_native_install(void) __attribute__((weak));
+#ifdef PION_SQL_NATIVE_LINKED
+extern void pion_sql_native_install(void);
+#endif
 
 static pthread_mutex_t g_out_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -75,11 +76,12 @@ int main(int argc, char **argv) {
     fprintf(stderr, "core_runtime_stdio: runtime %s\n", pion_mt_flag ? "MT" : "ST");
     const char *direct_env = getenv("PION_DIRECT_SQLITE");
     if (direct_env != NULL && strcmp(direct_env, "1") == 0) {
-        if (pion_sql_native_install == NULL) {
-            fprintf(stderr, "%s: PION_DIRECT_SQLITE=1, but this program was built without sql_native\n", argv[0]);
-            return 2;
-        }
+#ifdef PION_SQL_NATIVE_LINKED
         pion_sql_native_install();
+#else
+        fprintf(stderr, "%s: PION_DIRECT_SQLITE=1, but this program was built without sql_native\n", argv[0]);
+        return 2;
+#endif
     }
     fprintf(stderr, "core_runtime_stdio: sqlite %s\n", direct_env != NULL && strcmp(direct_env, "1") == 0 ? "direct" : "shell");
     mb_core_attach_pion_runtime();

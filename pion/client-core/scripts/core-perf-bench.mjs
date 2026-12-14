@@ -108,7 +108,7 @@ function buildPion(dir) {
   // (the library's root package is the one written here: its constants, every dependency's first, set as the core starts)
   cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", "bridge.o", [...H, "-DPION_CORE_RUNTIME_INIT_CONSTS=pion_pkg_0L21_core_uruntime_udirect_init_consts"]);
   cc(`pion/client-core/packages/core_runtime/native/${process.platform === "darwin" ? "core_secure_apple.m" : "core_secure_posix.c"}`, "secure.o", process.platform === "darwin" ? [...H, "-fobjc-arc"] : []);
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", "stdio.o", H);
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", "stdio.o", [...H, "-DPION_SQL_NATIVE_LINKED"]);
   const apple = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"] : [];
   execFileSync("cc", ["-O2", ...["stdio.o", "bridge.o", "secure.o", "core_pion.o", "shell_pion.o", "libcore_runtime.a", "pion_rt.o"].map((f) => path.join(dir, f)), lib, ...apple, "-lpthread", "-lm", "-ldl", "-o", bin], { stdio: "pipe" });
   return { bin, libDir: path.dirname(lib) };

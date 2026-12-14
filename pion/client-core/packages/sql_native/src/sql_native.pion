@@ -19,7 +19,6 @@ import "wire"
 extern "C" fn sqn_mkdir_p(path : Ptr) -> Int
 extern "C" fn sqn_unlink_if_exists(path : Ptr) -> Int
 extern "C" fn sqn_open_wait_ms() -> Int
-extern "C" fn sqn_mono_us() -> Int64
 extern "C" fn sqn_utf8_valid(p : Ptr, len : Int64) -> Int
 
 /// The statements a connection keeps prepared: 128 at 256 connections would still leave SQLite FFI's 4096 slots
@@ -254,7 +253,10 @@ fn Conn::release(self : Conn, k : KeptStmt) -> Unit {
     if k.stmt.handle != 0L { let _ = k.stmt.finalize() }
     return
   }
-  if k.stmt.reset() != sqlite_ffi::SQLITE_OK || k.stmt.clear_bindings() != sqlite_ffi::SQLITE_OK {
+  // (reset says again what the last step failed with, a constraint or a budget's interrupt among them: the statement
+  // is reset all the same, and kept; one SQLite would not take back as it was is let go of)
+  let rc = k.stmt.reset()
+  if k.stmt.clear_bindings() != sqlite_ffi::SQLITE_OK || rc == SQLITE_SCHEMA || rc == sqlite_ffi::SQLITE_MISUSE {
     self.kept.drop(k)
   }
 }
@@ -279,15 +281,29 @@ fn bind(st : sqlite_ffi::Stmt, i : Int, p : sql::SqlParam) -> Int {
   }
 }
 
-/// Whether `sql` only opens, ends or names a transaction or a savepoint (what `exec` runs on a hot path): anything
-/// else it runs may change the schema the kept statements were prepared against.
-fn tx_word(sql : String) -> Bool {
-  sql.starts_with("BEGIN") || sql.starts_with("COMMIT") || sql.starts_with("ROLLBACK") || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE ") || sql.starts_with("END")
+/// Whether a statement only opens, ends or names a transaction or a savepoint (what `exec` runs on a hot path), by its
+/// fingerprint (comments and white space gone): one statement alone, its first word one of those, in any case.
+/// Anything else may change the schema the kept statements were prepared against.
+fn tx_word(print : sqlite_ffi::Print) -> Bool {
+  if print.multi { return false }
+  let t = print.text
+  let mut end = 0
+  while end < t.length() && t.code_unit_at(end) != 32 && t.code_unit_at(end) != 59 {
+    end += 1
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<end {
+    let c = t.code_unit_at(i)
+    sb.write_byte((if c >= 97 && c <= 122 { c - 32 } else { c }).to_byte())
+  }
+  let word = sb.to_string()
+  word == "BEGIN" || word == "COMMIT" || word == "ROLLBACK" || word == "SAVEPOINT" || word == "RELEASE" || word == "END"
 }
 
-/// Whether a statement that failed with `code` was stopped by the armed budget (`by` why).
+/// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
+/// waiting on another's lock (`station_sqlite.c` `budget_busy`, a database `sql.attach` opened).
 fn stopped(code : Int, by : Int) -> Bool {
-  by != 0 && code == sqlite_ffi::SQLITE_INTERRUPT
+  by != 0 && (code == sqlite_ffi::SQLITE_INTERRUPT || code == sqlite_ffi::SQLITE_BUSY)
 }
 
 /// What a statement or step out of its budget is told as (`shell::ASK_PREEMPTED`).
@@ -377,7 +393,7 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
       }
       _ => ()
     }
-    let ended = sqn_mono_us()
+    let ended = clock_monotonic_us()
     let out = match failed { Some(f) => armed && stopped(f.code, self.db.budget_by()); None => false }
     let steps = self.note(k, ended - t0, ended, out)
     let changes = match sink { Sink::Write => self.db.changes(); _ => 0 }
@@ -417,7 +433,13 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
     if !db.autocommit() {
       // Inside another's transaction a budget is run only on a statement that reads alone: SQLite rolls the whole
       // transaction back when a write is interrupted, never when a read is.
-      if op == "sql.exec" || !print.select || !reads_alone(db, sql) { return refused("in_transaction") }
+      // (as sql.rs prepares it: SQLite's own error where it cannot be prepared)
+      if op == "sql.exec" || !print.select { return refused("in_transaction") }
+      match c.reads_alone(sql) {
+        Ok(true) => ()
+        Ok(false) => return refused("in_transaction")
+        Err(f) => return fail(f.message)
+      }
     }
   }
   let strict = sqlite_ffi::meter_strict()
@@ -430,14 +452,14 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
     None => ()
   }
   let measured = arming.is_some() || stepping
-  let t0 = sqn_mono_us()
+  let t0 = clock_monotonic_us()
   let ran : Result[(Int, Int64), Failed] = if op == "sql.exec" {
-    if !tx_word(sql) { c.kept.drop_all() }
+    if !tx_word(print) { c.kept.drop_all() }
     let r = match db.exec(sql) {
       Ok(_) => Ok((0, 0L))
       Err(e) => Err(Failed::{ message: e.message, code: e.code })
     }
-    let ended = sqn_mono_us()
+    let ended = clock_monotonic_us()
     let out = match r { Err(f) => measured && stopped(f.code, db.budget_by()); Ok(_) => false }
     let mut noted = db.meter_note_exec(p.entry, if measured { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     if noted == sqlite_ffi::METER_STALE {
@@ -449,7 +471,7 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
     c.step_through(sql, params, sink, t0, measured)
   }
   let by = if arming.is_some() { db.budget_disarm() } else if stepping { db.budget_by() } else { 0 }
-  let us = sqn_mono_us() - t0
+  let us = clock_monotonic_us() - t0
   let st = state()
   st.calls += 1L
   st.us += us
@@ -474,15 +496,15 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
   }
 }
 
-/// Whether SQLite takes `sql` to read alone (`stmt_readonly`).
-fn reads_alone(db : sqlite_ffi::Db, sql : String) -> Bool {
-  match db.prepare(sql) {
-    Ok(st) => {
-      let r = st.handle != 0L && st.readonly()
-      let _ = st.finalize()
-      r
+/// Whether SQLite takes `sql` to read alone (`stmt_readonly`), on its kept statement.
+fn Conn::reads_alone(self : Conn, sql : String) -> Result[Bool, Failed] {
+  match self.acquire(sql) {
+    Ok(k) => {
+      let r = k.stmt.handle != 0L && k.stmt.readonly()
+      self.release(k)
+      Ok(r)
     }
-    Err(_) => false
+    Err(f) => Err(f)
   }
 }
 
@@ -542,7 +564,7 @@ fn begin(id : Int, b : sql::Budget) -> Result[Unit, shell::ShellError] {
     0
   }
   if spent != 0 { return preempted(told_out(spent, 0L, 0L, "")) }
-  let t0 = sqn_mono_us()
+  let t0 = clock_monotonic_us()
   let _ = db.budget_arm(steps, ms, give_way)
   match db.exec("BEGIN IMMEDIATE") {
     Ok(_) => ()
@@ -552,7 +574,7 @@ fn begin(id : Int, b : sql::Budget) -> Result[Unit, shell::ShellError] {
       if !db.autocommit() { let _ = db.exec("ROLLBACK") }
       // (its own budget stopping the BEGIN is the step out of it)
       if stopped(e.code, by) {
-        return preempted(told_out(by, ran, (sqn_mono_us() - t0) / 1000L, ""))
+        return preempted(told_out(by, ran, (clock_monotonic_us() - t0) / 1000L, ""))
       }
       return fail(e.message)
     }
@@ -688,13 +710,20 @@ fn tell_waiting(word : Ptr) -> Unit {
 /// sets told SQLite's budgets, every connection closed as the shell stops. Called once as the app starts, before its
 /// core: a shell already running asks the Rust shell for its statements till it stops.
 pub fn install() -> Unit {
+  // (once: a second call writes nothing a running core may be reading on another thread)
+  if INSTALLED.length() > 0 { return }
+  INSTALLED.push(true)
   sql::register_native_driver(Some(driver()))
   shell_native::register_waiting_hook(Some(tell_waiting))
   shell_native::register_stop_hook(Some(close_all))
 }
 
+// (whether `install` ran and `uninstall` has not since)
+let INSTALLED : Array[Bool] = []
+
 /// Every statement asked of the shell again, the connections opened here closed.
 pub fn uninstall() -> Unit {
+  INSTALLED.clear()
   close_all()
   sql::register_native_driver(None)
   shell_native::register_waiting_hook(None)
