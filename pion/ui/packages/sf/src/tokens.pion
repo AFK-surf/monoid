@@ -778,7 +778,7 @@ pub fn card_block_out(top? : Bool, foot? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: panel_words
 
 ///|
-/// A button's height (32, matching icon_button_side / float_button_side / bar_key_side / dialog_close; button_height):
+/// A button's height (32, matching icon_button_side / float_button_side / bar_key_side() / dialog_close; button_height):
 /// a capsule, @ui.capsule_in(card_corner, 32) = 10 in from a card's corner where it stands in one.
 // moved to 00_init_order.pion: button_h
 
@@ -2220,7 +2220,7 @@ fn sheet_grabber_style(dark : Bool, more : Bool) -> ui::Style {
 /// not), `least` at least (the look's own room between them, where it has more: 2). Only the room between keys: one
 /// at a row's end stands where it stood (concentric with its corner).
 pub fn keys_gap(size? : Double, least? : Double) -> ui::Space {
-  let size = match size { Some(v) => v, None => bar_key_side }
+  let size = match size { Some(v) => v, None => bar_key_side() }
   let least = match least { Some(v) => v, None => 2.0 }
 
   room(keys_apart(size=size, least=least))
@@ -2229,7 +2229,7 @@ pub fn keys_gap(size? : Double, least? : Double) -> ui::Space {
 ///|
 /// keys_gap's room as a number (where it is worked into a width: a key coming in with the room before it).
 pub fn keys_apart(size? : Double, least? : Double) -> Double {
-  let size = match size { Some(v) => v, None => bar_key_side }
+  let size = match size { Some(v) => v, None => bar_key_side() }
   let least = match least { Some(v) => v, None => 2.0 }
 
   ignore(size)
@@ -2243,7 +2243,7 @@ pub fn keys_apart(size? : Double, least? : Double) -> Double {
 ///|
 /// A row of keys `size` across (a bar's, a player's group, a viewer's tools): keys_gap between them, in its middle.
 pub fn keys_row(size? : Double) -> ui::Style {
-  let size = match size { Some(v) => v, None => bar_key_side }
+  let size = match size { Some(v) => v, None => bar_key_side() }
 
   keys_row_look.then(ui::style(gap=keys_gap(size=size)))
 }
@@ -2257,7 +2257,7 @@ pub fn keys_row(size? : Double) -> ui::Style {
 /// as far in as makes the last concentric with the panel's top right corner (capsule_fit), else clear of it; `side` the
 /// last's height (a round button's 32: line_end_in; a capsule's of words, its own).
 pub fn tape_bar_end_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoots, alone : Double, side? : Double) -> Double {
-  let side = match side { Some(v) => v, None => bar_key_side }
+  let side = match side { Some(v) => v, None => bar_key_side() }
 
   // (the panel at the window's right edge, the window's own buttons over its top right corner where they are the
   // app's: its bar's last before them, alone: window_keys)
@@ -2271,7 +2271,7 @@ pub fn tape_bar_end_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoo
 /// In a panel whose corners are `k` (worked out from `roots`), a round button at its start (a settings page's back)
 /// in its top left corner, as tape_bar_end_of.
 pub fn tape_bar_start_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoots, alone : Double, side? : Double) -> Double {
-  let side = match side { Some(v) => v, None => bar_key_side }
+  let side = match side { Some(v) => v, None => bar_key_side() }
 
   line_end_in(k[0].radius(roots), alone, side=side)
 }
@@ -2282,7 +2282,7 @@ pub fn tape_bar_start_of(k : FixedArray[paint::CornerOf], roots : paint::CornerR
 /// height): on the line in the tape's corner, concentric with it (tape_line: a taller one as far in as makes it so, its
 /// middle on the line); in one that follows the window (too square for a button there) clear of it.
 pub fn line_end_in(corner : Double, alone : Double, side? : Double) -> Double {
-  let side = match side { Some(v) => v, None => bar_key_side }
+  let side = match side { Some(v) => v, None => bar_key_side() }
 
   if (corner - tape_corner).abs() <= 0.5 || capsule_fits(corner, side) {
     paint::capsule_in(corner, side)
@@ -2303,6 +2303,10 @@ pub fn window_end_in(alone : Double, roots? : paint::CornerRoots) -> Double {
   if ui::window_keys_own_now() {
     return window_keys_room(roots=roots) + alone
   }
+  // (in Comma's look its window bar's last group of keys as far in from the window's side as from its top)
+  if comma_look_set.untracked() {
+    return bar_keys_top() - bar_group_pad
+  }
   match bar_keys_link() {
     Some(_) => window_key_in(alone, roots=roots)
     _ => alone
@@ -2321,7 +2325,12 @@ pub fn window_key_in(alone : Double, roots? : paint::CornerRoots) -> Double {
 ///|
 /// Where a bar-sized control linked to the window may stand, given that its drawn corner must fit in its box.
 fn window_link_in(link : paint::CornerOf, alone : Double, roots : paint::CornerRoots) -> Double {
-  if link.follows(roots) && link.radius(roots) <= bar_key_side / 2.0 + 0.5 {
+  // (in Comma's look as far in from the window's side as from its top, whatever its corner: its window bar's keys
+  // stand off both edges alike, round by their controls' corner, not on the window's curve)
+  if comma_look_set.untracked() {
+    return bar_keys_top()
+  }
+  if link.follows(roots) && link.radius(roots) <= bar_key_side() / 2.0 + 0.5 {
     bar_keys_top()
   } else {
     window_corner_past(alone, roots=roots)
@@ -2373,18 +2382,24 @@ pub fn bar_keys_link() -> Option[paint::CornerOf] {
 /// The corner of a bar's key standing at the window's top corner (bar_keys_link, the window's own buttons' last):
 /// the window's followed from as far in as it stands from the top (bar_keys_top), round where it cannot be.
 pub fn window_corner_key() -> paint::CornerOf {
-  .Follow(.Window, bar_keys_top(), bar_key_side / 2.0)
+  .Follow(.Window, bar_keys_top(), bar_key_side() / 2.0)
+}
+
+///|
+/// A bar's group of keys' height (bar_pill_group_node's `height` round keys of bar_key_side, bar_group_pad in).
+pub fn bar_group_h() -> Double {
+  bar_key_side() + 2.0 * bar_group_pad
 }
 
 ///|
 /// How far under a bar's top its buttons stand (a bar 45 high, its line under it; a 32 button's 6).
 pub fn bar_keys_top() -> Double {
-  dmax(0.0, (wide_bar_h - hairline_h - bar_key_side) / 2.0)
+  dmax(0.0, (wide_bar_h() - hairline_h - bar_key_side()) / 2.0)
 }
 
 ///|
 pub fn tape_bar_over() -> Double {
-  dmax(0.0, tape_line - (wide_bar_h - hairline_h - 32.0) / 2.0)
+  dmax(0.0, tape_line - bar_keys_top())
 }
 
 ///|

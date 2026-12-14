@@ -808,8 +808,8 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
 // moved to 00_init_order.pion: side_title_words
 
 ///|
-/// A bar's icon button's side (@sf.icon_button, round: 32 on either hand, @sf.bar_key_side): a circle, so in a panel's
+/// A bar's icon button's side (@sf.icon_button, round: 32 on either hand, @sf.bar_key_side()): a circle, so in a panel's
 /// corner it stands where it is concentric.
 fn bar_button_side() -> Double {
-  sf::bar_key_side
+  sf::bar_key_side()
 }

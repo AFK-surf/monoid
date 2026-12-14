@@ -1639,7 +1639,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         (x, 0.0)
       }), loc="src/sfdesk/tape_view.pion@stillfail")
       .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_view.pion@stillfail")
-      .height(.By(fn() { Some(sf::wide_bar_h + sf::tape_bar_over()) }), loc="src/sfdesk/tape_view.pion@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h() + sf::tape_bar_over()) }), loc="src/sfdesk/tape_view.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/tape_view.pion@stillfail")
   }, loc="src/sfdesk/tape_view.pion@stillfail")

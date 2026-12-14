@@ -808,7 +808,7 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     })
     wpt_check(seen.v.0 == [], at + ": window keys faults " + seen.v.0.join("; "))
     wpt_check(seen.v.1 == 1, at + ": \{seen.v.1} 移回主窗口")
-    wpt_check(seen.v.2 == sf::bar_key_side + 2.0, at + ": 移回主窗口 first of the window's own buttons (\{seen.v.2})")
+    wpt_check(seen.v.2 == sf::bar_key_side() + 2.0, at + ": 移回主窗口 first of the window's own buttons (\{seen.v.2})")
     wpt_check(wpt_tap_in(t, wid, sf::t("web-pages.window.backToMain")), at + ": pressed")
     wpt_settle(t)
     wpt_check(t.windows_beside() == [] && sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": back on top, its window closed")

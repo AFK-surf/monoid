@@ -416,7 +416,7 @@ test "大屏 on Windows: a chat's window has one 移回主窗口, first of the w
     got.v = (docks.length(), before_min, t.audit(), t.window_keys_faults())
   })
   if got.v.0 != 1 { panic("\{got.v.0} 移回主窗口") }
-  if got.v.1 != sf::bar_key_side + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
+  if got.v.1 != sf::bar_key_side() + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
   if got.v.3 != [] { panic("window keys \{cw_listed(got.v.3)}") }
   if !cw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("移回主窗口 not pressed") }
   t.run_for(ui::move_most_ms)
@@ -641,7 +641,7 @@ test "wide chat bar scheme A: standalone window has minimal [pin, more, dock] (m
         // Windows / Linux: dock belongs to the window's own control cluster ([dock | - | [] | x]), never duplicated in toolbar pill
         let min_btn = collections::opt_unwrap(t.query(.Button, label=sf::t("desktop.menu.minimize")))
         let before_min = min_btn.rect.0 - docks[0].rect.0
-        if before_min != sf::bar_key_side + 2.0 { panic("\{platform}: backToMain not first of window controls (\{before_min})") }
+        if before_min != sf::bar_key_side() + 2.0 { panic("\{platform}: backToMain not first of window controls (\{before_min})") }
         if t.window_keys_faults() != [] { panic("\{platform}: window keys \{cw_listed(t.window_keys_faults())}") }
       }
       for forbid in [

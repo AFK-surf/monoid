@@ -589,10 +589,14 @@ test "window_keys_node: Comma's look told after the keys are made makes them aga
   set_comma_look(true)
   t.draw()
   if !(t.drawn_glass().length() == 0) { panic("assert_eq failed at bar_pill_group_node_wbtest: Comma's look: no glass, \{t.drawn_glass().length()} drawn") }
-  if !(window_key_rect(t, "desktop.menu.close") == before) { panic("assert_eq failed at bar_pill_group_node_wbtest: Comma's look: the close key moved") }
-  if !(t.window_snap_rect() == snap) { panic("assert_eq failed at bar_pill_group_node_wbtest: Comma's look: the snap rect moved") }
+  // (its keys its window bar's, bar_key_side: the snap rect the maximize key's wherever it now stands)
+  let (_, _, cw, ch) = window_key_rect(t, "desktop.menu.close")
+  if !(cw == bar_key_side() && ch == bar_key_side()) { panic("assert_eq failed at bar_pill_group_node_wbtest: Comma's look: keys \{cw}x\{ch}") }
+  let (zx, zy, zw, zh) = window_key_rect(t, "desktop.window.maximize")
+  if !(t.window_snap_rect() == (zx, zy, zw, zh)) { panic("assert_eq failed at bar_pill_group_node_wbtest: Comma's look: the snap rect not the maximize key's") }
   set_comma_look(false)
   t.draw()
   if !(t.drawn_glass().length() == 1) { panic("assert_eq failed at bar_pill_group_node_wbtest: back in still.fail's look: one glass pill") }
+  if !(window_key_rect(t, "desktop.menu.close") == before && t.window_snap_rect() == snap) { panic("assert_eq failed at bar_pill_group_node_wbtest: back in still.fail's look: the keys where they were") }
   t.assert_idle()
 }

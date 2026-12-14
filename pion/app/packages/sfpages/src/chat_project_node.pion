@@ -193,7 +193,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
     }, fn(b) {
       b
       .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .min_height(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
+      .min_height(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
       .padding(.Is((proj_s2, 0.0, proj_s2, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
       .gap(.Is(proj_s1), loc="src/sfpages/chat_project_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
@@ -223,7 +223,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
       }, fn(b) {
         b
         .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .min_height(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_height(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
         .padding(.Is((proj_s2, 0.0, proj_s2, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .radius(.Is(999.0), loc="src/sfpages/chat_project_node.pion@stillfail")
@@ -252,8 +252,8 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
       sf::action_box_node(add_wrap, fn() { proj_t("web-main.projects.tags_add") }, fn(at) { open_chat_tag_picker(src, r, view, from=.Node(at)) }, fn(b) {
         b
         .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .min_width(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .min_height(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_width(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_height(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
         .padding(.Is((proj_s1, 0.0, proj_s1, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/chat_project_node.pion@stillfail")
