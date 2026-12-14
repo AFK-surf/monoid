@@ -547,3 +547,79 @@ fn hydrate_listed_matched(
     }
   }
 }
+
+/// The `unread` of chats `?1` (a JSON array of `[station, archived, id]`) by their key, those whose mark is set, each
+/// said by its place in `?1`: one statement for the rows a search shows (`get_chat_unread` of each), no text read.
+pub fn sql_chat_unreads() -> String {
+  "SELECT k.key, c.unread FROM json_each(?1) AS k " +
+  "CROSS JOIN chat AS c ON c.station = k.value ->> 0 AND c.archived = k.value ->> 1 AND c.id = k.value ->> 2 " +
+  "WHERE c.unread IS NOT NULL"
+}
+
+/// The key `get_chat_unreads` answers each chat by.
+pub fn chat_unread_key(station : String, archived : Int, id : String) -> String {
+  station + "\u{1}" + archived.to_string() + "\u{1}" + id
+}
+
+/// `get_chat_unread` of each of `keys` (`(station, archived, id)`) at once: the marks set, by `chat_unread_key`; a
+/// chat absent, or with none set, is not in it.
+pub fn get_chat_unreads(db : sql::Sql, keys : Array[(String, Int, String)]) -> sql::SqlResult[Map[String, Int]] {
+  let out : Map[String, Int] = Map::new()
+  if keys.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let ks : Array[base_codec::Json] = []
+  for k in keys {
+    ks.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_int(k.1), base_codec::json_str(k.2)]))
+  }
+  match db.all(sql_chat_unreads(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ks)))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let at = sql::col_int(r, 0)
+        if at < 0 || at >= keys.length() { continue }
+        let k = keys[at]
+        match sql::col_opt_int64(r, 1) {
+          Some(n) => out.set(chat_unread_key(k.0, k.1, k.2), n.to_int())
+          None => ()
+        }
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// The drafts of chats `?1` (a JSON array of `[station, chat]`) by their key, each said by its place in `?1`, and its
+/// record where it is at most 2 characters long (none past that): one statement for the rows a search shows
+/// (`get_draft` of each, whose words are what is past `{}`), never a station's drafts whole, nor their text.
+pub fn sql_drafts_by_keys() -> String {
+  "SELECT k.key, CASE WHEN length(d.json) > 2 THEN NULL ELSE d.json END FROM json_each(?1) AS k " +
+  "CROSS JOIN draft AS d ON d.station = k.value ->> 0 AND d.chat = k.value ->> 1"
+}
+
+/// Whether each of `keys` (`(station, chat)`) has a draft with words (`get_draft`'s record longer than 2, as
+/// JavaScript counts), by `station \u{1} chat`; a chat with none kept is not in it.
+pub fn get_drafts(db : sql::Sql, keys : Array[(String, String)]) -> sql::SqlResult[Map[String, Bool]] {
+  let out : Map[String, Bool] = Map::new()
+  if keys.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let ks : Array[base_codec::Json] = []
+  for k in keys {
+    ks.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_str(k.1)]))
+  }
+  match db.all(sql_drafts_by_keys(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ks)))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let at = sql::col_int(r, 0)
+        if at < 0 || at >= keys.length() { continue }
+        let k = keys[at]
+        // (a record of at most 2 characters said whole, its length counted as JavaScript counts it)
+        let words = match sql::col_opt_text(r, 1) { Some(short) => short.length() > 2; None => true }
+        out.set(k.0 + "\u{1}" + k.1, words)
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}

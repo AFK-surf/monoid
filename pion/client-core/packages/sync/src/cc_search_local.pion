@@ -515,7 +515,7 @@ fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json
 
 fn ClientCore::with_local_search_messages(
   self : ClientCore, doc : base_codec::Json, topic : protocol::Topic, ws : String,
-  briefs : Array[views::StationBrief], words : Array[String], limit : Int, only_station : String = "",
+  briefs : Array[views::StationBrief], words : Array[String], limit : Int, ctx : SearchWholeCtx, only_station : String = "",
 ) -> base_codec::Json {
   if words.length() == 0 || briefs.length() == 0 || limit <= 0 {
     return doc
@@ -582,14 +582,22 @@ fn ClientCore::with_local_search_messages(
   }
   let messages : Array[base_codec::Json] = []
   let clock = self.station_clock()
-  let hint = self.current_archive_hint()
+  // (the chats of the messages shown: their drafts and the unread marks they do not say, read together)
+  let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
+  for hit in hits {
+    if shown.length() >= limit { break }
+    if by_station.get(hit.station).is_some() { shown.push((hit.station, 0, hit.chat_id, hit.unread, search_decode(hit.chat_json))) }
+  }
+  self.search_ctx_prepare(ctx, shown)
+  let mut at = 0
   for hit in hits {
     if messages.length() >= limit {
       break
     }
     let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
-    let doc = search_decode(hit.chat_json)
-    let chat = match self.search_listed_whole(briefs, hit.station, 0, hit.chat_id, views::with_search_thread(doc, hit.thread), hit.pinned_at, hit.last_active, hit.unread, hint) {
+    let doc = shown[at].4
+    at += 1
+    let chat = match self.search_listed_whole(ctx, briefs, hit.station, 0, hit.chat_id, views::with_search_thread(doc, hit.thread), hit.pinned_at, hit.last_active, hit.unread) {
       Some(whole) => present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true)
       None => views::search_message_chat(
         brief, briefs.length() > 1, hit.chat_id, hit.thread, doc, hit.last_active,

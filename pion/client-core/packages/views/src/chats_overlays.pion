@@ -5,7 +5,7 @@
 import "base_codec"
 import "store"
 
-struct ChatChangeOverlay {
+pub struct ChatChangeOverlay {
   rename_title : Option[String]
   pin_override : Option[Bool]
   pinned_at_override : Option[Int64]
@@ -69,7 +69,8 @@ fn is_changing_row_kind(kind : String) -> Bool {
   kind == "classify"
 }
 
-fn collect_changing_overlays(
+/// A station's `changing` rows as overlays by chat id (or session) and by thread.
+pub fn collect_changing_overlays(
   rows : Array[store::ChangingRow],
 ) -> (Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay]) {
   let by_id : Map[String, ChatChangeOverlay] = Map::new()
