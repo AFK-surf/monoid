@@ -376,8 +376,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       // (and a picture taken down: the page under it shows through as far as it is down, Zoom::pulled_at)
       vw.zoom.told()
       let t = g.drawn_while(fn(at) { vw.fade.goes_at(at) || vw.zoom.goes_at(at) })
-      let pulled = 1.0 - collections::double_clamp((vw.zoom.pulled_at(t) * pull_ground_rate), min=0.0, max=pull_ground_most)
-      sf::alpha(vw.ground_ink(), vw.ground_share(vw.in_at(t)) * pulled)
+      sf::alpha(vw.ground_ink(), vw.ground_alpha_at(t))
     }), loc="src/sfbase/viewer_tree.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
@@ -758,7 +757,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
 
 ///|
 /// The canvas's colour under what it shows (its ground's).
-fn Viewer::ground_ink(self : Viewer) -> Int64 {
+pub fn Viewer::ground_ink(self : Viewer) -> Int64 {
   if self.dark() {
     0x000000FFL
   } else if viewer_mbui_rendered(self) {
@@ -2829,6 +2828,44 @@ fn Viewer::way_at(self : Viewer, p : Double) -> (Double, Double) {
 /// How far in its ground is, `p` in (Viewer::way_at).
 fn Viewer::ground_share(self : Viewer, p : Double) -> Double {
   self.way_at(p).0
+}
+
+///|
+/// How much of its ground is drawn at `t`: as far as it is in (Viewer::ground_share), and a picture taken down as far
+/// as it is down (the page under it showing through, Zoom::pulled_at).
+pub fn Viewer::ground_alpha_at(self : Viewer, t : Double) -> Double {
+  let pulled = 1.0 - collections::double_clamp((self.zoom.pulled_at(t) * pull_ground_rate), min=0.0, max=pull_ground_most)
+  self.ground_share(self.in_at(t)) * pulled
+}
+
+///|
+/// The fade at which as much of its ground as `alpha` is drawn, nothing of it taken down: `alpha` itself where its ground
+/// goes as its fade does, else where its way (@motion's `ground_first`) draws that much.
+pub fn Viewer::fade_for_ground_alpha(self : Viewer, alpha : Double) -> Double {
+  let a = collections::double_clamp(alpha, min=0.0, max=1.0)
+  if self.ground_share(a) == a && self.ground_share(1.0) == 1.0 && self.ground_share(0.5) == 0.5 {
+    return a
+  }
+  // (rising, whole by halfway: halved till it is near enough)
+  let mut lo = 0.0
+  let mut hi = 1.0
+  for _ in 0..<40 {
+    let m = (lo + hi) / 2.0
+    if self.ground_share(m) < a {
+      lo = m
+    } else {
+      hi = m
+    }
+  }
+  hi
+}
+
+///|
+/// Its fade put where as much of its ground as `alpha` is drawn (fade_for_ground_alpha), kept to be put again as its
+/// way in is told (tree_way_told: drawn otherwise once it flies).
+pub fn Viewer::carry_ground(self : Viewer, alpha : Double) -> Unit {
+  self.ground_carried = alpha
+  self.fade.put(self.fade_for_ground_alpha(alpha), loc="src/sfbase/viewer_tree.pion@stillfail")
 }
 
 ///|
