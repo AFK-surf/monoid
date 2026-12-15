@@ -860,11 +860,13 @@ fn CloudArchive::seal_batch(self : CloudArchive,db : sql_db::Db,t : station_repl
 /// `#batch` `took`).
 fn CloudArchive::seal_batch_taking(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,ws : String,
   anchors : Array[String]) -> Result[(Array[station_store::CloudReceipt],Int),String] {
-  let cat = self.catalog(db,t,ws,self.cfg.origin)?
-  cat.unpublished = Some([])
-  let result = self.stage_seal_batch(cat,db,t,ws,anchors)
-  if result.is_err() { let _ = cat.discard_unpublished() }
-  result
+  with_catalog_write_lock(t,ws,self.cfg.origin,fn() { self.is_stopping() },fn() {
+    let cat = self.catalog(db,t,ws,self.cfg.origin)?
+    cat.unpublished = Some([])
+    let result = self.stage_seal_batch(cat,db,t,ws,anchors)
+    if result.is_err() { let _ = cat.discard_unpublished() }
+    result
+  })
 }
 
 fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db::Db,t : station_replica::NormalizedS3Target,
@@ -916,6 +918,8 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
 
 fn CloudArchive::seal(self : CloudArchive,db : sql_db::Db,anchor : String,target_id : String) -> Result[station_store::CloudReceipt,String] {
   let c = catalog_sql(station_store::cloud_conversation(db,anchor))?
+  // (one held, a retired workspace's among them, is never sealed: no fence takes that workspace)
+  if c.blocked.is_some() || c.evicted { return Err("Conversation changed during seal") }
   let ws = c.ws.unwrap_or((self.cfg.home)().unwrap_or(""))
   if ws == "" { return Err("This station is in no workspace") }
   for t in self.targets(true) {

@@ -36,6 +36,75 @@ pub fn delete_target_scope(t : station_replica::NormalizedS3Target) -> String {
   crypto::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
 }
 
+// One writer at a time per physical fence in this process (catalog-access.ts `withCatalogWriteLock`). A commit deletes
+// the root and leaves the previous revision named, so a second writer opened before it would read a deleted page (404)
+// or lose the CAS (412). FIFO: each waiter has a turn channel the holder hands on as it lets go.
+let CATALOG_WRITERS : Mutex[Map[String, Array[(Int, Channel[Bool])]]] = Mutex::new(Map::new())
+let CATALOG_WRITER_SEQ : AtomicInt = AtomicInt::new(0)
+let catalog_wait_cancelled : String = "Backup catalog wait cancelled"
+
+fn catalog_write_release(key : String) -> Unit {
+  let m = CATALOG_WRITERS.lock()
+  match m.get(key) {
+    Some(q) if q.length() > 0 => {
+      let rest : Array[(Int, Channel[Bool])] = []
+      for i in 1..<q.length() { rest.push(q[i]) }
+      m.set(key, rest)
+      let _ = q[0].1.send(true)
+    }
+    _ => { let _ = m.remove(key) }
+  }
+  CATALOG_WRITERS.unlock()
+}
+
+/// Keys of fences a writer holds or waits for (tests: none is left behind).
+pub fn catalog_write_locks_held() -> Int {
+  let m = CATALOG_WRITERS.lock()
+  let n = m.length()
+  CATALOG_WRITERS.unlock()
+  n
+}
+
+/// `f` alone writes the fence of (`t`, `ws`, `origin`) in this process while it runs. A waiter whose `is_stopping`
+/// says so leaves the queue within 50 ms, so no stop or handover waits on another writer's upload; one that finds the
+/// fence free goes on, as a deletion drained while stopping does.
+pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : String, origin : String,
+  is_stopping : () -> Bool, f : () -> Result[T, String]) -> Result[T, String] {
+  let key = delete_target_scope(t) + "\n" + ws + "\n" + origin
+  let id = CATALOG_WRITER_SEQ.fetch_add(1)
+  let turn : Channel[Bool] = Channel::new(1)
+  let m = CATALOG_WRITERS.lock()
+  let first = match m.get(key) {
+    Some(q) => { q.push((id, turn)); false }
+    None => { m.set(key, []); true }
+  }
+  CATALOG_WRITERS.unlock()
+  if !first {
+    while true {
+      // timer: a stop is told by a flag alone; a waiter looks at it every 50 ms so it never holds a stop up.
+      match turn.recv_timeout(50L) { Ok(_) => break; Err(_) => () }
+      if !is_stopping() { continue }
+      let w = CATALOG_WRITERS.lock()
+      let mut queued = false
+      match w.get(key) {
+        Some(q) => {
+          let rest : Array[(Int, Channel[Bool])] = []
+          for e in q { if e.0 == id { queued = true } else { rest.push(e) } }
+          if queued { w.set(key, rest) }
+        }
+        None => ()
+      }
+      CATALOG_WRITERS.unlock()
+      // (handed the turn as it stopped: hand it on at once)
+      if !queued { catalog_write_release(key) }
+      return Err(catalog_wait_cancelled)
+    }
+  }
+  let result = f()
+  catalog_write_release(key)
+  result
+}
+
 pub fn local_fence(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Result[station_replica::S3Fence, String] {
   let client = station_replica::S3Client::new(t, fn() -> Int64 { 0L },
     fn(_ : String, _ : String, _ : Map[String, String], _ : Bytes) -> Result[station_replica::S3HttpResponse, String] {
