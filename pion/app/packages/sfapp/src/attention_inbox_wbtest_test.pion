@@ -802,7 +802,7 @@ fn cw_press_able(t : ui::Tester, wid : Int, label : String) -> Bool {
 ///|
 /// triage-place's app with ws1 listing a device's pairing (a system row) over the unread chats `titles` (the first
 /// read and kept once `first_read`), 1280 by 800, 收件箱 opened under 仅未读.
-fn ai_unread_after_system(titles : Array[String], first_read : signals::Signal[Bool]) -> (ui::Tester, sfbase::Source) {
+fn ai_unread_after_system(titles : Array[String], first_read : signals::Signal[Bool], quick_kind~ : String = "") -> (ui::Tester, sfbase::Source) {
   new_run()
   let base = sffixture::fixture("triage-place")
   let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
@@ -815,11 +815,13 @@ fn ai_unread_after_system(titles : Array[String], first_read : signals::Signal[B
       ])),
     ]
     for k, title in titles {
+      let kind = if k == 0 && quick_kind != "" && !first_read.get() { quick_kind } else { "done" }
       let fields : Array[(String, codec::Json)] = [
-        ("kind", s("done")), ("workspace", s("ws1")), ("station", s("ws1/st1")), ("stationName", s("Willow")),
+        ("kind", s(kind)), ("workspace", s("ws1")), ("station", s("ws1/st1")), ("stationName", s("Willow")),
         ("title", s(title)), ("what", s(title + "的消息")), ("thread", n((40 + k).to_double())), ("session", s("s-u\{k}")),
         ("seq", n((50 + k).to_double())), ("at", n(-(60000.0 * (k + 1).to_double()))),
       ]
+      if kind == "alert" { fields.push(("failure", s("f1"))) }
       if k == 0 && first_read.get() {
         fields.push(("read", codec::Json::True))
       }
@@ -840,7 +842,12 @@ fn ai_unread_after_system(titles : Array[String], first_read : signals::Signal[B
       }
       (base.topic_read)(name, params)
     },
-    call: fn(_, _, done) { done(Ok(codec::Json::Null)) },
+    call: fn(name, params, done) {
+      if quick_kind != "" && name == "chat.read" && settings::number(Some(params), "thread") == 40.0 {
+        first_read.set(true)
+      }
+      done(Ok(codec::Json::Null))
+    },
   }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
   t.host_says_finger(Some(false))

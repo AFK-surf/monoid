@@ -387,6 +387,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["target", opt("InboxTarget"), { doc: "Navigation target for system-level items." }],
     ["at", "i64"],
     ["read", opt("bool"), { doc: "For `done`: a chat read in the inbox and kept there, read (`inbox.keep`), until taken out (`inbox.keep\n{remove}`, `inbox.clearRead`). Counted nowhere (the badge, the tone, the counts). Absent for an unread one." }],
+    ["lastSeq", opt("u64"), { doc: "For an inbox alert or waiting card, the latest message visible when marking the chat read. The card keeps its own seq." }],
   ], { doc: "A chat in 待处理 (`WorkspaceMark.items`)." }),
   NotifyView: struct([
     ["on", "bool"],

@@ -6,6 +6,17 @@ import "base_codec"
 import "sql"
 import "store"
 
+/// The message covered by an inbox action on a failure or card, from the same row that made the mark.
+pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int] {
+  match self.stations.get(station) {
+    Some(st) => match st.rows.get(id) {
+      Some(row) => row.last_seq
+      None => None
+    }
+    None => None
+  }
+}
+
 /// The stations of workspace `ws` as its marks were last made (address, name), for a chat kept read to be named by.
 pub fn MarksMemo::kept_station_name(self : MarksMemo, ws : String, address : String) -> Option[String] {
   match self.station_names.get(ws) {

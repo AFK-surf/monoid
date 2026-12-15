@@ -37,6 +37,7 @@ fn wide_new() -> WideFrame {
     editing: signals::signal(false, same=fn(a, b) { a == b }),
     attention_open: signals::signal(false, same=fn(a, b) { a == b }),
     attention_tab: signals::signal("all", same=fn(a, b) { a == b }),
+    settings_origin: None,
     attention_ws: signals::signal("", same=fn(a, b) { a == b }),
     attention_snoozed_open: signals::signal(false, same=fn(a, b) { a == b }),
     attention_pick: signals::signal("", same=fn(a, b) { a == b }),
@@ -100,7 +101,7 @@ fn context_new() -> ContextMenu {
 /// The shell in place's wide made what `from` holds (its shell's, put back: window_shell.pion).
 fn wide_put(from : WideFrame) -> Unit {
   // (every field: the literal names them all, so a field added to WideFrame fails to build here till it is put too)
-  let all = WideFrame::{ side_w: from.side_w, folded: from.folded, edge_held: from.edge_held, peeking: from.peeking, crowded: from.crowded, peek_next: from.peek_next, peek_top: from.peek_top, side_place: from.side_place, side_key: from.side_key, kept_w: from.kept_w, kept_folded: from.kept_folded, in_bar: from.in_bar, closed: from.closed, brand_h: from.brand_h, band: from.band, mark: from.mark, bar_pl: from.bar_pl, bar_ml: from.bar_ml, bar_mr: from.bar_mr, landed: from.landed, rail_menu: from.rail_menu, rail_drag: from.rail_drag, editing: from.editing, attention_open: from.attention_open, attention_tab: from.attention_tab, attention_ws: from.attention_ws, attention_snoozed_open: from.attention_snoozed_open, attention_pick: from.attention_pick, jobs_open: from.jobs_open, keys_open: from.keys_open, tape: from.tape, tape_at: from.tape_at, tape_ask: from.tape_ask, tape_chat: from.tape_chat, tape_panel: from.tape_panel, tape_last_side: from.tape_last_side, tape_pull: from.tape_pull, tape_drag: from.tape_drag, tape_backing: from.tape_backing, tape_back_x0: from.tape_back_x0, tape_back_last: from.tape_back_last, tape_back_v: from.tape_back_v, tape_pick: from.tape_pick }
+  let all = WideFrame::{ side_w: from.side_w, folded: from.folded, edge_held: from.edge_held, peeking: from.peeking, crowded: from.crowded, peek_next: from.peek_next, peek_top: from.peek_top, side_place: from.side_place, side_key: from.side_key, kept_w: from.kept_w, kept_folded: from.kept_folded, in_bar: from.in_bar, closed: from.closed, brand_h: from.brand_h, band: from.band, mark: from.mark, bar_pl: from.bar_pl, bar_ml: from.bar_ml, bar_mr: from.bar_mr, landed: from.landed, rail_menu: from.rail_menu, rail_drag: from.rail_drag, editing: from.editing, attention_open: from.attention_open, attention_tab: from.attention_tab, settings_origin: from.settings_origin, attention_ws: from.attention_ws, attention_snoozed_open: from.attention_snoozed_open, attention_pick: from.attention_pick, jobs_open: from.jobs_open, keys_open: from.keys_open, tape: from.tape, tape_at: from.tape_at, tape_ask: from.tape_ask, tape_chat: from.tape_chat, tape_panel: from.tape_panel, tape_last_side: from.tape_last_side, tape_pull: from.tape_pull, tape_drag: from.tape_drag, tape_backing: from.tape_backing, tape_back_x0: from.tape_back_x0, tape_back_last: from.tape_back_last, tape_back_v: from.tape_back_v, tape_pick: from.tape_pick }
   wide.side_w = all.side_w
   wide.folded = all.folded
   wide.edge_held = all.edge_held
@@ -126,6 +127,7 @@ fn wide_put(from : WideFrame) -> Unit {
   wide.editing = all.editing
   wide.attention_open = all.attention_open
   wide.attention_tab = all.attention_tab
+  wide.settings_origin = all.settings_origin
   wide.attention_ws = all.attention_ws
   wide.attention_snoozed_open = all.attention_snoozed_open
   wide.attention_pick = all.attention_pick

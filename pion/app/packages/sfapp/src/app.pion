@@ -237,6 +237,9 @@ fn back_where(src : sfbase::Source, wide : Bool, now : () -> Double) -> Option[(
 /// beside_follow), on the tape shown in the page pane (sfdesk's show_page: brought over with the side panel in use, also
 /// the chat already shown, chosen again); laid out Small on the phone's stack (a new chat risen from the foot).
 fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
+  if (!wide && p is .Settings) || p is .Setting(_) {
+    sfdesk::settings_remember()
+  }
   if !wide {
     close_covering_sheets()
     sfbase::stack_open(p)
@@ -1438,6 +1441,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
           (ws, pages, wide, sfbase::history_acts_ended(), pub_sess)
         }, fn(said) {
           let (ws, pages, wide, _, _) = said
+          sfdesk::settings_left()
           sfbase::history_note(ws, wide && pages == [.Home], src=src)
         })
         // Resolve the owner before a cold-start notification can open its window.

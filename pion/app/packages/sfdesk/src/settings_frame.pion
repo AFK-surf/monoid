@@ -98,6 +98,7 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
 ///|
 /// What the settings pages here keep put back as the app begins anew.
 fn settings_reset() -> Unit {
+  wide.settings_origin = None
   ()
 }
 
@@ -178,7 +179,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           b.row(.Is(true), loc="src/sfdesk/settings_frame.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
           b.box(fn(back) {
             back.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-            settings_back_node(back, tape, list_at)
+            settings_back_node(src, back, tape, list_at)
           }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
           sfpages::settings_search_button_node(b)
         } else if tape {
@@ -187,13 +188,13 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             sf::style_node(full, fn() { side_full() }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail")
             full.box(fn(kept) {
               kept.margin(.Is((0.0, 0.0, update_key_side, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-              settings_back_node(kept, true, list_at)
+              settings_back_node(src, kept, true, list_at)
             }, loc="src/sfdesk/settings_frame.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/settings_frame.pion@stillfail")
           |> ignore
         } else {
-          settings_back_node(b, false, list_at)
+          settings_back_node(src, b, false, list_at)
         }
       }
     }, loc="src/sfdesk/settings_frame.pion@stillfail")
@@ -245,16 +246,55 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
 }
 
 ///|
-/// The way back to the chats in `parent` (where the list stands: `at`), a band's action when the update is beside it
-/// (`band`); otherwise the settings list's own row.
-fn settings_back_node(parent : view::View, band : Bool, at : sf::ListAt) -> Unit {
-  let label = fn() { sf::t("web-pages.settings.nav.backToChats") }
-  let back = fn() {
-    sfpages::settings_search_reset()
-    sfbase::history_push()
+/// Only entering settings replaces the saved stack. Switching categories keeps the same destination.
+pub fn settings_remember() -> Unit {
+  if lit_place() != "settings" {
+    wide.settings_origin = Some((sfbase::shell_workspace_now(), sfbase::app.nav.pages().copy()))
+  }
+}
+
+pub fn settings_left() -> Unit {
+  if wide.settings_origin is Some(_) && lit_place() != "settings" {
+    wide.settings_origin = None
+  }
+}
+
+fn settings_return_pages() -> Array[sfbase::Page] {
+  match wide.settings_origin {
+    Some((ws, pages)) if ws == sfbase::shell_workspace_now() && !pages.is_empty() => return pages
+    _ => ()
+  }
+  match collections::arr_get(sfbase::app.nav.pages(), 0) {
+    Some(.Settings) | Some(.Setting(_)) | Some(.Home) | None => []
+    Some(root) => [root]
+  }
+}
+
+fn settings_return() -> Unit {
+  sfpages::settings_search_reset()
+  sfbase::history_push()
+  let pages = settings_return_pages()
+  wide.settings_origin = None
+  if pages.is_empty() {
     sfbase::nav_over_home([])
     wide.landed.set("")
+  } else {
+    sfbase::history_apply_pages(pages)
   }
+}
+
+///|
+/// The way back to the previous place in `parent` (where the list stands: `at`), a band's action when the update is beside it
+/// (`band`); otherwise the settings list's own row.
+fn settings_back_node(src : sfbase::Source, parent : view::View, band : Bool, at : sf::ListAt) -> Unit {
+  let label = fn() {
+    if sfbase::inbox_on(src) && settings_return_pages().contains(.Place("attention")) {
+      sf::t("web-pages.settings.nav.backToInbox")
+    } else {
+      sf::t("web-pages.settings.nav.backToChats")
+    }
+  }
+  let back = settings_return
   let body = fn(r : view::View) {
     sf::icon_node(r, "arrow-left", settings_nav_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     sf::nav_words_node(r, label, loc="src/sfdesk/settings_frame.pion@stillfail")

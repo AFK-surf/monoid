@@ -119,8 +119,8 @@ fn inbox_item_at(item : base_codec::Json, at : Int64) -> base_codec::Json {
   }
 }
 
-/// `{ ...item, dismissKey }` for an item that says none (or an empty one): its fields once, `dismissKey` last.
-fn inbox_item_with_dismiss_key(item : base_codec::Json, dk : String) -> base_codec::Json {
+/// Add the chat read position independently of the card's seq or the failure's dismiss key.
+fn ClientCore::inbox_item_with_dismiss_key(self : ClientCore, item : base_codec::Json, dk : String, inbox_on : Bool) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match item {
     base_codec::Json::Obj(fs) => {
@@ -133,6 +133,13 @@ fn inbox_item_with_dismiss_key(item : base_codec::Json, dk : String) -> base_cod
     _ => ()
   }
   out.push(("dismissKey", base_codec::json_str(dk)))
+  let kind = im_str(item, "kind")
+  if inbox_on && (kind == "wait" || kind == "alert") {
+    match self.workspace_marks.inbox_last_seq(im_str(item, "station"), im_str(item, "session")) {
+      Some(seq) if seq >= 0 => out.push(("lastSeq", base_codec::json_int(seq)))
+      _ => ()
+    }
+  }
   base_codec::json_obj(out)
 }
 
@@ -457,7 +464,7 @@ fn ClientCore::apply_inbox_phase2_marks(
     }
     if primary_ws.length() == 0 { primary_ws = first_ws }
   }
-  let mode = if summary { "\u{1}s" } else { "\u{1}f" }
+  let mode = if summary { "\u{1}s" } else if inbox_on { "\u{1}f" } else { "\u{1}o" }
   let mut any_changed = false
   let next_ws : Array[(String, base_codec::Json)] = []
   let mut total_badge = 0
@@ -496,7 +503,9 @@ fn ClientCore::apply_inbox_phase2_marks(
       }
     }
     let muted = match base_codec::json_get(mark, "muted") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    if !has_state && sys_items.length() == 0 && !items_to_drop && kept_items.length() == 0 && handled.length() == 0 {
+    // Even before the first inbox write, failures and cards need the chat read position.
+    let read_positions = inbox_on && !summary && (cj_num_opt(mark, "alert").unwrap_or(0) > 0 || cj_num_opt(mark, "wait").unwrap_or(0) > 0)
+    if !read_positions && !has_state && sys_items.length() == 0 && !items_to_drop && kept_items.length() == 0 && handled.length() == 0 {
       self.inbox_memo.marks.remove(ws + mode)
       next_ws.push((ws, mark))
       if !muted {
@@ -556,7 +565,7 @@ fn ClientCore::apply_inbox_phase2_marks(
     }
     let (out, badge) = self.inbox_overlay_mark(
       mark, state, sys_items, bk, now, summary, kept_items=kept_items, handled=handled, ws=ws, summary_items=summary_items,
-      keyed=keyed,
+      keyed=keyed, inbox_on=inbox_on,
     )
     if !muted {
       total_badge += badge
@@ -629,6 +638,7 @@ fn ClientCore::inbox_overlay_mark(
   ws~ : String = "",
   summary_items~ : Option[Array[views::MarksSummaryItem]] = None,
   keyed~ : Option[InboxKeyed] = None,
+  inbox_on~ : Bool,
 ) -> ((base_codec::Json, Option[Int64]), Int) {
   let base_items = present::cj_arr(mark, "items")
   // (the chats listed for something else, or snoozed: a chat kept read is not listed again beside them; none made
@@ -668,13 +678,6 @@ fn ClientCore::inbox_overlay_mark(
   }
   for it in base_items {
     let dk = inbox_chat_dismiss_key(it)
-    match seen_chats {
-      Some(seen) => {
-        seen.set(dk, true)
-        seen.set(inbox_chat_identity_key(it), true)
-      }
-      None => ()
-    }
     let leg = im_str(it, "failure")
     let seq = match base_codec::json_get(it, "seq") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()); _ => None }
     let kind = im_str(it, "kind")
@@ -682,6 +685,15 @@ fn ClientCore::inbox_overlay_mark(
       if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
       if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
       continue
+    }
+    // (a row let go of by its own key (a failure's `fail:`) leaves its chat to be listed kept read where it is kept:
+    // only what is listed, or snoozed, stands for its chat)
+    match seen_chats {
+      Some(seen) => {
+        seen.set(dk, true)
+        seen.set(inbox_chat_identity_key(it), true)
+      }
+      None => ()
     }
     match inbox_active_snooze(state, dk, now, seq) {
       Some(until) => {
@@ -703,13 +715,13 @@ fn ClientCore::inbox_overlay_mark(
                 k.at = next_at
                 was
               }
-              None => inbox_item_with_dismiss_key(it, dk)
+              None => self.inbox_item_with_dismiss_key(it, dk, inbox_on)
             }
             k.made_in.push(it)
             k.made_out.push(made)
             kept.push(made)
           }
-          None => kept.push(inbox_item_with_dismiss_key(it, dk))
+          None => kept.push(self.inbox_item_with_dismiss_key(it, dk, inbox_on))
         }
       } else {
         kept.push(it)
