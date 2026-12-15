@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootText, browserOf, chineseFor, guideFor, hasWebgl2, langFor, splitBold, type Lang } from "../web/src/mbui/gpu.ts";
+import { bootText, browserOf, chineseFor, guideFor, hasGraphics, hasSupportedGraphics, hasWebgl2, hasWebgpu, langFor, splitBold, wantsWebgpu, type Lang } from "../web/src/mbui/gpu.ts";
 
 const LANGS: Lang[] = ["zh", "zh-TW", "en", "ja", "ko"];
 /** The word each language's Retry button says (common.json's, web-login.json's), which every way ends on. */
@@ -40,6 +40,48 @@ test("the probe asks a canvas of its own, never the app's, and lets its context 
 test("no WebGL 2, or a canvas that throws, is no WebGL 2", () => {
   assert.equal(hasWebgl2(() => canvas(false)), false);
   assert.equal(hasWebgl2(() => { throw new Error("no canvas"); }), false);
+});
+
+test("hasWebgpu checks navigator.gpu.requestAdapter synchronously without invoking it, and hasGraphics accepts WebGL 2 or WebGPU", () => {
+  let adapterRequested = 0;
+  const navWithGpu = { gpu: { requestAdapter: () => { adapterRequested++; return Promise.resolve(null); } } };
+  assert.equal(hasWebgpu(navWithGpu), true);
+  assert.equal(adapterRequested, 0, "hasWebgpu must not invoke requestAdapter during boot probe");
+  assert.equal(hasWebgpu({ gpu: {} }), false);
+  assert.equal(hasWebgpu({ gpu: null }), false);
+  assert.equal(hasWebgpu({}), false);
+  assert.equal(hasWebgpu(null), false);
+  assert.equal(hasWebgpu({ get gpu(): never { throw new Error("blocked"); } }), false);
+
+  assert.equal(hasGraphics(() => canvas(true), null), true);
+  assert.equal(hasGraphics(() => canvas(false), navWithGpu), true);
+  assert.equal(hasGraphics(() => canvas(false), {}), false);
+  assert.equal(adapterRequested, 0);
+});
+
+test("wantsWebgpu and hasSupportedGraphics match host.js backend selection and short-circuit on WebGL 2", () => {
+  assert.equal(wantsWebgpu(""), false);
+  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgl2"), false);
+  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=auto"), false);
+  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgpu"), true);
+  assert.equal(wantsWebgpu("?foo=1&MBUI_WEB_BACKEND=%20WebGPU%20"), true);
+
+  let gpuChecks = 0;
+  const checkGpu = () => { gpuChecks++; return true; };
+
+  // WebGL 2 present: short-circuits without touching WebGPU
+  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => true, checkGpu), true);
+  assert.equal(gpuChecks, 0);
+
+  // WebGL 2 absent, default / webgl2: rejects without touching WebGPU
+  assert.equal(hasSupportedGraphics("", () => false, checkGpu), false);
+  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgl2", () => false, checkGpu), false);
+  assert.equal(gpuChecks, 0);
+
+  // WebGL 2 absent, explicit webgpu: checks WebGPU
+  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => false, checkGpu), true);
+  assert.equal(gpuChecks, 1);
+  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => false, () => false), false);
 });
 
 const UA = {

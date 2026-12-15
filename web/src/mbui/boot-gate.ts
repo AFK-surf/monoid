@@ -16,6 +16,7 @@
 // Kept free of the DOM's globals (what it reads and does is handed in) so test/web-boot-gate.test.ts runs it in Node.
 import { signInFrom } from "../login/return-to.ts";
 import type { AuthProbeState } from "./auth-probe.ts";
+import { hasSupportedGraphics } from "./gpu.ts";
 import { LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { isNumbered } from "./page-history.ts";
 import { type KeptIn, taken } from "./referral.ts";
@@ -50,6 +51,7 @@ export interface BootPorts {
   probeAuth(): Promise<AuthProbeState>;
   hasWasmJspi(): boolean;
   hasWebgl2(): boolean;
+  hasWebgpu?(): boolean;
 }
 
 export type BootAction =
@@ -179,7 +181,9 @@ export function forgetStaleTabWorkspace(session: KeptIn | null): void {
 
 /** Step 2 (see the file's head), at `where`: `offerUrl` the desktop app's address where it may be offered. */
 export async function webStep(p: BootPorts, where: Where, offerUrl: string | null): Promise<BootAction> {
-  const unsupported = (): BootAction | null => (!p.hasWasmJspi() ? { kind: "jspi-guide" } : !p.hasWebgl2() ? { kind: "gpu-guide" } : null);
+  const hasGraphics = (): boolean =>
+    hasSupportedGraphics(where.search, () => p.hasWebgl2(), p.hasWebgpu ? () => p.hasWebgpu!() : undefined);
+  const unsupported = (): BootAction | null => (!p.hasWasmJspi() ? { kind: "jspi-guide" } : !hasGraphics() ? { kind: "gpu-guide" } : null);
   const app = (): BootAction => unsupported() ?? { kind: "boot-app" };
   if (p.webdriver || isSharePopup(where.pathname, where.search)) return app();
   const auth = await p.probeAuth();

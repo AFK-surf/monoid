@@ -38,6 +38,50 @@ export function hasWebgl2(make: () => Probed): boolean {
   return true;
 }
 
+/** Whether this browser exposes WebGPU without requesting an adapter upfront (host.js requests the adapter
+ *  asynchronously only when WebGPU is enabled, falling back to WebGL 2 if unavailable). */
+export function hasWebgpu(
+  nav: { gpu?: { requestAdapter?: unknown } | null } | null = typeof navigator === "object"
+    ? (navigator as { gpu?: { requestAdapter?: unknown } | null })
+    : null,
+): boolean {
+  try {
+    return typeof nav?.gpu?.requestAdapter === "function";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `search` explicitly opts into the WebGPU backend (matches host.js `requestedBackend()`). */
+export function wantsWebgpu(search: string): boolean {
+  if (!search) return false;
+  try {
+    const raw = new URLSearchParams(search).get("MBUI_WEB_BACKEND");
+    return (raw ?? "").trim().toLowerCase() === "webgpu";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this browser can draw the backend selected by `search`: short-circuits on WebGL 2 so `checkWebgpu` is
+ *  never called when WebGL 2 is present, and only allows WebGPU alone when `search` explicitly requests WebGPU. */
+export function hasSupportedGraphics(
+  search: string,
+  checkWebgl2: () => boolean,
+  checkWebgpu?: () => boolean,
+): boolean {
+  if (checkWebgl2()) return true;
+  return wantsWebgpu(search) && checkWebgpu?.() === true;
+}
+
+/** Whether this browser can draw the app with either WebGL 2 or WebGPU. */
+export function hasGraphics(
+  make: () => Probed,
+  nav?: { gpu?: { requestAdapter?: unknown } | null } | null,
+): boolean {
+  return hasWebgl2(make) || hasWebgpu(nav);
+}
+
 /** Whether this browser supports WebAssembly JSPI (required by the Pion Wasm core worker). */
 export function hasWasmJspi(
   wasm: { Suspending?: unknown; promising?: unknown } | null = typeof WebAssembly === "object"

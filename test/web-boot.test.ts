@@ -189,6 +189,272 @@ test("web boot keeps the ground until the host presents its first frame", async 
   calls.length = 0;
   bootGoesWithFirstFrame(undefined, presented);
   assert.deepEqual(calls, ["removed"]);
+
+  // Prefer addOnFirstPresented over setOnFirstPresented when available (Invar WebGPU host).
+  calls.length = 0;
+  const added: (() => void)[] = [];
+  let legacySetCalled = 0;
+  const modernHost = {
+    present() { return false; },
+    addOnFirstPresented(fn: () => void) { added.push(fn); return () => {}; },
+    setOnFirstPresented() { legacySetCalled++; },
+  };
+  bootGoesWithFirstFrame(modernHost, presented);
+  assert.equal(added.length, 1);
+  assert.equal(legacySetCalled, 0);
+  added[0]!();
+  added[0]!();
+  assert.deepEqual(calls, ["presented", "scheduled"]);
+});
+
+test("host-backend tracker seeds default WebGL 2 from H.ready, lets invar:backend override it, and fails boot on invar:fatal", async () => {
+  const { createHostBackendTracker } = await import("../web/src/mbui/host-backend.ts");
+  const updates: { backend: string; fallbackReason: string | null; gen: number | null; fromEvent: boolean }[] = [];
+  const tracker = createHostBackendTracker((state, fromEvent) => {
+    updates.push({ ...state, fromEvent });
+  });
+
+  // Default WebGL 2 startup: H.ready resolves without any invar:backend event
+  let resolveReady!: (v: unknown) => void;
+  const ready = new Promise((r) => { resolveReady = r; });
+  tracker.seedFromHost({ ready, backendInfo: () => ({ kind: "pending", fallbackReason: null }) });
+  assert.equal(tracker.serialized(), "");
+
+  resolveReady({ backend: "webgl2", fallbackReason: null });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(tracker.serialized()), { backend: "webgl2", fallbackReason: null, gen: null });
+  assert.equal(updates.at(-1)?.fromEvent, false);
+
+  // Subsequent invar:backend fallback event must override seeded state
+  tracker.onBackendEvent(new CustomEvent("invar:backend", { detail: { backend: "webgl2", fallbackReason: "device-lost", gen: 2 } }));
+  assert.deepEqual(JSON.parse(tracker.serialized()), { backend: "webgl2", fallbackReason: "device-lost", gen: 2 });
+  assert.equal(updates.at(-1)?.fromEvent, true);
+
+  // Earlier invar:backend event must never be overwritten by a late H.ready resolution
+  const tracker2 = createHostBackendTracker();
+  let resolveLate!: (v: unknown) => void;
+  tracker2.seedFromHost({ ready: new Promise((r) => { resolveLate = r; }) });
+  tracker2.onBackendEvent(new CustomEvent("invar:backend", { detail: { backend: "webgpu", fallbackReason: null, gen: 1 } }));
+  resolveLate({ backend: "webgl2", fallbackReason: null });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(tracker2.serialized()), { backend: "webgpu", fallbackReason: null, gen: 1 });
+
+  // invar:fatal with backend="none" triggers bootFailed immediately (both during boot and at runtime)
+  const reported: string[] = [];
+  let bootFailedCount = 0;
+  const doubleFail = new CustomEvent("invar:fatal", {
+    detail: { backend: "none", reason: "wgpu-unsupported+webgl2-failed", error: new Error("WebGL2 is required") },
+  });
+  assert.equal(
+    tracker.onFatalEvent(doubleFail, {
+      firstFrameDrawn: false,
+      reportFatal: (t) => reported.push(t),
+      onBootFailed: () => { bootFailedCount++; },
+    }),
+    true,
+  );
+  assert.equal(bootFailedCount, 1);
+  assert.equal(reported.length, 1);
+
+  assert.equal(
+    tracker.onFatalEvent(doubleFail, {
+      firstFrameDrawn: true,
+      reportFatal: (t) => reported.push(t),
+      onBootFailed: () => { bootFailedCount++; },
+    }),
+    true,
+  );
+  assert.equal(bootFailedCount, 2);
+
+  // Non-graphics invar:fatal after first frame reports error without forcing boot overlay
+  const runtimeTrap = new CustomEvent("invar:fatal", { detail: { error: new Error("wasm trap") } });
+  assert.equal(
+    tracker.onFatalEvent(runtimeTrap, {
+      firstFrameDrawn: true,
+      reportFatal: (t) => reported.push(t),
+      onBootFailed: () => { bootFailedCount++; },
+    }),
+    false,
+  );
+  assert.equal(bootFailedCount, 2);
+});
+
+test("bootFailed() recreates #boot overlay on document.body when called after first frame removed #boot", async (t) => {
+  const { bootFailed } = await import("../web/src/mbui/boot.ts");
+  const globals = globalThis as Record<string, unknown>;
+  for (const name of ["document", "window", "location", "navigator"]) {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (prev) Object.defineProperty(globalThis, name, prev);
+      else delete globals[name];
+    });
+  }
+  interface FakeNode {
+    id?: string;
+    className?: string;
+    textContent?: string;
+    hidden?: boolean;
+    children: FakeNode[];
+    classes: Set<string>;
+    attrs: Record<string, string>;
+    setAttribute(k: string, v: string): void;
+    querySelector(sel: string): FakeNode | null;
+    classList: { add(k: string): void; remove(k: string): void; contains(k: string): boolean };
+    append(...nodes: FakeNode[]): void;
+    appendChild(node: FakeNode): FakeNode;
+  }
+  const makeNode = (): FakeNode => {
+    const n: FakeNode = {
+      children: [],
+      classes: new Set(),
+      attrs: {},
+      setAttribute(k, v) { n.attrs[k] = v; },
+      querySelector(sel) { return n.children.find((c) => "." + c.className === sel) ?? null; },
+      classList: {
+        add: (k) => { n.classes.add(k); },
+        remove: (k) => { n.classes.delete(k); },
+        contains: (k) => n.classes.has(k),
+      },
+      append: (...nodes) => { n.children.push(...nodes); },
+      appendChild: (node) => { n.children.push(node); return node; },
+    };
+    return n;
+  };
+  const body = makeNode();
+  let bootEl: FakeNode | null = null;
+  globals.window = { setTimeout };
+  globals.location = { hostname: "app.still.fail", reload() {} };
+  Object.defineProperty(globalThis, "navigator", { value: { language: "en-US" }, configurable: true });
+  globals.document = {
+    body,
+    getElementById: (id: string) => (id === "boot" ? bootEl : null),
+    createElement: () => {
+      const el = makeNode();
+      // Track when #boot is appended to body
+      const origAppend = body.appendChild;
+      body.appendChild = (node: FakeNode) => {
+        if (node.id === "boot") bootEl = node;
+        return origAppend(node);
+      };
+      return el;
+    },
+  };
+
+  bootFailed();
+  const recreated = bootEl as FakeNode | null;
+  assert.ok(recreated !== null, "bootFailed must recreate #boot when removed after first frame");
+  assert.equal(recreated.hidden, false);
+  assert.ok(recreated.querySelector(".again") !== null, "recreated #boot must include reload button");
+  assert.match(recreated.querySelector(".said")?.textContent ?? "", /did not finish loading/i);
+});
+
+test("bootFailed() survives stale first-frame groundOff rAF and 160ms fade removal timer", async (t) => {
+  const { createHostBackendTracker } = await import("../web/src/mbui/host-backend.ts");
+  const globals = globalThis as Record<string, unknown>;
+  for (const name of ["document", "window", "location", "navigator", "requestAnimationFrame", "setTimeout", "clearTimeout"]) {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (prev) Object.defineProperty(globalThis, name, prev);
+      else delete globals[name];
+    });
+  }
+  interface RaceEl {
+    id?: string;
+    className?: string;
+    textContent?: string;
+    hidden: boolean;
+    onclick?: () => void;
+    children: RaceEl[];
+    classes: Set<string>;
+    setAttribute(): void;
+    querySelector(sel: string): RaceEl | null;
+    classList: { add(k: string): void; remove(k: string): void; contains(k: string): boolean };
+    append(...nodes: RaceEl[]): void;
+    remove(): void;
+  }
+
+  for (const phase of ["before-raf", "during-fade"] as const) {
+    const { bootFailed, bootGoesWithFirstFrame } = await import(`../web/src/mbui/boot.ts?race=${phase}`) as typeof import("../web/src/mbui/boot.ts");
+    let bootEl: RaceEl | null = null;
+    let firstPresented: (() => void) | null = null;
+    let queuedRaf: (() => void) | null = null;
+    let queuedFadeTimer: (() => void) | null = null;
+    let reloads = 0;
+    let drawn = false;
+
+    const makeEl = (): RaceEl => {
+      const classes = new Set<string>();
+      const node: RaceEl = {
+        hidden: false,
+        children: [],
+        classes,
+        setAttribute() {},
+        querySelector(sel) { return node.children.find((c) => "." + c.className === sel) ?? null; },
+        classList: {
+          add: (k) => { classes.add(k); },
+          remove: (k) => { classes.delete(k); },
+          contains: (k) => classes.has(k),
+        },
+        append: (...nodes) => { node.children.push(...nodes); },
+        remove: () => { if (bootEl === node) bootEl = null; },
+      };
+      return node;
+    };
+
+    bootEl = makeEl();
+    globals.document = {
+      body: { appendChild(n: RaceEl) { bootEl = n; return n; } },
+      getElementById: (id: string) => (id === "boot" ? bootEl : null),
+      createElement: makeEl,
+      visibilityState: "visible",
+      documentElement: { hasAttribute: () => false },
+    };
+    globals.window = { setTimeout: () => 0 };
+    globals.location = { hostname: "app.still.fail", reload: () => { reloads++; } };
+    Object.defineProperty(globalThis, "navigator", { value: { language: "en-US" }, configurable: true });
+    globals.requestAnimationFrame = (fn: () => void) => { queuedRaf = fn; return 1; };
+    globals.setTimeout = (fn: () => void, ms?: number) => {
+      if (ms === 160) queuedFadeTimer = fn;
+      return 1;
+    };
+    globals.clearTimeout = () => undefined;
+
+    const tracker = createHostBackendTracker();
+    bootGoesWithFirstFrame({ addOnFirstPresented: (fn) => { firstPresented = fn; }, present() {} }, () => { drawn = true; });
+    const triggerFatal = () =>
+      tracker.onFatalEvent(
+        new CustomEvent("invar:fatal", { detail: { backend: "none", error: new Error("device-lost+webgl2-failed") } }),
+        { firstFrameDrawn: drawn, reportFatal() {}, onBootFailed: bootFailed },
+      );
+
+    assert.ok(firstPresented !== null);
+    (firstPresented as () => void)();
+    assert.equal(drawn, true);
+
+    if (phase === "before-raf") {
+      triggerFatal();
+      // Stale rAF scheduled before fatal fires afterward: must NOT remove #boot or clear terminalFailed
+      (queuedRaf as (() => void) | null)?.();
+      (queuedFadeTimer as (() => void) | null)?.();
+    } else {
+      // groundOff runs and starts 160ms fade timer; fatal fires during fade, then stale 160ms timer fires
+      (queuedRaf as (() => void) | null)?.();
+      assert.ok(queuedFadeTimer !== null);
+      triggerFatal();
+      (queuedFadeTimer as (() => void) | null)?.();
+    }
+
+    const active = bootEl as RaceEl | null;
+    assert.ok(active !== null, `${phase}: #boot overlay must remain mounted`);
+    assert.equal(active.hidden, false, `${phase}: #boot overlay must remain visible`);
+    assert.equal(active.classList.contains("gone"), false, `${phase}: #boot must not remain faded out`);
+    const reloadBtn = active.querySelector(".again");
+    assert.ok(reloadBtn !== null, `${phase}: reload button must remain present`);
+    reloadBtn.onclick?.();
+    assert.equal(reloads, 1, `${phase}: clicking reload must trigger exactly one reload`);
+  }
 });
 
 test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity on terminal bootFailed()", async () => {
@@ -304,7 +570,7 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
     globalThis: hooks, interLatin: "font", fetchCarried: () => font.promise, appFile: (name: string) => name,
     waitBounded: waitFont ?? (async (p: Promise<unknown>) => { await p; return true; }),
     thrownText, isNoise, WEB_FATAL, reportClientError: (source: string, message: string) => reports.push([source, message]),
-    host: () => ({ requestFrame: () => calls.push("redraw") }), bootGoesWithFirstFrame() {}, PREVIEW_ORIGIN: "", takeShare() {},
+    host: () => ({ requestFrame: () => calls.push("redraw") }), bootGoesWithFirstFrame() {}, backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
     cores: { get handOver() { calls.push("accounts"); return accounts.promise; } },
     referral: { want() { calls.push("claim"); } },
     bootMarkOut: () => { calls.push("fade"); return fade.promise; },

@@ -8,7 +8,7 @@ import { workerPage } from "../core/worker-page.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
-import { ClientErrors, type ErrorPost, fatalText, isNoise, thrownText, WEB_FATAL } from "./client-error.ts";
+import { ClientErrors, type ErrorPost, isNoise, thrownText, WEB_FATAL } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { acceptExtensionNavigation, stillfailWindowNavigateTarget } from "./navigate.ts";
 import { PageHistory, placeOf } from "./page-history.ts";
@@ -18,7 +18,8 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, appWasmHash, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootFailed, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
 import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
@@ -77,16 +78,30 @@ function reportClientError(source: string, message: string): void {
 }
 
 let errorsHeard = false;
+let firstFrameDrawn = false;
+const backendTracker = createHostBackendTracker((state, fromEvent) => {
+  (globalThis as { __stillfailBackend?: typeof state }).__stillfailBackend = state;
+  if (fromEvent && state.fallbackReason !== null) {
+    console.info(`still.fail graphics backend: ${state.backend} (fallback: ${state.fallbackReason})`);
+  }
+});
 
 /// The page's errors not caught, promises refused with nobody to hear it, and the app's Wasm instance ending
-/// (`invar:fatal`: a trap, a Pion panic, its `main` throwing), reported (once a page, before the app's script loads, so
-/// an end before its first frame is heard too).
+/// (`invar:fatal`: a trap, a Pion panic, its `main` throwing, or graphics double-failure), reported (once a page,
+/// before the app's script loads, so an end before its first frame is heard too). Also tracks `invar:backend` and
+/// `H.ready` for non-sensitive graphics backend diagnostics.
 function hearErrors(): void {
   if (errorsHeard) return;
   errorsHeard = true;
+  addEventListener("invar:backend", (event: Event) => {
+    backendTracker.onBackendEvent(event);
+  });
   addEventListener("invar:fatal", (event: Event) => {
-    const text = fatalText(event);
-    if (text !== null) reportClientError(WEB_FATAL, text);
+    backendTracker.onFatalEvent(event, {
+      firstFrameDrawn,
+      reportFatal: (text) => reportClientError(WEB_FATAL, text),
+      onBootFailed: () => bootFailed(),
+    });
   });
   addEventListener("error", (event: ErrorEvent) => {
     const text = thrownText(event.error) || (event.message ?? "");
@@ -266,8 +281,8 @@ const fetchCarried = async (name: string, url = appFile(`assets/${name}`)) => {
 };
 const starting = fetchCarried("inter.woff2", interLatin);
 await load(appFile("host.js"));
+backendTracker.seedFromHost(host() as HostBackendLike | undefined);
 // mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
-let firstFrameDrawn = false;
 bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
@@ -470,6 +485,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
     if (name === "stillfail.page.origin") return location.origin;
     if (name === "stillfail.page.beta") return BETA ? "1" : "";
     if (name === "stillfail.page.build") return typeof __BUILD__ === "string" ? __BUILD__ : "";
+    if (name === "stillfail.page.backend") return backendTracker.serialized();
     if (name === "speech.capabilities") return speech.capabilities();
     return hostCalls?.said?.(name) ?? "";
   },
