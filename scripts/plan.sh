@@ -66,7 +66,7 @@ decide() {
   # (pion/station and pion/base/packages/base_codec), its jobs' stillfail-cli (pion/cli), its opt-in Pion station (pion/station-host, the pion/station-main packages it links, pion/rules/packages, pion/sched's sched_core and sched_plugin, pion/base's wire), the rules it checks the lock and
   # vaults by (pion/rules/js), what it shares with the core (shared/: scripts/plan-covers.ts finds which), the words it says, the installer it carries (cloud/src/install*.ts: scripts/installers.ts), its deltas (scripts/delta.ts, delta-fast.c, release-deltas.ts).
   if has '^(station/(src|native|assets)/|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|station/(package\.json|pnpm-lock\.yaml)$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|bin/|client/Cargo\.(toml|lock)$|scripts/(release|station-bundle)\.sh$|scripts/(native|installers|release-sign|delta|release-deltas)\.ts$|scripts/delta-fast\.c$|cloud/src/(install|install-windows|i18n)\.ts$)'; then station=true; fi
-  if has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/station-main/|pion/station-host/|pion/cli/|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/|^pion/tools/codecgen/packages/codecgen_rt/(.*/)?(AGENTS|CLAUDE)\.md$|^pion/station-host/(.*/)?(tests|integration)/|^pion/station-host/scripts/parity_audit_lib/)'; then station=true; fi
+  if has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/station-main/|pion/station-host/|pion/cli/|pion/rules/packages/|pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|pion/base/(packages/(base_codec|wire)/|pion\.toml$)|pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|pion/plugin_sdk/packages/plugin_proto/|pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/README\.md$|^pion/sched/packages/sched_plugin/testdata/|^pion/tools/codecgen/packages/codecgen_rt/(.*/)?(AGENTS|CLAUDE)\.md$|^pion/station-host/(.*/)?(tests|integration)/|^pion/station-host/scripts/parity_audit_lib/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$)'; then station=true; fi
   # The TUI's standalone client, its local Pion dependencies (by path or inherited from a workspace's manifest:
   # scripts/plan-covers.ts walks both), Shell archives, toolchain and release scripts.
   tui=false
@@ -175,10 +175,10 @@ decide() {
       check_base=false
       check_linux=false
     else
-      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|pion/client-core/test/core-alloc-budget\.txt$|\.github/workflows/(pion-ui|pion-station|pion-station-main|mq-cancel-stale|preview|beta-station)\.yml$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
-      local pure_excl='^(pion/app/packages/settings/src/usage_real\.pion$|pion/app/packages/sfrealsize/src/|pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$|pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|pion/client-core/packages/passwords/|pion/client-core/packages/views/src/card_shown_parity|pion/client-core/packages/sync/src/plugins_|pion/client-core/packages/protocol/src/topic_policy|pion/base/packages/(base_codec|wire)/)'
-      local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.pion$"
-      local linux_safe="${pure_safe}|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$"
+      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui|client-core)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$|pion/station-host/scripts/parity_audit_lib/.*\.json$|pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*_test\.(pion|c)$|pion/client-core/test/.*\.(mjs|txt|json)$|\.github/workflows/(pion-ui|pion-station|pion-station-main|mq-cancel-stale|preview|beta-station)\.yml$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
+      local pure_excl='^pion/base/packages/(base_codec|wire)/'
+      local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.(pion|c)$"
+      local linux_safe="${pure_safe}|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys"
       if [ "$station_tests" = false ]; then
         if [[ $changed != *$'\n'* ]]; then
@@ -255,6 +255,11 @@ decide() {
     fi
     if ! has '^(cloud/|\.github/deploy\.sh$)'; then
       bundle=false
+    fi
+    if [ "$pion_scale" = true ]; then
+      if ! has '^(pion/client-core/(pion\.(toml|lock)$|scripts/(maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|web/src/core/(sql-meter|wasm-sql)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$)' && ! has_but '^pion/client-core/packages/' "$pion_scale_excl"; then
+        pion_scale=false
+      fi
     fi
   elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
     station_host_macos=false
