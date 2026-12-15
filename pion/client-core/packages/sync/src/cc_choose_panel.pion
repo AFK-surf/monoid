@@ -142,6 +142,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }
   let mut any_borrowable = false
   let options : Array[base_codec::Json] = if need_borrowable {
+    self.preload_borrow_overviews(station, stations)
     let borrowed = present::borrowable_options(
       stations,
       station,
