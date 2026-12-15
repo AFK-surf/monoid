@@ -613,7 +613,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
       let stations : Array[sync::CloudStation] = []
       for row in get_arr(view, "stations") {
         stations.push(sync::CloudStation::{
-          id: j_s(row, "id"), name: j_s(row, "name"), online: j_b(row, "online"), url: j_os(row, "url"),
+          id: j_s(row, "id"), name: j_s(row, "name"), online: sync::cloud_station_online(row), url: j_os(row, "url"),
           endpoint_id: j_os(row, "endpoint_id"), relay: j_os(row, "relay_url"), ips: get_str_arr(row, "ips"),
           mode: j_os(row, "mode"), emoji: j_os(row, "emoji"), icon: j_os(row, "icon"),
           version: j_os(row, "version"), joined: j_b(row, "joined"),
