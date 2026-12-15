@@ -259,6 +259,9 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       (w, st, st != "" || station_rows(src, w).value is Some(_))
     }
   }, fn(p, now) {
+    if embed is Some(_) {
+      p.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+    }
     let (w, st, known) = now
     if w == "" || st == "" {
       sf::read_words_node(p, fn() {
@@ -294,11 +297,11 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           sf::button_node(again, fn() { sf::t("common.retry") }, fn() { plugin_view_retry(v) }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-      root.show(fn() { v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_) }, fn(t) {
+      root.show(at_once=true, fn() { v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_) }, fn(t) {
         match embed {
           Some(draw_embed) => {
             t.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
-            t.pick(fn() { v.embed.get() }, fn(eb, emb) {
+            t.pick(at_once=true, fn() { v.embed.get() }, fn(eb, emb) {
               eb.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
               match emb {
                 PluginViewEmbed::None =>
