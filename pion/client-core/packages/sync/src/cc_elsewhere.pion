@@ -398,7 +398,23 @@ pub fn ClientCore::slack_names_of(self : ClientCore, st : String) -> Array[(Stri
   if st == "" || !self.can_read_station(st) || !store::has_slack_said(self.db) {
     return []
   }
-  let names = store::slack_names(self.db, st, store::has_slack_who(self.db))
+  let who = store::has_slack_who(self.db)
+  let trusted = !self.db.is_closed() && store::row_cache_trusted(self.db)
+  let said_gen = self.db.table_generation("slack_said")
+  let who_gen = self.db.table_generation("slack_who")
+  let cache = self.transcripts.slack_names_cache
+  let names = match cache.get(st) {
+    Some(hit) if trusted && hit.0 == self.db.id && hit.1 == said_gen && hit.2 == who_gen && hit.3 == who => hit.4
+    _ => match store::read_slack_names(self.db, st, who) {
+      sql::SqlResult::Ok(rows) => {
+        if trusted && said_gen == self.db.table_generation("slack_said") && who_gen == self.db.table_generation("slack_who") {
+          cache.set(st, (self.db.id, said_gen, who_gen, who, rows))
+        }
+        rows
+      }
+      sql::SqlResult::Err(_) => []
+    }
+  }
   if !self.transcripts.slack_names_read.contains(st) {
     self.transcripts.slack_names_read.set(st, names)
   }

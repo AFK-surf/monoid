@@ -164,6 +164,15 @@ fn OpenedMetaPending::cache_settle(self : OpenedMetaPending, db : sql::Sql) -> U
   self.cache_losses = db.soon_rollback_count()
 }
 
+fn OpenedMetaPending::cache_fill(self : OpenedMetaPending, k : String, named : Option[ChatNamed]) -> Unit {
+  // (a links' row put keeps the record held of the same chat, as the put keeps it)
+  let v = match (named, self.cache.get(k)) {
+    (Some(n), Some(Some(w))) if n.json.is_none() && w.json.is_some() && w.id == n.id && w.archived == n.archived => Some(ChatNamed::{ ..n, json: w.json })
+    (named, _) => named
+  }
+  self.cache_put(k, v)
+}
+
 /// `k` held as `chat_opened_named` keeps it, the first held let go of where `OPENED_META_CACHE_MAX` are.
 fn OpenedMetaPending::cache_put(self : OpenedMetaPending, k : String, v : Option[ChatNamed]) -> Unit {
   if !self.cache.contains(k) {
@@ -341,12 +350,7 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
       if stood && n == now.length() && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
         for f in now {
           let k = f.station + "\u{1}" + f.req_id
-          // (a links' row put keeps the record held of the same chat, as the put keeps it)
-          let v = match (f.named, self.cache.get(k)) {
-            (Some(n), Some(Some(w))) if n.json.is_none() && w.json.is_some() && w.id == n.id && w.archived == n.archived => Some(ChatNamed::{ ..n, json: w.json })
-            (named, _) => named
-          }
-          self.cache_put(k, v)
+          self.cache_fill(k, f.named)
         }
         self.cache_named_gen = db.table_generation(CHAT_OPENED_NAMED)
       } else {
@@ -675,6 +679,7 @@ fn read_opened_named(
     if !fill {
       continue
     }
+    if pending.cache_stands(db) { pending.cache_fill(k, named) }
     match pending.seen.get(k) {
       // (held of the links, its record not, and read whole now: held whole)
       Some(i) => {

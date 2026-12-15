@@ -121,6 +121,7 @@ pub struct TranscriptState {
   slack_touched : Map[String, (String, String)]
   watch_sources : WatchSources
   slack_names_read : Map[String, Array[(String, String)]]
+  slack_names_cache : Map[String, (Int, Int64, Int64, Bool, Array[(String, String)])]
   slack_said_cache : Map[String, SlackSaidCacheEntry]
   slack_said_order : Array[String]
   // how far this core's puts moved how many items each holds this run (`#page`'s `brought`, `transcript_put_db`)
@@ -169,6 +170,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     slack_touched: Map::new(),
     watch_sources: WatchSources::new(),
     slack_names_read: Map::new(),
+    slack_names_cache: Map::new(),
     slack_said_cache: Map::new(),
     slack_said_order: [],
     grown: Map::new(),
@@ -219,6 +221,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.slack_touched.clear()
   self.watch_sources.clear()
   self.slack_names_read.clear()
+  self.slack_names_cache.clear()
   self.slack_said_cache.clear()
   self.slack_said_order.clear()
   self.grown.clear()
@@ -283,6 +286,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   }
   for st in stations {
     self.slack_names_read.remove(st)
+    self.slack_names_cache.remove(st)
     self.sessions_listed.remove(st)
     self.sessions_reading.remove(st)
     self.sessions_waiters.remove(st)

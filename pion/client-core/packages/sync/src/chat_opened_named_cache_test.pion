@@ -258,3 +258,57 @@ fn onc_run(db : sql::Sql, q : String) -> Unit {
     _ => ()
   }
 }
+
+test "before flush opened targets keep full records, skip ambiguous sessions and forget touched rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-before", 0)
+  let db = core.db
+  let p = store::OpenedMetaPending::new()
+  let targets = onc_targets()
+  let first = onc_read(db, targets, p)
+  let start = s.ran.length()
+  let _ = onc_read(db, targets, p, columns_only=true)
+  onc_must(first == onc_read(db, targets, p) && start == s.ran.length(), "full records and misses reused")
+  let g = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET session = 'shared' WHERE id IN ('sub-0','sub-1')")
+  let touched : Map[String, Bool] = Map::new()
+  for id in ["sub-0", "sub-1", "shared"] { touched.set(id, true) }
+  p.advance_over_chat_writes(db, CO_ST, touched, g, db.table_generation("chat"))
+  let (k, c) = onc_check(s, db, targets, p, "changed")
+  onc_must(k == 1 && c == 1, "changed rows read again")
+  for i in 0..<2 {
+    let (a, b) = onc_check(s, db, [(CO_ST, "shared")], p, "ambiguous")
+    onc_must(a == 1 && b == 1, "multiple sessions cannot be held")
+  }
+  s.dispose()
+}
+
+test "Slack names on a trusted handle follow both tables without consuming the touched comparison" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-slack-names", 0)
+  let db = core.db
+  let _ = dns_ok(store::ensure_slack_said(db))
+  let _ = dns_ok(store::ensure_slack_who(db))
+  onc_run(db, "INSERT INTO slack_who VALUES ('ws/a','U1',1,'One',1)")
+  let first = core.slack_names_of(CO_ST)
+  let start = s.ran.length()
+  onc_must(first.length() == 1 && core.slack_names_of(CO_ST)[0].1 == "One" && start == s.ran.length(), "steady")
+  onc_run(db, "INSERT INTO slack_said (station, session, i, k, out, at, dest, text) VALUES ('ws/a','k',1,0,0,1,'d','t')")
+  let before = s.ran.length()
+  let _ = core.slack_names_of(CO_ST)
+  onc_must(s.ran.length() > before, "said moved")
+  onc_run(db, "UPDATE slack_who SET who = 'Two'")
+  onc_must(core.slack_names_of(CO_ST)[0].1 == "Two", "who moved")
+  core.transcripts.slack_touched.set(tk(CO_ST, "k"), (CO_ST, "k"))
+  onc_must(core.take_slack_touched().1.contains(CO_ST), "still changed")
+  db.set_read_only(true)
+  let at = s.ran.length()
+  let _ = core.slack_names_of(CO_ST)
+  onc_must(s.ran.length() > at, "read only")
+  db.set_read_only(false)
+  db.close()
+  onc_must(core.slack_names_of(CO_ST).length() == 0, "closed")
+  s.dispose()
+}

@@ -286,27 +286,11 @@ fn ClientCore::inbox_key_active_at(self : ClientCore, key : String) -> Option[In
   if named.length() == 0 {
     return None
   }
-  let got = if named.starts_with("thread:") {
+  let thread = if named.starts_with("thread:") {
     match base_codec::parse_int64_str(named.slice(7, named.length())) {
-      Some(th) => store::get_chat_by_thread(self.db, station, th.to_int())
+      Some(th) => Some(th.to_int())
       None => return None
     }
-  } else {
-    // (by its session, else by its id: the key 待处理 lists a chat by)
-    match store::get_chat_by_session(self.db, station, named) {
-      sql::SqlResult::Ok(None) => store::get_chat_by_key(self.db, station, 0, named)
-      other => other
-    }
-  }
-  let rec = match got {
-    sql::SqlResult::Ok(Some(r)) => r
-    _ => return None
-  }
-  match base_codec::json_parse(rec.json) {
-    base_codec::JsonParseResult::Ok(raw) => match base_codec::json_get(raw, "lastActiveAt") {
-      Some(base_codec::Json::Num(v, _)) if v > 0.0 => Some(v.to_int64())
-      _ => None
-    }
-    base_codec::JsonParseResult::Err(_) => None
-  }
+  } else { None }
+  store::chat_last_active_at(self.db, station, named, thread)
 }

@@ -1373,11 +1373,19 @@ pub fn slack_said_of(db : sql::Sql, st : String, session : String) -> Array[Slac
 /// `slackNames`: the Slack people a station's agents were given messages from, by Slack id, their names as last heard,
 /// in the order they were first heard; of `slack_who` where it is kept, else of `slack_said`.
 pub fn slack_names(db : sql::Sql, st : String, who_made : Bool) -> Array[(String, String)] {
+  match read_slack_names(db, st, who_made) {
+    sql::SqlResult::Ok(names) => names
+    sql::SqlResult::Err(_) => []
+  }
+}
+
+/// Only a successful read may be reused on a later open.
+pub fn read_slack_names(db : sql::Sql, st : String, who_made : Bool) -> sql::SqlResult[Array[(String, String)]] {
   let out : Array[(String, String)] = []
   if who_made {
     match rows_typed(db, "SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user", [ss_t(st)], fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
-      sql::SqlResult::Ok(rows) => return rows
-      sql::SqlResult::Err(_) => return out
+      sql::SqlResult::Ok(rows) => return sql::SqlResult::Ok(rows)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   }
   // (a JavaScript `Map` of them in the order heard: a person heard again keeps their place, named as heard last)
@@ -1399,9 +1407,9 @@ pub fn slack_names(db : sql::Sql, st : String, who_made : Bool) -> Array[(String
         }
       }
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  out
+  sql::SqlResult::Ok(out)
 }
 
 /// `forgetStation`'s part: a station's rows of both go; the sessions whose rows went, to be told.

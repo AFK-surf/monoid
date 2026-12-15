@@ -119,9 +119,18 @@ test "inbox.keep with 8 of 15 stations not reached: one write, one commit, each 
   // (every station carried since: none owed, so each not reached is owed anew by the next keep)
   ikbn_owe_none(core)
   kio_must(kio_owed(core).length() == 0, "none owed")
+  let _ = core.db.flush_soon()
   let from = s.ran.length()
   kio_keep(core, 50, ikb_key(2, "c1"), 999)
   kio_must(kio_count(s, from, "INSERT OR REPLACE INTO workspace_pref") == 1, "one write of the record: " + kio_count(s, from, "INSERT OR REPLACE INTO workspace_pref").to_string())
+  kio_must(kio_commits(s, from) == 0, "no immediate commit")
+  let _ = core.db.flush_soon()
+  let other = prb_open(s, DK_ACCT)
+  match store::get_workspace_pref(other, OPS_WS, "inboxState") {
+    sql::SqlResult::Ok(Some(raw)) => kio_must(raw.contains("999"), "keep persisted")
+    _ => panic("missing durable keep")
+  }
+  other.close()
   kio_must(kio_commits(s, from) == 1, "one commit: " + kio_commits(s, from).to_string())
   let owed = kio_owed(core)
   for i in 8..<16 {
@@ -184,6 +193,7 @@ test "the chats kept read listed again by the keys that moved alone: the same by
   ikb_chat(core, 1, "c1", "s1", 11, 1.0, extra=",\"muted\":true")
   same("silenced")
   // (a write rolled back)
+  let _ = core.db.flush_soon()
   let _ = core.db.run("BEGIN")
   let _ = core.db.run("UPDATE workspace_pref SET json = json WHERE key = 'inboxState'")
   let _ = core.db.run("ROLLBACK")
@@ -256,5 +266,110 @@ test "a station's refusal moves both its marks in one write" {
   kio_must(writes == asked2, "one write a refusal: " + writes.to_string() + " for " + asked2.to_string())
   let after = kio_owed(core)
   kio_must(!after.contains("st2") && !after.contains("st3"), "none owed after refusals: " + after.join(","))
+  s.dispose()
+}
+
+test "inbox edits share one commit and another connection reads the resulting record" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let _ = core.db.flush_soon()
+  let from = s.ran.length()
+  let ws = "{\"workspace\":\"" + OPS_WS + "\","
+  kio_keep(core, 1, ikb_key(1, "k"), 2)
+  cas_ok(core, 2, "inbox.dismiss", ws + "\"key\":\"d\"}")
+  cas_ok(core, 3, "inbox.snooze", ws + "\"key\":\"s\",\"until\":9999999999999}")
+  cas_ok(core, 4, "inbox.clearRead", ws + "\"keys\":[\"" + ikb_key(1, "k") + "\"]}")
+  kio_must(kio_count(s, from, "INSERT OR REPLACE INTO workspace_pref") == 4 && kio_commits(s, from) == 0, "four deferred writes")
+  let before = dns_ok(store::get_workspace_pref(core.db, OPS_WS, "inboxState"))
+  let _ = dns_ok(core.db.flush_soon())
+  let other = prb_open(s, DK_ACCT)
+  kio_must(before.is_some() && before == dns_ok(store::get_workspace_pref(other, OPS_WS, "inboxState")) && kio_commits(s, from) == 1, "one durable batch")
+  other.close()
+  s.dispose()
+}
+
+test "inbox timestamps prefer a listed session even without a number, then id, and order threads" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  ikb_chat(core, 1, "alias", "else", 21, 2.0)
+  ikb_chat(core, 1, "first", "alias", 21, 1.0)
+  ikb_chat(core, 1, "archived", "alias", 21, 0.0, archived=1)
+  for raw in ["null", "true", "\"7\"", "0", "-1", "3.75", "0.25", "42"] {
+    onc_run(core.db, "UPDATE chat SET json = json_object('pad',hex(zeroblob(51200)),'lastActiveAt',json('" + raw + "')) WHERE id = 'first'")
+    let expected = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) if n > 0.0 => Some(n.to_int64())
+      _ => None
+    }
+    for name in ["alias", "first", "thread:21"] {
+      kio_must(core.inbox_key_active_at(ikb_key(1, name)) == expected, name + " " + raw)
+    }
+  }
+  onc_run(core.db, "UPDATE chat SET json = '{}' WHERE id = 'first'")
+  kio_must(core.inbox_key_active_at(ikb_key(1, "alias")).is_none(), "session wins")
+  kio_must(core.inbox_key_active_at(ikb_key(1, "missing")).is_none(), "absent")
+  s.dispose()
+}
+
+test "inbox structural equality and trim agree with canonical bytes through escaped key limits" {
+  let a = inbox_empty()
+  let d = KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: Some(3L) }
+  let e = KeptDot::{ ..d, actor: "b" }
+  a.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [d, e] })
+  a.kept_ctx.set("a", 1L)
+  a.snoozed.set("s", InboxSnoozed::{ until: 9L, at: 7L, wake_seq: None })
+  let b = inbox_state_copy(Some(a))
+  kio_must(inbox_state_equal(a, b) && inbox_canonical(a) == inbox_canonical(b), "same fields")
+  b.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [e, d] })
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "order matters")
+  b.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [d, KeptDot::{ ..e, counter: 2L }] })
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "dot counter")
+  b.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [d, e] })
+  b.kept_ctx.set("a", 2L)
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "context")
+  b.kept_ctx.set("a", 1L)
+  b.snoozed.set("s", InboxSnoozed::{ until: 9L, at: 7L, wake_seq: Some(0L) })
+  kio_must(!inbox_state_equal(a, b) && inbox_canonical(a) != inbox_canonical(b), "wake sequence")
+  let key = StringBuilder::new()
+  for i in 0..<30 { key.write_string("雪\u{1}\"\\") }
+  for i in 0..<200 {
+    a.dismissed.set(key.to_string() + i.to_string(), InboxDismissed::{ at: i.to_int64(), deleted: true })
+    if i == 30 || i == 199 {
+      let raw = inbox_canonical(a)
+      let got = inbox_canonical(inbox_trim(a, 0L))
+      if i == 30 {
+        kio_must(inbox_json_upper_bound(a) >= raw.to_bytes().length().to_int64() && got == raw, "fits")
+      } else {
+        kio_must(raw.to_bytes().length() > 60000 && got.to_bytes().length() <= 60000, "trimmed")
+        let n = inbox_trim(a, 0L).dismissed.length() + 2
+        kio_must(got == inbox_canonical(inbox_trim_to(a, 0L, n)) && inbox_canonical(inbox_trim_to(a, 0L, n + 1)).to_bytes().length() > 60000, "largest fitting prefix")
+      }
+    }
+  }
+}
+
+test "an inbox edit refused for lack of space leaves the durable record and shown marks alone" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let key = ikb_key(1, "kept")
+  kio_keep(core, 20, key, 3)
+  let _ = dns_ok(core.db.flush_soon())
+  let before = dns_ok(store::get_workspace_pref(core.db, OPS_WS, "inboxState"))
+  let shown = ib_text(core.inbox_state_shown(OPS_WS))
+  let ws = "{\"workspace\":\"" + OPS_WS + "\","
+  let edits = [
+    ("inbox.keep", "\"key\":\"" + ikb_key(1, "other") + "\"}"),
+    ("inbox.dismiss", "\"key\":\"d\"}"),
+    ("inbox.snooze", "\"key\":\"s\",\"until\":9999999999999}"),
+    ("inbox.clearRead", "\"keys\":[\"" + key + "\"]}"),
+  ]
+  for i in 0..<edits.length() {
+    let (call, params) = edits[i]
+    s.refuse.set("sql.run", "disk full")
+    let reply = bp_call(core, 21 + i, call, ws + params)
+    s.refuse.remove("sql.run")
+    kio_must(reply.contains("sql_error"), call + " refused: " + reply)
+    kio_must(shown == ib_text(core.inbox_state_shown(OPS_WS)), call + " unchanged on screen")
+    let _ = dns_ok(core.db.flush_soon())
+    let other = prb_open(s, DK_ACCT)
+    kio_must(dns_ok(store::get_workspace_pref(other, OPS_WS, "inboxState")) == before, call + " unchanged on disk")
+    other.close()
+  }
   s.dispose()
 }
