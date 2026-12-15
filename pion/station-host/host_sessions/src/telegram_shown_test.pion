@@ -274,3 +274,86 @@ test "telegram-shown-fastpath: SQLITE_BUSY and pending_cards lookup errors retry
   store.close()
   d4_cleanup_dir(dir, path)
 }
+
+test "telegram cards skip the page after unrelated writes but still detect a pending card deletion" {
+  let (dir, path, store) = d4_open_temp_store("tg-tip")
+  let db = store.db
+  let _ = d4_setup_session(store, "a")
+  let other = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let pool = WaitPool::new(1, 4)
+  let waits = WaitPool::new(1, 4)
+  let shown = TelegramCardsShown::new()
+  shown.look(db, dir, pool, waits, transport_seq=1L, now_ms=1000L)
+  debug_assert(db.exec("UPDATE sessions SET last_active_at=last_active_at+1 WHERE key='a'").is_ok(), "local write")
+  let queries : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _us : Int) -> Unit {
+    queries.push(sql)
+  }))
+  shown.look(db, dir, pool, waits, transport_seq=1L, now_ms=1010L)
+  debug_assert(other.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch) VALUES('j','a','j','true','/','tok','running',1,'/dev/null',0)").is_ok(), "external write")
+  shown.look(db, dir, pool, waits, transport_seq=1L, now_ms=1210L)
+  db.set_query_observer(None)
+  debug_assert(queries.length() == 4, queries.join(" | "))
+  for i in [0, 2] {
+    debug_assert(queries[i] == "PRAGMA main.data_version" && queries[i + 1] == "SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", "only the version and tip")
+  }
+
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(60,'telegram:tgc','tg_7','tg_7',1)").is_ok(), "thread")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(60,'a','tgc',1)").is_ok(), "join")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(60,1,'message','601','agent','a','question','{\"type\":\"text\"}',1)").is_ok(), "card")
+  shown.look(db, dir, pool, waits, transport_seq=1L, now_ms=1220L)
+  debug_assert(shown.open.length() == 1, "track the card")
+  debug_assert(other.exec("DELETE FROM pending_cards WHERE thread=60").is_ok(), "close without a new entry")
+  shown.look(db, dir, pool, waits, transport_seq=1L, now_ms=1420L)
+  debug_assert(shown.open.length() == 0 && pool.held.load() + waits.held.load() == 1, "dispatch once at the same tip")
+  other.close()
+  store.close()
+  d4_cleanup_dir(dir, path)
+}
+
+test "telegram cards return no rows for a full page of ordinary messages" {
+  let (dir, path, store) = d4_open_temp_store("tg-page")
+  let db = store.db
+  let _ = d4_setup_session(store, "a")
+  let pool = WaitPool::new(1, 4)
+  let waits = WaitPool::new(1, 4)
+  let shown = TelegramCardsShown::new()
+  shown.look(db, dir, pool, waits)
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(50,'slack:T1','C1','5.1',1),(60,'telegram:tgc','tg_7','tg_7',1)").is_ok(), "threads")
+  debug_assert(db.exec("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<500) INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 50,i,'message','5.'||i,'agent','a','x',1 FROM c").is_ok(), "ordinary messages")
+  let last = match db.first("SELECT MAX(rowid) AS m FROM entries", []) { Ok(Some(r)) => slack_int(r, "m"); _ => panic("last") }
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(60,1,'message','601','agent','a','question','{\"type\":\"text\"}',1)").is_ok(), "next page")
+  let counts : Array[Int] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], rows : Int, _us : Int) -> Unit {
+    if sql == TELEGRAM_CARD_PAGE_SQL { counts.push(rows) }
+  }))
+  shown.look(db, dir, pool, waits)
+  debug_assert(counts.length() == 1 && counts[0] == 0 && shown.after == last && shown.has_more && shown.open.length() == 0, "no rows cross the SQLite boundary")
+  shown.look_with_limit(db, dir, pool, waits, limit=1)
+  debug_assert(counts.length() == 2 && counts[1] == 1 && shown.after > last && !shown.has_more && shown.open.contains(shown.after), "a full final page needs no extra look")
+  db.set_query_observer(None)
+  let plan = aaa_explain(db, TELEGRAM_CARD_PAGE_SQL, [sql_db::int64_to_json(0L), sql_db::int64_to_json(shown.after)])
+  debug_assert(plan.contains("SEARCH e USING INTEGER PRIMARY KEY (rowid>? AND rowid<") && !plan.contains("SCAN e"), plan)
+  debug_assert(plan.contains("SEARCH t USING INTEGER PRIMARY KEY (rowid=?)") && !plan.contains("SCAN t"), plan)
+  store.close()
+  d4_cleanup_dir(dir, path)
+}
+
+test "telegram cards cross a large gap in one look and keep the page bounded" {
+  let (dir, path, store) = d4_open_temp_store("tg-gap")
+  let db = store.db
+  let _ = d4_setup_session(store, "a")
+  let pool = WaitPool::new(1, 4)
+  let waits = WaitPool::new(1, 4)
+  let shown = TelegramCardsShown::new()
+  shown.look(db, dir, pool, waits)
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(60,'telegram:tgc','tg_7','tg_7',1)").is_ok(), "thread")
+  // Explicit rowids leave the same gap as deleting 100,000 entries.
+  debug_assert(db.exec("INSERT INTO entries(rowid,thread,n,kind,ts,author_kind,author,text,card,at) VALUES(100001,60,1,'message','601','agent','a','question','{\"type\":\"text\"}',1),(100002,60,2,'message','602','agent','a','note',NULL,2)").is_ok(), "sparse entries")
+  shown.look_with_limit(db, dir, pool, waits, limit=1)
+  debug_assert(shown.after == 100001L && shown.has_more && shown.open.contains(100001L), "first look reaches exactly the first surviving entry")
+  shown.look_with_limit(db, dir, pool, waits, limit=1)
+  debug_assert(shown.after == 100002L && !shown.has_more, "second look reaches the tip")
+  store.close()
+  d4_cleanup_dir(dir, path)
+}
