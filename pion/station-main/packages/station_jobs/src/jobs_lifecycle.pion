@@ -153,6 +153,8 @@ pub fn JobManager::relaunch(
       Some(j) => j
       None => continue
     }
+    // (one that ended long ago is the store's to tell: `get_job`)
+    if job_ended_long_ago(job, now_ms) { continue }
     let _ = self.load_from_store(job)
     if !job_state_is_up(job.state) {
       continue

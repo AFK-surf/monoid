@@ -225,6 +225,15 @@ fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::
   err
 }
 
+// A job as this station knows it: kept here, else as the store keeps it (one that ended long ago is let go here,
+// `station_jobs::JobManager::forget_ended`).
+fn known_job(db : sql_db::Db, jobs : station_jobs::JobManager, id : String) -> Option[station_jobs::JobRecord] {
+  match jobs.get(id) {
+    Some(j) => Some(j)
+    None => match station_store::get_job(db, id) { Ok(Some(r)) => Some(stored_job(r)); _ => None }
+  }
+}
+
 // A job as the store keeps it (`saved_job`'s other way).
 fn stored_job(r : station_store::JobRecord) -> station_jobs::JobRecord {
   let int = fn(v : Option[Int64]) -> Option[Int] { match v { Some(n) => Some(n.to_int()); None => None } }
@@ -482,7 +491,7 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id
-  let job = match jobs.get(id) {
+  let job = match known_job(db, jobs, id) {
     Some(j) if j.session == session => j
     Some(_) => return Some(text_result("job " + id + " is another session's", true))
     None => return Some(text_result("unknown job",true))

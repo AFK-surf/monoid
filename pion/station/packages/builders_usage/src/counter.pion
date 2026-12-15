@@ -76,6 +76,30 @@ pub struct Counter {
   // The saved positions this pass read ahead (`preload_known`), and the sessions read so since `files` was made.
   mut preload : Map[String, Counted]
   mut preloaded : Map[String, Bool]
+  // The most positions kept between passes (`FILES_KEPT_MOST`; `release_files`).
+  pub mut files_kept_most : Int
+}
+
+/// The most transcripts' positions kept between passes (`files`): each is the store's (`usage_files`), read again by
+/// the next pass that needs it (`position`, `preload_known`), so letting them go changes nothing counted. A first
+/// sweep over every recent transcript reads tens of thousands; they are not held for the rest of the process.
+pub let FILES_KEPT_MOST : Int = 2048
+
+/// After a pass: past `files_kept_most` positions, all of them let go (with the sessions read ahead, so the next pass
+/// reads its own ahead again).
+pub fn Counter::release_files(self : Counter) -> Unit {
+  match self.files {
+    Some(f) if f.length() > self.files_kept_most => {
+      self.files = None
+      self.preloaded = Map::new()
+    }
+    _ => ()
+  }
+}
+
+/// How many positions are kept between passes (`files`).
+pub fn Counter::kept_files(self : Counter) -> Int {
+  match self.files { Some(f) => f.length(); None => 0 }
 }
 
 pub fn Counter::new(client : builders_core::ShellClient, db : sql_db::Db, sep : String) -> Counter {
@@ -97,6 +121,7 @@ pub fn Counter::new(client : builders_core::ShellClient, db : sql_db::Db, sep : 
     missed: Map::new(),
     preload: Map::new(),
     preloaded: Map::new(),
+    files_kept_most: FILES_KEPT_MOST,
   }
 }
 
@@ -1163,6 +1188,7 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
   }
   self.sources_cache = Map::new()
   self.preload = Map::new()
+  self.release_files()
 
   let only_none = match only {
     None => true
