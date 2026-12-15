@@ -241,7 +241,10 @@ fn create_chat_in_db(
     }
     let keyarg = base_codec::json_str(key)
     let _ = t.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,'',?2,?3,?4,?5,?6)",[keyarg,caller,base_codec::json_str(optional(userkey).unwrap_or(key)),title,at,base_codec::json_int(if mode == "me" { 1 } else { 0 })])?
-    let from = optional(text_column(src,"title")).unwrap_or(session)
+    let from = match t.first("SELECT COALESCE(NULLIF(h.title,''),NULLIF(h.auto_title,''),NULLIF(s.title,'')) named FROM sessions s LEFT JOIN threads h ON h.home=s.key WHERE s.key=?1 ORDER BY h.id DESC LIMIT 1",[base_codec::json_str(session)])? {
+      Some(r) => optional(text_column(r,"named")).unwrap_or(session)
+      None => session
+    }
     let first = opening_from(lang,from,peer_chat_link(cloud,ws,session),base_codec::json_int(if mode=="me" { 1 } else { 0 }))+"\n\n"+text
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(first),attachments:first_attachments,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[key])?
@@ -287,7 +290,7 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
   let count = base_codec::json_int(limit)
   let lines = StringBuilder()
   if tool == "chat_list" {
-    let rows = db.all("SELECT s.key,s.title FROM sessions c JOIN sessions s ON s.ws IS c.ws WHERE c.key=?1 AND (?2='' OR instr(lower(COALESCE(s.model,'')),lower(?2))>0) AND (?3='' OR instr(lower(COALESCE(s.title,s.key)),lower(?3))>0) AND (?4='' OR s.created_by=CASE ?4 WHEN 'me' THEN c.created_by ELSE ?4 END) AND (?5 IS NULL OR (s.archived_at IS NOT NULL)=?5) ORDER BY s.last_active_at DESC,s.key LIMIT ?6",[caller,base_codec::json_str(field(args,"model")),base_codec::json_str(field(args,"query")),base_codec::json_str(field(args,"created_by")),prop(args,"archived"),count])?
+    let rows = db.all("SELECT s.key,COALESCE((SELECT COALESCE(NULLIF(t.title,''),NULLIF(t.auto_title,'')) FROM threads t WHERE t.home=s.key ORDER BY t.id DESC LIMIT 1),s.title) title FROM sessions c JOIN sessions s ON s.ws IS c.ws WHERE c.key=?1 AND (?2='' OR instr(lower(COALESCE(s.model,'')),lower(?2))>0) AND (?3='' OR instr(lower(COALESCE(COALESCE((SELECT COALESCE(NULLIF(t.title,''),NULLIF(t.auto_title,'')) FROM threads t WHERE t.home=s.key ORDER BY t.id DESC LIMIT 1),s.title),s.key)),lower(?3))>0) AND (?4='' OR s.created_by=CASE ?4 WHEN 'me' THEN c.created_by ELSE ?4 END) AND (?5 IS NULL OR (s.archived_at IS NOT NULL)=?5) ORDER BY s.last_active_at DESC,s.key LIMIT ?6",[caller,base_codec::json_str(field(args,"model")),base_codec::json_str(field(args,"query")),base_codec::json_str(field(args,"created_by")),prop(args,"archived"),count])?
     for r in rows { lines.write_string(text_column(r,"key")+" "+text_column(r,"title")+"\n") }
   } else {
     let raw_name = field(args,if tool == "chat_read" { "chat" } else { "to" })

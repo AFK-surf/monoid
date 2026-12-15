@@ -113,7 +113,6 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
       match moved { Some((station,where)) if where==ws => (station,key); _ => return Err("give the link to a chat on another station") }
     }
   }
-  if call.name=="chat_configure" && base_codec::json_get(args,"title").is_some() { return retitle_peer_chat(call,plane,request_ws,station,chat,args) }
   if call.name=="chat_configure" && has_classification(args) {
     if has_chat_settings(args) { return Err("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately") }
     let classified = plane.ask_cancel(call.stop,request_ws,station,classified_request(call.session,chat,args),None)?
@@ -245,25 +244,4 @@ fn shared_listing(xshare : Option[XshareHandle], ws : String, args : base_codec:
   }
   let more = if outside.length() > lines.length() { "\n("+(outside.length()-lines.length()).to_string()+" more shared; narrow query)" } else { "" }
   "\n\nShared with this workspace by other workspaces (read with chat_read, by the link):\n"+lines.join("\n")+more
-}
-
-// chat-configure.ts `retitle` where the chat is on another station: asks it to rename the chat this one leads, then
-// names it so in what this station opened (`opened_chats`).
-fn retitle_peer_chat(call : StationTool, plane : host_mesh::PlaneInbox, request_ws : Option[String], station : String, chat : String, args : base_codec::Json) -> Result[String,String] {
-  if has_classification(args) || has_chat_settings(args) { return Err("title cannot be combined with other changes; call chat_configure separately") }
-  let given = match prop(args,"title") { Str(t) => t; _ => return Err("title must be a string") }
-  let title = match led_title(given) { Ok(t) => t; Err(e) => return Err(e.message) }
-  let ask = base_codec::json_obj([
-    ("method",base_codec::json_str("session.configure")),("session",base_codec::json_str(call.session)),("chat",base_codec::json_str(chat)),("title",base_codec::json_str(title)),
-  ])
-  let answer = match plane.ask_cancel(call.stop,request_ws,station,ask,None) { Ok(a) => a; Err(e) => return Err("rename request to station " + station + " failed: " + e) }
-  // (a station from before reads no title and answers what the chat runs)
-  let target = field(answer.json(),"target").trim()
-  if !(prop(answer.json(),"retitled") is Bool(true)) || target == "" { return Err("station " + station + " is not updated yet: its chats cannot be renamed from here") }
-  let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
-  // (only while this chat leads it still, so an answer come late never names one another took up: store.ts `setOpenedTitle`)
-  let named = match prop(answer.json(),"title") { Str(t) if t != "" => t; _ => title }
-  let kept = db.run("UPDATE opened_chats SET title=?1 WHERE child_station=?2 AND child=?3 AND parent_station='' AND parent=?4 AND led=1",[base_codec::json_str(named),base_codec::json_str(station),base_codec::json_str(target),base_codec::json_str(call.session)])
-  db.close()
-  match kept { Ok(_) => text_from_peer(answer); Err(e) => Err(e.message) }
 }

@@ -77,3 +77,12 @@ test "the chat that leads a chat renames it, as often as it likes, never over pe
   nl_refused(rename("", leader, child, "\u{3000}"), "must not be empty")
   match led_title("A\u{3000}\u{00A0}B") { Ok(t) => nl_check(t == "A B", "white space beyond ASCII collapses as JavaScript's: " + t); Err(e) => panic(e.message) }
 }
+
+test "chat_list says the name a chat's agent gave it since it was opened" {
+  let db = nl_db()
+  let (key, thread) = nl_chat(db, "", 2000L)
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { name_opened_chat(t, key, thread, "Opened") }) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.run("UPDATE threads SET auto_title='Renamed' WHERE id=?1", [base_codec::json_int64(thread)]) { Ok(_) => (); Err(e) => panic(e.message) }
+  let listed = match chat_query(db, key, "chat_list", base_codec::json_obj([("query", base_codec::json_str("renamed"))])) { Ok(t) => t; Err(e) => panic(e.message) }
+  nl_check(listed.contains(key + " Renamed"), "listed as " + listed)
+}
