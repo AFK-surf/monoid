@@ -2670,15 +2670,6 @@ jobs:
             fi
           done
 
-      # Share preview.yml's warm mbui-linux-x64 .deb cache so GTK4/libsoup/epoxy install offline
-      # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
-      # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
-      - name: Install Linux host headers (GTK4/libsoup/epoxy)
-        uses: ./.github/actions/apt
-        with:
-          name: mbui-linux-x64
-          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
-
       - name: Configure toolchain & start Android arm64 gate
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -2708,7 +2699,7 @@ jobs:
             rm -rf "$PION_SRC"
             echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
           fi
-          # The two independent Android gates run in parallel in the background beside the Linux builds:
+          # The two independent Android gates run in parallel in the background beside the apt install and Linux builds:
           # (1) Native arm64 staticlib + JNI link gate (`scripts/check-native-host.sh android`), and
           # (2) Android Java + manifest + resource + apk.lock compile gate (`scripts/check-android-java.py`,
           #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for the Pion core on variant=beta).
@@ -2729,6 +2720,15 @@ jobs:
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
+
+      # Share preview.yml's warm mbui-linux-x64 .deb cache so GTK4/libsoup/epoxy install offline
+      # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
+      # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
+      - name: Install Linux host headers (GTK4/libsoup/epoxy)
+        uses: ./.github/actions/apt
+        with:
+          name: mbui-linux-x64
+          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
 
       - name: Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)
         id: build
@@ -2764,20 +2764,31 @@ jobs:
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
-          # The Linux app's link (pion/app/scripts/linux.sh): the Pion core's library made a program by the app's own
-          # link, scripts/link-stillfail.sh (its system libraries read from the packages' [link.linux]), over the
-          # shell's stub: no symbol left unresolved, and nothing of Hermes in it.
-          TL0="$(date +%s)"
+          # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
+          # use disjoint work dirs; resolve libghostty-vt once and run both in parallel.
+          GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
           mkdir -p "$RUNNER_TEMP/ui-link"
-          STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
-            sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
-          sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
-          echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
-          # The app's terminals end to end: terminal_ghostty.c over libghostty-vt, reached through invar's compat
-          # bridges as Pion's calls reach it (the links above hold each program to its terminal_ghostty.c).
-          TG0="$(date +%s)"
-          sh pion/app/scripts/check-terminal.sh
-          echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
+          (
+            set -euo pipefail
+            TL0="$(date +%s)"
+            STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" \
+              sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+            sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
+            echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
+          ) &
+          PID_LINK=$!
+          (
+            set -euo pipefail
+            TG0="$(date +%s)"
+            STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" sh pion/app/scripts/check-terminal.sh
+            echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
+          ) &
+          PID_TERM=$!
+          RC_LINK=0; RC_TERM=0
+          wait "$PID_LINK" || RC_LINK=$?
+          wait "$PID_TERM" || RC_TERM=$?
+          test "$RC_LINK" -eq 0
+          test "$RC_TERM" -eq 0
           # The two Android gates started in parallel with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android-native.rc" ] || [ ! -f "$RUNNER_TEMP/android-java.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android-native.log"

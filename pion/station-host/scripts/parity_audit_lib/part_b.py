@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import functools
 import json
 import os
 import posixpath
@@ -20,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import _regex_context, _regex_end, blank_comments, blank_pion_multiline_strings, match_close, read_text, rel, walk_files
+from .common import _regex_context, _regex_end, blank_comments, match_close, read_text, rel, walk_files
 
 LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
 BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
@@ -182,104 +183,78 @@ def _extract_ledger_entries(data: Any, fname: str, errors: list[str]) -> list[di
     return out
 
 
+_PION_TEST_RAW = re.compile(
+    r'"(?:\\.|[^"\\])*(?:"|\\?$)|//[^\n]*|#\|[^\n]*|(?<![.\w])test[ \t]*"((?:\\.|[^"\\]|\\$)*)"?',
+    re.S,
+)
+_TS_TEST_SCAN = re.compile(
+    r'''/|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|`(?:\\.|[^`\\])*(?:`|\\?$)|(?<![.\w])(?:test|it)\b''',
+    re.S,
+)
+_TS_TEST_HEAD = re.compile(r'''(?:\.(\w*))?[ \t\r\n]*\([ \t\r\n]*(['"`])''')
+_TS_QUOTED_BODY = {
+    '"': re.compile(r'((?:\\.|[^"\\]|\\$)*)"?', re.S),
+    "'": re.compile(r"((?:\\.|[^'\\]|\\$)*)'?", re.S),
+    "`": re.compile(r"((?:\\.|[^`\\]|\\$)*)`?", re.S),
+}
+_TS_COMMA_BRACE = re.compile(r"[ \t\r\n]*,[ \t\r\n]*\{")
+_TS_SKIP_OPT = re.compile(r'''(?:(?:\b(?:skip|todo))|"(?:skip|todo)"|'(?:skip|todo)')\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)''')
+
+
+@functools.lru_cache(maxsize=2048)
+def _find_declared_test_names_cached(text: str, is_ts: bool) -> frozenset[str]:
+    if not is_ts:
+        if "test" not in text:
+            return frozenset()
+        return frozenset(g for m in _PION_TEST_RAW.finditer(text) if (g := m.group(1)) is not None)
+    if "test" not in text and "it" not in text:
+        return frozenset()
+    clean = blank_comments(text, ts=True)
+    names: set[str] = set()
+    pos = 0
+    while True:
+        m = _TS_TEST_SCAN.search(clean, pos)
+        if m is None:
+            break
+        s = m.start()
+        ch = clean[s]
+        if ch in "\"'`":
+            pos = m.end()
+            continue
+        if ch == "/":
+            if _regex_context(clean, s):
+                j = _regex_end(clean, s)
+                if j > 0:
+                    pos = j
+                    continue
+            pos = m.end()
+            continue
+        hm = _TS_TEST_HEAD.match(clean, m.end())
+        if hm is None or hm.group(1) in ("skip", "todo"):
+            pos = m.end()
+            continue
+        bm = _TS_QUOTED_BODY[hm.group(2)].match(clean, hm.end())
+        if bm is None:
+            pos = m.end()
+            continue
+        q_end = bm.end()
+        skipped = False
+        cb = _TS_COMMA_BRACE.match(clean, q_end)
+        if cb is not None:
+            brace_at = cb.end() - 1
+            opts = clean[brace_at:match_close(clean, brace_at, ts=True)]
+            if _TS_SKIP_OPT.search(opts):
+                skipped = True
+        if not skipped:
+            names.add(bm.group(1))
+        pos = q_end
+    return frozenset(names)
+
+
 def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
     """Lexically extract declared test names (`test "..."` in Pion, `test("...")`/`it("...")`/`describe("...")` in TS),
     skipping comments and string literals so a docstring like `'test("imaginary", () => {})'` never matches."""
-    clean = blank_comments(text, ts=is_ts)
-    if not is_ts:
-        clean = blank_pion_multiline_strings(clean)
-    names: set[str] = set()
-    i, n = 0, len(clean)
-    quotes = "\"'`" if is_ts else "\""
-    while i < n:
-        ch = clean[i]
-        if ch in quotes:
-            q = ch
-            i += 1
-            while i < n and clean[i] != q:
-                if clean[i] == "\\":
-                    i += 2
-                    continue
-                i += 1
-            i += 1
-            continue
-        if is_ts and ch == "/" and _regex_context(clean, i):
-            j = _regex_end(clean, i)
-            if j > 0:
-                i = j
-                continue
-        if ch.isalpha() or ch == "_":
-            start = i
-            while i < n and (clean[i].isalnum() or clean[i] == "_"):
-                i += 1
-            ident = clean[start:i]
-            # Must not be a member access like `foo.test(...)`
-            prev_ch = clean[start - 1] if start > 0 else ""
-            if prev_ch == ".":
-                continue
-            if not is_ts and ident == "test":
-                j = i
-                while j < n and clean[j] in " \t":
-                    j += 1
-                if j < n and clean[j] == '"':
-                    k = j + 1
-                    buf: list[str] = []
-                    while k < n and clean[k] != '"':
-                        if clean[k] == "\\" and k + 1 < n:
-                            buf.append(clean[k:k + 2])
-                            k += 2
-                            continue
-                        buf.append(clean[k])
-                        k += 1
-                    names.add("".join(buf))
-                    i = k + 1
-            elif is_ts and ident in ("test", "it"):
-                j = i
-                # Optional modifier (`.only` allowed; `.skip` / `.todo` are non-runnable and rejected).
-                if j < n and clean[j] == ".":
-                    j += 1
-                    mod_start = j
-                    while j < n and (clean[j].isalnum() or clean[j] == "_"):
-                        j += 1
-                    if clean[mod_start:j] in ("skip", "todo"):
-                        continue
-                while j < n and clean[j] in " \t\r\n":
-                    j += 1
-                if j < n and clean[j] == "(":
-                    j += 1
-                    while j < n and clean[j] in " \t\r\n":
-                        j += 1
-                    if j < n and clean[j] in quotes:
-                        q = clean[j]
-                        k = j + 1
-                        buf = []
-                        while k < n and clean[k] != q:
-                            if clean[k] == "\\" and k + 1 < n:
-                                buf.append(clean[k:k + 2])
-                                k += 2
-                                continue
-                            buf.append(clean[k])
-                            k += 1
-                        # Static scope: reject explicit literal `skip`/`todo` (`true` or non-empty string); dynamic
-                        # runtime expressions (e.g. `{ skip: skip }`) are left to the CI test runner.
-                        skipped = False
-                        m = k + 1
-                        while m < n and clean[m] in " \t\r\n":
-                            m += 1
-                        if m < n and clean[m] == ",":
-                            m += 1
-                            while m < n and clean[m] in " \t\r\n":
-                                m += 1
-                            if m < n and clean[m] == "{":
-                                opts = clean[m:match_close(clean, m, ts=True)]
-                                if re.search(r"""(?:(?:\b(?:skip|todo))|"(?:skip|todo)"|'(?:skip|todo)')\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)""", opts):
-                                    skipped = True
-                        if not skipped:
-                            names.add("".join(buf))
-                        i = k + 1
-            continue
-        i += 1
-    return names
+    return set(_find_declared_test_names_cached(text, is_ts))
 
 
 def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
