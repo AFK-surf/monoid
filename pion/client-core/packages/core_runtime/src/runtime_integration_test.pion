@@ -341,6 +341,51 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       None => ()
     }
   }
+  // Explicit selector fixtures take precedence over projections of whole chat rows.
+  if self.canned.get(stmt).is_none() {
+    let full = if stmt == store::sql_chat_active_id_session_by_thread() {
+      store::sql_chat_by_thread()
+    } else if stmt == store::sql_chat_thread_by_id() {
+      store::sql_chat_by_key()
+    } else if stmt == store::sql_chat_thread_by_session() {
+      store::sql_chat_by_session()
+    } else if stmt == store::sql_chat_thread_by_session_any() {
+      store::sql_chat_by_session_any()
+    } else { "" }
+    if full != "" {
+      let mut source = self.canned.get(full).unwrap_or([])
+      for f in self.extra_sql {
+        match f(full, p) {
+          Some(rs) => { source = rs; break }
+          None => ()
+        }
+      }
+      for row in source {
+        let cols = match row {
+          base_codec::Json::Arr(cs) if cs.length() >= 4 => cs
+          _ => continue
+        }
+        let doc = match base_codec::json_parse(sql::col_text(cols, 3)) {
+          base_codec::JsonParseResult::Ok(v) => v
+          _ => base_codec::Json::Null
+        }
+        if full == store::sql_chat_by_thread() {
+          let session = match base_codec::json_get(doc, "session") {
+            Some(base_codec::Json::Str(key)) => base_codec::json_str(key)
+            _ => base_codec::Json::Null
+          }
+          rows.push(base_codec::json_arr([cols[2], session]))
+        } else {
+          let thread = match base_codec::json_get(doc, "thread") {
+            Some(base_codec::Json::Num(n, _)) if n == n.floor() => base_codec::json_int(n.to_int())
+            _ => base_codec::Json::Null
+          }
+          rows.push(base_codec::json_arr([thread]))
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(rows))
+    }
+  }
   let mut run_changes = 0
   if stmt == "SELECT json FROM account_doc WHERE name = ?" {
     match docs.get(param_text(p, 0)) {
