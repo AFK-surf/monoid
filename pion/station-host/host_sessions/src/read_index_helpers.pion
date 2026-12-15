@@ -405,6 +405,15 @@ pub fn enqueue_process_jobs() -> Unit {
   }
 }
 
+// The runner name lookup (`sandbox_name_meta`/`sandbox_name_rows`) a memory look or a take-up found missing or behind
+// (sandbox-name-builder.ts `prepare`).
+pub fn enqueue_sandbox_names() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_SANDBOX_NAMES])
+    None => ()
+  }
+}
+
 let KEY_LATEST_THREAD_PREFIX : String = "lt:"
 
 let LATEST_THREAD_REQUESTER_SLOT : Mutex[Array[(Int, (String) -> Unit)]] = Mutex::new([])

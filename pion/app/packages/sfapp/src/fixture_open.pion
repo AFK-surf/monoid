@@ -218,6 +218,16 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       sf::set_words(sfbase::fill)
       (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }), 390.0)
     }
+    // (a notification's chat in the drawer over it on a phone: the chat itself; -long: one whose title runs past a line)
+    "chat-notice-sheet" => {
+      sf::set_words(sfbase::fill)
+      open_notice_chat_sheet(src, r) |> ignore
+    }
+    "chat-notice-sheet-long" => {
+      sf::set_words(sfbase::fill)
+      open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: "s-notice", title: "完善 Monoid Comma 风格 UI 贯彻与跨端视觉核对清单", station_name: "Willow" })
+      |> ignore
+    }
     "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     open_subchats(src, r)
     "chat-job" => {
@@ -496,6 +506,10 @@ pub fn open_fixture_over(mode : String, src : sfbase::Source) -> Unit {
 /// pointer, the last in the dialog's foot corners); the card to share of the agents at work (share-card); a new
 /// workspace, empty and with an invite code found wrong (new-workspace, new-workspace-code).
 pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
+  // (a desktop's 窗口 open over a terminal of 远程's kept going: screen-windows-kept)
+  if mode.starts_with("screen-windows-kept") {
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  }
   // slice 8's panels over the chat (decide_fixture.mbt)
   open_decide_panels(mode, src)
   if mode == "files-add-folder" {
@@ -599,15 +613,48 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     settings::fixture_place_remote()
     // (远程 is the first of the second bar: reached by sliding up to it, so that bar is the one in view, its ball on 远程;
     // place-remote-home stays on Home, the first bar in view, for a finger to slide up to 远程 from there)
-    if mode != "place-remote-home" {
+    if mode != "place-remote-home" && !mode.starts_with("place-remote-pill") {
       let (sets, _) = sfbase::bars_in(src, "ws1")
       sfbase::bars_picked.set(Some((sets, 1)))
     }
   }
+  // 远程's workbench's tabs as it was (实验性功能's remoteWorkspace off, sfbase's remote_tabs): Willow's desktop, a tab of
+  // its browser and a terminal (place-remote-tabs)
   if mode == "place-remote-tabs" {
     sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
     sfbase::remote_tab_open(src, "ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "发布清单 - localhost:5173", until_gone: false })) |> ignore
     sfbase::remote_tab_open(src, "ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  }
+  // 远程's workspace's tabs (sfbase's remote_space): a terminal pinned, Willow's desktop and the person's own tab of its
+  // browser opened today, the terminal shown (place-remote-arc), the sidebar folded (place-remote-folded)
+  if mode == "place-remote-arc" || mode == "place-remote-folded" {
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }), pin=true) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:u_mail", title: "收件箱 - Proton Mail", until_gone: false })) |> ignore
+    let tabs = sfbase::remote_space_tabs("ws1")
+    sfbase::remote_space_select("ws1", tabs[0].id)
+    // (⌘\: its sidebar folded, the canvas the pane's whole)
+    if mode == "place-remote-folded" {
+      sfdesk::wide.folded.set(true)
+    }
+  }
+  // 远程's folders (sffixture's remote_folders_fixture: 发布值守 the team's, Willow's desktop and a terminal in it; 我的调试
+  // the person's own, Maple's desktop in it) beside today's tabs: a terminal and the person's own browser's tab in no
+  // folder, Willow's desktop its bookmark's, shown (place-remote-folders; place-remote-organize, for 一键整理)
+  if mode == "place-remote-folders" || mode == "place-remote-organize" || mode == "place-remote-20-folders" {
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:u_mail", title: "收件箱 - Proton Mail", until_gone: false })) |> ignore
+    sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st2", terminal: "term-5", watch: false, cwd: "~/proj/api" })) |> ignore
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
+  }
+  // 远程's tabs kept going as their pages were gone back from (sfbase's remote_space): a sign-in's screen and, but for
+  // place-remote-pill, a terminal: the chats' sidebar's foot on the wide frame saying the sign-in (place-remote-kept),
+  // the strip over a phone's Home (place-remote-pill, place-remote-pill2), 远程's page's 正在打开 (place-remote-live)
+  if mode == "place-remote-kept" || mode.starts_with("place-remote-pill") || mode == "place-remote-live" {
+    sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "登录 GitHub", until_gone: true })) |> ignore
+    if mode != "place-remote-pill" {
+      sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+    }
   }
 }
 
@@ -633,7 +680,11 @@ fn fixture_web(src : sfbase::Source, mode : String) -> Unit {
     _ => {
       sfdesk::web_page_beside(src, r, fixture_web_url, owner, at.epoch) |> ignore
       if mode == "chat-web-full" {
-        sfbase::tab_full_open(r, sfdesk::side_now(src, r).1)
+        // (no tab in front, none over the whole window: never one of no key)
+        let front = sfdesk::side_now(src, r).1
+        if front != "" {
+          sfbase::tab_full_open(r, front)
+        }
       }
     }
   }
@@ -794,7 +845,8 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode.starts_with("plugin-view-side") {
     // (a workspace plugin's sidebar applet as its rail's place: the counter's, 实验性功能's `plugins` on)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-counter/counter"))
-  } else if mode == "place-stations-overview" {
+  } else if mode == "place-stations-overview" || mode.starts_with("place-stations-overview-fleet") {
+    // (-fleet: a workspace of real size, settings' fleet_fixture.pion)
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::StationsOverview)
   } else if mode.starts_with("place-stations-scheduling") {
@@ -857,7 +909,7 @@ pub fn open_mode(mode : String) -> Unit {
     }
     sfbase::open_setting("station:ws1/st1")
     sfbase::app.nav.push(.Terminal({ station: "ws1/st1", terminal: tid, watch: false, cwd: "" }))
-  } else if mode == "triage-place" || mode == "triage-phase2" {
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" {
     // (待处理 as a phone's place, the bar's)
     sfbase::app.nav.replace(.Place("attention"))
   } else if mode == "triage-review" {
@@ -869,11 +921,13 @@ pub fn open_mode(mode : String) -> Unit {
     let stops = [stop("thread:21", "ws1/st2", "夜里的备份", Option::None), stop("s-c1", "ws1/st1", "整理发布清单", Some(8.0)), stop("s-c1", "ws1/st1", "整理发布清单", Some(12.0)), stop("s-c4", "ws1/st1", "给设置页加一个深色模式开关", Option::None)]
     sfbase::app.nav.push(.Chat(stops[1].chat))
     sfbase::review_begin(stops, 1)
-  } else if mode == "place-remote-tabs" {
-    sfbase::app.nav.replace(.Place("remote"))
-  } else if mode == "place-remote-home" {
+  } else if mode == "place-remote-home" || mode == "place-remote-kept" || mode.starts_with("place-remote-pill") {
     // (Home, as the app starts, over 远程's stations: Maple online beside Willow)
     ()
+  } else if mode == "place-remote-tabs" {
+    sfbase::app.nav.replace(.Place("remote"))
+  } else if mode == "place-remote-ws" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
+    sfbase::app.nav.replace(.Place("remote"))
   } else if mode.starts_with("place-") {
     // a place of the rail's in the wide frame: place-stations, place-profiles, place-connects,
     // place-usage
@@ -1098,7 +1152,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "screen-full-tools", "screen-gone", "screen-keys", "screen-live", "screen-login-fill", "screen-login-pick", "screen-not-drivable", "screen-outdated", "screen-pages", "screen-read-only",
     "screen-reconnecting", "screen-trackpad", "screen-trackpad-command", "screen-user-pages", "screen-user-tabs", "screen-windows", "screen-window", "settings-home", "settings-general", "settings-appearance", "settings-experimental",
     "settings-me", "settings-me-reading", "settings-workspace", "settings-security", "settings-vault",
-    "settings-vault-items", "settings-vault-item", "settings-stations", "settings-stations-unprotected", "settings-station", "settings-station-unprotected", "settings-station-unprotected-blocked", "settings-station-terminals", "settings-station-offline", "settings-station-env", "settings-station-processes",
+    "settings-vault-items", "settings-vault-item", "settings-vault-grants", "settings-stations", "settings-stations-unprotected", "settings-station", "settings-station-unprotected", "settings-station-unprotected-blocked", "settings-station-terminals", "settings-station-offline", "settings-station-env", "settings-station-processes",
     "settings-station-mark", "settings-station-lower", "settings-station-versions", "settings-station-updated", "settings-station-network", "settings-station-copies", "settings-station-copies-alone",
     "settings-station-restore", "settings-station-restore-offer", "settings-station-restore-confirm", "settings-station-restore-confirm-long",
     "settings-station-restored",

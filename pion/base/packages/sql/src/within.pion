@@ -1,4 +1,4 @@
-// Statements under a budget (the shell's `budget` and `sql.begin`/`sql.end`: client/shell/src/sql.rs): at most so many
+// Statements under a budget (the shell's `budget` and `sql.begin`/`sql.end`): at most so many
 // VM steps, so many milliseconds, and (`give_way`) none while the app's messages wait. A statement over it is
 // interrupted and what it wrote rolled back. A budget runs only where that rolls back nothing another wrote: a
 // statement alone outside any transaction, a read alone inside another's, or a step of the caller's own
@@ -55,6 +55,7 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   self.occupied = None
   self.row_caches.clear()
   self.list_caches.clear()
+  self.json_caches.clear()
   if preempted_step { self.end_preempted_step() } else { self.watches.clear() }
 }
 
@@ -107,8 +108,14 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       match w { Within::Out(_) => self.rolled_back(); _ => () }
       w
     }
-    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => Within::Done(n.to_int())
-    shell::AskResult::Ok(_) => Within::Done(0)
+    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
+      self.note_wal_write()
+      Within::Done(n.to_int())
+    }
+    shell::AskResult::Ok(_) => {
+      self.note_wal_write()
+      Within::Done(0)
+    }
   }
 }
 
@@ -209,6 +216,26 @@ pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
       }
       SqlResult::Ok((n("calls"), n("us")))
     }
+  }
+}
+
+/// The pages this shell's databases read in from their files so far, only ever growing (`sql.total`'s `cache_miss`):
+/// none where the shell does not say it (the Rust shell's, the web's), never asked of it.
+pub fn total_cache_misses(sh : shell::Shell) -> Option[Int64] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.cache_misses
+      Some(f())
+    }
+    None => None
+  }
+}
+
+/// A `sql.total` mark's `cache_miss` (`Shell::tallied`): none where it does not say it.
+pub fn mark_cache_miss(j : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(j, "cache_miss") {
+    Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+    _ => None
   }
 }
 

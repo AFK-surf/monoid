@@ -310,7 +310,8 @@ pub fn reasoning_fallback(runtime : String) -> Array[String] {
     "codex" => ["minimal", "low", "medium", "high", "xhigh"]
     "dsh" => ["low", "medium", "high", "max"]
     "grok" | "pi" => ["low", "medium", "high", "xhigh", "max"]
-    "cursor" | "hermes" | "agy" | "kiro" | "fx" | "acp" | "mar" => []
+    "mar" => ["low", "medium", "high"]
+    "cursor" | "hermes" | "agy" | "kiro" | "fx" | "acp" => []
     _ => ["low", "medium", "high", "xhigh", "max"]
   }
 }
@@ -681,6 +682,9 @@ pub fn session_shown(raw : base_codec::Json, connect : Option[String], env : Cha
     ("efforts", base_codec::json_arr(efforts)),
     ("canCompact", base_codec::json_bool(between && has_action("compact"))),
     ("canClear", base_codec::json_bool((between || waiting_open) && has_action("clear"))),
+    // (going on afresh keeps the work, so a station that offers it does so whenever there is a context; one from
+    // before offers none, its afresh being a clear: present.ts `canAfresh`)
+    ("canAfresh", if has_action("afresh") && ca_str(raw, "runtimeSessionId").is_some() { base_codec::json_bool(true) } else { base_codec::json_null() }),
     ("compactions", if cm.total > 0 { base_codec::json_int(cm.total) } else { base_codec::json_null() }),
     ("compactionLevel", ca_opt_str(cm.level)),
     ("compactionBadge", ca_opt_str(cm.badge)),

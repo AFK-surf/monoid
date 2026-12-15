@@ -5,6 +5,7 @@ import { publicOrigins } from "../compat";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceView } from "../types";
 import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
+import { activeProvisionKeys } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import { referralSteps } from "./referrals";
@@ -135,7 +136,8 @@ export class DirectoryWorkspaces {
     const waysOff = parseRelays(w.ways_off);
     const l4es = includeManager ? readWorkspaceL4es(this.#db, id) : null;
     const managed = managedViews(this.#db, id);
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(managed.length > 0 ? { managed } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, rigs: this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    const provisionKeys = includeManager ? activeProvisionKeys(this.#db, id) : [];
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, rigs: this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -515,12 +517,13 @@ export class DirectoryWorkspaces {
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships = false): WorkspaceView {
     const role = this.#db.role(sub, id);
     const manager = MANAGERS.includes(role);
-    const { rigs, invitations, added, l4es, ...alike } = kept?.now ?? this.#alike(id, manager)!;
+    const { rigs, invitations, added, l4es, provision_keys, ...alike } = kept?.now ?? this.#alike(id, manager)!;
     const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     return {
       ...(rev !== undefined ? { rev } : {}),
       ...alike,
       ...(manager && l4es ? { l4es } : {}),
+      ...(manager && provision_keys && provision_keys.length > 0 ? { provision_keys } : {}),
       role,
       ...(rigs.length ? { rigs } : {}),
       ...(includeMemberships && manager ? { station_memberships: this.#db.stationMemberships(id) } : {}),
@@ -636,7 +639,7 @@ export class DirectoryWorkspaces {
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {
-      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
     });
     this.#host.resetDevicesSeen({ workspace: id });

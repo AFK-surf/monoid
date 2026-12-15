@@ -306,7 +306,7 @@ fn ClientCore::notice_bring_entries(self : ClientCore, id : Int64, st : String, 
   }
   // (the thread goes at least to the message a push names, kept: `#held.raise`)
   match seq {
-    Some(n) => store::history_raise_last(self.db, st, th, n)
+    Some(n) => self.history_raise_last(st, th, n)
     None => ()
   }
   self.notice_entry_step(Some(id), st, th, seq, seq.unwrap_or(0), fence, self.entry_walk(st))

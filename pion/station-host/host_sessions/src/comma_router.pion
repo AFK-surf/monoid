@@ -607,6 +607,7 @@ fn comma_router_say_in_db(
   expected_card_seq : Option[Int64],
   requester_email : String,
   now : Int64,
+  on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
 ) -> Result[(Int64, Bool, Option[Int64]), String] {
   if !legacy_edits_handover_ready() {
     return Err("the previous station is still handing over; retry the write")
@@ -616,6 +617,7 @@ fn comma_router_say_in_db(
   let author = "slack:" + connect_id + ":" + requester
   let mut should_deliver = false
   let mut complete_once_id : Option[Int64] = None
+  let mut wrote = false
   let mut silent_closed = false
   let seq_res = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
     if scoped_key != "" {
@@ -640,10 +642,7 @@ fn comma_router_say_in_db(
               for tr in snap {
                 let sess = text_column(tr, "session")
                 if sess != "" && cur_targets.contains(sess) {
-                  let _ = t.run(
-                    "INSERT OR IGNORE INTO deliveries(thread, n, session, delivered_at) VALUES(?1, ?2, ?3, NULL)",
-                    [sql_db::int64_to_json(prev_tid), sql_db::int64_to_json(prev_n), base_codec::json_str(sess)],
-                  )?
+                  let _ = station_store::deliver_in_tx(t, prev_tid, prev_n, sess, now, retry_pending=true)?
                 }
               }
               should_deliver = true
@@ -764,11 +763,13 @@ fn comma_router_say_in_db(
         None => ()
       }
     }
+    wrote = true
     should_deliver = true
     Ok(n)
   })
   match seq_res {
     Ok(n) => {
+      if wrote || silent_closed { comma_inbound_rows(on_rows, tid, []) }
       if silent_closed && scoped_key != "" {
         comma_said_remember(data, eff_ws, home_ws, scoped_key, n, now)
       }
@@ -819,7 +820,7 @@ fn comma_router_say_exec(
   }
   let now = clock_now_ms(w)
   let (n, should_deliver, complete_once_id) = comma_router_say_in_db(
-    db, data, eff_ws, tid, connect_id, scope_key, text, scoped_key, requester, close_card, expected_card_seq, requester_email, now,
+    db, data, eff_ws, tid, connect_id, scope_key, text, scoped_key, requester, close_card, expected_card_seq, requester_email, now, on_rows=comma_sink(owner.comma_bridge),
   )?
   if should_deliver {
     match deliver_pending(w, s, engine, db, owner) {

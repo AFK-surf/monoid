@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_upkeep"
 import "sql_db"
 
@@ -29,6 +30,15 @@ fn StoreWatch::look(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle
   self.seen = now
   match copies { Some(c) => c.poke(); None => () }
   true
+}
+
+// SQLite counts writes to every table. Only named changes move chats. The counter
+// publishes its own completed batch, including usage written off the actor.
+fn StoreWatch::drain(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle], counter : UsageCounter, bridge : host_connects::CommaBridge) -> Array[String] {
+  if self.look(copies) && self.legacy_said { enqueue_legacy_said() }
+  let counted = counter.take_counted()
+  if counted.length() > 0 { bridge.nudge_index(false) }
+  counted
 }
 
 // A chat's confirmed workspace (`None` = unknown/query failed; `Some("")` = confirmed home; `Some(ws)` = joined)

@@ -393,11 +393,17 @@ describe("what a profile runs DeepSeek Harness on", () => {
     const byId = Object.fromEntries(setup.patch.map((p) => [p.id, p]));
     assert.deepEqual(byId["llm-deepseek"].config, {
       apiKeyEnv: "DEEPSEEK_API_KEY",
-      models: [{ id: "deepseek-v4-pro" }],
       reasoningEffort: "high",
       retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
     });
+    assert.equal(byId["llm-deepseek"].config.models, undefined, "keeps dsh built-in catalog and official /models listing");
+    assert.deepEqual(byId["agent-default-model"].config, { provider: "deepseek-official", model: "deepseek-v4-pro" });
     assert.deepEqual([setup.provider, setup.model, setup.effort], ["deepseek-official", "deepseek-v4-pro", "high"]);
+
+    const flash = dshSetup(dshRoute(deepseek), "deepseek-flash", undefined, "", "/h", "r", "http://127.0.0.1:1/mcp");
+    const flashById = Object.fromEntries(flash.patch.map((p) => [p.id, p]));
+    assert.equal(flashById["llm-deepseek"].config.models, undefined, "deepseek-flash retains dsh built-in image input modality");
+    assert.deepEqual(flashById["agent-default-model"].config, { provider: "deepseek-official", model: "deepseek-flash" });
 
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "moonshotai", key: "k" })), { kind: "pi", name: "Kimi", api: "openai-completions", baseURL: "https://api.moonshot.ai/v1" });
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "minimax", key: "k" })), { kind: "pi", name: "MiniMax", api: "anthropic-messages", baseURL: "https://api.minimax.io/anthropic" });

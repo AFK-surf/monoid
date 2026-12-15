@@ -122,7 +122,16 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
     let start_crop = fn() { kept().4 }
     let likeness = fn() { kept().5 }
     sf::style_node(f, fn() {
-      (if key() != "!" || letterbox() { image_frame() } else { image_frame_waiting() })
+      let base = if key() != "!" || letterbox() { image_frame() } else { image_frame_waiting() }
+      // (Comma's look, a picture filling its frame: the picture itself cut to its corner under its own edge (below), the
+      // frame cutting none of it again: cut twice by one corner, its edge's soft rim faded twice, the picture shows
+      // past the edge's arc)
+      let base = if sf::comma_look() && !letterbox() && key() != "!" && key() != "" {
+        base.then(ui::style(clip=false))
+      } else {
+        base
+      }
+      base
       .then(ui::style(w=.Fixed(w()), h=.Fixed(h())))
       .then(frame_corner_node(corner))
     }, loc="src/sfpages/message_media_node.pion@stillfail")
@@ -198,27 +207,15 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
         p.box(fn(s) {
           // (what shows of it in its middle: a letterboxed one's own proportions, else all of the box; the same nodes
           // either way, so its data told anew changes what shows of it alone: letterbox_room's, in this node itself)
-          sf::style_node(s, fn() {
-            if key() != "" || letterbox() || likeness() != "" {
-              letterbox_room()
-            } else {
-              letterbox_room_waiting()
-            }
-          }, loc="src/sfpages/message_media_node.pion@stillfail")
+          sf::style_node(s, letterbox_room, loc="src/sfpages/message_media_node.pion@stillfail")
           sf::breathe_node(s, waits=asked, low=image_breath_low, loc="src/sfpages/message_media_node.pion@stillfail")
           let picture = fn(v : view::View) {
             let iv = sf::image_reveal_node(v, key, likeness, pw, ph, held=as_is, comes=place.said, start_crop=start_crop, decoded_for=decode_box, flies=flies, corner=corner, loc="src/sfpages/message_media_node.pion@stillfail")
             if sf::comma_look_now() {
-              iv.box(fn(e) {
-                e
-                .over(.Is(true), loc="src/sfpages/message_media_node.pion@stillfail")
-                .width_share(.Is(1.0), loc="src/sfpages/message_media_node.pion@stillfail")
-                .height_share(.Is(1.0), loc="src/sfpages/message_media_node.pion@stillfail")
-                .points(.Is(false))
-                .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/message_media_node.pion@stillfail")
-                .edge(.By(fn() { if sf::comma_look() { (1.0, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/message_media_node.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/message_media_node.pion@stillfail")
+              // (its edge on the picture's own cut node: the picture drawn within the edge's inner rim, never under it)
+              iv
+              .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/message_media_node.pion@stillfail")
+              .edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/message_media_node.pion@stillfail")
               |> ignore
             }
           }
@@ -228,7 +225,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       }
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
-    image_coming_node(f, src, place, a, id, asked, corner)
+    image_coming_node(f, src, place, a, id, asked, sf::look_corner(corner))
   }, loc="src/sfpages/message_media_node.pion@stillfail")
   |> ignore
 }
@@ -267,13 +264,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
       _ => Option::None
     }
   }
-  let shown = signals::signal(false)
-  let fade = motion::NodeWay::new(0.0)
-  let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  parent.reacts(which, fn(w) {
-    (due.v)()
-    due.v = fn() { }
-    let now = parent.cause_at()
+  let (shown, fade) = media_coming_fade(parent, which, fn(w, now) {
     let since = match w {
       1 => Some(src.images.coming_since(download_key(place, a), now))
       2 => Some(src.images.coming_since(signals::untracked(id), now))
@@ -282,31 +273,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
     if w != 1 {
       src.images.coming_let_go(download_key(place, a))
     }
-    match since {
-      Option::None => {
-        fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
-        shown.set(false)
-      }
-      Some(t) => {
-        let from = t + coming_after_ms
-        if now >= from + coming_in_ms {
-          fade.put(1.0, loc="src/sfpages/message_media_node.pion@stillfail")
-          shown.set(true)
-        } else if now >= from {
-          // (made again on its way in: on from where it is then)
-          let k = (now - from) / coming_in_ms
-          fade.go_from(parent, ui::Ease::InOut.at(k), 1.0, motion::tween(coming_in_ms * (1.0 - k), ease=.InOut), loc="src/sfpages/message_media_node.pion@stillfail")
-          shown.set(true)
-        } else {
-          fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
-          shown.set(false)
-          due.v = parent.at_moment_active(from, fn() {
-            fade.go_ms(parent, 1.0, coming_in_ms, ease=.InOut, loc="src/sfpages/message_media_node.pion@stillfail")
-            shown.set(true)
-          }, loc="src/sfpages/message_media_node.pion@stillfail")
-        }
-      }
-    }
+    since
   })
   parent.box(fn(room) {
     room.over(.Is(true), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
@@ -315,16 +282,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
     // corner so: coming_pill_high)
     sf::style_node(room, fn() {
       let h = coming_pill_high(room.words_scale())
-      if corner == sf::message_file_corner && h == coming_pill_h {
-        coming_room()
-      } else if corner == sf::message_file_corner {
-        coming_room().then(ui::style(p=sf::room_of(paint::capsule_in(sf::message_file_corner, h))))
-      } else if corner < h / 2.0 + 4.0 {
-        // Outer corner (e.g. quote_picture_corner = 10) is too square for an h-tall pill/circle in its corner; center cleanly.
-        ui::style(w=.Full, h=.Full, justify=.JCenter, align=.ACenter)
-      } else {
-        coming_room().then(ui::style(p=sf::capsule_fit_room(corner, h, coming_alone_in)))
-      }
+      media_coming_room_style(corner, h)
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     room.show(at_once=true, fn() { shown.get() && which() != 0 }, fn(pill) {
       let mode = fn() {
@@ -416,3 +374,55 @@ fn coming_pill_high(scale : Double) -> Double {
 /// What a pill of how far holds, along it (coming_pill's row: its ring and its words 4 apart, in its middle).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: coming_pill_row
+
+///|
+fn media_coming_fade(parent : view::View, which : () -> Int, since_for : (Int, Double) -> Option[Double]) -> (signals::Signal[Bool], motion::NodeWay) {
+  let shown = signals::signal(false)
+  let fade = motion::NodeWay::new(0.0)
+  let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  parent.reacts(which, fn(w) {
+    (due.v)()
+    due.v = fn() { }
+    let now = parent.cause_at()
+    let since = since_for(w, now)
+    match since {
+      Option::None => {
+        fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
+        shown.set(false)
+      }
+      Some(t) => {
+        let from = t + coming_after_ms
+        if now >= from + coming_in_ms {
+          fade.put(1.0, loc="src/sfpages/message_media_node.pion@stillfail")
+          shown.set(true)
+        } else if now >= from {
+          // (made again on its way in: on from where it is then)
+          let k = (now - from) / coming_in_ms
+          fade.go_from(parent, ui::Ease::InOut.at(k), 1.0, motion::tween(coming_in_ms * (1.0 - k), ease=.InOut), loc="src/sfpages/message_media_node.pion@stillfail")
+          shown.set(true)
+        } else {
+          fade.put(0.0, loc="src/sfpages/message_media_node.pion@stillfail")
+          shown.set(false)
+          due.v = parent.at_moment_active(from, fn() {
+            fade.go_ms(parent, 1.0, coming_in_ms, ease=.InOut, loc="src/sfpages/message_media_node.pion@stillfail")
+            shown.set(true)
+          }, loc="src/sfpages/message_media_node.pion@stillfail")
+        }
+      }
+    }
+  })
+  (shown, fade)
+}
+
+///|
+fn media_coming_room_style(corner : Double, h : Double) -> ui::Style {
+  if corner <= h / 2.0 + 4.0 {
+    ui::style(w=.Full, h=.Full, justify=.JCenter, align=.ACenter)
+  } else if corner == sf::message_file_corner && h == coming_pill_h {
+    coming_room()
+  } else if corner == sf::message_file_corner {
+    coming_room().then(ui::style(p=sf::room_of(paint::capsule_in(sf::message_file_corner, h))))
+  } else {
+    coming_room().then(ui::style(p=sf::capsule_fit_room(corner, h, coming_alone_in)))
+  }
+}

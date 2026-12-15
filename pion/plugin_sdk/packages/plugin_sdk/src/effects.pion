@@ -148,6 +148,16 @@ pub fn Effects::ui_draft(self : Effects, text : String) -> Unit {
   self.items.push(proto::Effect::UiDraftFollowup(text))
 }
 
+/// Request a host-mediated station web service embed in a `main_page` view.
+pub fn Effects::ui_embed_service(self : Effects, station : String, job_name : String) -> Unit {
+  self.items.push(proto::Effect::UiEmbed("service", station, job_name, ""))
+}
+
+/// Request a host-mediated station static file embed (`.html`, `.htm`, `.md`, `.markdown`, `.mbui`) in a `main_page` view.
+pub fn Effects::ui_embed_file(self : Effects, station : String, root : String, path : String) -> Unit {
+  self.items.push(proto::Effect::UiEmbed("file", station, path, root))
+}
+
 pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::UiStationRpc(id, op, payload))

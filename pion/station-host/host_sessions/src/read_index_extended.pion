@@ -304,6 +304,7 @@ fn work_key(work : ReadIndexWork) -> String {
     LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
     SessionDir => KEY_SESSION_DIR
     ProcessJobs => KEY_PROCESS_JOBS
+    SandboxNames => KEY_SANDBOX_NAMES
     JobEnds => KEY_JOB_ENDS
     JobEndedTime => KEY_JOB_ENDED_TIME
     JobWorkloadEnded => KEY_JOB_WORKLOAD_ENDED
@@ -510,6 +511,7 @@ fn ReadIndexBuilder::step_worker_session(
     None => {
       match sql_db::Db::attach(self.db_path, wait_ms=50) {
         Ok(d) => {
+          let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS)
           match stats { Some(st) => { let _ = st.starts.fetch_add(1) }; None => () }
           db_opt[0] = Some(d)
           d
@@ -597,6 +599,8 @@ fn ReadIndexBuilder::run_worker_loop(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },
       fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
+      // (its connection's clean pages let go on this thread, once a burst: the builder holds it while idle)
+      on_idle=fn() -> Unit { match db_opt[0] { Some(d) => d.release_memory(); None => () } },
     )
     // (a wake before the hand-back was due may have come before the trim: wait once more with the deadline)
     trimmed_idle = next_idle

@@ -109,7 +109,8 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
       debug_assert(station_sys::write_file_atomic(fp, body.to_bytes()), "write v2 " + name)
       debug_assert(builders_replica::c_utimes(fp, 1700000015.0) == 0, "utimes v2")
     }
-    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true) {
+    // (the run's first pass sweeps whole however soon after A's: `full_transcript_sweep_ms=0.0`)
+    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true, full_transcript_sweep_ms=0.0) {
       Ok(e) => e
       Err(e) => panic(e)
     }
@@ -188,7 +189,8 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
       debug_assert(station_sys::write_file_atomic(fp, body.to_bytes()), "write z v2")
       debug_assert(builders_replica::c_utimes(fp, 1700000015.0) == 0, "utimes z v2")
     }
-    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true) {
+    // (the run's first pass sweeps whole however soon after A's: `full_transcript_sweep_ms=0.0`)
+    let exp_b = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000015000.0 }, chunk_bytes=1024, transcript_pass_files=1, compact_heads=true, full_transcript_sweep_ms=0.0) {
       Ok(e) => e
       Err(e) => panic(e)
     }

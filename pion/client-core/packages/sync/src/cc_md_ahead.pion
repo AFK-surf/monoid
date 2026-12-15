@@ -91,7 +91,10 @@ pub fn ClientCore::md_fresh_chars(self : ClientCore) -> Int64 {
 }
 
 /// Flush all pending `md_kept` and `log_use` writes across every station's `MdStore`.
+/// First the opened lists' targets `chat_opened_named` did not keep, read since `chat` was last written, in one
+/// transaction of their own: before the trees' flush, whose statements may move every table's generation.
 pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = true) -> Unit {
+  let _ = self.opened_meta.flush(self.db)
   self.md_stores.flush_all(allow_evict=allow_evict)
 }
 

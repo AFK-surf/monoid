@@ -36,6 +36,14 @@ struct LockWrites {
   person_genesis : Map[String, PersonGenesisWrite]
   ws_pulling : Map[String, Bool]
   ws_again : Map[String, Bool]
+  // (a moved chain's return read of the cloud, `workspace_lock_told`: the newest head told meanwhile, read after it, and
+  // the number of the read under way, whose answer alone lets `ws_pulling` go)
+  ws_again_head : Map[String, base_codec::Json]
+  ws_pull_no : Map[String, Int]
+  // (`lock.returnToLinear` under way, by person and workspace; and the chain of its own each workspace went back to
+  // here, by its genesis: `cc_lock_return_linear.pion`)
+  return_going : Map[String, Bool]
+  returned_to : Map[String, String]
   // the last authGen move holding a lock made of each workspace (`apply_lock_chain_for_workspace`): from, to, whether
   // it entered safe mode, and the hashes of the entries it put on the chain (only the last can ever match a write's
   // fence: any later move takes the authorization past it)
@@ -105,6 +113,10 @@ fn LockWrites::new() -> LockWrites {
     person_genesis: Map::new(),
     ws_pulling: Map::new(),
     ws_again: Map::new(),
+    ws_again_head: Map::new(),
+    ws_pull_no: Map::new(),
+    return_going: Map::new(),
+    returned_to: Map::new(),
     last_gen_move: Map::new(),
     calm_gen_moves: Map::new(),
     drafts: Map::new(),

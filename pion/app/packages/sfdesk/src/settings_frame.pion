@@ -41,8 +41,10 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
       _ => ()
     }
     "new-connect" => sfpages::new_connect_dialog(src, core, settings::here_of(core, "ws1", "星火工作室"), "ws1/st1")
+    d if d.starts_with("hub-new:") => sfpages::hub_new_fixture(src, core, settings::here_of(core, "ws1", "星火工作室"), d)
     "vault-add" => sfpages::fx_vault_add_up.v = true
     "l4es" => sfpages::ws_l4es_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
+    "provision-keys" => sfpages::ws_provision_keys_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "serverless-new" => sfpages::open_new_serverless(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "serverless-remove-only" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
@@ -144,6 +146,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     guard signals::untracked(workspace) is Some(w) else { return }
     let core = sfbase::settings_core(src, w)
     let here = fn() { settings::here_of(core, w.id, w.name) }
+    let comma = signals::untracked(sf::comma_look_now)
     side_top_node(q, fn() { at().brand })
     // The way back belongs to the sidebar's band, not to the list that scrolls beneath it.
     // 0: back band (!native), 1: native update band (native && update_shown), 2: none (native && !update_shown)
@@ -171,7 +174,14 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             sf::side_list().then(settings_back_band())
           }
         }, loc="src/sfdesk/settings_frame.pion@stillfail")
-        if tape {
+        if comma {
+          b.row(.Is(true), loc="src/sfdesk/settings_frame.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+          b.box(fn(back) {
+            back.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+            settings_back_node(back, tape, list_at)
+          }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+          sfpages::settings_search_button_node(b)
+        } else if tape {
           // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
           b.box(fn(full) {
             sf::style_node(full, fn() { side_full() }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail")
@@ -196,11 +206,15 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // (what the list under it finds, for the field's ↑ ↓ and Enter: told once the list is made, read as a key is pressed)
     let found : signals::Ref[() -> Array[sfpages::SettingsRow]] = signals::ref_new(fn() { [] })
     // Without the back row, keep the field below the sidebar's upper corners.
-    q.box(fn(k) {
+    let field = fn(k : view::View) {
       sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band() } else { settings_search_band() }) }, loc="src/sfdesk/settings_frame.pion@stillfail")
-      sfpages::settings_search_node(k, at=list_at, page=false, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
-    }, loc="src/sfdesk/settings_frame.pion@stillfail")
-    |> ignore
+      sfpages::settings_search_node(k, at=list_at, page=false, focus_on_open=comma, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
+    }
+    if comma {
+      q.show(at_once=true, fn() { sf::native_on() || sfpages::settings_search_shown() }, field, loc="src/sfdesk/settings_frame.pion@stillfail")
+    } else {
+      q.box(field, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+    }
     // the list under the band (side_scroll's): the rows keep their inset; the scroll track belongs to the whole sidebar.
     // What scrolls, and takes the hand, starts at the rail's edge: the sidebar's first 8 reach over the rail's empty
     // side, which its places' keys take; its rows where they were, in from the sidebar's edge

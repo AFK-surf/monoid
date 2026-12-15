@@ -20,7 +20,7 @@ import { LoginPages } from "../src/logins/pages.ts";
 import type { InWorkspace } from "../src/store/rows.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import type { Stream } from "../src/mesh/native.ts";
-import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerScreen, asked, clipPayload, cursorPayload, frame, parseClip, parseCurtain, parseInput, parseResolution, parseWindowPick, revealAllowed } from "../src/mesh/screens.ts";
+import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerScreen, asked, clipPayload, cursorPayload, frame, parseClip, parseCurtain, parseInput, parseResolution, parsePreviews, parseDisplayPick, parseWindowPick, revealAllowed } from "../src/mesh/screens.ts";
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP, HelperApp, install as installHelper } from "../src/helper/app.ts";
 import { HelperGrants } from "../src/helper/grants.ts";
@@ -3967,6 +3967,10 @@ test("a desktop's windows: as the helper says them (its info, then as they chang
   const asked = written.filter((b) => b[0] === TO_HELPER.window).map((b) => JSON.parse(b.subarray(5).toString()));
   assert.deepEqual(asked, [{ window: 214 }, { window: null }]);
   say(4, { window: 214 });
+  const beforePicker = written.length;
+  view.previews(7, () => assert.fail("legacy helper sent a preview"));
+  view.previews(0, () => assert.fail("legacy helper sent a preview"));
+  assert.equal(written.length, beforePicker, "opening and closing the picker must not reset a legacy helper's window");
   say(4, { windows: [{ id: 214, app: "Chrome", title: "t" }] });
   say(4, { window: null });
   assert.deepEqual(late.slice(1), [
@@ -3974,8 +3978,33 @@ test("a desktop's windows: as the helper says them (its info, then as they chang
     { windows: [{ id: 214, app: "Chrome", title: "t" }], window: 214 },
     { windows: [{ id: 214, app: "Chrome", title: "t" }], window: null },
   ]);
+  say(4, { displays: [{ id: 1, name: "Built-in" }, { id: 214, name: "External" }, { id: -1, name: "invalid" }], displayId: 1 });
+  const previews: Buffer[] = [];
+  const emit = (data: Buffer) => listeners.data!.forEach((f) => f(helperMessage(13, data)));
+  const packet = Buffer.from([0, 0, 0, 7, 0, 0, 0, 0, 214, 255, 216, 255, 217]);
+  emit(packet);
+  view.previews(7, (b) => previews.push(b));
+  assert.deepEqual(json(written.at(-1)!.subarray(5)), { previews: 7 });
+  written.pop();
+  emit(Buffer.concat([packet, Buffer.alloc(24576)]));
+  emit(packet);
+  view.previews(0, () => assert.fail("closed picker"));
+  written.pop();
+  emit(packet);
+  assert.deepEqual(previews, [packet]);
+  view.display(999);
+  view.display(214);
+  say(4, { displayId: 214, window: null });
+  assert.deepEqual(late.at(-1), { displays: [{ id: 1, name: "Built-in" }, { id: 214, name: "External" }], displayId: 214, windows: [{ id: 214, app: "Chrome", title: "t" }], window: null });
+  say(4, { windows: [{ id: 101, app: "Finder", title: "", displayId: 214 }, { id: 102, app: "Mail", title: "", displayId: -1 }] });
+  assert.deepEqual((late.at(-1) as { windows: unknown[] }).windows, [{ id: 101, app: "Finder", title: "", displayId: 214 }, { id: 102, app: "Mail", title: "" }]);
+  say(4, { displays: [], displayId: 1 });
+  view.display(214);
+  assert.deepEqual(written.filter((b) => b[0] === TO_HELPER.window).slice(2).map((b) => JSON.parse(b.subarray(5).toString())), [{ displayId: 214 }]);
   view.close();
   // what a client may ask: a window's id, or the whole display
+  assert.equal(parseDisplayPick({ t: "display", id: 214 }), 214);
+  for (const id of [undefined, null, -1, 0, 1.5, 2 ** 32]) assert.equal(parseDisplayPick({ t: "display", id }), undefined);
   assert.equal(parseWindowPick({ t: "window", id: 214 }), 214);
   assert.equal(parseWindowPick({ t: "window" }), null);
   assert.equal(parseWindowPick({ t: "window", id: -3 }), undefined);
@@ -4820,4 +4849,24 @@ test("screens are made once a language, in the order the streams name them, and 
   assert.deepEqual(made, ["zh"]);
   assert.deepEqual(projected, ["zh:home", "zh:ws-b", "zh:ws-c"]);
   for (const s of streams) await s.return!();
+});
+
+test("a viewer can request desktop thumbnails without driving the screen", async () => {
+  for (const request of [undefined, -1, 0.5, 2 ** 31, "1"]) assert.equal(parsePreviews({ t: "previews", request }), undefined);
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  const packet = Buffer.from([0, 0, 0, 3, 1, 0, 0, 0, 8, 255, 216, 255, 217]);
+  source.make = () => new class extends FakeView {
+    previews(request: number, receive: (data: Buffer) => void) {
+      assert.equal(request, 3);
+      receive(packet);
+    }
+  }();
+  hub.add(source);
+  const v = await open(hub, reader, { codecs: ["h264"], control: false });
+  await until(v.frames, KIND.video);
+  await v.stream.write(frame(KIND.input, Buffer.from(JSON.stringify({ t: "previews", request: 3 }))));
+  assert.deepEqual(await until(v.frames, KIND.preview), packet);
+  await v.stream.finish();
+  await v.served;
 });

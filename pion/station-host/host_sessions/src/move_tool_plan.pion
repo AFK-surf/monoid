@@ -474,7 +474,8 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
       if !usable_here && dep_chats.length() > 0 {
         let hold_stopped = hold_stopped_for(box)
         for ck in dep_chats { let _ = hold_stopped(ck) }
-        let waits = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(matched_label)), ("at", base_codec::json_str(to))])
+        let wait_label = host_upkeep::account_wait_label(matched_label, field(matched_profile, "runtime"))
+        let waits = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(wait_label)), ("at", base_codec::json_str(to))])
         let _ = host_upkeep::note_arrived_stopped(data, dep_chats, ws, waits)
         for ck in dep_chats {
           stopped.push(base_codec::json_obj([

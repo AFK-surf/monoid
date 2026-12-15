@@ -234,7 +234,7 @@ pub fn action_node(parent : view::View, label : () -> String, press : () -> Unit
         p.box(fn(a) {
           style_node(a, fn() { pg_action() }, loc="src/controls/own_head_node.pion@ui")
           if what == 2 {
-            pressed_node(a, press, .Is(1.0e6), .Button, label, loc="src/controls/own_head_node.pion@ui")
+            pressed_node(a, press, .Is(if comma_look_now() { comma_control_corner } else { 1.0e6 }), .Button, label, loc="src/controls/own_head_node.pion@ui")
           }
           words_node(a, label, fn() { if bad { pg_action_bad } else { pg_action_words } }, loc="src/controls/own_head_node.pion@ui") |> ignore
         }, loc="src/controls/own_head_node.pion@ui")

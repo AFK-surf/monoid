@@ -163,7 +163,7 @@ test "a link to a chat alone reads no message; one archived or gone says so" {
   t.draw()
   if !(asked.v == 0) { panic("assert_eq failed at peek_read_wbtest.mbt:175") }
   // archived, its message still read, by the thread its message says it has
-  let archived : sfbase::LinkedChat = sfbase::LinkedChat::{ href: "", title: "归档的对话", archived: true, note: "已归档", thread: Some(7.0) }
+  let archived : sfbase::LinkedChat = sfbase::LinkedChat::{ href: "", title: "归档的对话", archived: true, note: "已归档", thread: Some(7.0), agents: [] }
   let t = chat_card_tester("https://app.still.fail/o/ws1/st1/s-old?message=3", Some(archived), fn(_) { Some(sffixture::fixture_message_peek()) })
   t.draw()
   t.draw()

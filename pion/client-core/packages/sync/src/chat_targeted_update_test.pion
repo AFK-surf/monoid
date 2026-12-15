@@ -199,8 +199,18 @@ test "targeted chat UPDATE: all 6 templates match full sql_chat_upsert 100% acro
   ctu_must(!ctu_has_any_targeted(stmts0), "initial insert must not use targeted UPDATE")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "initial state parity")
 
-  // Template 1: json-only change (preview + tags + non-running agent key).
+  // Tags and agents' keys changed: `tags_json` / `agents_json` move, so the row is put whole (the targeted UPDATE
+  // never writes them, nor `chat_tag` / `chat_agent`).
   let idle_agent = base_codec::json_obj([("key", base_codec::json_str("ag-1")), ("process", base_codec::json_str("idle"))])
+  let p0 = ctu_base_payload(preview="tagged", tags=["red", "blue"], agents=[idle_agent])
+  let from00 = s_fast.ran.length()
+  let _ = ctu_upsert(c_fast, st, p0)
+  let _ = ctu_force_full_upsert(c_full, st, p0)
+  let stmts00 = ctu_ran_slice(s_fast, from00)
+  ctu_must(ctu_has_insert_chat(stmts00) && !ctu_has_any_targeted(stmts00), "tags and agents' keys changed: put whole")
+  ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "tags and agents parity")
+
+  // Template 1: json-only change (preview; tags and agents' keys as they were).
   let p1 = ctu_base_payload(preview="updated preview", tags=["red", "blue"], agents=[idle_agent])
   let from1 = s_fast.ran.length()
   let _ = ctu_upsert(c_fast, st, p1)
@@ -210,7 +220,7 @@ test "targeted chat UPDATE: all 6 templates match full sql_chat_upsert 100% acro
   ctu_must(!ctu_has_insert_chat(stmts1), "template 1 must not INSERT INTO chat")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "template 1 parity")
 
-  // Template 2: json + last_active (also verifies made flips -5 -> 5).
+  // Template 2: json + last_active (also verifies made flips -6 -> 6).
   let p2 = ctu_base_payload(last_active=2000L, preview="active bumped", tags=["red", "blue"], agents=[idle_agent])
   let from2 = s_fast.ran.length()
   let _ = ctu_upsert(c_fast, st, p2)
@@ -272,7 +282,7 @@ test "targeted chat UPDATE: all 6 templates match full sql_chat_upsert 100% acro
   s_full.dispose()
 }
 
-test "targeted chat UPDATE: fallbacks (made!=5/-5, moved, status+unread, and all 15 stable columns)" {
+test "targeted chat UPDATE: fallbacks (made!=6/-6, moved, status+unread, and all 17 stable columns)" {
   let rt = effect::Runtime::new()
   let s_fast = sqlite_shell::SqliteShell::new(rt)
   let s_full = sqlite_shell::SqliteShell::new(rt)
@@ -284,7 +294,7 @@ test "targeted chat UPDATE: fallbacks (made!=5/-5, moved, status+unread, and all
   let _ = ctu_upsert(c_fast, st, base)
   let _ = ctu_force_full_upsert(c_full, st, base)
 
-  // 1) Legacy row with made = 0 must fall back to INSERT INTO chat and upgrade made -> 5.
+  // 1) Legacy row with made = 0 must fall back to INSERT INTO chat and upgrade made -> 6.
   let _ = c_fast.db.run("UPDATE chat SET made = 0 WHERE station = ? AND archived = 0 AND id = 'c-1'", params=[base_codec::json_str(st)])
   let _ = c_full.db.run("UPDATE chat SET made = 0 WHERE station = ? AND archived = 0 AND id = 'c-1'", params=[base_codec::json_str(st)])
   let from_leg = s_fast.ran.length()
@@ -320,6 +330,8 @@ test "targeted chat UPDATE: fallbacks (made!=5/-5, moved, status+unread, and all
     ("desk", ctu_base_payload(preview="s11", unread=Some(true), title="Renamed", project=Some("Beta"), pinned=Some(9999L), hidden=true, led=true, agents=[watch_agent], ord=2.5, thread=43, session="sess-2", client_key="ck-2", desk=true)),
     ("origin_thread", ctu_base_payload(preview="s12", unread=Some(true), title="Renamed", project=Some("Beta"), pinned=Some(9999L), hidden=true, led=true, agents=[watch_agent], ord=2.5, thread=43, session="sess-2", client_key="ck-2", desk=true, origin_thread=Some(77))),
     ("mine", ctu_base_payload(preview="s13", unread=Some(true), title="Renamed", project=Some("Beta"), pinned=Some(9999L), hidden=true, led=true, agents=[watch_agent], ord=2.5, thread=43, session="sess-2", client_key="ck-2", desk=true, origin_thread=Some(77), mine=false)),
+    ("tags_json", ctu_base_payload(preview="s14", unread=Some(true), title="Renamed", project=Some("Beta"), pinned=Some(9999L), hidden=true, led=true, agents=[watch_agent], ord=2.5, thread=43, session="sess-2", client_key="ck-2", desk=true, origin_thread=Some(77), mine=false, tags=["red", "green"])),
+    ("agents_json", ctu_base_payload(preview="s15", unread=Some(true), title="Renamed", project=Some("Beta"), pinned=Some(9999L), hidden=true, led=true, agents=[watch_agent, base_codec::json_obj([("key", base_codec::json_str("ag-x"))])], ord=2.5, thread=43, session="sess-2", client_key="ck-2", desk=true, origin_thread=Some(77), mine=false, tags=["red", "green"])),
   ]
   for pair in stable_cases {
     let from_sc = s_fast.ran.length()
@@ -352,7 +364,7 @@ test "targeted chat UPDATE: fallbacks (made!=5/-5, moved, status+unread, and all
   // 5) `moved` table blocks targeted UPDATE identically to sql_chat_upsert().
   ctu_must(c_fast.db.run("INSERT OR REPLACE INTO moved (station, session, there_station) VALUES (?, 'sess-2', 'other/st')", params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(_), "seed moved fast")
   ctu_must(c_full.db.run("INSERT OR REPLACE INTO moved (station, session, there_station) VALUES (?, 'sess-2', 'other/st')", params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(_), "seed moved full")
-  let moved_p = ctu_base_payload(preview="blocked by moved", unread=Some(true), title="Renamed", project=Some("Beta"), pinned=Some(9999L), hidden=true, led=true, agents=[watch_agent], ord=2.5, thread=43, session="sess-2", client_key="ck-2", desk=true, origin_thread=Some(77), mine=false)
+  let moved_p = ctu_base_payload(preview="blocked by moved", unread=Some(true), title="Renamed", project=Some("Beta"), pinned=Some(9999L), hidden=true, led=true, ord=2.5, thread=43, session="sess-2", client_key="ck-2", desk=true, origin_thread=Some(77), mine=false, agents=[watch_agent, base_codec::json_obj([("key", base_codec::json_str("ag-x"))])], tags=["red", "green"])
   let from_mv = s_fast.ran.length()
   let put_fast = ctu_upsert(c_fast, st, moved_p)
   let put_full = ctu_force_full_upsert(c_full, st, moved_p)
@@ -370,6 +382,16 @@ test "targeted chat UPDATE: batch chat_rows_known_in_burst (Window & TagWindow +
   let s_full = sqlite_shell::SqliteShell::new(rt)
   let c_fast = ctu_core(rt, s_fast, "ctu-batch-fast")
   let c_full = ctu_core(rt, s_full, "ctu-batch-full")
+  // (the two statements' own steps: `chat_opened_named`'s triggers, a few steps a row on either, are held to their own
+  // bound in `chat_opened_named_test.pion`)
+  for c in [c_fast, c_full] {
+    for t in ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_key", "chat_opened_named_drop_del"] {
+      match c.db.exec("DROP TRIGGER IF EXISTS " + t) {
+        sql::SqlResult::Err(e) => panic("drop " + t + ": " + e.message)
+        _ => ()
+      }
+    }
+  }
   let st = TS_ST
   // Seed one active row and one archived row in both DBs.
   let active_init = ctu_base_payload(preview="init-active")

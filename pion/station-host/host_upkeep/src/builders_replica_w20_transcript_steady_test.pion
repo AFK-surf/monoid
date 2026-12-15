@@ -64,8 +64,10 @@ fn rw20_write(path : String, body : String, secs : Double) -> Unit {
   debug_assert(builders_replica::c_utimes(path, secs) == 0, "utimes " + path)
 }
 
+// (each fold whole waiting due at once, `compact_pending_max=1`: a pass with nothing more folds what it said whole; the
+// wait itself is held to the TypeScript reference by station/test/mb-replica.test.ts)
 fn rw20_exporter(client : builders_core::ShellClient, db_path : String, rep : String, data : String, pass_files : Int = 512) -> builders_replica::Exporter {
-  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384, transcript_pass_files=pass_files) {
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384, transcript_pass_files=pass_files, compact_pending_max=1) {
     Ok(e) => e
     Err(e) => panic("Exporter::new: " + e)
   }
@@ -241,8 +243,8 @@ fn rw20_copies(base : String) -> Copies {
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, transcript_sessions: [], transcript_session_set: Map::new(), transcript_sessions_due: false, full_transcripts_at: -1L, sweeping: false,
-    gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions: [], transcript_session_set: Map::new(), transcript_sessions_due: false, full_transcripts_at: -1L, exported: false, has_full_transcripts_at: false, sweeping: false,
+    gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
@@ -268,7 +270,8 @@ test "w20 copies: a whole transcript sweep first, the sessions changed alone aft
   let (parent, base) = rw3_tmp("w20-copies")
   let c = rw20_copies(base)
   let told : Array[base_codec::Json] = []
-  // First: a whole sweep (none yet this run).
+  // First: a whole sweep (none yet this run, a pass of it answered: before one, the export's to say).
+  c.exported = true
   c.told("[{\"type\":\"session\",\"key\":\"chat:a\"}]", 0L)
   rw20_due(c, TRANSCRIPT_GATHER_MS, told, false)
   debug_assert(jtrue(told[0], "transcripts") && rw20_keys(told[0]).length() == 0, "first: whole")

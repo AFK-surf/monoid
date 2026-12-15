@@ -3722,6 +3722,20 @@ test "a Codex subscription's speed changed alone changes the tier its turns ask,
   debug_assert(keyed.codex_turn_tier is None, "a key's turn asks none")
 }
 
+test "codex.ts open: a context cap sets Codex's window and compacts at 90% of it; none leaves both unset" {
+  let p = make_profile("p-cx-ctx", Some(RuntimeKind::Codex), "/homes/cxc", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let base = OpenOptions::{ ..test_opts("chat:t-ctx", p, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), model: Some("gpt-6.2-sol") }
+  let cfg = fn(context : Option[Int]) -> String {
+    match build_codex_launch(OpenOptions::{ ..base, context: context }) { Ok(s) => s.mcp_config_json.unwrap_or(""); Err(e) => panic(e) }
+  }
+  let small = cfg(Some(200000))
+  debug_assert(small.contains("\"model_context_window\":200000") && small.contains("\"model_auto_compact_token_limit\":180000"), "200K: " + small)
+  let wide = cfg(Some(500000))
+  debug_assert(wide.contains("\"model_context_window\":500000") && wide.contains("\"model_auto_compact_token_limit\":450000"), "500K: " + wide)
+  let none = cfg(None)
+  debug_assert(!none.contains("model_context_window") && !none.contains("model_auto_compact_token_limit"), "none: " + none)
+}
+
 test "agy mounts stillfail and each third-party server apart, by path over HTTP and by X-Stillfail-Mcp-Scope over unix://" {
   let p_sub = Profile::{
     ..Profile::default("agy-split", Some(RuntimeKind::Agy), "/home/agy"),

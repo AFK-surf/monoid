@@ -102,13 +102,12 @@ fn json_int64_of(v : base_codec::Json) -> Int64 { match v { Num(d, _) => d.to_in
 
 fn RevIndex::since(self : RevIndex, since : Int64, limit : Int, omit_tombstone_body : Bool = false) -> Result[Array[IndexRow], String] {
   let body_col = if omit_tombstone_body { "CASE WHEN removed IS NOT 0 THEN '' ELSE json END AS json" } else { "json" }
-  let rows = ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, kind, rev, (removed IS NOT 0) AS removed, " + body_col + " FROM " + self.name + " WHERE rev > ?1 ORDER BY rev LIMIT ?2", [sql_db::int64_to_json(since), base_codec::json_int(limit)]))?
   let out : Array[IndexRow] = []
-  for r in rows {
-    let k = match sql_db::row_val(r, "k") { Str(s) => s; _ => "" }
+  ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))) AS k, kind, rev, (removed IS NOT 0) AS removed, " + body_col + " FROM " + self.name + " WHERE rev > ?1 ORDER BY rev LIMIT ?2", [sql_db::int64_to_json(since), base_codec::json_int(limit)], fn(cur : sql_db::RowCursor) -> Unit {
+    let k = cur.str(0)
     let key = match base_codec::hex_decode(k) { Some(b) => b.to_string(); None => "" }
-    out.push(IndexRow::{ key_hex: k, key: key, kind: match sql_db::row_val(r, "kind") { Str(s) => s; _ => "" }, rev: json_int64_of(sql_db::row_val(r, "rev")), removed: json_int64_of(sql_db::row_val(r, "removed")) != 0L, json: match sql_db::row_val(r, "json") { Str(s) => s; _ => "" } })
-  }
+    out.push(IndexRow::{ key_hex: k, key: key, kind: cur.str(1), rev: cur.i64(2, 0L), removed: cur.i64(3, 0L) != 0L, json: cur.str(4) })
+  }))?
   Ok(out)
 }
 
@@ -207,6 +206,39 @@ fn comma_task_title_at(data : String, eff_ws : String, key_ref : String) -> Resu
 
 let INDEX_LOOKUP_BATCH : Int = 256
 
+// The active bodies of the `given` keys `kept_json` does not hold yet, read into it in batches.
+fn RevIndex::prefetch_active(self : RevIndex, given : Array[(String, String, String)], kept_json : Map[String, String]) -> Result[Unit, String] {
+  let seen : Map[String, Bool] = Map::new()
+  let unique : Array[String] = []
+  for g in given {
+    let key = g.0
+    let hex = bytes_hex_lower(key.to_bytes())
+    if !seen.contains(hex) && !kept_json.contains(hex) {
+      seen.set(hex, true)
+      unique.push(key)
+    }
+  }
+  let mut off = 0
+  while off < unique.length() {
+    let end = if off + INDEX_LOOKUP_BATCH < unique.length() { off + INDEX_LOOKUP_BATCH } else { unique.length() }
+    let sb = StringBuilder::new()
+    sb.write_string("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM ")
+    sb.write_string(self.name)
+    sb.write_string(" WHERE removed IS 0 AND key IN (")
+    let params : Array[base_codec::Json] = []
+    for i in off..<end {
+      if i > off { sb.write_string(",") }
+      sb.write_string("?")
+      sb.write_string((i - off + 1).to_string())
+      params.push(base_codec::json_str(unique[i]))
+    }
+    sb.write_string(")")
+    ix(self.db.each_row(sb.to_string(), params, fn(cur : sql_db::RowCursor) -> Unit { kept_json.set(cur.str(0), cur.str(1)) }))?
+    off = end
+  }
+  Ok(())
+}
+
 // The rows `given` (key -> (kind, json)), written where they changed; a row not given is tombstoned where `drop` says
 // (`scan`: false looks at none, a chats-only build's Stats rows: stats.ts `write(stats, () => false, () => [])`).
 // Inside the caller's transaction; how many rows changed.
@@ -217,91 +249,23 @@ fn RevIndex::write(self : RevIndex, given : Array[(String, String, String)], dro
   // Read active rows before writing so unchanged rows are compared in memory without per-row SELECTs.
   let kept : Array[(String, String)] = match candidates {
     Some(cs) => {
-      // Prefetch only the `given` keys in batches (avoiding a full stats_index scan when age candidates are used).
-      let seen : Map[String, Bool] = Map::new()
-      let unique : Array[String] = []
-      for g in given {
-        let key = g.0
-        let hex = bytes_hex_lower(key.to_bytes())
-        if !seen.contains(hex) {
-          seen.set(hex, true)
-          unique.push(key)
-        }
-      }
-      let mut off = 0
-      while off < unique.length() {
-        let end = if off + INDEX_LOOKUP_BATCH < unique.length() { off + INDEX_LOOKUP_BATCH } else { unique.length() }
-        let sb = StringBuilder::new()
-        sb.write_string("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM ")
-        sb.write_string(self.name)
-        sb.write_string(" WHERE removed IS 0 AND key IN (")
-        let params : Array[base_codec::Json] = []
-        for i in off..<end {
-          if i > off { sb.write_string(",") }
-          sb.write_string("?")
-          sb.write_string((i - off + 1).to_string())
-          params.push(base_codec::json_str(unique[i]))
-        }
-        sb.write_string(")")
-        let found = ix(self.db.all(sb.to_string(), params))?
-        for r in found {
-          match (sql_db::row_val(r, "k"), sql_db::row_val(r, "json")) {
-            (Str(hex), Str(body)) => kept_json.set(hex, body)
-            _ => ()
-          }
-        }
-        off = end
-      }
+      // The candidates are the active rows read in this transaction: their bodies are what a given key keeps, so only
+      // given keys not among them (an older day's row, a new one) are looked up.
+      for c in cs { kept_json.set(c.0, c.1) }
+      self.prefetch_active(given, kept_json)?
       cs
     }
     None => if scan {
-      let rows = ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed IS 0 ORDER BY rowid", []))?
       let pairs : Array[(String, String)] = []
-      for k in rows {
-        match (sql_db::row_val(k, "k"), sql_db::row_val(k, "json")) {
-          (Str(hex), Str(body)) => {
-            kept_json.set(hex, body)
-            pairs.push((hex, body))
-          }
-          _ => ()
-        }
-      }
+      ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed IS 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+        let hex = cur.str(0)
+        let body = cur.str(1)
+        kept_json.set(hex, body)
+        pairs.push((hex, body))
+      }))?
       pairs
     } else {
-      let seen : Map[String, Bool] = Map::new()
-      let unique : Array[String] = []
-      for g in given {
-        let key = g.0
-        let hex = bytes_hex_lower(key.to_bytes())
-        if !seen.contains(hex) {
-          seen.set(hex, true)
-          unique.push(key)
-        }
-      }
-      let mut off = 0
-      while off < unique.length() {
-        let end = if off + INDEX_LOOKUP_BATCH < unique.length() { off + INDEX_LOOKUP_BATCH } else { unique.length() }
-        let sb = StringBuilder::new()
-        sb.write_string("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM ")
-        sb.write_string(self.name)
-        sb.write_string(" WHERE removed IS 0 AND key IN (")
-        let params : Array[base_codec::Json] = []
-        for i in off..<end {
-          if i > off { sb.write_string(",") }
-          sb.write_string("?")
-          sb.write_string((i - off + 1).to_string())
-          params.push(base_codec::json_str(unique[i]))
-        }
-        sb.write_string(")")
-        let found = ix(self.db.all(sb.to_string(), params))?
-        for r in found {
-          match (sql_db::row_val(r, "k"), sql_db::row_val(r, "json")) {
-            (Str(hex), Str(body)) => kept_json.set(hex, body)
-            _ => ()
-          }
-        }
-        off = end
-      }
+      self.prefetch_active(given, kept_json)?
       []
     }
   }

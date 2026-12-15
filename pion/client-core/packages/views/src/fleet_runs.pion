@@ -2,6 +2,7 @@
 // unlisted and other people's chats. Only state IS 'run' contributes.
 import "base_codec"
 import "sql"
+import "store"
 
 let fleet_max_stations : Int = 256
 let fleet_max_ids : Int = 4096
@@ -98,11 +99,10 @@ pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String)
     match cache.by_station.get(station) { Some(ids) => return ids; None => () }
   }
   let ids : Map[String, Bool] = Map::new()
-  match db.all(sql_fleet_running(), params=[base_codec::json_str(station)]) {
+  match store::rows_typed(db, sql_fleet_running(), [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(_) => return ids
     sql::SqlResult::Ok(rows) => {
-      for row in rows {
-        let id = sql::col_text(row, 0)
+      for id in rows {
         if id != "" { ids.set(id, true) }
       }
     }

@@ -1289,6 +1289,7 @@ fn setting_kind(r : settings::Route) -> String {
     .NewProfile(_) => "NewProfile"
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"
+    .VaultGrants => "VaultGrants"
     .VaultItem(_, _) => "VaultItem"
     .AutoDecisions => "AutoDecisions"
     .AutoCompletion => "AutoCompletion"
@@ -1604,6 +1605,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
     .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
     .AutoCompletion => [.AutoDecisions]
+    .VaultGrants => [.Vault]
     .AutoPolicy(_) => [.AutoDecisions, .AutoCompletion]
     .ProfilesOverview | .ProfilesManage("") => [.Profiles("")]
     .ProfilesManage(a) => [.Stations, .Station(a), .Profiles(a)]
@@ -1655,6 +1657,18 @@ pub fn open_page(p : Page) -> Unit {
   if window_front(p) {
     return
   }
+  // (a sign-in's screen a window of its own; a station's screen or terminal a tab of 远程's (the wide frame's, put in
+  // place; a phone's, on the stack over what it was opened from): Shell's `window`)
+  if (shell.v.window)(p) {
+    return
+  }
+  open_page_here(p)
+}
+
+///|
+/// Page `p` opened in the app's window, where the layout has it there (open_page's, never sent to a window of its own:
+/// a page taken back from its window, window_page_on_top).
+pub fn open_page_here(p : Page) -> Unit {
   // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
   match p {
     .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page(p) }) => return
@@ -1707,6 +1721,9 @@ pub fn open_page_over(p : Page) -> Unit {
   if window_front(p) {
     return
   }
+  if (shell.v.window)(p) {
+    return
+  }
   // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
   match p {
     .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_over(p) }) => return
@@ -1746,6 +1763,7 @@ pub struct DriveAt {
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  core_stalled.set(false)
   // (the first window's shell in place, no other's: window_shell.pion)
   window_shells_reset()
   security_return.set(None)
@@ -1770,6 +1788,7 @@ pub fn reset() -> Unit {
   history_reset()
   last_reset()
   ahead_reset()
+  remote_space_reset()
   remote_tabs_reset()
   switch_reset()
   app.picked.set("")
@@ -1840,6 +1859,7 @@ pub fn reset() -> Unit {
   // a file open over the pages, what it flew from and kept (viewer.mbt, viewer_marks.mbt)
   file_viewer_reset()
   machine_here.v = Option::None
+  machine_said.v = Option::None
   // a station's screens' cards live in a chat (screen_links.mbt)
   peeks_reset()
   // visualizations drawn, one open over the whole window, words they asked to send (viz_page.mbt)
@@ -1880,6 +1900,7 @@ pub fn reset() -> Unit {
   absolute_times.set(false)
   // whether the board or Cmd-click quote is enabled
   board_feature.set(false)
+  remote_workspace_feature.set(false)
   cmd_quote_feature.set(false)
   plugins_feature.set(false)
   // a chat's messages out of avatars (emit.mbt)
@@ -1910,11 +1931,10 @@ pub fn reset() -> Unit {
   shell.v = bare_shell()
   beside_room_now.set(false)
   tab_full_reset()
-  // the page shown alone in a window of its own (window.mbt) and remote workbench tabs (remote_tabs.mbt)
+  // the page shown alone in a window of its own (window.mbt)
   lone_page.v = Option::None
   first_lone.v = Option::None
   lone_shown.v = signals::signal(Option::None)
-  remote_tabs_reset()
   windows_open.clear()
   windows_here_reset()
   windows_here_version.set(0)
@@ -1951,6 +1971,7 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::Security) => sf::t("web-pages.security.title")
     .Setting(settings::Route::Vault) => sf::t("web-pages.vault.title")
     .Setting(settings::Route::VaultItems) => sf::t("web-pages.vault.all")
+    .Setting(settings::Route::VaultGrants) => sf::t("web-pages.vault.grants.title")
     .Setting(settings::Route::KeptFiles) => sf::t("android-settings.files.title")
     .Setting(settings::Route::Connects(_)) | Page::Place("connects") => sf::t("android-settings.connects.title")
     // (the stations' and the profiles' lists, as their old pages said them to what they led to: an account on several

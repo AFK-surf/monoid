@@ -1,10 +1,9 @@
 // The contracts of what the UIs can have done on a station or on still.fail cloud, each by its name: plain tables with
-// nothing of a runtime, read by both cores' checks and by the generators of the UIs' bindings (scripts/operations.ts:
-// web/src/core/operations.ts). `client/core-ts/src/ops.ts` makes the request of each; `pion/client-core` holds the same
-// names (`pion/client-core/scripts/check-structure.mjs` rule 7, `pion/client-core/scripts/write-classes.json`).
+// nothing of a runtime, read by the core's checks. `client/core-ts/src/ops.ts` made the request of each;
+// `pion/client-core` holds the same names (`pion/client-core/scripts/check-structure.mjs` rule 7, `pion/client-core/scripts/write-classes.json`).
 
 /// What each operation takes (`field:type`, `field?:type` when it may be left out; types: string, number, boolean,
-/// strings, json), station operations first: the contract the UIs' bindings are made from. It names exactly what the
+/// strings, json), station operations first. It names exactly what the
 /// core's request reads of the params, besides `station` and `account`.
 export const PARAMS: Record<string, string> = {
   "session.stop": "key:string",
@@ -228,6 +227,7 @@ export const PARAMS: Record<string, string> = {
   "workspace.removeMember": "workspace:string member:string",
   "workspace.enroll": "workspace:string name?:string",
   "workspace.createProvisionKey": "workspace:string name?:string days?:number",
+  "workspace.revokeProvisionKey": "workspace:string key:string",
   "workspace.renameStation": "workspace:string station:string name?:string emoji?:string icon?:string",
   "workspace.removeStation": "workspace:string station:string",
   "workspace.feedbackReply": "workspace:string id:string text:string",
@@ -240,40 +240,3 @@ export const PARAMS: Record<string, string> = {
   "account.referral": "",
   "account.claimReferral": "code:string",
 };
-
-/// Writes that are not shown as under way (`doing`): quick and quiet.
-export const QUIET_WRITES = ["session.warm", "widget.setState", "login.drop", "signin.fill"];
-
-/// The operations that only read: what the UI does not see being done (their request's method GET, and
-/// `session.deletePreview`, which changes nothing), in order. `client/core-ts/test/ops-contracts.test.ts` holds it to
-/// what `request` makes of each.
-export const READS: readonly string[] = [
-  "account.referral",
-  "chat.relayPeople",
-  "chat.relayPlaces",
-  "chat.skills",
-  "chats.archived",
-  "copies.history",
-  "copies.retirePreview",
-  "drive.folders",
-  "file.peek",
-  "gitIdentity.list",
-  "job.get",
-  "job.log",
-  "link.preview",
-  "machineSessions.list",
-  "machineSessions.read",
-  "memory.get",
-  "profile.fusion",
-  "screen.apps",
-  "screen.chrome",
-  "screen.logs",
-  "screen.settings",
-  "session.deletePreview",
-  "session.transcript",
-  "slack.createAppUrl",
-  "slack.people",
-  "station.interrupted",
-  "tools.access",
-  "widget.state",
-];

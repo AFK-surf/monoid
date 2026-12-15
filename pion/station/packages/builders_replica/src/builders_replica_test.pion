@@ -99,6 +99,13 @@ test "cli_kept, one_segment, is_pruned_brain_rel" {
   expect_true(!is_pruned_brain_rel([".system_generated", "logs"]), "pruned 4")
 }
 
+test "W25 is_pruned_brain_rel leaves out undelivered messages alone, never the others" {
+  expect_true(is_pruned_brain_rel([".system_generated", "messages", "undelivered"]), "undelivered pruned")
+  expect_true(!is_pruned_brain_rel([".system_generated", "messages"]), "messages kept")
+  expect_true(!is_pruned_brain_rel([".system_generated", "messages", "m1.json"]), "a message kept")
+  expect_true(!is_pruned_brain_rel(["messages", "undelivered"]), "outside .system_generated kept")
+}
+
 test "moved and carried_to path remapping" {
   let client = builders_core::ShellClient::new()
   let files = Files::new(client, "/")

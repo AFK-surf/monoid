@@ -16,7 +16,8 @@
 #     continue-on-error: true
 #     with: { mode: save, slot: …, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
 #
-# Self-hosted runners keep ~/.cache on their disk: there the caches are still restored (a no-op when present).
+# Self-hosted runners keep ~/.cache on their disk: there the caches are still restored (a no-op when present), never
+# packed or saved.
 name: pion-ui
 description: The pure-Pion UI's pinned pionc, its pion.lock checkouts and the job's CAS slot, for STILLFAIL_UI=pion builds
 inputs:
@@ -48,9 +49,13 @@ inputs:
     required: false
     default: ''
   max-mb:
-    description: "save: PION_CACHE_MAX_MB cap passed to pionc cache prune before saving CAS"
+    description: "save: the CAS's size cap (MB) `pionc cache pack-ci --max-mb` trims it to before saving"
     required: false
     default: '400'
+  keep-testbin:
+    description: "save: true keeps the CAS's test binaries and their metadata (a job that runs `pionc test`), else dropped before saving"
+    required: false
+    default: 'false'
   partial:
     description: "save: true when the build was cut or failed; saves under <prefix>-<run_id>-<run_attempt> (same cache-prune kind as the 4h bucket key) so prefix restore-keys reuse warmed CAS without poisoning the immutable bucket key"
     required: false
@@ -226,6 +231,8 @@ runs:
         fi
         echo "pion-ui: pionc ${{ steps.pin.outputs.pion_sha }} ($([ "$built" = true ] && echo built || echo kept)) in $(( $(date +%s) - t0 )) s"
         : > "$RUNNER_TEMP/pion-ui-cas-start"
+        # (save's `pionc cache pack-ci --used-since`: the CAS rows a passing job used since here are what it keeps)
+        echo "PION_UI_CAS_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
     - name: Verify Windows unzip shim
       if: inputs.mode == 'restore' && runner.os == 'Windows' && (github.ref != 'refs/heads/main' || steps.build.outputs.unzip-shim == 'true')
       shell: bash
@@ -264,9 +271,12 @@ runs:
       with:
         path: ~/.cache/${{ steps.pin.outputs.dir }}
         key: ${{ steps.pin.outputs.key }}
+    # (never on self-hosted runners, whose ~/.cache/pion/cas other jobs share: packing it would take what they use)
     - id: prune-cas
-      if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs.key != '' && inputs.hit != 'true'
+      if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.hit != 'true'
       shell: bash
+      env:
+        JOB_STATUS: ${{ job.status }}
       run: |
         if [ -n "${JOB_END:-}" ]; then
           left=$(( JOB_END - $(date +%s) ))
@@ -283,21 +293,43 @@ runs:
             exit 0
           fi
         fi
-        if [ -n "${PIONC:-}" ] && [ -d "$HOME/.cache/pion/cas" ]; then
-          max_mb="${{ inputs.max-mb }}"
-          rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
-          before="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
-          PION_CACHE_MAX_MB="$max_mb" "$PIONC" cache prune || true
-          after="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
-          echo "Pruned CAS: ${before:-?} -> ${after:-?} (cap ${max_mb} MB)"
+        # `pionc cache pack-ci`: drops ssa/ (its .syms sidecars stay), bin/, test binaries unless keep-testbin, killed
+        # runs' temporaries (pins/, ssa_tmp/, ws_stage/, *.tmp.*, adopting finished unindexed objects) and LRU rows past
+        # max-mb; never ~/.cache/pion/git (--git-dir names no directory). A job that passed keeps only the rows it used
+        # since restore; a failed or cut one keeps older rows too, which its next round still needs. Fails closed: a CAS
+        # that could not be packed is not saved.
+        # (cas_skip: no CAS save, the git checkouts' save left to its own step; skip: neither)
+        if [ -z "${PIONC:-}" ] || [ ! -d "$HOME/.cache/pion/cas" ]; then
+          echo "pion-ui: skipping CAS save (no pionc or no CAS to pack)"
+          echo "cas_skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
         fi
+        max_mb="${{ inputs.max-mb }}"
+        no_git="$RUNNER_TEMP/pion-pack-ci-no-git"
+        [ "$RUNNER_OS" != Windows ] || no_git="$(cygpath -m "$no_git")"
+        args=(--drop-ssa --drop-bin)
+        [ "${{ inputs.keep-testbin }}" = "true" ] || args+=(--drop-testbin)
+        if [ "${{ inputs.partial }}" != "true" ] && [ "$JOB_STATUS" = success ] && [ -n "${PION_UI_CAS_START_EPOCH:-}" ]; then
+          args+=(--used-since "$PION_UI_CAS_START_EPOCH")
+        fi
+        before="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
+        # (pack-ci keeps staging dirs it cannot tell are dead, such as a cut build's fresh ssa_tmp/ and ws_stage/ entries:
+        # on this hosted runner, the job's builds ended, they are removed first)
+        rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+        if ! "$PIONC" cache pack-ci "${args[@]}" --max-mb "$max_mb" --git-dir "$no_git"; then
+          echo "::warning title=pionc cache pack-ci failed::pion-ui: skipping the CAS save"
+          echo "cas_skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        after="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
+        echo "Packed CAS: ${before:-?} -> ${after:-?} (cap ${max_mb} MB)"
         if [ "${{ inputs.partial }}" = "true" ]; then
           save_key="pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v2-${{ steps.pin.outputs.pion_sha }}-${{ steps.pin.outputs.locks }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
         else
           save_key="${{ inputs.key }}"
         fi
         echo "save_key=$save_key" >> "$GITHUB_OUTPUT"
-    - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs.key != '' && inputs.hit != 'true' && steps.prune-cas.outputs.skip != 'true'
+    - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.hit != 'true' && steps.prune-cas.outputs.skip != 'true' && steps.prune-cas.outputs.cas_skip != 'true'
       uses: actions/cache/save@v6
       continue-on-error: true
       with:

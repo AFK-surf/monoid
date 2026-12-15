@@ -112,11 +112,12 @@ test "pick_bar_node and float_button_node use single-layer liquid glass with sha
 ///|
 /// A float_pill_group_node of three float_pill_item_node buttons (bell, list, arrow-down) on a page `w` by 400,
 /// `platform`'s, dark or not, its glass solid or not, at rest; the capsule and the buttons.
-fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : signals::Ref[Array[String]]) -> (ui::Tester, signals::Ref[Option[view::View]], Array[view::View]) {
+fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : signals::Ref[Array[String]], comma~ : Bool = false) -> (ui::Tester, signals::Ref[Option[view::View]], Array[view::View]) {
   presenters_reset()
   let t = ui::Tester::new(fn(_c) { }, w=300.0, h=400.0, dark=dark, platform=platform, loc="src/controls/glass_float_controls_wbtest.mbt:135:11-135:75@ui")
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
+  set_comma_look(comma)
   let pill : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let items : Array[view::View] = []
   ui::set_view_app(fn(root) {
@@ -435,4 +436,23 @@ test "pick_bar_node measured-width degradation keeps icons when fitting and drop
     }
   }
   set_dark(Option::None)
+}
+
+test "Comma floating toolbar paints an 8pt hover inside its 10pt frame" {
+  let (t, group, items) = float_pill_tester(false, false, 0, signals::ref_new([]), comma=true)
+  let frame = collections::opt_unwrap(group.v).placed_window_now()
+  let key = items[1].placed_window_now()
+  let painted = fn(rect : (Double, Double, Double, Double), corner : Double) {
+    collections::arr_iter(t.drawn_instances()).any(fn(a) {
+      a[5] == 0.0 && a[11] > 0.0 && (a[0], a[1], a[2], a[3]) == rect && a[4] == corner
+    })
+  }
+  if painted(key, 8.0) { panic("idle key already has a hover ground") }
+  t.move_to(key.0 + key.2 / 2.0, key.1 + key.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !painted(frame, 10.0) || !painted(key, 8.0) { panic("missing Comma frame or hovered key") }
+  for field in [bar_field_box(), desk_find_field()] {
+    if field.base.radius != Some(ui::Radius::Exact(8.0)) { panic("expected an 8pt search field") }
+  }
+  set_comma_look(false)
 }

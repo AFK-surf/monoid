@@ -2,7 +2,7 @@
 // it) under the real runner: turns, failures and how they are told apart, abort, steer, a turn of its own, the process
 // exiting, background_tools, what it is started with, and a session taken up by a next driver (with a snapshot, and
 // after a crash) with its turn's end told once and no live event twice.
-import { servedAt } from "../src/agents/profiles.ts";
+import { keyHelperCommand, servedAt } from "../src/agents/profiles.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -300,6 +300,16 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal(env.STILLFAIL_RUNTIME_SESSION_ID, session.id());
     assert.equal(env.CLAUDE_CODE_CERT_STORE, "bundled");
     assert.equal(env.CLAUDE_CODE_SILENT_TURN_REMINDER, "0");
+    assert.equal(env.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(env.BUN_ENABLE_CRASH_REPORTING, "0");
+    assert.equal(env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(env.DISABLE_BUG_COMMAND, "1");
+    assert.equal(env.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(env.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(env.DISABLE_TELEMETRY, "1");
+    assert.equal(env.DO_NOT_TRACK, "1");
+    assert.equal(env.CLAUDE_CODE_ATTRIBUTION_HEADER, undefined);
+    assert.equal(env.DISABLE_AUTOUPDATER, undefined);
     assert.equal(env.CLAUDECODE, undefined);
     assert.equal(env.IS_SANDBOX, process.getuid?.() === 0 ? "1" : undefined, "root may skip permissions only as a sandbox");
     assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined, "not a profile's own");
@@ -333,6 +343,38 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.deepEqual(settings.hooks, SILENT_SUBAGENTS);
     assert.equal(settings.enableArtifact, undefined);
     assert.equal(started.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);
+    await session.dispose();
+  });
+
+  test("privacy env defaults do not overwrite explicit values and never set forbidden vars on subscriptions", async () => {
+    const d = driver();
+    const o = options();
+    o.profile = {
+      ...o.profile,
+      access: { kind: "subscription" },
+      env: {
+        ...(o.profile.env ?? {}),
+        DISABLE_TELEMETRY: "0",
+        DO_NOT_TRACK: "0",
+        BUN_ENABLE_CRASH_REPORTING: "1",
+      },
+    };
+    const { push, until } = listen();
+    const session = await d.open(o, push);
+    await session.prompt("say:hi");
+    await until(ended(1));
+    const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
+    assert.equal(started.env.DISABLE_TELEMETRY, "0");
+    assert.equal(started.env.DO_NOT_TRACK, "0");
+    assert.equal(started.env.BUN_ENABLE_CRASH_REPORTING, "1");
+    assert.equal(started.env.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(started.env.DISABLE_BUG_COMMAND, "1");
+    assert.equal(started.env.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(started.env.CLAUDE_CODE_ATTRIBUTION_HEADER, undefined);
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
+    assert.equal(started.env.DISABLE_AUTOUPDATER, undefined);
     await session.dispose();
   });
 
@@ -514,10 +556,18 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await until(ended(1));
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     const at = started.argv.indexOf("--settings");
-    assert.equal(JSON.parse(started.argv[at + 1]).apiKeyHelper, `cat '${join(data, "kimi'\\''s home", "kimi-code.token")}'`);
+    assert.equal(JSON.parse(started.argv[at + 1]).apiKeyHelper, keyHelperCommand(join(data, "kimi's home", "kimi-code.token")));
     assert.equal(started.env.ANTHROPIC_BASE_URL, "https://api.kimi.com/coding");
     assert.deepEqual([started.env.ANTHROPIC_AUTH_TOKEN, started.env.ANTHROPIC_API_KEY, started.env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS], [undefined, undefined, "60000"]);
     await session.dispose();
+  });
+
+  test("a Kimi sign-in's key helper reads its file with the shell Claude Code runs it in", () => {
+    assert.equal(keyHelperCommand("/home/kimi it's/token", "linux"), "cat '/home/kimi it'\\''s/token'");
+    assert.equal(keyHelperCommand("/home/kimi/token", "macos"), "cat '/home/kimi/token'");
+    assert.equal(keyHelperCommand("C:\\Users\\kimi\\kimi-code.token", "windows"), 'cmd /c type "C:\\Users\\kimi\\kimi-code.token"');
+    // As cmd_quote on the Pion station does: a quote in the file is dropped, so both stations stay 1:1.
+    assert.equal(keyHelperCommand('C:\\a"b\\token', "windows"), 'cmd /c type "C:\\ab\\token"');
   });
 
   test("a failed result is told apart by what claude said; is_error decides, not subtype", async () => {

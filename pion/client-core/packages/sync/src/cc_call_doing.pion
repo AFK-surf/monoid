@@ -81,20 +81,20 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "gitIdentity.setMine" | "group.createConnect" | "invitation.accept" | "invitation.decline" | "job.stop" |
     "lock.addStation" | "lock.adoptNewRoot" | "lock.confirmSigner" | "lock.disable" | "lock.handOver" |
     "lock.joinStation" | "lock.open" | "lock.readyNewcomer" | "lock.removeDevice" | "lock.renew" |
-    "lock.restartOwn" | "lock.switchToMonoid" | "lockPrompt.approvePending" | "login.browser" | "login.code" | "login.new" |
+    "lock.restartOwn" | "lock.returnToLinear" | "lock.switchToMonoid" | "lockPrompt.approvePending" | "login.browser" | "login.code" | "login.new" |
     "loginSession.revoke" | "machineLogin.again" | "machineLogin.answer" | "machineLogin.browser" | "machineLogin.cancel" |
     "machineLogin.code" | "machineSessions.continue" | "mcpServers.reload" | "mcpServers.save" | "memory.create" |
     "memory.delete" | "memory.put" | "move.back" | "move.start" | "move.stop" |
     "password.approve" | "password.connect" | "password.deny" | "password.disconnect" | "password.saveFromVault" |
     "password.setEnabled" | "password.setSettings" | "password.sync" | "password.unlock" | "permissions.request" |
     "pick.borrow" | "pick.repick" | "pick.save" | "plugin.approveInstall" | "plugin.clearQuarantine" |
-    "plugin.rejectInstall" | "plugin.resignHead" | "plugin.setEnabled" | "plugin.stt.end" | "plugin.stt.start" | "plugin.uninstall" | "preset.add" |
+    "plugin.rejectInstall" | "plugin.resignHead" | "plugin.setEnabled" | "plugin.stt.device.end" | "plugin.stt.device.start" | "plugin.stt.end" | "plugin.stt.start" | "plugin.uninstall" | "preset.add" |
     "preset.clone" | "preset.cloneDrop" | "preset.copy" | "preset.delete" | "preset.put" |
     "preset.setProject" | "process.end" | "profile.add" | "profile.cancelLogin" | "profile.check" |
     "profile.delete" | "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
     "profile.resetQuota" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
-    "inbox.dismiss" | "inbox.snooze" |
+    "inbox.clearRead" | "inbox.dismiss" | "inbox.keep" | "inbox.snooze" | "wsRecords.batch" |
     "rig.add" | "rig.decide" | "rig.revoke" | "rig.setMode" | "rig.setOpen" |
     "rig.vouch" | "screen.back" | "screen.biometrics" | "screen.chrome" | "screen.close" |
     "screen.endView" | "screen.endViews" | "screen.forward" | "screen.install" | "screen.location" |
@@ -110,13 +110,13 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.unbind" | "telegram.verify" | "terminal.end" |
     "tools.setAccess" | "vault.acceptTofu" | "vault.addDevice" | "vault.addMember" | "vault.approve" |
     "vault.ask" | "vault.cancelJoin" | "vault.confirmRecovery" | "vault.create" | "vault.delete" |
-    "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" |
-    "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" |
+    "vault.amendGrant" | "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" |
+    "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" | "vault.revokeGrant" |
     "vault.setLasts" | "vault.setMembers" | "vault.setup" | "weixin.cancelRegistration" | "weixin.createConnect" |
     "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectL4es" |
     "workspace.create" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteL4es" | "workspace.deleteServerless" |
     "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
-    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.setRelays" |
+    "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
     "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
     "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.put" |

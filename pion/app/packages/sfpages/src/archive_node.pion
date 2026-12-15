@@ -607,7 +607,7 @@ fn archive_filter_more_panel(
             finish()
           }, highlighted=sf::lit_node, fn(b) {
             sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/archive_node.pion@stillfail")
-            b.radius(.Is(sf::small_panel_inner(sf::r_menu)), loc="src/sfpages/archive_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+            b.radius(.Is(sf::menu_item_corner()), loc="src/sfpages/archive_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
             sf::focus_ring_node(b)
             b.box(fn(w) {
               w.grow(.Is(1.0), loc="src/sfpages/archive_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/archive_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore

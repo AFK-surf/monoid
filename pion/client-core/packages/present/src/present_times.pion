@@ -519,6 +519,15 @@ fn pt_machine_chat(c : base_codec::Json) -> Option[base_codec::Json] {
 
 /// The fields `times` says in words: kept in seconds (still.fail cloud's) and in milliseconds (the station's).
 fn pt_time_kind(k : String) -> Int {
+  // (each is of 6 to 12 bytes and ends in `t` or `n`: most keys are none of them on that alone)
+  let n = k.length()
+  if n < 6 || n > 12 {
+    return 0
+  }
+  let last = k.code_unit_at(n - 1)
+  if last != 116 && last != 110 {
+    return 0
+  }
   if k == "created_at" || k == "expires_at" || k == "used_at" || k == "last_used_at" || k == "revoked_at" || k == "last_seen" ||
   k == "lastSeen" || k == "updated_at" || k == "delivered_at" || k == "added_at" {
     1
@@ -554,12 +563,69 @@ fn pt_is_arr(v : Option[base_codec::Json]) -> Bool {
 /// `times`: every time in a value in words beside it (copy-on-write: unchanged subtrees return by reference).
 pub fn present_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match value {
+    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(value, c, PtMade::{ stamps: None }, false)
+    _ => value
+  }
+}
+
+/// `present_times` of what is only checked against its shape (`overview_fits`): the same value but each stamp's words
+/// (`present_stamp`'s `ago`, `full` and `until`, words of the moment and the clock alone, never anything else) left
+/// empty, every other part made as `present_times` makes it. A stamp's words are `String` whatever they say, so the
+/// value conforms to a shape exactly where `present_times`' does.
+fn present_times_fit(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  match value {
+    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(value, c, PtMade::{ stamps: None }, true)
+    _ => value
+  }
+}
+
+/// `present_stamp` with its words left empty (`present_times_fit`).
+fn present_stamp_unsaid(ms : Double, c : PresentClock) -> base_codec::Json {
+  let empty = base_codec::json_str("")
+  base_codec::json_obj([
+    ("past", base_codec::json_bool(ms <= c.now.to_double())),
+    ("at", pt_num(ms)),
+    ("ago", empty),
+    ("full", empty),
+    ("until", empty),
+  ])
+}
+
+/// The stamps one `present_times` made, by their moment: a moment said again in the value is said with the stamp
+/// already made of it (`present_stamp` is of the moment and the clock alone), kept for that call only.
+struct PtMade {
+  mut stamps : Option[Array[(Double, base_codec::Json)]]
+}
+
+/// `present_stamp` of `ms`, made once a `present_times`.
+fn pt_stamp(ms : Double, c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
+  match made.stamps {
+    Some(list) => {
+      for i in 0..<list.length() {
+        if list[i].0 == ms {
+          return list[i].1
+        }
+      }
+      let st = if fit { present_stamp_unsaid(ms, c) } else { present_stamp(ms, c) }
+      list.push((ms, st))
+      st
+    }
+    None => {
+      let st = if fit { present_stamp_unsaid(ms, c) } else { present_stamp(ms, c) }
+      made.stamps = Some([(ms, st)])
+      st
+    }
+  }
+}
+
+fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
+  match value {
     base_codec::Json::Arr(xs) => {
       let mut out : Option[Array[base_codec::Json]] = None
       for i in 0..<xs.length() {
         let orig = xs[i]
         let next = match orig {
-          base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => present_times(orig, c)
+          base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(orig, c, made, fit)
           _ => orig
         }
         if !physical_equal(next, orig) {
@@ -579,12 +645,12 @@ pub fn present_times(value : base_codec::Json, c : PresentClock) -> base_codec::
         None => value
       }
     }
-    base_codec::Json::Obj(from) => pt_times_obj(value, from, c)
+    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, made, fit)
     _ => value
   }
 }
 
-fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock) -> base_codec::Json {
+fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
   let n = from.length()
   let mut has_windows = false
   let mut has_state = false
@@ -596,14 +662,16 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   let mut windows_arr_checked = false
   let mut windows_is_arr = false
   for i in 0..<n {
-    if from[i].0 == "windows" {
+    // (each name told apart by its length first)
+    let kl = from[i].0.length()
+    if kl == 7 && from[i].0 == "windows" {
       has_windows = true
-    } else if from[i].0 == "state" {
+    } else if kl == 5 && from[i].0 == "state" {
       has_state = true
-    } else if from[i].0 == "machines" {
+    } else if kl == 8 && from[i].0 == "machines" {
       has_machines = true
     }
-    if drop_scoped && from[i].0 == "scoped" {
+    if drop_scoped && kl == 6 && from[i].0 == "scoped" {
       continue
     }
     match from[i].1 {
@@ -622,7 +690,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
                 s
               }
             }
-            base_codec::json_obj_set(st, from[i].0, present_stamp(if kind == 1 { num * 1000.0 } else { num }, c))
+            base_codec::json_obj_set(st, from[i].0, pt_stamp(if kind == 1 { num * 1000.0 } else { num }, c, made, fit))
           }
         }
         continue
@@ -658,7 +726,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
         drop_scoped = true
       } else {
-        let next = present_times(v, c)
+        let next = pt_times(v, c, made, fit)
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -677,7 +745,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
       if !windows_is_arr {
-        let next = present_times(v, c)
+        let next = pt_times(v, c, made, fit)
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -691,7 +759,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         }
       }
     } else if key != "time" {
-      let next = present_times(v, c)
+      let next = pt_times(v, c, made, fit)
       if !physical_equal(next, v) {
         let arr = match out {
           Some(a) => a
@@ -705,36 +773,59 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
       }
     }
   }
-  let mut map = match out {
-    Some(arr) =>
-    if drop_scoped {
-      let kept : Array[(String, base_codec::Json)] = []
-      for i in 0..<arr.length() {
-        if arr[i].0 != "scoped" {
-          kept.push(arr[i])
-        }
-      }
-      base_codec::json_obj(kept)
-    } else {
-      base_codec::json_obj(arr)
+  let reauth = reauth_at > 0.0 && !has_state && c.now > 0L
+  if !drop_scoped && !reauth && !(has_windows && has_state) && stamps is None {
+    // (nothing said after the walk and no `scoped` to leave out: most objects)
+    return match out {
+      Some(arr) => base_codec::json_obj(arr)
+      None => obj
     }
-    None => obj
   }
-  if reauth_at > 0.0 && !has_state && c.now > 0L {
-    map = cj_with(map, "reauthText", base_codec::json_str(reauth_text(reauth_at, c)))
-    map = cj_with(map, "reauthShort", base_codec::json_str(reauth_short(reauth_at, c)))
+  // (what is said after the walk goes into one object: the walk's own copy where it made one, else `from` copied once at
+  // the first thing put, `cj_with`'s each in place)
+  let mut fields = from
+  let mut owned = false
+  match out {
+    Some(arr) => {
+      owned = true
+      if drop_scoped {
+        let kept : Array[(String, base_codec::Json)] = Array::with_capacity(arr.length())
+        for i in 0..<arr.length() {
+          if arr[i].0 != "scoped" {
+            kept.push(arr[i])
+          }
+        }
+        fields = kept
+      } else {
+        fields = arr
+      }
+    }
+    None => ()
+  }
+  if reauth {
+    fields = pt_with(fields, owned, "reauthText", base_codec::json_str(reauth_text(reauth_at, c)))
+    owned = true
+    fields = pt_with(fields, owned, "reauthShort", base_codec::json_str(reauth_short(reauth_at, c)))
+    owned = true
   }
   if has_windows && has_state {
-    match cj_get(map, "credits") {
-      Some(base_codec::Json::Obj(cf)) => map = cj_with(map, "creditsText", base_codec::json_str(views::credits_text(base_codec::Json::Obj(cf), c.lang)))
+    match base_codec::json_obj_get(fields, "credits") {
+      Some(base_codec::Json::Obj(cf)) => {
+        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(views::credits_text(base_codec::Json::Obj(cf), c.lang)))
+        owned = true
+      }
       _ => ()
     }
-    match pt_u64(cj_get(map, "resetCount")) {
+    match pt_u64(base_codec::json_obj_get(fields, "resetCount")) {
       Some(count) => {
-        let expiries = cj_at(map, "resetExpiries")
-        map = cj_with(map, "resetText", base_codec::json_str(pt_resets_text(count, expiries, c)))
+        let expiries = match base_codec::json_obj_get(fields, "resetExpiries") {
+          Some(e) => e
+          None => base_codec::Json::Null
+        }
+        fields = pt_with(fields, owned, "resetText", base_codec::json_str(pt_resets_text(count, expiries, c)))
+        owned = true
         let kinds : Array[base_codec::Json] = []
-        match cj_get(map, "resets") {
+        match base_codec::json_obj_get(fields, "resets") {
           Some(base_codec::Json::Arr(rs)) => {
             for j in 0..<rs.length() {
               if cj_is_obj(rs[j]) {
@@ -745,7 +836,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
           _ =>
           if count > 0.0 {
             let one : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("credit")), ("left", pt_num(count))]
-            match cj_get(map, "resetExpiries") {
+            match base_codec::json_obj_get(fields, "resetExpiries") {
               Some(e) => one.push(("expiries", e))
               None => ()
             }
@@ -753,27 +844,32 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
             kinds.push(base_codec::json_obj(one))
           }
         }
-        let shown : Array[base_codec::Json] = []
+        let shown : Array[base_codec::Json] = Array::with_capacity(kinds.length())
         for j in 0..<kinds.length() {
           shown.push(pt_present_reset(kinds[j], c))
         }
-        map = cj_with(map, "resets", base_codec::json_arr(shown))
+        fields = pt_with(fields, owned, "resets", base_codec::json_arr(shown))
+        owned = true
       }
       None => ()
     }
     // (a Colab account's machines running now; none told by a station from before, or of another provider: found in
     // the walk of its keys above, so a quota without them looks for nothing)
     if has_machines {
-      match cj_get(map, "machines") {
+      match base_codec::json_obj_get(fields, "machines") {
         Some(base_codec::Json::Arr(ms)) => {
-          let checked_at = cj_num(map, "checkedAt")
+          let checked_at = match base_codec::json_obj_get(fields, "checkedAt") {
+            Some(base_codec::Json::Num(n, _)) => Some(n)
+            _ => None
+          }
           let shown : Array[base_codec::Json] = []
           for j in 0..<ms.length() {
             if cj_is_obj(ms[j]) {
               shown.push(pt_present_machine(ms[j], checked_at, c.lang))
             }
           }
-          map = cj_with(map, "machines", base_codec::json_arr(shown))
+          fields = pt_with(fields, owned, "machines", base_codec::json_arr(shown))
+          owned = true
         }
         _ => ()
       }
@@ -781,7 +877,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   }
   match stamps {
     Some(st) => {
-      let merged = match cj_get(map, "time") {
+      let merged = match base_codec::json_obj_get(fields, "time") {
         Some(base_codec::Json::Obj(had)) => {
           let merged_fields = had.copy()
           for j in 0..<st.length() {
@@ -791,11 +887,44 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         }
         _ => base_codec::json_obj(st)
       }
-      map = cj_with(map, "time", merged)
+      fields = pt_with(fields, owned, "time", merged)
+      owned = true
     }
     None => ()
   }
-  map
+  if owned { base_codec::json_obj(fields) } else { obj }
+}
+
+/// `cj_with` of the object `fs` is: `k` put where it was (each place, a key again), else last; in `fs` itself where it
+/// is the object's own copy (`owned`), else in a copy made of it.
+fn pt_with(fs : Array[(String, base_codec::Json)], owned : Bool, k : String, x : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  let n = fs.length()
+  let mut put = false
+  if owned {
+    for i in 0..<n {
+      if fs[i].0 == k {
+        fs[i] = (k, x)
+        put = true
+      }
+    }
+    if !put {
+      fs.push((k, x))
+    }
+    return fs
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(n + 4)
+  for i in 0..<n {
+    if fs[i].0 == k {
+      out.push((k, x))
+      put = true
+    } else {
+      out.push(fs[i])
+    }
+  }
+  if !put {
+    out.push((k, x))
+  }
+  out
 }
 
 /// Short hardware label for the chat composer capsule (`present.ts` `colabGpuShort`).

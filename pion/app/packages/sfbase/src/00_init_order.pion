@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "kit"
@@ -98,6 +99,11 @@ let accent_preview_owner : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: app_frame.mbt:351:1:37:56
 let cellular_pending : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+
+// app_frame.pion: on_shown
+/// Told as the app is back in front, before the core is told (set_on_shown): how long it was away, in milliseconds.
+// monoid-process-global: the app's setter, said once as it starts, one for the process
+let on_shown : signals::Ref[Option[(Double) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:354:1:29:29
 let attention : Attention = Attention::{
@@ -3970,6 +3976,11 @@ let login_step_none : LoginStep = LoginStep::{
 pub let login_card_body : ui::Style = ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::login_card_corner, bg=.A(.Fg, .O5), align=.AStart)
 
 // origin: login_step_card_node.mbt:425:1:41:41
+pub fn login_card_body_now() -> ui::Style {
+  login_card_body_glass().then(sf::quiet_card_ground())
+}
+
+///|
 fn login_card_body_glass() -> ui::Style {
   style_kept("login_card_body_glass", fn() { ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::look_radius(sf::login_card_corner), align=.AStart) })
 }
@@ -4214,6 +4225,9 @@ pub let absolute_times : signals::Signal[Bool] = signals::signal(false, same=fn(
 // origin: message_words.mbt:12:1:29:29
 let ref_at_alpha : Double = 0.7
 
+// (message_words.pion: how many makers' marks a mention leads with before `+N`)
+let ref_marks_most : Int = 3
+
 // origin: model.mbt:685:1:70:104
 let workspaces_made : signals::Ref[Option[(codec::Json, (Array[Workspace], Bool, Bool))]] = signals::ref_new(Option::None)
 
@@ -4222,6 +4236,10 @@ let workspace_stations_known : collections::OrderedMap[String, Int] = collection
 
 // origin: model.mbt:806:5:39:58
 pub let machine_here : signals::Ref[Option[String]] = signals::ref_new(Option::None)
+
+// model.pion this_machine: the host's words last asked while none was known, and the station they said ("" none)
+// monoid-process-global: what the host says of this machine's station is the process's, the same in every window
+let machine_said : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 
 // origin: notices.mbt:58:5:41:53
 pub let notice_host : signals::Ref[NoticeHost] = signals::ref_new(host_notices())
@@ -4707,12 +4725,9 @@ pub let app : App = App::{
 }
 
 // origin: chat_keyed.mbt:287:1:42:42
+// (made from nothing, a source's first: from the head read of this chat as a page of it was left, chat_head_seeds:
+// Derived::seeded)
 let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
-  // (made from nothing, a source's first: from the head read of this chat as a page of it was left: chat_head_seeds)
-  let was = match was {
-    Some(_) => was
-    Option::None => chat_head_seed(v)
-  }
   let view = chat_view_of(v, [], match was {
     Some(w) => Some((w.raw, w.view))
     Option::None => Option::None
@@ -4721,19 +4736,15 @@ let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
     Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: v, view: w.view }
     _ => ChatHead::{ raw: v, view: view }
   }
-}, same=fn(a, b) { physical_equal(a.view, b.view) })
+}, same=fn(a, b) { physical_equal(a.view, b.view) }).seeded(fn(params, v) { chat_head_seed(chat_params_key(params), v) })
 
 // origin: chat_list.mbt:914:1:37:37
 // origin-probes: mbt_val_set_probe=915:18
 let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
   chat_read_made.v += 1
-  let message_json = settings::items(Some(v), "messages")
+  let message_json = chat_message_jsons(v)
   // (made from nothing, a source's first: from what was read of this chat as a page of it was left, where it is the
-  // same chat's, as from the read before: chat_read_seeds)
-  let was = match was {
-    Some(_) => was
-    Option::None => chat_read_seed(v, message_json)
-  }
+  // same chat's, as from the read before: chat_read_seeds, Derived::seeded)
   let (read, messages) = match was {
     Some(w) if physical_equal(w.message_json, message_json) && same_chat_messages(message_json, w.read) =>
     (w.read, w.view.messages)
@@ -4768,7 +4779,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
     Option::None => chat_entries(view)
   }
   ChatRead::{ raw: v, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
-})
+}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, chat_message_jsons(v)) })
 
 // origin: pick.mbt:59:1:30:42
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
@@ -5053,42 +5064,35 @@ pub let chats_scale_seen : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
 // origin: rows.mbt:416:1:39:39
 // origin-probes: mbt_idx_probe=444:20;mbt_val_probe=434:31,444:24;mbt_val_set_probe=439:19,445:8
-let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", fn(v, was) {
-  let jsons : Array[codec::Json] = []
-  let buckets = if settings::field(Some(v), "groups") is Some(codec::Json::Array(_)) {
-    settings::items(Some(v), "groups")
-  } else {
-    settings::items(Some(v), "days")
-  }
-  for d in buckets {
-    for j in settings::items(Some(d), "items") {
-      jsons.push(j)
-    }
-  }
-  let read = made_again(jsons, match was {
-    Some(w) => w.read
-    // (a list asked anew (another of a workspace's lists, a workspace switched to): its rows as the list read before
-    // had them, the same JSON where the core's delta kept them, taken as they were made)
-    // (a list asked anew (another of a workspace's lists, a workspace switched to): its rows as the list read before
-    // had them, the same JSON where the core's delta kept them, taken as they were made)
-    Option::None => chats_read_last.v
-  }, chat_row_key, chat_item)
-  chats_read_last.v = read
-  chats_scale_seen.v = (settings::items(Some(v), "stations").length(), jsons.length() + settings::number(Some(v), "more").to_int())
-  // (each row's JSON to what was made of it, in the order the days hold them; as its station's state makes it)
-  let stations = stations_said(v)
-  let at = signals::ref_new(0)
-  let view = chats_view_by(v, fn(_) {
-    let item = read[at.v].1
-    at.v += 1
-    if stations.is_empty() {
-      item
-    } else {
-      station_on(item, collections::ordered_map_get_mapkey(stations, item.station))
-    }
-  })
-  ChatsRead::{ view: view, read: read }
-})
+let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", chats_read_work)
+
+/// The rows chats_read made last of a list handed typed, of whichever list: what a list asked anew is made from.
+// monoid-process-global: rows made of the core's rows, the same whichever window reads them (as chats_read_last)
+let chats_typed_last : signals::Ref[Array[(core_bus::TypedChatItem, ChatItem)]] = signals::ref_new([])
+
+/// The typed view a `chats` value came with (the app's host: `core::typed_of`); none where no host hands any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_) { Option::None })
+
+/// What a message of a chat handed typed is read into JSON by (the app's host: `core::bus_json_to_codec`); none read
+/// where no host hands any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chat_typed_decode : signals::Ref[(core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_) { codec::Json::Null })
+
+/// The messages of a chat handed typed beside a subscription's keyed list of its `messages` (the app's host:
+/// `core::typed_messages_beside`); none where no host hands any.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chat_typed_beside : signals::Ref[(signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]]] = signals::ref_new(fn(_) { Option::None })
+
+/// How many messages of chats handed typed were read into JSON (chat_typed_json) in this run: what a test of the work
+/// a change costs counts, never its value.
+// monoid-process-global: a count a test reads as the difference over what it does, kept across runs
+pub let chat_typed_decoded : signals::Ref[Int] = signals::ref_new(0)
+
+/// The view chat_message_jsons read last, its messages' JSON, and each message with its JSON: what the next view's
+/// messages that did not change are read as.
+// monoid-process-global: made of the core's messages, the same whichever window reads them; emptied as a run begins
+let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMsg, codec::Json)])]] = signals::ref_new(Option::None)
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")
@@ -5319,6 +5323,9 @@ pub let size_max : Int = 3840
 // origin: service_page.mbt:851:5:49:68
 pub let service_files : collections::OrderedMap[String, FilePage] = collections::ordered_map_new()
 
+// monoid-process-global: installed once by sfdesk init_desk so sfpages embeds check desktop tab ownership
+pub let service_tab_held_wire : signals::Ref[(String, String) -> Bool] = signals::ref_new(fn(_, _) { false })
+
 // origin: settings_core.mbt:22:5:108:120
 pub let vault_oauth_of : signals::Ref[(String, String, String, String, (Result[String, String]) -> Unit) -> Unit] = signals::ref_new(fn(_, _, _, _, done) {
   done(Err(""))
@@ -5474,6 +5481,9 @@ pub let answer_unread : (Result[codec::Json, codec::Json]) -> Unit = settings::a
 let live_watch_state : signals::Signal[LiveWatchState] = signals::signal(live_watch_empty())
 let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
 
+// monoid-process-global: the native worker serves every window in this process.
+pub let core_stalled : signals::Signal[Bool] = signals::signal(false)
+
 // origin: app_frame.mbt:510:1:9:41
 let init_app_frame : Unit = {
   ui::on_message(hostapi::system_channel, fn(json, _) { system_said(json) })
@@ -5489,6 +5499,12 @@ let init_app_frame : Unit = {
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
   ui::on_message("native:watch.state", fn(json, _) { live_watch_said(json) })
+  ui::on_message("core_stalled", fn(text, _) { core_stalled.set(text == "true") })
+  // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
+  // own and posts only a change): what it says now heard, so every page that shows it reads it anew
+  ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
+  // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
+  ui::on_message("speech", speech_heard)
 }
 
 // origin: source_owner.mbt:32:1:61:73
@@ -5559,6 +5575,7 @@ let words_keys : String =
 "android-chat.attach.recent.allow\u{1e}" +
 "android-chat.attach.recent.more\u{1e}" +
 "android-chat.attach.title\u{1e}" +
+"android-chat.chat.coreStalled\u{1e}" +
 "android-chat.chat.delete.verb\u{1e}" +
 "android-chat.chat.empty\u{1e}" +
 "android-chat.chat.latest\u{1e}" +
@@ -6380,6 +6397,11 @@ let words_keys : String =
 "core-logic.jobs.every.services\u{1e}" +
 "core-logic.jobs.every.watches\u{1e}" +
 "core-misc.auth.stale\u{1e}" +
+"core-misc.connect.feishu.denied\u{1e}" +
+"core-misc.connect.feishu.expired\u{1e}" +
+"core-misc.connect.feishu.failed\u{1e}" +
+"core-misc.connect.feishu.made\u{1e}" +
+"core-misc.connect.feishu.waiting\u{1e}" +
 "core-misc.personal.elsewhereNotMine\u{1e}" +
 "core-misc.personal.elsewhereUndo\u{1e}" +
 "core-misc.vault.words.count\u{1e}" +
@@ -6402,6 +6424,7 @@ let words_keys : String =
 "core-views.screen.kind.desktop\u{1e}" +
 "core-views.screen.kind.simulator\u{1e}" +
 "core-views.screen.watch\u{1e}" +
+"core-views.station.offline_short\u{1e}" +
 "core-views.terminal.gone\u{1e}" +
 "core-views.terminal.outdated\u{1e}" +
 "core-views.terminal.remote\u{1e}" +
@@ -6513,6 +6536,8 @@ let words_keys : String =
 "web-main.attention.archive\u{1e}" +
 "web-main.attention.clear\u{1e}" +
 "web-main.attention.clearNote\u{1e}" +
+"web-main.attention.clearRead\u{1e}" +
+"web-main.attention.clearReadN\u{1e}" +
 "web-main.attention.dismiss\u{1e}" +
 "web-main.attention.dismissAlert\u{1e}" +
 "web-main.attention.dismissCard\u{1e}" +
@@ -6520,10 +6545,15 @@ let words_keys : String =
 "web-main.attention.dismissNote\u{1e}" +
 "web-main.attention.empty\u{1e}" +
 "web-main.attention.emptyAction\u{1e}" +
-"web-main.attention.emptyDone\u{1e}" +
 "web-main.attention.emptyHistory\u{1e}" +
+"web-main.attention.emptyUnread\u{1e}" +
 "web-main.attention.entry\u{1e}" +
-"web-main.attention.filterSpace\u{1e}" +
+"web-main.attention.filter\u{1e}" +
+"web-main.attention.filter.action\u{1e}" +
+"web-main.attention.filter.all\u{1e}" +
+"web-main.attention.filter.history\u{1e}" +
+"web-main.attention.filter.unread\u{1e}" +
+"web-main.attention.inboxTitle\u{1e}" +
 "web-main.attention.label\u{1e}" +
 "web-main.attention.lineLeft\u{1e}" +
 "web-main.attention.loginLast\u{1e}" +
@@ -6538,6 +6568,8 @@ let words_keys : String =
 "web-main.attention.read\u{1e}" +
 "web-main.attention.readAll\u{1e}" +
 "web-main.attention.readAllN\u{1e}" +
+"web-main.attention.readMark\u{1e}" +
+"web-main.attention.remove\u{1e}" +
 "web-main.attention.rest\u{1e}" +
 "web-main.attention.rest.hour1\u{1e}" +
 "web-main.attention.rest.hour3\u{1e}" +
@@ -6548,8 +6580,6 @@ let words_keys : String =
 "web-main.attention.rest.until\u{1e}" +
 "web-main.attention.reviewAt\u{1e}" +
 "web-main.attention.reviewDone\u{1e}" +
-"web-main.attention.section.action\u{1e}" +
-"web-main.attention.section.done\u{1e}" +
 "web-main.attention.settings\u{1e}" +
 "web-main.attention.skip\u{1e}" +
 "web-main.attention.snooze\u{1e}" +
@@ -6560,10 +6590,6 @@ let words_keys : String =
 "web-main.attention.space.all\u{1e}" +
 "web-main.attention.space.current\u{1e}" +
 "web-main.attention.space.muted\u{1e}" +
-"web-main.attention.tab.action\u{1e}" +
-"web-main.attention.tab.all\u{1e}" +
-"web-main.attention.tab.done\u{1e}" +
-"web-main.attention.tab.history\u{1e}" +
 "web-main.attention.unsnooze\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
 "web-main.attention.waitOne\u{1e}" +
@@ -6627,12 +6653,14 @@ let words_keys : String =
 "web-main.chat.archivedPlaceholder\u{1e}" +
 "web-main.chat.asks.dismiss\u{1e}" +
 "web-main.chat.asks.go\u{1e}" +
+"web-main.chat.away.network\u{1e}" +
 "web-main.chat.away.text\u{1e}" +
 "web-main.chat.copyFailed\u{1e}" +
 "web-main.chat.copyLink\u{1e}" +
 "web-main.chat.copyMessage\u{1e}" +
 "web-main.chat.copyMessageLink\u{1e}" +
 "web-main.chat.deleteFailed\u{1e}" +
+"web-main.chat.deletePermanently\u{1e}" +
 "web-main.chat.dismissAsk\u{1e}" +
 "web-main.chat.editFilesLost\u{1e}" +
 "web-main.chat.empty\u{1e}" +
@@ -6756,6 +6784,18 @@ let words_keys : String =
 "web-main.composer.retryPaste\u{1e}" +
 "web-main.composer.retryUpload\u{1e}" +
 "web-main.composer.send\u{1e}" +
+"web-main.composer.speech.cancel\u{1e}" +
+"web-main.composer.speech.deniedHint\u{1e}" +
+"web-main.composer.speech.done\u{1e}" +
+"web-main.composer.speech.failed\u{1e}" +
+"web-main.composer.speech.finishing\u{1e}" +
+"web-main.composer.speech.label\u{1e}" +
+"web-main.composer.speech.noDictation\u{1e}" +
+"web-main.composer.speech.noKey\u{1e}" +
+"web-main.composer.speech.releaseCancel\u{1e}" +
+"web-main.composer.speech.settings\u{1e}" +
+"web-main.composer.speech.unavailable\u{1e}" +
+"web-main.composer.speech.unconfigured\u{1e}" +
 "web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismiss\u{1e}" +
@@ -6768,6 +6808,7 @@ let words_keys : String =
 "web-main.decisions.replyCount\u{1e}" +
 "web-main.decisions.replyPlaceholder\u{1e}" +
 "web-main.decisions.shutArchived\u{1e}" +
+"web-main.decisions.shutNetwork\u{1e}" +
 "web-main.decisions.shutOffline\u{1e}" +
 "web-main.decisions.shutUpdating\u{1e}" +
 "web-main.doing.failed\u{1e}" +
@@ -6977,6 +7018,10 @@ let words_keys : String =
 "web-main.memory.diff.collapse\u{1e}" +
 "web-main.memory.diff.expand\u{1e}" +
 "web-main.menu.more\u{1e}" +
+"web-main.mode.multi.description\u{1e}" +
+"web-main.mode.multi.label\u{1e}" +
+"web-main.mode.single.description\u{1e}" +
+"web-main.mode.single.label\u{1e}" +
 "web-main.model.account\u{1e}" +
 "web-main.model.allModels\u{1e}" +
 "web-main.model.auto\u{1e}" +
@@ -8383,10 +8428,16 @@ let words_keys : String =
 "web-pages.connect.hub.allowlist\u{1e}" +
 "web-pages.connect.hub.appToken\u{1e}" +
 "web-pages.connect.hub.authorization\u{1e}" +
+"web-pages.connect.hub.autoOffline\u{1e}" +
+"web-pages.connect.hub.autoSome\u{1e}" +
 "web-pages.connect.hub.botToken\u{1e}" +
+"web-pages.connect.hub.botTokenHint\u{1e}" +
+"web-pages.connect.hub.checkEmpty\u{1e}" +
 "web-pages.connect.hub.checkInstall\u{1e}" +
 "web-pages.connect.hub.checkScan\u{1e}" +
+"web-pages.connect.hub.createLead\u{1e}" +
 "web-pages.connect.hub.createSlack\u{1e}" +
+"web-pages.connect.hub.credentialsReplaced\u{1e}" +
 "web-pages.connect.hub.deleteLead\u{1e}" +
 "web-pages.connect.hub.deleteTitle\u{1e}" +
 "web-pages.connect.hub.edit\u{1e}" +
@@ -8394,8 +8445,16 @@ let words_keys : String =
 "web-pages.connect.hub.finish\u{1e}" +
 "web-pages.connect.hub.finishLead\u{1e}" +
 "web-pages.connect.hub.hosted\u{1e}" +
+"web-pages.connect.hub.hosting\u{1e}" +
+"web-pages.connect.hub.hostingHub\u{1e}" +
+"web-pages.connect.hub.hostingStation\u{1e}" +
+"web-pages.connect.hub.installLead\u{1e}" +
 "web-pages.connect.hub.installSlack\u{1e}" +
+"web-pages.connect.hub.installTitle\u{1e}" +
+"web-pages.connect.hub.madeOauth\u{1e}" +
 "web-pages.connect.hub.manual\u{1e}" +
+"web-pages.connect.hub.manualLead\u{1e}" +
+"web-pages.connect.hub.manualTitle\u{1e}" +
 "web-pages.connect.hub.modelPartial\u{1e}" +
 "web-pages.connect.hub.modelsUnavailable\u{1e}" +
 "web-pages.connect.hub.moveIn\u{1e}" +
@@ -8403,9 +8462,16 @@ let words_keys : String =
 "web-pages.connect.hub.moveOut\u{1e}" +
 "web-pages.connect.hub.moveOutLead\u{1e}" +
 "web-pages.connect.hub.name\u{1e}" +
+"web-pages.connect.hub.nameHint\u{1e}" +
+"web-pages.connect.hub.newApp\u{1e}" +
 "web-pages.connect.hub.openSlackApp\u{1e}" +
 "web-pages.connect.hub.pendingForAdmin\u{1e}" +
+"web-pages.connect.hub.rename\u{1e}" +
+"web-pages.connect.hub.renamed\u{1e}" +
+"web-pages.connect.hub.runLead\u{1e}" +
 "web-pages.connect.hub.runtime\u{1e}" +
+"web-pages.connect.hub.runtimePartial\u{1e}" +
+"web-pages.connect.hub.runtimesNone\u{1e}" +
 "web-pages.connect.hub.saveManifest\u{1e}" +
 "web-pages.connect.hub.scan\u{1e}" +
 "web-pages.connect.hub.showQr\u{1e}" +
@@ -8417,8 +8483,10 @@ let words_keys : String =
 "web-pages.connect.hub.slackStep3\u{1e}" +
 "web-pages.connect.hub.slackStep3Note\u{1e}" +
 "web-pages.connect.hub.slackTeam\u{1e}" +
+"web-pages.connect.hub.tokenWhy\u{1e}" +
 "web-pages.connect.hub.verified\u{1e}" +
 "web-pages.connect.hub.verify\u{1e}" +
+"web-pages.connect.hub.wayLead\u{1e}" +
 "web-pages.connect.hub.working\u{1e}" +
 "web-pages.connect.iconFailed\u{1e}" +
 "web-pages.connect.identity\u{1e}" +
@@ -8434,6 +8502,8 @@ let words_keys : String =
 "web-pages.connect.made.openSocket\u{1e}" +
 "web-pages.connect.manualApp\u{1e}" +
 "web-pages.connect.manualShort\u{1e}" +
+"web-pages.connect.mentionOff\u{1e}" +
+"web-pages.connect.mentionOn\u{1e}" +
 "web-pages.connect.mentionOnly\u{1e}" +
 "web-pages.connect.mode\u{1e}" +
 "web-pages.connect.modeChanged\u{1e}" +
@@ -8918,11 +8988,34 @@ let words_keys : String =
 "web-pages.plugins.bitwarden.unlockPin\u{1e}" +
 "web-pages.plugins.bitwarden.vaultSourceHeading\u{1e}" +
 "web-pages.plugins.bitwarden.vaultSourceTitle\u{1e}" +
+"web-pages.plugins.cloudStt.dashscope.name\u{1e}" +
+"web-pages.plugins.cloudStt.dashscope.summary\u{1e}" +
+"web-pages.plugins.cloudStt.gemini.name\u{1e}" +
+"web-pages.plugins.cloudStt.gemini.summary\u{1e}" +
+"web-pages.plugins.cloudStt.grok.name\u{1e}" +
+"web-pages.plugins.cloudStt.grok.summary\u{1e}" +
+"web-pages.plugins.cloudStt.lead\u{1e}" +
+"web-pages.plugins.cloudStt.model\u{1e}" +
+"web-pages.plugins.cloudStt.model.funAsr\u{1e}" +
+"web-pages.plugins.cloudStt.model.paraformer\u{1e}" +
+"web-pages.plugins.cloudStt.note\u{1e}" +
+"web-pages.plugins.cloudStt.region\u{1e}" +
+"web-pages.plugins.cloudStt.regionCn\u{1e}" +
+"web-pages.plugins.cloudStt.regionIntl\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
 "web-pages.plugins.leadWorkspace\u{1e}" +
 "web-pages.plugins.section.builtin\u{1e}" +
+"web-pages.plugins.section.speech\u{1e}" +
 "web-pages.plugins.section.workspace\u{1e}" +
 "web-pages.plugins.sectionVault\u{1e}" +
+"web-pages.plugins.speechDictation.enableLabel\u{1e}" +
+"web-pages.plugins.speechDictation.lead\u{1e}" +
+"web-pages.plugins.speechDictation.name\u{1e}" +
+"web-pages.plugins.speechDictation.note\u{1e}" +
+"web-pages.plugins.speechDictation.off\u{1e}" +
+"web-pages.plugins.speechDictation.on\u{1e}" +
+"web-pages.plugins.speechDictation.summary\u{1e}" +
+"web-pages.plugins.speechDictation.unavailable\u{1e}" +
 "web-pages.plugins.state.disconnected\u{1e}" +
 "web-pages.plugins.state.locked\u{1e}" +
 "web-pages.plugins.state.off\u{1e}" +
@@ -8932,6 +9025,10 @@ let words_keys : String =
 "web-pages.plugins.view.apiHostTooOld\u{1e}" +
 "web-pages.plugins.view.apiPluginTooOld\u{1e}" +
 "web-pages.plugins.view.away\u{1e}" +
+"web-pages.plugins.view.embedFileTooLarge\u{1e}" +
+"web-pages.plugins.view.embedInvalidMbui\u{1e}" +
+"web-pages.plugins.view.embedRootMissing\u{1e}" +
+"web-pages.plugins.view.embedStationMissing\u{1e}" +
 "web-pages.plugins.view.failed\u{1e}" +
 "web-pages.plugins.view.loading\u{1e}" +
 "web-pages.plugins.view.refused\u{1e}" +
@@ -8990,6 +9087,8 @@ let words_keys : String =
 "web-pages.plugins.ws.perm.secretInjectNote\u{1e}" +
 "web-pages.plugins.ws.perm.secretRaw\u{1e}" +
 "web-pages.plugins.ws.perm.tool\u{1e}" +
+"web-pages.plugins.ws.perm.uiFile\u{1e}" +
+"web-pages.plugins.ws.perm.uiService\u{1e}" +
 "web-pages.plugins.ws.perm.uiView\u{1e}" +
 "web-pages.plugins.ws.perm.workspaceRead\u{1e}" +
 "web-pages.plugins.ws.reading\u{1e}" +
@@ -8998,6 +9097,29 @@ let words_keys : String =
 "web-pages.plugins.ws.readonly.role\u{1e}" +
 "web-pages.plugins.ws.rowNote\u{1e}" +
 "web-pages.plugins.ws.sep\u{1e}" +
+"web-pages.plugins.ws.speech.clear\u{1e}" +
+"web-pages.plugins.ws.speech.clearWhat\u{1e}" +
+"web-pages.plugins.ws.speech.enableFirst\u{1e}" +
+"web-pages.plugins.ws.speech.hosts\u{1e}" +
+"web-pages.plugins.ws.speech.inUse\u{1e}" +
+"web-pages.plugins.ws.speech.keyBad\u{1e}" +
+"web-pages.plugins.ws.speech.keyPlaceholder\u{1e}" +
+"web-pages.plugins.ws.speech.keys\u{1e}" +
+"web-pages.plugins.ws.speech.keysNote\u{1e}" +
+"web-pages.plugins.ws.speech.keysStation\u{1e}" +
+"web-pages.plugins.ws.speech.notSet\u{1e}" +
+"web-pages.plugins.ws.speech.ports\u{1e}" +
+"web-pages.plugins.ws.speech.portsBad\u{1e}" +
+"web-pages.plugins.ws.speech.save\u{1e}" +
+"web-pages.plugins.ws.speech.saveWhat\u{1e}" +
+"web-pages.plugins.ws.speech.saved\u{1e}" +
+"web-pages.plugins.ws.speech.statusWhat\u{1e}" +
+"web-pages.plugins.ws.speech.title\u{1e}" +
+"web-pages.plugins.ws.speech.use\u{1e}" +
+"web-pages.plugins.ws.speech.where\u{1e}" +
+"web-pages.plugins.ws.speech.whereDevice\u{1e}" +
+"web-pages.plugins.ws.speech.whereStation\u{1e}" +
+"web-pages.plugins.ws.speech.whereWeb\u{1e}" +
 "web-pages.plugins.ws.state.disabled\u{1e}" +
 "web-pages.plugins.ws.state.invalid\u{1e}" +
 "web-pages.plugins.ws.state.needsReapproval\u{1e}" +
@@ -9214,6 +9336,8 @@ let words_keys : String =
 "web-pages.profiles.manage.statusIssue\u{1e}" +
 "web-pages.profiles.manage.statusOk\u{1e}" +
 "web-pages.profiles.manual\u{1e}" +
+"web-pages.profiles.manualDisabledCount\u{1e}" +
+"web-pages.profiles.manualDisabledSection\u{1e}" +
 "web-pages.profiles.maxConcurrentSessions\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsHint\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsInvalid\u{1e}" +
@@ -9291,12 +9415,14 @@ let words_keys : String =
 "web-pages.profiles.share.goHost\u{1e}" +
 "web-pages.profiles.share.here\u{1e}" +
 "web-pages.profiles.share.hereNote\u{1e}" +
+"web-pages.profiles.share.hostDisabledNote\u{1e}" +
 "web-pages.profiles.share.hostUnprotectedNote\u{1e}" +
 "web-pages.profiles.share.localNote\u{1e}" +
 "web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
 "web-pages.profiles.share.poolArtifactsOffNote\u{1e}" +
 "web-pages.profiles.share.poolContextCapNote\u{1e}" +
+"web-pages.profiles.share.poolDisabledNote\u{1e}" +
 "web-pages.profiles.share.poolEnableHere\u{1e}" +
 "web-pages.profiles.share.poolFollow\u{1e}" +
 "web-pages.profiles.share.poolFollowCap\u{1e}" +
@@ -9438,14 +9564,72 @@ let words_keys : String =
 "web-pages.projects.title\u{1e}" +
 "web-pages.remote.active\u{1e}" +
 "web-pages.remote.agentDriving\u{1e}" +
+"web-pages.remote.arc.all\u{1e}" +
+"web-pages.remote.arc.clear\u{1e}" +
+"web-pages.remote.arc.close\u{1e}" +
+"web-pages.remote.arc.empty\u{1e}" +
+"web-pages.remote.arc.tab\u{1e}" +
+"web-pages.remote.arc.toTab\u{1e}" +
+"web-pages.remote.arc.toWindow\u{1e}" +
+"web-pages.remote.arc.today\u{1e}" +
+"web-pages.remote.arc.windows\u{1e}" +
 "web-pages.remote.chatMenu\u{1e}" +
 "web-pages.remote.copyLink\u{1e}" +
 "web-pages.remote.copyUrl\u{1e}" +
 "web-pages.remote.emptyTitle\u{1e}" +
 "web-pages.remote.expandFull\u{1e}" +
+"web-pages.remote.float.many\u{1e}" +
+"web-pages.remote.folders.add\u{1e}" +
+"web-pages.remote.folders.addDesktop\u{1e}" +
+"web-pages.remote.folders.addTerminal\u{1e}" +
+"web-pages.remote.folders.apply\u{1e}" +
+"web-pages.remote.folders.create\u{1e}" +
+"web-pages.remote.folders.disconnect\u{1e}" +
+"web-pages.remote.folders.dissolve\u{1e}" +
+"web-pages.remote.folders.dissolved\u{1e}" +
+"web-pages.remote.folders.edit\u{1e}" +
+"web-pages.remote.folders.editTitle\u{1e}" +
+"web-pages.remote.folders.emptyFolder\u{1e}" +
+"web-pages.remote.folders.failed\u{1e}" +
+"web-pages.remote.folders.more\u{1e}" +
+"web-pages.remote.folders.moveOut\u{1e}" +
+"web-pages.remote.folders.moveTo\u{1e}" +
+"web-pages.remote.folders.name\u{1e}" +
+"web-pages.remote.folders.namePlaceholder\u{1e}" +
+"web-pages.remote.folders.new\u{1e}" +
+"web-pages.remote.folders.newTitle\u{1e}" +
+"web-pages.remote.folders.note\u{1e}" +
+"web-pages.remote.folders.notePlaceholder\u{1e}" +
+"web-pages.remote.folders.organize\u{1e}" +
+"web-pages.remote.folders.organizeNone\u{1e}" +
+"web-pages.remote.folders.organized\u{1e}" +
+"web-pages.remote.folders.personal\u{1e}" +
+"web-pages.remote.folders.planDrop\u{1e}" +
+"web-pages.remote.folders.planNew\u{1e}" +
+"web-pages.remote.folders.planSays\u{1e}" +
+"web-pages.remote.folders.planToTeam\u{1e}" +
+"web-pages.remote.folders.scopePersonal\u{1e}" +
+"web-pages.remote.folders.scopeTeam\u{1e}" +
+"web-pages.remote.folders.signInRefused\u{1e}" +
+"web-pages.remote.folders.team\u{1e}" +
+"web-pages.remote.folders.toPersonal\u{1e}" +
+"web-pages.remote.folders.toTeam\u{1e}" +
+"web-pages.remote.folders.undo\u{1e}" +
 "web-pages.remote.fontReset\u{1e}" +
 "web-pages.remote.fontSize\u{1e}" +
+"web-pages.remote.hub.all\u{1e}" +
+"web-pages.remote.hub.mine\u{1e}" +
+"web-pages.remote.hub.noMatch\u{1e}" +
+"web-pages.remote.hub.search\u{1e}" +
 "web-pages.remote.linkCopied\u{1e}" +
+"web-pages.remote.live.closeWindow\u{1e}" +
+"web-pages.remote.live.count\u{1e}" +
+"web-pages.remote.live.heading\u{1e}" +
+"web-pages.remote.live.screen\u{1e}" +
+"web-pages.remote.live.signIn\u{1e}" +
+"web-pages.remote.live.signingIn\u{1e}" +
+"web-pages.remote.live.window\u{1e}" +
+"web-pages.remote.machinesOnline\u{1e}" +
 "web-pages.remote.newBrowser\u{1e}" +
 "web-pages.remote.newBrowserTab\u{1e}" +
 "web-pages.remote.newSession\u{1e}" +
@@ -9459,7 +9643,14 @@ let words_keys : String =
 "web-pages.remote.openInFiles\u{1e}" +
 "web-pages.remote.openInRemoteBrowser\u{1e}" +
 "web-pages.remote.openTerminal\u{1e}" +
+"web-pages.remote.running\u{1e}" +
+"web-pages.remote.runningCount\u{1e}" +
 "web-pages.remote.sendUrlToChat\u{1e}" +
+"web-pages.remote.showAll\u{1e}" +
+"web-pages.remote.showLess\u{1e}" +
+"web-pages.remote.strip.many\u{1e}" +
+"web-pages.remote.strip.one\u{1e}" +
+"web-pages.remote.strip.signingIn\u{1e}" +
 "web-pages.remote.switchSession\u{1e}" +
 "web-pages.remote.takeOverAgent\u{1e}" +
 "web-pages.remote.title\u{1e}" +
@@ -9467,6 +9658,13 @@ let words_keys : String =
 "web-pages.remote.touchPadShort\u{1e}" +
 "web-pages.remote.urlCopied\u{1e}" +
 "web-pages.remote.urlSent\u{1e}" +
+"web-pages.remote.why.loading\u{1e}" +
+"web-pages.remote.why.noAccess\u{1e}" +
+"web-pages.remote.why.noBrowser\u{1e}" +
+"web-pages.remote.why.noControl\u{1e}" +
+"web-pages.remote.why.noDesktop\u{1e}" +
+"web-pages.remote.why.noTerminal\u{1e}" +
+"web-pages.remote.why.outdated\u{1e}" +
 "web-pages.rowMenu.copied\u{1e}" +
 "web-pages.rowMenu.copyAddress\u{1e}" +
 "web-pages.rowMenu.copyName\u{1e}" +
@@ -9758,6 +9956,24 @@ let words_keys : String =
 "web-pages.security.resetCopied\u{1e}" +
 "web-pages.security.resetCopy\u{1e}" +
 "web-pages.security.resetWhere\u{1e}" +
+"web-pages.security.returnLinearAction\u{1e}" +
+"web-pages.security.returnLinearAutoOn\u{1e}" +
+"web-pages.security.returnLinearBenefitKeepBody\u{1e}" +
+"web-pages.security.returnLinearBenefitKeepTitle\u{1e}" +
+"web-pages.security.returnLinearBenefitNoForkBody\u{1e}" +
+"web-pages.security.returnLinearBenefitNoForkTitle\u{1e}" +
+"web-pages.security.returnLinearBenefitSyncBody\u{1e}" +
+"web-pages.security.returnLinearBenefitSyncTitle\u{1e}" +
+"web-pages.security.returnLinearConfirmBody\u{1e}" +
+"web-pages.security.returnLinearDone\u{1e}" +
+"web-pages.security.returnLinearLead\u{1e}" +
+"web-pages.security.returnLinearTitle\u{1e}" +
+"web-pages.security.returnLinearWaitCount\u{1e}" +
+"web-pages.security.returnLinearWaitDialogLead\u{1e}" +
+"web-pages.security.returnLinearWaitOffline\u{1e}" +
+"web-pages.security.returnLinearWaitOfflineNote\u{1e}" +
+"web-pages.security.returnLinearWaitPending\u{1e}" +
+"web-pages.security.returnLinearWaitShortNote\u{1e}" +
 "web-pages.security.rootResetGo\u{1e}" +
 "web-pages.security.rootResetLead\u{1e}" +
 "web-pages.security.rootResetNote\u{1e}" +
@@ -9820,6 +10036,27 @@ let words_keys : String =
 "web-pages.settings.profiles.lead\u{1e}" +
 "web-pages.settings.profiles.offlineAdd\u{1e}" +
 "web-pages.settings.profiles.usedBy\u{1e}" +
+"web-pages.settings.provisionKeys.copy\u{1e}" +
+"web-pages.settings.provisionKeys.create\u{1e}" +
+"web-pages.settings.provisionKeys.created\u{1e}" +
+"web-pages.settings.provisionKeys.createdAt\u{1e}" +
+"web-pages.settings.provisionKeys.creator\u{1e}" +
+"web-pages.settings.provisionKeys.empty\u{1e}" +
+"web-pages.settings.provisionKeys.expiresAt\u{1e}" +
+"web-pages.settings.provisionKeys.lastUsedAt\u{1e}" +
+"web-pages.settings.provisionKeys.lockNotice\u{1e}" +
+"web-pages.settings.provisionKeys.name\u{1e}" +
+"web-pages.settings.provisionKeys.namePlaceholder\u{1e}" +
+"web-pages.settings.provisionKeys.neverUsed\u{1e}" +
+"web-pages.settings.provisionKeys.newName\u{1e}" +
+"web-pages.settings.provisionKeys.none\u{1e}" +
+"web-pages.settings.provisionKeys.onceNotice\u{1e}" +
+"web-pages.settings.provisionKeys.prefix\u{1e}" +
+"web-pages.settings.provisionKeys.revoke\u{1e}" +
+"web-pages.settings.provisionKeys.revokeConfirm\u{1e}" +
+"web-pages.settings.provisionKeys.revoked\u{1e}" +
+"web-pages.settings.provisionKeys.secret\u{1e}" +
+"web-pages.settings.provisionKeys.title\u{1e}" +
 "web-pages.settings.search\u{1e}" +
 "web-pages.settings.search.perStation\u{1e}" +
 "web-pages.settings.serverless.add\u{1e}" +
@@ -10116,15 +10353,84 @@ let words_keys : String =
 "web-pages.stations.network.what\u{1e}" +
 "web-pages.stations.offline\u{1e}" +
 "web-pages.stations.online\u{1e}" +
+"web-pages.stations.overview.actPause\u{1e}" +
+"web-pages.stations.overview.actTagChats\u{1e}" +
+"web-pages.stations.overview.actTagJobs\u{1e}" +
+"web-pages.stations.overview.actTagRig\u{1e}" +
+"web-pages.stations.overview.actUpdateAll\u{1e}" +
+"web-pages.stations.overview.allOnline\u{1e}" +
+"web-pages.stations.overview.attnAllWell\u{1e}" +
+"web-pages.stations.overview.attnBlocked\u{1e}" +
+"web-pages.stations.overview.attnIncompatible\u{1e}" +
+"web-pages.stations.overview.attnLeft\u{1e}" +
+"web-pages.stations.overview.attnPaused\u{1e}" +
+"web-pages.stations.overview.attnRequestNote\u{1e}" +
+"web-pages.stations.overview.attnRequestTag\u{1e}" +
+"web-pages.stations.overview.attnRigRequests\u{1e}" +
+"web-pages.stations.overview.attnSumBlocked\u{1e}" +
+"web-pages.stations.overview.attnSumDown\u{1e}" +
+"web-pages.stations.overview.attnSumRequests\u{1e}" +
+"web-pages.stations.overview.attnSumShort\u{1e}" +
+"web-pages.stations.overview.attnSumUpdates\u{1e}" +
+"web-pages.stations.overview.attnTitle\u{1e}" +
+"web-pages.stations.overview.attnUpdateFailed\u{1e}" +
+"web-pages.stations.overview.boardDown\u{1e}" +
+"web-pages.stations.overview.boardIdle\u{1e}" +
+"web-pages.stations.overview.boardLeft\u{1e}" +
+"web-pages.stations.overview.boardMachine\u{1e}" +
+"web-pages.stations.overview.boardOnline\u{1e}" +
+"web-pages.stations.overview.boardTitle\u{1e}" +
+"web-pages.stations.overview.boardUnsaid\u{1e}" +
+"web-pages.stations.overview.boardWork\u{1e}" +
+"web-pages.stations.overview.crossCount\u{1e}" +
+"web-pages.stations.overview.crossNone\u{1e}" +
+"web-pages.stations.overview.crossRest\u{1e}" +
+"web-pages.stations.overview.crossTitle\u{1e}" +
+"web-pages.stations.overview.distIdle\u{1e}" +
+"web-pages.stations.overview.fleetAuto\u{1e}" +
+"web-pages.stations.overview.fleetAutoValue\u{1e}" +
+"web-pages.stations.overview.fleetDevices\u{1e}" +
+"web-pages.stations.overview.fleetDevicesCount\u{1e}" +
+"web-pages.stations.overview.fleetOs\u{1e}" +
+"web-pages.stations.overview.fleetOsCount\u{1e}" +
+"web-pages.stations.overview.fleetOsOther\u{1e}" +
+"web-pages.stations.overview.fleetOsUnsaid\u{1e}" +
+"web-pages.stations.overview.fleetRigs\u{1e}" +
+"web-pages.stations.overview.fleetRigsAsk\u{1e}" +
+"web-pages.stations.overview.fleetRigsGrants\u{1e}" +
+"web-pages.stations.overview.fleetRigsOpen\u{1e}" +
+"web-pages.stations.overview.fleetTitle\u{1e}" +
+"web-pages.stations.overview.home\u{1e}" +
+"web-pages.stations.overview.jobsQueuedCount\u{1e}" +
+"web-pages.stations.overview.jobsQueuedTag\u{1e}" +
+"web-pages.stations.overview.jobsRunningCount\u{1e}" +
+"web-pages.stations.overview.jobsServicesCount\u{1e}" +
+"web-pages.stations.overview.jobsWatchesCount\u{1e}" +
+"web-pages.stations.overview.kpiFull\u{1e}" +
+"web-pages.stations.overview.kpiJobs\u{1e}" +
+"web-pages.stations.overview.kpiOnline\u{1e}" +
+"web-pages.stations.overview.kpiRunning\u{1e}" +
+"web-pages.stations.overview.kpiStateCount\u{1e}" +
 "web-pages.stations.overview.lead\u{1e}" +
+"web-pages.stations.overview.listSep\u{1e}" +
 "web-pages.stations.overview.noManagerNote\u{1e}" +
 "web-pages.stations.overview.offline\u{1e}" +
-"web-pages.stations.overview.online\u{1e}" +
-"web-pages.stations.overview.stationsTitle\u{1e}" +
+"web-pages.stations.overview.resCpu\u{1e}" +
+"web-pages.stations.overview.resDisk\u{1e}" +
+"web-pages.stations.overview.resMemory\u{1e}" +
+"web-pages.stations.overview.runningIdle\u{1e}" +
+"web-pages.stations.overview.runningOn\u{1e}" +
+"web-pages.stations.overview.stateReconnecting\u{1e}" +
+"web-pages.stations.overview.stateUnknown\u{1e}" +
+"web-pages.stations.overview.stateUpdating\u{1e}" +
 "web-pages.stations.overview.summary\u{1e}" +
 "web-pages.stations.overview.summaryShared\u{1e}" +
 "web-pages.stations.overview.title\u{1e}" +
-"web-pages.stations.overview.workspaceCount\u{1e}" +
+"web-pages.stations.overview.wlDays30\u{1e}" +
+"web-pages.stations.overview.wlDays7\u{1e}" +
+"web-pages.stations.overview.wlSpan\u{1e}" +
+"web-pages.stations.overview.wlTitle\u{1e}" +
+"web-pages.stations.overview.wlUsage\u{1e}" +
 "web-pages.stations.page.cpuBusy\u{1e}" +
 "web-pages.stations.page.cpuBusyChip\u{1e}" +
 "web-pages.stations.page.cpuBusyShort\u{1e}" +
@@ -10661,6 +10967,7 @@ let en_packed : String =
 "Show recent photos\u{1e}" +
 "Select more photos\u{1e}" +
 "Attach\u{1e}" +
+"App unresponsive. Close and reopen it.\u{1e}" +
 "delete\u{1e}" +
 "Send a message here; agents in this chat reply here\u{1e}" +
 "Jump to latest\u{1e}" +
@@ -11482,6 +11789,11 @@ let en_packed : String =
 "Web services\u{1e}" +
 "Scheduled watches\u{1e}" +
 "Authorization or lock state changed; please retry\u{1e}" +
+"Authorization was declined in Feishu\u{1e}" +
+"QR code expired\u{1e}" +
+"Couldn't create the bot\u{1e}" +
+"Bot created, adding the connect\u{1e}" +
+"Scan the QR code with Feishu and follow the steps to create the bot\u{1e}" +
 "Not mine\u{1e}" +
 "Undo\u{1e}" +
 "The recovery words are 24, and there are {n} here: check for a missing or extra word\u{1e}" +
@@ -11504,6 +11816,7 @@ let en_packed : String =
 "Desktop\u{1e}" +
 "iOS Simulator\u{1e}" +
 "View only\u{1e}" +
+"Offline\u{1e}" +
 "This terminal has ended\u{1e}" +
 "Update this station to open a terminal\u{1e}" +
 "Remote terminal\u{1e}" +
@@ -11615,6 +11928,8 @@ let en_packed : String =
 "Archive\u{1e}" +
 "All caught up\u{1e}" +
 "New items will show up here\u{1e}" +
+"Clear read\u{1e}" +
+"Clear read ({n})\u{1e}" +
 "Dismiss\u{1e}" +
 "Dismiss error\u{1e}" +
 "Dismiss card\u{1e}" +
@@ -11622,10 +11937,15 @@ let en_packed : String =
 "Dismiss: remove from your to-do list (options still work in the chat)\u{1e}" +
 "Nothing to do\u{1e}" +
 "Nothing needs you\u{1e}" +
-"No unread messages\u{1e}" +
 "No recent notifications\u{1e}" +
+"No unread items\u{1e}" +
 "To do\u{1e}" +
-"Filter workspace\u{1e}" +
+"Filter\u{1e}" +
+"Needs attention\u{1e}" +
+"All\u{1e}" +
+"Recent notifications\u{1e}" +
+"Unread only\u{1e}" +
+"Inbox\u{1e}" +
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
 "{line}, {left}\u{1e}" +
 "under a minute left\u{1e}" +
@@ -11640,6 +11960,8 @@ let en_packed : String =
 "Mark as read\u{1e}" +
 "Mark all read\u{1e}" +
 "Mark all as read ({n})\u{1e}" +
+"Read\u{1e}" +
+"Remove from inbox\u{1e}" +
 "Pause notifications\u{1e}" +
 "Pause for 1 hour\u{1e}" +
 "Pause for 3 hours\u{1e}" +
@@ -11649,8 +11971,6 @@ let en_packed : String =
 "tmrw {time}\u{1e}" +
 "Paused until {time}\u{1e}" +
 "To do {i} of {n}\u{1e}" +
-"Done\u{1e}" +
-"Needs attention\u{1e}" +
 "Done\u{1e}" +
 "Notification settings\u{1e}" +
 "Skip\u{1e}" +
@@ -11662,10 +11982,6 @@ let en_packed : String =
 "All workspaces\u{1e}" +
 "This workspace\u{1e}" +
 "{name} (muted)\u{1e}" +
-"To do\u{1e}" +
-"All\u{1e}" +
-"Done\u{1e}" +
-"History\u{1e}" +
 "Restore\u{1e}" +
 "New chat\u{1e}" +
 "Needs you\u{1e}" +
@@ -11729,12 +12045,14 @@ let en_packed : String =
 "Restore to send\u{1e}" +
 "Dismiss\u{1e}" +
 "Go to the message awaiting a decision\u{1e}" +
+"No network connection on this device. Messages you send are delivered once it is back online\u{1e}" +
 "Station offline. Messages you send are delivered once it reconnects\u{1e}" +
 "Couldn't copy: {error}\u{1e}" +
 "Copy link\u{1e}" +
 "Copy message\u{1e}" +
 "Copy message link\u{1e}" +
 "Couldn't delete: {error}\u{1e}" +
+"Delete permanently\u{1e}" +
 "Dismiss attention\u{1e}" +
 "{n} attachment(s) had not reached the station and were not brought back. Add them again\u{1e}" +
 "Send a message here; agents in this chat reply here\u{1e}" +
@@ -11858,6 +12176,18 @@ let en_packed : String =
 "Retry upload\u{1e}" +
 "Retry upload\u{1e}" +
 "Send\u{1e}" +
+"Discard voice input\u{1e}" +
+"No microphone access: turn it on in your system settings, or choose another way in Settings › Plugins\u{1e}" +
+"Done\u{1e}" +
+"Voice input stopped\u{1e}" +
+"Transcribing…\u{1e}" +
+"Voice input: hold to talk\u{1e}" +
+"No dictation on this device: choose a plugin\u{1e}" +
+"Add an API key in the plugin's settings first\u{1e}" +
+"Release to cancel\u{1e}" +
+"Plugin settings\u{1e}" +
+"Voice input isn't available here\u{1e}" +
+"Turn on voice input in Settings › Plugins first\u{1e}" +
 "Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "Dismiss\u{1e}" +
@@ -11870,6 +12200,7 @@ let en_packed : String =
 "Reply with {n}\u{1e}" +
 "Write your reply\u{1e}" +
 "Archived. Restore the chat to answer\u{1e}" +
+"No network connection on this device. You can answer once it is back online\u{1e}" +
 "Station offline. You can answer once it reconnects\u{1e}" +
 "Station updating. You can answer once it is back\u{1e}" +
 "Failed\u{1e}" +
@@ -12079,6 +12410,10 @@ let en_packed : String =
 "Collapse diff\u{1e}" +
 "Show full diff\u{1e}" +
 "More\u{1e}" +
+"@-mention it in a thread to start a new session; later replies in that thread go to that session\u{1e}" +
+"Session per thread\u{1e}" +
+"Every thread it sees shares one session. Suited to an always-on assistant.\u{1e}" +
+"One shared session\u{1e}" +
 "Account\u{1e}" +
 "All models\u{1e}" +
 "Auto\u{1e}" +
@@ -12313,7 +12648,7 @@ let en_packed : String =
 "Can't preview this file type\u{1e}" +
 "Zoom in (+)\u{1e}" +
 "Zoom out (-)\u{1e}" +
-"Refused\u{1e}" +
+"Disabled by provider\u{1e}" +
 "Signed in\u{1e}" +
 "Signed in\u{1e}" +
 "Clear project filter\u{1e}" +
@@ -13128,7 +13463,7 @@ let en_packed : String =
 "Pause (Space)\u{1e}" +
 "Play (Space)\u{1e}" +
 "Rotate\u{1e}" +
-"Ends the current process; the next message starts fresh and reads back what it needs\u{1e}" +
+"Keeps tasks and waits; moves to a new context that reads back what it needs and carries on\u{1e}" +
 "Ends the process; the next message starts a new session\u{1e}" +
 "Keeps a summary and frees up context\u{1e}" +
 "Compacting context; the chat says when it's done\u{1e}" +
@@ -13243,7 +13578,7 @@ let en_packed : String =
 "No online stations support backup settings\u{1e}" +
 "Version 0.1.{build}\u{1e}" +
 "No updates yet\u{1e}" +
-"The current process will end while keeping the chat and history. The next message will start a new session and automatically read back what it needs.\u{1e}" +
+"Keeps the chat, its history, running tasks and waits, and moves to a new context that automatically reads back what it needs and carries on. Work under way goes on in the new context instead of stopping.\u{1e}" +
 "Start afresh for this agent?\u{1e}" +
 "Archive\u{1e}" +
 "Archive chat\u{1e}" +
@@ -13485,10 +13820,16 @@ let en_packed : String =
 "Allowed Stations\u{1e}" +
 "App token\u{1e}" +
 "Authorization\u{1e}" +
+"None of the {n} stations on the allowlist is online. New conversations start once one comes online\u{1e}" +
+"{online} of the {n} stations on the allowlist are online. New conversations go to those online, by their load\u{1e}" +
 "Bot token\u{1e}" +
+"Needed for an app made by hand; leave empty for one installed through OAuth.\u{1e}" +
+"The Hub said nothing of the bot. Check the tokens and verify again\u{1e}" +
 "Check installation\u{1e}" +
 "Check registration\u{1e}" +
+"Name the bot. The Hub creates its Slack app in the chosen workspace.\u{1e}" +
 "Create Slack app\u{1e}" +
+"Credentials replaced. Reconnecting\u{1e}" +
 "The Hub disconnects and deletes the connection settings.\u{1e}" +
 "Delete this connection?\u{1e}" +
 "Edit connection\u{1e}" +
@@ -13496,8 +13837,16 @@ let en_packed : String =
 "Finish move\u{1e}" +
 "Finish the handoff once the Hub is running the connection.\u{1e}" +
 "Host on Monoid Hub\u{1e}" +
+"Hosting\u{1e}" +
+"Connection stays on Monoid Hub without depending on a single Station.\u{1e}" +
+"Connection stays on this Station; messages stop while it is offline.\u{1e}" +
+"Install the app in the workspace, then paste its Socket Mode App-Level Token.\u{1e}" +
 "Install Slack app\u{1e}" +
+"Install and connect\u{1e}" +
+"The app is created. Install it in the workspace: click Allow in Slack and the bot token goes to Monoid Hub automatically.\u{1e}" +
 "Enter credentials\u{1e}" +
+"Create the app in Slack from the preset manifest, install it, then paste both tokens and verify them.\u{1e}" +
+"Create a Slack app by hand\u{1e}" +
 "Some online Stations do not support this model. New conversations may fail. Adjust the selection in “New conversations run on”.\u{1e}" +
 "No models available. Check which Stations receive new conversations and which accounts are bound.\u{1e}" +
 "Move to Monoid Hub\u{1e}" +
@@ -13505,9 +13854,16 @@ let en_packed : String =
 "Move to a Station\u{1e}" +
 "Choose an online Station. It takes over after the Hub disconnects.\u{1e}" +
 "Bot name\u{1e}" +
+"Optional. Leave empty to use the app's own name\u{1e}" +
+"New app\u{1e}" +
 "Open app settings\u{1e}" +
 "This connection is being moved. Ask a workspace admin to finish or cancel the move.\u{1e}" +
+"Rename\u{1e}" +
+"Name updated\u{1e}" +
+"Choose which stations start new conversations, the runtime and model they use, and how conversations become sessions.\u{1e}" +
 "Agent runtime\u{1e}" +
+"Some stations lack this runtime. New conversations start only on the stations that have it.\u{1e}" +
+"No station in this range is online, so every runtime is listed. New conversations start once a station is online.\u{1e}" +
 "Save app manifest\u{1e}" +
 "Scan to create an app\u{1e}" +
 "Show QR code\u{1e}" +
@@ -13519,8 +13875,10 @@ let en_packed : String =
 "Step 3: Paste the app-level token\u{1e}" +
 "In the app's settings, Basic Information → App-Level Tokens, generate one with connections:write (it starts with xapp-).\u{1e}" +
 "Slack workspace\u{1e}" +
+"Monoid Hub uses the configuration token to create the app in Slack: name, picture and permissions are filled in here, with no setup in Slack's console. Only this workspace's admins use it, in Monoid Hub.\u{1e}" +
 "Connection verified\u{1e}" +
 "Verify connection\u{1e}" +
+"Scan to let Feishu create the bot, or use an app you already made.\u{1e}" +
 "Working…\u{1e}" +
 "Couldn't upload icon: {error}\u{1e}" +
 "Connect ID\u{1e}" +
@@ -13536,6 +13894,8 @@ let en_packed : String =
 "Open Socket Mode\u{1e}" +
 "Create the app in Slack and paste tokens\u{1e}" +
 "Create the app yourself\u{1e}" +
+"Every message it sees in channels goes into the session.\u{1e}" +
+"Replies in an @-mentioned thread need no further @.\u{1e}" +
 "Wake only on @mention\u{1e}" +
 "Session mode\u{1e}" +
 "Mode changed\u{1e}" +
@@ -14020,11 +14380,34 @@ let en_packed : String =
 "PIN\u{1e}" +
 "External providers\u{1e}" +
 "Bitwarden plugin\u{1e}" +
+"Alibaba Model Studio\u{1e}" +
+"Fun-ASR from this device, typing as you speak\u{1e}" +
+"Google Gemini\u{1e}" +
+"Gemini Live from this device, typing as you speak\u{1e}" +
+"xAI Grok\u{1e}" +
+"Grok from this device, typing as you speak\u{1e}" +
+"Hold the microphone in the composer to talk: the words land in your draft as you speak, for you to check, never sent for you.\u{1e}" +
+"Model\u{1e}" +
+"Fun-ASR Realtime\u{1e}" +
+"Paraformer v2\u{1e}" +
+"Runs in a Wasm sandbox on this device, its audio going straight to {hosts}. The key stays in this device's secure storage; the app adds it to the encrypted connection itself, and it never passes through our servers.\u{1e}" +
+"Region\u{1e}" +
+"Chinese mainland\u{1e}" +
+"International\u{1e}" +
 "Enable built-in plugins on demand to extend your workspace.\u{1e}" +
 "Turn on built-in plugins and manage the plugins installed in your workspace.\u{1e}" +
 "Built-in\u{1e}" +
+"Speech to text\u{1e}" +
 "Workspace plugins\u{1e}" +
 "Built-in\u{1e}" +
+"Enable system dictation\u{1e}" +
+"Hold the microphone in the composer to talk: the words land in your draft for you to check, never sent for you.\u{1e}" +
+"System dictation\u{1e}" +
+"Your device's own speech recognition does it, on the device where it can; the audio never goes through our servers. Turning it on makes it the composer's voice input in place of a workspace's speech plugin chosen before.\u{1e}" +
+"Off\u{1e}" +
+"On\u{1e}" +
+"Hold the composer's microphone to talk; your device's own recognition types it\u{1e}" +
+"This device has no speech recognition of its own: turn on a workspace's speech-to-text plugin for voice input instead.\u{1e}" +
 "Not connected\u{1e}" +
 "Locked\u{1e}" +
 "Off\u{1e}" +
@@ -14034,6 +14417,10 @@ let en_packed : String =
 "This view needs a newer version of the app. Update the app to show it.\u{1e}" +
 "This view was built for an older version of the app and can't be shown. Ask for an updated plugin.\u{1e}" +
 "This plugin can't be read right now, so its view has stopped. It loads again once the plugin can be read.\u{1e}" +
+"File exceeds the 1 MiB inline embed limit.\u{1e}" +
+"Invalid .mbui file.\u{1e}" +
+"Drive root \"{root}\" is not uniquely configured on station \"{station}\". Configure it in station settings.\u{1e}" +
+"Station \"{station}\" was not found in this workspace. Check that it belongs to this workspace and is online.\u{1e}" +
 "The plugin view failed: {error}. Press it again to run it again.\u{1e}" +
 "Loading the plugin view…\u{1e}" +
 "The plugin module failed this device's checks and did not run: {why}\u{1e}" +
@@ -14092,6 +14479,8 @@ let en_packed : String =
 "“{label}”, sent only to {hosts}; the plugin never sees it\u{1e}" +
 "Reads secrets in plain text\u{1e}" +
 "Tools for agents\u{1e}" +
+"Embeds station static files\u{1e}" +
+"Embeds station web services\u{1e}" +
 "Shows its own views\u{1e}" +
 "Reads workspace information\u{1e}" +
 "Reading the plugins on {station}…\u{1e}" +
@@ -14100,6 +14489,29 @@ let en_packed : String =
 "Only the workspace's owners and admins can change plugins.\u{1e}" +
 "Version {version}, {tier}\u{1e}" +
 ", \u{1e}" +
+"Clear\u{1e}" +
+"clear the key\u{1e}" +
+"Turn this plugin on above first\u{1e}" +
+"Sent only to {hosts}\u{1e}" +
+"Voice input\u{1e}" +
+"A key is at least 4 bytes, on one line\u{1e}" +
+"Paste the key\u{1e}" +
+"Keys on this device\u{1e}" +
+"Kept only in this device's secure storage (Keychain, Keystore, DPAPI or libsecret). The app adds a key itself to requests to the HTTPS/WSS hosts the plugin names; neither the plugin nor the cloud ever sees it.\u{1e}" +
+"On a station it uses that station's workspace vault: nothing needs to be entered here.\u{1e}" +
+"Not set\u{1e}" +
+"Local services allowed\u{1e}" +
+"Ports are numbers from 1 to 65535, separated by commas, eight at most\u{1e}" +
+"Save\u{1e}" +
+"save the key\u{1e}" +
+"Saved\u{1e}" +
+"read the keys' status\u{1e}" +
+"Voice input\u{1e}" +
+"Use for voice input\u{1e}" +
+"Runs\u{1e}" +
+"On this device\u{1e}" +
+"On a station\u{1e}" +
+"In a browser it runs on a station only.\u{1e}" +
 "Off\u{1e}" +
 "Can't run\u{1e}" +
 "Needs approval\u{1e}" +
@@ -14316,6 +14728,8 @@ let en_packed : String =
 "Needs attention\u{1e}" +
 "Healthy\u{1e}" +
 "Or sign in manually on the server\u{1e}" +
+"Manually disabled ({n})\u{1e}" +
+"Manually disabled\u{1e}" +
 "Concurrency limit\u{1e}" +
 "Positive integer (blank or 0 for unlimited)\u{1e}" +
 "Enter a positive integer, or leave blank / 0 for unlimited\u{1e}" +
@@ -14393,12 +14807,14 @@ let en_packed : String =
 "Go to {station}\u{1e}" +
 "This station\u{1e}" +
 "Let chats on this station use this shared account\u{1e}" +
+"Disabled on its host station. Re-enable it on {station}.\u{1e}" +
 "Not in Safe Mode · cannot share to protected stations\u{1e}" +
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
 "Accounts provided by Monoid do not support Claude Code Artifacts\u{1e}" +
 "Monoid caps context at {cap}. Changes apply only on this station.\u{1e}" +
+"Disabled by {pool}. Once the pool restores it, check the local switch on this station.\u{1e}" +
 "Enable this account on this station\u{1e}" +
 "Follow Monoid\u{1e}" +
 "Follow Monoid ({cap})\u{1e}" +
@@ -14540,14 +14956,72 @@ let en_packed : String =
 "Projects & Tags\u{1e}" +
 "Active sessions\u{1e}" +
 "Agent active\u{1e}" +
+"All machines\u{1e}" +
+"Clear\u{1e}" +
+"Close tab\u{1e}" +
+"Press ⌘T or open a remote session on the right\u{1e}" +
+"Tab\u{1e}" +
+"Move to remote tabs\u{1e}" +
+"Open in new window\u{1e}" +
+"Today\u{1e}" +
+"Windows\u{1e}" +
 "Remote (desktop, browser, terminal)\u{1e}" +
 "Copy terminal link\u{1e}" +
 "Copy URL\u{1e}" +
 "Open a desktop, browser, or terminal from the left, or pick an active session\u{1e}" +
 "Expand to full window\u{1e}" +
+"Remote · {count}\u{1e}" +
+"Add to this folder\u{1e}" +
+"{station}'s desktop\u{1e}" +
+"Terminal on {station}\u{1e}" +
+"Apply\u{1e}" +
+"Create\u{1e}" +
+"Disconnect\u{1e}" +
+"Dissolve folder\u{1e}" +
+"Dissolved “{name}”\u{1e}" +
+"Rename and describe\u{1e}" +
+"Edit folder\u{1e}" +
+"Drag a tab here, or press +\u{1e}" +
+"Couldn't save; put back\u{1e}" +
+"Folder actions\u{1e}" +
+"Remove from folder\u{1e}" +
+"Move to folder\u{1e}" +
+"Name\u{1e}" +
+"e.g. Release watch\u{1e}" +
+"Folder\u{1e}" +
+"New folder\u{1e}" +
+"Note (optional)\u{1e}" +
+"One line about this folder\u{1e}" +
+"Organize\u{1e}" +
+"Nothing to organize\u{1e}" +
+"Organized {items} tabs\u{1e}" +
+"My folders\u{1e}" +
+"Leave {title} out\u{1e}" +
+"New\u{1e}" +
+"{folders} new folders, {items} tabs\u{1e}" +
+"Into team “{name}”\u{1e}" +
+"Mine\u{1e}" +
+"Team\u{1e}" +
+"A sign-in in progress can't go in a folder\u{1e}" +
+"Team folders\u{1e}" +
+"Make it mine\u{1e}" +
+"Share with the team\u{1e}" +
+"Undo\u{1e}" +
 "Reset font size\u{1e}" +
 "Font size\u{1e}" +
+"All\u{1e}" +
+"Mine\u{1e}" +
+"Nothing matches\u{1e}" +
+"Filter machines or sessions\u{1e}" +
 "Link copied\u{1e}" +
+"Close window\u{1e}" +
+"{count} in progress\u{1e}" +
+"Open now\u{1e}" +
+"Remote screen\u{1e}" +
+"Waiting for sign-in\u{1e}" +
+"Signing in\u{1e}" +
+"Own window\u{1e}" +
+"Online machines ({count})\u{1e}" +
 "New browser\u{1e}" +
 "New browser tab\u{1e}" +
 "New\u{1e}" +
@@ -14561,7 +15035,14 @@ let en_packed : String =
 "Open folder in Files\u{1e}" +
 "Open in remote browser\u{1e}" +
 "Terminal\u{1e}" +
+"Open\u{1e}" +
+"Open ({count})\u{1e}" +
 "Send URL to chat\u{1e}" +
+"Show all\u{1e}" +
+"Show less\u{1e}" +
+"{count} remote open\u{1e}" +
+"Remote · {name}\u{1e}" +
+"Remote waiting to sign in · {name}\u{1e}" +
 "Switch remote session\u{1e}" +
 "View / take over agent screen\u{1e}" +
 "Remote\u{1e}" +
@@ -14569,6 +15050,13 @@ let en_packed : String =
 "Trackpad\u{1e}" +
 "URL copied\u{1e}" +
 "Added to chat draft\u{1e}" +
+"Syncing status\u{1e}" +
+"No access\u{1e}" +
+"No browser installed or enabled\u{1e}" +
+"View only, no control\u{1e}" +
+"No desktop on this machine\u{1e}" +
+"Remote terminals not enabled\u{1e}" +
+"This machine needs an update\u{1e}" +
 "Copied “{name}”\u{1e}" +
 "Copy address\u{1e}" +
 "Copy name\u{1e}" +
@@ -14860,6 +15348,24 @@ let en_packed : String =
 "Command copied\u{1e}" +
 "Copy command\u{1e}" +
 "Run this in a terminal on the computer the station runs on:\u{1e}" +
+"Upgrade security mode\u{1e}" +
+"Auto-update on\u{1e}" +
+"All stations are ready. Upgrading keeps every member, trusted device, station, and vault with nothing to approve again.\u{1e}" +
+"Everything stays intact\u{1e}" +
+"Concurrent member, device, or station changes commit in one agreed order, keeping every station in sync.\u{1e}" +
+"No more forks\u{1e}" +
+"Member role changes and removals stay aligned with security mode, and offline stations catch up automatically when they reconnect.\u{1e}" +
+"Consistent roles and automatic offline catch-up\u{1e}" +
+"This upgrades this workspace to the cloud-ordered security mode so records no longer fork and member roles stay aligned. You'll verify once on this device, then it syncs to each station automatically. Existing members, devices, and vaults are unaffected.\u{1e}" +
+"Security mode upgraded\u{1e}" +
+"Upgrade the security record to the cloud-ordered format (the cloud only orders changes; trusted devices still sign locally and each station verifies independently).\u{1e}" +
+"Upgrade security mode\u{1e}" +
+"{n} stations to update\u{1f}{n} station to update\u{1e}" +
+"Update these {n} stations to start the upgrade\u{1f}Update this station to start the upgrade\u{1e}" +
+"Offline\u{1e}" +
+"Offline · update it once it's back, or remove it on its page\u{1e}" +
+"Waiting to sync\u{1e}" +
+"No more forks and consistent member roles\u{1e}" +
 "Verify this device again\u{1e}" +
 "Stations of “{name}” report a different security record. This device has not confirmed it and can't reach those stations for now. If you know that an admin reset security mode in this workspace, choose “Verify this device again”, and enter only a 6-digit security code that you read on the screen of a trusted device you know.\u{1e}" +
 "Stations of this workspace report a different security record. This device has not confirmed it. If you know that an admin reset security mode in this workspace, choose “Verify this device again”, and enter only a 6-digit security code that you read on the screen of a trusted device you know.\u{1e}" +
@@ -14922,6 +15428,27 @@ let en_packed : String =
 "A profile is the account agents use to run models: a subscription, or a key for a model service. Each profile runs on its station, and {name} sets up which runtimes it can use.\u{1e}" +
 "Offline. Add it once it's online\u{1e}" +
 "Used by {n}\u{1f}Used by 1\u{1e}" +
+"Copy key\u{1e}" +
+"Create\u{1e}" +
+"Provisioning key created\u{1e}" +
+"Created\u{1e}" +
+"Created by\u{1e}" +
+"No active provisioning keys yet. Create one so a console can enroll stations for this workspace.\u{1e}" +
+"Expires\u{1e}" +
+"Last used\u{1e}" +
+"Locked workspace: pass lock {lock} when enrolling.\u{1e}" +
+"Name\u{1e}" +
+"e.g. Production fleet\u{1e}" +
+"Never\u{1e}" +
+"New key name\u{1e}" +
+"None\u{1e}" +
+"Copy this key now. It won't be shown again.\u{1e}" +
+"Prefix\u{1e}" +
+"Revoke\u{1e}" +
+"This key stops enrolling new stations immediately. Existing stations stay connected.\u{1e}" +
+"Provisioning key revoked\u{1e}" +
+"Key\u{1e}" +
+"Provisioning keys\u{1e}" +
 "Search settings\u{1e}" +
 "{name} (set on each station's page)\u{1e}" +
 "New serverless station\u{1e}" +
@@ -15218,15 +15745,84 @@ let en_packed : String =
 "change network settings\u{1e}" +
 "Offline\u{1e}" +
 "Online\u{1e}" +
-"See each station's status, the workspaces it belongs to, and each workspace's owner.\u{1e}" +
+"Pause new chats\u{1e}" +
+"{n} chats\u{1e}" +
+"{n} jobs\u{1e}" +
+"Task machine\u{1e}" +
+"Update all\u{1e}" +
+"All online\u{1e}" +
+"All well\u{1e}" +
+"Held by safe mode\u{1e}" +
+"Incompatible version\u{1e}" +
+"{what} left {left} ({percent}%)\u{1e}" +
+"Not taking new chats\u{1e}" +
+"{title}: {reason}. Asked by {by}, {time}\u{1e}" +
+"Waiting to borrow\u{1e}" +
+"{n} requests waiting for approval\u{1e}" +
+"{n} held\u{1e}" +
+"{n} unreachable\u{1e}" +
+"{n} to approve\u{1e}" +
+"{n} low on room\u{1e}" +
+"{n} to update\u{1e}" +
+"Needs attention\u{1e}" +
+"{n} failed to update\u{1e}" +
+"Offline / unchecked ({n}): {names}\u{1e}" +
+"Idle\u{1e}" +
+"{left} free\u{1e}" +
+"Machine\u{1e}" +
+"{n} online\u{1e}" +
+"Tasks and resources\u{1e}" +
+"No resource readings\u{1e}" +
+"Chats / jobs\u{1e}" +
+"{n}\u{1e}" +
+"All {n} machines belong to this workspace alone\u{1e}" +
+"The other {n} machines belong to this workspace alone\u{1e}" +
+"Shared with other workspaces\u{1e}" +
+"{n} idle\u{1e}" +
+"New chats handed out\u{1e}" +
+"On for {on} of {of} full stations online\u{1e}" +
+"Devices\u{1e}" +
+"{n} devices\u{1e}" +
+"Full station systems\u{1e}" +
+"{os} {n}\u{1e}" +
+"Other\u{1e}" +
+"{n} not reported\u{1e}" +
+"Task rigs lent\u{1e}" +
+"{n} approved each time\u{1e}" +
+"{n} lendings in force\u{1e}" +
+"{n} without approval\u{1e}" +
+"Fleet and scheduling\u{1e}" +
+"Home workspace\u{1e}" +
+"{n} queued\u{1e}" +
+"{n} queued\u{1e}" +
+"{n} running\u{1e}" +
+"{n} services\u{1e}" +
+"{n} watches\u{1e}" +
+"Full stations online\u{1e}" +
+"Background jobs\u{1e}" +
+"Machines online\u{1e}" +
+"Chats running\u{1e}" +
+"{n} {state}\u{1e}" +
+"Handle what needs you, see machine load and capacity, and what is shared across workspaces.\u{1e}" +
+", \u{1e}" +
 "Only workspace admins can view cross-workspace memberships\u{1e}" +
 "Offline\u{1e}" +
-"Online\u{1e}" +
-"Stations\u{1e}" +
+"CPU\u{1e}" +
+"Disk\u{1e}" +
+"Memory\u{1e}" +
+"All idle now\u{1e}" +
+"{n} running\u{1e}" +
+"reconnecting\u{1e}" +
+"unknown\u{1e}" +
+"updating\u{1e}" +
 "{online}/{total} online\u{1e}" +
 "{online}/{total} online · {shared} in multiple workspaces\u{1e}" +
 "Overview\u{1e}" +
-"{n} workspaces\u{1e}" +
+"30 days\u{1e}" +
+"7 days\u{1e}" +
+"Time span\u{1e}" +
+"Cluster load and resources\u{1e}" +
+"Usage\u{1e}" +
 "CPU busy\u{1e}" +
 "{percent}% busy\u{1e}" +
 "CPU busy\u{1e}" +
@@ -15751,6 +16347,7 @@ let ja_packed : String =
 "最近の写真を表示\u{1e}" +
 "さらに写真を選択\u{1e}" +
 "メッセージに追加\u{1e}" +
+"画面が応答しません。アプリを開き直してください。\u{1e}" +
 "削除\u{1e}" +
 "ここにメッセージを送信すると、このチャットの agent がここに返信します\u{1e}" +
 "最新へ移動\u{1e}" +
@@ -16572,6 +17169,11 @@ let ja_packed : String =
 "Web サービス\u{1e}" +
 "定期監視\u{1e}" +
 "認可またはロックの状態が変わりました。もう一度お試しください\u{1e}" +
+"Feishu で認可が拒否されました\u{1e}" +
+"QR コードの有効期限が切れました\u{1e}" +
+"ボットを作成できませんでした\u{1e}" +
+"ボットを作成しました。接続を追加しています\u{1e}" +
+"Feishu で QR コードをスキャンし、画面の案内に従ってボットを作成してください\u{1e}" +
 "自分のものではない\u{1e}" +
 "元に戻す\u{1e}" +
 "復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください\u{1e}" +
@@ -16594,6 +17196,7 @@ let ja_packed : String =
 "デスクトップ\u{1e}" +
 "iOS シミュレータ\u{1e}" +
 "閲覧のみ\u{1e}" +
+"オフライン\u{1e}" +
 "このターミナルは終了しました\u{1e}" +
 "ターミナルを開くには、この station のアップデートが必要です\u{1e}" +
 "リモートターミナル\u{1e}" +
@@ -16705,6 +17308,8 @@ let ja_packed : String =
 "アーカイブ\u{1e}" +
 "すべて対応済みです\u{1e}" +
 "新しい項目はここに表示されます\u{1e}" +
+"既読を消去\u{1e}" +
+"既読を消去（{n}）\u{1e}" +
 "非表示\u{1e}" +
 "エラーを閉じる\u{1e}" +
 "カードを閉じる\u{1e}" +
@@ -16712,10 +17317,15 @@ let ja_packed : String =
 "非表示：要対応リストから外します（チャット内の選択肢は引き続き使えます）\u{1e}" +
 "要対応の項目はありません\u{1e}" +
 "対応が必要な項目はありません\u{1e}" +
-"未読のメッセージはありません\u{1e}" +
 "最近の通知はありません\u{1e}" +
+"未読はありません\u{1e}" +
 "要対応\u{1e}" +
-"ワークスペースで絞り込む\u{1e}" +
+"フィルター\u{1e}" +
+"要対応のみ\u{1e}" +
+"すべて\u{1e}" +
+"最近の通知履歴\u{1e}" +
+"未読のみ\u{1e}" +
+"受信トレイ\u{1e}" +
 "{n} 件の要対応（クリックして表示）\u{1e}" +
 "{line}、{left}\u{1e}" +
 "残り 1 分未満\u{1e}" +
@@ -16730,6 +17340,8 @@ let ja_packed : String =
 "既読にする\u{1e}" +
 "すべて既読にする\u{1e}" +
 "すべて既読にする（{n}）\u{1e}" +
+"既読\u{1e}" +
+"受信箱から外す\u{1e}" +
 "通知を一時停止\u{1e}" +
 "1 時間停止\u{1e}" +
 "3 時間停止\u{1e}" +
@@ -16739,8 +17351,6 @@ let ja_packed : String =
 "明日 {time}\u{1e}" +
 "{time} まで停止中\u{1e}" +
 "要対応 {n} 件中 {i} 件目\u{1e}" +
-"完了\u{1e}" +
-"要対応\u{1e}" +
 "完了\u{1e}" +
 "通知設定\u{1e}" +
 "スキップ\u{1e}" +
@@ -16752,10 +17362,6 @@ let ja_packed : String =
 "すべてのワークスペース\u{1e}" +
 "このワークスペース\u{1e}" +
 "{name}（ミュート中）\u{1e}" +
-"要対応\u{1e}" +
-"すべて\u{1e}" +
-"完了\u{1e}" +
-"履歴\u{1e}" +
 "今すぐ戻す\u{1e}" +
 "新しいチャット\u{1e}" +
 "確認待ち\u{1e}" +
@@ -16819,12 +17425,14 @@ let ja_packed : String =
 "送信するにはチャットを復元してください\u{1e}" +
 "非表示\u{1e}" +
 "判断待ちのメッセージへ移動\u{1e}" +
+"このデバイスはネットワークに接続されていません。送信したメッセージは接続が戻ると届きます\u{1e}" +
 "Station がオフラインです。送信したメッセージは再接続後に届きます\u{1e}" +
 "コピーできませんでした：{error}\u{1e}" +
 "リンクをコピー\u{1e}" +
 "メッセージをコピー\u{1e}" +
 "メッセージリンクをコピー\u{1e}" +
 "削除できませんでした：{error}\u{1e}" +
+"完全に削除\u{1e}" +
 "要対応を非表示\u{1e}" +
 "{n} 件の添付は Station に届いておらず、下書きに戻せませんでした。もう一度追加してください\u{1e}" +
 "ここにメッセージを送信すると、このチャットの agent がここに返信します\u{1e}" +
@@ -16948,6 +17556,18 @@ let ja_packed : String =
 "再アップロード\u{1e}" +
 "再アップロード\u{1e}" +
 "送信\u{1e}" +
+"音声入力を破棄\u{1e}" +
+"マイクの権限がありません。システム設定か「設定 › プラグイン」で有効にしてください\u{1e}" +
+"完了\u{1e}" +
+"音声入力が止まりました\u{1e}" +
+"文字に変換中…\u{1e}" +
+"音声入力：押したまま話す\u{1e}" +
+"この端末には音声入力がありません。プラグインを選んでください\u{1e}" +
+"先にプラグインの設定で API キーを入力してください\u{1e}" +
+"指を離すとキャンセル\u{1e}" +
+"プラグイン設定\u{1e}" +
+"ここでは音声入力を使えません\u{1e}" +
+"先に「設定 › プラグイン」で音声入力をオンにしてください\u{1e}" +
 "選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示\u{1e}" +
@@ -16960,6 +17580,7 @@ let ja_packed : String =
 "{n} 件で返信\u{1e}" +
 "返信を入力\u{1e}" +
 "アーカイブ済みです。チャットを復元すると回答できます\u{1e}" +
+"このデバイスはネットワークに接続されていません。接続が戻ると回答できます\u{1e}" +
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
 "Station を更新中です。復帰後に回答できます\u{1e}" +
 "失敗\u{1e}" +
@@ -17169,6 +17790,10 @@ let ja_packed : String =
 "変更を折りたたむ\u{1e}" +
 "変更をすべて表示\u{1e}" +
 "その他\u{1e}" +
+"スレッドで @メンションすると新しいセッションが開始され、そのスレッドの以降の返信はすべて同じセッションに送られます。\u{1e}" +
+"スレッドごとにセッション\u{1e}" +
+"表示されるすべてのスレッドで 1 つのセッションを共有します。常駐アシスタントに適しています。\u{1e}" +
+"全スレッドで 1 つのセッション\u{1e}" +
 "アカウント\u{1e}" +
 "すべてのモデル\u{1e}" +
 "自動\u{1e}" +
@@ -17403,7 +18028,7 @@ let ja_packed : String =
 "このファイル形式はプレビューに対応していません\u{1e}" +
 "拡大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
-"アカウント拒否\u{1e}" +
+"プロバイダにより無効化\u{1e}" +
 "サインイン済み\u{1e}" +
 "サインイン済み\u{1e}" +
 "プロジェクトフィルターをクリア\u{1e}" +
@@ -18218,7 +18843,7 @@ let ja_packed : String =
 "一時停止（Space）\u{1e}" +
 "再生（Space）\u{1e}" +
 "回転\u{1e}" +
-"現在のプロセスを終了し、次のメッセージで必要な内容を読み直して続行します\u{1e}" +
+"タスクと待機を保持し、新しいコンテキストで自動的に読み直して続行します\u{1e}" +
 "現在のプロセスを終了し、次のメッセージから新しいセッションを開始します\u{1e}" +
 "要約を保持してコンテキストの空き容量を増やします\u{1e}" +
 "コンテキストを圧縮しています。完了するとチャットでお知らせします\u{1e}" +
@@ -18333,7 +18958,7 @@ let ja_packed : String =
 "バックアップ設定に対応したオンラインの Station がありません\u{1e}" +
 "バージョン 0.1.{build}\u{1e}" +
 "更新履歴はまだありません\u{1e}" +
-"現在のプロセスは終了しますが、チャットと履歴は保持されます。次のメッセージで新しいセッションを開始し、必要な内容を自動で読み直して続行します。\u{1e}" +
+"チャット、履歴、実行中のタスクと待機は保持されます。新しいコンテキストに切り替え、必要な内容を自動で読み直して続行します。進行中の作業は止まらず、新しいコンテキストで続きます。\u{1e}" +
 "この agent のコンテキストを新しくしますか？\u{1e}" +
 "アーカイブ\u{1e}" +
 "チャットをアーカイブ\u{1e}" +
@@ -18575,10 +19200,16 @@ let ja_packed : String =
 "許可する Station\u{1e}" +
 "アプリトークン\u{1e}" +
 "認証方法\u{1e}" +
+"許可リストの {n} 台の station はどれもオフラインです。新しい会話はオンラインになってから始まります\u{1e}" +
+"許可リストの {n} 台の station のうち {online} 台がオンラインです。新しい会話は負荷に応じてオンラインの station に割り当てられます\u{1e}" +
 "ボットトークン\u{1e}" +
+"手動で作成したアプリは一緒に変更します。OAuth でインストールしたアプリは空欄のままで構いません。\u{1e}" +
+"Hub からボットの情報が返りませんでした。token を確認して、もう一度検証してください\u{1e}" +
 "インストールを確認\u{1e}" +
 "登録を確認\u{1e}" +
+"ボットの名前を決めてください。Hub が選んだワークスペースに Slack アプリを作成します。\u{1e}" +
 "Slack アプリを作成\u{1e}" +
+"認証情報を変更しました。再接続しています\u{1e}" +
 "Hub が切断し、接続設定を削除します。\u{1e}" +
 "この接続を削除しますか？\u{1e}" +
 "接続を編集\u{1e}" +
@@ -18586,8 +19217,16 @@ let ja_packed : String =
 "移行を完了\u{1e}" +
 "Hub が接続を引き継いだ後に移行を完了します。\u{1e}" +
 "Monoid Hub でホスト\u{1e}" +
+"ホスト先\u{1e}" +
+"Monoid Hub で接続を維持するため、特定の Station がオンラインである必要はありません。\u{1e}" +
+"この Station で接続を維持します。オフライン中はメッセージを受信できません。\u{1e}" +
+"アプリをワークスペースにインストールし、Socket Mode の App-Level Token を入力します。\u{1e}" +
 "Slack アプリをインストール\u{1e}" +
+"インストールして接続\u{1e}" +
+"アプリを作成しました。ワークスペースにインストールしてください。Slack で「許可する」を押すと、bot token が自動で Monoid Hub に送られます。\u{1e}" +
 "認証情報を入力\u{1e}" +
+"プリセットのマニフェストで Slack にアプリを作成し、インストール後に 2 つの token を入力して検証します。\u{1e}" +
+"Slack アプリを手動で作成\u{1e}" +
 "一部のオンラインの Station はこのモデルに対応していないため、新しいチャットが失敗することがあります。「新しいチャットの実行先」で対象を変更できます。\u{1e}" +
 "利用できるモデルがありません。新しいチャットを受け取る Station の範囲と連携アカウントを確認してください。\u{1e}" +
 "Monoid Hub に移行\u{1e}" +
@@ -18595,9 +19234,16 @@ let ja_packed : String =
 "Station に戻す\u{1e}" +
 "オンラインの Station を選んでください。Hub の切断後に引き継ぎます。\u{1e}" +
 "ボット名\u{1e}" +
+"任意。空欄ならアプリ自身の名前を使います\u{1e}" +
+"新しいアプリ\u{1e}" +
 "アプリ設定を開く\u{1e}" +
 "この接続は移行中です。ワークスペースの管理者に移行の完了またはキャンセルを依頼してください。\u{1e}" +
+"名前を変更\u{1e}" +
+"名前を更新しました\u{1e}" +
+"新しい会話を開く Station、使うランタイムとモデル、セッションの分け方を選びます。\u{1e}" +
 "エージェント環境\u{1e}" +
+"一部の Station にはこのランタイムがありません。新しい会話はこれがある Station でのみ開きます。\u{1e}" +
+"範囲内にオンラインの Station がないため、すべてのランタイムを表示しています。Station がオンラインになると新しい会話を開けます。\u{1e}" +
 "アプリマニフェストを保存\u{1e}" +
 "QR でアプリを作成\u{1e}" +
 "QR コードを表示\u{1e}" +
@@ -18609,8 +19255,10 @@ let ja_packed : String =
 "ステップ 3：アプリレベルトークンを貼り付け\u{1e}" +
 "アプリ設定の Basic Information → App-Level Tokens で connections:write 付きのトークン（xapp- で始まる）を生成します。\u{1e}" +
 "Slack ワークスペース\u{1e}" +
+"Monoid Hub は設定 token を使って Slack にアプリを作成します。名前・アイコン・権限はここで入力でき、Slack の管理画面で個別に設定する必要はありません。このワークスペースの管理者だけが Monoid Hub で使います。\u{1e}" +
 "接続を確認しました\u{1e}" +
 "接続を確認\u{1e}" +
+"スキャンして Feishu にボットを作成させるか、作成済みのアプリを使います。\u{1e}" +
 "処理中…\u{1e}" +
 "アイコンをアップロードできませんでした：{error}\u{1e}" +
 "接続 ID\u{1e}" +
@@ -18626,6 +19274,8 @@ let ja_packed : String =
 "Socket Mode を開く\u{1e}" +
 "Slack でアプリを手動作成してトークンを貼り付ける\u{1e}" +
 "設定トークンを使わず手動でアプリを作成\u{1e}" +
+"チャンネル内の閲覧可能なすべてのメッセージがセッションに入ります。\u{1e}" +
+"@メンションされたスレッドでは、以降の返信に @メンションは不要です。\u{1e}" +
 "@メンション時のみ起動\u{1e}" +
 "セッション方式\u{1e}" +
 "セッション方式を変更しました\u{1e}" +
@@ -19110,11 +19760,34 @@ let ja_packed : String =
 "PIN\u{1e}" +
 "外部プロバイダー\u{1e}" +
 "Bitwarden プラグイン\u{1e}" +
+"Alibaba Model Studio\u{1e}" +
+"端末から Fun-ASR に直接つなぎ、話しながら文字にします\u{1e}" +
+"Google Gemini\u{1e}" +
+"端末から Gemini Live に直接つなぎ、話しながら文字にします\u{1e}" +
+"xAI Grok\u{1e}" +
+"端末から Grok に直接つなぎ、話しながら文字にします\u{1e}" +
+"入力欄のマイクを押したまま話すと、話すそばから文字が下書きに入ります。確認してから送信でき、自動では送信されません。\u{1e}" +
+"モデル\u{1e}" +
+"Fun-ASR リアルタイム\u{1e}" +
+"Paraformer v2\u{1e}" +
+"この端末の Wasm サンドボックスで動作し、音声は {hosts} に直接送られます。キーはこの端末の安全な保管場所にだけ保存され、アプリが暗号化接続に直接付け加えます。当社のサーバーを経由することはありません。\u{1e}" +
+"リージョン\u{1e}" +
+"中国本土\u{1e}" +
+"国際版\u{1e}" +
 "組み込みプラグインを必要に応じて有効にし、ワークスペースを拡張します。\u{1e}" +
 "組み込みプラグインを有効にし、ワークスペースにインストールしたプラグインを管理します。\u{1e}" +
 "組み込み\u{1e}" +
+"音声の文字起こし\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
 "組み込みプラグイン\u{1e}" +
+"システムの音声入力を使う\u{1e}" +
+"入力欄のマイクを押したまま話すと、文字が下書きに入ります。確認してから送信でき、自動では送信されません。\u{1e}" +
+"システムの音声入力\u{1e}" +
+"端末に組み込まれた音声認識が行い、可能な場合は端末内で処理します。音声が当社のサーバーを経由することはありません。オンにすると、入力欄の音声入力は以前選んだワークスペースの音声プラグインに代わってシステムの音声入力になります。\u{1e}" +
+"オフ\u{1e}" +
+"オン\u{1e}" +
+"入力欄のマイクを押したまま話すと、端末の音声認識が文字にします\u{1e}" +
+"この端末には音声認識が組み込まれていません。代わりにワークスペースの音声認識プラグインを使ってください。\u{1e}" +
 "未接続\u{1e}" +
 "ロック中\u{1e}" +
 "オフ\u{1e}" +
@@ -19124,6 +19797,10 @@ let ja_packed : String =
 "このビューを表示するには、新しいバージョンのアプリが必要です。アプリを更新してください。\u{1e}" +
 "このビューは古いバージョンのアプリ向けに作られているため表示できません。プラグインの更新を依頼してください。\u{1e}" +
 "このプラグインの状態を現在読み取れないため、ビューを停止しました。読み取れるようになると再度読み込みます。\u{1e}" +
+"ファイルサイズが 1 MiB の上限を超えているため埋め込み表示できません。\u{1e}" +
+"無効な .mbui ファイルです。\u{1e}" +
+"station「{station}」にドライブルート「{root}」が一意に設定されていません。station 設定で構成してください。\u{1e}" +
+"このワークスペースに station「{station}」が見つかりません。ワークスペースに所属しオンラインか確認してください。\u{1e}" +
 "プラグインのビューでエラーが起きました：{error}。もう一度押すと再実行します。\u{1e}" +
 "プラグインのビューを読み込んでいます…\u{1e}" +
 "プラグインのモジュールがこの端末での検証に通らなかったため、実行していません：{why}\u{1e}" +
@@ -19182,6 +19859,8 @@ let ja_packed : String =
 "「{label}」、{hosts} にだけ送信。プラグインは平文を見られません\u{1e}" +
 "シークレットを平文で読み取り\u{1e}" +
 "エージェント向けツール\u{1e}" +
+"Station の静的ファイルを埋め込む\u{1e}" +
+"Station の Web サービスを埋め込む\u{1e}" +
 "独自の画面を表示\u{1e}" +
 "ワークスペース情報の読み取り\u{1e}" +
 "{station} のプラグインを読み込んでいます…\u{1e}" +
@@ -19190,6 +19869,29 @@ let ja_packed : String =
 "プラグインを変更できるのはワークスペースのオーナーと管理者だけです。\u{1e}" +
 "バージョン {version}、{tier}\u{1e}" +
 "、\u{1e}" +
+"削除\u{1e}" +
+"鍵を削除\u{1e}" +
+"先に上でこのプラグインをオンにしてください\u{1e}" +
+"{hosts} にのみ送信\u{1e}" +
+"音声入力\u{1e}" +
+"鍵は 4 バイト以上で、改行を含められません\u{1e}" +
+"鍵を貼り付け\u{1e}" +
+"この端末の鍵\u{1e}" +
+"この端末の安全な保管場所（キーチェーン、Keystore、DPAPI、libsecret）にだけ保存されます。プラグインが宣言した HTTPS/WSS の宛先への要求にアプリが直接付け加え、プラグイン自身もクラウドも見ることはありません。\u{1e}" +
+"Station で実行する場合はその Station のワークスペースの鍵を使うので、ここで入力する必要はありません。\u{1e}" +
+"未設定\u{1e}" +
+"許可するローカルサービス\u{1e}" +
+"ポートは 1〜65535 の数字をカンマ区切りで最大 8 個です\u{1e}" +
+"保存\u{1e}" +
+"鍵を保存\u{1e}" +
+"保存済み\u{1e}" +
+"鍵の状態を読み込む\u{1e}" +
+"音声入力\u{1e}" +
+"音声入力に使う\u{1e}" +
+"実行する場所\u{1e}" +
+"この端末\u{1e}" +
+"Station\u{1e}" +
+"ブラウザでは Station でのみ実行できます。\u{1e}" +
 "無効\u{1e}" +
 "実行できません\u{1e}" +
 "再承認待ち\u{1e}" +
@@ -19406,6 +20108,8 @@ let ja_packed : String =
 "要確認\u{1e}" +
 "正常\u{1e}" +
 "サーバー上で手動サインインすることもできます\u{1e}" +
+"手動で無効化、{n} 件\u{1e}" +
+"手動で無効化\u{1e}" +
 "同時実行数の上限\u{1e}" +
 "正の整数を入力（空欄または 0 で無制限）\u{1e}" +
 "正の整数を入力するか、空欄または 0（無制限）にしてください\u{1e}" +
@@ -19483,12 +20187,14 @@ let ja_packed : String =
 "{station} へ移動\u{1e}" +
 "この station\u{1e}" +
 "この station のチャットでこの共有アカウントの使用を許可します\u{1e}" +
+"ホスト station で無効化されています。{station} で再度有効にしてください。\u{1e}" +
 "セーフモード未参加・保護済み station への共有不可\u{1e}" +
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
 "古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
 "Monoid が提供するアカウントは Claude Code Artifacts に対応していません\u{1e}" +
 "Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます\u{1e}" +
+"{pool} により無効化されています。プール復旧後、この station の有効スイッチを確認してください。\u{1e}" +
 "この station でこのアカウントを有効にする\u{1e}" +
 "Monoid に従う\u{1e}" +
 "Monoid に従う（{cap}）\u{1e}" +
@@ -19630,14 +20336,72 @@ let ja_packed : String =
 "プロジェクトとタグ\u{1e}" +
 "アクティブなセッション\u{1e}" +
 "Agent 操作中\u{1e}" +
+"すべてのマシン\u{1e}" +
+"クリア\u{1e}" +
+"タブを閉じる\u{1e}" +
+"⌘T を押すか、右側でリモートセッションを開きます\u{1e}" +
+"タブ\u{1e}" +
+"リモートのタブに移動\u{1e}" +
+"新しいウィンドウで開く\u{1e}" +
+"今日\u{1e}" +
+"ウィンドウ\u{1e}" +
 "リモート（デスクトップ、ブラウザ、ターミナル）\u{1e}" +
 "ターミナルのリンクをコピー\u{1e}" +
 "URL をコピー\u{1e}" +
 "左側からデスクトップ、ブラウザ、ターミナルを開くか、アクティブなセッションを選択してください\u{1e}" +
 "ウィンドウ全体に拡大\u{1e}" +
+"リモート · {count}\u{1e}" +
+"このフォルダに追加\u{1e}" +
+"{station} のデスクトップ\u{1e}" +
+"{station} のターミナル\u{1e}" +
+"適用\u{1e}" +
+"作成\u{1e}" +
+"切断\u{1e}" +
+"フォルダを解散\u{1e}" +
+"「{name}」を解散しました\u{1e}" +
+"名前とメモを変更\u{1e}" +
+"フォルダを編集\u{1e}" +
+"タブをドラッグするか + を押す\u{1e}" +
+"保存できませんでした。元に戻しました\u{1e}" +
+"フォルダの操作\u{1e}" +
+"フォルダから外す\u{1e}" +
+"フォルダへ移動\u{1e}" +
+"名前\u{1e}" +
+"例：リリース当番\u{1e}" +
+"フォルダ\u{1e}" +
+"新規フォルダ\u{1e}" +
+"メモ（任意）\u{1e}" +
+"このフォルダについて一言\u{1e}" +
+"まとめて整理\u{1e}" +
+"整理するタブはありません\u{1e}" +
+"{items} 件を整理しました\u{1e}" +
+"個人フォルダ\u{1e}" +
+"{title} を整理しない\u{1e}" +
+"新規\u{1e}" +
+"フォルダを {folders} 個作成、{items} 件を整理\u{1e}" +
+"チーム「{name}」へ\u{1e}" +
+"個人\u{1e}" +
+"チーム\u{1e}" +
+"ログイン中のセッションはフォルダに入れられません\u{1e}" +
+"チームフォルダ\u{1e}" +
+"個人フォルダにする\u{1e}" +
+"チームフォルダにする\u{1e}" +
+"元に戻す\u{1e}" +
 "文字サイズをリセット\u{1e}" +
 "文字サイズ\u{1e}" +
+"すべて\u{1e}" +
+"自分に関係\u{1e}" +
+"一致するものはありません\u{1e}" +
+"マシンやセッションを絞り込む\u{1e}" +
 "リンクをコピーしました\u{1e}" +
+"ウインドウを閉じる\u{1e}" +
+"{count} 件進行中\u{1e}" +
+"開いているもの\u{1e}" +
+"リモート画面\u{1e}" +
+"サインイン待ち\u{1e}" +
+"サインイン中\u{1e}" +
+"別ウインドウ\u{1e}" +
+"オンラインのマシン ({count})\u{1e}" +
 "新規ブラウザ\u{1e}" +
 "新規ブラウザタブ\u{1e}" +
 "新規\u{1e}" +
@@ -19651,7 +20415,14 @@ let ja_packed : String =
 "ファイルでこのフォルダを開く\u{1e}" +
 "リモートブラウザで開く\u{1e}" +
 "ターミナル\u{1e}" +
+"開いている\u{1e}" +
+"開いている ({count})\u{1e}" +
 "URL をチャットに送る\u{1e}" +
+"すべて表示\u{1e}" +
+"折りたたむ\u{1e}" +
+"{count} 件のリモートが開いています\u{1e}" +
+"リモート · {name}\u{1e}" +
+"リモートのサインイン待ち · {name}\u{1e}" +
 "リモートセッションを切り替え\u{1e}" +
 "Agent 画面を表示 / 引き継ぐ\u{1e}" +
 "リモート\u{1e}" +
@@ -19659,6 +20430,13 @@ let ja_packed : String =
 "トラックパッド\u{1e}" +
 "URL をコピーしました\u{1e}" +
 "チャットの入力欄に追加しました\u{1e}" +
+"状態を同期しています\u{1e}" +
+"アクセス権がありません\u{1e}" +
+"ブラウザが未インストールまたは無効です\u{1e}" +
+"閲覧のみ、操作権限がありません\u{1e}" +
+"このマシンにデスクトップがありません\u{1e}" +
+"リモートターミナルが有効になっていません\u{1e}" +
+"このマシンは更新が必要です\u{1e}" +
 "「{name}」をコピーしました\u{1e}" +
 "アドレスをコピー\u{1e}" +
 "名前をコピー\u{1e}" +
@@ -19950,6 +20728,24 @@ let ja_packed : String =
 "コマンドをコピーしました\u{1e}" +
 "コマンドをコピー\u{1e}" +
 "station が動いているコンピューターのターミナルで実行します：\u{1e}" +
+"セキュリティモードをアップグレード\u{1e}" +
+"自動更新オン\u{1e}" +
+"すべての station の準備ができています。アップグレードしても、メンバー、信頼済みデバイス、station、保管庫はそのまま維持され、再承認は不要です。\u{1e}" +
+"今の設定はそのまま\u{1e}" +
+"複数の人やデバイスが同時にメンバー、デバイス、station を変更しても同じ順序で反映され、すべての station の状態が常に一致します。\u{1e}" +
+"分岐しなくなります\u{1e}" +
+"メンバーの役割変更や削除はクラウドとセキュリティモードで常に一致し、オフラインの station も再接続すると自動で同期されます。\u{1e}" +
+"役割のずれがなく、オフラインの station も自動で追いつきます\u{1e}" +
+"このワークスペースを、順序がそろう新しいセキュリティモードにアップグレードします。今後は分岐せず、メンバーの役割もクラウドと一致します。このデバイスで一度認証すると各 station に自動で同期され、既存のメンバー、デバイス、保管庫には影響しません。\u{1e}" +
+"セキュリティモードをアップグレードしました\u{1e}" +
+"このワークスペースのセキュリティモードの記録を、クラウドが順序をそろえる新しい形式にアップグレードします（クラウドは変更の順序を決めるだけで、署名は引き続き信頼済みデバイスがローカルで行い、各 station が個別に検証します）。\u{1e}" +
+"セキュリティモードをアップグレード\u{1e}" +
+"未更新の station があと {n} 台\u{1e}" +
+"次の {n} 台の station を更新するとアップグレードを開始できます\u{1e}" +
+"オフライン\u{1e}" +
+"オフライン · オンラインに戻ったら更新するか、そのページで削除してください\u{1e}" +
+"同期待ち\u{1e}" +
+"分岐しなくなり、メンバーの役割も一致します\u{1e}" +
 "このデバイスを再確認\u{1e}" +
 "「{name}」の station が異なるセキュリティ記録を報告しています。このデバイスはまだそれを確認しておらず、現在これらの station にアクセスできません。管理者がこのワークスペースのセキュリティモードをリセットしたことが確かな場合は「このデバイスを再確認」を選び、あなたが知っている信頼済みデバイスの画面に表示された 6 桁のセキュリティコードだけを入力してください。\u{1e}" +
 "このワークスペースの station が異なるセキュリティ記録を報告しています。このデバイスはまだそれを確認していません。管理者がこのワークスペースのセキュリティモードをリセットしたことが確かな場合は「このデバイスを再確認」を選び、あなたが知っている信頼済みデバイスの画面に表示された 6 桁のセキュリティコードだけを入力してください。\u{1e}" +
@@ -20012,6 +20808,27 @@ let ja_packed : String =
 "Profile は agent がモデルを実行するために使うアカウント（サブスクリプションまたはモデルサービスのキー）です。各 Profile は所属する station 上で動作し、利用できるランタイムは {name} が自動的に設定します。\u{1e}" +
 "オフラインです。オンラインになってから追加してください\u{1e}" +
 "{n} 件の接続で使用中\u{1e}" +
+"キーをコピー\u{1e}" +
+"作成\u{1e}" +
+"プロビジョニングキーを作成しました\u{1e}" +
+"作成日時\u{1e}" +
+"作成者\u{1e}" +
+"有効なプロビジョニングキーはまだありません。作成すると、コンソールからこのワークスペースへ station を自動登録できます。\u{1e}" +
+"有効期限\u{1e}" +
+"最終使用\u{1e}" +
+"セーフモードが有効です。登録時にロック識別子 {lock} を指定してください。\u{1e}" +
+"名前\u{1e}" +
+"例：本番フリート\u{1e}" +
+"未使用\u{1e}" +
+"新しいキーの名前\u{1e}" +
+"なし\u{1e}" +
+"このキーは今だけ表示されます。閉じた後は再表示できません。\u{1e}" +
+"プレフィックス\u{1e}" +
+"失効\u{1e}" +
+"このキーは直ちに無効になり、新しい station を登録できなくなります。既存の station はそのまま維持されます。\u{1e}" +
+"プロビジョニングキーを失効しました\u{1e}" +
+"キー\u{1e}" +
+"プロビジョニングキー\u{1e}" +
 "設定を検索\u{1e}" +
 "{name}（各 Station のページで設定）\u{1e}" +
 "サーバーレス Station を作成\u{1e}" +
@@ -20308,15 +21125,84 @@ let ja_packed : String =
 "ネットワーク設定の変更\u{1e}" +
 "オフライン\u{1e}" +
 "オンライン\u{1e}" +
-"現在のワークスペース内の各 station の状態、所属ワークスペース、各ワークスペースのオーナーを確認できます。\u{1e}" +
+"新しい会話を停止\u{1e}" +
+"会話 {n}\u{1e}" +
+"ジョブ {n}\u{1e}" +
+"タスク専用機\u{1e}" +
+"すべて更新\u{1e}" +
+"すべてオンライン\u{1e}" +
+"すべて正常\u{1e}" +
+"セーフモードで保留\u{1e}" +
+"互換性のないバージョン\u{1e}" +
+"{what}残り {left}（{percent}%）\u{1e}" +
+"新しい会話を停止中\u{1e}" +
+"{title}：{reason}。{by} が依頼、{time}\u{1e}" +
+"借用の承認待ち\u{1e}" +
+"{n} 件の借用リクエストが承認待ち\u{1e}" +
+"{n} 台がブロック\u{1e}" +
+"{n} 台が接続不良\u{1e}" +
+"承認待ち {n} 件\u{1e}" +
+"{n} 台が容量不足\u{1e}" +
+"{n} 台が更新待ち\u{1e}" +
+"要対応\u{1e}" +
+"{n} 台が更新に失敗\u{1e}" +
+"オフライン / 未確認（{n} 台）：{names}\u{1e}" +
+"アイドル\u{1e}" +
+"残り {left}\u{1e}" +
+"マシン\u{1e}" +
+"{n} 台オンライン\u{1e}" +
+"タスクとリソース\u{1e}" +
+"リソース未報告\u{1e}" +
+"会話 / タスク\u{1e}" +
+"{n} 台\u{1e}" +
+"{n} 台すべてがこの workspace のみに属しています\u{1e}" +
+"残りの {n} 台はこの workspace のみに属しています\u{1e}" +
+"他の workspace と共有\u{1e}" +
+"{n} 台が待機中\u{1e}" +
+"新しい会話の自動割り当て\u{1e}" +
+"オンラインのフル Station {of} 台中 {on} 台がオン\u{1e}" +
+"外部デバイス\u{1e}" +
+"{n} 台\u{1e}" +
+"フル Station のプラットフォーム\u{1e}" +
+"{os} {n} 台\u{1e}" +
+"その他\u{1e}" +
+"{n} 台が未報告\u{1e}" +
+"タスク機の共有\u{1e}" +
+"{n} 台が都度承認\u{1e}" +
+"{n} 件の借用が有効\u{1e}" +
+"{n} 台が承認不要\u{1e}" +
+"フリートと割り当て\u{1e}" +
+"ホーム workspace\u{1e}" +
+"{n} 件待機\u{1e}" +
+"{n} 待機\u{1e}" +
+"{n} 件実行中\u{1e}" +
+"{n} 件のサービス\u{1e}" +
+"{n} 件の定期監視\u{1e}" +
+"フル Station 稼働\u{1e}" +
+"バックグラウンドジョブ\u{1e}" +
+"オンラインのマシン\u{1e}" +
+"実行中の会話\u{1e}" +
+"{n} 台{state}\u{1e}" +
+"要対応の項目、マシンの負荷と容量、workspace をまたぐ共有を確認します。\u{1e}" +
+"、\u{1e}" +
 "複数ワークスペースの所属詳細はワークスペース管理者のみ閲覧できます\u{1e}" +
 "オフライン\u{1e}" +
-"オンライン\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"ディスク\u{1e}" +
+"メモリ\u{1e}" +
+"現在は待機中\u{1e}" +
+"{n} 台で実行\u{1e}" +
+"再接続中\u{1e}" +
+"状態不明\u{1e}" +
+"更新中\u{1e}" +
 "{online}/{total} オンライン\u{1e}" +
 "{online}/{total} オンライン · {shared} 台が複数ワークスペース\u{1e}" +
 "概要\u{1e}" +
-"{n} 個のワークスペース\u{1e}" +
+"30 日\u{1e}" +
+"7 日\u{1e}" +
+"期間\u{1e}" +
+"クラスターの負荷とリソース\u{1e}" +
+"使用量\u{1e}" +
 "CPU 使用率\u{1e}" +
 "使用率 {percent}%\u{1e}" +
 "CPU 使用率\u{1e}" +
@@ -20841,6 +21727,7 @@ let ko_packed : String =
 "최근 사진 표시\u{1e}" +
 "사진 더 선택\u{1e}" +
 "메시지에 추가\u{1e}" +
+"화면이 응답하지 않습니다. 앱을 닫고 다시 여세요.\u{1e}" +
 "삭제\u{1e}" +
 "여기에 메시지를 보내면 이 대화의 agent가 이곳에 답장합니다\u{1e}" +
 "최신으로 이동\u{1e}" +
@@ -21662,6 +22549,11 @@ let ko_packed : String =
 "웹 서비스\u{1e}" +
 "예약 모니터링\u{1e}" +
 "권한 또는 잠금 상태가 변경되었습니다. 다시 시도하세요\u{1e}" +
+"Feishu에서 권한 부여가 거부되었습니다\u{1e}" +
+"QR 코드가 만료되었습니다\u{1e}" +
+"봇을 만들 수 없습니다\u{1e}" +
+"봇이 생성되었습니다. 연결을 추가하는 중\u{1e}" +
+"Feishu로 QR 코드를 스캔하고 안내에 따라 봇을 만드세요\u{1e}" +
 "내 기기가 아님\u{1e}" +
 "실행 취소\u{1e}" +
 "복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요\u{1e}" +
@@ -21684,6 +22576,7 @@ let ko_packed : String =
 "데스크톱\u{1e}" +
 "iOS 시뮬레이터\u{1e}" +
 "보기 전용\u{1e}" +
+"오프라인\u{1e}" +
 "이 터미널이 종료되었습니다\u{1e}" +
 "터미널을 열려면 이 station을 업데이트하세요\u{1e}" +
 "원격 터미널\u{1e}" +
@@ -21795,6 +22688,8 @@ let ko_packed : String =
 "보관\u{1e}" +
 "모두 처리했습니다\u{1e}" +
 "새 항목이 여기에 표시됩니다\u{1e}" +
+"읽은 항목 지우기\u{1e}" +
+"읽은 항목 지우기 ({n})\u{1e}" +
 "무시\u{1e}" +
 "오류 닫기\u{1e}" +
 "카드 닫기\u{1e}" +
@@ -21802,10 +22697,15 @@ let ko_packed : String =
 "무시: 할 일 목록에서 제거합니다(대화 내 선택지는 계속 사용 가능)\u{1e}" +
 "할 일 없음\u{1e}" +
 "처리할 항목이 없습니다\u{1e}" +
-"읽지 않은 메시지가 없습니다\u{1e}" +
 "최근 알림이 없습니다\u{1e}" +
+"읽지 않은 항목이 없습니다\u{1e}" +
 "할 일\u{1e}" +
-"워크스페이스 필터\u{1e}" +
+"필터\u{1e}" +
+"처리 필요만\u{1e}" +
+"전체\u{1e}" +
+"최근 알림 기록\u{1e}" +
+"읽지 않음만\u{1e}" +
+"받은 편지함\u{1e}" +
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
 "{line}, {left}\u{1e}" +
 "1분 미만 남음\u{1e}" +
@@ -21820,6 +22720,8 @@ let ko_packed : String =
 "읽음으로 표시\u{1e}" +
 "모두 읽음 처리\u{1e}" +
 "모두 읽음으로 표시 ({n})\u{1e}" +
+"읽음\u{1e}" +
+"받은편지함에서 빼기\u{1e}" +
 "알림 일시 중지\u{1e}" +
 "1시간 중지\u{1e}" +
 "3시간 중지\u{1e}" +
@@ -21830,8 +22732,6 @@ let ko_packed : String =
 "{time}까지 중지\u{1e}" +
 "할 일 {n}개 중 {i}번째\u{1e}" +
 "완료\u{1e}" +
-"처리 필요\u{1e}" +
-"완료됨\u{1e}" +
 "알림 설정\u{1e}" +
 "건너뛰기\u{1e}" +
 "다시 알림\u{1e}" +
@@ -21842,10 +22742,6 @@ let ko_packed : String =
 "모든 워크스페이스\u{1e}" +
 "현재 워크스페이스\u{1e}" +
 "{name} (음소거됨)\u{1e}" +
-"할 일\u{1e}" +
-"전체\u{1e}" +
-"완료\u{1e}" +
-"기록\u{1e}" +
 "지금 복원\u{1e}" +
 "새 대화\u{1e}" +
 "확인 필요\u{1e}" +
@@ -21909,12 +22805,14 @@ let ko_packed : String =
 "메시지를 보내려면 대화를 복원하세요\u{1e}" +
 "무시\u{1e}" +
 "결정이 필요한 메시지로 이동\u{1e}" +
+"이 기기가 네트워크에 연결되어 있지 않습니다. 보낸 메시지는 연결되면 전달됩니다\u{1e}" +
 "Station이 오프라인입니다. 보낸 메시지는 다시 연결되면 전달됩니다\u{1e}" +
 "복사할 수 없습니다: {error}\u{1e}" +
 "링크 복사\u{1e}" +
 "메시지 복사\u{1e}" +
 "메시지 링크 복사\u{1e}" +
 "삭제할 수 없습니다: {error}\u{1e}" +
+"영구 삭제\u{1e}" +
 "처리 필요 무시\u{1e}" +
 "첨부 파일 {n}개가 Station에 도달하지 않아 초안으로 돌아오지 않았습니다. 다시 추가하세요\u{1e}" +
 "여기에 메시지를 보내면 이 대화의 agent가 이곳에 답장합니다\u{1e}" +
@@ -22038,6 +22936,18 @@ let ko_packed : String =
 "다시 업로드\u{1e}" +
 "다시 업로드\u{1e}" +
 "전송\u{1e}" +
+"음성 입력 취소\u{1e}" +
+"마이크 권한이 없습니다. 시스템 설정이나 「설정 › 플러그인」에서 켜세요\u{1e}" +
+"완료\u{1e}" +
+"음성 입력이 멈췄습니다\u{1e}" +
+"변환 중…\u{1e}" +
+"음성 입력: 길게 눌러 말하기\u{1e}" +
+"이 기기에는 받아쓰기가 없습니다. 플러그인을 고르세요\u{1e}" +
+"먼저 플러그인 설정에서 API 키를 입력하세요\u{1e}" +
+"손을 떼면 취소\u{1e}" +
+"플러그인 설정\u{1e}" +
+"여기서는 음성 입력을 쓸 수 없습니다\u{1e}" +
+"먼저 「설정 › 플러그인」에서 음성 입력을 켜세요\u{1e}" +
 "선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "다시 알리지 않음\u{1e}" +
@@ -22050,6 +22960,7 @@ let ko_packed : String =
 "{n}개로 답장\u{1e}" +
 "답장 입력\u{1e}" +
 "보관됨. 대화를 복원하면 답할 수 있습니다\u{1e}" +
+"이 기기가 네트워크에 연결되어 있지 않습니다. 연결되면 답할 수 있습니다\u{1e}" +
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
 "Station 업데이트 중입니다. 돌아오면 답할 수 있습니다\u{1e}" +
 "실패\u{1e}" +
@@ -22259,6 +23170,10 @@ let ko_packed : String =
 "변경 내용 접기\u{1e}" +
 "전체 변경 내용 펼치기\u{1e}" +
 "더보기\u{1e}" +
+"스레드에서 @멘션하면 새 세션이 시작되며, 해당 스레드의 이후 메시지는 모두 이 세션으로 전달됩니다\u{1e}" +
+"스레드당 하나의 세션\u{1e}" +
+"확인하는 모든 스레드가 하나의 세션을 공유합니다. 상시 대기하는 어시스턴트에 적합합니다.\u{1e}" +
+"모든 스레드가 하나의 세션 공유\u{1e}" +
 "계정\u{1e}" +
 "전체 모델\u{1e}" +
 "자동\u{1e}" +
@@ -22493,7 +23408,7 @@ let ko_packed : String =
 "이 파일 형식은 미리보기를 지원하지 않습니다\u{1e}" +
 "확대 (+)\u{1e}" +
 "축소 (-)\u{1e}" +
-"계정 거부됨\u{1e}" +
+"제공자에 의해 비활성화\u{1e}" +
 "로그인됨\u{1e}" +
 "로그인됨\u{1e}" +
 "프로젝트 필터 지우기\u{1e}" +
@@ -23308,7 +24223,7 @@ let ko_packed : String =
 "일시정지 (Space)\u{1e}" +
 "재생 (Space)\u{1e}" +
 "화면 회전\u{1e}" +
-"현재 프로세스를 종료하고 다음 메시지에서 필요한 내용을 다시 읽어 이어서 진행합니다\u{1e}" +
+"작업과 대기를 유지하고 새 컨텍스트에서 자동으로 다시 읽어 이어서 진행합니다\u{1e}" +
 "현재 프로세스를 종료하고 다음 메시지부터 새 세션을 시작합니다\u{1e}" +
 "요약을 유지하고 컨텍스트 공간을 확보합니다\u{1e}" +
 "컨텍스트를 압축하는 중입니다. 완료되면 대화에 표시됩니다\u{1e}" +
@@ -23423,7 +24338,7 @@ let ko_packed : String =
 "백업 설정을 지원하는 온라인 Station이 없습니다\u{1e}" +
 "현재 버전 0.1.{build}\u{1e}" +
 "아직 업데이트 기록 없음\u{1e}" +
-"현재 프로세스는 종료되지만 대화와 기록은 유지됩니다. 다음 메시지에서 새 세션을 시작하고 필요한 내용을 자동으로 다시 읽어 이어서 진행합니다.\u{1e}" +
+"대화, 기록, 실행 중인 작업과 대기는 유지됩니다. 새 컨텍스트로 전환해 필요한 내용을 자동으로 다시 읽고 이어서 진행합니다. 진행 중인 작업은 멈추지 않고 새 컨텍스트에서 계속됩니다.\u{1e}" +
 "이 에이전트의 컨텍스트를 새로 시작할까요?\u{1e}" +
 "보관\u{1e}" +
 "대화 보관\u{1e}" +
@@ -23665,10 +24580,16 @@ let ko_packed : String =
 "허용할 Station\u{1e}" +
 "앱 토큰\u{1e}" +
 "인증 방식\u{1e}" +
+"허용 목록의 station {n}대가 모두 오프라인입니다. 새 대화는 온라인이 된 뒤에 시작됩니다\u{1e}" +
+"허용 목록의 station {n}대 중 {online}대가 온라인입니다. 새 대화는 부하에 따라 온라인 station에 배정됩니다\u{1e}" +
 "봇 토큰\u{1e}" +
+"직접 만든 앱이면 함께 바꿔야 합니다. OAuth로 설치한 앱은 비워 두세요.\u{1e}" +
+"Hub가 봇 정보를 돌려주지 않았습니다. token을 확인하고 다시 확인하세요\u{1e}" +
 "설치 확인\u{1e}" +
 "등록 확인\u{1e}" +
+"봇 이름을 정하세요. Hub가 선택한 워크스페이스에 Slack 앱을 만듭니다.\u{1e}" +
 "Slack 앱 만들기\u{1e}" +
+"자격 증명을 바꿨습니다. 다시 연결하는 중\u{1e}" +
 "Hub 연결을 끊고 설정을 삭제합니다.\u{1e}" +
 "이 연결을 삭제할까요?\u{1e}" +
 "연결 편집\u{1e}" +
@@ -23676,8 +24597,16 @@ let ko_packed : String =
 "이전 완료\u{1e}" +
 "Hub에서 연결이 실행되면 이전을 완료합니다.\u{1e}" +
 "Monoid Hub에서 호스팅\u{1e}" +
+"호스팅 위치\u{1e}" +
+"Monoid Hub에서 연결을 유지하므로 특정 Station이 온라인일 필요가 없습니다.\u{1e}" +
+"이 Station에서 연결을 유지하며, 오프라인일 때는 메시지를 받을 수 없습니다.\u{1e}" +
+"앱을 워크스페이스에 설치한 다음 Socket Mode의 App-Level Token을 붙여 넣으세요.\u{1e}" +
 "Slack 앱 설치\u{1e}" +
+"설치하고 연결\u{1e}" +
+"앱이 만들어졌습니다. 워크스페이스에 설치하세요. Slack에서 허용을 누르면 bot token이 Monoid Hub로 자동 전송됩니다.\u{1e}" +
 "인증 정보 입력\u{1e}" +
+"미리 준비된 매니페스트로 Slack에 앱을 만들고 설치한 뒤, 두 token을 붙여 넣고 확인하세요.\u{1e}" +
+"Slack 앱 직접 만들기\u{1e}" +
 "일부 온라인 Station에서 이 모델을 지원하지 않아 새 대화가 실패할 수 있습니다. ‘새 대화 실행 위치’에서 범위를 조정하세요.\u{1e}" +
 "사용 가능한 모델이 없습니다. 새 대화를 받을 Station 범위와 연결된 계정을 확인하세요.\u{1e}" +
 "Monoid Hub로 이전\u{1e}" +
@@ -23685,9 +24614,16 @@ let ko_packed : String =
 "Station으로 이전\u{1e}" +
 "온라인 Station을 선택하세요. Hub 연결이 끊긴 뒤 해당 Station이 연결을 이어갑니다.\u{1e}" +
 "봇 이름\u{1e}" +
+"선택 사항. 비워 두면 앱 이름을 사용합니다\u{1e}" +
+"새 앱\u{1e}" +
 "앱 설정 열기\u{1e}" +
 "이 연결은 이전 중입니다. 워크스페이스 관리자에게 이전을 완료하거나 취소해 달라고 요청하세요.\u{1e}" +
+"이름 변경\u{1e}" +
+"이름을 바꿨습니다\u{1e}" +
+"새 대화를 시작할 Station, 사용할 런타임과 모델, 세션 방식을 고르세요.\u{1e}" +
 "에이전트 실행 환경\u{1e}" +
+"일부 Station에는 이 런타임이 없습니다. 새 대화는 이 런타임이 있는 Station에서만 시작됩니다.\u{1e}" +
+"범위 안에 온라인 Station이 없어 모든 런타임을 표시합니다. Station이 온라인이 되면 새 대화를 시작할 수 있습니다.\u{1e}" +
 "앱 매니페스트 저장\u{1e}" +
 "QR로 앱 만들기\u{1e}" +
 "QR 코드 표시\u{1e}" +
@@ -23699,8 +24635,10 @@ let ko_packed : String =
 "3단계: 앱 수준 토큰 붙여 넣기\u{1e}" +
 "앱 설정의 Basic Information → App-Level Tokens에서 connections:write 권한 토큰(xapp-로 시작)을 생성하세요.\u{1e}" +
 "Slack 워크스페이스\u{1e}" +
+"Monoid Hub는 구성 token으로 Slack에 앱을 만듭니다. 이름, 사진, 권한을 여기서 입력하므로 Slack 콘솔에서 따로 설정할 필요가 없습니다. 이 워크스페이스의 관리자만 Monoid Hub에서 사용합니다.\u{1e}" +
 "연결을 확인했습니다\u{1e}" +
 "연결 확인\u{1e}" +
+"스캔해서 Feishu가 봇을 만들게 하거나, 이미 만든 앱을 사용하세요.\u{1e}" +
 "처리 중…\u{1e}" +
 "아이콘을 업로드할 수 없음: {error}\u{1e}" +
 "연결 ID\u{1e}" +
@@ -23716,6 +24654,8 @@ let ko_packed : String =
 "Socket Mode 열기\u{1e}" +
 "Slack에서 직접 앱을 생성하고 토큰 붙여넣기\u{1e}" +
 "구성 토큰 없이 직접 앱 생성\u{1e}" +
+"채널에서 볼 수 있는 모든 메시지가 세션으로 전달됩니다.\u{1e}" +
+"@멘션된 스레드의 후속 답글에는 다시 @멘션할 필요가 없습니다.\u{1e}" +
 "@멘션 시에만 깨우기\u{1e}" +
 "세션 방식\u{1e}" +
 "세션 방식 변경됨\u{1e}" +
@@ -24200,11 +25140,34 @@ let ko_packed : String =
 "PIN\u{1e}" +
 "외부 제공자\u{1e}" +
 "Bitwarden 플러그인\u{1e}" +
+"Alibaba Model Studio\u{1e}" +
+"기기에서 Fun-ASR에 바로 연결해 말하는 대로 글자로 바꿉니다\u{1e}" +
+"Google Gemini\u{1e}" +
+"기기에서 Gemini Live에 바로 연결해 말하는 대로 글자로 바꿉니다\u{1e}" +
+"xAI Grok\u{1e}" +
+"기기에서 Grok에 바로 연결해 말하는 대로 글자로 바꿉니다\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 말하는 대로 텍스트가 초안에 들어갑니다. 확인한 뒤 보내며, 자동으로 보내지 않습니다.\u{1e}" +
+"모델\u{1e}" +
+"Fun-ASR 실시간\u{1e}" +
+"Paraformer v2\u{1e}" +
+"이 기기의 Wasm 샌드박스에서 실행되며 음성은 {hosts}(으)로 바로 갑니다. 키는 이 기기의 보안 저장소에만 보관되고 앱이 암호화된 연결에 직접 붙이며, 저희 서버를 거치지 않습니다.\u{1e}" +
+"리전\u{1e}" +
+"중국 본토\u{1e}" +
+"국제\u{1e}" +
 "필요에 따라 내장 플러그인을 켜서 워크스페이스 기능을 확장합니다.\u{1e}" +
 "내장 플러그인을 켜고 워크스페이스에 설치된 플러그인을 관리합니다.\u{1e}" +
 "기본 제공\u{1e}" +
+"음성 텍스트 변환\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
 "내장 플러그인\u{1e}" +
+"시스템 받아쓰기 사용\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 텍스트가 초안에 들어갑니다. 확인한 뒤 보내며, 자동으로 보내지 않습니다.\u{1e}" +
+"시스템 받아쓰기\u{1e}" +
+"기기 자체 음성 인식이 처리하며, 가능하면 기기 안에서 인식합니다. 음성은 저희 서버를 거치지 않습니다. 켜면 입력창의 음성 입력이 이전에 고른 워크스페이스 음성 플러그인 대신 시스템 받아쓰기를 사용합니다.\u{1e}" +
+"꺼짐\u{1e}" +
+"켜짐\u{1e}" +
+"입력창의 마이크를 길게 눌러 말하면 기기 자체 음성 인식이 글자로 바꿉니다\u{1e}" +
+"이 기기에는 자체 음성 인식이 없습니다. 대신 워크스페이스의 음성 변환 플러그인을 사용하세요.\u{1e}" +
 "연결 안 됨\u{1e}" +
 "잠김\u{1e}" +
 "꺼짐\u{1e}" +
@@ -24214,6 +25177,10 @@ let ko_packed : String =
 "이 보기를 표시하려면 새 버전의 앱이 필요합니다. 앱을 업데이트하세요.\u{1e}" +
 "이 보기는 이전 버전의 앱용으로 만들어져 표시할 수 없습니다. 플러그인 업데이트를 요청하세요.\u{1e}" +
 "지금 이 플러그인의 상태를 읽을 수 없어 보기를 중지했습니다. 다시 읽을 수 있게 되면 불러옵니다.\u{1e}" +
+"파일이 1 MiB 인라인 임베드 제한을 초과합니다.\u{1e}" +
+"유효하지 않은 .mbui 파일입니다.\u{1e}" +
+"station \"{station}\"에 드라이브 루트 \"{root}\"이(가) 고유하게 설정되어 있지 않습니다. station 설정에서 구성하세요.\u{1e}" +
+"이 워크스페이스에서 station \"{station}\"을(를) 찾을 수 없습니다. 워크스페이스 소속 및 온라인 상태를 확인하세요.\u{1e}" +
 "플러그인 보기에서 오류가 났습니다: {error}. 다시 누르면 다시 실행합니다.\u{1e}" +
 "플러그인 보기를 불러오는 중…\u{1e}" +
 "플러그인 모듈이 이 기기의 검사를 통과하지 못해 실행하지 않았습니다: {why}\u{1e}" +
@@ -24272,6 +25239,8 @@ let ko_packed : String =
 "“{label}”, {hosts}에만 전송되며 플러그인은 원문을 볼 수 없음\u{1e}" +
 "비밀 값을 원문으로 읽기\u{1e}" +
 "에이전트용 도구\u{1e}" +
+"Station 정적 파일 임베드\u{1e}" +
+"Station 웹 서비스 임베드\u{1e}" +
 "자체 화면 표시\u{1e}" +
 "워크스페이스 정보 읽기\u{1e}" +
 "{station}의 플러그인을 읽는 중…\u{1e}" +
@@ -24280,6 +25249,29 @@ let ko_packed : String =
 "워크스페이스 소유자와 관리자만 플러그인을 변경할 수 있습니다.\u{1e}" +
 "버전 {version}, {tier}\u{1e}" +
 ", \u{1e}" +
+"삭제\u{1e}" +
+"키 삭제\u{1e}" +
+"먼저 위에서 이 플러그인을 켜세요\u{1e}" +
+"{hosts}에만 전송\u{1e}" +
+"음성 입력\u{1e}" +
+"키는 4바이트 이상이어야 하며 줄바꿈을 넣을 수 없습니다\u{1e}" +
+"키 붙여넣기\u{1e}" +
+"이 기기의 키\u{1e}" +
+"이 기기의 보안 저장소(키체인, Keystore, DPAPI, libsecret)에만 보관됩니다. 플러그인이 선언한 HTTPS/WSS 주소로 보내는 요청에 앱이 직접 붙이며, 플러그인도 클라우드도 볼 수 없습니다.\u{1e}" +
+"Station에서 실행하면 그 Station의 워크스페이스 키를 사용하므로 여기서 입력할 필요가 없습니다.\u{1e}" +
+"설정 안 됨\u{1e}" +
+"허용할 로컬 서비스\u{1e}" +
+"포트는 1~65535 사이 숫자를 쉼표로 구분해 최대 8개까지 입력합니다\u{1e}" +
+"저장\u{1e}" +
+"키 저장\u{1e}" +
+"저장됨\u{1e}" +
+"키 상태 읽기\u{1e}" +
+"음성 입력\u{1e}" +
+"음성 입력에 사용\u{1e}" +
+"실행 위치\u{1e}" +
+"이 기기\u{1e}" +
+"Station\u{1e}" +
+"브라우저에서는 Station에서만 실행됩니다.\u{1e}" +
 "꺼짐\u{1e}" +
 "실행할 수 없음\u{1e}" +
 "재승인 필요\u{1e}" +
@@ -24496,6 +25488,8 @@ let ko_packed : String =
 "확인 필요\u{1e}" +
 "정상\u{1e}" +
 "서버에서 직접 수동으로 로그인할 수도 있습니다\u{1e}" +
+"수동 비활성화 ({n})\u{1e}" +
+"수동 비활성화\u{1e}" +
 "동시 실행 한도\u{1e}" +
 "양의 정수 입력(비워 두거나 0 입력 시 무제한)\u{1e}" +
 "양의 정수를 입력하거나, 무제한으로 설정하려면 비워 두거나 0을 입력하세요\u{1e}" +
@@ -24573,12 +25567,14 @@ let ko_packed : String =
 "{station}(으)로 이동\u{1e}" +
 "이 station\u{1e}" +
 "이 station의 대화가 이 공유 계정을 사용하도록 허용\u{1e}" +
+"호스트 station에서 비활성화되었습니다. {station}에서 다시 활성화하세요.\u{1e}" +
 "안전 모드 미참여 · 보호된 station에 공유할 수 없음\u{1e}" +
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
 "이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
 "Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다\u{1e}" +
 "Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다\u{1e}" +
+"{pool}에서 비활성화되었습니다. 풀 복구 후 이 station의 활성화 스위치를 확인하세요.\u{1e}" +
 "이 station에서 이 계정 활성화\u{1e}" +
 "Monoid 따르기\u{1e}" +
 "Monoid 따르기 ({cap})\u{1e}" +
@@ -24720,14 +25716,72 @@ let ko_packed : String =
 "프로젝트 및 태그\u{1e}" +
 "활성 세션\u{1e}" +
 "Agent 작업 중\u{1e}" +
+"모든 머신\u{1e}" +
+"정리\u{1e}" +
+"탭 닫기\u{1e}" +
+"⌘T를 누르거나 오른쪽에서 원격 세션을 여세요\u{1e}" +
+"탭\u{1e}" +
+"원격 탭으로 이동\u{1e}" +
+"새 창에서 열기\u{1e}" +
+"오늘\u{1e}" +
+"창\u{1e}" +
 "원격 (데스크톱, 브라우저, 터미널)\u{1e}" +
 "터미널 링크 복사\u{1e}" +
 "URL 복사\u{1e}" +
 "왼쪽에서 데스크톱, 브라우저 또는 터미널을 열거나 활성 세션을 선택하세요\u{1e}" +
 "전체 창으로 확대\u{1e}" +
+"원격 · {count}\u{1e}" +
+"이 폴더에 추가\u{1e}" +
+"{station} 데스크톱\u{1e}" +
+"{station} 터미널\u{1e}" +
+"적용\u{1e}" +
+"만들기\u{1e}" +
+"연결 끊기\u{1e}" +
+"폴더 해체\u{1e}" +
+"‘{name}’ 해체됨\u{1e}" +
+"이름 및 메모 변경\u{1e}" +
+"폴더 편집\u{1e}" +
+"탭을 끌어오거나 + 를 누르세요\u{1e}" +
+"저장하지 못해 되돌렸습니다\u{1e}" +
+"폴더 작업\u{1e}" +
+"폴더에서 빼기\u{1e}" +
+"폴더로 이동\u{1e}" +
+"이름\u{1e}" +
+"예: 릴리스 당번\u{1e}" +
+"폴더\u{1e}" +
+"새 폴더\u{1e}" +
+"메모(선택)\u{1e}" +
+"이 폴더에 대한 한 줄 설명\u{1e}" +
+"한 번에 정리\u{1e}" +
+"정리할 탭이 없습니다\u{1e}" +
+"{items}개 정리됨\u{1e}" +
+"내 폴더\u{1e}" +
+"{title} 제외\u{1e}" +
+"새로\u{1e}" +
+"폴더 {folders}개 생성, {items}개 정리\u{1e}" +
+"팀 ‘{name}’ 에 넣기\u{1e}" +
+"개인\u{1e}" +
+"팀\u{1e}" +
+"로그인 중인 세션은 폴더에 넣을 수 없습니다\u{1e}" +
+"팀 폴더\u{1e}" +
+"내 폴더로 전환\u{1e}" +
+"팀 폴더로 전환\u{1e}" +
+"실행 취소\u{1e}" +
 "기본 글자 크기로 재설정\u{1e}" +
 "글자 크기\u{1e}" +
+"전체\u{1e}" +
+"나와 관련\u{1e}" +
+"일치하는 항목 없음\u{1e}" +
+"머신 또는 세션 필터\u{1e}" +
 "링크 복사됨\u{1e}" +
+"창 닫기\u{1e}" +
+"{count}개 진행 중\u{1e}" +
+"열려 있음\u{1e}" +
+"원격 화면\u{1e}" +
+"로그인 대기 중\u{1e}" +
+"로그인 중\u{1e}" +
+"별도 창\u{1e}" +
+"온라인 머신 ({count})\u{1e}" +
 "새 브라우저\u{1e}" +
 "새 브라우저 탭\u{1e}" +
 "새로 만들기\u{1e}" +
@@ -24741,7 +25795,14 @@ let ko_packed : String =
 "파일에서 이 폴더 열기\u{1e}" +
 "원격 브라우저에서 열기\u{1e}" +
 "터미널\u{1e}" +
+"열려 있음\u{1e}" +
+"열려 있음 ({count})\u{1e}" +
 "대화로 URL 보내기\u{1e}" +
+"모두 보기\u{1e}" +
+"접기\u{1e}" +
+"원격 {count}개 열려 있음\u{1e}" +
+"원격 · {name}\u{1e}" +
+"원격 로그인 대기 중 · {name}\u{1e}" +
 "원격 세션 전환\u{1e}" +
 "Agent 화면 보기 / 제어하기\u{1e}" +
 "원격\u{1e}" +
@@ -24749,6 +25810,13 @@ let ko_packed : String =
 "트랙패드\u{1e}" +
 "URL 복사됨\u{1e}" +
 "대화 입력창에 추가됨\u{1e}" +
+"상태 동기화 중\u{1e}" +
+"접근 권한 없음\u{1e}" +
+"브라우저가 설치되지 않았거나 꺼져 있음\u{1e}" +
+"보기 전용, 제어 권한 없음\u{1e}" +
+"이 기기에 데스크톱이 없음\u{1e}" +
+"원격 터미널이 켜져 있지 않음\u{1e}" +
+"이 기기는 업데이트가 필요함\u{1e}" +
 "'{name}' 복사됨\u{1e}" +
 "주소 복사\u{1e}" +
 "이름 복사\u{1e}" +
@@ -25040,6 +26108,24 @@ let ko_packed : String =
 "명령을 복사했습니다\u{1e}" +
 "명령 복사\u{1e}" +
 "station이 실행 중인 컴퓨터의 터미널에서 실행하세요:\u{1e}" +
+"보안 모드 업그레이드\u{1e}" +
+"자동 업데이트 켜짐\u{1e}" +
+"모든 station이 준비되었습니다. 업그레이드해도 멤버, 신뢰하는 기기, station, 보관함은 그대로 유지되며 다시 승인할 필요가 없습니다.\u{1e}" +
+"기존 설정은 그대로 유지\u{1e}" +
+"여러 사람이나 기기가 동시에 멤버, 기기, station을 바꿔도 같은 순서로 반영되어 모든 station의 상태가 항상 일치합니다.\u{1e}" +
+"더 이상 갈라지지 않음\u{1e}" +
+"멤버 역할 변경과 제거가 클라우드와 보안 모드에서 항상 일치하며, 오프라인 station은 다시 연결되면 자동으로 따라잡습니다.\u{1e}" +
+"일관된 역할과 오프라인 station 자동 동기화\u{1e}" +
+"이 워크스페이스를 순서가 통일된 새 보안 모드로 업그레이드합니다. 앞으로 기록이 갈라지지 않고 멤버 역할도 클라우드와 일치합니다. 이 기기에서 한 번 인증하면 각 station에 자동으로 동기화되며, 기존 멤버, 기기, 보관함에는 영향이 없습니다.\u{1e}" +
+"보안 모드를 업그레이드했습니다\u{1e}" +
+"이 워크스페이스의 보안 모드 기록을 클라우드가 순서를 정하는 새 형식으로 업그레이드합니다(클라우드는 변경 순서만 정하고, 서명은 계속 신뢰하는 기기가 로컬에서 하며 각 station이 독립적으로 검증합니다).\u{1e}" +
+"보안 모드 업그레이드\u{1e}" +
+"업데이트할 station {n}대 남음\u{1e}" +
+"아래 station {n}대를 업데이트하면 업그레이드를 시작할 수 있습니다\u{1e}" +
+"오프라인\u{1e}" +
+"오프라인 · 다시 연결되면 업데이트하거나 해당 페이지에서 제거하세요\u{1e}" +
+"동기화 대기 중\u{1e}" +
+"더 이상 갈라지지 않고 멤버 역할이 일치합니다\u{1e}" +
 "이 기기 다시 확인\u{1e}" +
 "'{name}'의 station이 다른 보안 기록을 보고했습니다. 이 기기는 아직 이를 확인하지 않았으며 지금은 해당 station에 접근할 수 없습니다. 관리자가 이 워크스페이스의 보안 모드를 재설정한 것이 확실하다면 '이 기기 다시 확인'을 누르고, 내가 아는 신뢰할 수 있는 기기의 화면에 표시된 6자리 보안 코드만 입력하세요.\u{1e}" +
 "이 워크스페이스의 station이 다른 보안 기록을 보고했습니다. 이 기기는 아직 이를 확인하지 않았습니다. 관리자가 이 워크스페이스의 보안 모드를 재설정한 것이 확실하다면 '이 기기 다시 확인'을 누르고, 내가 아는 신뢰할 수 있는 기기의 화면에 표시된 6자리 보안 코드만 입력하세요.\u{1e}" +
@@ -25102,6 +26188,27 @@ let ko_packed : String =
 "Profile은 agent가 모델을 실행할 때 사용하는 계정으로, 구독이거나 모델 서비스의 키입니다. 각 Profile은 해당 station에서 실행되며 사용할 수 있는 런타임은 {name}에서 자동으로 설정합니다.\u{1e}" +
 "오프라인 상태입니다. 온라인이 되면 추가하세요\u{1e}" +
 "연결 {n}개에서 사용 중\u{1e}" +
+"키 복사\u{1e}" +
+"생성\u{1e}" +
+"프로비저닝 키를 생성했습니다\u{1e}" +
+"생성 시각\u{1e}" +
+"생성자\u{1e}" +
+"활성 프로비저닝 키가 아직 없습니다. 키를 생성하면 콘솔에서 이 워크스페이스에 station을 자동 등록할 수 있습니다.\u{1e}" +
+"만료 시각\u{1e}" +
+"최근 사용\u{1e}" +
+"안전 모드가 켜져 있습니다. 등록 시 잠금 식별자 {lock}를 함께 전달하세요.\u{1e}" +
+"이름\u{1e}" +
+"예: 프로덕션 클러스터\u{1e}" +
+"사용 기록 없음\u{1e}" +
+"새 키 이름\u{1e}" +
+"없음\u{1e}" +
+"지금 이 키를 복사하세요. 창을 닫으면 다시 표시되지 않습니다.\u{1e}" +
+"접두사\u{1e}" +
+"철회\u{1e}" +
+"철회 즉시 이 키로는 새 station을 등록할 수 없습니다. 이미 등록된 station은 유지됩니다.\u{1e}" +
+"프로비저닝 키를 철회했습니다\u{1e}" +
+"키\u{1e}" +
+"프로비저닝 키\u{1e}" +
 "설정 검색\u{1e}" +
 "{name} (각 Station 페이지에서 설정)\u{1e}" +
 "새 서버리스 Station\u{1e}" +
@@ -25398,15 +26505,84 @@ let ko_packed : String =
 "네트워크 설정 변경\u{1e}" +
 "오프라인\u{1e}" +
 "온라인\u{1e}" +
-"현재 워크스페이스에 있는 각 station의 상태, 소속 워크스페이스 및 각 워크스페이스 소유자를 확인합니다.\u{1e}" +
+"새 대화 중지\u{1e}" +
+"대화 {n}\u{1e}" +
+"작업 {n}\u{1e}" +
+"작업 전용 머신\u{1e}" +
+"모두 업데이트\u{1e}" +
+"모두 온라인\u{1e}" +
+"모두 정상\u{1e}" +
+"안전 모드에서 보류\u{1e}" +
+"호환되지 않는 버전\u{1e}" +
+"{what} 남음 {left} ({percent}%)\u{1e}" +
+"새 대화 중지됨\u{1e}" +
+"{title}: {reason}. {by} 요청, {time}\u{1e}" +
+"대여 승인 대기\u{1e}" +
+"{n}개의 사용 요청이 승인 대기 중\u{1e}" +
+"{n}대 차단됨\u{1e}" +
+"{n}대 연결 이상\u{1e}" +
+"승인 대기 {n}건\u{1e}" +
+"{n}대 용량 부족\u{1e}" +
+"{n}대 업데이트 대기\u{1e}" +
+"조치 필요\u{1e}" +
+"{n}대 업데이트 실패\u{1e}" +
+"오프라인 / 미확인({n}대): {names}\u{1e}" +
+"유휴\u{1e}" +
+"{left} 남음\u{1e}" +
+"머신\u{1e}" +
+"{n}대 온라인\u{1e}" +
+"작업 및 리소스\u{1e}" +
+"리소스 미보고\u{1e}" +
+"대화 / 작업\u{1e}" +
+"{n}대\u{1e}" +
+"{n}대 모두 현재 workspace에만 속해 있습니다\u{1e}" +
+"나머지 {n}대는 현재 workspace에만 속해 있습니다\u{1e}" +
+"다른 workspace와 공유\u{1e}" +
+"{n}대 유휴\u{1e}" +
+"새 대화 자동 배정\u{1e}" +
+"온라인 전체 Station {of}대 중 {on}대 켜짐\u{1e}" +
+"외부 기기\u{1e}" +
+"{n}대\u{1e}" +
+"전체 Station 플랫폼\u{1e}" +
+"{os} {n}대\u{1e}" +
+"기타\u{1e}" +
+"{n}대 미보고\u{1e}" +
+"작업기 공유\u{1e}" +
+"{n}대 매번 승인\u{1e}" +
+"{n}건 사용 중\u{1e}" +
+"{n}대 승인 불필요\u{1e}" +
+"플릿과 배정\u{1e}" +
+"기본 workspace\u{1e}" +
+"{n}개 대기\u{1e}" +
+"{n} 대기\u{1e}" +
+"{n}개 실행 중\u{1e}" +
+"서비스 {n}개\u{1e}" +
+"정기 감시 {n}개\u{1e}" +
+"전체 Station 온라인\u{1e}" +
+"백그라운드 작업\u{1e}" +
+"온라인 머신\u{1e}" +
+"실행 중인 대화\u{1e}" +
+"{n}대 {state}\u{1e}" +
+"처리할 항목, 머신 부하와 용량, workspace 간 공유를 확인합니다.\u{1e}" +
+", \u{1e}" +
 "다중 워크스페이스 소속 정보는 워크스페이스 관리자만 볼 수 있습니다\u{1e}" +
 "오프라인\u{1e}" +
-"온라인\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"디스크\u{1e}" +
+"메모리\u{1e}" +
+"현재 유휴\u{1e}" +
+"{n}대 실행\u{1e}" +
+"다시 연결 중\u{1e}" +
+"상태 알 수 없음\u{1e}" +
+"업데이트 중\u{1e}" +
 "{online}/{total} 온라인\u{1e}" +
 "{online}/{total} 온라인 · {shared}대 다중 워크스페이스\u{1e}" +
 "개요\u{1e}" +
-"{n}개 워크스페이스\u{1e}" +
+"30일\u{1e}" +
+"7일\u{1e}" +
+"기간\u{1e}" +
+"클러스터 부하와 리소스\u{1e}" +
+"사용량\u{1e}" +
 "CPU 사용률\u{1e}" +
 "{percent}% 사용 중\u{1e}" +
 "CPU 사용\u{1e}" +
@@ -25931,6 +27107,7 @@ let zh_packed : String =
 "显示最近照片\u{1e}" +
 "选择更多照片\u{1e}" +
 "添加到消息\u{1e}" +
+"页面无响应，请关闭并重新打开应用\u{1e}" +
 "删除\u{1e}" +
 "在此发送消息，此对话中的 agent 会在这里回复\u{1e}" +
 "跳到最新\u{1e}" +
@@ -26752,6 +27929,11 @@ let zh_packed : String =
 "网页服务\u{1e}" +
 "定时监控\u{1e}" +
 "授权或锁定状态已变化，请重试\u{1e}" +
+"已在飞书中拒绝授权\u{1e}" +
+"二维码已过期\u{1e}" +
+"无法创建机器人\u{1e}" +
+"机器人已创建，正在添加连接\u{1e}" +
+"使用飞书扫描二维码，按提示创建机器人\u{1e}" +
 "这不是我的\u{1e}" +
 "撤销\u{1e}" +
 "恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词\u{1e}" +
@@ -26774,6 +27956,7 @@ let zh_packed : String =
 "桌面\u{1e}" +
 "iOS 模拟器\u{1e}" +
 "只看\u{1e}" +
+"离线\u{1e}" +
 "此终端已结束\u{1e}" +
 "此 station 需要更新才能打开终端\u{1e}" +
 "远程终端\u{1e}" +
@@ -26885,6 +28068,8 @@ let zh_packed : String =
 "归档\u{1e}" +
 "全部处理完毕\u{1e}" +
 "新的待处理会出现在这里\u{1e}" +
+"清除已读\u{1e}" +
+"清除已读（{n}）\u{1e}" +
 "忽略\u{1e}" +
 "忽略故障\u{1e}" +
 "忽略此卡\u{1e}" +
@@ -26892,10 +28077,15 @@ let zh_packed : String =
 "忽略：从待处理中移除（选项在对话中仍可使用）\u{1e}" +
 "暂无待处理\u{1e}" +
 "没有待你处理的\u{1e}" +
-"没有未读的消息\u{1e}" +
 "暂无最近通知\u{1e}" +
+"暂无未读\u{1e}" +
 "待处理\u{1e}" +
-"筛选空间\u{1e}" +
+"筛选\u{1e}" +
+"仅需处理\u{1e}" +
+"全部\u{1e}" +
+"最近通知记录\u{1e}" +
+"仅未读\u{1e}" +
+"收件箱\u{1e}" +
 "{n} 个待处理，点击查看\u{1e}" +
 "{line}，{left}\u{1e}" +
 "不到 1 分钟\u{1e}" +
@@ -26910,6 +28100,8 @@ let zh_packed : String =
 "标为已读\u{1e}" +
 "全部已读\u{1e}" +
 "全部标为已读（{n}）\u{1e}" +
+"已读\u{1e}" +
+"移出收件箱\u{1e}" +
 "免打扰\u{1e}" +
 "暂停 1 小时\u{1e}" +
 "暂停 3 小时\u{1e}" +
@@ -26920,8 +28112,6 @@ let zh_packed : String =
 "暂停至 {time}\u{1e}" +
 "待处理第 {i} 条，共 {n} 条\u{1e}" +
 "完成\u{1e}" +
-"需要处理\u{1e}" +
-"已完成\u{1e}" +
 "通知设置\u{1e}" +
 "跳过\u{1e}" +
 "稍后提醒\u{1e}" +
@@ -26932,10 +28122,6 @@ let zh_packed : String =
 "全部空间\u{1e}" +
 "当前空间\u{1e}" +
 "{name}（已静音）\u{1e}" +
-"待处理\u{1e}" +
-"全部\u{1e}" +
-"已完成\u{1e}" +
-"记录\u{1e}" +
 "提前恢复\u{1e}" +
 "新对话\u{1e}" +
 "待你处理\u{1e}" +
@@ -26999,12 +28185,14 @@ let zh_packed : String =
 "还原对话后才能发送\u{1e}" +
 "忽略\u{1e}" +
 "跳转到待决策的消息\u{1e}" +
+"本机网络不可用，发出的消息会在联网后送达\u{1e}" +
 "Station 离线，发出的消息会在它恢复连接后送达\u{1e}" +
 "无法复制：{error}\u{1e}" +
 "复制链接\u{1e}" +
 "复制消息\u{1e}" +
 "复制消息链接\u{1e}" +
 "无法删除：{error}\u{1e}" +
+"永久删除\u{1e}" +
 "忽略待处理\u{1e}" +
 "有 {n} 个附件还没传到 Station，未带回草稿，请重新添加\u{1e}" +
 "在此发送消息，此对话中的 agent 会在这里回复\u{1e}" +
@@ -27128,6 +28316,18 @@ let zh_packed : String =
 "重试上传\u{1e}" +
 "重试上传\u{1e}" +
 "发送\u{1e}" +
+"放弃语音输入\u{1e}" +
+"没有麦克风权限，请在系统设置或「设置 › 插件」中开启\u{1e}" +
+"完成\u{1e}" +
+"语音输入中断了\u{1e}" +
+"正在转写…\u{1e}" +
+"语音输入：按住说话\u{1e}" +
+"这台设备没有系统听写，请选一个插件\u{1e}" +
+"请先在插件设置里填写 API 密钥\u{1e}" +
+"松手取消\u{1e}" +
+"前往插件设置\u{1e}" +
+"这里用不了语音输入\u{1e}" +
+"请先在「设置 › 插件」里开启语音输入\u{1e}" +
 "回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
@@ -27140,6 +28340,7 @@ let zh_packed : String =
 "回复 {n} 项\u{1e}" +
 "写下你的回复\u{1e}" +
 "已归档，还原对话后可回复\u{1e}" +
+"本机网络不可用，联网后可回复\u{1e}" +
 "Station 离线，恢复连接后可回复\u{1e}" +
 "Station 更新中，恢复后可回复\u{1e}" +
 "失败\u{1e}" +
@@ -27349,6 +28550,10 @@ let zh_packed : String =
 "收起改动\u{1e}" +
 "展开全部改动\u{1e}" +
 "更多操作\u{1e}" +
+"在 thread 中 @ 它即开启一个新会话，该 thread 的后续消息都进入此会话\u{1e}" +
+"每个 thread 一个会话\u{1e}" +
+"它看到的所有 thread 都进入同一个会话，适合长期值守的助手\u{1e}" +
+"所有 thread 共用一个会话\u{1e}" +
 "账号\u{1e}" +
 "全部模型\u{1e}" +
 "自动\u{1e}" +
@@ -27583,7 +28788,7 @@ let zh_packed : String =
 "此文件类型不支持预览\u{1e}" +
 "放大（+）\u{1e}" +
 "缩小（-）\u{1e}" +
-"账号被拒\u{1e}" +
+"被服务商停用\u{1e}" +
 "已登录\u{1e}" +
 "已登录\u{1e}" +
 "清除项目筛选\u{1e}" +
@@ -28398,7 +29603,7 @@ let zh_packed : String =
 "暂停（空格）\u{1e}" +
 "播放（空格）\u{1e}" +
 "横竖互换\u{1e}" +
-"结束当前进程，新会话自动读回需要的内容接着做\u{1e}" +
+"保留任务与等待，切到新上下文并自动读回接着做\u{1e}" +
 "结束当前进程，下一条消息开始新的会话\u{1e}" +
 "保留摘要，释放上下文空间\u{1e}" +
 "正在压缩上下文，完成后会在对话中提示\u{1e}" +
@@ -28513,7 +29718,7 @@ let zh_packed : String =
 "当前没有支持备份配置的在线 Station\u{1e}" +
 "当前版本 0.1.{build}\u{1e}" +
 "暂无更新记录\u{1e}" +
-"当前进程将结束，保留对话与历史，下一条消息将开新会话并自动读回需要的内容接着做。\u{1e}" +
+"保留对话、历史与在跑的任务、等待；切到新的上下文，自动读回需要的内容接着做。正在做的事会在新上下文里接着做，不会停下。\u{1e}" +
 "换新此 agent 的上下文？\u{1e}" +
 "归档\u{1e}" +
 "归档对话\u{1e}" +
@@ -28755,10 +29960,16 @@ let zh_packed : String =
 "指定接收会话的站点\u{1e}" +
 "应用令牌\u{1e}" +
 "授权方式\u{1e}" +
+"白名单内的 {n} 台 station 都不在线，新对话要等它们上线后才会开始\u{1e}" +
+"白名单内有 {n} 台 station，其中 {online} 台在线，新对话按实时负载分配给在线的 station\u{1e}" +
 "机器人令牌\u{1e}" +
+"手动创建的应用需要同时更换；通过 OAuth 安装的应用可留空。\u{1e}" +
+"Hub 没有返回机器人信息，请检查 token 后重新校验\u{1e}" +
 "检查安装状态\u{1e}" +
 "检查扫码结果\u{1e}" +
+"给机器人起个名字，Hub 会在所选工作区创建 Slack 应用。\u{1e}" +
 "创建 Slack 应用\u{1e}" +
+"已更换凭据，正在重新连接\u{1e}" +
 "Hub 会断开连接并删除它的配置。\u{1e}" +
 "删除这个连接？\u{1e}" +
 "编辑连接\u{1e}" +
@@ -28766,8 +29977,16 @@ let zh_packed : String =
 "完成迁移\u{1e}" +
 "Hub 接管后，完成 Station 上的迁移收尾。\u{1e}" +
 "由 Monoid Hub 托管\u{1e}" +
+"托管位置\u{1e}" +
+"由 Monoid Hub 维持连接，不依赖单台 Station 在线\u{1e}" +
+"由这台 Station 维持连接，离线时无法接收消息\u{1e}" +
+"把应用安装到工作区，再填入 Socket Mode 的 App-Level Token。\u{1e}" +
 "安装 Slack 应用\u{1e}" +
+"安装并连接\u{1e}" +
+"app 已创建。将其安装到工作区：在 Slack 中点击「允许」，bot token 会自动发送给 Monoid Hub。\u{1e}" +
 "手动输入凭据\u{1e}" +
+"用预设清单在 Slack 创建应用，安装后填入两个 token，校验通过即可添加。\u{1e}" +
+"手动创建 Slack 应用\u{1e}" +
 "部分在线 Station 不支持这个模型，新对话可能失败。可在「新对话开在」中调整范围。\u{1e}" +
 "没有可用的模型。请检查接收新对话的 Station 范围及绑定账号。\u{1e}" +
 "迁入 Monoid Hub\u{1e}" +
@@ -28775,9 +29994,16 @@ let zh_packed : String =
 "迁回 Station\u{1e}" +
 "选择一台在线 Station。Hub 断开后，由所选 Station 接管。\u{1e}" +
 "机器人名称\u{1e}" +
+"选填，留空时使用应用自己的名称\u{1e}" +
+"新建应用\u{1e}" +
 "打开应用设置\u{1e}" +
 "此连接正在迁移。请联系工作区管理员完成或取消迁移。\u{1e}" +
+"编辑名称\u{1e}" +
+"已更新名称\u{1e}" +
+"选择新对话开在哪些 Station、用哪个运行时和模型，以及会话方式。\u{1e}" +
 "代理运行时\u{1e}" +
+"部分 Station 没有这个运行时，新对话只会开在有它的 Station 上。\u{1e}" +
+"范围内暂无在线 Station，先列出全部运行时；Station 上线后才能开始新对话。\u{1e}" +
 "保存应用清单\u{1e}" +
 "扫码创建应用\u{1e}" +
 "显示二维码\u{1e}" +
@@ -28789,8 +30015,10 @@ let zh_packed : String =
 "第 3 步：填入应用令牌\u{1e}" +
 "在应用设置的 Basic Information → App-Level Tokens 生成一个带 connections:write 权限的令牌（xapp- 开头）。\u{1e}" +
 "Slack 工作区\u{1e}" +
+"Monoid Hub 用配置 token 在 Slack 创建 app：名称、头像、权限都在这里填写，无需在 Slack 后台逐项配置。它只由本工作区的管理员在 Monoid Hub 中使用。\u{1e}" +
 "连接校验通过\u{1e}" +
 "校验连接\u{1e}" +
+"扫码让飞书自动创建机器人，或填写已有自建应用。\u{1e}" +
 "处理中\u{1e}" +
 "无法上传图标：{error}\u{1e}" +
 "连接标识\u{1e}" +
@@ -28806,6 +30034,8 @@ let zh_packed : String =
 "打开 Socket Mode\u{1e}" +
 "在 Slack 中自行创建 app 并粘贴 token\u{1e}" +
 "不使用配置 token，手动创建 app\u{1e}" +
+"频道中它可见的每条消息都会进入会话。\u{1e}" +
+"被 @ 的 thread 中，后续回复无需再 @。\u{1e}" +
 "仅在被 @ 时唤醒\u{1e}" +
 "会话方式\u{1e}" +
 "已更改会话方式\u{1e}" +
@@ -29290,11 +30520,34 @@ let zh_packed : String =
 "PIN 码\u{1e}" +
 "外部密钥提供者\u{1e}" +
 "Bitwarden 插件\u{1e}" +
+"阿里百炼\u{1e}" +
+"本机直连 Fun-ASR，边说边转成文字\u{1e}" +
+"Google Gemini\u{1e}" +
+"本机直连 Gemini Live，边说边转成文字\u{1e}" +
+"xAI Grok\u{1e}" +
+"本机直连 Grok，边说边转成文字\u{1e}" +
+"在输入框按住麦克风说话：文字会实时落进草稿供你核对，不会自动发送。\u{1e}" +
+"模型\u{1e}" +
+"Fun-ASR 实时\u{1e}" +
+"Paraformer v2\u{1e}" +
+"在本机的 Wasm 沙箱中运行，音频直连 {hosts}。密钥只存在这台设备的系统安全存储里，由应用在加密连接时代为加上，不经过我们的服务器。\u{1e}" +
+"服务区域\u{1e}" +
+"中国内地\u{1e}" +
+"国际站\u{1e}" +
 "按需开启内置插件，扩展工作区能力。\u{1e}" +
 "按需开启内置插件，管理工作区安装的插件。\u{1e}" +
 "内置插件\u{1e}" +
+"语音转文字\u{1e}" +
 "工作区插件\u{1e}" +
 "内置插件\u{1e}" +
+"启用系统听写\u{1e}" +
+"在输入框按住麦克风说话：文字会落进草稿供你核对，不会自动发送。\u{1e}" +
+"系统听写\u{1e}" +
+"由设备自带的语音识别完成，能在本机识别时优先在本机，音频不经过我们的服务器。开启后，输入框的语音输入改用系统听写，此前选用的工作区语音插件不再使用。\u{1e}" +
+"未启用\u{1e}" +
+"已开启\u{1e}" +
+"按住输入框里的麦克风说话，由设备自带的语音识别转成文字\u{1e}" +
+"这台设备没有自带的语音识别：请改用工作区的语音转文字插件。\u{1e}" +
 "未连接\u{1e}" +
 "已锁定\u{1e}" +
 "未启用\u{1e}" +
@@ -29304,6 +30557,10 @@ let zh_packed : String =
 "这个视图需要更新版本的应用才能显示，请更新应用。\u{1e}" +
 "这个视图是为旧版应用做的，无法显示，请让作者更新插件。\u{1e}" +
 "暂时读不到这个插件的状态，视图已停止，恢复后会重新载入。\u{1e}" +
+"文件超过 1 MiB 上限，无法内嵌显示。\u{1e}" +
+"无效的 .mbui 文件。\u{1e}" +
+"station「{station}」未唯一配置驱动器根目录「{root}」，请在 station 设置中配置对应目录。\u{1e}" +
+"未在当前工作区找到 station「{station}」，请确认该 station 已加入当前工作区并在线。\u{1e}" +
 "插件视图出错：{error}。再点一次会重新运行。\u{1e}" +
 "正在载入插件视图…\u{1e}" +
 "插件模块没有通过本机校验，没有运行：{why}\u{1e}" +
@@ -29362,6 +30619,8 @@ let zh_packed : String =
 "「{label}」，只发往 {hosts}，插件看不到明文\u{1e}" +
 "读取密钥明文\u{1e}" +
 "向智能体提供工具\u{1e}" +
+"嵌入 Station 静态文件\u{1e}" +
+"嵌入 Station Web 服务\u{1e}" +
 "显示界面\u{1e}" +
 "读取工作区信息\u{1e}" +
 "正在读取 {station} 上的插件…\u{1e}" +
@@ -29370,6 +30629,29 @@ let zh_packed : String =
 "只有工作区的所有者和管理员可以更改插件。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
 "、\u{1e}" +
+"清除\u{1e}" +
+"清除密钥\u{1e}" +
+"请先在上方启用此插件\u{1e}" +
+"只发往 {hosts}\u{1e}" +
+"语音输入\u{1e}" +
+"密钥至少 4 个字节，且不能有换行\u{1e}" +
+"粘贴密钥\u{1e}" +
+"本机密钥\u{1e}" +
+"只存在这台设备的系统安全存储里（钥匙串、Keystore、DPAPI 或 libsecret）。请求时由应用直接加到插件声明的 HTTPS/WSS 地址上，插件本身和云端都看不到。\u{1e}" +
+"经 Station 运行时使用该 Station 上工作区的密钥库，无需在此填写本机密钥。\u{1e}" +
+"未设置\u{1e}" +
+"允许访问的本机服务\u{1e}" +
+"端口是 1 到 65535 的数字，用逗号分隔，最多 8 个\u{1e}" +
+"保存\u{1e}" +
+"保存密钥\u{1e}" +
+"已保存\u{1e}" +
+"读取密钥状态\u{1e}" +
+"语音输入\u{1e}" +
+"设为语音输入\u{1e}" +
+"运行位置\u{1e}" +
+"本机运行\u{1e}" +
+"经 Station 运行\u{1e}" +
+"浏览器里只能经 Station 运行。\u{1e}" +
 "已停用\u{1e}" +
 "无法运行\u{1e}" +
 "待重新批准\u{1e}" +
@@ -29586,6 +30868,8 @@ let zh_packed : String =
 "需关注\u{1e}" +
 "正常\u{1e}" +
 "也可以在服务器上手动登录\u{1e}" +
+"手动停用，{n} 个账号\u{1e}" +
+"手动停用\u{1e}" +
 "并发上限\u{1e}" +
 "输入正整数（留空或填 0 表示不限）\u{1e}" +
 "请输入正整数，或留空 / 填 0 表示不限\u{1e}" +
@@ -29663,12 +30947,14 @@ let zh_packed : String =
 "去 {station}\u{1e}" +
 "此 station\u{1e}" +
 "允许此 station 上的对话使用此共享账号\u{1e}" +
+"此账号已在源 station 停用，请在 {station} 重新启用\u{1e}" +
 "未加入安全模式，暂无法分享给受保护 station\u{1e}" +
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
 "请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "Monoid 下发的账号不支持 Claude Code Artifacts\u{1e}" +
 "Monoid 上限为 {cap}。此设置仅对本机生效\u{1e}" +
+"此账号已被 {pool} 停用。号池恢复后，请检查本机启用开关。\u{1e}" +
 "在此 station 启用此账号\u{1e}" +
 "跟随 Monoid\u{1e}" +
 "跟随 Monoid（{cap}）\u{1e}" +
@@ -29810,14 +31096,72 @@ let zh_packed : String =
 "项目与标签\u{1e}" +
 "活跃会话\u{1e}" +
 "Agent 正在操作\u{1e}" +
+"所有机器\u{1e}" +
+"清理\u{1e}" +
+"关闭标签\u{1e}" +
+"按 ⌘T 或在右侧打开远程会话\u{1e}" +
+"标签\u{1e}" +
+"收入远程标签栏\u{1e}" +
+"在新窗口打开\u{1e}" +
+"今日打开\u{1e}" +
+"独立窗口\u{1e}" +
 "远程（桌面、浏览器、终端）\u{1e}" +
 "复制终端链接\u{1e}" +
 "复制网址\u{1e}" +
 "从左侧打开桌面、浏览器或终端，或点选活跃会话\u{1e}" +
 "全窗口展开\u{1e}" +
+"远程 · {count}\u{1e}" +
+"添加到此文件夹\u{1e}" +
+"{station} 的桌面\u{1e}" +
+"{station} 的终端\u{1e}" +
+"应用\u{1e}" +
+"新建\u{1e}" +
+"断开\u{1e}" +
+"解散文件夹\u{1e}" +
+"已解散「{name}」\u{1e}" +
+"重命名与说明\u{1e}" +
+"编辑文件夹\u{1e}" +
+"拖入标签，或点 + 添加\u{1e}" +
+"没能保存，已还原\u{1e}" +
+"文件夹操作\u{1e}" +
+"移出文件夹\u{1e}" +
+"移至文件夹\u{1e}" +
+"名称\u{1e}" +
+"例如：发布值守\u{1e}" +
+"文件夹\u{1e}" +
+"新建文件夹\u{1e}" +
+"说明（可选）\u{1e}" +
+"一句话说明这个文件夹\u{1e}" +
+"一键整理\u{1e}" +
+"没有需要整理的标签\u{1e}" +
+"已整理 {items} 项\u{1e}" +
+"个人文件夹\u{1e}" +
+"不整理 {title}\u{1e}" +
+"新建\u{1e}" +
+"新建 {folders} 个文件夹，整理 {items} 项\u{1e}" +
+"放入团队「{name}」\u{1e}" +
+"个人\u{1e}" +
+"团队\u{1e}" +
+"登录中的会话不能加入文件夹\u{1e}" +
+"团队文件夹\u{1e}" +
+"转为个人文件夹\u{1e}" +
+"转为团队文件夹\u{1e}" +
+"撤销\u{1e}" +
 "恢复默认字号\u{1e}" +
 "字号\u{1e}" +
+"全部\u{1e}" +
+"与我有关\u{1e}" +
+"没有匹配的会话\u{1e}" +
+"筛选机器或会话\u{1e}" +
 "链接已复制\u{1e}" +
+"关闭窗口\u{1e}" +
+"{count} 个进行中\u{1e}" +
+"正在打开\u{1e}" +
+"远程屏幕\u{1e}" +
+"等待登录\u{1e}" +
+"登录中\u{1e}" +
+"独立窗口\u{1e}" +
+"在线机器 ({count})\u{1e}" +
 "新建浏览器\u{1e}" +
 "新建浏览器标签页\u{1e}" +
 "新建\u{1e}" +
@@ -29831,7 +31175,14 @@ let zh_packed : String =
 "在文件中打开此目录\u{1e}" +
 "在远程浏览器中打开\u{1e}" +
 "终端\u{1e}" +
+"已打开\u{1e}" +
+"已打开 ({count})\u{1e}" +
 "将网址发回对话\u{1e}" +
+"查看全部\u{1e}" +
+"收起\u{1e}" +
+"已打开 {count} 个远程\u{1e}" +
+"远程 · {name}\u{1e}" +
+"远程等待登录 · {name}\u{1e}" +
 "切换远程会话\u{1e}" +
 "查看 / 接管 Agent 画面\u{1e}" +
 "远程\u{1e}" +
@@ -29839,6 +31190,13 @@ let zh_packed : String =
 "触控板\u{1e}" +
 "网址已复制\u{1e}" +
 "已填入对话输入框\u{1e}" +
+"正在同步状态\u{1e}" +
+"无访问权限\u{1e}" +
+"未安装或未启用浏览器\u{1e}" +
+"仅可查看，无控制权限\u{1e}" +
+"无本机桌面\u{1e}" +
+"未开放远程终端\u{1e}" +
+"这台机器需要更新\u{1e}" +
 "已复制「{name}」\u{1e}" +
 "复制地址\u{1e}" +
 "复制名称\u{1e}" +
@@ -30130,6 +31488,24 @@ let zh_packed : String =
 "已复制命令\u{1e}" +
 "复制命令\u{1e}" +
 "在 station 所在的电脑上打开终端运行：\u{1e}" +
+"升级安全模式\u{1e}" +
+"已开启自动更新\u{1e}" +
+"所有 station 均已就绪，升级会保留现有成员、受信任设备、station 和密钥库，无需重新批准。\u{1e}" +
+"现有配置原样保留\u{1e}" +
+"多人或多台设备同时变更成员、设备或 station 时按同一顺序提交，各 station 状态始终一致。\u{1e}" +
+"不会再分叉\u{1e}" +
+"修改成员角色与移除成员时云端与安全模式严格对齐，离线 station 重新上线后自动同步。\u{1e}" +
+"成员角色不再错位，离线 station 自动追平\u{1e}" +
+"将此 workspace 升级为统一排序的新版安全模式，以后不会再分叉，成员角色也与云端保持一致。需要在此设备上验证一次，完成后自动同步到各 station，现有成员、设备与密钥库不受影响。\u{1e}" +
+"安全模式已升级\u{1e}" +
+"将安全模式记录升级为云端统一排序的新格式（云端仅排定顺序，仍由受信任设备本地签名、各 station 独立校验）。\u{1e}" +
+"升级安全模式\u{1e}" +
+"还有 {n} 台 station 未升级\u{1e}" +
+"以下 {n} 台 station 更新后即可开始升级\u{1e}" +
+"离线\u{1e}" +
+"离线 · 上线后更新，或在其页面移除\u{1e}" +
+"待同步\u{1e}" +
+"升级后不会再分叉，成员角色保持一致\u{1e}" +
 "重新验证此设备\u{1e}" +
 "「{name}」的 station 报告了一份不同的安全记录，这台设备尚未确认，暂时无法访问这些 station。如果你确认管理员已重置此 workspace 的安全模式，点「重新验证此设备」，并且只输入你认识的受信任设备屏幕上显示的 6 位安全码。\u{1e}" +
 "此 workspace 的 station 报告了一份不同的安全记录，这台设备尚未确认。如果你确认管理员已重置此 workspace 的安全模式，点「重新验证此设备」，并且只输入你认识的受信任设备屏幕上显示的 6 位安全码。\u{1e}" +
@@ -30192,6 +31568,27 @@ let zh_packed : String =
 "Profile 是 agent 用来运行模型的账号：一份订阅，或一个模型服务的 key。每个 Profile 在其所在的 station 上运行，可使用哪些运行时由 {name} 自动配置。\u{1e}" +
 "离线，上线后再添加\u{1e}" +
 "{n} 个连接正在使用\u{1e}" +
+"复制密钥\u{1e}" +
+"创建\u{1e}" +
+"配置密钥已创建\u{1e}" +
+"创建时间\u{1e}" +
+"创建人\u{1e}" +
+"暂无有效的配置密钥。创建后可供控制台为当前工作区自动入组 station。\u{1e}" +
+"过期时间\u{1e}" +
+"最近使用\u{1e}" +
+"当前工作区已开启安全模式，入组时请携带锁标识：{lock}\u{1e}" +
+"名称\u{1e}" +
+"例如：生产集群\u{1e}" +
+"尚未使用\u{1e}" +
+"新建密钥名称\u{1e}" +
+"无\u{1e}" +
+"请立即复制此密钥，关闭后将不再显示明文。\u{1e}" +
+"前缀\u{1e}" +
+"吊销\u{1e}" +
+"吊销后该密钥将立即失效，无法再用于入组新 station，已入组的 station 不受影响。\u{1e}" +
+"配置密钥已吊销\u{1e}" +
+"密钥\u{1e}" +
+"配置密钥\u{1e}" +
 "搜索设置\u{1e}" +
 "{name}（在各台 Station 的页面里设置）\u{1e}" +
 "新建无服务器 Station\u{1e}" +
@@ -30488,15 +31885,84 @@ let zh_packed : String =
 "修改网络设置\u{1e}" +
 "离线\u{1e}" +
 "在线\u{1e}" +
-"查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。\u{1e}" +
+"暂停接单\u{1e}" +
+"{n} 对话\u{1e}" +
+"{n} 任务\u{1e}" +
+"任务机\u{1e}" +
+"全部更新\u{1e}" +
+"全部在线\u{1e}" +
+"全部正常\u{1e}" +
+"安全模式拦截\u{1e}" +
+"版本不兼容\u{1e}" +
+"{what}剩余 {left}（{percent}%）\u{1e}" +
+"已暂停接单\u{1e}" +
+"{title}：{reason}。由 {by} 发起，{time}\u{1e}" +
+"借用待批\u{1e}" +
+"{n} 条借用请求等待批准\u{1e}" +
+"{n} 台被拦截\u{1e}" +
+"{n} 台连接异常\u{1e}" +
+"{n} 条待批\u{1e}" +
+"{n} 台资源告急\u{1e}" +
+"{n} 台待更新\u{1e}" +
+"需处理\u{1e}" +
+"{n} 台更新失败\u{1e}" +
+"离线 / 未核对（{n} 台）：{names}\u{1e}" +
+"空闲\u{1e}" +
+"{left} 剩\u{1e}" +
+"机器\u{1e}" +
+"{n} 台在线\u{1e}" +
+"任务与资源大盘\u{1e}" +
+"未上报资源\u{1e}" +
+"对话 / 任务\u{1e}" +
+"{n} 台\u{1e}" +
+"全部 {n} 台机器仅属于当前 workspace\u{1e}" +
+"其余 {n} 台机器仅属于当前 workspace\u{1e}" +
+"跨 workspace 共享\u{1e}" +
+"{n} 台空闲\u{1e}" +
+"自动分配新对话\u{1e}" +
+"{on} / {of} 台在线完整站开启\u{1e}" +
+"外接设备\u{1e}" +
+"{n} 台\u{1e}" +
+"完整站平台分布\u{1e}" +
+"{os} {n} 台\u{1e}" +
+"其他\u{1e}" +
+"{n} 台未上报\u{1e}" +
+"任务机共享\u{1e}" +
+"{n} 台按次审批\u{1e}" +
+"{n} 条借用生效\u{1e}" +
+"{n} 台免批准\u{1e}" +
+"集群与调度\u{1e}" +
+"主 workspace\u{1e}" +
+"{n} 个排队\u{1e}" +
+"{n} 排队\u{1e}" +
+"{n} 个运行\u{1e}" +
+"{n} 个服务\u{1e}" +
+"{n} 个定时\u{1e}" +
+"完整站在线\u{1e}" +
+"后台任务\u{1e}" +
+"在线机器\u{1e}" +
+"运行中对话\u{1e}" +
+"{n} 台{state}\u{1e}" +
+"处理异常、查看机器负载与容量，以及跨 workspace 共享。\u{1e}" +
+"、\u{1e}" +
 "仅 workspace 管理员可查看跨 workspace 所属详情\u{1e}" +
 "离线\u{1e}" +
-"在线\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"磁盘\u{1e}" +
+"内存\u{1e}" +
+"当前空闲\u{1e}" +
+"{n} 台运行\u{1e}" +
+"重连中\u{1e}" +
+"状态未知\u{1e}" +
+"更新中\u{1e}" +
 "{online}/{total} 在线\u{1e}" +
 "{online}/{total} 在线 · {shared} 台跨 workspace\u{1e}" +
 "概览\u{1e}" +
-"{n} 个 workspace\u{1e}" +
+"30 天\u{1e}" +
+"7 天\u{1e}" +
+"时间范围\u{1e}" +
+"集群负载与资源趋势\u{1e}" +
+"用量\u{1e}" +
 "CPU 占用率\u{1e}" +
 "占用 {percent}%\u{1e}" +
 "CPU 占用\u{1e}" +
@@ -31021,6 +32487,7 @@ let zh_tw_packed : String =
 "顯示最近照片\u{1e}" +
 "選擇更多照片\u{1e}" +
 "加入至訊息\u{1e}" +
+"頁面沒有回應，請關閉並重新開啟 App\u{1e}" +
 "刪除\u{1e}" +
 "在此傳送訊息，此對話中的 agent 會在這裡回覆\u{1e}" +
 "跳到最新\u{1e}" +
@@ -31842,6 +33309,11 @@ let zh_tw_packed : String =
 "網頁服務\u{1e}" +
 "定時監控\u{1e}" +
 "授權或鎖定狀態已變更，請重試\u{1e}" +
+"已在飛書中拒絕授權\u{1e}" +
+"QR Code 已過期\u{1e}" +
+"無法建立機器人\u{1e}" +
+"機器人已建立，正在新增連接\u{1e}" +
+"使用飛書掃描 QR Code，按提示建立機器人\u{1e}" +
 "這不是我的\u{1e}" +
 "復原\u{1e}" +
 "復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字\u{1e}" +
@@ -31864,6 +33336,7 @@ let zh_tw_packed : String =
 "桌面\u{1e}" +
 "iOS 模擬器\u{1e}" +
 "只看\u{1e}" +
+"離線\u{1e}" +
 "此終端機已結束\u{1e}" +
 "此 station 需要更新才能開啟終端機\u{1e}" +
 "遠端終端機\u{1e}" +
@@ -31975,6 +33448,8 @@ let zh_tw_packed : String =
 "封存\u{1e}" +
 "全部處理完畢\u{1e}" +
 "新的待處理會出現在這裡\u{1e}" +
+"清除已讀\u{1e}" +
+"清除已讀（{n}）\u{1e}" +
 "忽略\u{1e}" +
 "忽略異常\u{1e}" +
 "忽略此卡\u{1e}" +
@@ -31982,10 +33457,15 @@ let zh_tw_packed : String =
 "忽略：從待處理中移除（選項在對話中仍可使用）\u{1e}" +
 "尚無待處理\u{1e}" +
 "沒有待你處理的\u{1e}" +
-"沒有未讀的訊息\u{1e}" +
 "暫無最近通知\u{1e}" +
+"暫無未讀\u{1e}" +
 "待處理\u{1e}" +
-"篩選空間\u{1e}" +
+"篩選\u{1e}" +
+"僅需處理\u{1e}" +
+"全部\u{1e}" +
+"最近通知記錄\u{1e}" +
+"僅未讀\u{1e}" +
+"收件匣\u{1e}" +
 "{n} 個待處理，點擊查看\u{1e}" +
 "{line}，{left}\u{1e}" +
 "不到 1 分鐘\u{1e}" +
@@ -32000,6 +33480,8 @@ let zh_tw_packed : String =
 "標為已讀\u{1e}" +
 "全部已讀\u{1e}" +
 "全部標為已讀（{n}）\u{1e}" +
+"已讀\u{1e}" +
+"移出收件匣\u{1e}" +
 "勿擾\u{1e}" +
 "暫停 1 小時\u{1e}" +
 "暫停 3 小時\u{1e}" +
@@ -32010,8 +33492,6 @@ let zh_tw_packed : String =
 "暫停至 {time}\u{1e}" +
 "待處理第 {i} 條，共 {n} 條\u{1e}" +
 "完成\u{1e}" +
-"需要處理\u{1e}" +
-"已完成\u{1e}" +
 "通知設定\u{1e}" +
 "跳過\u{1e}" +
 "稍後提醒\u{1e}" +
@@ -32022,10 +33502,6 @@ let zh_tw_packed : String =
 "全部空間\u{1e}" +
 "目前空間\u{1e}" +
 "{name}（已靜音）\u{1e}" +
-"待處理\u{1e}" +
-"全部\u{1e}" +
-"已完成\u{1e}" +
-"紀錄\u{1e}" +
 "提前恢復\u{1e}" +
 "新對話\u{1e}" +
 "待你處理\u{1e}" +
@@ -32089,12 +33565,14 @@ let zh_tw_packed : String =
 "還原對話後才能傳送\u{1e}" +
 "忽略\u{1e}" +
 "前往待決策的訊息\u{1e}" +
+"本機網路無法使用，送出的訊息會在連上網路後送達\u{1e}" +
 "Station 離線，送出的訊息會在它恢復連線後送達\u{1e}" +
 "無法複製：{error}\u{1e}" +
 "複製連結\u{1e}" +
 "複製訊息\u{1e}" +
 "複製訊息連結\u{1e}" +
 "無法刪除：{error}\u{1e}" +
+"永久刪除\u{1e}" +
 "忽略待處理\u{1e}" +
 "有 {n} 個附件還沒傳到 Station，未帶回草稿，請重新加入\u{1e}" +
 "在此傳送訊息，此對話中的 agent 會在這裡回覆\u{1e}" +
@@ -32218,6 +33696,18 @@ let zh_tw_packed : String =
 "重試上傳\u{1e}" +
 "重試上傳\u{1e}" +
 "傳送\u{1e}" +
+"放棄語音輸入\u{1e}" +
+"沒有麥克風權限，請在系統設定或「設定 › 外掛」中開啟\u{1e}" +
+"完成\u{1e}" +
+"語音輸入中斷了\u{1e}" +
+"正在轉寫…\u{1e}" +
+"語音輸入：按住說話\u{1e}" +
+"這台裝置沒有系統聽寫，請選一個外掛\u{1e}" +
+"請先在外掛設定裡填寫 API 密鑰\u{1e}" +
+"放開取消\u{1e}" +
+"前往外掛設定\u{1e}" +
+"這裡無法使用語音輸入\u{1e}" +
+"請先在「設定 › 外掛」裡開啟語音輸入\u{1e}" +
 "回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
@@ -32230,6 +33720,7 @@ let zh_tw_packed : String =
 "回覆 {n} 項\u{1e}" +
 "寫下你的回覆\u{1e}" +
 "已封存，還原對話後可回覆\u{1e}" +
+"本機網路無法使用，連上網路後可回覆\u{1e}" +
 "Station 離線，恢復連線後可回覆\u{1e}" +
 "Station 更新中，恢復後可回覆\u{1e}" +
 "失敗\u{1e}" +
@@ -32439,6 +33930,10 @@ let zh_tw_packed : String =
 "收起改動\u{1e}" +
 "展開全部改動\u{1e}" +
 "更多操作\u{1e}" +
+"在 thread 中 @ 它即開啟一個新會話，該 thread 的後續訊息都進入此會話\u{1e}" +
+"每個 thread 一個會話\u{1e}" +
+"它看到的所有 thread 都進入同一個會話，適合長期值守的助手\u{1e}" +
+"所有 thread 共用一個會話\u{1e}" +
 "帳號\u{1e}" +
 "全部模型\u{1e}" +
 "自動\u{1e}" +
@@ -32673,7 +34168,7 @@ let zh_tw_packed : String =
 "此檔案類型不支援預覽\u{1e}" +
 "放大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
-"帳號被拒\u{1e}" +
+"被服務商停用\u{1e}" +
 "已登入\u{1e}" +
 "已登入\u{1e}" +
 "清除專案篩選\u{1e}" +
@@ -33488,7 +34983,7 @@ let zh_tw_packed : String =
 "暫停（空白鍵）\u{1e}" +
 "播放（空白鍵）\u{1e}" +
 "橫直互換\u{1e}" +
-"結束目前程序，新會話自動讀回需要的內容接著做\u{1e}" +
+"保留任務與等待，切到新上下文並自動讀回接著做\u{1e}" +
 "結束目前處理程序，下一則訊息開始新的工作階段\u{1e}" +
 "保留摘要，釋放上下文空間\u{1e}" +
 "正在壓縮上下文，完成後會在對話中提示\u{1e}" +
@@ -33603,7 +35098,7 @@ let zh_tw_packed : String =
 "目前沒有支援備份設定的線上 Station\u{1e}" +
 "目前版本 0.1.{build}\u{1e}" +
 "暫無更新紀錄\u{1e}" +
-"目前程序將結束，保留對話與歷史，下一條訊息將開新會話並自動讀回需要的內容接著做。\u{1e}" +
+"保留對話、歷史與執行中的任務、等待；切到新的上下文，自動讀回需要的內容接著做。正在做的事會在新上下文裡接著做，不會停下。\u{1e}" +
 "換新此 agent 的上下文？\u{1e}" +
 "封存\u{1e}" +
 "封存對話\u{1e}" +
@@ -33845,10 +35340,16 @@ let zh_tw_packed : String =
 "指定接收對話的站點\u{1e}" +
 "應用程式權杖\u{1e}" +
 "授權方式\u{1e}" +
+"白名單內的 {n} 台 station 都不在線，新對話要等它們上線後才會開始\u{1e}" +
+"白名單內有 {n} 台 station，其中 {online} 台在線，新對話依即時負載分配給在線的 station\u{1e}" +
 "機器人權杖\u{1e}" +
+"手動建立的應用需要同時更換；透過 OAuth 安裝的應用可留空。\u{1e}" +
+"Hub 沒有回傳機器人資訊，請檢查 token 後重新驗證\u{1e}" +
 "檢查安裝狀態\u{1e}" +
 "檢查掃碼結果\u{1e}" +
+"為機器人取個名字，Hub 會在所選工作區建立 Slack 應用。\u{1e}" +
 "建立 Slack 應用程式\u{1e}" +
+"已更換憑據，正在重新連線\u{1e}" +
 "Hub 會中斷連線並刪除它的設定。\u{1e}" +
 "刪除這個連接？\u{1e}" +
 "編輯連線\u{1e}" +
@@ -33856,8 +35357,16 @@ let zh_tw_packed : String =
 "完成遷移\u{1e}" +
 "Hub 接手後，完成 Station 上的遷移收尾。\u{1e}" +
 "由 Monoid Hub 託管\u{1e}" +
+"託管位置\u{1e}" +
+"由 Monoid Hub 維持連線，不依賴單一 Station 在線\u{1e}" +
+"由此 Station 維持連線，離線時無法接收訊息\u{1e}" +
+"把應用安裝到工作區，再填入 Socket Mode 的 App-Level Token。\u{1e}" +
 "安裝 Slack 應用程式\u{1e}" +
+"安裝並連線\u{1e}" +
+"app 已建立。將其安裝到工作區：在 Slack 中點擊「允許」，bot token 會自動傳送給 Monoid Hub。\u{1e}" +
 "手動輸入憑證\u{1e}" +
+"用預設清單在 Slack 建立應用，安裝後填入兩個 token，驗證通過即可新增。\u{1e}" +
+"手動建立 Slack 應用\u{1e}" +
 "部分線上 Station 不支援這個模型，新對話可能失敗。可在「新對話開在」中調整範圍。\u{1e}" +
 "沒有可用的模型。請檢查接收新對話的 Station 範圍及綁定帳號。\u{1e}" +
 "遷入 Monoid Hub\u{1e}" +
@@ -33865,9 +35374,16 @@ let zh_tw_packed : String =
 "遷回 Station\u{1e}" +
 "選擇一台線上的 Station。Hub 中斷連線後，由所選的 Station 接手。\u{1e}" +
 "機器人名稱\u{1e}" +
+"選填，留空時使用應用自己的名稱\u{1e}" +
+"新建應用\u{1e}" +
 "開啟應用程式設定\u{1e}" +
 "此連線正在移轉。請聯絡工作區管理員完成或取消移轉。\u{1e}" +
+"編輯名稱\u{1e}" +
+"已更新名稱\u{1e}" +
+"選擇新對話開在哪些 Station、用哪個執行環境和模型，以及工作階段方式。\u{1e}" +
 "代理執行環境\u{1e}" +
+"部分 Station 沒有這個執行環境，新對話只會開在有它的 Station 上。\u{1e}" +
+"範圍內暫無上線的 Station，先列出全部執行環境；Station 上線後才能開始新對話。\u{1e}" +
 "儲存應用程式資訊清單\u{1e}" +
 "掃碼建立應用程式\u{1e}" +
 "顯示 QR Code\u{1e}" +
@@ -33879,8 +35395,10 @@ let zh_tw_packed : String =
 "第 3 步：填入應用程式權杖\u{1e}" +
 "在應用程式設定的 Basic Information → App-Level Tokens 產生一個帶 connections:write 權限的權杖（xapp- 開頭）。\u{1e}" +
 "Slack 工作區\u{1e}" +
+"Monoid Hub 用設定 token 在 Slack 建立 app：名稱、頭像、權限都在這裡填寫，無需在 Slack 後台逐項設定。它只由本工作區的管理員在 Monoid Hub 中使用。\u{1e}" +
 "連線驗證成功\u{1e}" +
 "驗證連線\u{1e}" +
+"掃碼讓飛書自動建立機器人，或填寫已有的自建應用。\u{1e}" +
 "處理中\u{1e}" +
 "無法上傳圖示：{error}\u{1e}" +
 "連接標識\u{1e}" +
@@ -33896,6 +35414,8 @@ let zh_tw_packed : String =
 "開啟 Socket Mode\u{1e}" +
 "在 Slack 中自行建立 app 並貼上 token\u{1e}" +
 "不使用設定 token，手動建立 app\u{1e}" +
+"頻道中它可見的每則訊息都會進入會話。\u{1e}" +
+"被 @ 的 thread 中，後續回覆無需再 @。\u{1e}" +
 "僅在被 @ 時喚醒\u{1e}" +
 "會話方式\u{1e}" +
 "已變更會話方式\u{1e}" +
@@ -34380,11 +35900,34 @@ let zh_tw_packed : String =
 "PIN 碼\u{1e}" +
 "外部金鑰提供者\u{1e}" +
 "Bitwarden 外掛\u{1e}" +
+"阿里百煉\u{1e}" +
+"本機直連 Fun-ASR，邊說邊轉成文字\u{1e}" +
+"Google Gemini\u{1e}" +
+"本機直連 Gemini Live，邊說邊轉成文字\u{1e}" +
+"xAI Grok\u{1e}" +
+"本機直連 Grok，邊說邊轉成文字\u{1e}" +
+"在輸入框按住麥克風說話：文字會即時落進草稿供你核對，不會自動傳送。\u{1e}" +
+"模型\u{1e}" +
+"Fun-ASR 即時\u{1e}" +
+"Paraformer v2\u{1e}" +
+"在本機的 Wasm 沙箱中執行，音訊直連 {hosts}。密鑰只存在這台裝置的系統安全儲存裡，由應用程式在加密連線時代為加上，不經過我們的伺服器。\u{1e}" +
+"服務區域\u{1e}" +
+"中國內地\u{1e}" +
+"國際站\u{1e}" +
 "依需求開啟內建外掛，擴展工作區能力。\u{1e}" +
 "依需求開啟內建外掛，管理工作區安裝的外掛。\u{1e}" +
 "內建外掛\u{1e}" +
+"語音轉文字\u{1e}" +
 "工作區外掛\u{1e}" +
 "內建外掛\u{1e}" +
+"啟用系統聽寫\u{1e}" +
+"在輸入框按住麥克風說話：文字會落進草稿供你核對，不會自動傳送。\u{1e}" +
+"系統聽寫\u{1e}" +
+"由裝置內建的語音辨識完成，能在本機辨識時優先在本機，音訊不經過我們的伺服器。開啟後，輸入框的語音輸入改用系統聽寫，先前選用的工作區語音外掛不再使用。\u{1e}" +
+"未啟用\u{1e}" +
+"已開啟\u{1e}" +
+"按住輸入框裡的麥克風說話，由裝置內建的語音辨識轉成文字\u{1e}" +
+"這台裝置沒有內建的語音辨識：請改用工作區的語音轉文字外掛。\u{1e}" +
 "未連線\u{1e}" +
 "已鎖定\u{1e}" +
 "未啟用\u{1e}" +
@@ -34394,6 +35937,10 @@ let zh_tw_packed : String =
 "這個視圖需要更新版本的應用程式才能顯示，請更新應用程式。\u{1e}" +
 "這個視圖是為舊版應用程式製作的，無法顯示，請讓作者更新外掛。\u{1e}" +
 "暫時讀不到這個外掛的狀態，視圖已停止，恢復後會重新載入。\u{1e}" +
+"檔案超過 1 MiB 上限，無法內嵌顯示。\u{1e}" +
+"無效的 .mbui 檔案。\u{1e}" +
+"station「{station}」未唯一設定驅動器根目錄「{root}」，請在 station 設定中配置對應目錄。\u{1e}" +
+"未在目前工作區找到 station「{station}」，請確認該 station 已加入目前工作區且在線。\u{1e}" +
 "外掛視圖出錯：{error}。再點一次會重新執行。\u{1e}" +
 "正在載入外掛視圖…\u{1e}" +
 "外掛模組沒有通過本機驗證，沒有執行：{why}\u{1e}" +
@@ -34452,6 +35999,8 @@ let zh_tw_packed : String =
 "「{label}」，只傳往 {hosts}，外掛看不到明文\u{1e}" +
 "讀取金鑰明文\u{1e}" +
 "向智慧體提供工具\u{1e}" +
+"嵌入 Station 靜態檔案\u{1e}" +
+"嵌入 Station Web 服務\u{1e}" +
 "顯示介面\u{1e}" +
 "讀取工作區資訊\u{1e}" +
 "正在讀取 {station} 上的外掛…\u{1e}" +
@@ -34460,6 +36009,29 @@ let zh_tw_packed : String =
 "只有工作區的擁有者和管理員可以變更外掛。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
 "、\u{1e}" +
+"清除\u{1e}" +
+"清除金鑰\u{1e}" +
+"請先在上方啟用此外掛\u{1e}" +
+"只傳往 {hosts}\u{1e}" +
+"語音輸入\u{1e}" +
+"金鑰至少 4 個位元組，且不能有換行\u{1e}" +
+"貼上金鑰\u{1e}" +
+"本機金鑰\u{1e}" +
+"只存在這台裝置的系統安全儲存裡（鑰匙圈、Keystore、DPAPI 或 libsecret）。請求時由應用程式直接加到外掛宣告的 HTTPS/WSS 位址上，外掛本身和雲端都看不到。\u{1e}" +
+"經 Station 執行時使用該 Station 上工作區的金鑰庫，無需在此填寫本機金鑰。\u{1e}" +
+"未設定\u{1e}" +
+"允許存取的本機服務\u{1e}" +
+"連接埠是 1 到 65535 的數字，用逗號分隔，最多 8 個\u{1e}" +
+"儲存\u{1e}" +
+"儲存金鑰\u{1e}" +
+"已儲存\u{1e}" +
+"讀取金鑰狀態\u{1e}" +
+"語音輸入\u{1e}" +
+"設為語音輸入\u{1e}" +
+"執行位置\u{1e}" +
+"本機執行\u{1e}" +
+"經 Station 執行\u{1e}" +
+"瀏覽器裡只能經 Station 執行。\u{1e}" +
 "已停用\u{1e}" +
 "無法執行\u{1e}" +
 "待重新批准\u{1e}" +
@@ -34676,6 +36248,8 @@ let zh_tw_packed : String =
 "需關注\u{1e}" +
 "正常\u{1e}" +
 "也可以在伺服器上手動登入\u{1e}" +
+"手動停用，{n} 個帳號\u{1e}" +
+"手動停用\u{1e}" +
 "並行上限\u{1e}" +
 "輸入正整數（留空或填 0 表示不限）\u{1e}" +
 "請輸入正整數，或留空 / 填 0 表示不限\u{1e}" +
@@ -34753,12 +36327,14 @@ let zh_tw_packed : String =
 "前往 {station}\u{1e}" +
 "此 station\u{1e}" +
 "允許此 station 上的對話使用此共享帳號\u{1e}" +
+"此帳號已在來源 station 停用，請在 {station} 重新啟用\u{1e}" +
 "未加入安全模式，暫無法分享給受保護 station\u{1e}" +
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
 "請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "Monoid 下發的帳號不支援 Claude Code Artifacts\u{1e}" +
 "Monoid 上限為 {cap}。此設定僅在本機生效\u{1e}" +
+"此帳號已被 {pool} 停用。號池恢復後，請檢查本機啟用開關。\u{1e}" +
 "在此 station 啟用此帳號\u{1e}" +
 "跟隨 Monoid\u{1e}" +
 "跟隨 Monoid（{cap}）\u{1e}" +
@@ -34900,14 +36476,72 @@ let zh_tw_packed : String =
 "專案與標籤\u{1e}" +
 "使用中的工作階段\u{1e}" +
 "Agent 正在操作\u{1e}" +
+"所有機器\u{1e}" +
+"清理\u{1e}" +
+"關閉標籤\u{1e}" +
+"按 ⌘T 或在右側開啟遠端工作階段\u{1e}" +
+"標籤\u{1e}" +
+"收入遠端標籤列\u{1e}" +
+"在新視窗開啟\u{1e}" +
+"今日開啟\u{1e}" +
+"獨立視窗\u{1e}" +
 "遠端（桌面、瀏覽器、終端機）\u{1e}" +
 "複製終端機連結\u{1e}" +
 "複製網址\u{1e}" +
 "從左側開啟桌面、瀏覽器或終端機，或點選使用中的工作階段\u{1e}" +
 "全視窗展開\u{1e}" +
+"遠端 · {count}\u{1e}" +
+"新增到此資料夾\u{1e}" +
+"{station} 的桌面\u{1e}" +
+"{station} 的終端\u{1e}" +
+"套用\u{1e}" +
+"新增\u{1e}" +
+"中斷\u{1e}" +
+"解散資料夾\u{1e}" +
+"已解散「{name}」\u{1e}" +
+"重新命名與說明\u{1e}" +
+"編輯資料夾\u{1e}" +
+"拖入標籤，或點 + 新增\u{1e}" +
+"未能儲存，已還原\u{1e}" +
+"資料夾操作\u{1e}" +
+"移出資料夾\u{1e}" +
+"移至資料夾\u{1e}" +
+"名稱\u{1e}" +
+"例如：發布值守\u{1e}" +
+"資料夾\u{1e}" +
+"新增資料夾\u{1e}" +
+"說明（選填）\u{1e}" +
+"一句話說明這個資料夾\u{1e}" +
+"一鍵整理\u{1e}" +
+"沒有需要整理的標籤\u{1e}" +
+"已整理 {items} 項\u{1e}" +
+"個人資料夾\u{1e}" +
+"不整理 {title}\u{1e}" +
+"新增\u{1e}" +
+"新增 {folders} 個資料夾，整理 {items} 項\u{1e}" +
+"放入團隊「{name}」\u{1e}" +
+"個人\u{1e}" +
+"團隊\u{1e}" +
+"登入中的工作階段不能加入資料夾\u{1e}" +
+"團隊資料夾\u{1e}" +
+"轉為個人資料夾\u{1e}" +
+"轉為團隊資料夾\u{1e}" +
+"復原\u{1e}" +
 "還原預設字級\u{1e}" +
 "字級\u{1e}" +
+"全部\u{1e}" +
+"與我有關\u{1e}" +
+"沒有符合的工作階段\u{1e}" +
+"篩選機器或工作階段\u{1e}" +
 "連結已複製\u{1e}" +
+"關閉視窗\u{1e}" +
+"{count} 個進行中\u{1e}" +
+"正在開啟\u{1e}" +
+"遠端螢幕\u{1e}" +
+"等待登入\u{1e}" +
+"登入中\u{1e}" +
+"獨立視窗\u{1e}" +
+"線上機器 ({count})\u{1e}" +
 "新增瀏覽器\u{1e}" +
 "新增瀏覽器分頁\u{1e}" +
 "新增\u{1e}" +
@@ -34921,7 +36555,14 @@ let zh_tw_packed : String =
 "在檔案中開啟此目錄\u{1e}" +
 "在遠端瀏覽器中開啟\u{1e}" +
 "終端機\u{1e}" +
+"已開啟\u{1e}" +
+"已開啟 ({count})\u{1e}" +
 "將網址傳回對話\u{1e}" +
+"查看全部\u{1e}" +
+"收起\u{1e}" +
+"已開啟 {count} 個遠端\u{1e}" +
+"遠端 · {name}\u{1e}" +
+"遠端等待登入 · {name}\u{1e}" +
 "切換遠端工作階段\u{1e}" +
 "查看 / 接管 Agent 畫面\u{1e}" +
 "遠端\u{1e}" +
@@ -34929,6 +36570,13 @@ let zh_tw_packed : String =
 "觸控板\u{1e}" +
 "網址已複製\u{1e}" +
 "已填入對話輸入框\u{1e}" +
+"正在同步狀態\u{1e}" +
+"無存取權限\u{1e}" +
+"未安裝或未啟用瀏覽器\u{1e}" +
+"僅可查看，無控制權限\u{1e}" +
+"無本機桌面\u{1e}" +
+"未開放遠端終端機\u{1e}" +
+"這台機器需要更新\u{1e}" +
 "已複製「{name}」\u{1e}" +
 "複製位址\u{1e}" +
 "複製名稱\u{1e}" +
@@ -35220,6 +36868,24 @@ let zh_tw_packed : String =
 "已複製指令\u{1e}" +
 "複製指令\u{1e}" +
 "在 station 所在的電腦上開啟終端機執行：\u{1e}" +
+"升級安全模式\u{1e}" +
+"已開啟自動更新\u{1e}" +
+"所有 station 均已就緒，升級會保留現有成員、受信任裝置、station 和金鑰庫，無需重新核准。\u{1e}" +
+"現有設定原樣保留\u{1e}" +
+"多人或多台裝置同時變更成員、裝置或 station 時依同一順序提交，各 station 狀態始終一致。\u{1e}" +
+"不會再分叉\u{1e}" +
+"修改成員角色與移除成員時，雲端與安全模式嚴格對齊，離線 station 重新上線後自動同步。\u{1e}" +
+"成員角色不再錯位，離線 station 自動追平\u{1e}" +
+"將此 workspace 升級為統一排序的新版安全模式，之後不會再分叉，成員角色也與雲端保持一致。需要在此裝置上驗證一次，完成後自動同步到各 station，現有成員、裝置與金鑰庫不受影響。\u{1e}" +
+"安全模式已升級\u{1e}" +
+"將安全模式紀錄升級為雲端統一排序的新格式（雲端僅排定順序，仍由受信任裝置在本機簽署、各 station 獨立驗證）。\u{1e}" +
+"升級安全模式\u{1e}" +
+"還有 {n} 台 station 未升級\u{1e}" +
+"以下 {n} 台 station 更新後即可開始升級\u{1e}" +
+"離線\u{1e}" +
+"離線 · 上線後更新，或在其頁面移除\u{1e}" +
+"待同步\u{1e}" +
+"升級後不會再分叉，成員角色保持一致\u{1e}" +
 "重新驗證此裝置\u{1e}" +
 "「{name}」的 station 回報了一份不同的安全記錄，這台裝置尚未確認，暫時無法存取這些 station。如果你確認管理員已重設此 workspace 的安全模式，點「重新驗證此裝置」，並且只輸入你認識的受信任裝置螢幕上顯示的 6 位安全碼。\u{1e}" +
 "此 workspace 的 station 回報了一份不同的安全記錄，這台裝置尚未確認。如果你確認管理員已重設此 workspace 的安全模式，點「重新驗證此裝置」，並且只輸入你認識的受信任裝置螢幕上顯示的 6 位安全碼。\u{1e}" +
@@ -35282,6 +36948,27 @@ let zh_tw_packed : String =
 "Profile 是 agent 用來執行模型的帳號：一份訂閱，或一個模型服務的 key。每個 Profile 在其所在的 station 上執行，可使用哪些執行環境由 {name} 自動設定。\u{1e}" +
 "離線，上線後再新增\u{1e}" +
 "{n} 個連線正在使用\u{1e}" +
+"複製金鑰\u{1e}" +
+"建立\u{1e}" +
+"配置金鑰已建立\u{1e}" +
+"建立時間\u{1e}" +
+"建立者\u{1e}" +
+"尚無有效的配置金鑰。建立後可供主控台為目前工作區自動入組 station。\u{1e}" +
+"到期時間\u{1e}" +
+"最近使用\u{1e}" +
+"目前工作區已開啟安全模式，入組時請攜帶鎖定識別：{lock}\u{1e}" +
+"名稱\u{1e}" +
+"例如：正式環境叢集\u{1e}" +
+"尚未使用\u{1e}" +
+"新增金鑰名稱\u{1e}" +
+"無\u{1e}" +
+"請立即複製此金鑰，關閉後將不再顯示明文。\u{1e}" +
+"前綴\u{1e}" +
+"撤銷\u{1e}" +
+"撤銷後此金鑰將立即失效，無法再用於入組新 station，已入組的 station 不受影響。\u{1e}" +
+"配置金鑰已撤銷\u{1e}" +
+"金鑰\u{1e}" +
+"配置金鑰\u{1e}" +
 "搜尋設定\u{1e}" +
 "{name}（在各台 Station 的頁面裡設定）\u{1e}" +
 "新建無伺服器 Station\u{1e}" +
@@ -35578,15 +37265,84 @@ let zh_tw_packed : String =
 "修改網路設定\u{1e}" +
 "離線\u{1e}" +
 "在線\u{1e}" +
-"查看目前 workspace 中每台 station 的在線狀態、所屬 workspace 以及各 workspace 的 owner。\u{1e}" +
+"暫停接單\u{1e}" +
+"{n} 對話\u{1e}" +
+"{n} 任務\u{1e}" +
+"任務機\u{1e}" +
+"全部更新\u{1e}" +
+"全部在線\u{1e}" +
+"全部正常\u{1e}" +
+"安全模式攔截\u{1e}" +
+"版本不相容\u{1e}" +
+"{what}剩餘 {left}（{percent}%）\u{1e}" +
+"已暫停接單\u{1e}" +
+"{title}：{reason}。由 {by} 發起，{time}\u{1e}" +
+"借用待批\u{1e}" +
+"{n} 條借用請求等待核准\u{1e}" +
+"{n} 台被攔截\u{1e}" +
+"{n} 台連線異常\u{1e}" +
+"{n} 筆待批\u{1e}" +
+"{n} 台資源告急\u{1e}" +
+"{n} 台待更新\u{1e}" +
+"需處理\u{1e}" +
+"{n} 台更新失敗\u{1e}" +
+"離線 / 未核對（{n} 台）：{names}\u{1e}" +
+"閒置\u{1e}" +
+"{left} 剩\u{1e}" +
+"機器\u{1e}" +
+"{n} 台在線\u{1e}" +
+"任務與資源大盤\u{1e}" +
+"未回報資源\u{1e}" +
+"對話 / 任務\u{1e}" +
+"{n} 台\u{1e}" +
+"全部 {n} 台機器僅屬於目前 workspace\u{1e}" +
+"其餘 {n} 台機器僅屬於目前 workspace\u{1e}" +
+"跨 workspace 共享\u{1e}" +
+"{n} 台閒置\u{1e}" +
+"自動分配新對話\u{1e}" +
+"{on} / {of} 台在線完整站開啟\u{1e}" +
+"外接裝置\u{1e}" +
+"{n} 台\u{1e}" +
+"完整站平台分布\u{1e}" +
+"{os} {n} 台\u{1e}" +
+"其他\u{1e}" +
+"{n} 台未回報\u{1e}" +
+"任務機共享\u{1e}" +
+"{n} 台逐次核准\u{1e}" +
+"{n} 條借用生效\u{1e}" +
+"{n} 台免核准\u{1e}" +
+"叢集與調度\u{1e}" +
+"主 workspace\u{1e}" +
+"{n} 個排隊\u{1e}" +
+"{n} 排隊\u{1e}" +
+"{n} 個執行\u{1e}" +
+"{n} 個服務\u{1e}" +
+"{n} 個定時\u{1e}" +
+"完整站在線\u{1e}" +
+"背景任務\u{1e}" +
+"線上機器\u{1e}" +
+"執行中對話\u{1e}" +
+"{n} 台{state}\u{1e}" +
+"處理異常、查看機器負載與容量，以及跨 workspace 共享。\u{1e}" +
+"、\u{1e}" +
 "僅 workspace 管理員可查看跨 workspace 所屬詳情\u{1e}" +
 "離線\u{1e}" +
-"在線\u{1e}" +
-"Station\u{1e}" +
+"CPU\u{1e}" +
+"磁碟\u{1e}" +
+"記憶體\u{1e}" +
+"目前閒置\u{1e}" +
+"{n} 台執行\u{1e}" +
+"重新連線中\u{1e}" +
+"狀態未知\u{1e}" +
+"更新中\u{1e}" +
 "{online}/{total} 在線\u{1e}" +
 "{online}/{total} 在線 · {shared} 台跨 workspace\u{1e}" +
 "概覽\u{1e}" +
-"{n} 個 workspace\u{1e}" +
+"30 天\u{1e}" +
+"7 天\u{1e}" +
+"時間範圍\u{1e}" +
+"叢集負載與資源趨勢\u{1e}" +
+"用量\u{1e}" +
 "CPU 佔用率\u{1e}" +
 "佔用 {percent}%\u{1e}" +
 "CPU 佔用\u{1e}" +
@@ -36100,7 +37856,7 @@ let sync_tick_ms : Double = 240.0
 let sync_out_ms : Double = 400.0
 
 // origin: tab_full.mbt:22:5:48:55
-pub let tab_full : signals::Signal[Option[TabFull]] = signals::signal(Option::None)
+pub let tab_full : ShellSignal[Option[TabFull]] = ShellSignal::new(signals::signal(Option::None))
 
 // origin: tab_full.mbt:28:1:29:41
 let full_lone : signals::Ref[Bool] = signals::ref_new(false)
@@ -38708,6 +40464,33 @@ let windows_here_owner : collections::OrderedMap[Int, String] = collections::ord
 let windows_here_screens : Map[String, Int] = Map::new()
 let windows_here_terminals : Map[String, Int] = Map::new()
 
+// (remote_space.pion: the workspaces whose 远程 shows all of it, not what is the person's alone; each shell's own,
+// init_window_shell)
+let remote_hub_all : ShellSignal[Array[String]] = ShellSignal::new(signals::signal([]))
+
+// (remote_space.pion: whether the strip of 远程's tabs stands over a phone's pages, taking the status bar's
+// room from them; each shell's own, init_window_shell)
+let active_strip_on : ShellSignal[Bool] = ShellSignal::new(signals::signal(false, same=fn(a, b) { a == b }))
+
+// (remote_space.pion: 远程's workspace's tabs by workspace and the one shown; each shell's own, init_window_shell)
+let remote_spaces : ShellSignal[Array[RemoteSpaceState]] = ShellSignal::new(signals::signal([]))
+
+// (remote_folders.pion: 远程's folders folded, by whose and id; each shell's own, init_window_shell)
+let remote_folded : ShellSignal[Array[String]] = ShellSignal::new(signals::signal([]))
+
+// (remote_folders.pion: whether the workspace 远程 shows has folders, as what shows them last read; each shell's own,
+// init_window_shell)
+let remote_folders_seen : ShellSignal[Bool] = ShellSignal::new(signals::signal(false, same=fn(a, b) { a == b }))
+
+// (remote_folders.pion: the plan of 一键整理 shown before it is applied; each shell's own, init_window_shell)
+let remote_plan_shown : ShellSignal[Option[RemotePlan]] = ShellSignal::new(signals::signal(Option::None))
+
+// monoid-process-global: a count of 远程's records made in the run (remote_folders.pion remote_record_id), only rising, so no two of them share an id
+let remote_record_seq : signals::Ref[Int] = signals::ref_new(0)
+
+// monoid-process-global: a count of new terminals given a window of their own (`new#<n>`, window.pion open_window), only rising, so no two windows of the run share a new terminal's key
+let terminal_window_seq : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: window.mbt:353:1:46:46
 let tab_windows : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
@@ -38905,6 +40688,10 @@ let preview_choice : signals::Ref[Int] = signals::ref_new(0)
 
 let registering_preview : signals::Ref[Bool] = signals::ref_new(false)
 
+// Set while an answer the process reads is done after the window that asked it closed (shell_answer_process): what
+// it would say is that window's, said nowhere
+let answer_window_gone : signals::Ref[Bool] = signals::ref_new(false)
+
 let shell_in : signals::Ref[Int] = signals::ref_new(0)
 
 let window_shells : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
@@ -38963,6 +40750,9 @@ let notice_target_order : Array[String] = []
 
 // A parsed tap has no account to bind it to until the workspace is known. Never carry it past sign-out.
 let notice_waiting : Array[(LinkTarget, Option[Double], Bool)] = []
+// (远程's tabs opened under an account that signs out or is switched from: let go of, remote_space.pion)
+let init_remote_space : Unit = on_account_revoked(remote_space_account_left)
+
 let init_notice_waiting : Unit = on_account_revoked(fn(old) {
   if old != "" { notice_waiting.clear() }
 })
@@ -39000,7 +40790,16 @@ let init_window_shell : Unit = {
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
   shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
+  shell_kept_signal(remote_hub_all, fn() { signals::signal([]) })
+  shell_kept_signal(active_strip_on, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+  shell_kept_signal(remote_spaces, fn() { signals::signal([]) })
+  shell_kept_signal(remote_folded, fn() { signals::signal([]) })
+  shell_kept_signal(remote_folders_seen, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+  shell_kept_signal(remote_plan_shown, fn() { signals::signal(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
+  // (the tab over the whole window each shell's own: tab_full.pion; one shell's layer never closes another's)
+  shell_kept_signal(tab_full, fn() { signals::signal(Option::None) })
+  shell_kept_ref(full_lone, fn() { false })
   // A chat window shares navigation with its opener but has its own full-window viewer.
   preview_state.keep_signal(viz_full, fn() { signals::signal(Option::None) })
   preview_state.keep_ref(preview_choice, fn() { 0 })

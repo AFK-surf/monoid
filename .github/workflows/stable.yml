@@ -427,12 +427,15 @@ jobs:
               if (Test-Path $vsRoot) { $paths += $vsRoot }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
@@ -602,12 +605,15 @@ jobs:
               if (Test-Path $vsRoot) { $paths += $vsRoot }
             }
           }
-          Add-MpPreference -ExclusionPath $paths
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -956,11 +962,30 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+      # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
+      # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
+      - id: pdf-key
+        run: |
+          set -eu
+          folio=$(awk '/^name = "folio_worker"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || folio=$(awk '/^name = "folio_text"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || { echo "::error::no folio_worker revision in pion/app/pion.lock"; exit 1; }
+          wopt=$("$PION_WASM_OPT" --version)
+          printf 'pdf-worker: pionc %s, folio %s, %s\n' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt"
+          echo "hash=$(printf '%s\n%s\n%s' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - id: pdf-worker
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
+          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
+      # (pdf-worker.wasm the pipeline's mbui-web saved under the same key, read alone here; a miss builds it)
       - run: |
           "$PIONC" fetch pion/app > /dev/null
+          PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
+          if [ -f "$PDF_DIR/pdf-worker.wasm" ]; then export PDF_WASM_DIR="$PDF_DIR"; fi
           bash pion/app/scripts/web-app.sh
       # (the pure-Pion bundle as it is served, checked as the pipeline's mbui-web checks the beta's: its core round
       # trips in Node, and a wasm over 20 MiB refused as one wasm-opt did not run on)

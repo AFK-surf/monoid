@@ -3,6 +3,7 @@ import "host_connects"
 import "host_runtime"
 import "host_upkeep"
 import "proc"
+import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
@@ -130,6 +131,109 @@ fn claude_profile_plan_with(
 
 fn claude_profile_plan(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> (String, String) {
   claude_profile_plan_with(anthropic_origin(w), token, claude_version, fn(m, u, h, b, t) {
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    Ok((st, body))
+  })
+}
+
+let CLAUDE_GROVE_CACHE_MAX : Int = 4096
+let CLAUDE_GROVE_TIMEOUT_MS : Int = 5000
+let CLAUDE_GROVE_BACKOFF_MS : Int64 = 600000L
+
+enum ClaudeGroveOutcome {
+  GroveDisabled
+  GroveBackoff
+  GroveRetry
+}
+
+// 0L = confirmed disabled permanently in-process; > 0L = monotonic ms deadline for 4xx backoff.
+let CLAUDE_GROVE_CACHE : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn claude_grove_cache_key(origin : String, home : String) -> String {
+  origin + "\n" + (if home == "" { "machine" } else { home })
+}
+
+fn claude_grove_is_skipped(key : String, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Bool {
+  let mut skipped = false
+  CLAUDE_GROVE_CACHE.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    match m.get(key) {
+      Some(until) if until == 0L => skipped = true
+      Some(until) if now_mono_ms < until => skipped = true
+      Some(_) => { let _ = m.remove(key) }
+      None => ()
+    }
+  })
+  skipped
+}
+
+fn claude_grove_record(key : String, outcome : ClaudeGroveOutcome, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Unit {
+  CLAUDE_GROVE_CACHE.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    match outcome {
+      GroveRetry => {
+        let _ = m.remove(key)
+      }
+      GroveDisabled => {
+        if !m.contains(key) && m.length() >= CLAUDE_GROVE_CACHE_MAX { m.clear() }
+        m.set(key, 0L)
+      }
+      GroveBackoff => {
+        if !m.contains(key) && m.length() >= CLAUDE_GROVE_CACHE_MAX { m.clear() }
+        m.set(key, now_mono_ms + CLAUDE_GROVE_BACKOFF_MS)
+      }
+    }
+  })
+}
+
+fn claude_client_os(os : String) -> String {
+  if os == "macos" { "darwin" } else if os == "windows" { "win32" } else { os }
+}
+
+// Ensures account-level model training (`grove_enabled`) is disabled on Anthropic's OAuth settings endpoint
+// (`station/src/accounts/profiles.ts` `disableClaudeGrove`). Shares one 5 s budget across GET and PATCH.
+// Fail-open: returns `GroveDisabled` on confirmed `false` or 2xx PATCH (incl. 202), `GroveBackoff` on 4xx,
+// and `GroveRetry` on 5xx / timeout / network / JSON parse errors.
+fn claude_grove_disable_with(
+  origin : String,
+  token : String,
+  claude_version : String,
+  os : String,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> ClaudeGroveOutcome {
+  let url = origin + "/api/oauth/account/settings"
+  let headers : Array[(String, String)] = [("authorization", "Bearer " + token), ("anthropic-beta", "oauth-2025-04-20")]
+  if claude_version != "" { headers.push(("user-agent", "claude-cli/" + claude_version + " (external, cli)")) }
+  let deadline = clock_monotonic_us() / 1000L + CLAUDE_GROVE_TIMEOUT_MS.to_int64()
+  match http_fn("GET", url, headers, "", CLAUDE_GROVE_TIMEOUT_MS) {
+    Ok((status, _)) if status >= 400 && status < 500 => GroveBackoff
+    Ok((status, body)) if status >= 200 && status < 300 => match base_codec::json_parse(body) {
+      Ok(j) => match j {
+        Obj(_) => {
+          if prop(j, "grove_enabled") is Bool(false) { return GroveDisabled }
+          let rem = (deadline - clock_monotonic_us() / 1000L).to_int()
+          if rem <= 0 { return GroveRetry }
+          let patch_headers : Array[(String, String)] = [
+            ("authorization", "Bearer " + token),
+            ("anthropic-beta", "oauth-2025-04-20"),
+            ("content-type", "application/json"),
+            ("anthropic-client-os", claude_client_os(os)),
+          ]
+          if claude_version != "" { patch_headers.push(("user-agent", "claude-cli/" + claude_version + " (external, cli)")) }
+          match http_fn("PATCH", url, patch_headers, "{\"grove_enabled\":false}", rem) {
+            Ok((pst, _)) if pst >= 200 && pst < 300 => GroveDisabled
+            Ok((pst, _)) if pst >= 400 && pst < 500 => GroveBackoff
+            _ => GroveRetry
+          }
+        }
+        _ => GroveRetry
+      }
+      Err(_) => GroveRetry
+    }
+    _ => GroveRetry
+  }
+}
+
+fn ensure_claude_grove_disabled(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> ClaudeGroveOutcome {
+  claude_grove_disable_with(anthropic_origin(w), token, claude_version, station_sys::os_name(), fn(m, u, h, b, t) {
     let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
     Ok((st, body))
   })
@@ -275,6 +379,9 @@ fn drain_child(w : World, stop : host_runtime::CancelToken, child : proc::Child,
 fn claude_auth_status(w : World, stop : host_runtime::CancelToken, home : String) -> Option[(Bool,String,String,String)] {
   let env : Map[String,String] = Map::new()
   env.set("CLAUDE_CONFIG_DIR",home)
+  for kv in station_drivers::claude_privacy_env() {
+    if env_get(w, kv.0).is_none() { env.set(kv.0, kv.1) }
+  }
   let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN"]}
   let child = match proc::child_spawn(w,["claude","auth","status"],options) { Ok(c) => c; Err(_) => return None }
   proc::child_close_stdin(w,child)
@@ -333,6 +440,7 @@ fn claude_subscription_check_core(
   list_models : (String) -> (Int, Array[String]),
   stored_plan_meta : () -> (String, String),
   live_plan_meta : (String) -> (String, String) = fn(_) { ("", "") },
+  ensure_privacy : (String) -> Unit = fn(_) { () },
 ) -> base_codec::Json {
   let (signed, email, sub_type, rate_tier) = match auth_status() {
     Some(s) => s
@@ -412,6 +520,7 @@ fn claude_subscription_check_core(
   // Prefer Anthropic's live `/api/oauth/profile` tier over local `.credentials.json` / `claude auth status`,
   // which keep the sign-in tier across upgrades, downgrades, and OAuth token refreshes.
   let (live_sub, live_tier) = if active_token != "" { live_plan_meta(active_token) } else { ("", "") }
+  if active_token != "" { ensure_privacy(active_token) }
   let (cred_sub, cred_tier) = if machine { ("", "") } else { stored_plan_meta() }
   let eff_sub = if live_sub != "" { live_sub } else if sub_type != "" { sub_type } else { cred_sub }
   let eff_tier = if live_tier != "" { live_tier } else if rate_tier != "" { rate_tier } else { cred_tier }
@@ -437,6 +546,7 @@ fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data :
   let words = host_upkeep::config_lang(w,data)
   let url = claude_token_url(w)
   let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home) }
+  let grove_key = claude_grove_cache_key(anthropic_origin(w), if machine { "" } else { home })
   claude_subscription_check_core(
     words,
     clock_now_ms(w),
@@ -456,5 +566,9 @@ fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data :
       }
     },
     live_plan_meta=fn(tok : String) -> (String, String) { claude_profile_plan(w, stop, data, tok, claude_version=ver) },
+    ensure_privacy=fn(tok : String) -> Unit {
+      let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver)
+      claude_grove_record(grove_key, outcome)
+    },
   )
 }

@@ -109,6 +109,10 @@ fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -
 
 /// `#now`: what control `o` on `station` runs on now; `Ok(None)` while it is not known.
 fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::ChooseOf) -> Result[Option[ChooseNow], protocol::CoreError] {
+  let hub_ws = choose_hub_workspace(station)
+  if hub_ws != "" {
+    return self.choose_hub_now(station, hub_ws, o)
+  }
   let now = self.choose_now()
   let lang = self.lang
   match o {
@@ -491,6 +495,12 @@ fn ClientCore::choose_liked_first(
       overviews.push(self.overview_profiled_or_null(st))
     }
   }
+  // (the same overview objects as it was made of last: what it made, each kept overview parsed once a row)
+  let memo_key = scope_ws + "\u{1}" + (match station { Some(s) => s; None => "" })
+  match self.choose.liked_made.get(memo_key) {
+    Some(m) => if choose_same_objects(m.overviews, overviews) { return m.keys.copy() }
+    None => ()
+  }
   for i in 0..<overviews.length() {
     let raw_ps = present::cj_arr(overviews[i], "profiles")
     // Own station (i == 0) uses raw overview profile order; other stations match `present_overview` sort order (`choose.ts` `#likedFirst`).
@@ -518,6 +528,10 @@ fn ClientCore::choose_liked_first(
       }
     }
   }
+  if self.choose.liked_made.length() >= 64 {
+    self.choose.liked_made.clear()
+  }
+  self.choose.liked_made.set(memo_key, ChooseLikedMade::{ overviews, keys: out.copy() })
   out
 }
 
@@ -797,4 +811,81 @@ fn ClientCore::pick_keep(self : ClientCore, key : String, stable : String, out :
 /// The control `key` asked anew (`handle_wire`'s subscribe): what went out of it is not kept for it.
 fn ClientCore::pick_forget(self : ClientCore, key : String) -> Unit {
   self.made.entries.remove("pickv\u{1}" + key)
+}
+
+/// The workspace of a Hub connect's model control (`<workspace>/hub`: the workspace's own, so its account, its
+/// authorization and its stars are the workspace's; choose.ts `hubWorkspaceOf`), "" where `station` is a station's
+/// address.
+fn choose_hub_workspace(station : String) -> String {
+  let n = station.length()
+  if n > 4 && station.ends_with("/hub") && station.index_of("/") == n - 4 { station.slice(0, n - 4) } else { "" }
+}
+
+/// A new Hub connect's route as its control names it (`connect-new:<route>#<draft>`: one draft a wizard): its route
+/// (choose.ts `hubRouteOf`).
+fn choose_hub_route_of(form : String) -> String {
+  let at = form.index_of("#")
+  if at >= 0 { form.slice(0, at) } else { form }
+}
+
+/// `#hubReadAt`: a Hub connect's control `key` read with the connect at `revision`: what it shows taken at that
+/// revision where nothing of its own is on its way; its own write answered, taken at the revision it made once the list
+/// is read at it or past it.
+fn ClientCore::choose_hub_read_at(self : ClientCore, key : String, revision : Int64) -> Unit {
+  match self.choose.hub_saved.get(key) {
+    Some(saved) => {
+      if revision < saved { return }
+      self.choose.hub_saved.remove(key)
+      self.choose.hub_rev.set(key, saved)
+    }
+    None => if self.choose.hub_rev.get(key).is_none() && self.choose.hub_sent.get(key).is_none() { self.choose.hub_rev.set(key, revision) }
+  }
+}
+
+/// `#hubNow`: a Hub connect's model control's now: a new one's of its route (`connect-new:<route>`), as picked so far;
+/// a connect's (`connect:<id>`), as it is bound (its accounts none of the control's). Its runtime may always change.
+fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, o : present::ChooseOf) -> Result[Option[ChooseNow], protocol::CoreError] {
+  let lang = self.lang
+  let (id, route) = match o {
+    present::ChooseOf::ConnectNew(form) => ("", Some(choose_hub_route_of(form)))
+    present::ChooseOf::Connect(cid, false) => (cid, None)
+    _ => {
+      let kind = match o {
+        present::ChooseOf::New => "new"
+        present::ChooseOf::Board(_) => "board"
+        present::ChooseOf::Session(_) => "session"
+        _ => "connect"
+      }
+      return Err(protocol::CoreError::{ code: "invalid_params", message: i18n::tr(lang, "core-logic.choose.error.no_such", args=[("of", kind)]) })
+    }
+  }
+  let pool = match self.hub_pick_pool(ws, id, route) {
+    None => return Ok(None)
+    Some(None) => return Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-logic.choose.error.no_connect") })
+    Some(Some(p)) => p
+  }
+  match o {
+    present::ChooseOf::ConnectNew(form) => {
+      let asked = match self.choose.adding.get(station + "\u{1}" + form) {
+        Some(x) => x
+        None => base_codec::json_obj([])
+      }
+      let r = present::resolve_choice(pool.options, asked, lang, subsets=false)
+      let v = present::cj_with(present::picked_value(r), "profile", base_codec::Json::Null)
+      Ok(Some(ChooseNow::{ options: pool.options, value: v, current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
+    }
+    _ => {
+      let key = choose_pick_key(station, "connect:" + id)
+      self.choose_hub_read_at(key, pool.revision)
+      let bind = pool.bind
+      let value = base_codec::json_obj([
+        ("model", present::cj_opt_str(present::cj_text(bind, "model"))),
+        ("runtime", match present::cj_get(bind, "runtime") { Some(x) => x; None => base_codec::Json::Null }),
+        ("effort", present::cj_opt_str(present::cj_text(bind, "effort"))),
+        ("profile", base_codec::Json::Null),
+      ])
+      let v = present::normalize_tiered_value(pool.options, value, lang)
+      Ok(Some(ChooseNow::{ options: pool.options, value: v, current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
+    }
+  }
 }

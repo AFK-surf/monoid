@@ -11,7 +11,7 @@ import { archiveLookOf, recentConnectPeople } from "../../src/store/store.ts";
 import { TranscriptTail, type TailState } from "./tail.ts";
 import { brief } from "./transcript.ts";
 import type { RuntimeKind } from "../../src/agents/runtime.ts";
-import { session, sessionPlace, sessions, summary, thread, threads, timeline, transcriptFile, transcriptState, widgetState } from "./sessions.ts";
+import { session, sessionPlace, sessions, summary, thread, threads, threadsPage, timeline, transcriptFile, transcriptState, widgetState } from "./sessions.ts";
 
 /// `?turns=`: how many of a session's latest turns; none (or not a count): all of them, as a device from before reads.
 const latest = (v: unknown): number | null => (typeof v === "string" && /^\d{1,6}$/.test(v) ? Number(v) : null);
@@ -93,7 +93,9 @@ export const sessionOps: Record<string, ReadOp> = {
   transcriptFile: (s, a) => transcriptFile(s, a.key, a.lang),
   widgetState: (s, a) => widgetState(s, a.key, a.path, a.lang),
   sessionPlace: (s, a) => sessionPlace(s, a.key, a.path ?? "", a.lang),
-  threads: (s, a) => threads(s, a.viewer, a.session ?? null, a.lang, a.archived !== false),
+  threads: (s, a) => typeof a.page === "string" && (a.session ?? null) === null
+    ? threadsPage(s, a.viewer, a.page, a.archived !== false)
+    : threads(s, a.viewer, a.session ?? null, a.lang, a.archived !== false),
   thread: (s, a) => thread(s, a.viewer, a.id, a.lang),
   openJobs: (s, a) => openJobs(s, a.viewer, a.lang, a.chats !== false),
   job: (s, a) => job(s, a.id),

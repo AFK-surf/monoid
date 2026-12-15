@@ -279,7 +279,7 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = []) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[Bool, String] {
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
     let wire = field(request, "connect")
@@ -371,7 +371,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       } else { base_codec::json_null() }
       let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
       let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made,on_rows~)
     }
   }
 }
@@ -560,7 +560,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   }
   let made : Array[String] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=self.events.on_rows) {
     Ok(deliver) => {
       // (each chat this event began, its rows committed: the plugins' `chat.created`)
       for k in made { chat_made(owner, k, now) }

@@ -55,7 +55,7 @@ fn hlt_keep(root : String, ws : String, origin : String) -> Unit {
 }
 
 fn hlt_dir(name : String) -> (String, String) {
-  let parent = "/tmp/stillfail-hlt-" + name + "-" + clock_monotonic_us().to_string()
+  let parent = station_sys::tmpdir() + "/stillfail-hlt-" + name + "-" + clock_monotonic_us().to_string()
   (parent, parent + "/case")
 }
 

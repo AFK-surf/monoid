@@ -651,6 +651,8 @@ pub fn SyncScheduler::fetch_marks_k(
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
+        // (the `shared_mark` generation a `304`'s replay is exactly what is kept at: `marks_replay`)
+        let replay_gen_box : Array[Option[Int64]] = [None]
         let reply_marks_tag_box : Array[Option[(String, String)]] = [None]
         let start_marks_dirty_box : Array[Int] = [0]
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
@@ -672,10 +674,11 @@ pub fn SyncScheduler::fetch_marks_k(
           self.events.marks_reads.set(ticket[0], Map::new())
           fence[0] = self.shared_read_fence()
           reply_marks_tag_box[0] = None
+          replay_gen_box[0] = None
           start_marks_dirty_box[0] = self.events.woke.marks_dirty_gen
           let want_email = self.events.viewer_email
           let want_scope = self.events.marks_sync_scope(want_email)
-          let held_tag = if is_whole && want_email.length() > 0 && self.events.shared_baseline_identity_valid() && self.events.reconstruct_marks_json_from_db(want_email).is_some() {
+          let held_tag = if is_whole && want_email.length() > 0 && self.events.shared_baseline_identity_valid() && self.events.has_marks_baseline_in_db(want_email) {
             match self.events.read_sync_tag("marks") {
               Some((etag, tag_scope)) if tag_scope == want_scope => Some(etag)
               _ => None
@@ -749,13 +752,14 @@ pub fn SyncScheduler::fetch_marks_k(
                   (Some(ht), Some((ct, cs))) => ht == ct && cs == want_scope
                   _ => false
                 }
-                let recon = if self.events.woke.marks_dirty_gen == start_marks_dirty_box[0] && j_len == 0 && tag_same {
-                  self.events.reconstruct_marks_json_from_db(want_email)
-                } else {
-                  None
+                let recon = match cur_tag {
+                  Some(tag) if self.events.woke.marks_dirty_gen == start_marks_dirty_box[0] && j_len == 0 && tag_same =>
+                  self.events.marks_replay(want_email, tag)
+                  _ => None
                 }
                 match recon {
-                  Some(j) => {
+                  Some((j, gen)) => {
+                    replay_gen_box[0] = gen
                     reply_marks_tag_box[0] = cur_tag
                     fk(effect::Exit::Succeeded(j))
                   }
@@ -789,7 +793,7 @@ pub fn SyncScheduler::fetch_marks_k(
             None
           }
           let staged = self.events.has_staged_shared()
-          match self.events.apply_marks_to_db(j, is_whole, scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=fence[0], marks_tag=marks_tag) {
+          match self.events.apply_marks_to_db(j, is_whole, scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=fence[0], marks_tag=marks_tag, kept_gen=if marks_tag.is_some() { replay_gen_box[0] } else { None }) {
             sql::SqlResult::Err(e) => Err(e.to_string())
             sql::SqlResult::Ok(affected) => {
               if is_whole && staged && !self.events.shared_refetch {

@@ -71,6 +71,8 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
   ["moveFailed", opt("ChatMoveFailed"), { doc: "The chat's latest move to another station failed or was refused (overview `move.failed`), until dismissed locally or retried. Absent otherwise." }],
   ["moving", opt("ChatMoving"), { doc: "It is going to another station now (its station's overview `move.chats`, or a move of it asked here and taken):\nread-only, its menu, swipes and cards offering no change (each refused `chat_moving` if asked). As the chat's page\nsays it (ChatView::moving) but how far (`progress`), which only the page says. Absent otherwise." }],
+  ["deletable", opt("bool"), { doc: "The station says this chat owns its session and the viewer can write." }],
+  ["hasOpened", opt("bool"), { doc: "Preview sub-chats before deleting this chat." }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
@@ -417,6 +419,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
     ["projects", opt("bool"), { doc: "True when this chat's host station advertises the `projects` feature." }],
     ["projectsWritable", opt("bool"), { doc: "True when this chat's host station is online, advertises `projects`, and the viewer is not a read-only member." }],
+    ["threadMoved", opt("bool"), { doc: "The chat has moved from the requested station. Use its session for message writes because the thread belongs to the destination." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),
   ThreadShown: struct([
     ["id", "i64", { client: "I54" }],
@@ -551,7 +554,12 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["archived", opt("bool"), { doc: "It is archived (its station's archivedRows). Absent otherwise." }],
     ["note", opt("String"), { doc: "Where it stands in words, where its list's row is not there to say it: 已归档. Absent otherwise." }],
     ["thread", opt("i64"), { client: opt("I54"), doc: "Its thread, for a link to one of its messages (`messagePeek`). Absent for a chat with none." }],
+    ["agents", opt(vec("LinkedAgent")), { doc: "Its agents, one of each model maker in the order they come, for the marks its mention leads with. Absent when\narchived, its record not read, or with none." }],
   ], { doc: "A chat a message links to (views.ts #linkedChats)." }),
+  LinkedAgent: struct([
+    ["runtime", "RuntimeKind"],
+    ["maker", opt("String"), { doc: "Who made its model, by id (`maker_anthropic`'s `anthropic`). Absent where its model names none." }],
+  ], { doc: "An agent of a linked chat (`LinkedChat.agents`), one of each maker." }),
   Opener: struct([
     ["station", "String", { doc: "Its station's address." }],
     ["session", "String", { doc: "Its key: the list's id of it." }],

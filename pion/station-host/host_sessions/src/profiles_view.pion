@@ -356,17 +356,21 @@ fn profile_view_with(
   base_codec::json_obj(out)
 }
 
-// Every profile's check and allowance as kept, by profile.
+// Every profile's check and allowance as kept, by profile, the first 1000 rows (none where the read failed): the
+// table as `profile_status_load_rows` keeps it, shared with every snapshot taken on the connection.
 fn statuses_kept(db : sql_db::Db) -> Map[String,(base_codec::Json,base_codec::Json)] {
   let out : Map[String,(base_codec::Json,base_codec::Json)] = Map::new()
-  let parsed = fn(r : Map[String,base_codec::Json], k : String) -> base_codec::Json {
-    match base_codec::json_parse(text_column(r,k)) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }
+  let parsed = fn(text : String) -> base_codec::Json {
+    match base_codec::json_parse(text) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }
   }
-  match db.all("SELECT profile,check_json,quota_json FROM profile_status LIMIT 1000",[]) {
-    Ok(rows) => { for r in rows { out.set(text_column(r,"profile"),(parsed(r,"check_json"),parsed(r,"quota_json"))) } }
-    Err(_) => ()
+  match profile_status_load_rows(db) {
+    Ok(rows) => {
+      let n = if rows.length() > 1000 { 1000 } else { rows.length() }
+      for i in 0..<n { out.set(rows[i].0,(parsed(rows[i].1),parsed(rows[i].2))) }
+      out
+    }
+    Err(_) => Map::new()
   }
-  out
 }
 
 // What the overview says of a profile's sharing (share/index.ts `profileView`; null: not shared).
@@ -395,7 +399,7 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
       }
     } else if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
     out.push(("reachable",base_codec::json_bool(true)))
-    if !off { out.push(("pausable",base_codec::json_bool(true))) }
+    if off { out.push(("hostOff",base_codec::json_bool(true))) } else { out.push(("pausable",base_codec::json_bool(true))) }
     return base_codec::json_obj(out)
   }
   let users : Array[base_codec::Json] = []

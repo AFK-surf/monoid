@@ -549,6 +549,8 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     const thirdPartyReset = "2030-01-15T08:15:00Z";
     agyKnobs("");
     let tier: object | null = { paidTier: { id: "g1-pro-tier" } };
+    let projectOnly = false;
+    let emptyDirectWindows = false;
     let summaryStatus = 200;
     let dailyWeekly = true;
     let dailyFiveHour = false;
@@ -556,8 +558,9 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     let googleDown = false;
     dailyRoute = (r) => {
       if (googleDown) return "drop";
-      if (r.url.endsWith(":loadCodeAssist")) return { status: 200, body: tier === null ? { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] } : { ...tier, cloudaicompanionProject: "aicode-consumers" } };
+      if (r.url.endsWith(":loadCodeAssist")) return { status: 200, body: tier !== null ? { ...tier, cloudaicompanionProject: "aicode-consumers" } : projectOnly ? { cloudaicompanionProject: "aicode-consumers", ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] } : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] } };
       if (r.url.endsWith(":retrieveUserQuotaSummary")) {
+        if (emptyDirectWindows) return { status: 200, body: { groups: [] } };
         if (summaryStatus !== 200) return { status: summaryStatus, body: { error: { message: "internal" } } };
         // (Google leaves Gemini's group out where the User-Agent is not the CLI's)
         const gemini = [
@@ -569,7 +572,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
           { displayName: "Claude and GPT models", buckets: [{ bucketId: "3p-weekly", window: "weekly", remainingFraction: 1 }, { bucketId: "3p-5h", window: "5h", remainingFraction: 0.9, resetTime: thirdPartyReset }] },
         ] } };
       }
-      if (r.url.endsWith(":fetchAvailableModels")) return { status: 200, body: { models: {
+      if (r.url.endsWith(":fetchAvailableModels")) return emptyDirectWindows ? { status: 200, body: { models: {} } } : { status: 200, body: { models: {
         "gemini-4-hydrogen-sonar": { quotaInfo: { ...(geminiSpent ? {} : { remainingFraction: 0.92 }), resetTime: geminiReset } },
         "gemini-3.8-flash-tiered": { quotaInfo: { ...(geminiSpent ? {} : { remainingFraction: 0.98 }), resetTime: geminiReset } },
         "claude-opus-5-5-high": { quotaInfo: { remainingFraction: 0.9, resetTime: thirdPartyReset } },
@@ -646,8 +649,19 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual((await quota("ag-d")).windows, [gemini5h, { ...thirdParty[1], usedPercent: 10 }]);
     assert.deepEqual(prodAsked, []);
     summaryStatus = 200;
-    // Neither a paid nor a current tier: no plan, held, never the location's words.
+    // No paid/current tier, but routed to a Cloud AI Companion project (FB-157): query with the project; ok when
+    // windows exist (without plan), unavailable (never blocked) when neither summary nor models return windows.
     tier = null;
+    projectOnly = true;
+    dailyWeekly = false;
+    const projectOnlyQ = await quota("ag-d");
+    assert.deepEqual([projectOnlyQ.state, projectOnlyQ.plan, projectOnlyQ.windows], ["ok", undefined, [gemini5h, ...thirdParty]]);
+    emptyDirectWindows = true;
+    const projectNoWindows = await quota("ag-d");
+    assert.deepEqual([projectNoWindows.state, projectNoWindows.detail], ["unavailable", zh["station.quota.agyLocationUnavailable"]]);
+    emptyDirectWindows = false;
+    projectOnly = false;
+    // Neither a paid/current tier nor a project: no plan, held, never the location's words.
     const noPlan = await quota("ag-d");
     assert.deepEqual([noPlan.state, noPlan.detail], ["blocked", zh["station.quota.agyNoPlan"]]);
     // Another eligibility refusal: Google's words as they are, never "no plan", turned on or not.
@@ -908,6 +922,7 @@ const providers = laneB(async () => {
     let usage: (a: QAsked) => QReply = () => ({ status: 200, body: {} });
     let token: (a: QAsked) => QReply = () => ({ status: 200, body: { access_token: "new", refresh_token: "refresh-new", expires_in: 28800 } });
     route["/anth/api/oauth/usage"] = (q) => usage(q);
+    route["/anth/api/oauth/account/settings"] = () => ({ status: 200, body: { grove_enabled: false } });
     route["/token"] = (q) => token(q);
     const fresh_ = () => login("cl", credentials(lasting(), "t"));
     // An account its provider refuses is blocked; a sign-in no longer good is not.
@@ -1040,13 +1055,13 @@ const providers = laneB(async () => {
     usage = (q) => (q.headers.authorization === "Bearer new" ? { status: 200, body: { five_hour: { utilization: 42 } } } : { status: 401, body: {} });
     assert.equal((await quota("cl-ab")).state, "ok");
     assert.ok(!existsSync(stale), "the lock let go once renewed");
-    // The installed Claude Code's version is the User-Agent of the renewal and the reads; none made up without it.
+    // The installed Claude Code's version is the User-Agent of the renewal, usage read, and settings check; none made up without it.
     const ua = "claude-cli/2.1.100 (external, cli)";
     writeFileSync(join(homeOf("cl-ua"), "version"), "2.1.100 (Claude Code)\n");
     login("cl-ua", credentials(lasting()));
     n = asked.length;
     assert.equal((await quota("cl-ua")).state, "ok");
-    assert.deepEqual(since(n).map((r) => [r.method, r.headers["user-agent"]]), [["GET", ua], ["POST", ua], ["GET", ua]]);
+    assert.deepEqual(since(n).map((r) => [r.method, r.headers["user-agent"]]), [["GET", ua], ["POST", ua], ["GET", ua], ["GET", ua]]);
     rmSync(join(homeOf("cl-ua"), "version"));
     login("cl-ua", credentials(1));
     n = asked.length;

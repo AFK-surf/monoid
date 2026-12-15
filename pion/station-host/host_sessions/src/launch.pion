@@ -108,6 +108,8 @@ pub struct DeferredRunnerLaunch {
   steer : host_runtime::Mailbox[String]
   stop : host_runtime::CancelToken
   afresh_note : Option[String]
+  // (its store's word that it reads its work back, as the launch was planned: `row_reads_back`)
+  read_back : Bool
   pending_long : Bool
   bin : Option[String]
 }

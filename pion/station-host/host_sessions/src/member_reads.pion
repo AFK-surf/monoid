@@ -736,7 +736,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
   }
   while !host_runtime::cancelled(token) {
     let db = match sql_db::Db::attach(db_path) {
-      Ok(d) => d
+      Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
       Err(e) => {
         failures = failures + 1
         io_eprintln(w, "usage cache: the store did not open; trying again: " + e.message)
@@ -783,7 +783,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
 /// Keeps startup `read_indexes` O(1) while converging old v13 stores in bounded 32-row transactions.
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(db_path) {
-    Ok(d) => d
+    Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
     Err(e) => {
       io_eprintln(w, "usage: remote runs backfill open failed: " + e.message)
       return

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 import "station_cloud"
 import "station_common"
@@ -954,4 +955,152 @@ test "zz12d: pooled duplex-body Read clean 0-byte EOF before STOPPING resolves w
 // The `acceptBi`s waiting on `conn`, oldest first.
 fn pp_takers(f : FrontLink, conn : Int64) -> Array[Int64] {
   match f.takers.get(conn) { Some(t) => t.to_array(); None => [] }
+}
+
+// A pooled connection with request 1 reading on it, and request 2 opening its stream on it, kept from before.
+fn d276_reused(tag : String, rq : ReplyQueue) -> PpHarness {
+  let h = pp_make(tag); let p = h.plane
+  zz_ask(p, rq, 1L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  zz_sock(h.front, 501L, 601L)
+  zz_to_read(p, 1L, 601L, 1000L)
+  debug_assert(zz_front_id(h.front, "connect") < 0L, "setup: one dial, answered")
+  zz_ask(p, rq, 2L, 1001L)
+  match p.net.active.get(pp_active_call_for_token(p, 2L)) {
+    Some(q) => debug_assert(q.stage is Open && q.reused && q.connection == 501L, "setup: request 2 opens on the kept connection")
+    None => panic("setup: request 2 not active")
+  }
+  h
+}
+
+// The `conn.closed` watch the pool keeps on `conn`.
+fn d276_closed_watch(f : FrontLink, conn : Int64) -> Int64 {
+  let mut n = -1L
+  for k in f.asks.keys() {
+    match f.asks.get(k) {
+      Some(a) if a.op == "conn.closed" && a.serial != 0L && a.conn == conn && k > n => n = k
+      _ => ()
+    }
+  }
+  n
+}
+
+fn d276_no_reply(rq : ReplyQueue, what : String) -> Unit {
+  match rq.try_recv() {
+    Ok(Some(r)) => panic(what + ": token " + r.token.to_string() + " answered")
+    Ok(None) => panic("reply queue closed")
+    Err(_) => ()
+  }
+}
+
+fn d276_reply_of(rq : ReplyQueue, tok : Int64) -> String {
+  for _ in 0..<4 {
+    match rq.try_recv() {
+      Ok(Some(r)) if r.token == tok => return match r.result { Err(e) => e; Ok(_) => "ok" }
+      Ok(Some(_)) => ()
+      _ => return "none"
+    }
+  }
+  "none"
+}
+
+test "D276: a stream refused as closed on a kept connection is dialed anew once, the connection let go" {
+  for words in ["the connection is closed", "no handle 224182"] {
+    let rq = ReplyQueue::new(8)
+    let h = d276_reused("d276a" + words.length().to_string(), rq); let p = h.plane
+    p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"error\":\"" + words + "\"}")
+    zz_drain(p, 1002L)
+    // (request 1, reading on the connection let go, ends with it; request 2, nothing written, is dialed anew)
+    let mut two = false
+    for _ in 0..<4 {
+      match rq.try_recv() {
+        Ok(Some(r)) => if r.token == 2L { two = true } else { debug_assert(r.result.is_err(), "request 1 ends with its connection") }
+        _ => ()
+      }
+    }
+    if two { panic("request 2 failed rather than dialed anew (" + words + ")") }
+    let dial = zz_front_id(h.front, "connect")
+    debug_assert(dial >= 0L, "a new dial for request 2")
+    match p.net.active.get(pp_active_call_for_token(p, 2L)) {
+      Some(q) => debug_assert(q.stage is Connect && q.redialed && !q.reused, "request 2 waits on its new dial")
+      None => panic("request 2 not waiting on its dial")
+    }
+    debug_assert(pp_count_op(h.front, "conn.close") > 0, "the closed connection was let go")
+    // (the new connection refusing it too: failed, not dialed a third time)
+    p.front_line("{\"id\":" + dial.to_string() + ",\"ok\":{\"conn\":502,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+    zz_drain(p, 1003L)
+    p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"error\":\"the connection is closed\"}")
+    zz_drain(p, 1004L)
+    debug_assert(zz_front_id(h.front, "connect") < 0L, "a connection dialed for it is not dialed again")
+    let w = d276_closed_watch(h.front, 502L)
+    debug_assert(w >= 0L, "setup: 502 watched")
+    p.front_line("{\"id\":" + w.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"\",\"text\":\"closed (code 0)\"}}")
+    zz_drain(p, 1005L)
+    let said = d276_reply_of(rq, 2L)
+    if said == "none" || said == "ok" { panic("request 2 must fail once its new connection closed too: " + said) }
+    debug_assert(zz_front_id(h.front, "connect") < 0L, "no third dial")
+  }
+}
+
+test "D276: conn.closed heard (not stopping) while a request opens on its kept connection redials it once" {
+  let rq = ReplyQueue::new(8)
+  let h = d276_reused("d276b", rq); let p = h.plane
+  let pool_closed = d276_closed_watch(h.front, 501L)
+  debug_assert(pool_closed >= 0L, "setup")
+  p.front_line("{\"id\":" + pool_closed.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"\",\"text\":\"closed by peer (code 0)\"}}")
+  zz_drain(p, 1002L)
+  // (request 1, reading, ends as gone; request 2, nothing written, dials anew)
+  let said = d276_reply_of(rq, 1L)
+  if said == "none" || said == "ok" { panic("request 1 must end as gone: " + said) }
+  d276_no_reply(rq, "request 2 dialed anew")
+  debug_assert(zz_front_id(h.front, "connect") >= 0L, "a new dial for request 2")
+}
+
+test "D276: STOPPING, a stream failing on an open connection (FB-34) and a reset are not dialed anew" {
+  // STOPPING: told as stopping, as before
+  let rq = ReplyQueue::new(8)
+  let h = d276_reused("d276c", rq); let p = h.plane
+  let pool_closed = d276_closed_watch(h.front, 501L)
+  p.front_line("{\"id\":" + pool_closed.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"station stopping\",\"text\":\"closed by peer: station stopping (code 0)\"}}")
+  zz_drain(p, 1002L)
+  let s1 = d276_reply_of(rq, 1L)
+  let s2 = d276_reply_of(rq, 2L)
+  if !s2.contains("is stopping") { panic("request 2 must be told stopping: " + s1 + " / " + s2) }
+  debug_assert(zz_front_id(h.front, "connect") < 0L, "no dial on STOPPING")
+  // FB-34: the stream fails, the connection still there: probed, not dialed anew
+  let rq2 = ReplyQueue::new(8)
+  let h2 = d276_reused("d276d", rq2); let p2 = h2.plane
+  p2.front_line("{\"id\":" + zz_front_id(h2.front, "openBi").to_string() + ",\"error\":\"stream failed\"}")
+  zz_drain(p2, 1002L)
+  debug_assert(zz_front_id(h2.front, "connect") < 0L, "no dial for a stream failing on an open connection")
+  debug_assert(zz_front_id(h2.front, "conn.answers") >= 0L, "its connection is asked whether it is there")
+  // A stream reset: failed as it failed
+  let rq3 = ReplyQueue::new(8)
+  let h3 = d276_reused("d276e", rq3); let p3 = h3.plane
+  p3.front_line("{\"id\":" + zz_front_id(h3.front, "openBi").to_string() + ",\"error\":\"stream reset by peer: code 2\"}")
+  zz_drain(p3, 1002L)
+  let s3 = d276_reply_of(rq3, 2L)
+  if !s3.contains("stream reset") { panic("a reset fails as it failed: " + s3) }
+  debug_assert(zz_front_id(h3.front, "connect") < 0L, "no dial for a reset")
+}
+
+test "D276: a request given up as its stream is refused closed is ended, never left waiting on the connection let go" {
+  let rq = ReplyQueue::new(8)
+  let h = d276_reused("d276f", rq); let p = h.plane
+  match p.net.active.get(pp_active_call_for_token(p, 2L)) {
+    Some(q) => host_runtime::cancel(q.cancel)
+    None => panic("setup: request 2 not active")
+  }
+  p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"error\":\"the connection is closed\"}")
+  zz_drain(p, 1002L)
+  let mut two = false
+  for _ in 0..<4 {
+    match rq.try_recv() {
+      Ok(Some(r)) => if r.token == 2L { two = true; debug_assert(r.result.is_err(), "request 2 ends as given up") }
+      _ => ()
+    }
+  }
+  if !two { panic("request 2 given up must be answered at once") }
+  debug_assert(zz_front_id(h.front, "connect") < 0L, "nothing dialed for a request given up")
 }

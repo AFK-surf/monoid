@@ -1,7 +1,6 @@
 // Run core.wire and core.refreshTopic against the same SQLite file the host populated.
 import "base_codec"
 import "effect"
-import "mesh"
 import "sql"
 import "store"
 import "protocol"
@@ -47,23 +46,6 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
       }
       None => err_resp("no timed readings of " + j_s(args, "station"))
     }
-  }
-  if op == "budget.misses" {
-    // The requests a station's fixture had no answer for (404), by station.
-    let out : Array[(String, base_codec::Json)] = []
-    for st in sess.fixture_replies.keys() {
-      let asked : Array[base_codec::Json] = []
-      match sess.fixture_replies.get(st) {
-        Some(replies) => {
-          for key in replies.keys() {
-            if key.starts_with("\u{1}miss ") { asked.push(base_codec::json_str(key)) }
-          }
-        }
-        None => ()
-      }
-      out.push((st, base_codec::json_arr(asked)))
-    }
-    return ok_resp(base_codec::json_obj(out))
   }
   if op == "budget.stationReplies" {
     let replies : Map[String, Bytes] = Map::new()
@@ -252,93 +234,6 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     sess.core.note_station_link(st, sync::ConnectionState::Connected)
     return ok_resp(base_codec::json_bool(true))
   }
-  if op == "budget.cloudLock" {
-    // (the cloud's answers to the lock's requests, `/v1/...` by method and path, as it said them)
-    let said : Map[String, (Int, base_codec::Json)] = Map::new()
-    for r in get_arr(args, "said") {
-      said.set(j_s(r, "method") + " " + j_s(r, "path"), (j_i(r, "status"), get_json(r, "body")))
-    }
-    let asked : Array[String] = []
-    sess.fixture_unanswered.set("cloud", asked)
-    sess.core.set_cloud_lock_exec_with_dispatch(fn(_sub : String, m : String, p : String, _b : Option[base_codec::Json], may : () -> Bool, on_dispatch : () -> Unit, k : (Result[sync::CloudReply, protocol::CoreError]) -> Unit) -> Unit {
-      if !may() {
-        k(Err(protocol::CoreError::{ code: "aborted", message: "not sent" }))
-        return
-      }
-      on_dispatch()
-      match said.get(m + " " + p) {
-        Some((status, body)) => k(Ok(sync::CloudReply::{ status: status, body: body, retry_after_ms: None }))
-        None => {
-          asked.push(m + " " + p)
-          k(Ok(sync::CloudReply::{ status: 404, body: base_codec::json_obj([("error", base_codec::json_str("not found"))]), retry_after_ms: None }))
-        }
-      }
-    })
-    return ok_resp(base_codec::json_bool(true))
-  }
-  if op == "budget.device" {
-    // (this device's base key, and its signer as the host keeps it: `lock-signer`, a 32-byte seed)
-    let seed = base_codec::base64_decode(j_s(args, "signerSeed")).unwrap_or(Bytes::new(0))
-    let _ = sess.core.set_device_identity(j_s(args, "base"), Some(sync::ed25519_key_id(seed)))
-    sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(seed, bytes)
-      Some(sig)
-    }))
-    return ok_resp(base_codec::json_bool(true))
-  }
-  if op == "budget.vaultHost" {
-    // (the device's storage and secure storage as the TypeScript core's host left them: `{key: base64}`,
-    // `{key: {value: base64, user}}`; random bytes from a fixed seed; no service reached)
-    let storage : Map[String, Bytes] = Map::new()
-    match base_codec::json_get(args, "storage") {
-      Some(base_codec::Json::Obj(kv)) => {
-        for e in kv {
-          storage.set(e.0, base_codec::base64_decode(match e.1 { base_codec::Json::Str(t) => t; _ => "" }).unwrap_or(Bytes::new(0)))
-        }
-      }
-      _ => ()
-    }
-    let secure : Map[String, Bytes] = Map::new()
-    match base_codec::json_get(args, "secure") {
-      Some(base_codec::Json::Obj(kv)) => {
-        for e in kv {
-          secure.set(e.0, base_codec::base64_decode(j_s(e.1, "value")).unwrap_or(Bytes::new(0)))
-        }
-      }
-      _ => ()
-    }
-    let seed = [0x5eed]
-    sess.core.set_vault_host(sync::VaultHost::{
-      storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(storage.get(key))) },
-      storage_set: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
-        storage.set(key, v)
-        k(Ok(()))
-      },
-      storage_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-        storage.remove(key)
-        k(Ok(()))
-      },
-      secure_get: fn(key : String, _reason : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(secure.get(key))) },
-      secure_set: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
-        secure.set(key, v)
-        k(Ok(()))
-      },
-      secure_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-        secure.remove(key)
-        k(Ok(()))
-      },
-      random: fn(n : Int) -> Bytes {
-        let out = Bytes::new(n)
-        for i in 0..<n {
-          seed[0] = (seed[0] * 1103515245 + 12345) % 2147483647
-          out[i] = (seed[0] % 256).to_byte()
-        }
-        out
-      },
-      fetch: fn(_m : String, _u : String, _h : Array[(String, String)], _b : Bytes, k : (Result[(Int, Bytes), String]) -> Unit) -> Unit { k(Err("no network here")) },
-    })
-    return ok_resp(base_codec::json_bool(true))
-  }
   if op == "budget.unanswered" {
     let out : Array[(String, base_codec::Json)] = []
     for st in sess.fixture_unanswered.keys() {
@@ -410,20 +305,12 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
       sql::SqlResult::Err(e) => err_resp(e.to_string())
     }
   }
-  if op == "budget.sharedMarks" || op == "budget.sharedDelta" {
+  if op == "budget.sharedDelta" {
     let events = match sess.core.station_events(j_s(args, "station")) {
       Some(events) => events
       None => return err_resp("fixture station not attached")
     }
-    let result = if op == "budget.sharedMarks" {
-      match events.apply_marks_to_db(get_json(args, "body"), true) {
-        sql::SqlResult::Ok(ids) => sql::SqlResult::Ok(ids.length())
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      }
-    } else {
-      events.apply_shared_changed_delta(get_arr(args, "rows"), get_str_arr(args, "gone"))
-    }
-    return match result {
+    return match events.apply_shared_changed_delta(get_arr(args, "rows"), get_str_arr(args, "gone")) {
       sql::SqlResult::Ok(_) => budget_pending_wire(sess)
       sql::SqlResult::Err(e) => err_resp(e.to_string())
     }
@@ -456,6 +343,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     return ok_resp(base_codec::json_obj([
       ("overviewsRead", base_codec::json_int(oc.overviews_read)),
+      ("modelOverviewsCut", base_codec::json_int(oc.model_slim_reads)),
       ("overviewsDecorated", base_codec::json_int(oc.overviews_decorated)),
       ("profiledPartsDecorated", base_codec::json_int(oc.profiled_parts_decorated)),
       ("pickRuns", base_codec::json_int(oc.pick_runs)),
@@ -505,6 +393,8 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     core.rows_memo.reset_counters()
     if j_b(args,"start") {
       core.history_stream_resumed(st,restored=true)
+      // (the tally gives way after each batch of threads it reads: its turns run till it is told)
+      let _ = core.rt.run_ready_while(fn() -> Bool { core.history_catching(st) == Some(-1) })
     } else {
       let start = j_i(args,"from")
       core.history_caught_up(st,start,true)
@@ -543,30 +433,6 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
   }
   if op == "budget.viewWork" { return budget_view_work(args, sess) }
-  if op == "budget.markdownIdentity" {
-    let topic = match protocol::parse_topic(get_json(args, "topic")) { Some(t) => t; None => return err_resp("invalid topic") }
-    let core = sess.core
-    let host = core.own_topic_host()
-    let first = match core.answer_chat_topic(1L, topic, host) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
-      _ => return err_resp("missing first chat page")
-    }
-    let later = sync::TopicHost::{ ..host, now_ms: host.now_ms + 60000L }
-    let next = match core.answer_chat_topic(1L, topic, later) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
-      _ => return err_resp("missing second chat page")
-    }
-    let one = get_arr(first, "messages")
-    let two = get_arr(next, "messages")
-    if one.length() != 1 || two.length() != 1 { return err_resp("expected one message on both pages") }
-    match (base_codec::json_get(one[0], "md"), base_codec::json_get(two[0], "md")) {
-      (Some(before), Some(after)) => return ok_resp(base_codec::json_obj([
-        ("sameTree", base_codec::json_bool(physical_equal(before, after))),
-        ("changedMessage", base_codec::json_bool(!protocol::json_equal(one[0], two[0]))),
-      ]))
-      _ => return err_resp("no prepared Markdown")
-    }
-  }
   if op == "budget.advance" {
     // (time passing as the runtime's wakes take it, `core_runtime` `pion_core_runtime_on_wake`: what is due fires, and
     // the drain tells what it changed then, wake by wake, not once for all of it at the end)
@@ -613,7 +479,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
       let stations : Array[sync::CloudStation] = []
       for row in get_arr(view, "stations") {
         stations.push(sync::CloudStation::{
-          id: j_s(row, "id"), name: j_s(row, "name"), online: j_b(row, "online"), url: j_os(row, "url"),
+          id: j_s(row, "id"), name: j_s(row, "name"), online: sync::cloud_station_online(row), url: j_os(row, "url"),
           endpoint_id: j_os(row, "endpoint_id"), relay: j_os(row, "relay_url"), ips: get_str_arr(row, "ips"),
           mode: j_os(row, "mode"), emoji: j_os(row, "emoji"), icon: j_os(row, "icon"),
           version: j_os(row, "version"), joined: j_b(row, "joined"),
@@ -696,6 +562,28 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
         sess.direct_sql = None
       }
       None => ()
+    }
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.flushKept" {
+    // (what `core_runtime` writes as a wake ends, after the app's messages, `flush_session_md_stores`: the Markdown
+    // read and the listed rows made, kept in `md_kept` and `chat_row`)
+    sess.core.flush_all_md_stores()
+    sess.core.rows_memo.flush_listed(sess.core.db)
+    sess.core.router.flush_md_stores(allow_evict=false)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.written" {
+    // (each table named written as a write of its rows is: what is read of it, and kept of what was read, read again)
+    for t in get_arr(args, "tables") {
+      match t {
+        base_codec::Json::Str(table) =>
+        match sess.db.run("DELETE FROM " + table + " WHERE 0") {
+          sql::SqlResult::Err(e) => return err_resp(e.to_string())
+          _ => ()
+        }
+        _ => ()
+      }
     }
     return ok_resp(base_codec::json_bool(true))
   }

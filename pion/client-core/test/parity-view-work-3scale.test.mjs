@@ -521,6 +521,8 @@ test("chat list renders reuse the confirmed stations' parts and list markers", a
       assert.deepEqual(first.filter(f => f.value !== undefined).map(f => f.id).sort(), [...ids.keys()].sort());
       const parts = () => pion.log.filter(x => x.sql.startsWith("SELECT part IS NOT NULL, part FROM station_part"));
       const listed = () => pion.log.filter(x => x.sql === "SELECT 1 FROM list WHERE station = ? AND list = 'chats'");
+      // (every station's marker read of one statement, `prefetch_list_marks`)
+      const marks = () => pion.log.filter(x => x.sql === "SELECT station FROM list WHERE station IN (SELECT value FROM json_each(?1)) AND list = ?2" && x.params[1] === "chats");
       const expected = new Set(scale.wsView.stations.map(s => "ws/" + s.id));
       assert.equal(expected.size, n);
       // (a part attaching already read is held beneath, `store::station_part_source`: the first render reads each
@@ -528,7 +530,11 @@ test("chat list renders reuse the confirmed stations' parts and list markers", a
       const firstParts = parts().map(x => x.params[0]);
       assert.ok(firstParts.every(a => expected.has(a)), JSON.stringify(firstParts));
       assert.equal(new Set(firstParts).size, firstParts.length);
-      assert.deepEqual(new Set(listed().map(x => x.params[0])), expected);
+      // (each station's list marker read once, all of them of one statement: never a statement a station)
+      const markers = [...listed().map(x => x.params[0]), ...marks().flatMap(x => JSON.parse(x.params[0]))];
+      assert.deepEqual(new Set(markers), expected);
+      assert.equal(markers.length, n, JSON.stringify(markers));
+      assert.ok(listed().length + marks().length <= 2, JSON.stringify({ listed: listed().length, marks: marks().length }));
       for (const process of ["cold", "running"]) {
         body.agents[0].process = process;
         pion.log = [];

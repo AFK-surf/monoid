@@ -30,11 +30,11 @@ struct ProjectManageJob {
   done : host_http::Pending
 }
 
-fn ProjectManageJob::run(self : ProjectManageJob, w : World) -> Unit {
-  answer(self.id,run_project_manage(w,self),self.done)
+fn ProjectManageJob::run(self : ProjectManageJob, w : World, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
+  answer(self.id,run_project_manage(w,self,stop=stop),self.done)
 }
 
-fn run_project_manage(w : World, job : ProjectManageJob) -> Result[String,String] {
+fn run_project_manage(w : World, job : ProjectManageJob, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String,String] {
   if is_rig_station(w,job.data) {
     return Err("this station cannot run project actions for this chat's workspace (unbound, left workspace, retiring, or rig-only)")
   }
@@ -57,7 +57,7 @@ fn run_project_manage(w : World, job : ProjectManageJob) -> Result[String,String
   let out = match action {
     "list" => pm_list(db,home_dir,home_ws,job.plane,ws,self_id)
     "propose" => pm_propose_core(db,job.events,job.propose_locks,host_upkeep::config_lang(w,job.data),cloud,ws,job.session,args,now,fn(surf : String, conn : String, ch : String, tts : String, txt : String) -> ExternalSendOutcome {
-      send_external_proposal_live(w,job.data,home_ws,ws,job.session,job.comma_bridge,job.group_bridge,surf,conn,ch,tts,txt)
+      send_external_proposal_live(w,job.data,home_ws,ws,job.session,job.comma_bridge,job.group_bridge,surf,conn,ch,tts,txt,stop=stop)
     },fn(surf : String, conn : String, ch : String, tts : String, pid : String, since : Int64, cur : Option[String]) -> Result[HistoryNoticeMatch,String] {
       find_external_proposal_history_live(w,job.data,home_ws,ws,job.plane,cloud,job.group_bridge,surf,conn,ch,tts,pid,since,cur)
     })
@@ -72,32 +72,25 @@ fn run_project_manage(w : World, job : ProjectManageJob) -> Result[String,String
 }
 
 fn pm_list(db : sql_db::Db, home_dir : String, home_ws : String, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String) -> Result[String,String] {
-  let sql_args = [base_codec::json_str(home_ws),base_codec::json_str(ws)]
   let proj_counts : Map[String,Int] = Map::new()
   let proj_capped : Array[String] = []
   let tag_counts : Map[String,Int] = Map::new()
   let tag_capped : Array[String] = []
-  match db.all("SELECT t.project AS name, COUNT(*) AS n FROM threads t WHERE t.project IS NOT NULL AND t.project<>'' AND " + OWNED_PROJECT_THREAD + " GROUP BY t.project ORDER BY t.project LIMIT 200",sql_args) {
-    Ok(rows) => {
-      for r in rows {
-        let name = text_column(r,"name")
-        let n = match sql_db::row_val(r,"n") { Num(v,_) => v.to_int(); _ => 0 }
-        proj_counts.set(name,proj_counts.get(name).unwrap_or(0) + n)
-        if n > 10000 && !proj_capped.contains(name) { proj_capped.push(name) }
-      }
-    }
+  let (owned_projects,owned_tags) = match owned_live_project_and_tag_counts(db,home_ws,ws) {
+    Ok(v) => v
     Err(e) => return Err(e.message)
   }
-  match db.all("SELECT j.value AS name, COUNT(DISTINCT t.id) AS n FROM threads t JOIN json_each(CASE WHEN json_valid(t.tags) THEN t.tags ELSE '[]' END) j WHERE j.type='text' AND " + OWNED_PROJECT_THREAD + " GROUP BY j.value ORDER BY j.value LIMIT 200",sql_args) {
-    Ok(rows) => {
-      for r in rows {
-        let name = text_column(r,"name")
-        let n = match sql_db::row_val(r,"n") { Num(v,_) => v.to_int(); _ => 0 }
-        tag_counts.set(name,tag_counts.get(name).unwrap_or(0) + n)
-        if n > 10000 && !tag_capped.contains(name) { tag_capped.push(name) }
-      }
-    }
-    Err(e) => return Err(e.message)
+  for i in 0..<owned_projects.length() {
+    if i >= 200 { break }
+    let (name,n) = owned_projects[i]
+    proj_counts.set(name,proj_counts.get(name).unwrap_or(0) + n)
+    if n > 10000 && !proj_capped.contains(name) { proj_capped.push(name) }
+  }
+  for i in 0..<owned_tags.length() {
+    if i >= 200 { break }
+    let (name,n) = owned_tags[i]
+    tag_counts.set(name,tag_counts.get(name).unwrap_or(0) + n)
+    if n > 10000 && !tag_capped.contains(name) { tag_capped.push(name) }
   }
   let info = if home_dir != "" { projects_read_best(home_dir) } else { PDoc::empty() }
   for name in info.names { if !proj_counts.contains(name) { proj_counts.set(name,0) } }

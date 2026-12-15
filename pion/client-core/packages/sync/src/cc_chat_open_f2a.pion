@@ -161,7 +161,7 @@ fn ClientCore::run_f2a_continuation_k(
         if ok && came > 0 {
           self.page_thread_changed(st, th)
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           match self.chat_pages.get(chat_page_key(st, th)) {

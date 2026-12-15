@@ -165,7 +165,7 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
     match s {
       ChatShows::Archived => {
         let l = fn() {
-          linked().unwrap_or(sfbase::LinkedChat::{ href: "", title: "", archived: true, note: "", thread: Option::None })
+          linked().unwrap_or(sfbase::LinkedChat::{ href: "", title: "", archived: true, note: "", thread: Option::None, agents: [] })
         }
         let has_note = fn() { l().note != "" && l().note != sf::t("android-chat.search.archived") }
         // (the message its link names, by the thread its message says it has)

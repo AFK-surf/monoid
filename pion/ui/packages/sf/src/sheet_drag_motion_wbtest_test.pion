@@ -1029,3 +1029,34 @@ test "小屏同页 panel_reshaped_node 浮岛↔全宽形变期间临界换行�
   }
   if !(t.audit() == []) { panic("unexpected audit faults after wrapping prose same-page morph") }
 }
+
+///|
+test "sheet and centered dialog draw the skin's surface and group dividers" {
+  for comma in [false, true] {
+    for at in [phone, desk] {
+      let t = presenting_tester(at, fn(_) {
+        panel_nodes("Panel", from=.Unanchored, foot=ok_foot([]), fn(v, _) {
+          let rows = fn(k : view::View) {
+            words_node(k, fn() { "First" }, fn() { paragraph }) |> ignore
+            words_node(k, fn() { "Second" }, fn() { paragraph }) |> ignore
+            if k.lent(rows_ruled_lent).unwrap_or(false) != comma { panic("group dividers did not follow the skin") }
+          }
+          dialog_group_node(v, rows)
+          group_node(v, rows)
+        })
+      }, comma=comma)
+      open_it(t)
+      t.run_for(ui::move_most_ms)
+      let nodes = collections::opt_unwrap(ui::view_tree()).drawn()
+      if t.drawn_glass().is_empty() != comma {
+        let boxes = collections::arr_map(t.drawn_glass(), fn(g) { "glass \{g.0},\{g.1} \{g.2}x\{g.3}" }).join(", ")
+        panic("wrong glass \{boxes} for comma=\{comma} platform=\{at.0}") }
+      if comma {
+        if !collections::arr_iter(nodes).any(fn(d) { d.ground == panel_ground() && d.edge.0 == comma_surface_edge_w }) { panic("missing opaque panel") }
+        let cards = collections::arr_filter(nodes, fn(d) { d.ground == ui::tree_theme().color(.Card) && d.edge.0 == comma_surface_edge_w })
+        if cards.length() < 2 { panic("missing outlined row groups") }
+      }
+      set_comma_look(false)
+    }
+  }
+}

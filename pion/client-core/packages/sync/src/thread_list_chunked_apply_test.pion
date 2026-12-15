@@ -60,7 +60,7 @@ test "thread list chunked apply: 200 rows use PK slice lookups, yield in 7 slice
   let body = base_codec::json_stringify(base_codec::json_arr(incoming)).to_bytes()
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
 
   sh.ran.clear()
   sh.ran_steps.clear()
@@ -138,7 +138,7 @@ test "thread list chunked apply: mid-chunk invalidation aborts cleanly without u
   let body = base_codec::json_stringify(base_codec::json_arr(tl_rows(200, false))).to_bytes()
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], body)
 
   // Run only the first slice (32 rows), then invalidate the link (`lists_turn += 1`, simulating reconnect/reset).
@@ -169,7 +169,7 @@ test "thread list chunked apply: mid-chunk thread_missing_read without generatio
   let body = base_codec::json_stringify(base_codec::json_arr(tl_rows(200, true))).to_bytes()
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], body)
 
   // Step through slice 1 only, then record a missing-read watermark on id=180 (does NOT bump table_generation).
@@ -222,7 +222,7 @@ test "thread list chunked apply: mid-chunk thread_reads_failed without generatio
     results.push((ok, retry))
   })
   let _ = rt.run_ready()
-  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0", "GET /threads in flight")
+  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0&page=", "GET /threads in flight")
   fs.reply(200, [], body)
 
   // Step through slice 1 only, then trigger thread_reads_failed (discards watch without bumping table_generation).
@@ -276,7 +276,7 @@ test "thread list chunked apply: POST /changed/threads 200 rows yield in 7 PK sl
   seed_rows.push(obsolete)
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let first_answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let first_answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(seed_rows)).to_bytes())
   let _ = rt.run_ready()
   hrb_must(first_answers == [true] && link.thread_held.is_some(), "initial GET /threads built ThreadHeld")
@@ -377,7 +377,7 @@ test "thread list chunked apply: POST /changed/threads preserves mid-chunk concu
   ]))
   link.lists_turn += 1
   let _ = core.events.heard_reading()
-  let init_answers = tl_ask(core, rt, fs, path="GET /threads?archived=0")
+  let init_answers = tl_ask(core, rt, fs, path="GET /threads?archived=0&page=")
   fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(seed_rows)).to_bytes())
   let _ = rt.run_ready()
   hrb_must(init_answers == [true] && link.thread_held.is_some(), "initial GET /threads built ThreadHeld")

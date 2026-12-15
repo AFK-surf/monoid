@@ -103,6 +103,29 @@ pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double),
 }
 
 ///|
+/// Whether the viewer open covers the whole window with its ground, as node `node` is drawn: in and at rest, nothing of
+/// it going (no fade, flight, zoom or pull), its ground whole and opaque. What is under it then shows nothing and need
+/// not be drawn (its layout kept, so a thumbnail a flight goes back to is where it was). False the moment it is closed,
+/// set to leave, flown back or taken down, so the page under it is drawn again from that frame on.
+pub fn viewer_covers_whole(node : view::View) -> Bool {
+  if pv_leaving.get() is Some(_) {
+    return false
+  }
+  match viewer.get() {
+    Some(vw) => {
+      if vw.closing || vw.tree_back.get() {
+        return false
+      }
+      vw.fade.said()
+      vw.zoom.told()
+      let t = node.drawn_while(fn(at) { vw.fade.goes_at(at) || vw.zoom.goes_at(at) })
+      !vw.fade.goes_at(t) && !vw.zoom.goes_at(t) && vw.ground_alpha_at(t) >= 0.999 && (vw.ground_ink() & 0xFFL) == 0xFFL
+    }
+    Option::None => false
+  }
+}
+
+///|
 /// Viewer `vw`'s layer, node `n` (viewer_node's).
 fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double, Double), sides : () -> (Double, Double)) -> Unit {
   let root = n
@@ -376,8 +399,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       // (and a picture taken down: the page under it shows through as far as it is down, Zoom::pulled_at)
       vw.zoom.told()
       let t = g.drawn_while(fn(at) { vw.fade.goes_at(at) || vw.zoom.goes_at(at) })
-      let pulled = 1.0 - collections::double_clamp((vw.zoom.pulled_at(t) * pull_ground_rate), min=0.0, max=pull_ground_most)
-      sf::alpha(vw.ground_ink(), vw.ground_share(vw.in_at(t)) * pulled)
+      sf::alpha(vw.ground_ink(), vw.ground_alpha_at(t))
     }), loc="src/sfbase/viewer_tree.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
@@ -758,7 +780,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
 
 ///|
 /// The canvas's colour under what it shows (its ground's).
-fn Viewer::ground_ink(self : Viewer) -> Int64 {
+pub fn Viewer::ground_ink(self : Viewer) -> Int64 {
   if self.dark() {
     0x000000FFL
   } else if viewer_mbui_rendered(self) {
@@ -1620,7 +1642,13 @@ fn Viewer::shown_on(self : Viewer, node : view::View) -> Double {
   let vw = self
   vw.fade.said()
   let t = node.drawn_while(fn(at) { vw.fade.goes_at(at) })
-  vw.fade.value_at(t)
+  // (flown by the window's tree out of its thumbnail and back: its bars as its ground is whole, as the player's are,
+  // bars_share; none of their glass drawn over the flight's frames before)
+  if vw.tree_way.get() {
+    bars_share(vw.fade.value_at(t))
+  } else {
+    vw.fade.value_at(t)
+  }
 }
 
 ///|
@@ -1942,7 +1970,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // beside 预览 / 源码 (a table, a page) or for a `.mbui` mini-program: a phone's floating bar has no room for both with the name (words at 1.3)
   row.show(fn() { !is_mini_app() && shares_out() && !vw.coming() && !downloading(dl()) && (whole() || vw.told_of()) && !(whole() && vf_has_source(vw)) }, fn(r) {
     watch_focus(sf::tool_node(r, fn() {
-      let here = vw.bytes.get() is Some(_) || (vw.told_of() && !vw.asked_now())
+      let here = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "share", label: sf::t("android-misc.drive.share"), on: false, disabled: !here }
     }, ink, corner, fn() { vw.ask_share() }, tip=tips, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
@@ -1973,7 +2001,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   // download: what is here saved at once; one told of, read whole first; a ring while the core downloads it (none for a `.mbui` mini-program)
   row.show(fn() { !is_mini_app() && !vw.coming() }, fn(r) {
     watch_focus(sf::tool_node(r, fn() {
-      let saving = vw.bytes.get() is Some(_) || (vw.told_of() && !vw.asked_now())
+      let saving = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving }
     }, ink, corner, fn() { vw.save_tree() }, tip=tips, progress=fn() { if downloading(dl()) { Some(settings::number(dl(), "progress")) } else { Option::None } }, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
@@ -2829,6 +2857,44 @@ fn Viewer::way_at(self : Viewer, p : Double) -> (Double, Double) {
 /// How far in its ground is, `p` in (Viewer::way_at).
 fn Viewer::ground_share(self : Viewer, p : Double) -> Double {
   self.way_at(p).0
+}
+
+///|
+/// How much of its ground is drawn at `t`: as far as it is in (Viewer::ground_share), and a picture taken down as far
+/// as it is down (the page under it showing through, Zoom::pulled_at).
+pub fn Viewer::ground_alpha_at(self : Viewer, t : Double) -> Double {
+  let pulled = 1.0 - collections::double_clamp((self.zoom.pulled_at(t) * pull_ground_rate), min=0.0, max=pull_ground_most)
+  self.ground_share(self.in_at(t)) * pulled
+}
+
+///|
+/// The fade at which as much of its ground as `alpha` is drawn, nothing of it taken down: `alpha` itself where its ground
+/// goes as its fade does, else where its way (@motion's `ground_first`) draws that much.
+pub fn Viewer::fade_for_ground_alpha(self : Viewer, alpha : Double) -> Double {
+  let a = collections::double_clamp(alpha, min=0.0, max=1.0)
+  if self.ground_share(a) == a && self.ground_share(1.0) == 1.0 && self.ground_share(0.5) == 0.5 {
+    return a
+  }
+  // (rising, whole by halfway: halved till it is near enough)
+  let mut lo = 0.0
+  let mut hi = 1.0
+  for _ in 0..<40 {
+    let m = (lo + hi) / 2.0
+    if self.ground_share(m) < a {
+      lo = m
+    } else {
+      hi = m
+    }
+  }
+  hi
+}
+
+///|
+/// Its fade put where as much of its ground as `alpha` is drawn (fade_for_ground_alpha), kept to be put again as its
+/// way in is told (tree_way_told: drawn otherwise once it flies).
+pub fn Viewer::carry_ground(self : Viewer, alpha : Double) -> Unit {
+  self.ground_carried = alpha
+  self.fade.put(self.fade_for_ground_alpha(alpha), loc="src/sfbase/viewer_tree.pion@stillfail")
 }
 
 ///|

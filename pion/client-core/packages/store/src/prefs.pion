@@ -29,7 +29,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
 }
 
@@ -40,7 +40,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
+  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
 }
 
 fn is_list_filter_value(s : String) -> Bool {
@@ -153,6 +153,75 @@ fn is_valid_share_look(s : String) -> Bool {
     }
   }
   true
+}
+
+/// The longest plugin id or station address `speechPlugin` / `speechStation` keeps (`prefs.ts` `SPEECH_NAME_MOST`).
+let speech_name_most : Int = 300
+
+fn is_valid_speech_name(s : String) -> Bool {
+  let n = utf16_len(s)
+  n > 0 && n <= speech_name_most
+}
+
+/// `speechConfig` (`prefs.ts` `speechConfigOk`): the choices a speech-to-text plugin is given, by `<plugin id>.<name>`
+/// (`[a-z0-9._-]{1,80}`), each a string of at most 128 UTF-8 bytes, 32 at most.
+fn is_valid_speech_config(v : base_codec::Json) -> Bool {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  if fs.length() > 32 {
+    return false
+  }
+  for f in fs {
+    let (k, x) = f
+    if k.length() == 0 || k.length() > 80 {
+      return false
+    }
+    for i in 0..<k.length() {
+      let c = k.code_unit_at(i)
+      if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45) {
+        return false
+      }
+    }
+    match x {
+      base_codec::Json::Str(t) => if t.to_bytes().length() > 128 { return false }
+      _ => return false
+    }
+  }
+  true
+}
+
+/// `speechPorts` (`prefs.ts` `speechPortsOk`): up to eight local ports, comma-separated, each 1 to 65535 with no
+/// leading zero.
+fn is_valid_speech_ports(s : String) -> Bool {
+  let bs = s.to_bytes()
+  let mut count = 0
+  let mut digits = 0
+  let mut value = 0
+  for i in 0..=bs.length() {
+    let c = if i < bs.length() { bs[i].to_int() } else { 44 }
+    if c == 44 {
+      if digits == 0 || value > 65535 {
+        return false
+      }
+      count += 1
+      digits = 0
+      value = 0
+    } else if c >= 48 && c <= 57 {
+      if digits == 0 && c == 48 {
+        return false
+      }
+      digits += 1
+      if digits > 5 {
+        return false
+      }
+      value = value * 10 + (c - 48)
+    } else {
+      return false
+    }
+  }
+  count >= 1 && count <= 8
 }
 
 fn is_valid_screen_fps(n : Double) -> Bool {
@@ -944,6 +1013,30 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:sendKey")
     None => ()
   }
+  match prefs.get("speechMode") {
+    Some(base_codec::Json::Str("system")) | Some(base_codec::Json::Str("device")) | Some(base_codec::Json::Str("station")) => ()
+    Some(_) => return Err("invalid:speechMode")
+    None => ()
+  }
+  match prefs.get("speechPlugin") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_name(s) { return Err("invalid:speechPlugin") }
+    Some(_) => return Err("invalid:speechPlugin")
+    None => ()
+  }
+  match prefs.get("speechStation") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_name(s) { return Err("invalid:speechStation") }
+    Some(_) => return Err("invalid:speechStation")
+    None => ()
+  }
+  match prefs.get("speechPorts") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_ports(s) { return Err("invalid:speechPorts") }
+    Some(_) => return Err("invalid:speechPorts")
+    None => ()
+  }
+  match prefs.get("speechConfig") {
+    Some(c) => if !is_valid_speech_config(c) { return Err("invalid:speechConfig") }
+    None => ()
+  }
   match prefs.get("reports") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:reports")
@@ -1122,17 +1215,25 @@ pub fn apply_prefs_patch(
   Ok(map_to_sorted_obj(prefs))
 }
 
-/// Read persisted device preferences from `account_doc("prefs")`.
+/// Read persisted device preferences from `account_doc("prefs")`, parsed once as long as nothing writes the row
+/// (`row_cache_get_account_doc_json`): the value is shared by every caller, so none changes it in place.
 pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
-  match get_account_doc(db, PREFS_DOC_NAME) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(base_codec::json_obj([]))
+  match row_cache_get_account_doc_json(db, PREFS_DOC_NAME) {
+    Some(j) => return sql::SqlResult::Ok(j)
+    None => ()
+  }
+  let read_gen = db.table_generation("account_doc")
+  let parsed = match get_account_doc(db, PREFS_DOC_NAME) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => base_codec::json_obj([])
     sql::SqlResult::Ok(Some(raw)) =>
     match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => sql::SqlResult::Ok(j)
-      base_codec::JsonParseResult::Err(_) => sql::SqlResult::Ok(base_codec::json_obj([]))
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
     }
   }
+  row_cache_put_account_doc_json(db, read_gen, PREFS_DOC_NAME, parsed)
+  sql::SqlResult::Ok(parsed)
 }
 
 /// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior.
@@ -1167,7 +1268,10 @@ pub fn set_device_prefs(
   }
   match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
     sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => Ok(next)
+    sql::SqlResult::Ok(_) => {
+      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, next)
+      Ok(next)
+    }
   }
 }
 
@@ -1232,7 +1336,10 @@ pub fn dismiss_station_update(db : sql::Sql, station : String, version : String)
   let next = dismiss_station_update_in(cur, station, version)
   match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
     sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => Ok(next)
+    sql::SqlResult::Ok(_) => {
+      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, next)
+      Ok(next)
+    }
   }
 }
 

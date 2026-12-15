@@ -586,10 +586,11 @@ test "wave_b5a: overview_for_fit_check prunes unchanged profiles and non-Overvie
   b5a_must(kept_ps.length() == 1 && present::cj_eq(kept_ps[0], p_bad), "only the modified profile kept for validation")
   let unchanged_trim = overview_for_fit_check(next_val, true, true, Some(prev_fields), Some(Map::new()))
   b5a_must(present::cj_arr(unchanged_trim, "profiles").length() == 0, "unchanged profiled replaces profiles with []")
-  // Verify NON_OVERVIEW_FIT_FIELDS is disjoint from the generated Overview shape and preserves fit verdicts.
-  for k in NON_OVERVIEW_FIT_FIELDS {
-    b5a_must(present::shape_field_of("Overview", k).is_none(), "NON_OVERVIEW_FIT_FIELDS key must not be in Overview shape: " + k)
+  // Every key the fit check keeps is one the generated Overview shape says, and dropping the rest preserves verdicts.
+  for f in present::cj_fields(overview_for_fit_check(next_val, false, false, None, None)) {
+    b5a_must(present::shape_field_of("Overview", f.0).is_some(), "fit check kept a key Overview does not say: " + f.0)
   }
+  b5a_must(present::cj_get(overview_for_fit_check(next_val, false, false, None, None), "counts").is_some(), "an Overview key is kept")
   let valid_ov = base_codec::json_obj([
     ("viewer", base_codec::json_obj([("sub", base_codec::json_str("u1")), ("role", base_codec::json_str("owner"))])),
     ("connects", base_codec::json_arr([])),

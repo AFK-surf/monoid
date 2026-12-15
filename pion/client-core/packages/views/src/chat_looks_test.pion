@@ -129,3 +129,21 @@ test "chat looks: a move under way, and the latest failed one not let be" {
   clt_must(move_failed_of(failed, ["s1"], named, fn(k : String) -> Double { if k == "s1" { 3000.0 } else { 0.0 } }).is_none(), "let be at it")
   clt_must(move_failed_of(failed, ["s9"], named, none_gone).is_none(), "another chat's")
 }
+
+test "chat looks: a station's update offered to a manager alone, a version let be never" {
+  let ov = clt_j("{\"updates\":[{\"id\":\"station\",\"installed\":true,\"version\":\"0.1.100\",\"latest\":\"0.1.120\",\"newer\":true,\"channel\":\"stable\",\"auto\":false,\"updatable\":true,\"state\":\"idle\"}]}")
+  let chat = clt_j("{}")
+  let field = fn(u : Option[base_codec::Json], k : String) -> Option[base_codec::Json] {
+    match u {
+      Some(v) => base_codec::json_get(v, k)
+      None => None
+    }
+  }
+  let manager = station_update(ov, chat, None, true, true, "alpha", "en")
+  clt_must(manager.is_some(), "a manager offered it")
+  clt_must(clt_text(field(manager, "to")) == "\"0.1.120\"" && clt_text(field(manager, "canUpdate")) == "true", "a manager offered it to update: " + clt_text(manager))
+  let member = station_update(ov, chat, None, true, false, "alpha", "en")
+  clt_must(member.is_some(), "a member told of it")
+  clt_must(clt_text(field(member, "canUpdate")) == "false" && clt_text(field(member, "detail")) == "\"Ask an admin to update\"", "a member cannot update it: " + clt_text(member))
+  clt_must(station_update(ov, chat, Some("stable:0.1.120"), true, true, "alpha", "en").is_none(), "the version let be")
+}

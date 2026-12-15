@@ -2393,10 +2393,13 @@ test "remote_node guards close and browser open while screens/terminals are reta
     title: "proj",
     under: "/work/proj",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "/work/proj",
     watch: false,
     last: true,
+    peek: false,
   }
   let tab_row : RemoteRow = RemoteRow::{
     key: "s/ws1/st1/browser:u_1",
@@ -2407,10 +2410,13 @@ test "remote_node guards close and browser open while screens/terminals are reta
     title: "Docs",
     under: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "",
     watch: false,
     last: true,
+    peek: false,
   }
   // Retained (-3): closing rows or opening browser tab from retained screens triggers 0 calls.
   remote_row_close(src, "ws1", term_row)
@@ -2451,7 +2457,7 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   if remote_can_term(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2155: expected false") }
   if remote_can_browse(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2156: expected false") }
   remote_open_station_browser_tab(src, "ws1", "ws1/st1")
-  remote_new_browser_view(src, "ws1", .Side, "ws1/st1")
+  remote_new_browser_view_workbench(src, "ws1", .Side, "ws1/st1")
   settings::open_station_browser(core, "ws1/st1")
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2160") }
 
@@ -2463,7 +2469,7 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   if remote_can_term(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2167: expected false") }
   if remote_can_browse(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2168: expected false") }
   remote_open_station_browser_tab(src, "ws1", "ws1/st1")
-  remote_new_browser_view(src, "ws1", .Side, "ws1/st1")
+  remote_new_browser_view_workbench(src, "ws1", .Side, "ws1/st1")
   settings::open_station_browser(core, "ws1/st1")
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2172") }
 
@@ -2543,10 +2549,13 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     title: "proj",
     under: "/work/proj",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "/work/proj",
     watch: false,
     last: true,
+    peek: false,
   }
   let tab_row : RemoteRow = RemoteRow::{
     key: "s/ws1/st1/browser:u_1",
@@ -2557,10 +2566,13 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     title: "Docs",
     under: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "",
     watch: false,
     last: true,
+    peek: false,
   }
   // 1. Fresh but capability revoked (open: false / control: false): 0 write calls.
   remote_row_close(src, "ws1", term_row)
@@ -3984,4 +3996,47 @@ test "FB-153: software.check failure stays in footer with toast, user_cancelled 
   let hits = collections::arr_filter(t3.words(), fn(x) { x.0.contains("本机更新权限不足") })
   if hits.length() != 1 { panic("FB-153 about_station_node must render error exactly once, got \{hits.length()}") }
   if sfbase::toast_words() != "本机更新权限不足" { panic("FB-153 about_station_node toast mismatch: " + sfbase::toast_words()) }
+}
+
+///|
+test "expanded station variables fit inside the settings card in both looks" {
+  let prior = sf::comma_look_now()
+  for comma in [false, true] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let station = settings::obj([("overview", settings::obj([("agentEnv", codec::Json::Array([]))]))])
+    let t = station_part_tester(fn(p) {
+      station_system_node(p, core, "ws1/st1", fn() { Some(station) }, true, fn() { true })
+    }, w=390.0, h=900.0, platform=1)
+    t.tap_text("Agent 环境变量")
+    t.run_for(ui::move_most_ms)
+    t.draw()
+    let note = match t.rect_of("未设置") { Some(r) => r, None => panic("missing empty summary") }
+    let input = t.all(.TextField, label=env_placeholder)[0].rect
+    let save = t.all(.Button, label="保存")[0].rect
+    // Find the painted field frame and its card, including their borders and padding.
+    let mut field : Option[(Double, Double, Double, Double)] = None
+    let mut card : Option[(Double, Double, Double, Double)] = None
+    for node in collections::opt_unwrap(ui::view_tree()).drawn() {
+      let (x, y, w, h) = (node.x, node.y, node.w, node.h)
+      if node.radius <= 0.0 || x > input.0 || x + w < input.0 + input.2 || y > input.1 || y + h < input.1 + input.3 { continue }
+      if y <= note.1 && y + h >= save.1 + save.3 {
+        if card is None || h < collections::opt_unwrap(card).3 { card = Some((x, y, w, h)) }
+      } else if field is None || h < collections::opt_unwrap(field).3 {
+        field = Some((x, y, w, h))
+      }
+    }
+    let f = match field { Some(r) => r, None => panic("missing painted textarea frame") }
+    let c = match card { Some(r) => r, None => panic("missing painted settings card") }
+    if note.1 + note.3 > f.1 { panic("the field overlaps the empty summary") }
+    if f.0 - c.0 < 12.0 || c.0 + c.2 - f.0 - f.2 < 12.0 { panic("the field needs 12pt on both sides") }
+    if c.0 + c.2 - save.0 - save.2 < 12.0 { panic("the save button needs 12pt on the right") }
+  }
+  sf::set_comma_look(prior)
 }

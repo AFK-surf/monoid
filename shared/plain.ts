@@ -14,8 +14,13 @@ export function plainText(text: string, said: PlainWords): string {
     part
       .replace(/!\[[^\]\n]*\]\(\s*<?([^)\s>]*)>?[^)]*\)/g, (_, url: string) => (/^(https?:|mailto:)/i.test(url) || IMAGE.test(url) ? words("image") : words("file")))
       .replace(/\[([^\]\n]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)/g, (_, label: string, url: string) => (label.trim() !== "" ? label : target(url)))
+      // A link or picture the text ends in the middle of (a station cut it short): no `m`, so `$` is the text's end.
+      .replace(/!\[[^\]\n]*\]\(\s*<?((?:https?:|mailto:|www\.)[^)\s\n>]*)[^)\n]*$/i, (_, url: string) => (/^(https?:|mailto:)/i.test(url) || IMAGE.test(url) ? words("image") : words("file")))
+      .replace(/\[([^\]\n]*)\]\(\s*<?((?:https?:|mailto:|www\.)[^)\s\n>]*)[^)\n]*$/i, (_, label: string, url: string) => (label.trim() !== "" ? label : target(url)))
       .replace(/<((?:https?|mailto):[^>|\s]+)\|([^>]+)>/g, "$2")
       .replace(/<((?:https?|mailto):[^>|\s]+)>/g, () => words("link"))
+      .replace(/<(?:https?|mailto):[^>|\s\n]+\|([^>\n]+)$/i, "$1")
+      .replace(/<(?:https?|mailto):[^>|\s\n]+\|?$/i, () => words("link"))
       .replace(/<#[A-Z0-9]+\|([^>]+)>/g, "#$1")
       .replace(/<@[A-Z0-9]+\|([^>]+)>/g, "@$1")
       .replace(/<!(here|channel|everyone)(\|[^>]*)?>/g, "@$1")

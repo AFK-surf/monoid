@@ -456,9 +456,11 @@ fn ClientCore::chat_moves_rows(self : ClientCore, dest : String, rows : Array[Ro
 fn ClientCore::keep_session_list(self : ClientCore, dest : String, list : Array[base_codec::Json]) -> Bool {
   let changes : Array[(String, String, store::MovedTo)] = []
   let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let marks = list_marks_before(b.db)
     match store::sessions_put_in_burst(b, dest, list) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
+      // (it writes of `list` its `sessions` alone)
+      _ => list_marks_kept(b.db, marks)
     }
     for summary in list {
       let from = match j_opt_str(summary, "from") { Some(s) => s; None => continue }

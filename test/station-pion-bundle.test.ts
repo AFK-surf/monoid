@@ -48,6 +48,7 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
   const fakeStationPionUnix = file("natives/stillfail-station-pion", "orig-station-pion-unix");
   const fakeStationPionWin = file("natives/stillfail-station-pion.exe", "orig-station-pion-win32");
   file("natives/mar", "orig-mar");
+  file("natives/mar.exe", "orig-mar-win32");
 
   // Mock `node` honoring STILLFAIL_STATION_PION for `native.ts file station-pion <target>`.
   file(
@@ -65,7 +66,7 @@ case "$1" in
       helper) name='still.fail Helper.app' ;;
       pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;;
       cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;;
-      mar) name=mar ;;
+      mar) name=mar; case "$4" in win32-*) name=mar.exe ;; esac ;;
       station-pion)
         if [ -n "\${STILLFAIL_STATION_PION:-}" ]; then
           printf '%s\\n' "$STILLFAIL_STATION_PION"
@@ -114,6 +115,7 @@ test("station-bundle.sh bundles stillfail-station-pion for every platform includ
     const bundledMar = join(out, "stillfail/station/mar");
     if (isWin) {
       assert.equal(existsSync(bundledMar), false, `${platform}: unexpected ${bundledMar}`);
+      assert.equal(readFileSync(`${bundledMar}.exe`, "utf8"), "orig-mar-win32", `${platform}: mar.exe bytes`);
     } else {
       assert.ok(existsSync(bundledMar), `${platform}: expected ${bundledMar}`);
       assert.equal(readFileSync(bundledMar, "utf8"), "orig-mar", `${platform}: mar bytes`);

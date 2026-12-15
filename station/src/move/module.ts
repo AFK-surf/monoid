@@ -139,6 +139,11 @@ export interface Module {
   /// the scheduler keeps it (scheduler.ts `stopped`). A module with nothing to hold has none.
   stop?(item: Item, waitsFor: Waits): Promise<void>;
   resume?(item: Item): Promise<void>;
+  /// Disambiguated label for `waitsFor.label` when another item stops waiting on `item` (e.g. `Cursor · user@example.com`).
+  waitLabel?(item: Item): string;
+  /// Whether stopped `item` still depends on `waitsFor` here (absent: assumed true). False when the item was reconfigured
+  /// onto an available local dependency and can resume immediately.
+  stillNeeds?(item: Item, waitsFor: Waits, ws?: string): boolean;
 }
 
 export const sameItem = (a: Need, b: Need) => a.module === b.module && a.id === b.id;

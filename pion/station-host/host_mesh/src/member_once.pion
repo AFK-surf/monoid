@@ -281,7 +281,7 @@ fn stream_key(conn : Int64, sid : Int64) -> String { conn.to_string() + ":" + si
 // A member's request, before any route serves it: "" when it keeps no key; "\u{0}" when answered here already (its
 // first answer, kept) or waiting for the write under way under its key; else its slot, now under way.
 fn member_once_at_door(api : String) -> Bool {
-  api.starts_with("/lock") || api == "/ways" || api == "/station-marks" || api == "/station-mark" ||
+  api.starts_with("/lock") || api == "/ways" || api == "/station-marks" || api == "/station-mark" || is_records_route(api) ||
   api == "/workspaces" || api.starts_with("/workspaces/")
 }
 

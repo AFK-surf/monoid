@@ -9,12 +9,13 @@ fn part_inputs(column : String) -> Array[String] {
     "chat" => ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed", "cancelRefill"]
     "formerly" => ["copies"]
     "software" => ["updates", "builtAt"]
-    "connects" => ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory", "feishuRegistrations", "weixin", "weixinRegistrations", "comma", "group"]
+    "connects" => ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory", "telegramPairings", "feishuRegistrations", "weixin", "weixinRegistrations", "telegram", "comma", "group"]
     "settings" => ["automaticDecisions", "archiving"]
     "origin" => ["mesh"]
     "alerts" => ["connects", "profiles"]
     "profiles" => ["profiles"]
     "profiled" => ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+    "brief" => ["id", "name", "online", "running", "updating", "emoji", "icon", "offlineText", "reconnectingText", "schedulingEnforced"]
     _ => panic("unknown station part")
   }
 }
@@ -53,22 +54,65 @@ fn part_connection(c : base_codec::Json) -> base_codec::Json {
   ])
 }
 
-fn part_connects(v : base_codec::Json) -> base_codec::Json {
+fn part_platforms(v : base_codec::Json) -> Array[base_codec::Json] {
   let platforms = [base_codec::json_str("slack")]
   if part_get(v, "feishuRegistrations") is base_codec::Json::Arr(_) { platforms.push(base_codec::json_str("feishu")) }
   if part_get(v, "weixin") is base_codec::Json::Bool(true) || part_get(v, "weixinRegistrations") is base_codec::Json::Arr(_) {
     platforms.push(base_codec::json_str("weixin"))
   }
+  if part_get(v, "telegram") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("telegram")) }
   if part_get(v, "comma") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("comma")) }
   if part_get(v, "group") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("group")) }
+  platforms
+}
+
+fn part_connects(v : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("connects", base_codec::json_arr(part_array(part_get(v, "connects")))),
     ("slackApps", base_codec::json_arr(part_array(part_get(v, "slackApps")))),
     ("profiled", base_codec::json_bool(part_array(part_get(v, "profiles")).length() > 0)),
     ("connectRuntimeChange", base_codec::json_bool(part_get(v, "connectRuntimeChange") is base_codec::Json::Bool(true))),
     ("directory", base_codec::json_arr(part_array(part_get(v, "connectDirectory")))),
-    ("platforms", base_codec::json_arr(platforms)),
+    ("telegramPairings", base_codec::json_arr(part_array(part_get(v, "telegramPairings")))),
+    ("platforms", base_codec::json_arr(part_platforms(v))),
   ])
+}
+
+/// `json_stringify(part_connects(v))`, byte for byte, its lists (`json_arr(part_array(..))` of a field: the field's own
+/// text where it is a list, its first as `json_get` reads it) taken of the texts `v` was written of (`t`: `texts_of`).
+fn part_connects_text(v : base_codec::Json, t : OverviewTexts) -> String {
+  let list = fn(key : String) -> String {
+    for f in t.fields {
+      if f.key == key {
+        return if f.value is base_codec::Json::Arr(_) { f.text } else { "[]" }
+      }
+    }
+    "[]"
+  }
+  let bool_text = fn(b : Bool) -> String { if b { "true" } else { "false" } }
+  let picked : Array[(String, String)] = [
+    ("connects", list("connects")),
+    ("slackApps", list("slackApps")),
+    ("profiled", bool_text(part_array(part_get(v, "profiles")).length() > 0)),
+    ("connectRuntimeChange", bool_text(part_get(v, "connectRuntimeChange") is base_codec::Json::Bool(true))),
+    ("directory", list("connectDirectory")),
+    ("telegramPairings", list("telegramPairings")),
+    ("platforms", base_codec::json_stringify(base_codec::json_arr(part_platforms(v)))),
+  ]
+  let mut size = 2
+  for x in picked { size += x.0.length() + x.1.length() + 4 }
+  let sb = StringBuilder::with_capacity(size)
+  sb.write_byte(123 as Byte) // '{'
+  for i in 0..<picked.length() {
+    if i > 0 { sb.write_byte(44 as Byte) } // ','
+    sb.write_byte(34 as Byte) // '"' (each key plain: its text is itself quoted)
+    sb.write_string(picked[i].0)
+    sb.write_byte(34 as Byte)
+    sb.write_byte(58 as Byte) // ':'
+    sb.write_string(picked[i].1)
+  }
+  sb.write_byte(125 as Byte) // '}'
+  sb.to_string()
 }
 
 // Whether the accounts page would ask to sign `p` in on its station (pion/app sfpages accounts.pion `profile_keys`), as
@@ -162,6 +206,11 @@ fn project_part(column : String, v : base_codec::Json) -> base_codec::Json {
       None => base_codec::Json::Null
     }
     "alerts" => part_alerts(v)
+    "brief" => {
+      for key in BRIEF_KEYS { out.push((key, part_get(v, key))) }
+      out.push(("schedulingEnforced", base_codec::json_bool(part_get(v, "schedulingEnforced") is base_codec::Json::Bool(true))))
+      base_codec::json_obj(out)
+    }
     "profiles" => {
       // Like json_group_object, emit every matching pair in order. The JSON parser keeps the last duplicate.
       for p in part_array(part_get(v, "profiles")) {
@@ -234,27 +283,166 @@ fn part_edited(col : String, edits : Map[String, Option[base_codec::Json]]) -> B
   false
 }
 
+/// A top-level field of an overview as its text was written: its key, its key's JSON text, its value (by reference)
+/// and its value's JSON text (`base_codec::json_stringify` of each, byte for byte).
+pub struct OverviewFieldText {
+  pub key : String
+  pub key_text : String
+  pub value : base_codec::Json
+  pub text : String
+}
+
+/// A profile of an overview's `profiles` as its text was written: its `id` (where it says one as text), its value (by
+/// reference) and its JSON text.
+pub struct OverviewProfileText {
+  pub id : Option[String]
+  pub value : base_codec::Json
+  pub text : String
+}
+
+/// The texts an overview's own text was just made of: each of its fields in order, and its `profiles`' items where
+/// that is a list. The projections that only take fields (or profiles) whole are joined of these, none made again.
+pub struct OverviewTexts {
+  pub fields : Array[OverviewFieldText]
+  pub profiles : Option[Array[OverviewProfileText]]
+}
+
+// The texts, where they are those of `value` (its fields, and its profiles' items, the very values in their order);
+// else none, and every projection is made of `value`.
+fn texts_of(value : base_codec::Json, pre : Option[OverviewTexts]) -> Option[OverviewTexts] {
+  let t = match pre { Some(t) => t; None => return None }
+  let fs = match value { base_codec::Json::Obj(fs) => fs; _ => return None }
+  if t.fields.length() != fs.length() { return None }
+  for i in 0..<fs.length() {
+    let f = t.fields[i]
+    if f.key != fs[i].0 || !physical_equal(f.value, fs[i].1) { return None }
+  }
+  Some(t)
+}
+
+fn texts_profiles(t : OverviewTexts) -> Option[Array[OverviewProfileText]] {
+  let items = match t.profiles { Some(items) => items; None => return None }
+  // (the first `profiles`, as `json_get` reads it)
+  for f in t.fields {
+    if f.key == "profiles" {
+      return match f.value {
+        base_codec::Json::Arr(ps) if ps.length() == items.length() => {
+          for i in 0..<ps.length() {
+            if !physical_equal(ps[i], items[i].value) { return None }
+          }
+          Some(items)
+        }
+        _ => None
+      }
+    }
+  }
+  None
+}
+
+// `json_stringify(project_part(column, value))`, byte for byte, joined of the texts already made (`t`, of `value`)
+// where the column takes fields (or profiles, or lists) whole; `None` where it is made of `value` (a projection that
+// reshapes what it takes).
+fn part_text(column : String, value : base_codec::Json, t : OverviewTexts) -> Option[String] {
+  let picked : Array[(String, String)] = []
+  match column {
+    "connects" => return Some(part_connects_text(value, t))
+    "profiles" => {
+      let items = match texts_profiles(t) { Some(items) => items; None => return None }
+      for p in items {
+        match p.id {
+          Some(id) => picked.push((base_codec::json_stringify(base_codec::Json::Str(id)), p.text))
+          None => ()
+        }
+      }
+    }
+    "profiled" => {
+      let keys = part_inputs(column)
+      for f in t.fields { if keys.contains(f.key) { picked.push((f.key_text, f.text)) } }
+    }
+    "row" | "chat" | "settings" => {
+      for key in part_inputs(column) {
+        for f in t.fields {
+          if f.key == key {
+            match f.value {
+              base_codec::Json::Null if column == "row" && key != "viewer" && key != "counts" => ()
+              _ => picked.push((f.key_text, f.text))
+            }
+            break
+          }
+        }
+      }
+    }
+    _ => return None
+  }
+  let mut size = 2
+  for x in picked { size += x.0.length() + x.1.length() + 2 }
+  let sb = StringBuilder::with_capacity(size)
+  sb.write_byte(123 as Byte) // '{'
+  for i in 0..<picked.length() {
+    if i > 0 { sb.write_byte(44 as Byte) } // ','
+    sb.write_string(picked[i].0)
+    sb.write_byte(58 as Byte) // ':'
+    sb.write_string(picked[i].1)
+  }
+  sb.write_byte(125 as Byte) // '}'
+  Some(sb.to_string())
+}
+
+/// Whether an overview's `station_part.connects` is known to project as `prev`'s did without projecting it: of its
+/// inputs only `profiles` written, and whether it says any profile (all `part_connects` reads of it) the same.
+fn connects_kept(ed : Map[String, Option[base_codec::Json]], prev : Array[(String, base_codec::Json)], value : base_codec::Json) -> Bool {
+  for key in part_inputs("connects") {
+    if key != "profiles" && ed.contains(key) { return false }
+  }
+  (part_array(base_codec::json_obj_get(prev, "profiles").unwrap_or(base_codec::Json::Null)).length() > 0) ==
+  (part_array(part_get(value, "profiles")).length() > 0)
+}
+
 // Bind each projection once. The same parameter supplies the new text and both comparisons.
+// Where every input is kept (`edits`) and the overview before is known (`prev`), `connects` and `alerts` projecting as
+// they did are left out (a quota's moving moves neither): none left, no statement. Also whether `alerts` were found to
+// project as they did (`None`: not compared).
 fn write_parts(
   b : sql::Burst,
   station : String,
   value : base_codec::Json,
   cold : Bool,
   edits : Option[Map[String, Option[base_codec::Json]]],
-) -> sql::SqlResult[Int] {
-  let args = [base_codec::json_str(station)]
+  texts : Option[OverviewTexts],
+  prev : Option[Array[(String, base_codec::Json)]] = None,
+) -> (sql::SqlResult[Int], Option[Bool]) {
+  let args = [sql::SqlParam::Text(station)]
   let names = ["address"]
   let values = ["?1"]
   let sets : Array[String] = []
   let changed : Array[String] = []
+  let mut alerts_same : Option[Bool] = None
   for col in part_fields(cold) {
     match edits {
       Some(ed) if !part_edited(col, ed) => continue
       _ => ()
     }
-    args.push(match project_part(col, value) {
-      base_codec::Json::Null => base_codec::Json::Null
-      v => base_codec::json_str(base_codec::json_stringify(v))
+    if !cold {
+      match (edits, prev) {
+        (Some(ed), Some(fs)) => {
+          if col == "connects" && connects_kept(ed, fs, value) { continue }
+          if col == "alerts" && !ed.contains("connects") {
+            let same = same_part_value(part_alerts(base_codec::Json::Obj(fs)), part_alerts(value))
+            alerts_same = Some(same)
+            if same { continue }
+          }
+        }
+        _ => ()
+      }
+    }
+    let made = match texts { Some(t) => part_text(col, value, t); None => None }
+    args.push(match made {
+      Some(text) => sql::SqlParam::Text(text)
+      None =>
+      match project_part(col, value) {
+        base_codec::Json::Null => sql::SqlParam::Null
+        v => sql::SqlParam::Text(base_codec::json_stringify(v))
+      }
     })
     let p = "?" + args.length().to_string()
     let rev = col + "_rev"
@@ -265,7 +453,7 @@ fn write_parts(
     changed.push(differs)
     if edits.is_none() { changed.push(rev + " IS NULL") }
   }
-  if sets.length() == 0 { return sql::SqlResult::Ok(0) }
+  if sets.length() == 0 { return (sql::SqlResult::Ok(0), alerts_same) }
   let where_changed = "(" + changed.join(" OR ") + ")"
   let stmt = if edits.is_some() {
     let tail = sets.join(", ") + " WHERE address = ?1 AND " + where_changed
@@ -276,17 +464,20 @@ fn write_parts(
     if cold { "INSERT INTO station_part_profiles " + tail } else { "INSERT INTO station_part " + tail }
   }
   let before_gen = b.db.table_generation(parts_table(cold))
-  let r = b.run(stmt, params=args)
+  let r = b.run_typed(stmt, params=args)
   match r {
     sql::SqlResult::Ok(0) => station_part_row_preserved(b.db, cold, before_gen)
     sql::SqlResult::Ok(_) => station_part_row_written(b.db, station, cold, before_gen)
     sql::SqlResult::Err(_) => ()
   }
-  r
+  (r, alerts_same)
 }
 
 /// Only this writer changes made. The triggers still project every write by an older core.
-/// Return the station change count even when none of the projections changed.
+/// Return the station change count even when none of the projections changed. `pre`: the texts `json_text` was made
+/// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of. `profiles_checked`
+/// is told `true` where its `profiles` part was written, or found as it projects, by this write (never where the part
+/// was left as it stood, its inputs taken as unmoved, nor where the triggers project it).
 pub fn upsert_overview_with_parts(
   b : sql::Burst,
   station : String,
@@ -296,10 +487,12 @@ pub fn upsert_overview_with_parts(
   edited : Option[Map[String, Option[base_codec::Json]]],
   prev_fields : Option[Array[(String, base_codec::Json)]],
   fallback : String,
+  pre : Option[OverviewTexts] = None,
+  profiles_checked : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Int] {
-  let args = [base_codec::json_str(station), base_codec::json_str(json_text)]
+  let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
-    return b.run(fallback, params=args)
+    return b.run_typed(fallback, params=args)
   }
   let stmt = "INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'overview', ?, NULL, 1) " +
   "ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed), " +
@@ -308,7 +501,7 @@ pub fn upsert_overview_with_parts(
   // alerts read, `station_alerts_preserved`; one written as nothing moves neither, the caller keeping `station_ov_gen`)
   let alerts_ov_gen = station_overview_gen_sync(b.db)
   let alerts_sp_gen = b.db.table_generation("station_part")
-  let n = match b.run(stmt, params=args) {
+  let n = match b.run_typed(stmt, params=args) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(0) => return sql::SqlResult::Ok(0)
     sql::SqlResult::Ok(count) => count
@@ -318,7 +511,9 @@ pub fn upsert_overview_with_parts(
   for col in part_fields(false) {
     if !before.contains(col) { edits = None; break }
   }
-  let parts_written = match write_parts(b, station, value, false, edits) {
+  let texts = texts_of(value, pre)
+  let (hot, alerts_same) = write_parts(b, station, value, false, edits, texts, prev=prev_fields)
+  let parts_written = match hot {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(changed) => changed
   }
@@ -328,9 +523,10 @@ pub fn upsert_overview_with_parts(
   (
     (match edits { Some(ed) => !part_edited("alerts", ed); None => false }) ||
     parts_written == 0 ||
-    (match prev_fields {
-      Some(fs) => same_part_value(part_alerts(base_codec::Json::Obj(fs)), part_alerts(value))
-      None => false
+    (match (alerts_same, prev_fields) {
+      (Some(same), _) => same
+      (None, Some(fs)) => same_part_value(part_alerts(base_codec::Json::Obj(fs)), part_alerts(value))
+      (None, None) => false
     })
   )
   if alerts_kept { station_alerts_preserved(b.db, alerts_ov_gen, alerts_sp_gen) }
@@ -340,8 +536,16 @@ pub fn upsert_overview_with_parts(
       _ => ()
     }
   }
-  match write_parts(b, station, value, true, edits) {
+  match write_parts(b, station, value, true, edits, texts).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => sql::SqlResult::Ok(n)
+    _ => {
+      // (its `profiles` part written or found as it projects, in this write: said where asked)
+      match (profiles_checked, edits) {
+        (Some(out), None) => out.push(true)
+        (Some(out), Some(ed)) if part_edited("profiles", ed) => out.push(true)
+        _ => ()
+      }
+      sql::SqlResult::Ok(n)
+    }
   }
 }

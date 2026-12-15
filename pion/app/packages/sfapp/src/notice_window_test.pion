@@ -517,7 +517,14 @@ test "desktop notice window leaves ordinary links, in-app items, services and hi
     let t = wsw_tester(src, 60.0)
     if !sfbase::open_target(src, target, outside, None, notice=notice) { panic("target declined") }
     if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(r) { panic("wrong destination for " + tab) }
-    if opened != (if tab == "" { [] } else { [tab] }) { panic("unexpected tabs: " + cw_listed(opened)) }
+    // (a service asked with no ⌘ held: over the whole window alone, never put in the panel's tabs)
+    if tab == "service:preview" {
+      if opened != [] || !(sfbase::tab_full_is(r.station, r.session, tab) && sfbase::tab_full_lone()) { panic("service not over the whole window alone: " + cw_listed(opened)) }
+    } else if tab == "" {
+      if opened != [] || !(sfbase::tab_full.get() is None) { panic("unexpected tabs: " + cw_listed(opened)) }
+    } else if opened != [tab] {
+      panic("unexpected tabs: " + cw_listed(opened))
+    }
   }
 }
 
@@ -1358,4 +1365,30 @@ test "desktop notice window: a notice of the system's (a bill, a login over, a d
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
     if (t.windows_beside().length() > 0) != (kind == "chat") { panic(kind + ": a window of its own opened, or a chat's did not") }
   }
+}
+
+test "desktop notice window opens on the display under the pointer; a chat sent to a window from in the app does not ask it" {
+  let at_cursor = fn(t : ui::Tester, wid : Int) -> Bool {
+    let beside = collections::arr_filter(t.windows_beside(), fn(w) { w.0 == wid })
+    if beside.is_empty() { panic("no window \{wid}") }
+    let what = beside[0].1
+    guard codec::parse_json(what) is Ok(spec) else { panic(what) }
+    settings::field(Some(spec), "atCursor") is Some(codec::Json::True)
+  }
+  // (tapped outside the app: the system may bring the app forward first, the window still goes under the pointer)
+  let calls : Array[Made] = []
+  let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
+  t.run_for(ui::move_most_ms)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  if !at_cursor(t, wid) { panic("the notice's window not asked to open under the pointer") }
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  // (from in the app: by the window it was sent from, as before)
+  if !sfbase::chat_window_open(src, cw_chat) { panic("the chat did not go to a window") }
+  t.run_for(ui::move_most_ms)
+  guard t.windows_beside().length() == 1 else { panic("expected one chat window") }
+  if at_cursor(t, t.windows_beside()[0].0) { panic("an in-app window asked to open under the pointer") }
 }

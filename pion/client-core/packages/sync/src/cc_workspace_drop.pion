@@ -129,6 +129,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (what was kept of its pages let go of, a new chat's: `cc_new_chat_retained.pion`)
   self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { protocol::topic_workspace(t) == Some(ws) })
   self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
+  self.chat_gpus_kept.forget(ws, stations=stations)
   self.pc.forget_parsed(ws)
   self.pc.made.remove(ws)
   self.search_stamps.clear()
@@ -373,6 +374,8 @@ fn ClientCore::drop_workspace_locked(
   emit_boundary : Bool = true,
 ) -> Result[Array[String], String] {
   let stations = self.collect_stations_to_purge(ws)
+  // (what was found of its kept rows is let go of with it, whichever way it is dropped)
+  self.ws_inventory_clean.remove(ws)
   let snap = self.membership.snapshot_for_tx()
   let op_gen = self.membership.latch_purge(ws, stations)
 

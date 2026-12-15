@@ -277,7 +277,7 @@ test "the workspaces' stations the share actor heard are what a member is shown 
 
 test "R4 P1-2: ShareMsg::Peer cancelled after entering input is skipped without Answered and unlinks spool" {
   let plane = host_mesh::PlaneInbox::new()
-  let tmp = "/tmp/stillfail-share-cancel-r4.spool"
+  let tmp = station_sys::tmpdir() + "/stillfail-share-cancel-r4-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".spool"
   debug_assert(station_sys::write_file_mode(tmp, "payload".to_bytes(), 384, false), "create spool file")
   let req = host_mesh::PeerRequest::local("w1", "st-b", "{\"method\":\"share.status\"}", plane, spool=Some(host_mesh::Spooled::{ path: tmp, sha256: "abc", error: "" }))
   let input : Channel[ShareMsg] = Channel::new(4)

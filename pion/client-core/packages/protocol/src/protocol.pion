@@ -255,6 +255,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("q", ParamKind::PStr, ParamHow::HReq),
     ])
   }
+  if name == "wsRecords" {
+    return Some([("workspace", ParamKind::PStr, ParamHow::HReq), ("kinds", ParamKind::PStr, ParamHow::HDef)])
+  }
   if name == "chatRow" || name == "chatWatch" || name == "chatFeedback" {
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
   }
@@ -331,11 +334,20 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("mine", ParamKind::PBool, ParamHow::HDef),
     ])
   }
-  if name == "connect" || name == "connectCandidates" {
+  if name == "connect" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("station", ParamKind::PStr, ParamHow::HReq),
       ("id", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "connectCandidates" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("id", ParamKind::PStr, ParamHow::HReq),
+      ("runtime", ParamKind::PStr, ParamHow::HSkip),
+      ("stations", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "chat" {
@@ -568,6 +580,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("item", ParamKind::PStr, ParamHow::HReq),
     ])
   }
+  if name == "vaultGrants" {
+    return Some([
+      ("workspace", ParamKind::PStr, ParamHow::HReq),
+      ("vault", ParamKind::PStr, ParamHow::HSkip),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
   None
 }
 
@@ -702,7 +721,8 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "plugin" ||
   n == "sttSession" ||
   n == "vaultItems" ||
-  n == "vaultUses" {
+  n == "vaultUses" ||
+  n == "vaultGrants" {
     return true
   }
   if n == "stationPart" {
@@ -734,7 +754,7 @@ pub fn is_device_global_topic(name : String) -> Bool {
 /// Vault-scoped topics requiring `vaultGen` on every outbound wire frame
 /// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_vault_topic(name : String) -> Bool {
-  name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
 }
 
 /// Cross-workspace aggregate topics tracked under `aggregateAuthGen`

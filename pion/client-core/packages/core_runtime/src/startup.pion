@@ -45,7 +45,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
       return 0
     }
   }
-  // (a statement run under a budget that gives way does, while the app's messages wait: client/shell sql_meter.rs)
+  // (a statement run under a budget that gives way does, while the app's messages wait: sqlite_ffi::set_waiting)
   shell_native::set_waiting(mb_core_queued_word())
   let shell_opened = rt.now()
   // Startup directory durability fence (Codex P1-4): confirm `<dir>` metadata is synced BEFORE
@@ -181,6 +181,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
   wire_asks_host(core, sh, beta)
+  wire_stt_device(core, sh)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }
@@ -1055,6 +1056,11 @@ fn mount_startup_account(
 fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   let core = sess.core
   core.set_frame_driven(fn() -> Bool { sess.live_sync_enabled })
+  // (what a station stream's chunk took said inside the step that hands it on: `sse:feed`, `sse:parse`, `sse:apply`)
+  let steps = sess.telemetry.steps
+  core.set_stream_parts(Some(sync::StreamParts::new(fn() -> Int64 { pion_core_mono_us() }, fn(name : String, from : Int64, to : Int64) -> Unit {
+    steps.note_part("sse", name, from, to)
+  })))
   // (a model's choice reads the stations' links and the wall clock as the runtime has them)
   core.set_choose_host(fn(addr : String) -> Bool { is_station_online(sess, addr) }, fn() -> Int64 { pion_core_wall_now_ms() })
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
@@ -1062,7 +1068,11 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   })
   core.set_event_sink(bus_sink)
   // (what the runtime answers itself made again with the router's each minute: `chat`, `stations`)
-  core.set_minute_own(fn() -> Bool { runtime_ticks_shown(sess) }, fn() -> Unit { runtime_ticks_remake(sess) })
+  core.set_minute_own(
+    fn() -> Bool { runtime_ticks_shown(sess) },
+    fn() -> Array[String] { runtime_ticks_names(sess) },
+    fn(name : String) -> Unit { emit_topic_refresh(sess, name) },
+  )
   // (which account signed in here a workspace is, of every account's `/v1/me` kept: `workspaces.owner`)
   core.set_workspace_owner_reader(fn(ws : String) -> Option[String] { runtime_workspace_owner(sess, ws) })
   // (which workspaces' stations wait to be dialed behind the one in view: the lock's background reads wait for them)
@@ -1125,6 +1135,22 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_on_limited_workspace(fn(ws : String) -> Unit {
     if !sess.stopped {
       read_workspace_view(sess, ws)
+    }
+  })
+  core.set_on_limited_me(fn() -> Unit {
+    if !sess.stopped {
+      match sess.cloud {
+        Some(cs) => cs.on_me_gate_opened()
+        None => ()
+      }
+    }
+  })
+  core.set_on_me_reconcile_needed(fn() -> Unit {
+    if !sess.stopped {
+      match sess.cloud {
+        Some(cs) => cs.trigger_me_reconcile()
+        None => ()
+      }
     }
   })
   core.set_on_workspace_refresh_k(fn(ws : String, done : () -> Unit) -> Unit {

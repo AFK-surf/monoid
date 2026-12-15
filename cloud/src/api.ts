@@ -7,7 +7,7 @@
 import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
 import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readText, reply, verifyToken, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, verifyToken, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
 import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
@@ -51,7 +51,7 @@ const STATUS: Record<string, number> = {
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
   hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
-  invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
+  invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -199,9 +199,14 @@ export function socketToken(request: Request): { token: string; protocol: string
 }
 
 async function body(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+  return (await bodySized(request, maximum)).data;
+}
+
+/** `body` with the bytes it came as, as received. */
+async function bodySized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
   // Bodiless calls (GET, DELETE, a bare accept or decline) carry no JSON.
-  if (request.method === "GET" || request.method === "DELETE" || !request.headers.get("content-type")) return {};
-  return readJson(request, maximum);
+  if (request.method === "GET" || request.method === "DELETE" || !request.headers.get("content-type")) return { data: {}, bytes: 0 };
+  return readJsonSized(request, maximum);
 }
 
 async function jsonBody(request: Request, maximum?: number): Promise<Record<string, unknown> | Response> {
@@ -486,6 +491,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
+  let received = 0;
   try {
     const maxBody =
       (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture"
@@ -493,9 +499,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         : method === "POST" && path === "/v1/me/personal-lock"
           ? PERSONAL_LOCK_BODY
           : method === "POST" && LOCK_WRITE_ROUTE.test(path)
-          ? LOCK_BODY
+          // (a workspace's lock with room for the owner's own log a `replaceMoved` carries and the JSON around both, its
+          // entries held to LOCK_BODY all the same, in UTF-8 bytes: directory/locks.ts `#replaceMoved`; any other write
+          // to LOCK_BODY of the bytes it came as, below)
+          ? LOCK_BODY + PERSONAL_LOCK_BODY + 8192
           : undefined;
-    input = await body(request, maxBody);
+    const got = await bodySized(request, maxBody);
+    input = got.data;
+    received = got.bytes;
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
@@ -717,8 +728,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.lock(sub, ws, Number.isSafeInteger(after) ? after : -1)));
     if (method === "POST") {
+      // (any other write held to LOCK_BODY of the bytes it came as, as before `replaceMoved` made room)
+      if (input.replaceMoved === undefined && received > LOCK_BODY) return reply({ error: "invalid_request" }, 400);
       return directory(async () => {
-        const said = await dir.appendLock(sub, ws, input.entries);
+        const said = await dir.appendLock(sub, ws, input.entries, input.replaceMoved);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }

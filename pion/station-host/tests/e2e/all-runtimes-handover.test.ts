@@ -414,7 +414,9 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
         const thread = started.json.thread?.id ?? started.json.thread?.thread?.id;
         const posted = await s.ask("POST", `/threads/${thread}/messages`, { text: "Call the station tools." });
         assert.ok(posted.status >= 200 && posted.status < 300, posted.text);
-        await until("Pion ACP stdio declared its turn", () => turnsOf(s, key).find((turn) => turn.declared === "all_done"), s.tail, 30_000, s.exited);
+        // (the station keeps `chat_state`'s declaration before it answers the call, so the fixture's trace of that answer is
+        // only written once the turn has ended: the fixture writes it before it ends the turn, so a turn ended is one traced)
+        await until("Pion ACP stdio ended its turn with its state", () => turnsOf(s, key).find((turn) => turn.declared === "all_done" && turn.ended_at !== null), s.tail, 30_000, s.exited);
         const frames = readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line));
         const bridged = frames.findLast((frame) => frame.method === "session/new");
         assert.equal(bridged.params.mcpServers[0].args[0], "mcp-stdio");

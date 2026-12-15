@@ -23,7 +23,8 @@ import "view"
 /// icon_button's `on`), its ground the ink's lit tint and its icon the ink's at rest too. The node.
 
 pub fn icon_button_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, tips? : TipLayer, size? : Double, icon_size? : Double, icon_now? : () -> String, disabled? : () -> Bool, linked? : () -> Option[paint::CornerOf], shortcut? : String, ink? : () -> Int64, grounded? : Bool, on? : () -> Bool, loc~ : String = "") -> view::View {
-  let size = match size { Some(v) => v, None => icon_button_side }
+  // (none said: the side its bar's group of keys says (bar_keys_lent), else an icon button's)
+  let size = match size { Some(v) => v, None => parent.lent(bar_keys_lent).unwrap_or(icon_button_side) }
   let icon_size = match icon_size { Some(v) => v, None => 16.0 }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let shortcut = match shortcut { Some(v) => v, None => "" }
@@ -212,8 +213,8 @@ fn icon_button_corner(v : view::View, size : Double) -> view::Live[Double] {
   if comma_look_set.untracked() {
     let at = v.container_corner()
     match at {
-      Some(_) => .By(fn() { dmin(6.0, concentric_fit(at, fn() { 6.0 }, 0.0, comma=true)) })
-      Option::None => .Is(6.0)
+      Some(_) => .By(fn() { dmin(comma_icon_key_corner, concentric_fit(at, fn() { comma_icon_key_corner }, 0.0, comma=true)) })
+      Option::None => .Is(comma_icon_key_corner)
     }
   } else {
     .Is(size / 2.0)

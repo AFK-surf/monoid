@@ -62,7 +62,7 @@ pub fn BarOnScroll::new() -> BarOnScroll {
 ///|
 /// Reactive height of the viewer bar (`viewer_bar_h + window_keys_bar_over_now()`).
 pub fn viewer_bar_h_now() -> Double {
-  viewer_bar_h + window_keys_bar_over_now()
+  viewer_bar_h() + window_keys_bar_over_now()
 }
 
 ///|

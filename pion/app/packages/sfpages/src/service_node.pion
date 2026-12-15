@@ -122,7 +122,7 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
     // (in a panel of its own: the page a card in it, in from the panel's sides and the side its bar is not on)
     let in_panel = close is Some(_)
     let corners = match round {
-      Some(k) if in_panel => Some(sf::corner_radii(k))
+      Some(k) if in_panel => Some(signals::untracked(fn() { sf::corner_radii(k) }))
       _ => Option::None
     }
     // (its stage made once, never again as the width moves its bar over or under it: the page's native view stays
@@ -208,7 +208,7 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       w
       .row(view::Live::Is(true), loc="src/sfpages/service_node.pion@stillfail")
       .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/sfpages/service_node.pion@stillfail")
-      .height(view::Live::By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfpages/service_node.pion@stillfail")
+      .height(view::Live::By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfpages/service_node.pion@stillfail")
       .shrink(view::Live::Is(0.0), loc="src/sfpages/service_node.pion@stillfail")
       .moves_window(view::Live::By(ui::window_inset_now))
       .padding(view::Live::By(fn() {
@@ -319,7 +319,7 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       // (round, as big as the bar's other keys, lit round where the pointer is on it: in from the window's corner as far
       // as it is from the bar's top, a circle stands clear of the corner's arc as the rule holds it)
       Some(b) =>
-      sf::icon_button_node(row, "panel-open", fn() { sf::t("web-main.preview.moveBeside") }, b, tips=tips, size=sf::theme().bars.key, icon_size=sf::theme().bars.icon, loc="src/sfpages/service_node.pion@stillfail")
+      sf::icon_button_node(row, "panel-open", fn() { sf::t("web-main.preview.moveBeside") }, b, tips=tips, size=signals::untracked(fn() { sf::theme().bars.key }), icon_size=signals::untracked(fn() { sf::theme().bars.icon }), loc="src/sfpages/service_node.pion@stillfail")
       |> ignore
       Option::None => ()
     }
@@ -512,7 +512,7 @@ fn address_or_marking_node(parent : view::View, src : sfbase::Source, p : sfbase
 fn address_node(parent : view::View, p : sfbase::ServicePage, site : ui::NativeView, fixed : Bool, end : Option[(view::View) -> Unit], part : () -> Option[(Double, ui::Color)], least : Double) -> Unit {
   if fixed {
     sf::bar_field_node(parent, fn() { false }, fn(b) {
-      sf::icon_node(b, "web", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+      sf::icon_node(b, "web", signals::untracked(fn() { sf::theme().bars.icon }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
       b.box(fn(n) {
         sf::style_node(n, fn() { file_name_box() }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
         sf::words_node(n, fn() {
@@ -527,7 +527,7 @@ fn address_node(parent : view::View, p : sfbase::ServicePage, site : ui::NativeV
     return
   }
   sf::address_field_node(parent, p.address, fn() { site.page_at().0 }, fn(path) { site.load(if path.starts_with("/") { path } else { "/" + path }) }, fn() { sf::t("web-main.preview.path") }, selects=false, lead=fn(b) {
-    sf::icon_node(b, "web", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+    sf::icon_node(b, "web", signals::untracked(fn() { sf::theme().bars.icon }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
     sf::words_node(b, fn() {
       p.said()
       p.name

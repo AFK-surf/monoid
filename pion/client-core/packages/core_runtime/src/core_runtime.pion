@@ -183,11 +183,13 @@ fn on_wake_now() -> Int64 {
       let wake_start = pion_core_mono_us()
       // (what each station's stream asks for, as the app's messages before this wake left it, all of them as one: a
       // page left and one shown ask nothing anew; what a stream opening is asked meanwhile waits for it to open)
+      let wants_from = pion_core_mono_us()
       for s in all_slots(sess) {
         if !s.stopped && s.core.station_wants_dirty() {
           s.core.settle_station_wants()
         }
       }
+      steps.note_part("wake", "station_wants", wants_from, pion_core_mono_us())
       // (its parts noted each as it held the thread: an answer, a task, a frame, `drain.pion`)
       let mut next_due = drain_and_emit(sess)
       // (the app's messages waiting, tasks left ready, or the wake slice already spent: they go first,
@@ -261,6 +263,19 @@ fn on_wake_now() -> Int64 {
           if due <= next_due.unwrap_or(due) { next_due = Some(due) }
         }
         None => ()
+      }
+      // (the WAL given back in a quiet, where the register took no step and has none pending: `cc_maint_wal.pion`)
+      if !ready && !app_waits() {
+        from = pion_core_mono_us()
+        let (ckpt_due, ckpt_ran) = wal_checkpoint_wake(sess)
+        if ckpt_ran { steps.note("maintenance", "wal.checkpoint", from) }
+        match ckpt_due {
+          Some(delay) => {
+            let due = sess.sh.rt.now() + delay
+            if due <= next_due.unwrap_or(due) { next_due = Some(due) }
+          }
+          None => ()
+        }
       }
       // (the former records of every account's database, one pool: once a wake)
       if !sess.stopped {
@@ -361,6 +376,57 @@ fn maint_wake(sess : RuntimeSession) -> (Option[Int64], String) {
   (next, "register")
 }
 
+/// One quiet WAL checkpoint (`sync`'s `wal_checkpoint_turn`) of the first slot owing one, the others' soonest due
+/// gathered: never while the app's messages or a frame's topics wait, before the first views, while a page waits for its
+/// first value, or of a slot whose register has a task pending (its steps come first, a checkpoint of their own after
+/// those that give room back). Answers the soonest due and whether one ran.
+fn wal_checkpoint_wake(sess : RuntimeSession) -> (Option[Int64], Bool) {
+  let slots = all_slots(sess)
+  if app_waits() || frame_refreshes_left(slots) {
+    return (None, false)
+  }
+  let mut viewed = false
+  for o in slots {
+    if o.core.maint_was_viewed() {
+      viewed = true
+    }
+    if o.core.outbox.waiting() > 0 {
+      return (None, false)
+    }
+  }
+  if !viewed {
+    return (None, false)
+  }
+  let mut next : Option[Int64] = None
+  for i in 0..<slots.length() {
+    let s = slots[i]
+    if s.stopped || s.core.maint_pending() > 0 {
+      continue
+    }
+    if !s.core.maint_begun() {
+      s.core.maint_begin()
+    }
+    let due = s.core.wal_checkpoint_turn(s.sh.rt.now(), !s.core.attend_shown(), s.core.maint_web())
+    if s.core.wal_checkpoint_ran() {
+      // (the slots after it looked at by the next wake, at once; the last, the soonest of those before it and its own)
+      if i + 1 < slots.length() {
+        return (Some(0L), true)
+      }
+      let soonest = match (next, due) {
+        (Some(a), Some(b)) => Some(if a < b { a } else { b })
+        (Some(a), None) => Some(a)
+        (None, b) => b
+      }
+      return (soonest, true)
+    }
+    match due {
+      Some(d) => next = Some(match next { Some(n) => if n < d { n } else { d }; None => d })
+      None => ()
+    }
+  }
+  (next, false)
+}
+
 fn handle_runtime_subscribe(_sess : RuntimeSession, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let tname = topic.name
   let val_opt : Option[base_codec::Json] = if tname == "decisions" {
@@ -457,13 +523,17 @@ fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option[base_c
   // (and what every slot said again before it is a wake's to make: `drain.pion` `run_own_refreshes`)
   let slots = all_slots(sess)
   let outer_from : Array[Int] = []
+  let outer_ran : Array[Int] = []
   for s in slots {
     outer_from.push(s.refreshes.own_from)
+    outer_ran.push(s.refreshes.own_ran)
     s.refreshes.own_from = s.refreshes.waiting.length()
+    s.refreshes.own_ran = 0
   }
   route_request(sess, raw, req)
   for i in 0..<slots.length() {
     slots[i].refreshes.own_from = outer_from[i]
+    slots[i].refreshes.own_ran = outer_ran[i]
   }
   steps.own_mark = outer
   steps.taking = outer_taking

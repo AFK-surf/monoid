@@ -64,6 +64,12 @@ pub struct CloudEvictPlan {
   pub evicted_threads : Array[Int64]
   pub evicted_sessions : Array[String]
   pub max_touched_at : Int64
+  /// The runtime transcripts (`runtime`, `id`) going with it alone as it was checked: one a session of another
+  /// conversation took up since stays, and so does the conversation (store/cloud-archive.ts `transcripts`).
+  pub transcripts : Array[(String, String)]
+  /// The receipt it verified (`target_id`, `archive_id`, `manifest_sha256`): another sealed on the same target since holds
+  /// an archive not verified (none: not checked).
+  pub receipt : Option[(String, String, String)]
 }
 
 pub struct CloudCursor {
@@ -220,11 +226,14 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
     let mut unarchived = false
     let mut any_running = false
     let mut multi_ws = false
+    let mut retired = false
     let first_ws = members[0].ws
     for m in members {
       if m.archived_at.is_none() { unarchived = true }
       if m.running { any_running = true }
       if m.ws != first_ws { multi_ws = true }
+      // A workspace this station left (`retired:<id>`) has no fence to seal into (S3Fence takes workspaces alone).
+      match m.ws { Some(w) if w.starts_with("retired:") => retired = true; _ => () }
     }
     if unarchived {
       blocked = Some("not archived")
@@ -232,6 +241,8 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
       blocked = Some("running")
     } else if multi_ws {
       blocked = Some("several workspaces")
+    } else if retired {
+      blocked = Some("retired")
     } else if db.first(
       "SELECT 1 AS x FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1)) AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",
       [ids_j, keys_j],
@@ -385,11 +396,16 @@ pub fn cloud_objects_gone(db : sql_db::Db, target_scope : String, keys : Array[S
   })
 }
 
-pub fn cloud_receipt_stale(db : sql_db::Db, anchor : String, target_id : String) -> Result[Unit, sql_db::SqlError] {
-  let _ = db.run(
-    "UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ?1 AND target_id = ?2 AND evicted_at IS NULL",
-    [base_codec::json_str(anchor), base_codec::json_str(target_id)],
-  )?
+/// A receipt that no longer holds what is on the disk: sealed again next round. An evicted receipt is the only record of
+/// what was let go, so a missing object leaves it as it is; `include_evicted` marks it too once its archive checked out
+/// whole and the disk holds something it does not (a conversation partly back, else checked again every round).
+pub fn cloud_receipt_stale(db : sql_db::Db, anchor : String, target_id : String, include_evicted~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+  let sql = if include_evicted {
+    "UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ?1 AND target_id = ?2"
+  } else {
+    "UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ?1 AND target_id = ?2 AND evicted_at IS NULL"
+  }
+  let _ = db.run(sql, [base_codec::json_str(anchor), base_codec::json_str(target_id)])?
   Ok(())
 }
 
@@ -529,10 +545,12 @@ fn same_sorted_i64(a : Array[Int64], b : Array[Int64]) -> Bool {
   true
 }
 
-/// Evicts conversation `plan` inside a `BEGIN IMMEDIATE` transaction after re-checking its state.
-pub fn cloud_evict(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Result[Bool, sql_db::SqlError] {
+/// Evicts conversation `plan` inside a `BEGIN IMMEDIATE` transaction after re-checking its state; a round of upkeep's
+/// time (`cooldown_at`) kept with it in the same transaction, none for `evict_now` (store/cloud-archive.ts
+/// `cloudEvictInTx`).
+pub fn cloud_evict(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64] = None) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    cloud_evict_in_tx(t, plan, now)
+    cloud_evict_in_tx(t, plan, now, cooldown_at)
   })
 }
 
@@ -552,7 +570,7 @@ pub fn cmft_needs_local_evidence(db : sql_db::Db, anchor : String) -> Result[Boo
 
 /// Inner transactional eviction logic (keeps last entry/letter per thread and latest turn per session).
 /// Re-verifies members, threads, max_archived_at, max_n, cloud_evicted_at snapshots, and receipt touched_at.
-fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Result[Bool, sql_db::SqlError] {
+fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64]) -> Result[Bool, sql_db::SqlError] {
   // The session can qualify while the station reads the remote archive.
   if cmft_needs_local_evidence(db, plan.anchor)? { return Ok(false) }
   let conv = cloud_conversation(db, plan.anchor)?
@@ -570,6 +588,22 @@ fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Res
     return Ok(false)
   }
   if cloud_max_touched_at(db, plan.anchor)? != plan.max_touched_at { return Ok(false) }
+  for t in plan.transcripts {
+    if transcript_referenced_outside(db, t.0, t.1, plan.members)? { return Ok(false) }
+  }
+  match plan.receipt {
+    // (the receipt it verified, still the same archive and still whole: marked stale since, it holds no longer)
+    Some((target_id, archive_id, manifest_sha256)) => {
+      let mut held = false
+      for r in cloud_receipts(db, plan.anchor)? {
+        if r.target_id == target_id && r.archive_id == archive_id && r.manifest_sha256 == manifest_sha256 && receipt_fresh(r, conv) {
+          held = true
+        }
+      }
+      if !held { return Ok(false) }
+    }
+    None => ()
+  }
   for tid in conv.threads {
     let tk = tid.to_string()
     let a = conv.max_n.get(tk).unwrap_or((0L, 0L))
@@ -596,6 +630,10 @@ fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Res
     "UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1 AND target_id IN (SELECT value FROM json_each(?3))",
     [base_codec::json_str(plan.anchor), now_j, caw_json_str_list(plan.targets)],
   )?
+  match cooldown_at {
+    Some(at) => set_cloud_last_evict_at(db, at)?
+    None => ()
+  }
   Ok(true)
 }
 

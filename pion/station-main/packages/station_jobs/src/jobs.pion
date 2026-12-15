@@ -401,6 +401,11 @@ pub fn install_job_command(jobs_dir : String, fs : FsPort, cli : String, windows
   install_bytes(fs, bytes, path + ".exe", tag) && install_bytes(fs, JOB_TRAMPOLINE.to_bytes(), path, tag)
 }
 
+/// What it holds now, for `stillfail heap`: the jobs it keeps in memory, and those whose processes it runs.
+pub fn JobManager::live_sizes(self : JobManager) -> (Int, Int) {
+  (self.jobs.length(), self.active_by_job.length())
+}
+
 pub fn JobManager::install_command(self : JobManager, cli : String, windows : Bool) -> Bool {
   install_job_command(self.jobs_dir, self.fs, cli, windows)
 }
@@ -695,6 +700,8 @@ pub fn JobManager::start(
     next_restart_at: None,
     stop_deadline_at: None,
   }
+  // (as each job starts, those that ended long ago are let go: no clock of their own)
+  let _ = self.forget_ended(now_ms)
   let _ = self.load_from_store(job)
   match self.spawn_job_record(job, now_ms, req.pipe_stdio, notify_changed=false) {
     Ok(_) => Ok(job)
@@ -1070,6 +1077,29 @@ pub fn JobManager::stop(
 
 pub fn JobManager::get(self : JobManager, id : String) -> Option[JobRecord] {
   self.jobs.get(id)
+}
+
+/// How long a job that ended is kept here after its end: past it, it is read from the store (`get_job`), as the Node
+/// station reads every job, so a station that runs many tasks does not keep each one for as long as it runs.
+pub let JOB_ENDED_KEPT_MS : Int64 = 3600000L
+
+/// Whether `j` ended more than `JOB_ENDED_KEPT_MS` before `now_ms` (and is not waiting to restart).
+pub fn job_ended_long_ago(j : JobRecord, now_ms : Int64) -> Bool {
+  if job_state_is_up(j.state) || j.next_restart_at.is_some() { return false }
+  match j.ended_at { Some(at) => now_ms - at > JOB_ENDED_KEPT_MS; None => false }
+}
+
+/// Lets go of the jobs that ended long ago (`job_ended_long_ago`); which.
+pub fn JobManager::forget_ended(self : JobManager, now_ms : Int64) -> Array[String] {
+  let ids : Array[String] = []
+  for id in self.job_ids {
+    match self.jobs.get(id) {
+      Some(j) if !self.active_by_job.contains(id) && job_ended_long_ago(j, now_ms) => ids.push(id)
+      _ => ()
+    }
+  }
+  if ids.length() > 0 { self.forget(ids) }
+  ids
 }
 
 /// Jobs taken off the record (jobs.ts `clearEnded`): what is kept of them here let go, never one still running.

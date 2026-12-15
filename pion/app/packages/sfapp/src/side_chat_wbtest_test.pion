@@ -906,3 +906,55 @@ test "/btw with question restores base side draft after isolated send and disarm
     panic("base draft was not restored after retried -btw-* send committed")
   }
 }
+
+///|
+test "大屏: a chat of another station beside the chat has its own station and model over its composer, none of the window's own popovers; its list's scroll bar ends over them" {
+  let calls : Array[Made] = []
+  new_run()
+  // (the chats with a led sub-chat and services, their agent on a model of its own)
+  let base = sffixture::fixture("chat")
+  let over = wide_bar_neon_over(with_subchats=true, with_jobs=true)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
+  // (a chat of another station, Maple's, open; the long chat on Willow beside it)
+  let page = sfbase::ChatRef::{ station: "ws1/st2", session: "s-c3", title: "夜里的构建又失败了", station_name: "Maple" }
+  sfbase::open_chat(page)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest_test.pion:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let other = side_parent()
+  sfdesk::side_chat_became(page, other)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::side_now(src, page).1 == sfpages::side_tab_of(other)) { panic("the side chat's tab not in front") }
+  let side_x = 900.0
+  let in_side = fn(x : Double) { x > side_x }
+  // (its own station and its agent's model, in the panel)
+  let words_in_side = fn(word : String) { collections::arr_iter(t.words()).any(fn(w) { w.0 == word && in_side(w.1) && w.2 > 600.0 }) }
+  if !words_in_side("Willow") { panic("the side chat's own station not over its composer") }
+  if !words_in_side("Gemini 4 Neon") { panic("the side chat's agent's model not over its composer") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0 == "Maple" && in_side(w.1) && w.2 > 600.0 }) { panic("the page's station in the side panel") }
+  // (the window's own popovers the page's alone: its services and sub-chats over the page's composer, none in the panel)
+  let services = sf::t("web-main.jobs.services")
+  if !collections::arr_iter(t.all(.Button)).any(fn(b) { b.label == services && !in_side(b.rect.0) }) { panic("no services over the page's composer to compare with: " + collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 600.0 }), fn(b) { "\{b.label}@\{b.rect.0},\{b.rect.1}" }).join(" | ")) }
+  if collections::arr_iter(t.all(.Button)).any(fn(b) { b.label == services && in_side(b.rect.0) }) { panic("the window's services in the side panel") }
+  let faults = t.corner_faults()
+  if !faults.is_empty() { panic("corner faults \{faults.join(" | ")}") }
+  // (its list's scroll bar, at its end, stops just over the capsule over its composer: the list keeps the capsule's
+  // room at its foot, as the page's does, so the bar leaves no capsule-high gap over it)
+  let capsules = collections::arr_filter(t.all(.Button), fn(b) { in_side(b.rect.0) && b.label.contains("Gemini 4 Neon") })
+  if capsules.is_empty() { panic("no model capsule in the side panel") }
+  let capsule = capsules[0].rect
+  t.wheel(1000.0, 400.0, -4000.0)
+  t.run_for(ui::move_most_ms)
+  t.wheel(1000.0, 400.0, 8000.0)
+  t.run_for(ui::move_most_ms)
+  t.move_to(1280.0 - ui::scroll_bar_near + 1.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  let thumbs = collections::arr_filter(t.drawn_order(), fn(d) { d.0 == 0 && d.3 == ui::scroll_bar_size && d.1 > 1200.0 && d.5 > 0.0 })
+  if thumbs.is_empty() { panic("no scroll bar in the side panel") }
+  let foot = thumbs[0].2 + thumbs[0].4
+  if foot > capsule.1 { panic("the side chat's scroll bar ends at \{foot}, under its capsule's top \{capsule.1}") }
+  if capsule.1 - foot >= capsule.3 { panic("the side chat's scroll bar ends at \{foot}, a capsule's room (\{capsule.3}) over its capsule at \{capsule.1}") }
+}

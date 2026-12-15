@@ -231,7 +231,8 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
       break
     }
   }
-  let words = views::row_words(online && !self.station_down(dest), station_name, self.station_link_json(dest).unwrap_or(base_codec::Json::Null), self.lang)
+  // (as a page shows it, `station_link_shown`: a first dial, or a miss within its grace, says no station down)
+  let words = views::row_words(!self.station_link_shown(dest, online).down, station_name, self.station_link_json(dest).unwrap_or(base_codec::Json::Null), self.lang)
   let raw_offline = words.offline.unwrap_or("")
   let raw_reconnecting = words.reconnecting.unwrap_or("")
   let offline = if preview { raw_offline } else if raw_offline.length() > 0 { "offline" } else { "" }

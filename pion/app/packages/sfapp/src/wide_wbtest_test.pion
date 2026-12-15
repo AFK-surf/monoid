@@ -2524,7 +2524,7 @@ test "wide: a file an agent names by its path is a chip in its words, its card a
 }
 
 ///|
-test "wide: a file an agent names by its path opens itself in a tab beside the chat as its chip is clicked, read by its path (FileRef open)" {
+test "wide: a file an agent names by its path opens itself over the whole window alone as its chip is clicked, its tab never put beside the chat, read by its path (FileRef open)" {
   let calls : Array[Made] = []
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = wide_tester(calls, mode="chat-peeks", before=fn(s) { made.v = Some(s) })
@@ -2537,8 +2537,12 @@ test "wide: a file an agent names by its path opens itself in a tab beside the c
     Some(cv) => collections::arr_filter(cv.tabs.open, fn(k) { k.starts_with("view:") })
     Option::None => []
   }
-  if !(tabs.length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:2560: its tab") }
-  let v = collections::opt_unwrap(sfbase::tab_viewer("ws1/st1:s-c1", tabs[0]))
+  if !(tabs.length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2560: no tab of it beside the chat") }
+  let full = match sfbase::tab_full.get() {
+    Some(f) if f.tab.starts_with("view:") && sfbase::tab_full_lone() => f.tab
+    _ => panic("abort: not over the whole window alone")
+  }
+  let v = collections::opt_unwrap(sfbase::tab_viewer("ws1/st1:s-c1", full))
   if !(v.named) { panic("assertion failed at wide_wbtest.mbt:2562: expected true") }
   if !(v.file.path == "src/list/place.mbt") { panic("assert_eq failed at wide_wbtest.mbt:2563") }
   if !(v.bytes.get() is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2564: read by its path, whole in its first part") }
@@ -3207,4 +3211,16 @@ test "wide Android & Web system_bars bottom inset: composer clears bottom system
     if !(unexpected == [] && after.length() <= before_n) { panic("assertion failed (\{label}): unexpected audit faults: \{repr_array(collections::arr_map(unexpected, fn(x) { utf16::debug_quote(x) }))}") }
     t.assert_idle()
   }
+}
+
+///|
+test "Comma dock paints the sidebar color under the list band" {
+  let t = wide_tester([], env=[("MBUI_LOOK", "comma")])
+  t.run_for(ui::move_most_ms)
+  let sidebar = sf::theme().p.sidebar
+  let found = collections::arr_iter(t.drawn_rects()).any(fn(r) {
+    r.0 < 2.0 && r.2 > 200.0 && r.2 < 600.0 && r.3 > 700.0 && r.4 == sidebar
+  })
+  sf::set_comma_look(false)
+  if !found { panic("missing sidebar-colored dock beneath the list band") }
 }

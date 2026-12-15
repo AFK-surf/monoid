@@ -50,6 +50,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
+    retry_gate: RetryGate::load(base, 0L),
   }
   CopiesHandle::{
     s3: s3,
@@ -66,7 +67,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     roster_dirty: AtomicInt::new(0),
     chats: ChatReads::new(),
     history: history,
-    restarts: Channel::new(1), writes: kept_write_gate_new(),
+    restarts: Channel::new(1), writes: kept_write_gate_new(), traces: host_runtime::BoundedChan::new(1),
   }
 }
 

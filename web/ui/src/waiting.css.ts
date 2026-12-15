@@ -1,5 +1,5 @@
 // What waits looks the same everywhere (waiting.tsx; mbui's waiting.mbt draws the same): what will come in its bones,
-// breathing, in red what could not be read, a bar for what has a size.
+// breathing, in red what could not be read.
 import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "./styles/tokens.css.ts";
 import { appearKeyframes } from "./styles/keyframes.css.ts";
@@ -52,15 +52,3 @@ globalStyle(`${boneBody} [data-bone-whole] > *`, { visibility: "hidden" });
 export const boneMarks = style({ position: "absolute", inset: 0, pointerEvents: "none" });
 // (in the line's grey, as what is drawn with nothing in it: mbui ui/contrast.mbt)
 export const bone = style({ position: "absolute", background: vars.line });
-
-export const track = style({
-  position: "relative", display: "block", flex: "none", height: "3px", borderRadius: "999px", overflow: "hidden",
-  // (what is empty of it in the line's grey, as what is drawn with nothing in it: seen on any ground, sf/align.mbt
-  // 对比度; the accent at 18% was 1.2 to 1 on white)
-  background: vars.line,
-});
-const sweep = keyframes({ from: { transform: "translateX(-100%)" }, to: { transform: "translateX(250%)" } });
-export const progress = style({
-  position: "absolute", inset: "0 auto 0 0", borderRadius: "inherit", background: vars.accent, transition: `width 200ms ${vars.easeOut}`,
-  selectors: { "&[data-unknown]": { width: "40%", animation: `${sweep} 1.4s ease-in-out infinite` }, [`${STILL} &[data-unknown]`]: stillLoop({ width: "100%", opacity: 0.35 }) },
-});

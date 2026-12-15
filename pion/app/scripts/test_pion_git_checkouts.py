@@ -101,6 +101,30 @@ class CheckoutsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((self.git_root / "checkouts" / self.irevs[1] / "packages/host/tools/fetched").exists())
 
+    def test_existing_checkout_skipped_without_nesting_and_webview2_runs(self) -> None:
+        # First run populates both revs.
+        r1 = self.run_script("--repo", self.invar, str(self.git_root),
+                             str(self.root / "mirrors1"), str(self.app), str(self.ui))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        co = self.git_root / "checkouts"
+        # Remove one rev to simulate a restore-keys fallback that has only the older rev cached.
+        subprocess.run(["rm", "-rf", str(co / self.irevs[1])], check=True)
+        (co / self.irevs[0] / "sentinel").write_text("keep", encoding="utf-8")
+        r2 = self.run_script("--repo", self.invar, "--webview2", str(self.app), str(self.git_root),
+                             str(self.root / "mirrors2"), str(self.app), str(self.ui))
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        # Existing rev was skipped (sentinel preserved, no nested .tmp directory); missing rev checked out + webview2 run.
+        self.assertTrue((co / self.irevs[0] / "sentinel").is_file())
+        self.assertFalse((co / self.irevs[0] / f"{self.irevs[0]}.tmp").exists())
+        self.assertTrue((co / self.irevs[1] / "packages/host/tools/fetched").is_file())
+        # When all revs already exist, git clone is skipped entirely (works even if bare repo is gone) and webview2 still runs.
+        (co / self.irevs[1] / "packages/host/tools/fetched").unlink()
+        subprocess.run(["rm", "-rf", self.invar], check=True)
+        r3 = self.run_script("--repo", self.invar, "--webview2", str(self.app), str(self.git_root),
+                             str(self.root / "mirrors3"), str(self.app), str(self.ui))
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertTrue((co / self.irevs[1] / "packages/host/tools/fetched").is_file())
+
     def test_failures_fail_it(self) -> None:
         bad = lock(self.root / "bad.lock", [(self.invar, "f" * 40, "packages/ui")])
         r = self.run_script("--repo", self.invar, str(self.git_root), str(self.root / "m1"), str(bad))
@@ -130,10 +154,20 @@ class WorkflowTest(unittest.TestCase):
             self.assertFalse(gone in self.wf, gone)
 
     def test_v3_exact_alone(self) -> None:
-        keys = re.findall(r"pion-ui-git-win-v\d+-[^\n]*", self.wf + self.action)
+        keys = re.findall(r"key: (pion-ui-git-win-v\d+-[^\n]*)", self.wf + self.action)
         self.assertEqual(len(keys), 4)
         self.assertTrue(all(k == "pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
                             for k in keys), keys)
+        wf_restore_keys = re.findall(
+            r"key: pion-ui-git-win-v3-\$\{\{ hashFiles\('pion/ui/pion\.lock', 'pion/app/pion\.lock'\) \}\}\n"
+            r"\s+restore-keys: \|\n\s+(pion-ui-git-win-v3-)\n",
+            self.wf,
+        )
+        self.assertEqual(len(wf_restore_keys), 2)
+        self.assertEqual(
+            self.wf.count('if [ "${{ steps.git-cache.outputs.cache-hit }}" != "true" ] || [ ! -d "$GIT_ROOT/checkouts" ]; then'),
+            2,
+        )
         for m in re.finditer(r"key: pion-ui-git-win-v3-[^\n]*\n(\s+restore-keys: \|\n(?:\s+[^\n]+\n)*)?", self.action):
             self.assertNotIn("win-v", m.group(1) or "")
 

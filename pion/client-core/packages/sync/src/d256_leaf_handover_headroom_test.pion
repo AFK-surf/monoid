@@ -96,13 +96,20 @@ test "d256: a dial as the ingress retires crosses two stalled successors in a ro
 
 test "d256: a successor that took over only 100ms ago is not taken for a stalled one when a dial's budget runs out" {
   let net = lf_net()
-  let (sm, a) = d256_standby(net, [LF_C])
-  // the dial's POST is held on A for most of its budget, then A retires and C takes over
+  net.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  net.admits.set(LF_D, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, a) = lf_linked(net, lf_config(LF_SCOPE1))
+  // the dial's POST is held on A for most of its budget (no link waits as it is sent, so it is not cut at
+  // POST_FAILOVER_TIMEOUT_MS), C and D link meanwhile, then A retires and C takes over
   net.post_hold = true
   let t0 = net.rt.now()
   let (_, early) = start_leaf_prepare(net, sm, LF_B)
   net.settle(ms=0)
-  net.settle(ms=(t0 + ATTACH_TIMEOUT_MS.to_int64() - 100L - net.rt.now()).to_int())
+  net.settle(ms=(t0 + ATTACH_TIMEOUT_MS.to_int64() - 300L - net.rt.now()).to_int())
+  let _ = lf_connect(net, lf_station(net, sm, LF_C))
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  d256_must(net.events_of(LF_C).length() == 0 && net.events_of(LF_D).length() == 0, "C and D wait their turn behind A")
+  d256_must(early.length() == 0, "the dial still waits on A's POST: " + d256_said(early))
   a.drop_link(reason="left")
   net.settle(ms=0)
   d256_must(net.events_of(LF_C).length() == 1, "C took the slot")

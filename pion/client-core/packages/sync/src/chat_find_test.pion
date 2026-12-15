@@ -125,16 +125,36 @@ fn cf_found(core : ClientCore, briefs : Array[views::StationBrief], words : Arra
 
 let CF_QUERIES : Array[String] = ["迁", "迁移", "a", "st", "station", "deploy", "équipe", "slack 重连", "周报 deploy", "maple", "codex", "runner", "新对话", "zzz", "9", "1 st"]
 
+/// The most a search `cf_agree` asks answers.
+let CF_AGREE_MOST : Int = 40
+
+/// The first `limit` ids of a search's ids, as `cf_ids` writes them.
+fn cf_first(ids : Array[String], limit : Int) -> String {
+  let out : Array[String] = []
+  for id in ids {
+    if out.length() < limit && id.length() > 0 { out.push(id) }
+  }
+  out.join(",")
+}
+
 fn cf_agree(core : ClientCore, briefs : Array[views::StationBrief], what : String) -> Unit {
   let opened = [(CF_WS + "/maple", "c-12"), (CF_WS + "/cedar", "sub-c-9"), (CF_WS + "/maple", "c-5")]
   for q in CF_QUERIES {
     let words = present::search_terms(q)
     for picker in [true, false] {
-      for limit in [1, 9, 40] {
+      // (what reading the records answers at the most asked, read once: a smaller limit is its first rows, the
+      // searches asked in the order they always were)
+      let most : Map[String, Array[String]] = Map::new()
+      for exclude in ["", "c-3", "sub-c-6"] {
+        for op in (if picker { [[], opened] } else { [[]] }) {
+          most.set(exclude + "|" + op.length().to_string(), cf_read(core, briefs, words, exclude, CF_AGREE_MOST, picker, op).split(","))
+        }
+      }
+      for limit in [1, 9, CF_AGREE_MOST] {
         for exclude in ["", "c-3", "sub-c-6"] {
           // (⌘K's search orders none by the chats opened: `search_chat_matches`)
           for op in (if picker { [[], opened] } else { [[]] }) {
-            let want = cf_read(core, briefs, words, exclude, limit, picker, op)
+            let want = cf_first(most.get(exclude + "|" + op.length().to_string()).unwrap_or([]), limit)
             let got = cf_found(core, briefs, words, exclude, limit, picker, op)
             cf_must(got == want, what + ": " + q + " picker=" + picker.to_string() + " limit=" + limit.to_string() + " exclude=" + exclude + " opened=" + op.length().to_string() + "\n got  " + got + "\n want " + want)
           }
@@ -316,10 +336,10 @@ test "a chat changed in place by this core stays derived: hidden, pinned, a card
   }
   cf_must(made().0.is_none(), "an older core's write in place leaves it to derive again")
   cf_put(core, st, 30, 3)
-  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.card', json('{\"seq\":3,\"type\":\"options\"}')), made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE id = 'c-30'")
+  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.card', json('{\"seq\":3,\"type\":\"options\"}')), made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE id = 'c-30'")
   let derived = fn(what : String) -> Unit {
     let m = made().0
-    cf_must(m == Some(5L) || m == Some(-5L), what + ": still derived, made=" + (match m { Some(x) => x.to_string(); None => "null" }))
+    cf_must(m == Some(6L) || m == Some(-6L), what + ": still derived, made=" + (match m { Some(x) => x.to_string(); None => "null" }))
   }
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":30,\"hidden\":true}" }])
   derived("hidden")

@@ -803,3 +803,22 @@ test "Plane::hub_result sets content-length on uncompressed whole responses, pre
     _ => panic("expected encoded RES frame")
   }
 }
+
+test "Hub refuses device-proved vault writes as direct-iroh-only and carries their reads (hub-stream-bridge.ts)" {
+  for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins?x=1", "/admin/api/vault/joins/dismiss"] {
+    let p = hub_test_plane()
+    p.hub.announced = ["w1"]
+    let meta = station_mesh::HubOpenMeta::{ method: "PUT", path, headers: [], credential: None, sse: false }
+    p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
+    debug_assert(match hub_test_last(p).payload { Reset(code, _) => code == station_mesh::HUB_UNSUPPORTED; _ => false }, "PUT " + path + " asks for direct iroh")
+  }
+  for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins", "/admin/api/vault/vaults"] {
+    let p = hub_test_plane()
+    p.hub.announced = ["w1"]
+    let method = if path == "/admin/api/vault/vaults" { "PUT" } else { "GET" }
+    let meta = station_mesh::HubOpenMeta::{ method, path, headers: [], credential: None, sse: false }
+    p.hub_member_open(1L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta, "".to_bytes(), 0L, 100L)
+    // (past the route check: no credential is answered 401, never the direct-iroh refusal)
+    debug_assert(match hub_test_last(p).payload { Res(m, _) => m.status == 401; _ => false }, method + " " + path + " is carried by the Hub")
+  }
+}

@@ -8,7 +8,12 @@
 //   read again that comes out of the same text and `failsGone[ws]` keeps the object it made before.
 // - each workspace's overlaid mark, held by the mark it was given (by reference), its `inbox_state_shown` (by
 //   reference), the badge's kinds, the language and the system items: the same object handed back while none of
-//   them moved, the clock went no back and passed no snooze's end it counted as running (`next_until`).
+//   them (nor the chats kept read, as they are listed) moved, the clock went no back and passed no snooze's end it counted as running (`next_until`).
+// - each workspace's chats kept read as listed (`inbox_kept_items`), held by its `inbox_state_shown` (by reference),
+//   the account's handle, the language, the generations of `chat`, `moved` and `changing` (all it reads) and its
+//   stations' names as its marks were last made: the same array handed back, no statement asked, while none of them
+//   moved; a read-only handle holds none. Where only the state moved, the keys whose entry is as it was take the item
+//   read before and only the rest are read, the chats one apiece made again of them all (`inbox_kept_won`).
 // - the whole overlaid view, handed back as it went while each workspace's mark, the badge and the rest of it are
 //   as they were, so a page's change walk (`delta.pion`) stops at its root.
 
@@ -33,11 +38,38 @@ struct InboxMarkHeld {
   bk : Option[base_codec::Json]
   lang : String
   sys : Array[base_codec::Json]
+  /// The chats kept read as they were listed (`inbox_kept_items`): one archived, silenced, renamed or let go of since
+  /// makes the mark again.
+  kept_items : Array[base_codec::Json]
   made_at : Int64
   next_until : Option[Int64]
   out : base_codec::Json
   badge : Int
   muted : Bool
+  /// The items of the full list given `dismissKey` as made (`inbox_item_with_dismiss_key`), in order: those they were
+  /// made of and those made, each taken again while the first is the same object (none for a summary).
+  keyed_in : Array[base_codec::Json]
+  keyed_out : Array[base_codec::Json]
+}
+
+/// A chat kept read as it was listed by its key (`item`, none where it lists nothing), for the entry it was read for.
+struct InboxKeptOne {
+  at : Int64
+  seq : Option[Int64]
+  item : Option[base_codec::Json]
+}
+
+struct InboxKeptHeld {
+  db_id : Int
+  state : InboxState
+  lang : String
+  chat_gen : Int64
+  moved_gen : Int64
+  changing_gen : Int64
+  station_names : Option[Map[String, String]]
+  items : Array[base_codec::Json]
+  /// Each key's item as read, so a state that keeps or lets go of a few chats reads only those again.
+  per_key : Map[String, InboxKeptOne]
 }
 
 struct InboxRootHeld {
@@ -51,16 +83,38 @@ struct InboxMemo {
   shown : Map[String, InboxShownHeld]
   marks : Map[String, InboxMarkHeld]
   roots : Map[String, InboxRootHeld]
+  kept : Map[String, InboxKeptHeld]
+  /// No item: shared, never written.
+  no_items : Array[base_codec::Json]
 }
 
 fn InboxMemo::new() -> InboxMemo {
-  InboxMemo::{ shown: Map::new(), marks: Map::new(), roots: Map::new() }
+  InboxMemo::{ shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), no_items: [] }
 }
 
 fn inbox_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
   match (a, b) {
     (None, None) => true
     (Some(x), Some(y)) => physical_equal(x, y) || base_codec::json_eq(x, y)
+    _ => false
+  }
+}
+
+/// Whether a workspace's stations' names are those held: the same map, or one made again of the same names.
+fn inbox_opt_map_same(a : Option[Map[String, String]], b : Option[Map[String, String]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if physical_equal(x, y) { return true }
+      if x.length() != y.length() { return false }
+      for k in x.keys() {
+        match (x.get(k), y.get(k)) {
+          (Some(p), Some(q)) => if p != q { return false }
+          _ => return false
+        }
+      }
+      true
+    }
     _ => false
   }
 }
@@ -116,9 +170,22 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
       None
     }
   }
+  // (a write of another record, or of another workspace's, moves the table's generation alone: the text read again is
+  // the one held, so nothing is parsed again)
+  if keep && prefs_read && raw_read {
+    match held {
+      Some(h) if h.db_id == db.id && h.sub == who && h.raw == raw && inbox_opt_json_eq(h.gone, gone) => {
+        h.wp_gen = wp_gen
+        h.doc_gen = doc_gen
+        h.over = over
+        return h.state
+      }
+      _ => ()
+    }
+  }
   let kept = match who {
     Some(sub) if raw_read => match inbox_held_of(raw, sub) {
-      Ok(h) => h.0
+      Ok(st) => st
       Err(_) => None
     }
     _ => None
@@ -127,15 +194,6 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     // (what could not be read is shown as none, as ever, and held by nothing: read again the next time)
     self.inbox_memo.shown.remove(ws)
     return inbox_state_made(kept, gone)
-  }
-  match held {
-    Some(h) if h.db_id == db.id && h.sub == who && h.raw == raw && inbox_opt_json_eq(h.gone, gone) => {
-      h.wp_gen = wp_gen
-      h.doc_gen = doc_gen
-      h.over = over
-      return h.state
-    }
-    _ => ()
   }
   let state = inbox_state_made(kept, gone)
   self.inbox_memo.shown.set(ws, InboxShownHeld::{ db_id: db.id, sub: who, wp_gen, doc_gen, over, raw, gone, state })

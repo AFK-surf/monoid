@@ -1,3 +1,5 @@
+import "comma_ui"
+import "comma_tokens"
 import "glass"
 import "headless"
 import "motion"
@@ -468,8 +470,15 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
   }), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
   .max_width(.Is(Some(tip_widest)), loc="src/controls/tip_node.mbt:496:3-511:35@ui")
   |> ignore
-  glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true)
-  .radius(.By(tip_r), loc="src/controls/tip_node.mbt:513:3-521:21@ui")
+  // (in Comma's look its tooltip: rounded-md, a surface's half-point line, shadow-xs; read as it is made, as Comma's
+  // other looks are)
+  let comma = comma_look_set.untracked()
+  let surface = if comma {
+    comma_ui::host_surface_decorate(t, ground=panel_ground, radius=comma_control_corner, level=.Xs)
+  } else {
+    glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true).radius(.By(tip_r))
+  }
+  surface
   // (its ground in first, its words after, as kit's tip_in and pop_out have them (ground_first): the ground the first
   // half of the way in, the words the second; going, the other way round)
   .alpha(.By(fn() {
@@ -545,7 +554,7 @@ fn tip_cap_node(parent : view::View, cap : String, loc~ : String = "") -> Unit {
     k
     .height(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-595:39@ui")
     .min_width(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-596:42@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
+    .radius(.By(fn() { if comma_look_set.untracked() { comma_tokens::radius_xs } else { side() / 2.0 } }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
     .ground(.By(fn() { mix(library_theme().p.text, tip_cap_ground, panel_ground()) }), loc="src/controls/tip_node.mbt:594:5-598:86@ui")
     |> ignore
     k.box(fn(w) {

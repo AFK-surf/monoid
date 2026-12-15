@@ -281,8 +281,8 @@ export function usage15mQuery(from: bigint, to: bigint, offset: bigint, viewer: 
   SELECT day, session, NULLIF(thread, 0) AS thread, NULLIF(person, '') AS person, NULLIF(profile, '') AS profile, runtime,
     NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read,
     SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output
-  FROM parts GROUP BY day, session, thread, person, profile, runtime, model, fast
-  ORDER BY day, session, thread, person, profile, runtime, model, fast`;
+  FROM parts GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+  ORDER BY 1, 2, 3, 4, 5, 6, 7, 8`;
   return { sql, args };
 }
 

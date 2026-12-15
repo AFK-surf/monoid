@@ -413,8 +413,27 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   // (the minute clock started where it stopped, as `store.ts` `subscribe` does: `#tick`)
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
-  if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
+  if topic.name == "profilePace" {
     self.profile_pace_shown(topic)
+  } else if topic.name == "profilesOverview" || topic.name == "modelCache" {
+    // (every station of it read after the page's answer, in a turn of its own, where the page still shows it: never
+    // before the answer it waits on)
+    let key = protocol::topic_key(topic)
+    let epoch = self.run_epoch
+    let _ = self.rt.fork_quiet_named("pace shown", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (a core stopped meanwhile reads nothing: its topics are not let go of as it stops)
+      if self.run_epoch != epoch {
+        done(effect::Exit::Succeeded(()))
+        return
+      }
+      for t in self.all_active_topics() {
+        if protocol::topic_key(t) == key {
+          self.profile_pace_shown(topic)
+          break
+        }
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
@@ -468,6 +487,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   } else if topic.name == "workspaceWays" {
     // (the workspace's settings page shown: the person's Git commit identity carried, `routing.ts` `start`'s `firstShow`)
     self.gi_first_show(topic_text(topic, "workspace"))
+  } else if topic.name == "vaultGrants" {
+    // (shown: every station's grants read again, what was read showing meanwhile, `vault-grants.ts` `start`)
+    let w = topic_text(topic, "workspace")
+    self.vault_grants_shown(if w.length() > 0 { w } else { self.workspace })
   } else if topic.name == "vaults" || topic.name == "vaultItems" || topic.name == "vaultUses" {
     // (shown: the workspace's stations read again, what is held showing meanwhile, `vault.ts` `owner().start`)
     let w = topic_text(topic, "workspace")
@@ -506,6 +529,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   } else if topic.name == "stationUpdates" {
     self.arm_station_updates_stale_wake()
   }
+  if topic.name == "longJobs" || topic.name == "chatJobs" || topic.name == "fleet" {
+    self.jobs_surface_topic_shown(topic)
+  }
 }
 
 /// A station's stream opened (`station/sync.ts` `#opened` / `#goesOn`): what no event of its log keeps current read in
@@ -526,6 +552,7 @@ fn ClientCore::station_stream_opened(
   if !resumed {
     self.read_chat_moves(st)
     self.read_station_marks(st)
+    self.read_ws_records(st)
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
@@ -758,6 +785,10 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
       read_personal()
     })
   }
+  // (the grants read here before read again as the stream comes back: `vault-grants.ts` `install`'s `read`, `resumed`)
+  if self.vault_grants_watched(ws) {
+    self.vault_grants_read(st)
+  }
   self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)
   self.ways_opened(st, resumed=resumed)
@@ -884,6 +915,11 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "inboxState" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.inbox_carry(st)
+    }
+  } else if name == "wsRecords" {
+    // (the workspace's records changed there: views/ws-records.ts reads what changed since it read last)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.read_ws_records(st)
     }
   } else if name == "boardDrafts" {
     // (its person's drafts of 待派发 changed: `views/board-drafts.ts` likewise)

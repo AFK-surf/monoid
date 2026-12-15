@@ -249,6 +249,9 @@ pub struct Viewer {
   pub mut started : Bool
   pub mut closing : Bool
   pub fade : motion::Way
+  /// How much ground a preview of its colour closed under it drew as this one opened (open_preview), taken over again as
+  /// its way in is told (tree_way_told): -1, none.
+  pub mut ground_carried : Double
   pub mut held : Bool
   pub mut last_x : Double
   pub mut last_y : Double
@@ -861,6 +864,13 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
     return
   }
+  // (opened again while the one closed still goes back, over a ground of its colour: its ground goes on from as much of
+  // it as was drawn (its fade, as far as it was taken down), never from none (a flash of the page under it) nor from
+  // more; its moment the event's, else none kept)
+  let carried = match (return_to_viewer, viewer.untracked(), pv_leaving.untracked(), ui::tree_cause()) {
+    (false, Option::None, Some(old), Some(now)) => Some((old, old.ground_alpha_at(now)))
+    _ => Option::None
+  }
   if return_to_viewer {
     match viewer.get() {
       Some(prev) => {
@@ -887,6 +897,11 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   // (from its start too, where that is where it was asked from: a tab's 全屏 at 0:00)
   if start >= 0.0 {
     v.start_at = start
+  }
+  // (on up from there to whole as it sets out or its flight is told: set_out, tree_way_told)
+  match carried {
+    Some((old, alpha)) if alpha > 0.0 && old.ground_ink() == v.ground_ink() => v.carry_ground(alpha)
+    _ => ()
   }
   viewer.set(Some(v))
 }
@@ -967,6 +982,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     started: false,
     closing: false,
     fade: motion::Way::new(0.0),
+    ground_carried: -1.0,
     held: false,
     last_x: 0.0,
     last_y: 0.0,
@@ -2444,6 +2460,12 @@ fn Viewer::tree_way_told(self : Viewer, start : Double, end : Double, grown : (D
   guard ms > 0.0 else { return }
   self.tree_way_end.set(end)
   self.tree_way.set(true)
+  // (its ground taken over from the one closed under it: as much of it drawn by the way it is drawn flying)
+  if !self.tree_back.untracked() && self.ground_carried >= 0.0 {
+    let alpha = self.ground_carried
+    self.ground_carried = -1.0
+    self.fade.put(self.fade_for_ground_alpha(alpha), loc="src/sfbase/viewer.pion@stillfail")
+  }
   if self.tree_back.untracked() {
     self.fade.go(0.0, motion::tween_to(duration=ms, ease=fn(x) { 1.0 - grown(start + x * ms) }), at=start, loc="src/sfbase/viewer.pion@stillfail")
   } else {

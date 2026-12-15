@@ -183,3 +183,38 @@ test "devices: a rig's devices with the grants of the rig (whole) and of the dev
   let qs = rdt_list(d, "requests")
   rdt_must(qs.length() == 2 && rdt_f(qs[0], "station") == "\"w/st1\"" && rdt_f(qs[1], "id") == "\"q4\"", "every station's: " + rdt_s(d))
 }
+
+// (1:1 with client/core-ts/test/rigs.test.ts "the topic: each rig's machine as it last said it ...")
+test "rigs: each rig's machine as it last said it to the station that heard it last, none where it said none" {
+  let gib = "17179869184"
+  let load = "{\"os\":\"Linux 6.12\",\"arch\":\"x64\",\"cpus\":8,\"cpuModel\":\"Example CPU\",\"cpuBusy\":{\"share\":0.8,\"seconds\":60},\"loadAvg\":[4,2,1],\"memory\":{\"totalBytes\":" + gib + ",\"availableBytes\":1073741824},\"disk\":{\"path\":\"/data\",\"totalBytes\":107374182400,\"freeBytes\":53687091200},\"gpus\":null,\"running\":{\"remoteTasks\":1,\"jobs\":0,\"services\":0,\"turns\":0},\"relay\":null,\"checkedAt\":1000}"
+  let said = [
+    RigsSaid::{ address: "w/st1", station: "st1", rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":100,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[],\"load\":" + load + "}]}"), "rigs") },
+  ]
+  let v = rigs_value(rdt_viewer(false), rdt_view(), said, lang="en", name="still.fail")
+  let rigs = rdt_list(v, "rigs")
+  let row = match base_codec::json_get(rigs[0], "host") { Some(h) => h; None => panic("a host: " + rdt_s(rigs[0])) }
+  // As the station's own row: a host reading of the same machine (`present_host`, `host_row`).
+  let same = rdt_j("{\"os\":\"Linux 6.12\",\"arch\":\"x64\",\"cpus\":8,\"cpuModel\":\"Example CPU\",\"cpuBusy\":0.8,\"load\":0.5,\"memory\":{\"totalBytes\":" + gib + ",\"usedBytes\":16106127360},\"disk\":{\"totalBytes\":107374182400,\"freeBytes\":53687091200}}")
+  rdt_must(rdt_s(row) == rdt_s(host_row(present_host(same, "en", "still.fail"))), "as a host reading: " + rdt_s(row))
+  rdt_must(rdt_f(row, "identity") == "\"Example CPU · 16 GB · Linux 6.12\"", "identity: " + rdt_s(row))
+  let meters = rdt_list(row, "meters")
+  rdt_must(rdt_f(meters[0], "percent") == "80" && rdt_f(meters[0], "level") == "\"amber\"" && rdt_f(meters[0], "total") == "\"Load 4.0\"", "cpu: " + rdt_s(meters[0]))
+  rdt_must(rdt_f(meters[1], "percent") == "94" && rdt_f(meters[1], "level") == "\"red\"", "memory: " + rdt_s(meters[1]))
+  rdt_must(rdt_f(meters[2], "percent") == "50" && rdt_f(meters[2], "level") == "\"ok\"", "disk: " + rdt_s(meters[2]))
+  // A host reading itself reads the same.
+  rdt_must(rdt_s(rig_host_row(same, "en", "still.fail")) == rdt_s(row), "a host reading")
+  // A later station that heard it says no load: none, whatever the earlier said; a rig none said anything of, none.
+  said.push(RigsSaid::{ address: "w/st2", station: "st2", rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":200,\"reached\":false,\"open\":false,\"grants\":[],\"requests\":[]}]}"), "rigs") })
+  let later = rdt_list(rigs_value(rdt_viewer(false), rdt_view(), said, lang="en", name="still.fail"), "rigs")
+  rdt_must(rdt_f(later[0], "host") == "absent" && rdt_f(later[1], "host") == "absent", "none: " + rdt_s(later[0]))
+  // Nothing of the machine: none.
+  for none in ["null", "3", "\"x\"", "[]", "{}", "{\"unavailable\":\"first sample pending\"}", "{\"running\":{\"jobs\":1}}", "{\"cpus\":0,\"memory\":{\"totalBytes\":null},\"disk\":{\"totalBytes\":0}}"] {
+    rdt_must(rig_host_row(rdt_j(none), "en", "still.fail") is base_codec::Json::Null, "none of " + none)
+  }
+  // What it says only partly: the rest as none.
+  let partly = rig_host_row(rdt_j("{\"os\":\"Windows 11\",\"cpus\":4,\"cpuBusy\":null,\"loadAvg\":null,\"memory\":{\"totalBytes\":null,\"availableBytes\":null},\"disk\":{\"totalBytes\":null,\"freeBytes\":null}}"), "en", "still.fail")
+  rdt_must(rdt_f(partly, "identity") == "\"Windows 11\"", "partly: " + rdt_s(partly))
+  let pm = rdt_list(partly, "meters")
+  rdt_must(rdt_f(pm[0], "percent") == "0" && rdt_f(pm[1], "percent") == "0" && rdt_f(pm[2], "percent") == "0", "partly meters: " + rdt_s(partly))
+}

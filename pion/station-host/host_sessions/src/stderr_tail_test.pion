@@ -1,0 +1,46 @@
+// Regression tests for StderrTail UTF-8-safe tail retention and redaction (Addresses FB-161 / FB-162).
+
+test "StderrTail::format retains trailing multi-line JSON error after 1500+ bytes of prefix logs and redacts secrets" {
+  let tail = StderrTail::new()
+  let prefix = StringBuilder::new()
+  for i in 0..<40 {
+    prefix.write_string("info: startup diagnostic line " + i.to_string() + " with filler padding\n")
+  }
+  let prefix_str = prefix.to_string()
+  debug_assert(prefix_str.length() > 1500, "prefix must exceed 1500 bytes")
+  tail.push(prefix_str.to_bytes())
+
+  let crash = "ZodError: Invalid config for sk-secret-tail-token\n{\n  \"issues\": [\n    {\n      \"code\": \"invalid_type\",\n      \"path\": [\"providers\", \"deepseek\", \"apiKey\"],\n      \"message\": \"Required\"\n    }\n  ]\n}\n}\n"
+  tail.push(crash.to_bytes())
+
+  let formatted = tail.format("dsh disconnected", ["sk-secret-tail-token"])
+  debug_assert(formatted.contains("stderr: …"), "truncated stderr tail should include ellipsis marker: " + formatted)
+  debug_assert(formatted.contains("ZodError: Invalid config for [redacted]"), "trailing ZodError preserved and redacted: " + formatted)
+  debug_assert(formatted.contains("\"message\": \"Required\""), "trailing JSON body preserved: " + formatted)
+  debug_assert(formatted.contains("]\n}\n}"), "trailing closing braces preserved: " + formatted)
+  debug_assert(!formatted.contains("sk-secret-tail-token"), "secret must not leak in stderr tail")
+  debug_assert(!formatted.contains("startup diagnostic line 0 "), "oldest prefix log should be dropped")
+}
+
+test "StderrTail::format truncates multi-byte UTF-8 Chinese and emoji safely on character boundaries" {
+  let tail = StderrTail::new()
+  let sb = StringBuilder::new()
+  for _ in 0..<700 {
+    sb.write_string("中文错误😀")
+  }
+  let suffix = "\nFATAL_TAIL_MARKER: 配置校验失败🔥"
+  sb.write_string(suffix)
+  tail.push(sb.to_string().to_bytes())
+
+  let formatted = tail.format("dsh exited", [])
+  debug_assert(formatted.contains("stderr: …"), "long multi-byte stderr should include ellipsis marker")
+  debug_assert(formatted.contains("FATAL_TAIL_MARKER: 配置校验失败🔥"), "multi-byte tail marker preserved intact")
+  // Verify the formatted string contains no broken leading continuation byte right after "stderr: …"
+  let marker = "stderr: …"
+  let parts = formatted.split(marker)
+  debug_assert(parts.length() >= 2, "missing stderr ellipsis marker")
+  let after = parts[1]
+  debug_assert(after.length() > 0, "non-empty content after ellipsis")
+  let first_byte = after.code_unit_at(0)
+  debug_assert((first_byte & 0xC0) != 0x80, "tail must start on a UTF-8 character boundary, not a continuation byte")
+}

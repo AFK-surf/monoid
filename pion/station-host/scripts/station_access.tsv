@@ -268,8 +268,8 @@ config	host_sessions/src/profiles_member.pion	ProfileDoor::round	config.json	pat
 config	host_sessions/src/profiles_member.pion	ProfileDoor::round	read:disk_json	path	1
 config	host_sessions/src/profiles_member.pion	config_profile	config.json	path	1
 config	host_sessions/src/profiles_member.pion	config_profile	read:disk_json	path	1
-config	host_sessions/src/profiles_pace.pion	build_profile_pace_v1_in	cloud.json	path	1
-config	host_sessions/src/profiles_pace.pion	build_profile_pace_v1_in	config.json	path	1
+config	host_sessions/src/profiles_pace.pion	pace_allowed_in	config.json	path	1
+config	host_sessions/src/profiles_pace.pion	pace_home_in	cloud.json	path	1
 config	host_sessions/src/profiles_pace_compact.pion	pace_kept_sig	config.json	path	1
 config	host_sessions/src/project_manage.pion	run_project_manage	cloud.json	path	1
 config	host_sessions/src/project_manage.pion	run_project_manage	read:disk_json	path	1
@@ -403,7 +403,7 @@ config	host_upkeep/src/share_skills.pion	shared_skills	config.json	path	1
 config	host_upkeep/src/versions.pion	read_config	config_path	path	1
 config	host_upkeep/src/versions.pion	release_source_for_data	read:fs_read	path	1
 config	host_upkeep/src/versions.pion	release_source_for_data	station_cloud::state_path	path	1
-config	host_vault/src/plain_library.pion	plain_library	station_cloud::state_path	path	2
+config	host_vault/src/plain_library.pion	library_place	station_cloud::state_path	path	2
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::open	state_path	path	1
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::reload_state_if_changed	state_path	path	1
 config	station-main/packages/station_cloud/src/state.pion	CloudStore::save_state	state_path	path	1
@@ -421,6 +421,9 @@ spawn	host_connects/src/actor.pion	with_connects_with_sink	run_terminals_hub_pum
 spawn	host_connects/src/actor.pion	with_connects_with_sink	screen_tools.run	resident	1
 spawn	host_connects/src/actor.pion	with_connects_with_sink	screens.run	resident	1
 spawn	host_connects/src/actor.pion	with_connects_with_sink	service.run	resident	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::account_pool	run_pool_chrome,Some	resource	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::end_account	account_worker_stopped,account_keep_end	resource	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::account_tab	run_login_passkeys	resource	1
 spawn	host_connects/src/chrome_login_page.pion	ChromeHost::login_page	run_login_passkeys	resource	1
 spawn	host_connects/src/chrome_login_page.pion	ChromeHost::login_page	run_pool_chrome	resource	1
 spawn	host_connects/src/chrome_site_passkeys.pion	ChromeHost::ensure_site_authenticator	run_site_keys	resource	1
@@ -504,6 +507,7 @@ spawn	host_main/src/lifecycle.pion	supervise	run_peer_probe_worker	resident	1
 spawn	host_main/src/lifecycle.pion	supervise	run_health_writer	resident	2
 spawn	host_main/src/main.pion	serve_doors	WaitingTracker::new,local_status_report	resident	1
 spawn	host_main/src/main.pion	serve_doors	host_http::Routes::new,host_sessions::register_mcp	resident	1
+spawn	host_main/src/main.pion	serve_doors	tracker.enter,copies.next_trace	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,el.probe_start	startup	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,exports.recv	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_connects::follow_shared_skills	resident	1
@@ -512,6 +516,7 @@ spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run	resid
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_host_load	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_remote_runs_backfill	startup	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_session_counts_worker	resident	1
+spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_wal_checkpoint_worker	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_upkeep::follow_egress	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_upkeep::run_cloud_back	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_upkeep::run_cloud_deletes	resident	1
@@ -539,6 +544,7 @@ spawn	host_main/src/replica.pion	service_loop	run_exporter_actor	resident	1
 spawn	host_main/src/rig.pion	run_rig_duplex_dispatcher	handle_peer_rig_duplex_open,open.reply_error	resource	1
 spawn	host_main/src/rig.pion	serve_rig	host_mesh::run_mesh_actor,Err	resident	1
 spawn	host_main/src/rig.pion	serve_rig	host_mesh::run_presence,host_native::cloud_files	resident	1
+spawn	host_main/src/rig.pion	serve_rig	host_sessions::run_host_load	resident	1
 spawn	host_main/src/rig.pion	serve_rig	host_sessions::run_rig_remoting,Err	resident	1
 spawn	host_main/src/rig.pion	serve_rig	rig_resources.next_oom_notice,Some	resident	1
 spawn	host_main/src/rig.pion	serve_rig	rig_resources.next_pressure,Some	resident	1
@@ -556,6 +562,7 @@ spawn	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	read_optional
 spawn	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	watch_rig_changes	resident	1
 spawn	host_main/src/shutdown_watch.pion	watched_scope	run_shutdown_watch	resident	1
 spawn	host_main/src/state.pion	wire_process_watch_backfills	resources.next_need_process_jobs,host_sessions::enqueue_process_jobs	resident	1
+spawn	host_main/src/state.pion	wire_process_watch_backfills	resources.next_need_sandbox_names,host_sessions::enqueue_sandbox_names	resident	1
 spawn	host_main/src/state.pion	wire_process_watch_backfills	resources.next_need_session_dir,host_sessions::enqueue_session_directory	resident	1
 spawn	host_main/src/updates_downloads.pion	fetch_npm_builds	host_runtime::cancelled,host_runtime::cancelled	short	1
 spawn	host_main/src/updates_run.pion	Updates::check	scope,spawn	short	1
@@ -629,8 +636,8 @@ spawn	host_sessions/src/cmft_mcp.pion	CmftMcpConn::handshake	s.pump_stream,chang
 spawn	host_sessions/src/codex.pion	start_codex	pending:Map::new,turns:Map::new	resource	1
 spawn	host_sessions/src/codex_runner.pion	follow_codex_host	pending:Map::new,turns:Map::new	resource	1
 spawn	host_sessions/src/comma_files.pion	read_archived_member_async	clock_now_ms,Err	short	1
-spawn	host_sessions/src/comma_live.pion	comma_stands_at	reply_ch.recv,Some	short	1
-spawn	host_sessions/src/comma_relay.pion	Remoting::comma_task_back	req.answer,reply.recv	short	1
+spawn	host_sessions/src/comma_live.pion	comma_stands_at	comma_recv_reply,Ok	short	1
+spawn	host_sessions/src/comma_relay.pion	Remoting::comma_task_back	req.answer,comma_recv_reply	short	1
 spawn	host_sessions/src/comma_relay.pion	run_comma_relayed	comma_relayed_cmd	short	1
 spawn	host_sessions/src/connect_claims.pion	MoveHandle::fence_with_clock	self.exchange_directory_with_clock,done.send	short	1
 spawn	host_sessions/src/connect_claims.pion	MoveHandle::takeover	base_codec::json_parse,Ok	short	1

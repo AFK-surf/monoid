@@ -91,7 +91,7 @@ pub fn chat_window_set_floating(wid : Int, on : Bool) -> Unit {
 /// showing it (its page, still on the stack, showing only that it is there: chat_page_made's), its own attention to it
 /// let go of (`left`); what reads it (its subscription, held by the page there as by the window)
 /// never let go of, where it was in it, what was read and its draft going on there. Whether it went.
-pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool) -> Bool {
+pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : Bool) -> Bool {
   guard chat_window_opens(r) else { return false }
   if window_front(.Chat(r)) {
     return true
@@ -101,7 +101,7 @@ pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool) -> Bool {
     let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
     prefs is Some(_) && settings::pref_from(prefs, "noticeWindowOnTop") != "off"
   })
-  guard open_window(.Chat(r), notice?=notice, floating=floating) else { return false }
+  guard open_window(.Chat(r), notice?=notice, floating=floating, at_cursor?=at_cursor) else { return false }
   match previous {
     Some((wid, v)) => focus_said_of(src, wid, collections::ordered_map_from_array([("left", focus_chat(r, v, Option::None))]))
     None => ()

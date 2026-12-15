@@ -27,6 +27,7 @@ import type { Viewer } from "../mesh/credential.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { LANGS, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import { hold as holdUpdates } from "../updates/holds.ts";
 
 type Json = any;
 
@@ -381,6 +382,7 @@ export class PoolLogins {
   #keptBy = new Map<string, number>();
   #seenLeft: number;
   #turn: Promise<unknown> = Promise.resolve();
+  #letGo: (() => void) | null = null;
   #off: () => void;
   private readonly deps: PoolLoginDeps;
   constructor(deps: PoolLoginDeps) {
@@ -413,9 +415,7 @@ export class PoolLogins {
     }
     // (once read, never a read that came back later over what was written since)
     if (this.#loadOk) return;
-    this.#recent = readRecent(raw, this.deps.now());
-    const last = this.#recent.reduce<Recent | null>((a, r) => (a === null || r.ended_at >= a.ended_at ? r : a), null);
-    if (last !== null && this.#entry === null) this.#entry = this.#entryOf(last);
+    this.#mergeRecent(readRecent(raw, this.deps.now()));
     this.#loadOk = true;
   }
 
@@ -470,6 +470,7 @@ export class PoolLogins {
     const s = this.#snapshot(e);
     if (e.endedAt !== null && this.deps.now() - e.endedAt > POOL_LOGIN_KEPT_MS) {
       this.#entry = null;
+      this.#syncHold();
       return null;
     }
     // (an end not written yet is not said as one: the console hears it once a station started again would too)
@@ -596,6 +597,48 @@ export class PoolLogins {
     const e = this.#entry;
     if (e !== null && e.ended === null) await this.#cancel(e.id).catch(() => {});
     await this.#writes;
+    this.#releaseHold();
+  }
+
+  /// What a handover carries to the next process: any active pool sign-in is cancelled and flushed first so the next
+  /// process answers its ended snapshot instead of `login: null`.
+  async carry(): Promise<Recent[]> {
+    await this.#loaded;
+    const e = this.#entry;
+    if (e !== null && e.ended === null) await this.#cancel(e.id).catch(() => {});
+    await this.#writes;
+    const now = this.deps.now();
+    return this.#recent.filter((r) => now - r.ended_at <= POOL_LOGIN_KEPT_MS).map((r) => ({ ...r }));
+  }
+
+  /// Ended sign-ins carried over from the process before during a handover.
+  takeUp(raw: unknown): void {
+    this.#mergeRecent(readRecent({ recent: raw }, this.deps.now()));
+  }
+
+  #mergeRecent(items: Recent[]): void {
+    const now = this.deps.now();
+    const byId = new Map<string, Recent>();
+    for (const r of [...this.#recent, ...items]) {
+      if (now - r.ended_at > POOL_LOGIN_KEPT_MS) continue;
+      const had = byId.get(r.id);
+      if (had === undefined || r.ended_at >= had.ended_at) byId.set(r.id, r);
+    }
+    this.#recent = [...byId.values()];
+    const last = this.#recent.reduce<Recent | null>((a, r) => (a === null || r.ended_at >= a.ended_at ? r : a), null);
+    if (last !== null && this.#entry === null) this.#entry = this.#entryOf(last);
+  }
+
+  #syncHold(): void {
+    if (this.#entry !== null && this.#entry.ended === null) this.#letGo ??= holdUpdates();
+    else this.#releaseHold();
+  }
+
+  #releaseHold(): void {
+    if (this.#letGo === null) return;
+    const release = this.#letGo;
+    this.#letGo = null;
+    release();
   }
 
   #browserFields(e?: Entry): Pick<PoolLoginSnapshot, "browser_available" | "browser_open"> {
@@ -701,7 +744,10 @@ export class PoolLogins {
       const entry: Entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true };
       if (this.#leftMeanwhile(gen)) {
         // (one the accounts are already finishing is followed on until it ends)
-        if (this.deps.job(asked.profile_id)?.run === job.run && !this.deps.cancel(asked.profile_id)) this.#entry = entry;
+        if (this.deps.job(asked.profile_id)?.run === job.run && !this.deps.cancel(asked.profile_id)) {
+          this.#entry = entry;
+          this.#syncHold();
+        }
         throw new PoolLoginRefused(409, POOL_NOT_POOL);
       }
       this.#entry = entry;
@@ -710,11 +756,15 @@ export class PoolLogins {
       const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }));
       const entry: Entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true };
       if (this.#leftMeanwhile(gen)) {
-        if (!(await this.deps.dropLogin(key))) this.#entry = entry;
+        if (!(await this.deps.dropLogin(key))) {
+          this.#entry = entry;
+          this.#syncHold();
+        }
         throw new PoolLoginRefused(409, POOL_NOT_POOL);
       }
       this.#entry = entry;
     }
+    this.#syncHold();
     this.#snapshot(this.#entry!);
   }
 
@@ -790,6 +840,7 @@ export class PoolLogins {
   /// `e` ended as `s`: said as it is from now, and kept for its id asked again (written beside pool.json).
   #end(e: Entry, keep: boolean, s: PoolLoginSnapshot) {
     e.ended = { ...s, browser_open: false };
+    this.#syncHold();
     this.deps.browser?.(e.key)?.close(s.state === "done" ? "done" : s.state === "cancelled" ? "cancelled" : s.error === POOL_LOGIN_WORDS.replaced ? "replaced" : "error");
     e.endedAt = this.deps.now();
     if (!keep) return;

@@ -278,7 +278,11 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   let shift = if peek { shift } else { 0.0 }
   let rail_extra = if !bar && !wide.tape.get() && !sf::native_on() { rail_window_in() - rail_in_px } else { 0.0 }
   // (under the window's buttons where they are the system's, at its left: macOS's)
-  let above = if keys_left { closed_bar_top } else { bar_in_now() }
+  let above = if keys_left {
+    if sf::comma_look_now() && !sf::native_on() { comma_band_under() } else { closed_bar_top }
+  } else {
+    bar_in_now()
+  }
   let (blur, fall, shade) = if peek {
     closed_peek_shadow
   } else {
@@ -579,6 +583,8 @@ fn fold_drawn_at(n : view::View) -> Double {
 /// in view (its file's head).
 pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -> Bool, most~ : Double) -> Unit {
   wide.tape.set(false)
+  // (the window's buttons, a Mac's, on the look's line off the tape: made again as the look changes, so put back then)
+  hostapi::window_buttons_down(window_buttons_base(), ui::move_ms(bar_in_now()))
   board_frame_src.v = Some(src)
   // (its tips over all of the window, as the old frame's are: none cut by the pane, the sidebar's edge's and its pages')
   let tips = sf::TipLayer::new(fn() { Some(v) })
@@ -1037,7 +1043,11 @@ pub fn pane_under(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all 
   side_crowded()
   let peek_r = rail_left() - bar_gap_now() + (if wide.peeking.get() { r.s } else { 0.0 })
   // (under the window's buttons where they are the system's, at its left: macOS's)
-  let peek_top = if ui::window_keys_left() { closed_bar_top } else { bar_in_now() }
+  let peek_top = if ui::window_keys_left() {
+    if sf::comma_look_now() && !sf::native_on() { comma_band_under() } else { closed_bar_top }
+  } else {
+    bar_in_now()
+  }
   side_peek(c, bar_in_now(), r.top + peek_top, peek_r, c.height - r.foot - bar_in_now())
   land(src, w)
   // (back, the shell's one way: the frame's node's, pane_view, wide_takes_back)

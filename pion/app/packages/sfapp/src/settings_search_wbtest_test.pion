@@ -4,6 +4,7 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "ui"
 
 // The settings search is the same list on every screen. Exercise the field, filtering, clearing and opening a result
@@ -284,4 +285,42 @@ test "settings search's results hold every rule on each screen, in each language
       if !(faults == []) { panic("assert_eq failed at settings_search_wbtest.mbt:279: \{at}: \{words}: \{faults.join(" | ")}") }
     }
   }
+}
+
+///|
+test "Comma search buttons open the home search on narrow and desktop windows" {
+  for pair in [(360.0, 2), (1280.0, 0)] {
+    let (width, platform) = pair
+    let t = screen_in("home", ("", width, 844.0, platform, ""), "zh", comma=true)
+    list_up_to_top(t)
+    if t.find("搜索全部内容") is Some(_) { panic("Home still has the tucked search field") }
+    let label = sf::t("web-main.switcher.search")
+    let rect = t.get(.Button, label=label).rect
+    if rect.2 <= 0.0 || rect.0 < 0.0 || rect.0 + rect.2 > width { panic("Home search is outside the bar") }
+    t.click(.Button, label=label)
+    t.run_for(ui::move_most_ms)
+    if !sfpages::search_opened() { panic("Home search did not open") }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma search buttons focus filter and close settings on phone and desktop" {
+  for pair in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = pair
+    let t = screen_in("settings-home", ("", width, 844.0, platform, ""), "zh", comma=true)
+    let label = sf::t("web-pages.settings.search")
+    if sfpages::settings_search_shown() || t.find(label) is Some(_) { panic("Settings search started expanded") }
+    for escape in [false, true] {
+      t.click(.Button, label=label)
+      t.run_for(ui::move_most_ms)
+      t.type_text("没有这样的设置")
+      t.run_for(ui::move_most_ms)
+      if t.find("没有匹配的结果") is None { panic("Opened settings search did not filter") }
+      if escape { t.drive("key escape\nwait 400\n") |> ignore } else { t.click(.Button, label=sf::t("common.close")) }
+      t.run_for(ui::move_most_ms)
+      if sfpages::settings_search_shown() { panic("Settings search did not close") }
+    }
+  }
+  sf::set_comma_look(false)
 }

@@ -23,7 +23,6 @@ const read = (p: string) => readFileSync(join(root, p), "utf8");
 const PRODUCTS: { part: string; script: string; pkg: string }[] = [
   { part: "pion-reader", script: "pion/station/scripts/build.sh", pkg: "pion/station/packages/smoke" },
   { part: "station-pion", script: "pion/station-host/scripts/build.sh", pkg: "pion/station-host/host_main" },
-  { part: "pion-harness", script: "pion/station-test-harness/build.sh", pkg: "pion/station-test-harness/packages/station_core_harness" },
   { part: "cli", script: "pion/cli/scripts/build.sh", pkg: "pion/cli/packages/stillfail_cli" },
 ];
 
@@ -187,7 +186,7 @@ test("pion-station-main.yml's planner runs the host's checks for every package a
     "import importlib.util, json, sys",
     "spec = importlib.util.spec_from_file_location('planner', 'pion/station-main/scripts/ci_plan_pion_station_main.py')",
     "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
-    "print(json.dumps([p for p in json.load(sys.stdin) if not all(m.plan_paths([p])[k] for k in m.HOST_RUNTIME_KEYS)]))",
+    "print(json.dumps([p for p in json.load(sys.stdin) if not all(m.plan_paths([p])[k] for k in (m.HOST_MAIN_RUNTIME_KEYS if p.startswith('pion/station-host/host_main/') else m.HOST_RUNTIME_KEYS))]))",
   ].join("\n");
   const r = spawnSync("python3", ["-c", script], { cwd: root, encoding: "utf8", input: JSON.stringify(paths) });
   assert.equal(r.status, 0, r.stderr);

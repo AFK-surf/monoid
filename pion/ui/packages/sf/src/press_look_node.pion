@@ -55,7 +55,7 @@ pub fn pressed_box_node(v : view::View, press : () -> Unit, corner : view::Live[
 ///|
 /// A press's ripple and sink over node `v`, as big as the press says it is laid out as it goes down (Drag's `w`, `h`:
 /// nothing read back of its layout), its corners
-/// `corner`, the disc in `ink` as it is now (black at .1 by default, @motion.ripple_ink; a theme's, followed as it changes); sunk while pressed where `grounded` (a
+/// `corner`, the disc in `ink` as it is now (press_ink by default: black at .1 in a light theme, @motion.ripple_ink; the words' ink in a dark one; a theme's, followed as it changes); sunk while pressed where `grounded` (a
 /// ground of its own). Told the press's where, when and how big it is then; its letting go is the node's
 /// (View::pressed). A finger's press in what scrolls shows once it has stayed tap_indication_ms (Ctx::pressed's, Compose's
 /// clickable in a scrollable container): one that goes on to scroll shows nothing; a tap quicker than that shows
@@ -63,7 +63,7 @@ pub fn pressed_box_node(v : view::View, press : () -> Unit, corner : view::Live[
 /// false (a row whose ground a pointer's press lights itself: the old view's press_ripple), shows nothing of its own.
 
 fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool, ink? : () -> Int64, pointer? : Bool, loc~ : String = "") -> PressLook {
-  let ink = match ink { Some(v2) => v2, None => fn() { motion::ripple_ink } }
+  let ink = match ink { Some(v2) => v2, None => fn() { press_ink() } }
   let pointer = match pointer { Some(v2) => v2, None => true }
 
   // (the ripples' places, by their numbers, in the order they were made: each holds the ripple it shows now and

@@ -6,7 +6,7 @@ import "sqlite_shell"
 import "store"
 import "sql"
 
-fn tl_ask(core : ClientCore, rt : effect::Runtime, fs : FileStation, path : String = "GET /threads?archived=0") -> Array[Bool] {
+fn tl_ask(core : ClientCore, rt : effect::Runtime, fs : FileStation, path : String = "GET /threads?archived=0&page=") -> Array[Bool] {
   tl_ask_at(core, rt, fs, path, DL_ST, core.events.heard_epoch())
 }
 
@@ -90,7 +90,7 @@ test "thread list reads changes after the first list and yields while it makes d
     let whole = base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes()
     link.lists_turn += 1
     let _ = core.events.heard_reading()
-    let answers = tl_ask(core, rt, fs, path=if phase == 0 { "GET /threads?archived=0" } else { "POST /changed/threads?archived=0" })
+    let answers = tl_ask(core, rt, fs, path=if phase == 0 { "GET /threads?archived=0&page=" } else { "POST /changed/threads?archived=0" })
     let request = requests[phase]
     if phase > 0 {
       let headers = fs.seen_headers[phase]
@@ -271,7 +271,7 @@ test "thread list keeps the cursor owed across conflicts until a new stream reco
   tl_snapshot(core, "af.1")
   hrb_must(fs.waiting() == 2 && fs.seen[fs.next + 1] == "GET /sessions", "two lists")
   for i in 0..=HISTORY_RETRIES {
-    let path = if i == 0 { "GET /threads?archived=0" } else { "POST /changed/threads?archived=0" }
+    let path = if i == 0 { "GET /threads?archived=0&page=" } else { "POST /changed/threads?archived=0" }
     hrb_must(fs.waiting() > 0 && fs.seen[fs.next] == path, "retry " + i.to_string() + " " + fs.seen.join(" "))
     let replacement = nr_json("{\"id\":7,\"last\":1,\"title\":\"" + i.to_string() + "\"}")
     hrb_must(ev.put_thread_one(replacement, listed=Some(1)), "replacement")
@@ -311,7 +311,7 @@ test "thread list leaves the cursor owed on rollback and pays it on retry" {
   let ev = core.events
   core.chat_sub_targets.set(1L, (DL_ST, None))
   tl_snapshot(core, "af.3")
-  hrb_must(fs.waiting() == 2 && fs.seen[fs.next] == "GET /threads?archived=0", "first requests")
+  hrb_must(fs.waiting() == 2 && fs.seen[fs.next] == "GET /threads?archived=0&page=", "first requests")
   let _ = pcb_ok(core.db.flush_soon())
   core.events.clear_mirror_commit_timer()
   let before = tl_hash(core)
@@ -331,7 +331,7 @@ test "thread list leaves the cursor owed on rollback and pays it on retry" {
   hrb_must(ev.cursor.has_owed() && store::heard_read(core.db, ev.workspace, ev.heard_address()).is_none(), "cursor owed")
   rt.advance(retry_after_ms(0))
   let _ = rt.run_ready()
-  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0", "one whole retry")
+  hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0&page=", "one whole retry")
   fs.reply(200, [], "[]".to_bytes())
   let _ = rt.run_ready()
   hrb_must(!ev.heard_needs_refresh() && store::heard_read(core.db, ev.workspace, ev.heard_address()) == Some("af.3") && tl_told(core), "paid at first marker")
@@ -352,9 +352,9 @@ test "thread list reconnects over the event stream and skips both lists on resum
   let rows = [nr_json("{\"id\":7,\"last\":1,\"read\":1,\"unread\":0}")]
   core.attach_station_transport(station, StationTransport::{
     request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if p == "/threads?archived=0" || p == "/changed/threads?archived=0" {
+      if p == "/threads?archived=0&page=" || p == "/changed/threads?archived=0" {
         st.seen.push(m + " " + p)
-        let body = if p == "/threads?archived=0" { base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes() } else { tl_response(b, rows, 0) }
+        let body = if p == "/threads?archived=0&page=" { base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes() } else { tl_response(b, rows, 0) }
         k(effect::Exit::Succeeded(HttpReply::{status: 200, headers: [], body}))
       } else {
         (tr.request_k)(m, p, h, b, k)
@@ -388,7 +388,7 @@ test "thread list reconnects over the event stream and skips both lists on resum
     }
     (stream.on_chunk)(("id: " + pos + "\nevent: overview\ndata: {}\n\n").to_bytes())
     let _ = rt.run_ready()
-    hrb_must(rs_count(st, "GET /threads?archived=0") == 1, "one whole read " + st.seen.join(" "))
+    hrb_must(rs_count(st, "GET /threads?archived=0&page=") == 1, "one whole read " + st.seen.join(" "))
     hrb_must(rs_count(st, "POST /changed/threads?archived=0") == (if i == 0 { 0 } else { 1 }), "one delta read")
     hrb_must(rs_count(st, "GET /sessions") == (if i == 0 { 1 } else { 2 }), "sessions on snapshots only")
     hrb_must(!core.events.heard_needs_refresh() && store::heard_read(db, OPS_WS, station) == Some(pos), "paid cursor " + pos)
@@ -458,7 +458,7 @@ test "thread list falls back once, rejects bad whole rows and backs off only on 
       _ => fs.reply(200, [], "{\"order\":[3],\"rows\":[]}".to_bytes())
     }
     let _ = rt.run_ready()
-    hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0" && answers.length() == 0, "one whole fallback")
+    hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0&page=" && answers.length() == 0, "one whole fallback")
     match race {
       "stale" => core.events.stream_numbered()
       "heard" => { let _ = core.events.heard_reading() }
@@ -501,7 +501,7 @@ test "thread list discards an answer after an unknown write or a change of handl
     link.lists_turn += 1
     let db = core.db
     if race == "unverified" { db.verified_tables.remove("station_fit") }
-    let answers = tl_ask(core, rt, fs, path=if race == "unverified" { "GET /threads?archived=0" } else { "POST /changed/threads?archived=0" })
+    let answers = tl_ask(core, rt, fs, path=if race == "unverified" { "GET /threads?archived=0&page=" } else { "POST /changed/threads?archived=0" })
     match race {
       "close" => db.close()
       "readonly" => db.set_read_only(true)
@@ -536,7 +536,7 @@ test "thread list advances through repeated deletions and writes on another stat
   for i in 1..=6 {
     let _ = core.events.heard_reading()
     link.lists_turn += 1
-    let answers = tl_ask(core, rt, fs, path=if i == 1 { "GET /threads?archived=0" } else { "POST /changed/threads?archived=0" })
+    let answers = tl_ask(core, rt, fs, path=if i == 1 { "GET /threads?archived=0&page=" } else { "POST /changed/threads?archived=0" })
     nr_told(core, [("thread-removed", "{\"id\":7}"), ("read", "{\"thread\":7,\"n\":9}")])
     for n in 1..=32 { store::history_raise_last(core.db, "other", 7, (i - 1) * 32 + n) }
     let rows = "[{\"id\":7},{\"id\":8,\"last\":" + i.to_string() + "}]"
@@ -616,7 +616,7 @@ test "two in-flight thread lists survive unrelated maintenance but not an empty 
     hrb_must(pcb_ok(db.run("INSERT INTO log_use(kind,station,id,opened) VALUES('transcript',?,'trim',1)", params=p)) == 1, "seed maintenance row")
     let whole = "[{\"id\":7,\"last\":0,\"read\":0}]".to_bytes()
     for i in 0..<2 {
-      let seed = tl_read_at(core, stations[i], mocks[i], "af.1", "GET /threads?archived=0")
+      let seed = tl_read_at(core, stations[i], mocks[i], "af.1", "GET /threads?archived=0&page=")
       mocks[i].reply(200, [], whole)
       let _ = rt.run_ready()
       hrb_must(seed == [true] && core.history_link(stations[i]).thread_held.is_some(), "seed and digest")
@@ -660,7 +660,7 @@ test "two in-flight thread lists survive unrelated maintenance but not an empty 
     let _ = rt.run_ready()
     for fs in mocks {
       if rollback {
-        hrb_must(fs.seen.length() == 3 && fs.seen[2] == "GET /threads?archived=0", "retry after rollback")
+        hrb_must(fs.seen.length() == 3 && fs.seen[2] == "GET /threads?archived=0&page=", "retry after rollback")
         fs.reply(200, [], whole)
       } else {
         hrb_must(fs.seen.length() == 2, "no retry after " + action)
@@ -785,7 +785,7 @@ test "thread list drops interrupted writes, changed scopes and gaps, and isolate
 fn tl_index_routes(fs : FileStation, station : String, action : String, now : Int64) -> Unit {
   let label = action + " station=" + station + " now=" + now.to_string()
   hrb_must(fs.held.length() == fs.seen.length() && fs.next == 2 && fs.seen.length() >= 2, label + " callbacks")
-  hrb_must(fs.seen[0] == "GET /threads?archived=0" && fs.seen[1] == "POST /changed/threads?archived=0", label + " first pair")
+  hrb_must(fs.seen[0] == "GET /threads?archived=0&page=" && fs.seen[1] == "POST /changed/threads?archived=0", label + " first pair")
   let ids = if station == DL_ST { [7, 8, 9, 10] } else { [7, 8, 9] }
   let lists : Array[String] = []
   let details : Array[String] = []
@@ -796,7 +796,7 @@ fn tl_index_routes(fs : FileStation, station : String, action : String, now : In
     let req = fs.seen[j]
     let item = j.to_string() + "=" + req
     let route = req.split("?")[0]
-    if route == "GET /threads?archived=0" || route == "POST /changed/threads?archived=0" {
+    if route == "GET /threads?archived=0&page=" || route == "POST /changed/threads?archived=0" {
       lists.push(item)
     } else if req == "POST /batch" {
       batches.push(item)
@@ -850,7 +850,7 @@ test "thread list keeps both stations' writes across index maintenance" {
     }
     let pending : Array[Array[Bool]] = []
     for i in 0..<2 {
-      let first = tl_read_at(core, stations[i], fs[i], "af.1", "GET /threads?archived=0")
+      let first = tl_read_at(core, stations[i], fs[i], "af.1", "GET /threads?archived=0&page=")
       fs[i].reply(200, [], "[{\"id\":7,\"last\":10,\"read\":1},{\"id\":8},{\"id\":9}]".to_bytes())
       let _ = rt.run_ready()
       hrb_must(first == [true], "seed list")
@@ -863,7 +863,7 @@ test "thread list keeps both stations' writes across index maintenance" {
     store::history_raise_last(db, stations[1], 7, 12)
     let _ = pcb_ok(db.flush_soon())
     for f in fs {
-      hrb_must(f.seen.length() >= 2 && f.seen[0] == "GET /threads?archived=0" && f.seen[1] == "POST /changed/threads?archived=0" && f.next == 1, "pending list pair")
+      hrb_must(f.seen.length() >= 2 && f.seen[0] == "GET /threads?archived=0&page=" && f.seen[1] == "POST /changed/threads?archived=0" && f.next == 1, "pending list pair")
     }
     if !chat { tl_index_load(db, stations, action, "before") }
     hrb_must(pcb_ok(db.all("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", params=[base_codec::json_str(name)])).length() == 0, "index absent before maintenance")
@@ -968,7 +968,7 @@ test "thread list retries both lost posts at the original deadline" {
   core.attach_station_transport(stations[1], mocks[1].transport(), workspace=OPS_WS)
   let replies : Array[Array[Bool]] = []
   for i in 0..<2 {
-    let seed = tl_read_at(core, stations[i], mocks[i], "af.1", "GET /threads?archived=0")
+    let seed = tl_read_at(core, stations[i], mocks[i], "af.1", "GET /threads?archived=0&page=")
     mocks[i].reply(200, [], "[{\"id\":7,\"last\":0,\"read\":0}]".to_bytes())
     let _ = rt.run_ready()
     hrb_must(seed == [true], "seed")
@@ -989,7 +989,7 @@ test "thread list retries both lost posts at the original deadline" {
   let _ = rt.run_ready()
   for fs in mocks { cw_say("lost at 2000 " + fs.seen.join("|")) }
   for fs in mocks {
-    hrb_must(fs.seen == ["GET /threads?archived=0", "POST /changed/threads?archived=0", "POST /changed/threads?archived=0"], "retry the lost POST")
+    hrb_must(fs.seen == ["GET /threads?archived=0&page=", "POST /changed/threads?archived=0", "POST /changed/threads?archived=0"], "retry the lost POST")
     fs.reply(200, [], "{\"order\":[7],\"rows\":[]}".to_bytes())
   }
   let _ = rt.run_ready()
@@ -1002,7 +1002,7 @@ test "thread list retries both lost posts at the original deadline" {
 }
 
 fn tl_seed_retry(core : ClientCore, fs : FileStation) -> Unit {
-  let seed = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0")
+  let seed = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0&page=")
   fs.reply(200, [], "[{\"id\":7},{\"id\":8},{\"id\":9}]".to_bytes())
   let _ = core.rt.run_ready()
   hrb_must(seed == [true] && core.history_link(DL_ST).thread_held.is_some(), "three digests")
@@ -1074,7 +1074,7 @@ test "thread list drops lost offers on writes, gaps, rollback or stale access" {
     if race == "empty" {
       for id in [7, 8, 9] { store::history_raise_last(db, DL_ST, id, 2) }
     }
-    let answers = tl_read_at(core, DL_ST, fs, "af.2", if race == "empty" { "GET /threads?archived=0" } else { "POST /changed/threads?archived=0" })
+    let answers = tl_read_at(core, DL_ST, fs, "af.2", if race == "empty" { "GET /threads?archived=0&page=" } else { "POST /changed/threads?archived=0" })
     let _ = pcb_ok(db.flush_soon())
     let gen = db.table_generation("thread")
     let remove = fn() -> Unit {
@@ -1116,7 +1116,7 @@ test "thread list drops lost offers on writes, gaps, rollback or stale access" {
     if stale {
       hrb_must(fs.seen.length() == 2, "no retry " + race)
     } else {
-      hrb_must(answers == [false] && fs.waiting() == 1 && fs.seen[2] == "GET /threads?archived=0", "whole retry " + race)
+      hrb_must(answers == [false] && fs.waiting() == 1 && fs.seen[2] == "GET /threads?archived=0&page=", "whole retry " + race)
     }
     core.stop()
     sh.dispose()
@@ -1150,7 +1150,7 @@ test "thread list never reuses an offer on a refusal, interruption, bad reply or
     }
     let _ = rt.run_ready()
     if race == "bad" || race == "route" {
-      hrb_must(fs.waiting() == 1 && fs.seen[2] == "GET /threads?archived=0", "fallback")
+      hrb_must(fs.waiting() == 1 && fs.seen[2] == "GET /threads?archived=0&page=", "fallback")
       tl_lost(fs, effect::Exit::Failed(effect::EffectError::IoError("lost fallback")))
       let _ = rt.run_ready()
     }
@@ -1160,7 +1160,7 @@ test "thread list never reuses an offer on a refusal, interruption, bad reply or
     if race == "401" || race == "403" {
       hrb_must(fs.waiting() == 0, "refusal")
     } else {
-      hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0", "unchanged retry " + race)
+      hrb_must(fs.waiting() == 1 && fs.seen[fs.next] == "GET /threads?archived=0&page=", "unchanged retry " + race)
     }
     core.stop()
     sh.dispose()
@@ -1329,7 +1329,7 @@ test "thread list digest slices reject stale work between turns" {
     let link = core.history_link(DL_ST)
     let db = core.db
     let _ = pcb_ok(db.run("INSERT INTO thread (station, id, listed, last, json) VALUES ('other', 7, 1, 0, '{}')"))
-    let answers = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0")
+    let answers = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0&page=")
     let rows : Array[base_codec::Json] = []
     for i in 1..=17 { rows.push(tl_digest_row(i, 32)) }
     fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
@@ -1387,7 +1387,7 @@ test "changed threads preserve revisions, skip stale revision cuts, notify due a
   let due_seen : Array[Int] = []
   ev.on_revision_due = fn(th : Int) -> Unit { due_seen.push(th) }
   // Seed 3 threads with known revisions via full GET /threads.
-  let seed = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0")
+  let seed = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0&page=")
   fs.reply(200, [], "[{\"id\":1,\"last\":2,\"entryRevision\":3,\"lastMessage\":{\"n\":2,\"text\":\"v3\"}},{\"id\":2,\"last\":2,\"entryRevision\":2,\"title\":\"t2-old\"},{\"id\":3,\"last\":1,\"entryRevision\":1}]".to_bytes())
   let _ = rt.run_ready()
   let link = core.history_link(DL_ST)
@@ -1426,7 +1426,7 @@ test "marks snapshot ignores missing thread reads while live SSE read preserves 
   let ev = match core.station_events(DL_ST) { Some(e) => e; None => panic("missing station") }
   // Start an in-flight GET /threads while threads 7 and 8 do not yet exist in SQLite.
   let gen = core.db.table_generation("thread")
-  let list = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0")
+  let list = tl_read_at(core, DL_ST, fs, "af.1", "GET /threads?archived=0&page=")
   // Marks snapshot arrives first with reads["7"] = 3: must NOT inject absent read for thread 7.
   let marks = dk_parse("{\"reads\":{\"7\":3},\"pinned\":[],\"archived\":[],\"muted\":[]}")
   let _ = pcb_ok(ev.apply_marks_to_db(marks, true))

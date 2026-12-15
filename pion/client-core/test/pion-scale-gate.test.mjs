@@ -1,7 +1,6 @@
 // What the Pion core runs of its database as each way the app asks a topic is first answered, held to what it sends as
 // the workspace grows (scripts/scale-gate.ts), as topic-work.test.ts holds the TypeScript core's: the same workspace at
-// the same sizes (client/core-ts/test/real-size.ts's `Size`, 1 and each knob three times), made by the TypeScript core's
-// own rig (pion-scale-corpus.mjs, kept by what it is made of) and opened by this core (the two cores' databases are byte for byte the same schema), each statement counted
+// the same sizes (1 and each knob three times), made by pion-scale-corpus.mjs (kept by what it is made of) and opened by this core (the two cores' databases are byte for byte the same schema), each statement counted
 // by the statement kernel (its `sql.*` answered by SQLite's WASM build with the meter, wasm-sql-support.mjs).
 //
 // A run of the corpus is replayed once (its steps: what the stations and the cloud said, the app's calls), then each way
@@ -16,16 +15,16 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { dropOneFails, held, judge, said, wouldBe } from "../../../scripts/scale-gate.ts";
-import { Pion } from "./parity-b6d2-budgets-support.mjs";
-import { FACTOR, KNOBS, SIZES, corpusDir, corpusIn } from "./pion-scale-corpus.mjs";
+import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { FACTOR, KNOBS, SIZES, corpusDir, corpusFaults, corpusIn, firstFrameFault } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
-import { Replay, loadRealSize, seedOf } from "./real-size-replay.mjs";
-import { migrate, ensureChatColumns } from "../../../client/core-ts/src/db/schema.ts";
-import { projectCounts, listCounts } from "../../../client/core-ts/src/db/chat-counts.ts";
+import { Replay, heldAfter, loadRealSize, seedOf } from "./real-size-replay.mjs";
+import { listCounts, projectCounts } from "../scripts/maint-sql.mjs";
 import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
@@ -36,6 +35,8 @@ const DAILY = FACTOR !== 3;
 /// How many sizes are made and replayed at once: a runner's two cores.
 const AT_ONCE = Number(process.env.PION_SCALE_AT_ONCE ?? "2");
 const print = process.env.PION_SCALE_PRINT === "1";
+/// The tables written before each way is first asked (`budget.written`): the chat list's.
+const WRITTEN = ["chat"];
 
 let dir;
 let bin;
@@ -62,7 +63,7 @@ after(() => {
 /// there first where none of the same is.
 async function corpusAt(realSize, to) {
   const t0 = Date.now();
-  fs.cpSync(await corpusIn(corpusDir(), realSize), to, { recursive: true });
+  fs.cpSync(await corpusIn(corpusDir(), realSize, bin), to, { recursive: true });
   if (print) console.log(`[timing] corpus ${JSON.stringify(realSize)}: ${Date.now() - t0} ms`);
 }
 
@@ -75,6 +76,14 @@ async function measured(name, realSize) {
   await corpusAt(realSize, at);
   const seeds = pathToFileURL(`${at}/`);
   const corpus = loadRealSize(seeds);
+  // (what it is made to hold, its databases' too: a corpus that lost a way asked or the stations down is never measured)
+  const dbs = Object.keys(corpus.runs).map((run) => new DatabaseSync(seedOf(run, at, seeds), { readOnly: true }));
+  try {
+    const rows = Object.fromEntries(Object.keys(corpus.runs).map((run, i) => [run, (sql, ...params) => dbs[i].prepare(sql).all(...params).map((r) => Object.values(r))]));
+    assert.deepEqual(await corpusFaults(corpus, realSize, rows), [], `${name}: the corpus`);
+  } finally {
+    for (const db of dbs) db.close();
+  }
   const runs = {};
   const text = {};
   for (const [run, r] of Object.entries(corpus.runs)) {
@@ -95,6 +104,10 @@ async function measured(name, realSize) {
     try {
       await rp.steps(r.steps.map(({ op, args, ref }) => ({ op, args: args ?? corpus.said[ref] })));
       await rp.advanceTo(r.at);
+      // (the chat list's rows written as the restart's events would write rows that differ from what the device kept: what
+      // the restart's own pages read of them is read again, so a database already as its events write it hides none of
+      // the statements a first answer of the lists, their groups, projects and tags runs)
+      await rp.step({ op: "budget.written", args: { tables: WRITTEN } });
       if (print) console.log(`[timing] ${name} ${run}: replayed in ${Date.now() - begun} ms`);
       for (const { name: way, id, subscribe } of r.asked) {
         buckets = {};
@@ -103,8 +116,11 @@ async function measured(name, realSize) {
         const t = meter.table(true);
         assert.equal(t.other.calls, 0, `${way}: the meter spilled statements into other`);
         for (const e of t.entries) text[e.fp] = e.text;
-        const value = frame && "value" in frame ? frame.value : frame;
-        runs[way] = { sql: sumsOf(t), buckets, out: Buffer.byteLength(JSON.stringify(value ?? null)) };
+        // (each way is first answered with its own value, of its shape: none, a refusal or another's, counted all the same,
+        // would hide it shrinking to nothing)
+        const fault = firstFrameFault(frame, 3000 + id, way);
+        assert.equal(fault, null, `${name} ${run} ${fault}`);
+        runs[way] = { sql: sumsOf(t), buckets, out: Buffer.byteLength(JSON.stringify(frame.value)) };
         buckets = undefined;
         await rp.wire({ id: 3000 + id, unsubscribe: true });
       }
@@ -127,11 +143,16 @@ test("what the Pion core runs answering each way the app asks follows what it se
   await Promise.all(Array.from({ length: AT_ONCE }, next));
   const text = Object.assign({}, ...Object.values(sizes).map((s) => s.text));
   const one = sizes["k = 1"].runs;
+  for (const knob of Object.keys(KNOBS)) {
+    assert.deepEqual(Object.keys(sizes[knob].runs).sort(), Object.keys(one).sort(), `${knob}: not the ways asked at k = 1`);
+  }
   const violations = [];
   for (const knob of Object.keys(KNOBS)) {
     for (const [way, a] of Object.entries(one)) {
       const b = sizes[knob].runs[way];
-      if (b !== undefined) violations.push(...judge(way, knob, a, byChatBuckets(way, a, b, a.buckets, b.buckets)));
+      // (every way asked at one is asked at each size: one missing would never be judged)
+      assert.ok(b !== undefined, `${way}: asked at k = 1, not at ${knob}`);
+      violations.push(...judge(way, knob, a, byChatBuckets(way, a, b, a.buckets, b.buckets)));
     }
   }
   const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];
@@ -171,11 +192,12 @@ test("wasmSql external writes invalidate warm hot-table row_caches and list_cach
   }
 });
 
-test("TS and Pion count steps stay flat at 200 and 2,000 chats in the same 64 buckets", () => {
+test("the Pion core's count statements stay flat at 200 and 2,000 chats in the same 64 buckets", async () => {
   const sql = wasmSql("");
+  const pion = new Pion(bin);
   try {
-    migrate(sql);
-    ensureChatColumns(sql, () => ({ state: null, watched: false }));
+    // (the account's database as the Pion core makes it: its tables, indexes and the counts' triggers)
+    await pion.call(sql, "budget.open", { workspace: "ws-counts", station: "ws-counts/s", email: "lin@example.com", sub: "s1", openAccount: true });
     const ids = JSON.stringify(["s"]);
     const baseline = new Map();
     for (const size of [200, 2000]) {
@@ -186,27 +208,55 @@ test("TS and Pion count steps stay flat at 200 and 2,000 chats in the same 64 bu
           (i/4)%2,(i/8)%2,(i/16)%2,(i/32)%2,CASE i%3 WHEN 0 THEN 'run' ELSE 'idle' END,
           i%2,0,i%2,CASE i%3 WHEN 0 THEN 'done' ELSE 'alert' END,'{}',5 FROM x`);
       assert.deepEqual(sql.all("SELECT count(*),sum(n) FROM chat_counts"), [[64, size]]);
-      for (const pion of [false, true]) {
-        const args = [ids, 0, 0, 0, 0, "", 0];
-        for (const [q, params] of [[listCounts(pion, false, false), args], [listCounts(pion, true, pion), args], [projectCounts(pion), [ids]]]) {
-          const plan = sql.all("EXPLAIN QUERY PLAN " + q, params).map((row) => row[3]).join("\n");
-          assert.match(plan, /SEARCH (b|chat_counts) USING PRIMARY KEY/);
-          if (q.includes("SELECT l.last_active")) {
-            assert.match(plan, /SCAN b\nCORRELATED SCALAR SUBQUERY \d+\nSEARCH l USING COVERING INDEX chat_group/);
-          }
-          sql.meter.table(true);
-          assert.ok(sql.all(q, params).length > 0);
-          const [e] = sql.meter.table(true).entries;
-          assert.equal(e.calls, 1);
-          assert.equal(e.fullscan, 0);
-          assert.equal(e.autoindex, 0);
-          if (size === 200) baseline.set(e.fp, e.steps);
-          else assert.ok(e.steps <= baseline.get(e.fp) * 1.05, `${e.fp} grew from ${baseline.get(e.fp)} to ${e.steps}`);
+      const args = [ids, 0, 0, 0, 0, "", 0];
+      // (the list's counts, its groups' with each group's latest, and the projects': what `store`'s chat_filter.pion and
+      // chat_tag.pion run, maint_gen.pion's `CHAT_COUNTS_LIST`, `CHAT_COUNTS_GROUPS`, `CHAT_COUNTS_PROJECTS`)
+      for (const [q, params] of [[listCounts(true, false, false), args], [listCounts(true, true, true), args], [projectCounts(true), [ids]]]) {
+        const plan = sql.all("EXPLAIN QUERY PLAN " + q, params).map((row) => row[3]).join("\n");
+        assert.match(plan, /SEARCH (b|chat_counts) USING PRIMARY KEY/);
+        if (q.includes("SELECT l.last_active")) {
+          assert.match(plan, /SCAN b\nCORRELATED SCALAR SUBQUERY \d+\nSEARCH l USING COVERING INDEX chat_group/);
         }
+        sql.meter.table(true);
+        assert.ok(sql.all(q, params).length > 0);
+        const [e] = sql.meter.table(true).entries;
+        assert.equal(e.calls, 1);
+        assert.equal(e.fullscan, 0);
+        assert.equal(e.autoindex, 0);
+        if (size === 200) baseline.set(e.fp, e.steps);
+        else assert.ok(e.steps <= baseline.get(e.fp) * 1.05, `${e.fp} grew from ${baseline.get(e.fp)} to ${e.steps}`);
       }
     }
-    assert.equal(baseline.size, 6);
+    assert.equal(baseline.size, 3);
   } finally {
+    await pion.finished();
     sql.close();
+  }
+});
+
+test("a fresh search reads no messages until the turns after its first frame", async () => {
+  // (the workspace at its first size, the first page's run: its seed opened alone, so no earlier answer is reused)
+  const at = path.join(dir, "search");
+  await corpusAt({}, at);
+  const seeds = pathToFileURL(`${at}/`);
+  const run = loadRealSize(seeds).runs["first-page"];
+  const client = new Pion(bin);
+  const replay = new Replay(client, seedOf("first-page", at, seeds), nodeSql);
+  try {
+    await replay.step(run.steps.find(({ op }) => op === "budget.open"));
+    const { id, subscribe } = run.asked.find(({ name }) => name === "search");
+    client.log = [];
+    const reads = () => client.log.filter(({ sql }) => /\b(?:FROM|JOIN)\s+said\b/i.test(sql));
+    const first = await replay.wire({ id, subscribe, keyed: true });
+    assert.deepEqual(reads(), []);
+    assert.deepEqual(first.value.messages, []);
+    assert.equal(first.value.wait.reading, true);
+    const frames = (await replay.drained()).filter((frame) => frame.id === id);
+    const settled = await heldAfter(client, first.value, frames);
+    assert.ok(reads().length > 1);
+    assert.ok(settled.messages.length > 0);
+  } finally {
+    replay.close();
+    client.close();
   }
 });

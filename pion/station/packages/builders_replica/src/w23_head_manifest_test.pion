@@ -1,0 +1,369 @@
+// Pure Pion unit tests for what the export makes of a workspace's chunk buckets (`TfBucket`, `TfSnap`, `WsChunks`):
+// `format_head` byte-for-byte against `js_json::stringify_indent_with_num(head, 1, _)` of the head carrying its `transcriptFiles`,
+// `encode_snap_manifest` against `encode_transcript_manifest` as chunks are put and taken (leaves made once), the
+// bucket totals and overlaps `Exporter::bytes` sums, snapshots never changed by later puts, and `jval_set_all` handing
+// back the very value when there is nothing to set.
+
+import "js_json"
+import "transcript_io"
+
+/// Numbers as the tests write them (the shell's own formatter is not linked into unit tests).
+fn w23_fmt(d : Double) -> String {
+  if d >= -9007199254740991.0 && d <= 9007199254740991.0 && d.to_int64().to_double() == d {
+    d.to_int64().to_string()
+  } else {
+    d.to_string()
+  }
+}
+
+fn w23_str(v : js_json::JValue) -> String {
+  js_json::stringify_with_num(v, w23_fmt)
+}
+
+fn w23_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn w23_same(got : String, want : String, msg : String) -> Unit {
+  if got != want {
+    panic(msg + "\n got: " + got + "\nwant: " + want)
+  }
+}
+
+/// A deterministic pseudo-random stream (LCG).
+struct W23Rng {
+  mut s : Int64
+}
+
+fn W23Rng::next(self : W23Rng, n : Int) -> Int {
+  self.s = (self.s * 6364136223846793005L + 1442695040888963407L)
+  let v = (self.s >> 33).to_int()
+  let p = if v < 0 { -v } else { v }
+  p % n
+}
+
+fn w23_hex(r : W23Rng) -> String {
+  let digits = "0123456789abcdef".to_bytes()
+  let sb = StringBuilder::new()
+  for _ in 0..<64 {
+    sb.write_byte(digits[r.next(16)])
+  }
+  sb.to_string()
+}
+
+/// The chunks as a plain model: keys and sizes, sorted as the export sorts them.
+fn w23_model_value(keys : Array[String], sizes : Map[String, Double]) -> js_json::JValue {
+  let ks : Array[String] = []
+  for i in 0..<keys.length() {
+    ks.push(keys[i])
+  }
+  sort_strings_utf16(ks)
+  let es : Array[(Array[Int], js_json::JValue)] = []
+  for i in 0..<ks.length() {
+    let sz = match sizes.get(ks[i]) {
+      Some(s) => s
+      None => 0.0
+    }
+    es.push((js_json::utf16_units(ks[i]), jval_num(sz)))
+  }
+  js_json::JValue::Obj(es)
+}
+
+fn w23_remove(keys : Array[String], k : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<keys.length() {
+    if keys[i] != k {
+      out.push(keys[i])
+    }
+  }
+  out
+}
+
+fn w23_head(name : String) -> js_json::JValue {
+  jval_obj([
+    ("v", jval_num(1.0)),
+    ("origin", jval_str("station-a")),
+    ("workspace", jval_str("ws-1")),
+    ("gen", jval_str("g0001")),
+    ("name", jval_str(name)),
+    ("dataDir", jval_str("/data/x")),
+    ("made", jval_num(1700000000123.0)),
+    ("to", jval_num(42.0)),
+    ("batches", strs_jval(["0000000001-0000000040-aa", "0000000041-0000000042-bb"])),
+    ("files", jval_obj([])),
+    ("chats", jval_num(3.0)),
+    ("messages", jval_num(17.0)),
+    ("bytes", jval_num(123456.0)),
+    ("runs", jval_arr([jval_obj([("run", jval_str("r1")), ("from", jval_num(1.0))]), jval_obj([("run", jval_str("r2")), ("from", jval_num(41.0))])])),
+  ])
+}
+
+test "jval_set_all hands back the very value when there is nothing to set" {
+  let files = jval_obj([("a", jval_num(1.0)), ("b", jval_num(2.0))])
+  let same = jval_set_all(files, [])
+  w23_check(physical_equal(same, files), "jval_set_all(o, []) must be o itself")
+  match (files, same) {
+    (js_json::JValue::Obj(a), js_json::JValue::Obj(b)) => w23_check(physical_equal(a, b), "same entries")
+    _ => panic("objects")
+  }
+  w23_same(w23_str(jval_set_all(js_json::JValue::Null, [])), "null", "a non-object with nothing to set")
+  w23_same(w23_str(jval_set_all(files, [("c", jval_num(3.0))])), "{\"a\":1,\"b\":2,\"c\":3}", "a pair still sets")
+}
+
+test "WsChunks buckets keep the chunks in UTF-16 order through puts and takes, and a snapshot never changes" {
+  let r = W23Rng::{ s: 7L }
+  let wc = WsChunks::new()
+  let mut keys : Array[String] = []
+  let sizes : Map[String, Double] = Map::new()
+  // (odd ones: an array index, short, upper case, a quote, non-ASCII, hex-led but not a hash)
+  let odd = ["12", "a", "AB" + w23_hex(r), "zz-top", "0", "4294967294", "4294967295x", "ab\"cd", "é" + w23_hex(r), "ab12"]
+  let snaps : Array[(TfSnap, String)] = []
+  for step in 0..<600 {
+    let take = keys.length() > 0 && r.next(3) == 0
+    if take {
+      let k = keys[r.next(keys.length())]
+      wc.take(k)
+      keys = w23_remove(keys, k)
+    } else {
+      let k = if step % 37 == 5 { odd[(step / 37) % odd.length()] } else { w23_hex(r) }
+      let mut there = false
+      for i in 0..<keys.length() {
+        if keys[i] == k {
+          there = true
+        }
+      }
+      if !there {
+        let sz = (r.next(100000) + 1).to_double()
+        wc.put(k, sz)
+        keys.push(k)
+        sizes.set(k, sz)
+      }
+    }
+    let snap = wc.snapshot()
+    w23_check(physical_equal(snap, wc.snapshot()), "the same snapshot until a chunk is put or taken")
+    w23_check(snap.count == keys.length(), "count")
+    let want = w23_str(w23_model_value(keys, sizes))
+    w23_same(w23_str(snap.value()), want, "snapshot value at step " + step.to_string())
+    let mut total = 0.0
+    for i in 0..<keys.length() {
+      total = total + (match sizes.get(keys[i]) { Some(s) => s; None => 0.0 })
+    }
+    w23_check(snap.bytes == total, "snapshot bytes at step " + step.to_string())
+    if step % 50 == 0 {
+      snaps.push((snap, want))
+    }
+  }
+  for i in 0..<snaps.length() {
+    let (s, want) = snaps[i]
+    s.obj = None
+    w23_same(w23_str(s.value()), want, "an earlier snapshot is as it was")
+  }
+}
+
+test "format_head writes head.json byte-for-byte as stringify_indent(head, 1) of the head carrying its transcriptFiles" {
+  let r = W23Rng::{ s: 11L }
+  let wc = WsChunks::new()
+  for _ in 0..<300 {
+    wc.put(w23_hex(r), (r.next(9000000) + 1).to_double())
+  }
+  let snap = wc.snapshot()
+  let files_es : Array[(String, js_json::JValue)] = []
+  for i in 0..<50 {
+    files_es.push((w23_hex(r), jval_num((i * 1000 + 7).to_double())))
+  }
+  files_es.push(("non-hash \"quoted\" \\ é 中 🚀", jval_num(5.0)))
+  let files = jval_obj(files_es)
+  let names = ["laptop", "line\nbreak\t\"q\" é 中 \u{2028}", ""]
+  for ni in 0..<names.length() {
+    let base = jval_set(w23_head(names[ni]), "files", files)
+    let files_entries = match files {
+      js_json::JValue::Obj(es) => es
+      _ => []
+    }
+    let made = FilesMade::{ entries: files_entries, json: None, sum: 0.0, keys: None }
+    // Not carried: a `null` in their place (appended after `runs`, as `jval_set` puts a new key).
+    let held = jval_set(base, "transcriptFiles", js_json::JValue::Null)
+    let want = js_json::stringify_indent_with_num(jval_set(base, "transcriptFiles", snap.value()), 1, w23_fmt)
+    w23_same(format_head(held, Some(snap), None, Some(made), w23_fmt), want, "placeholder head")
+    // (again: the files' and buckets' lines as made the first time)
+    w23_same(format_head(held, Some(snap), None, Some(made), w23_fmt), want, "placeholder head, made again")
+    // Carried as made of the snapshot.
+    let carried = jval_set(base, "transcriptFiles", snap.value())
+    w23_same(format_head(carried, None, Some(snap), Some(made), w23_fmt), want, "carried head")
+    // Their place before `chats` (a head read from disk with them there).
+    let mid = jval_obj([
+      ("v", jval_num(1.0)),
+      ("files", files),
+      ("transcriptFiles", js_json::JValue::Null),
+      ("chats", jval_num(3.0)),
+      ("runs", jval_arr([])),
+    ])
+    w23_same(
+      format_head(mid, Some(snap), None, Some(made), w23_fmt),
+      js_json::stringify_indent_with_num(jval_set(mid, "transcriptFiles", snap.value()), 1, w23_fmt),
+      "transcriptFiles before chats",
+    )
+    // None at all, files empty.
+    let none = w23_head(names[ni])
+    w23_same(format_head(none, None, None, None, w23_fmt), js_json::stringify_indent_with_num(none, 1, w23_fmt), "no transcriptFiles")
+    // Other files than those made: written as they are.
+    let other = jval_set(base, "files", jval_obj([("x", jval_num(1.0))]))
+    w23_same(format_head(other, None, None, Some(made), w23_fmt), js_json::stringify_indent_with_num(other, 1, w23_fmt), "files not those made")
+  }
+  // A key an object sorts first: as the whole value.
+  let indexed = jval_set(jval_set(w23_head("i"), "7", jval_num(1.0)), "transcriptFiles", js_json::JValue::Null)
+  w23_same(
+    format_head(indexed, Some(snap), None, None, w23_fmt),
+    js_json::stringify_indent_with_num(jval_set(indexed, "transcriptFiles", snap.value()), 1, w23_fmt),
+    "array-index key",
+  )
+  // Odd chunks: their own order.
+  let wodd = WsChunks::new()
+  wodd.put("12", 1.0)
+  wodd.put("zz", 2.0)
+  wodd.put(w23_hex(r), 3.0)
+  wodd.put("AB", 4.0)
+  let osnap = wodd.snapshot()
+  w23_check(osnap.odd(), "odd")
+  let oh = jval_set(w23_head("o"), "transcriptFiles", js_json::JValue::Null)
+  w23_same(
+    format_head(oh, Some(osnap), None, None, w23_fmt),
+    js_json::stringify_indent_with_num(jval_set(oh, "transcriptFiles", osnap.value()), 1, w23_fmt),
+    "odd snapshot",
+  )
+  // Not an object, and empty.
+  w23_same(format_head(jval_num(3.0), None, None, None, w23_fmt), "3", "a number")
+  w23_same(format_head(jval_obj([]), None, None, None, w23_fmt), "{}", "empty")
+}
+
+fn w23_pairs(snap : TfSnap) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
+  match snap.value() {
+    js_json::JValue::Obj(es) => {
+      for i in 0..<es.length() {
+        out.push((units_text(es[i].0), num_of(Some(es[i].1))))
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn w23_check_manifest(snap : TfSnap, msg : String) -> Unit {
+  let want = match encode_transcript_manifest(w23_pairs(snap), sha256=transcript_io::sha256_bytes_hex) {
+    Ok(v) => v
+    Err(e) => panic(msg + ": " + e)
+  }
+  let (rh, rb, leaves, _) = match encode_snap_manifest(snap) {
+    Ok(v) => v
+    Err(e) => panic(msg + ": " + e)
+  }
+  w23_same(rh, want.root_hash, msg + ": root hash")
+  w23_check(rb == want.root_bytes, msg + ": root bytes")
+  w23_check(leaves.length() == want.leaves.length(), msg + ": leaf count")
+  for i in 0..<leaves.length() {
+    w23_same(leaves[i], want.leaves[i].1, msg + ": leaf " + i.to_string())
+  }
+  // Each bucket's leaf as the whole encoding made it.
+  let mut at = 0
+  for b in 0..<TF_ODD {
+    let bk = snap.buckets[b]
+    if bk.keys.length() == 0 {
+      continue
+    }
+    let (_, lb) = encode_manifest_leaf(bk.keys, bk.sizes, transcript_io::sha256_bytes_hex)
+    w23_check(lb == want.leaves[at].2, msg + ": leaf bytes " + b.to_string())
+    at = at + 1
+  }
+}
+
+test "encode_snap_manifest matches encode_transcript_manifest as chunks are put and taken, each leaf made once" {
+  let r = W23Rng::{ s: 23L }
+  let wc = WsChunks::new()
+  let mut keys : Array[String] = []
+  for _ in 0..<2000 {
+    let k = w23_hex(r)
+    wc.put(k, (r.next(70000) + 1).to_double())
+    keys.push(k)
+  }
+  let first = wc.snapshot()
+  w23_check(snap_manifest_ok(first), "fit for a manifest")
+  w23_check_manifest(first, "first")
+  for round in 0..<20 {
+    for _ in 0..<2 {
+      let k = keys[r.next(keys.length())]
+      wc.take(k)
+      keys = w23_remove(keys, k)
+      let n = w23_hex(r)
+      wc.put(n, (r.next(70000) + 1).to_double())
+      keys.push(n)
+    }
+    let snap = wc.snapshot()
+    // (the buckets no chunk changed in keep their leaves)
+    let mut kept = 0
+    for b in 0..<TF_ODD {
+      if physical_equal(snap.buckets[b], first.buckets[b]) && snap.buckets[b].keys.length() > 0 {
+        w23_check(snap.buckets[b].leaf is Some(_), "a kept bucket's leaf is known")
+        kept = kept + 1
+      }
+    }
+    w23_check(round > 0 || kept >= 240, "most buckets kept after a few changes")
+    w23_check_manifest(snap, "round " + round.to_string())
+  }
+  // One chunk.
+  let one = WsChunks::new()
+  one.put(w23_hex(r), 0.0)
+  w23_check_manifest(one.snapshot(), "one chunk of size 0")
+  // Not fit: a size not a safe integer, a hex-led name that is not a hash, odd names: the whole encoding's error.
+  let bad = WsChunks::new()
+  bad.put(w23_hex(r), 1.5)
+  w23_check(!snap_manifest_ok(bad.snapshot()), "a fractional size")
+  w23_check(encode_transcript_manifest(w23_pairs(bad.snapshot())) is Err(_), "the whole encoding refuses it too")
+  let short = WsChunks::new()
+  short.put("ab12", 1.0)
+  w23_check(!snap_manifest_ok(short.snapshot()), "a short hex-led name")
+  let oddw = WsChunks::new()
+  oddw.put("ZZ", 1.0)
+  w23_check(!snap_manifest_ok(oddw.snapshot()), "an odd name")
+  w23_check(!snap_manifest_ok(WsChunks::new().snapshot()), "no chunk")
+}
+
+test "bucket totals less the chunks a head's files also name sum as the whole loop does" {
+  let r = W23Rng::{ s: 31L }
+  let wc = WsChunks::new()
+  let keys : Array[String] = []
+  let sizes : Map[String, Double] = Map::new()
+  for _ in 0..<1500 {
+    let k = w23_hex(r)
+    let sz = (r.next(50000) + 1).to_double()
+    wc.put(k, sz)
+    keys.push(k)
+    sizes.set(k, sz)
+  }
+  wc.put("zz-odd", 9.0)
+  keys.push("zz-odd")
+  sizes.set("zz-odd", 9.0)
+  let files : Map[String, Bool] = Map::new()
+  for i in 0..<keys.length() {
+    if i % 7 == 0 {
+      files.set(keys[i], true)
+    }
+  }
+  files.set(w23_hex(r), true)
+  let snap = wc.snapshot()
+  let mut want = 0.0
+  for i in 0..<keys.length() {
+    if !map_has(files, keys[i]) {
+      want = want + (match sizes.get(keys[i]) { Some(s) => s; None => 0.0 })
+    }
+  }
+  for pass in 0..<2 {
+    let mut overlap = 0.0
+    for b in 0..<snap.buckets.length() {
+      overlap = overlap + snap.buckets[b].overlap_with(files)
+    }
+    w23_check(snap.bytes - overlap == want, "bytes less overlap, pass " + pass.to_string())
+  }
+}

@@ -341,15 +341,17 @@ pub fn panel_popover_note_node(parent : view::View, words : () -> String, loc~ :
 /// Read out a button named by its words and its note; `press` as it is pressed. `plain`: a menu's row (menu_item's,
 /// not its `panel` one: its icon 16 with no column, 8 from its words). `last`: whether it is the last of what its panel
 /// holds, at its foot (in a drawer, panel_row_last_node's: its ground's foot corners concentric with the drawer's).
+/// `note_cut`: its label kept whole and its note taking the room left, at the row's end, cut short on one line where
+/// it has not the room (a value of any length beside a fixed name).
 
-pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, loc~ : String = "") -> Unit {
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let end = match end { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let plain = match plain { Some(v) => v, None => false }
 
-  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last)
+  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut)
 }
 
 ///|
@@ -371,17 +373,10 @@ pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (A
 // moved to 00_init_order.pion: foot_rows_lent
 
 ///|
-/// Hover fill for an interactive row inside `parent`: on a dark floating overlay (`floating_host_lent`), uses the softer
-/// translucent overlay tint (`A(Fg, O5)`) shared by panel rows; elsewhere uses standard `Hover`.
-pub fn panel_row_hover_color(parent : view::View) -> () -> Int64 {
-  let in_overlay = parent.lent(floating_host_lent) is Some(_)
-  fn() {
-    if in_overlay && theme().dark {
-      ui::tree_theme().color(.A(.Fg, .O5))
-    } else {
-      ui::tree_theme().color(.Hover)
-    }
-  }
+/// Hover fill for an interactive row inside `parent`: the theme's `Hover` everywhere, on a dark floating overlay too (a
+/// softer tint of its own left it under the contrast floor every dark theme holds hover to: lit_grounds).
+pub fn panel_row_hover_color(_parent : view::View) -> () -> Int64 {
+  fn() { ui::tree_theme().color(.Hover) }
 }
 
 ///|
@@ -406,8 +401,9 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
 /// out to where it is concentric with the dialog's foot corners, its words on the dialog's line. `made`: given the row
 /// as it is made. `last`: the last of what its panel holds (panel_row_node's).
 
-fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, loc~ : String = "") -> Unit {
+fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, loc~ : String = "") -> Unit {
   let plain = match plain { Some(v) => v, None => false }
+  let note_cut = match note_cut { Some(v) => v, None => false }
   let last = match last { Some(v) => v, None => fn() { false } }
   let made = match made { Some(v) => v, None => fn(_) { } }
   let lit = match lit { Some(v) => v, None => fn() { false } }
@@ -457,16 +453,17 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
         None => if sheet_listed { -sheet_in } else if across > 0.0 { across } else if drawer { drawer_out } else { reach() }
       }
     }
+    let comma = comma_look_set.untracked()
     let words_at = fn() {
       match foot {
         Some(f) => f()
-        None => if sheet_listed { at.words - sheet_in } else if across > 0.0 { across } else if drawer { at.words + drawer_out } else { text_in + reach() }
+        None => if sheet_listed { at.words - sheet_in } else if across > 0.0 { across } else if drawer { at.words + drawer_out } else if comma && at.small && at.words > 0.0 { at.words + reach() } else { text_in + reach() }
       }
     }
     // (a sheet's list's: a sheet's row's corner, as a pick's rows are (pick_row_node), its words a row's padding in; a
     // card's corner there made a capsule of it, its words in the curve of its ends)
     let corner = if at.small || at.col is Option::None {
-      small_panel_inner(r_menu)
+      menu_item_corner()
     } else if sheet_listed {
       row_corner
     } else if across > 0.0 || drawer_out > 0.0 {
@@ -477,7 +474,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     }
     if foot is Some(_) {
       style_node(r, fn() { menu_row_capsule() }, loc="src/controls/panel_parts_node.pion@ui")
-    } else if (at.small || at.col is Option::None) && comma_look_set.untracked() {
+    } else if (at.small || at.col is Option::None) && comma {
       r.radius(.Is(menu_item_corner()), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     } else {
       r.radius(.Is(look_corner(corner)), loc="src/controls/panel_parts_node.pion@ui") |> ignore
@@ -501,23 +498,24 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     |> ignore
     // (`face`: a round one `size` across first, in a column of its own: stood in from the row's start as far as its
     // top is from the row's (concentric in its corner, the corner less its radius), the column reaching on to where an
-    // icon's ends, so what follows it stands where it does after an icon)
+    // icon's ends, so what follows it stands where it does after an icon; in Comma's look or whenever the corner is
+    // smaller than the face's radius, concentric inset turns negative, so align the face on `words_at()` like an icon)
     let face_in = fn() {
       match face {
+        Some((_, _)) if comma => words_at()
         // (a sheet's list's ground stands as a sheet's rows' do: the face concentric in its corner, though that is
-        // further in than its words would be)
-        // (the corner as drawn: no rounder than half the row's least height, a capsule's)
-        // (a sheet's list's ground stands as a sheet's rows' do: the face concentric in its corner, though that is
-        // further in than its words would be)
-        // (the corner as drawn: no rounder than half the row's least height, a capsule's)
-        Some((size, _)) if sheet_listed => dmin(corner, t().rows.pick / 2.0) - size / 2.0
-        Some((size, _)) => dmin(words_at(), dmin(corner, t().rows.pick / 2.0) - size / 2.0)
+        // further in than its words would be; the corner as drawn: no rounder than half the row's least height)
+        Some((size, _)) if sheet_listed => dmax(0.0, dmin(corner, t().rows.pick / 2.0) - size / 2.0)
+        Some((size, _)) => {
+          let concentric = dmin(corner, t().rows.pick / 2.0) - size / 2.0
+          if concentric < 0.0 { words_at() } else { dmin(words_at(), concentric) }
+        }
         Option::None => words_at()
       }
     }
     r
     .padding(.By(fn() {
-      let top_over = if top_face {
+      let top_over = if top_face && !comma {
         if corner >= row_corner { dmax(menu_row_over, face_in()) } else { dmax(0.0, face_in()) }
       } else {
         menu_row_over
@@ -562,10 +560,17 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     // out only)
     if titled {
       r.box(fn(w) {
+        if note_cut {
+          // (kept whole: the note beside it gives way)
+          w.shrink(.Is(0.0), loc="src/controls/panel_parts_node.pion@ui") |> ignore
+        } else {
+          w
+          .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
+          .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+          |> ignore
+        }
         w
-        .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
-        .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
-        .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
         .words(.By(label), loc="src/controls/panel_parts_node.pion@ui")
         .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.pion@ui")
         .ink(.By(fn() { if danger { t().p.red } else { t().p.text } }), loc="src/controls/panel_parts_node.pion@ui")
@@ -574,13 +579,23 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       |> ignore
     }
     r.show(fn() { note() != "" }, fn(w) {
-      w
-      .words(.By(note), loc="src/controls/panel_parts_node.pion@ui")
-      .words_look(.By(fn() {
-        view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-      }), loc="src/controls/panel_parts_node.pion@ui")
-      .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
-      |> ignore
+      if note_cut {
+        // (the room the label leaves, its words at its end, cut short where they have not the room)
+        style_node(w, fn() { panel_row_note_room() }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
+        words_node(w, note, fn() { panel_row_note_cut }, loc="src/controls/panel_parts_node.pion@ui")
+        .shrink(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
+        .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+        .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
+        |> ignore
+      } else {
+        w
+        .words(.By(note), loc="src/controls/panel_parts_node.pion@ui")
+        .words_look(.By(fn() {
+          view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        }), loc="src/controls/panel_parts_node.pion@ui")
+        .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
+        |> ignore
+      }
     }, loc="src/controls/panel_parts_node.pion@ui")
     if end != "" {
       icon_node(r, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.pion@ui") |> ignore

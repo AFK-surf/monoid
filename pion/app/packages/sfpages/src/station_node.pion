@@ -1479,7 +1479,8 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
           gr.show(fn() { env_open.get() }, fn(ed) {
             ed.pick(fn() { manager && online() }, fn(p, editable) {
               if editable {
-                station_env_editor_node(p, core, address, ui::Field::new())
+                p.padding(.Is((sf::text_in, 8.0, sf::text_in, 12.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+                station_env_editor_node(p, core, address, ui::Field::new(), in_row=true)
               } else {
                 p.each(fn() { collections::arr_mapi(env_list(), fn(i, e) { (i, e) }) }, fn(x) { x.0 }, fn(row, x) {
                   said_row_node(row, fn() { settings::text(Some(x.get().1), "key") }, note=fn() { settings::text(Some(x.get().1), "value") })
@@ -1743,7 +1744,8 @@ fn station_env_form(core : settings::Core, address : String) -> String {
 /// draft every page of it shares, the latest edit kept while the core catches up), what is wrong under it (a line the
 /// core cannot take), 取消 while changed, 保存. What is typed told the core as it is typed; one typed while it saves,
 /// once it is done.
-fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field) -> Unit {
+fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field, in_row? : Bool) -> Unit {
+  let in_row = in_row.unwrap_or(false)
   let form = station_env_form(core, address)
   let d = fn() { station_part_read(core, address, station_env_form_ask(address, form)).value }
   let draft = match collections::ordered_map_get_mapkey(env_drafts, address) {
@@ -1823,7 +1825,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     // (first in its card, a block in its corners: `corner_inset` in, a row's corner, its words on the card's line:
     // @sf.card_block_out)
     e.box(fn(f) {
-      sf::style_node(f, fn() { sf::card_block_out(top=true) }, loc="src/sfpages/station_node.pion@stillfail")
+      sf::style_node(f, fn() { if in_row { ui::style(w=.Full) } else { sf::card_block_out(top=true) } }, loc="src/sfpages/station_node.pion@stillfail")
       sf::textarea_node(f, field_, rows=6, placeholder=env_placeholder, corner=sf::row_corner, edited=typed) |> ignore
     }, loc="src/sfpages/station_node.pion@stillfail")
     |> ignore
@@ -1852,7 +1854,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     }, loc="src/sfpages/station_node.pion@stillfail")
     // (its buttons at its foot's end, reaching its foot corners: card_foot's at_end)
     e.box(fn(a) {
-      sf::style_node(a, fn() { st_env_foot().then(sf::foot_across(sf::button_height())) }, loc="src/sfpages/station_node.pion@stillfail")
+      sf::style_node(a, fn() { if in_row { st_env_foot() } else { st_env_foot().then(sf::foot_across(sf::button_height())) } }, loc="src/sfpages/station_node.pion@stillfail")
       a.show(fn() { settings::flag(d(), "dirty") }, fn(c) {
         sf::button_node(c, fn() { sf::t("common.cancel") }, fn() {
           signals::start_batch()

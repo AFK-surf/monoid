@@ -2,7 +2,7 @@
 // statement counted: a turn reads again at most `PC_SETTLE_STATIONS` stations marked and gives way, the turns after
 // making all of it as a making whole makes it; a profile written again with its share's list as kept (its quota moved)
 // writes none of that list, whether its list as kept is held in memory or read (once a station); and the lists an
-// account's count reads of profiles the making did not write are read a batch at a time, never one an account.
+// account's count reads of profiles the making did not write are read a batch a turn, never one an account.
 
 import "base_codec"
 import "effect"
@@ -37,6 +37,17 @@ fn psf_asked(s : sqlite_shell::SqliteShell, from : Int, head : String, has : Str
     }
   }
   n
+}
+
+/// A making and the turns after it that its accounts left take (`PC_REGROUP_KEYS` a turn): how many turns.
+fn psf_settle(core : ClientCore) -> Int {
+  core.pc_settle(OPS_WS)
+  let mut turns = 1
+  while core.pc.regroup_left.contains(OPS_WS) && turns < 64 {
+    core.pc_settle(OPS_WS)
+    turns += 1
+  }
+  turns
 }
 
 fn psf_count(core : ClientCore, pid : String) -> Int {
@@ -86,7 +97,7 @@ test "pc settle fast: 35 shares' quota moved writes none of their lists, two lis
   // (every profile's quota moved: its lists as held)
   pcs_write(core, 1, psf_host(35, 2, Map::new()))
   let from = s.ran.length()
-  core.pc_settle(OPS_WS)
+  let _ = psf_settle(core)
   let held_writes = psf_asked(s, from, "DELETE FROM pc_share_allow", "") + psf_asked(s, from, "INSERT OR IGNORE INTO pc_share_allow", "")
   let held_reads = psf_asked(s, from, "SELECT ", "pc_share_allow")
   pcs_must(held_writes == 0 && held_reads == 0, "held: lists written " + held_writes.to_string() + ", read " + held_reads.to_string())
@@ -95,7 +106,7 @@ test "pc settle fast: 35 shares' quota moved writes none of their lists, two lis
   core.pc.forget_parsed_all()
   pcs_write(core, 1, psf_host(35, 3, Map::new()))
   let from2 = s.ran.length()
-  core.pc_settle(OPS_WS)
+  let _ = psf_settle(core)
   let cold_writes = psf_asked(s, from2, "DELETE FROM pc_share_allow", "") + psf_asked(s, from2, "INSERT OR IGNORE INTO pc_share_allow", "")
   let cold_station = psf_asked(s, from2, "SELECT pid, station FROM pc_share_allow", "")
   let cold_one = psf_asked(s, from2, "SELECT station FROM pc_share_allow", "")
@@ -108,7 +119,7 @@ test "pc settle fast: 35 shares' quota moved writes none of their lists, two lis
   allow.set(2, ["st3", "st2", "st3"])
   pcs_write(core, 1, psf_host(35, 4, allow))
   let from3 = s.ran.length()
-  core.pc_settle(OPS_WS)
+  let _ = psf_settle(core)
   let deletes = psf_asked(s, from3, "DELETE FROM pc_share_allow", "")
   let inserts = psf_asked(s, from3, "INSERT OR IGNORE INTO pc_share_allow", "")
   pcs_must(deletes == 2 && inserts == 2, "two lists moved: " + deletes.to_string() + " deleted, " + inserts.to_string() + " inserted")
@@ -121,13 +132,13 @@ test "pc settle fast: 35 shares' quota moved writes none of their lists, two lis
   let none : Map[Int, Array[String]] = Map::new()
   none.set(1, [])
   pcs_write(core, 1, psf_host(35, 5, none))
-  core.pc_settle(OPS_WS)
+  let _ = psf_settle(core)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-1'") == 0, "emptied")
   pcs_same_as_whole(core, rt, "a list emptied")
   core.stop()
 }
 
-test "pc settle fast: accounts counted again whose representative this making did not read read their lists in one batch" {
+test "pc settle fast: accounts counted again whose representative this making did not read read their lists a batch a turn" {
   let rt = effect::Runtime::new()
   let (core, s) = pcs_open(rt, 4)
   // (station 1 lends 30 shares, 29 allowing st2 and st3, one none at all; station 2 holds a copy of each)
@@ -153,12 +164,12 @@ test "pc settle fast: accounts counted again whose representative this making di
   }
   pcs_write(core, moved, pcs_overview(next, 0))
   let from = s.ran.length()
-  core.pc_settle(OPS_WS)
+  let turns = psf_settle(core)
   let one = psf_asked(s, from, "SELECT station FROM pc_share_allow", "")
   let batch = psf_asked(s, from, "SELECT a.address, a.pid, a.station FROM pc_share_allow", "")
   cw_say("pc-settle-fast regroup moved=st" + moved.to_string() + " allowed-one=" + one.to_string() + " allowed-batch=" + batch.to_string())
   pcs_must(one == 0, "no list read one an account: " + one.to_string())
-  pcs_must(batch == 1, "one batch for the accounts: " + batch.to_string())
+  pcs_must(batch >= 1 && batch <= turns, "one batch for the accounts a turn: " + batch.to_string() + " in " + turns.to_string() + " turns")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 2 AND json_extract(seed, '$.shareStationCount') = 3") == 29, "host, st2 and st3")
   pcs_must(psf_count(core, "team-0") == 1, "an empty list: the host alone")
   pcs_same_as_whole(core, rt, "counted of lists read a batch")

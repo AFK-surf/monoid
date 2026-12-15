@@ -144,6 +144,9 @@ fn decision_shut(here : MessageNodeHere) -> String {
     sf::t("web-main.decisions.shutArchived")
   } else if view.updating {
     sf::t("web-main.decisions.shutUpdating")
+  } else if view.offline && sfbase::chat_away_network(view) {
+    // (this device off the network, not the station: said as the chat's foot says it)
+    sf::t("web-main.decisions.shutNetwork")
   } else if view.offline {
     sf::t("web-main.decisions.shutOffline")
   } else {
@@ -435,8 +438,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       guard !here_moving_refused(here) else { return }
       // picked, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      // (answered while 待处理 is gone through on a phone: on to the next of it, sfbase's review.pion)
-      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label)), ("serialized", codec::Json::True)])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
+      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label)), ("serialized", codec::Json::True)])))
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent; one that closes
       // the card says nothing there)
       if !o.closes {
@@ -573,7 +575,6 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           ("options", options_json),
           ("serialized", codec::Json::True),
         ])),
-        ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) },
       )
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
@@ -582,7 +583,9 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   v.box(fn(r) {
     sf::style_node(r, fn() { ui::style(max_w=.Fixed(sf::options_most_width(tuples(), true))) }, loc="src/sfpages/message_decision_node.pion@stillfail")
     r.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
-    sf::ask_glass_card_node(r, fn(k) {
+    // (Comma's look: its QuestionCard's 16pt card, 回复 at its foot's end, its tray's 8pt concentric with it)
+    let comma = sf::comma_look_now()
+    let body = fn(k : view::View) {
       k.on_key(fn(ev) {
         if ev.code == ui::key_code_enter && (ev.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
           send()
@@ -594,9 +597,9 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       |> ignore
       sf::options_card_node(k, tuples, enabled, fn() { Option::None }, multiple=true, picked=picked_indices, on_toggle=on_toggle, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      settings::ask_tray_node(k, fn(tray) {
+      settings::ask_tray_node(k, words_in=comma, fn(tray) {
         tray.box(fn(f) {
-          sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          sf::style_node(f, fn() { sf::ask_foot.then(ui::css(if comma { "w=Full justify=JEnd" } else { "w=Full" })) }, loc="src/sfpages/message_decision_node.pion@stillfail")
           f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
           sf::button_node(f, fn() {
             let n = picked_indices().length()
@@ -605,13 +608,17 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             } else {
               sf::t("web-main.decisions.replyCount", args=[("n", n.to_string())])
             }
-          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || picked_indices().length() == 0 }, card_words=true, loc="src/sfpages/message_decision_node.pion@stillfail")
+          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || picked_indices().length() == 0 }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
       })
-    }, loc="src/sfpages/message_decision_node.pion@stillfail")
-    |> ignore
+    }
+    if comma {
+      sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    } else {
+      sf::ask_glass_card_node(r, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
@@ -666,14 +673,17 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       guard !here_moving_refused(here) else { return }
       // sent, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
+      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])))
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent)
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
   }
   let shut = fn() { decision_shut(here) != "" || here_moving(here) }
   v.reacts(shut, fn(off) { if off && field.focused() { field.let_go() } })
-  sf::ask_glass_card_node(v, fn(k) {
+  // (Comma's look: its QuestionCard's 16pt card, the field's 8pt corners corner_inset in concentric with it, 回复 at its
+  // foot's end)
+  let comma = sf::comma_look_now()
+  let body = fn(k : view::View) {
     // Top zone: recessed multiline field concentric with the 26pt card corner (`corner_inset = 8`, `row_corner = 18`),
     // its inner text inset `S4` (16pt) aligning its placeholder to the exact 24pt left rail of `回复` below.
     k.box(fn(b) {
@@ -704,17 +714,21 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     // Bottom zone: hairline-separated action tray (`ask_tray_node`) with concentric `回复` button.
-    settings::ask_tray_node(k, fn(tray) {
+    settings::ask_tray_node(k, words_in=comma, fn(tray) {
       tray.box(fn(f) {
-        sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        sf::style_node(f, fn() { sf::ask_foot.then(ui::css(if comma { "w=Full justify=JEnd" } else { "w=Full" })) }, loc="src/sfpages/message_decision_node.pion@stillfail")
         f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
-        sf::button_node(f, fn() { sf::t("web-main.decisions.reply") }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || utf16::trim(field.composed_said(), chars=" \n\t") == "" }, card_words=true, loc="src/sfpages/message_decision_node.pion@stillfail")
+        sf::button_node(f, fn() { sf::t("web-main.decisions.reply") }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || utf16::trim(field.composed_said(), chars=" \n\t") == "" }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
     })
-  }, loc="src/sfpages/message_decision_node.pion@stillfail")
-  |> ignore
+  }
+  if comma {
+    sf::ask_glass_card_node(v, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+  } else {
+    sf::ask_glass_card_node(v, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+  }
 }
 
 ///|

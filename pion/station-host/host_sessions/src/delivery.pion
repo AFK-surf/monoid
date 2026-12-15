@@ -196,9 +196,7 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
     for key in targets { can_accept_letter(t,key)? }
     let title = text_column(row,"sender_title")
     let n = append_letter(t,tid,sender,"From " + title + " (" + sender + ")\n\n" + text,"in",title,now,attachments=attachments)?
-    for key in targets {
-      let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])?
-    }
+    for key in targets { let _ = station_store::deliver_letter_in_tx(t,json_id(tid)?,json_id(n)?,key,now)? }
     match t.first("SELECT id FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1",[from])? {
       Some(own) => { let _ = append_letter(t,sql_db::row_val(own,"id"),sender,text,"out",text_column(row,"title"),now,attachments=attachments)? }
       None => ()
@@ -469,7 +467,7 @@ fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh
     }
     None => {
       let n = append_letter(t,tid,author,opening_named(lang,title,link,surface=surface)+"\n\n"+text,"in",title,now,attachments=attachments,link=link)?
-      for key in targets { let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])? }
+      for key in targets { let _ = station_store::deliver_letter_in_tx(t,json_id(tid)?,json_id(n)?,key,now)? }
     }
   }
   Ok((answer, true))

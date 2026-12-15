@@ -678,7 +678,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   v.box(fn(fb) {
     // (where the library stands a field over a panel's rows: a pick's search's line in a small panel, a sheet's words')
     sf::style_node(fb, fn() { outline_field_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/outline.pion@stillfail")
-    let f = sf::input_node(fb, at.field, placeholder=sf::t("web-main.outline.placeholder"), small=true, leaves=[ui::key_code_down, ui::key_code_up], submitted=fn(_) { go_key(at.lit.untracked()) }, edited=typed, end=fn(e) {
+    let f = sf::input_node(fb, at.field, placeholder=signals::untracked(fn() { sf::t("web-main.outline.placeholder") }), small=true, leaves=[ui::key_code_down, ui::key_code_up], submitted=fn(_) { go_key(at.lit.untracked()) }, edited=typed, end=fn(e) {
       sf::words_node(e, fn() { outline_count(at, searching()) }, fn() { outline_count_words }, loc="src/sfpages/outline.pion@stillfail") |> ignore
     })
     // (the keys as it opens from ⌘G and the rail, however it is shown, the input method up; from the round button a
@@ -882,7 +882,7 @@ fn outline_count(at : OutlineAt, searching : Bool) -> String {
 fn outline_face(col : view::View, src : sfbase::Source, item : OutlineItem, size : Double, stint : Int) -> Unit {
   // (an agent's as its picture in the chat has it, agent_avatar's: its maker's mark, still.fail's where it says none)
   if item.system || (item.agent && item.maker == "" && item.runtime == "") {
-    sf::drawable_node(col, if sf::theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" }, size, loc="src/sfpages/outline.pion@stillfail") |> ignore
+    sf::drawable_node(col, if signals::untracked(fn() { sf::theme().dark }) { "stillfail_mark_dark" } else { "stillfail_mark" }, size, loc="src/sfpages/outline.pion@stillfail") |> ignore
   } else if item.agent {
     sf::maker_mark_node(col, item.maker, agent_runtime(item.runtime), size, loc="src/sfpages/outline.pion@stillfail") |> ignore
   } else {

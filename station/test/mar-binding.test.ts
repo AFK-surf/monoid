@@ -3,6 +3,7 @@ import test from "node:test";
 import { marBinding } from "../src/agents/mar-execution.ts";
 import { profileRuntimes } from "../src/agents/profiles.ts";
 import { marEnv } from "../src/agents/mar-bin.ts";
+import { fallbackEfforts } from "../src/sessions/pool.ts";
 import type { OpenOptions } from "../src/agents/runtime.ts";
 
 const opts: OpenOptions = {
@@ -31,6 +32,15 @@ test("MAR local models do not need a catalog entry", async () => {
   const { params } = await marBinding("/example", opts);
   assert.deepEqual(params.execution.limits, { context_window: 128000, max_output_tokens: 8192 });
   assert.ok((await marBinding("/example", { ...opts, context: 4096 })).params.execution.limits.max_output_tokens < 4096);
+});
+
+test("MAR asks for parallel tool calls and passes the chosen effort as is", async () => {
+  const { params } = await marBinding("/example", opts);
+  assert.deepEqual(params.execution.capabilities, { image: false, streaming: true, parallel_tool_calls: true });
+  assert.deepEqual(params.execution.thinking, { mode: "off" });
+  assert.deepEqual((await marBinding("/example", { ...opts, effort: "high" })).params.execution.thinking, { mode: "effort", value: "high" });
+  assert.deepEqual((await marBinding("/example", { ...opts, effort: "off" })).params.execution.thinking, { mode: "off" });
+  assert.deepEqual(fallbackEfforts("mar"), ["low", "medium", "high"]);
 });
 
 test("MAR excludes Claude subscriptions and uses only the Codex execution file", async () => {

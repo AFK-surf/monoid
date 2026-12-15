@@ -299,8 +299,12 @@ fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[Scre
       fields.push(("address",base_codec::json_str(capture.address)))
     }
     if capture.owner == "" {
-      fields.push(("userTab",base_codec::json_bool(true)))
-      fields.push(("openUrl",base_codec::json_bool(true)))
+      if browser_screen_key(capture.screen).is_some() {
+        fields.push(("userTab",base_codec::json_bool(true)))
+      }
+      if !capture.farview {
+        fields.push(("openUrl",base_codec::json_bool(true)))
+      }
     }
   }
   if capture.owner != "" { fields.push(("openedBy",base_codec::json_str(capture.owner))) }
@@ -668,6 +672,10 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
       }
       let cursor = desktop.cursor.take()
       if cursor != "" { screen_write(writer,cursor,stall)? }
+      if !desktop.viewport.previews.is_empty() {
+        for packet in desktop.viewport.previews { screen_write(writer,packet,stall)? }
+        desktop.viewport.previews = []
+      }
       let windows = desktop.viewport.take_windows()
       if windows != "" { screen_write(writer,windows,stall)? }
       if let Some(pads) = desktop.pads {

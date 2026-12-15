@@ -2,7 +2,8 @@
 # Proves pion/rules/protocol/lock.spthy with Tamarin (tamarin-prover and maude on PATH), each lemma on its own, a minute at
 # most; then plants a mistake in a copy for each of what it is to catch, which must then be falsified: a station taking
 # an entry no device of its lock signed, a device approving a key whose code it was not shown, a binding taken on an
-# approval's signature, a vault's key sealed to a box key no device certified. Exits 1 when a lemma is not verified, or a planted mistake not caught.
+# approval's signature, a vault's key sealed to a box key no device certified, a moved workspace's return taken on a
+# succession not bound to its workspace or moved chain, by a key no owner the station has, or undone. Exits 1 when a lemma is not verified, or a planted mistake not caught.
 cd "$(dirname "$0")"
 bad=0
 lemmas=$(grep -oE '^lemma [a-z_]+' lock.spthy | cut -d' ' -f2)
@@ -48,6 +49,16 @@ plant "a verifier checks a reset receipt against a key other than the named stat
 plant "a reset receipt reuses another station signature tag" reset_receipt_is_stations \
   "verify(sig, <'lock_reset', \$ws, stPk, \$gen, at>, stPk)" \
   "verify(sig, <'station_other', <\$ws, stPk, \$gen, at>>, stPk)"
+plant "a station takes a succession of another moved chain (no old genesis bound)" moved_return_only_by_active_owner \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', ws, old, new>, o)>) ]" \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', ws, otherOld, new>, o)>), In(otherOld) ]"
+plant "a station takes a succession of another workspace (no workspace bound)" moved_return_only_by_active_owner \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', ws, old, new>, o)>) ]" \
+  "In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', otherWs, old, new>, o)>), In(otherWs) ]"
+plant "a station takes a succession by a key that is no owner its roster has" moved_return_only_by_active_owner \
+  "[ Pinned(st, ws, old), StOwner(st, ws, old, pk(o))," "[ Pinned(st, ws, old), StOwner(st, ws, old, anyOwner),"
+plant "a station pins a moved chain it left again" moved_return_no_rollback \
+  "--[ NotArchived(st, ws, g2), PinnedTo(st, ws, g2) ]->" "--[ PinnedTo(st, ws, g2) ]->"
 for l in $(grep -oE '^lemma [a-z_]+' person.spthy | cut -d' ' -f2); do
   r=$(said person.spthy "$l")
   if [ "$r" = verified ]; then echo "protocol: person: $l: verified"; else echo "protocol: person: $l: ${r:-not ended in a minute}" >&2; bad=1; fi

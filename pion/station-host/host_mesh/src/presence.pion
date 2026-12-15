@@ -756,6 +756,8 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
 
 fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
+  // (the clock a moved return waiting is tried again at, as a log is saved or a body taken)
+  store.wall_secs=Some(fn() -> Double { (clock_now_ms(w)/1000L).to_double() })
   let ways=load_ways_store(data,key.id,store,clock_now_ms(w)/1000L,fs)
   let hub = HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),
     dscp_env=env_get(w,"STILLFAIL_MESH_DSCP"),idle_ms=hub_idle_ms(env_get(w,"STILLFAIL_TEST_HUB_IDLE_MS")),
@@ -781,7 +783,10 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.front_start()
   p.gate_start()
   let mut stopping : Option[Channel[Bool]] = None
+  // (what it keeps, told once a round for `stillfail heap`: plane_live.pion)
+  let live = PlaneLive::new()
   while true {
+    live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
     p.dispatch_probe_ask(w, inbox)
     let now=clock_monotonic_us()/1000L
@@ -789,6 +794,11 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let _ = p.reload_cloud_state(now, secs, true)
     let relocked=store.reload_lock_if_changed(secs.to_double())
     if relocked { p.lock_reloaded(clock_monotonic_us()/1000L,secs) }
+    // (a moved chain gone back to a linear one, by the cloud's frame or a log or body come since: its members told)
+    if store.lock_returned {
+      store.lock_returned=false
+      p.lock_reloaded(clock_monotonic_us()/1000L,secs)
+    }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
     p.sync_moved_pin_tick(now,secs)
@@ -933,6 +943,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
     }
   }
+  live.forget()
   p.hub_disconnect(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,"station stopping")
   p.members.builds.flush_on_stop(store,clock_now_ms(w)/1000L)
   for id in p.net.active.keys() {

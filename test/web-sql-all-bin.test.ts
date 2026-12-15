@@ -1,6 +1,5 @@
 // `sql.all.bin` on the web's SQLite (web/src/core/wasm-sql.ts `BinFrame`, web/src/core/pion-shell.ts): the frame
-// client/shell/src/sql.rs `binary_cell` writes, byte for byte, read back as pion/base/packages/sql/src/binary.pion
-// `decode_rows` reads it.
+// must match the format pion/base/packages/sql/src/binary.pion `decode_rows` reads.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pionShell } from "../web/src/core/pion-shell.ts";
@@ -16,7 +15,7 @@ function fresh(): WasmSql {
 
 type Cell = null | { i: bigint } | { f: number } | { t: number[] } | { b: number[] };
 
-/// The frame as the native shell writes it, from cells typed by hand.
+/// The wire format expected by the Pion decoder, from cells typed by hand.
 function expected(rows: Cell[][], cols: number): Uint8Array {
   const out: number[] = [0];
   const u32 = (n: number) => out.push(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff);
@@ -91,7 +90,7 @@ test("the web's SQLite exports what sql.all.bin reads", () => {
   assert.throws(() => bare.allBin("SELECT 1"), /no operation sql\.all\.bin/);
 });
 
-test("every kind of cell is framed as the native shell frames it", () => {
+test("every kind of cell matches the Pion binary row format", () => {
   const sql = fresh();
   sql.exec("CREATE TABLE t(k INTEGER PRIMARY KEY, v)");
   const json = '{"say":"he said \\"hi\\"\\\\n","path":"C:\\\\x"}';

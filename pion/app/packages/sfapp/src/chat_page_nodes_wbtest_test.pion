@@ -3434,7 +3434,7 @@ test "a chat's page while waiting: shows skeleton bones under the bar, then swit
 }
 
 ///|
-test "a chat's page when unreadable: shows localized error pill below top bar over still skeleton bones" {
+test "a chat's page when unreadable: shows localized error pill without skeleton bones" {
   for screen in [("小屏", 390.0, 844.0, 2, 0.0, 56.0), ("大屏", 1280.0, 800.0, 0, 296.0, 45.0)] {
     let (name, w, h, platform, left, min_top) = screen
     new_run()
@@ -3454,14 +3454,14 @@ test "a chat's page when unreadable: shows localized error pill below top bar ov
           }
         }
         if !(ey + eh < composer_y) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2808: \{name}: error pill over composer") }
-        let bars = waiting_bone_bars(t, left, ey + eh, composer_y)
-        if !(bars >= 6) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2810: \{name}: expected still skeleton bars under error pill, got \{bars}") }
-        // Skeleton stops breathing on error: no animation frames requested at rest.
+        let bars = waiting_bone_bars(t, left, min_top, ey) + waiting_bone_bars(t, left, ey + eh, composer_y)
+        if bars != 0 { panic(name + ": skeleton left around the error pill") }
         t.assert_idle()
-        let faults = collections::arr_filter(t
-          .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion")) })
-
-        if !((name, faults) == (name, [])) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:2816") }
+        // The desktop resize target straddles the pane boundary by 6pt on either side.
+        let faults = collections::arr_filter(t.audit(), fn(f) {
+          !(platform == 0 && f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.pion") && f.contains("by 6×800"))
+        })
+        if !faults.is_empty() { panic(name + ": " + faults.join("\n")) }
       }
       _ => {
         panic("abort: fail at chat_page_nodes_wbtest.mbt:2799: \{name}: error text \{want} not drawn")

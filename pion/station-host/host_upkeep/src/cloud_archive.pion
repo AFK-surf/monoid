@@ -20,9 +20,18 @@ let CLOUD_BACK_KEEP_MS : Int64 = 86400000L
 let CLOUD_CHUNK_BYTES : Int64 = 4194304L
 let CLOUD_STREAM_SLICE : Int64 = 65536L
 let CLOUD_BLOB_MOST : Int64 = 1073741824L
+// (conversations whose archive is done, sealed and not due or let go wholly, passed over uncounted)
 let CLOUD_CHECK_MOST : Int = 64
 let CLOUD_SEAL_MOST : Int = 64
-let CLOUD_EVICT_MOST : Int = 8
+let CLOUD_EVICT_MOST : Int = 64
+/// How long after a round that let conversations go the next round may let any go (`evict_now` aside): each one let go
+/// makes the copies fold their whole generation again, so they go together (cloud-archive.ts `EVICT_EVERY_MS`).
+let CLOUD_EVICT_EVERY_MS : Int64 = 7200000L
+/// Where a sealing batch is committed (cloud-archive.ts `SEAL_BATCH_BYTES`; a soft bound: the conversation that reaches
+/// it is in the batch): a workspace's conversations of a round go in as many batches as they need.
+let CLOUD_SEAL_BATCH_BYTES : Int64 = 8388608L
+/// Rounds one kick runs at most while each moves something (cloud-archive.ts `DRAIN_ROUNDS_MOST`).
+let CLOUD_DRAIN_ROUNDS_MOST : Int = 1024
 let CLOUD_RECOVER_MOST : Int = 20000
 let CLOUD_RECOVER_AGAIN_MS : Int64 = 600000L
 
@@ -118,12 +127,16 @@ struct CloudArchiveConfig {
   locate_fn : (Array[locate::Source], Array[String]) -> Result[Array[(String, String)], String]
   is_stopping : () -> Bool
   yield_asks : () -> Unit
+  /// A conversation's chat (threads) or transcripts (sessions) let go to its cloud archive or brought back: storage alone
+  /// moved, told the copies (store `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`), never a device.
   on_evicted : (Array[Int64], Array[String]) -> Unit
   log_info : (String) -> Unit
   log_warn : (String) -> Unit
   check_most : Int
   seal_most : Int
   evict_most : Int
+  /// `CLOUD_EVICT_EVERY_MS`; 0 or less: every round may let conversations go.
+  evict_every_ms : Int64
 }
 
 struct CloudArchive {
@@ -139,6 +152,10 @@ struct CloudArchive {
   mut active_anchor : String
   recover_most : Int
   mut recovering : Bool
+  /// When a round of upkeep last let a conversation go (`evict_every_ms`), kept in the store and read from it in the
+  /// first round that holds rounds apart (`last_evict_loaded`), so a station started again keeps the time between them.
+  mut last_evict_at : Option[Int64]
+  mut last_evict_loaded : Bool
 }
 
 fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
@@ -152,6 +169,8 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     active_anchor: "",
     recover_most: if recover_most>0 && recover_most<CLOUD_RECOVER_MOST { recover_most } else { CLOUD_RECOVER_MOST },
     recovering: false,
+    last_evict_at: None,
+    last_evict_loaded: false,
   }
 }
 
@@ -368,7 +387,9 @@ fn ca_session_places(db : sql_db::Db, key : String) -> Array[String] {
 
 /// Exclusive transcript files of `conv` across all runtimes (Claude, Codex, Agy, Gemini, OpenCode, etc.)
 /// using the station's unified `locate_fn`, confined to `real_data` and skipping shared transcripts.
-fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : station_store::CloudConversation) -> Result[(String, Array[(String, String)]), String] {
+/// Also the runtime transcripts (`runtime`, `id`) it found going with it alone, each once (what letting it go checks again
+/// in its transaction), read in the same walk as its files.
+fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : station_store::CloudConversation) -> Result[(String, Array[(String, String)], Array[(String, String)]), String] {
   let real_data = match station_sys::realpath(self.cfg.data) {
     Some(r) => r
     None => return Err("the station's data directory is not there")
@@ -378,6 +399,8 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
   let homes = (self.cfg.profiles)()
   let seen : Map[String, Bool] = Map::new()
   let out : Array[(String, String)] = []
+  let sources : Array[(String, String)] = []
+  let source_seen : Map[String, Bool] = Map::new()
   let add = fn(session : String, path : String) -> Result[Unit, String] {
     match ca_lstat_kind(path)? {
       Some("file") => {
@@ -405,7 +428,13 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
         Ok(v) => v
         Err(e) => return Err(e.message)
       }
-      if !shared { exclusive_sources.push(src) }
+      if !shared {
+        exclusive_sources.push(src)
+        if !source_seen.contains(src.runtime + "\n" + src.id) {
+          source_seen.set(src.runtime + "\n" + src.id, true)
+          sources.push((src.runtime, src.id))
+        }
+      }
     }
     if exclusive_sources.length() > 0 {
       let located = (self.cfg.locate_fn)(exclusive_sources, ca_session_places(db, m.key))?
@@ -432,30 +461,39 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
         }
       }
       if src.runtime == "agy" && ca_is_uuid(src.id) {
-        for h in homes {
+        // (every home of the station that keeps it, each once by its real path: a profile removed since leaves its home
+        // under `<data>/homes`, cloud-archive.ts `#exclusive` `agyHomes`, as `drop_derived_caches`)
+        let agy_seen : Map[String, Bool] = Map::new()
+        let agy_in : Array[String] = []
+        for h in homes { agy_in.push(h.1) }
+        for h in agy_homes(real_data) { agy_in.push(h) }
+        for h in agy_in {
           // (its files as station_drivers `agy_kept` says them, agy-kept.ts: its brain without what is made again; of the
           // home's real path, as `ca_files_under` says its files, so a link above the data directory, as macOS' `/var`
           // and `/tmp`, still tells what is made again apart)
-          let real_h = match station_sys::realpath(h.1) { Some(r) if within(r, real_data) => r; _ => continue }
+          let real_h = match station_sys::realpath(h) { Some(r) if within(r, real_data) => r; _ => continue }
+          if agy_seen.contains(real_h) { continue }
+          agy_seen.set(real_h, true)
           let k = match station_drivers::agy_kept(real_h, src.id, "/") { Some(k) => k; None => continue }
-          for p in k.db { add(m.key, p)? }
-          // (what no archive holds not walked into, so a large scratch, a checkout in it, never cuts the walk short)
-          for f in ca_files_under(k.brain, real_data, skip=k.derived)? {
-            let mut is_derived = false
-            for dp in k.derived {
-              if f == dp || f.starts_with(dp + "/") { is_derived = true }
+          // (each as it really is, none reached through a link in the home: what another directory keeps, a removed
+          // profile's home linking to it, is neither sealed nor let go with this conversation, `agy_own_real`)
+          for p in k.db { match agy_own_real(real_h, p, real_data) { Some(rp) => add(m.key, rp)?; None => () } }
+          if agy_own_real(real_h, k.brain, real_data).is_some() {
+            // (what no archive holds not walked into, so a large scratch, a checkout in it, never cuts the walk short)
+            for f in ca_files_under(k.brain, real_data, skip=k.derived)? {
+              let mut is_derived = false
+              for dp in k.derived {
+                if f == dp || f.starts_with(dp + "/") { is_derived = true }
+              }
+              if !is_derived { add(m.key, f)? }
             }
-            if !is_derived { add(m.key, f)? }
           }
-          match ca_lstat_kind(k.annotations)? {
-            Some(_) => add(m.key, k.annotations)?
-            None => ()
-          }
+          match agy_own_real(real_h, k.annotations, real_data) { Some(rp) => add(m.key, rp)?; None => () }
         }
       }
     }
   }
-  Ok((real_data, out))
+  Ok((real_data, out, sources))
 }
 
 /// Drops Antigravity derived caches for archived idle conversation `anchor` when unreferenced outside it
@@ -732,7 +770,7 @@ fn CloudArchive::stage_archive(self : CloudArchive, writer : ArchiveWriter, conv
   let ws = cat.ws
   let archive_id = station_sys::random_hex(16)?
   let manifest_key = "a:"+archive_id
-  let (real_data,files) = self.exclusive_files(db,conv)?
+  let (real_data,files,_) = self.exclusive_files(db,conv)?
   let transcripts : Array[station_replica::CloudTranscript] = []
   let attachments : Array[station_replica::CloudAttachment] = []
   let mut bytes_transcripts = 0L
@@ -815,20 +853,32 @@ fn CloudArchive::stage_archive(self : CloudArchive, writer : ArchiveWriter, conv
 
 fn CloudArchive::seal_batch(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,ws : String,
   anchors : Array[String]) -> Result[Array[station_store::CloudReceipt],String] {
-  let cat = self.catalog(db,t,ws,self.cfg.origin)?
-  cat.unpublished = Some([])
-  let result = self.stage_seal_batch(cat,db,t,ws,anchors)
-  if result.is_err() { let _ = cat.discard_unpublished() }
-  result
+  Ok(self.seal_batch_taking(db,t,ws,anchors)?.0)
+}
+
+/// A batch's receipts and how many of `anchors` it went through (all, or up to the one that filled it: cloud-archive.ts
+/// `#batch` `took`).
+fn CloudArchive::seal_batch_taking(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,ws : String,
+  anchors : Array[String]) -> Result[(Array[station_store::CloudReceipt],Int),String] {
+  with_catalog_write_lock(t,ws,self.cfg.origin,fn() { self.is_stopping() },fn() {
+    let cat = self.catalog(db,t,ws,self.cfg.origin)?
+    cat.unpublished = Some([])
+    let result = self.stage_seal_batch(cat,db,t,ws,anchors)
+    if result.is_err() { let _ = cat.discard_unpublished() }
+    result
+  })
 }
 
 fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db::Db,t : station_replica::NormalizedS3Target,
-  ws : String,anchors : Array[String]) -> Result[Array[station_store::CloudReceipt],String] {
+  ws : String,anchors : Array[String]) -> Result[(Array[station_store::CloudReceipt],Int),String] {
   let writer = ArchiveWriter::{ db:db,cat:cat,seen:Map::new() }
   let staged : Array[(station_store::CloudConversation,station_store::CloudReceipt)] = []
   let receipts : Array[station_store::CloudReceipt] = []
   let mut bytes = 0L
+  let mut took = anchors.length()
+  let mut i = 0
   for anchor in anchors {
+    i += 1
     if self.is_stopping() || cloud_is_deleting(anchor) { return Err("Archive cancelled") }
     let conv = catalog_sql(station_store::cloud_conversation(db,anchor))?
     if conv.blocked.is_some() || conv.evicted || conv.ws.unwrap_or((self.cfg.home)().unwrap_or("")) != ws { continue }
@@ -838,9 +888,9 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
     let r = result?
     staged.push((conv,r))
     bytes += r.bytes_transcripts + r.bytes_uploads + r.bytes_chat
-    if bytes >= 8388608L { break }
+    if bytes >= CLOUD_SEAL_BATCH_BYTES { took = i; break }
   }
-  if staged.length()==0 { return Ok(receipts) }
+  if staged.length()==0 { return Ok((receipts,took)) }
   let check = fn() -> Result[Unit,String] {
     for pair in staged {
       let c = pair.0
@@ -863,11 +913,13 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
         r.manifest_sha256,"","[]",(self.cfg.now)(),target_scope=binding))?
     }
   }
-  Ok(receipts)
+  Ok((receipts,took))
 }
 
 fn CloudArchive::seal(self : CloudArchive,db : sql_db::Db,anchor : String,target_id : String) -> Result[station_store::CloudReceipt,String] {
   let c = catalog_sql(station_store::cloud_conversation(db,anchor))?
+  // (one held, a retired workspace's among them, is never sealed: no fence takes that workspace)
+  if c.blocked.is_some() || c.evicted { return Err("Conversation changed during seal") }
   let ws = c.ws.unwrap_or((self.cfg.home)().unwrap_or(""))
   if ws == "" { return Err("This station is in no workspace") }
   for t in self.targets(true) {

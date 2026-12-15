@@ -41,11 +41,12 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
       // `stations_listed`'s core order used by `place_route_first` and `place_reads`.
       let raw = stations_listed(src, w)
-      let here_st = collections::arr_filter(raw, fn(st) { settings::is_this_machine(Some(st)) })
+      let here_id = settings::this_machine_id()
+      let here_st = collections::arr_filter(raw, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
       let listed = if here_st.length() == 0 {
         raw
       } else {
-        collections::arr_concat(here_st, collections::arr_filter(raw, fn(st) { !settings::is_this_machine(Some(st)) }))
+        collections::arr_concat(here_st, collections::arr_filter(raw, fn(st) { !settings::is_this_machine_of(Some(st), here_id) }))
       }
       let rigs = settings::rigs_listed(core, here())
       if listed.length() > 0 || rigs.length() > 0 {
@@ -63,7 +64,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         _ => ()
       }
       for st in listed {
-        let prefix = if settings::is_this_machine(Some(st)) { "m/" } else { "s/" }
+        let prefix = if settings::is_this_machine_of(Some(st), here_id) { "m/" } else { "s/" }
         out.push(PlaceLine::{ key: prefix + settings::text(Some(st), "station"), data: Some(st) })
       }
       if rigs.length() > 0 {
@@ -261,9 +262,20 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let key_order : signals::Signal[Option[Array[String]]] = signals::signal(Option::None)
     let raw_list = fn() { settings::items(topic(), "items") }
     let list = fn() { apply_key_order(raw_list(), fn(e) { settings::text(Some(e), "key") }, key_order.get()) }
+    // (those turned off by hand, apart: folded at the list's foot; the rest as they were, those its host or its
+    // provider turned off kept in their groups)
+    let split = signals::computed(fn(_) { sfpages::profiles_manual_split(list()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    let active = fn() { split.get().0 }
+    let manual = fn() { split.get().1 }
+    let manual_open : signals::Signal[Bool] = signals::signal(false)
+    q.reacts(fn() { manual().length() == 0 }, fn(none) {
+      if none {
+        manual_open.set(false)
+      }
+    })
     let key_keys = fn() -> Array[String] {
       let out : Array[String] = []
-      for e in list() {
+      for e in active() {
         if settings::text(Some(e), "group") == "key" {
           out.push(settings::text(Some(e), "key"))
         }
@@ -288,7 +300,13 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if from < 0 || to < 0 || from >= ks.length() || to >= ks.length() || from == to {
         return
       }
+      // (the keys turned off by hand keep their order after those sorted)
       let next = reordered_strings(ks, from, to)
+      for e in signals::untracked(manual) {
+        if settings::text(Some(e), "group") == "key" {
+          next.push(settings::text(Some(e), "key"))
+        }
+      }
       key_order.set(Some(next))
       (src.call)(
         "profiles.reorder",
@@ -388,7 +406,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // no allowance to fold)
     let spent_counts = signals::computed(fn(_) {
       let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-      for e in list() {
+      for e in active() {
         let g = settings::text(Some(e), "group")
         if g != "key" && profile_spent(Some(e)) {
           let k = "h/" + g
@@ -424,7 +442,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // machine logins offered.
     let lines = fn() -> Array[PlaceLine] {
       let out = []
-      let all = list()
+      let all = active()
       let counts = spent_counts.get()
       if !counts.is_empty() {
         out.push(PlaceLine::{ key: "sp", data: Option::None })
@@ -455,6 +473,16 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         for l in o.1 {
           let row : codec::Json = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("login", l)]; collections::ordered_map_from_array(pairs) }))
           out.push(PlaceLine::{ key: "m/" + station + "/" + settings::text(Some(l), "runtime"), data: Some(row) })
+        }
+      }
+      // (at the foot, those turned off by hand: a heading folding them away, none of their rows made till opened)
+      let off = manual()
+      if off.length() > 0 {
+        out.push(PlaceLine::{ key: "hm", data: Option::None })
+        if manual_open.get() {
+          for e in off {
+            out.push(PlaceLine::{ key: "p/" + settings::text(Some(e), "key"), data: Some(e) })
+          }
         }
       }
       out
@@ -565,6 +593,21 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             |> ignore
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      } else if made_as == 10 {
+        // (a press across it whole folds them away or shows them)
+        let count = fn() { manual().length() }
+        let label = fn() { sf::t("web-pages.profiles.manualDisabledCount", args=[("n", count().to_string())]) }
+        sf::action_box_node(line, label, expanded=fn() { manual_open.get() }, fn(_) {
+          manual_open.set(!signals::untracked(fn() { manual_open.get() }))
+        }, fn(b) {
+          sf::style_node(b, fn() { ui::style(radius=.Lg) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::hover_ground_node(b)
+          sf::list_heading_with_ends_node(b, fn() { sf::t("web-pages.profiles.manualDisabledSection") }, list_at, fn(e) {
+            sf::words_node(e, fn() { count().to_string() }, fn() { sf::theme().chat_list.heading_words }, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+            sf::icon_node(e, "", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if manual_open.get() { "chevron-down" } else { "chevron-right" } }, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
       } else if made_as == 2 {
         sf::list_heading_node(line, fn() {
           sf::t("web-pages.profiles.machineSignedIn", args=[("station", heading_words(data()))])
@@ -581,7 +624,22 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       place_pinned_node(pin, list_at, pinned_lines, profiles_line_heads, make_line)
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     |> ignore
-    place_list_node(q, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), foot_extra=fn() { side_foot_inset(at().bar) }, make_line)
+    // (and the list in a block of its own under them, taking the rest: what scrolls is its own box, never one that holds
+    // the pinned block too, or it starts over them)
+    q.box(fn(list) {
+      list.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+      let scroll = view::Scroll::list()
+      place_list_node(list, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), foot_extra=fn() { side_foot_inset(at().bar) }, scroll=scroll, make_line)
+      // (what has scrolled up goes soft into the pinned block's foot as it passes under it, over as far as it has
+      // scrolled up to 14: at rest nothing of the first line fades)
+      list
+      .fades(.By(fn() {
+        let y = scroll.drawn_now()
+        (0.0, sf::dmin(14.0, sf::dmax(0.0, y)), 0.0, 0.0)
+      }), smooth=true, loc="src/sfdesk/places_side_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    |> ignore
   })
 }
 
@@ -637,12 +695,13 @@ fn stations_line_heads(key : String) -> Bool {
 /// Whether a line of the accounts' sidebar keeps its own room above it (place_rows' `heads`): the headings, and 添加
 /// with the rule over it.
 fn profiles_line_heads(key : String) -> Bool {
-  key == "add" || key.starts_with("h/") || key.starts_with("mh/")
+  key == "add" || key == "hm" || key.starts_with("h/") || key.starts_with("mh/")
 }
 
 ///|
 /// Which block of the accounts' sidebar a line takes as it comes to show (place_list_node's `shape`, by its key): the
-/// overview, a heading, a machine's heading, an account, a machine's sign-in, each its own make.
+/// overview, a heading, a machine's heading, the heading of those turned off by hand, an account, a machine's
+/// sign-in, each its own make.
 fn profiles_line_shape(key : String) -> Int {
   if key == "ov" {
     0
@@ -652,6 +711,8 @@ fn profiles_line_shape(key : String) -> Int {
     6
   } else if key == "sp" {
     9
+  } else if key == "hm" {
+    10
   } else if key == "h/key" {
     7
   } else if key.starts_with("h/") {
@@ -881,7 +942,13 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sf::CardTone::Plain
     }
   }
-  let show_foot = fn() { windows() && !(sf::comma_look() && !usable()) }
+  // (its allowance's chips, none where it was turned off, by hand or where it is lent from: its windows are no use
+  // there; one only away for now, a station offline, keeps them)
+  let turned_off_c = signals::computed(fn(_) {
+    let kind = settings::text(settings::field(e(), "state"), "kind")
+    kind == "host" || kind == "manual"
+  }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   if !is_key_shape {
     // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
     sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
@@ -1108,16 +1175,20 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// whether the room of another row is kept under it (place_rows', by `heads`: told on only as that comes out
 /// otherwise, so a line changed or one put in tells only the line above it), a block taken by the next line of its
 /// make (`shape`, by its key) to show as it no more does, its key that one's (View::scrolls_reused); the room under its
-/// last.
-fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
+/// last. It scrolls by `scroll` where one is given (a list's own where none is), for what reads where it is.
+/// With inset rows off, the list sets both margins and rows fill the space between them.
+fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, inset_rows? : Bool, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
   let foot_extra = match foot_extra { Some(f) => f, None => fn() { 0.0 } }
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
   let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
+  let scroll = match scroll { Some(v) => v, None => view::Scroll::list() }
+  l.scrolls_reused(scroll, fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
     b.box(fn(back) {
-      back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-      sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      if inset_rows != Some(false) {
+        back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+        sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      }
       // (each told on only as it comes out otherwise: a row put in under it tells what reads its line nothing)
       let line_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.line }) })
       let more_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.more }).unwrap_or(false) })

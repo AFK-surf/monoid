@@ -191,7 +191,7 @@ fn vw_parse_cloud_workspace_fixture(j : base_codec::Json) -> sync::CloudWorkspac
     stations.push(sync::CloudStation::{
       id: j_s(s, "id"),
       name: j_s(s, "name"),
-      online: j_b(s, "online"),
+      online: sync::cloud_station_online(s),
       url: get_opt_str(s, "url"),
       endpoint_id: get_opt_str(s, "endpointId"),
       relay: get_opt_str(s, "relay"),
@@ -569,17 +569,6 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       None => return err_resp("unknown station: " + st)
     }
     match evs.apply_marks_to_db(get_json(args, "body"), true, shared_fence="fixture") {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
-    }
-  }
-  if op == "viewwork.snapshot" {
-    let st = j_s(args, "station")
-    let evs = match vw_station_events_for(sess, st) {
-      Some(e) => e
-      None => return err_resp("unknown station: " + st)
-    }
-    match evs.apply_snapshot(get_json(args, "body")) {
       sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
       sql::SqlResult::Err(e) => return err_resp(e.to_string())
     }

@@ -22,6 +22,18 @@ export const PREF_SHAPES: Record<string, Shape> = {
   BoardDraftsView: struct([
     ["drafts", vec("BoardDraft")],
   ], { doc: "A person's unstarted tasks of a workspace's 待派发 (the `boardDrafts` topic), newest first: the same on all their\ndevices, kept by the workspace's stations and carried by those devices (views/board-drafts.ts)." }),
+  WsRecord: struct([
+    ["kind", "String"],
+    ["scope", "String"],
+    ["id", "String"],
+    ["rank", "String"],
+    ["body", "Value"],
+    ["updatedAt", "i64", { client: "I54" }],
+  ], { doc: "One of a workspace's records as its stations keep them (shared/ws-records.ts): the remote page's folder or bookmark,\nthe team's or the viewer's own (`scope`), placed by `rank`, its fields in `body`." }),
+  WsRecordsView: struct([
+    ["viewer", "String"],
+    ["rows", vec("WsRecord")],
+  ], { doc: "A workspace's records of the kinds asked (the `wsRecords` topic): the team's and the viewer's own, live ones, in\norder; shown at once offline, a write of this device's laid over until a station answers it (views/ws-records.ts)." }),
   ClosedTabBatch: struct([
     ["tabs", vec("String")],
     ["at", "u32"],
@@ -91,6 +103,11 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["shareLook", opt("String"), { doc: "The look the card shared of the agents at work is drawn in, as last chosen under it on this device: the app's\nkey for it (`night`, `poster`, …; none or one the app does not know: its first)." }],
     ["cpuDial", opt("String"), { doc: "How a machine's CPU dial says it on this device (its page's 资源, the dial pressed to turn it): `busy`, how much\nof it is used; or (none) how much is idle." }],
     ["dropAs", opt("String"), { doc: "How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path." }],
+    ["speechMode", opt("String"), { doc: "Where speech typed into the composer is heard on this device: `system`, the system's own dictation;\n`device`, a speech-to-text plugin run on this device; `station`, one run on `speechStation`; or (none) nowhere: no\nmicrophone is offered (Settings › Plugins turns one on)." }],
+    ["speechPlugin", opt("String"), { doc: "The speech-to-text plugin (its id) `speechMode` runs, on this device or on `speechStation`." }],
+    ["speechStation", opt("String"), { doc: "The station (its address) a `station` `speechMode` runs `speechPlugin` on." }],
+    ["speechPorts", opt("String"), { doc: "The local ports a `device` speech plugin may reach at `127.0.0.1` on this device, comma-separated (eight at\nmost); none, no local service." }],
+    ["speechConfig", map("String"), { default: true, doc: "The choices each speech-to-text plugin is given on this device (a built-in provider's region or model), by\n`<plugin id>.<name>`: each a string of at most 128 bytes, 32 at most." }],
     ["sendKey", opt("String"), { doc: "How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new\nline; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says." }],
     ["reports", opt("String"), { doc: "Device trace preference: `off`, or absent for on." }],
     ["archiveHint", opt("String"), { doc: "When a done chat is offered to archive (drawn faded): `off`, never;\n`reviewed`, only once its station's archive review recommended it; (none) `done`, whenever nothing is left in it\n(where its station's review is on, once it recommended it). Archiving with one tap is there whatever this says." }],
@@ -369,6 +386,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["snoozedUntil", opt("i64"), { client: opt("I54"), doc: "When a snoozed item wakes (epoch ms). Present only on items in `snoozedItems`." }],
     ["target", opt("InboxTarget"), { doc: "Navigation target for system-level items." }],
     ["at", "i64"],
+    ["read", opt("bool"), { doc: "For `done`: a chat read in the inbox and kept there, read (`inbox.keep`), until taken out (`inbox.keep\n{remove}`, `inbox.clearRead`). Counted nowhere (the badge, the tone, the counts). Absent for an unread one." }],
   ], { doc: "A chat in 待处理 (`WorkspaceMark.items`)." }),
   NotifyView: struct([
     ["on", "bool"],

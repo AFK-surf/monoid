@@ -256,6 +256,7 @@ fn cas_turn(owner : TurnOwner, key : String, profile : String) -> Unit {
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: profile, prompt: "", steerable: false, input: match input { Ok(m) => m; Err(e) => panic(e) },
     unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 0L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 }
 
@@ -324,6 +325,7 @@ test "a chat of this station's own connect keeps the model its connect binds, an
   // A mention of the station's own connect, which binds a model and no account: the chat is made on the account the
   // policy picks, with the connect's model (as one handed to another station keeps the bind its station sends).
   sched_must(handle_connect_inbound(None, db, owner, cas_event("800.1")), "taken")
+  sched_must(owner.comma_bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[1],\"sessions\":[\"" + cas_first_key(db) + "\"]}"], "only the new thread and its session moved")
   sched_must(cas_runs(db) == ["acct-east model-y  0"], "the policy's account, the connect's model: " + cas_runs(db).join(" | "))
   // A group connect that binds two accounts: its chat is on the one the policy admits, and is kept with both and
   // not pinned, so a later change of account stays among them.

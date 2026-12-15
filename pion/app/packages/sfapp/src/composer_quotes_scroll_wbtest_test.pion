@@ -513,6 +513,10 @@ test "a quote waiting in the composer is concentric with it: its corner the comp
           sf::set_comma_look(false)
           panic("\{at}: composer edge \{edge_at}, quote's ✕ \{x_at}")
         }
+        if drawn[edge_at].edge.0 != 1.0 {
+          sf::set_comma_look(false)
+          panic("expected a 1pt Comma composer edge")
+        }
         // (an edge is drawn over all its node holds: on what holds the ✕ it cuts across it; drawn before it as a layer
         // of its own, under it)
         if tr.holds(drawn[edge_at].id, drawn[x_at].id) || x_at < edge_at {

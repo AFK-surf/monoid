@@ -188,6 +188,9 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
       None => ()
     }
   })
+  // 远程's tabs not on top (sfbase's remote_space): a small tag floating over the pages at the window's side, never a
+  // bar pushing them down (active_strip.pion)
+  active_float_node(v, src)
   // ⌘K's search over a page other than the lists (sfdesk's keys.mbt, sfpages' search.mbt), under the bars: on the
   // page's ground, nothing of the page under it seen
   v.show(at_once=true, sfpages::search_over_on, fn(k) {
@@ -589,11 +592,11 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
               .alpha(.By(fn() { if sfbase::app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 } }), loc="src/sfapp/narrow_shell.pion@stillfail")
               |> ignore
               place_top_bar_node(o, fn() {
-                match page() {
+                place_title(src, match page() {
                   sfbase::Page::Place(n) => n
                   sfbase::Page::Files => "files"
                   _ => ""
-                }
+                })
               }, fn() { page_actions.get() }, title_alpha=fn(n) { sfbase::app.nav.tab_title_alpha(serial, fn() { sfbase::app.nav.tab_moment(n) }) })
               |> ignore
             }, loc="src/sfapp/narrow_shell.pion@stillfail")
@@ -731,6 +734,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("workspace", fn(p, core, here, frame, stint, _acts) { sfpages::workspace_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.VaultItems) =>
     made("vault-items", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.VaultGrants) =>
+    made("vault-grants", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_grants_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.KeptFiles) => made("kept", fn(p, core, _here, frame, _stint, _acts) { settings::kept_node(p, core, on_back=core.pop, frame=frame) })
     // (by its station and thread: another chat's another page)
     // (by its station and thread: another chat's another page)
@@ -823,7 +828,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // a station's terminal: the whole window, its bar under the status bar (terminal_node)
     sfbase::Page::Terminal(at) =>
     made("terminal/" + at.station + "/" + at.terminal, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
+      sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_resolved=fn(real_id, real_cwd) { terminal_named(at, real_id, real_cwd) }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
     })
     // a page of the open web: the whole window, its one bar at the foot (sfpages' web_page_node)
     .WebPage(at) =>
@@ -838,8 +843,16 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       }
     })
     sfbase::Page::Place("remote") =>
-    made("place/remote", fn(p, _core, here, frame, stint, _acts) {
-      sfpages::remote_page_node(p, src, fn() { here().workspace }, frame=frame, stint=stint)
+    made("place/remote", fn(p, core, here, frame, stint, _acts) {
+      // (实验性功能's remoteWorkspace off: its page as it was, each station's views under it)
+      p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+        b.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+        if on {
+          sfpages::remote_hub_node(b, src, fn() { here().workspace }, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.top() == .Place("remote") })
+        } else {
+          sfpages::remote_page_node(b, src, fn() { here().workspace }, frame=frame, stint=stint)
+        }
+      }, loc="src/sfapp/narrow_shell.pion@stillfail")
     })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
@@ -896,7 +909,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(p, core, here, frame, _stint, acts) {
-      sfpages::stations_overview_node(p, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
+      sfpages::stations_overview_node(p, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
     })
     .Setting(.Hub) =>
     made("hub", fn(p, core, here, frame, _stint, _acts) {
@@ -978,13 +991,13 @@ fn narrow_made_top(v : view::View, has_top~ : Bool) -> Unit {
 ///|
 /// A place's top bar as nodes, over a page made once at a place of the bottom bar's (place_top_bar's): on the bar's
 /// glass, under the status bar, 16 in, 10 apart, as high as a top bar at least; the place's name (the page's entry as it
-/// is now, `place`), what its page does at its end where it gave the bar any (`actions`: made again as the page that
+/// is now, `title`: place_title's), what its page does at its end where it gave the bar any (`actions`: made again as the page that
 /// gave them is, laid out narrow at a head's end: head_end's), settings at the right edge (as at Home's).
-fn place_top_bar_node(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
+fn place_top_bar_node(v : view::View, title : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
   let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   // (over the page, as place_page draws it: nothing of it cut but its name)
-  place_top_bar_glass(v, place, actions, title_alpha=title_alpha)
+  place_top_bar_glass(v, title, actions, title_alpha=title_alpha)
 }
 
 ///|
@@ -999,7 +1012,7 @@ fn narrow_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, f
 ///|
 /// place_top_bar_node's bar in `v`: soft bottom-fade scrim behind the title (no full-width `glass_bar()` to avoid
 /// glass-on-glass) with the right-side settings action inside a floating liquid glass circle.
-fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
+fn place_top_bar_glass(v : view::View, title : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
   let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   v.box(fn(g) {
@@ -1024,7 +1037,7 @@ fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Opt
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/narrow_shell.pion@stillfail")
         .alpha(.By(fn() { title_alpha(t) }), loc="src/sfapp/narrow_shell.pion@stillfail")
         |> ignore
-        sf::top_bar_title_node(t, fn() { place_label(place()) }, loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+        sf::top_bar_title_node(t, title, loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
       }, loc="src/sfapp/narrow_shell.pion@stillfail")
       |> ignore
       row.show(fn() { actions() is Some(_) }, fn(a) {

@@ -45,7 +45,7 @@
 
 ## Bug-report replies never auto-reach agents
 
-- Replies from the still.fail team are external input and must never enter a session automatically. Cloud delivers them only to workspace members' apps (`client/core-ts/src/feedback-replies.ts`). No station reads or stores them. Agents see a reply only when a person quotes it, and call `feedback_reply` only when asked.
+- Replies from the still.fail team are external input and must never enter a session automatically. Cloud delivers them only to workspace members' apps (the core's `chatFeedback` topic). No station reads or stores them. Agents see a reply only when a person quotes it, and call `feedback_reply` only when asked.
 
 ## Sandboxes
 

@@ -55,22 +55,69 @@ struct Failed {
   unreached : Bool
 }
 
-fn ask_place(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], meter~ : Option[host_mesh::AskMeter] = None) -> Result[host_mesh::PeerAnswer, Failed] {
-  if stop.load() != 0 { return Err(Failed::{why:"station stopping",unreached:true}) }
+// Delays (ms) before asking a keeper again whose process stopped or handed over as it was asked (peers.ts
+// `REPLICA_HANDOVER_BACKOFF_MS`, typed `PeerReply.stopping`): a rolling update closes the old process's connections
+// for 0.7–2.4 s before the next binds, and every `replica.*` takes a repeat as the same.
+let REPLICA_HANDOVER_BACKOFF_MS : Array[Int] = [300, 700, 1500]
+
+// `ask_once` asked again after each of `REPLICA_HANDOVER_BACKOFF_MS` while it fails with the other's process stopping
+// (`(f, true)`) and this station is not stopping (peers.ts `PeerPlace#askRetry`); anything else, at once.
+fn ask_place_with_retry(
+  stop : AtomicInt,
+  ask_once : () -> Result[host_mesh::PeerAnswer, (Failed, Bool)],
+  sleep_ms : (Int) -> Unit,
+) -> Result[host_mesh::PeerAnswer, Failed] {
+  let mut attempt = 0
+  while true {
+    match ask_once() {
+      Ok(a) => return Ok(a)
+      Err((f, stopping)) => {
+        if !stopping || stop.load() != 0 || attempt >= REPLICA_HANDOVER_BACKOFF_MS.length() { return Err(f) }
+        sleep_ms(REPLICA_HANDOVER_BACKOFF_MS[attempt])
+        if stop.load() != 0 { return Err(Failed::{why:"station stopping",unreached:true}) }
+        attempt = attempt + 1
+      }
+    }
+  }
+  Err(Failed::{why:"unreachable",unreached:false})
+}
+
+// One ask of a place: its failure, and whether the other's process stopped or handed over as it was asked.
+fn ask_place_once(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], meter : Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+  if stop.load() != 0 { return Err((Failed::{why:"station stopping",unreached:true}, false)) }
   let queue = host_mesh::ReplyQueue::new(1)
   let reply = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
   let _ = match meter { Some(m) => plane.ask_metered(Some(ws), peer, request, bytes, reply, m); None => plane.ask_to(Some(ws), peer, request, bytes, reply) }
   // (waited for a while at most, and no longer once the station stops: its copies wait for nothing then)
   let mut waited = 0
   while waited < 600 {
-    if stop.load() != 0 { return Err(Failed::{why:"station stopping",unreached:true}) }
+    if stop.load() != 0 { return Err((Failed::{why:"station stopping",unreached:true}, false)) }
     match queue.recv_timeout(250L) {
-      Ok(Some(r)) => return match r.result { Ok(a) => Ok(a); Err(e) => Err(Failed::{why:e,unreached:r.unreached}) }
-      Ok(None) => return Err(Failed::{why:"station mesh stopped",unreached:true})
+      Ok(Some(r)) => return match r.result { Ok(a) => Ok(a); Err(e) => Err((Failed::{why:e,unreached:r.unreached}, r.stopping)) }
+      Ok(None) => return Err((Failed::{why:"station mesh stopped",unreached:true}, false))
       Err(_) => waited += 1
     }
   }
-  Err(Failed::{why:"peer request timed out",unreached:false})
+  Err((Failed::{why:"peer request timed out",unreached:false}, false))
+}
+
+// `ms` waited in steps of 50 ms at most, ended at once as the station stops.
+fn sleep_unless_stopped(stop : AtomicInt, ms : Int) -> Unit {
+  let q = host_mesh::ReplyQueue::new(1)
+  let mut left = ms
+  while left > 0 && stop.load() == 0 {
+    let step = if left < 50 { left } else { 50 }
+    let _ = q.recv_timeout(step.to_int64())
+    left = left - step
+  }
+}
+
+fn ask_place(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], meter~ : Option[host_mesh::AskMeter] = None) -> Result[host_mesh::PeerAnswer, Failed] {
+  ask_place_with_retry(
+    stop,
+    fn() -> Result[host_mesh::PeerAnswer, (Failed, Bool)] { ask_place_once(plane, stop, ws, peer, request, bytes, meter) },
+    fn(ms : Int) -> Unit { sleep_unless_stopped(stop, ms) },
+  )
 }
 
 fn ask_place_closing(
@@ -188,6 +235,11 @@ fn replica_zstd_decompress_bounded(comp : Bytes, most : Int) -> Result[Bytes, St
         off += step
         whole = done
         if done && off < comp.length() {
+          // Node's empty frame after a frame ending on a piece boundary (catalog_page.pion `empty_zstd_frame`).
+          if is_empty_zstd_frame_tail(comp, off) {
+            off = comp.length()
+            break
+          }
           err = "trailing bytes after zstd frame"
           break
         }
@@ -568,18 +620,34 @@ fn level_place_with(
   let mut wanted = 0
   for h in own.files.keys() { wanted += 1; if !k.files.contains(h) { lacking_chat.push(h) } }
   for h in own_tf.keys() { if own.files.contains(h) { continue }; wanted += 1; if !k.files.contains(h) { lacking_tr.push(h) } }
-  let asked : Array[String] = []
-  for h in lacking_chat { asked.push(h) }
-  for h in lacking_tr { asked.push(h) }
-  let found = if asked.length() == 0 { Map::new() } else { match sources(asked) { Ok(m) => m; Err(e) => return Err(fail(e)) } }
-  let mut sendable_tr = 0
-  for h in lacking_tr { if found.contains(h) { sendable_tr += 1 } }
+  // (transcript chunks come from the export's bounded chunk cache, which keeps those asked for until the next ask: asked
+  // for `CHUNK_SOURCE_BATCH` at a time, as live_publish.pion, never all at once, places.ts `level`)
+  let local_chat : Array[String] = []
+  let shared_chat : Array[String] = []
+  // (an attachment a transcript also names comes from the chunk cache too, kept or not: asked for as the chunks)
+  for h in lacking_chat { if all_tf.contains(h) { shared_chat.push(h) } else { local_chat.push(h) } }
+  let slice = fn(all : Array[String], from : Int) -> Array[String] {
+    let out : Array[String] = []
+    for j in from..<(if from + CHUNK_SOURCE_BATCH < all.length() { from + CHUNK_SOURCE_BATCH } else { all.length() }) { out.push(all[j]) }
+    out
+  }
   let mut missing = 0
-  let send = fn(hash : String, transcript : Bool) -> Result[Unit, Failed] {
-    let path = match found.get(hash) { Some(p) => p; None => { missing += 1; return Ok(()) } }
+  // (`transcript`: one this place is to hold as a transcript, never skipped when gone; `chunk`: one the chunk cache may
+  // have evicted since it was named, asked for again once)
+  let send = fn(hash : String, transcript : Bool, chunk : Bool, source : Option[String]) -> Result[Unit, Failed] {
+    let path = match source { Some(p) => p; None => { missing += 1; return Ok(()) } }
     // (a file changed since the export named it, or one that cannot be read, is not sent: missing; a transcript's chunk
-    // gone meanwhile was folded into a newer head, which is gone on with, places.ts `isSkippableSendFileError`)
-    let bytes = match read_verified_own(path, hash, PLACE_MOST) {
+    // the cache evicted since is asked for again, made again; one still gone was folded into a newer head, which is gone
+    // on with, places.ts `isSkippableSendFileError`)
+    let read = fn(p : String) -> Result[Option[Bytes], String] { read_verified_own(p, hash, PLACE_MOST) }
+    let first = match read(path) {
+      Ok(None) if chunk => match sources([hash]) {
+        Ok(m) => match m.get(hash) { Some(again) => read(again); None => Ok(None) }
+        Err(e) => return Err(fail(e))
+      }
+      other => other
+    }
+    let bytes = match first {
       Ok(Some(b)) => b
       Ok(None) if transcript => return Err(fail("ENOENT: " + path))
       Ok(None) => { missing += 1; return Ok(()) }
@@ -593,15 +661,36 @@ fn level_place_with(
     progress(k, uploaded)
     Ok(())
   }
-  for h in lacking_chat { send(h, own_tf.contains(h))? }
-  // (the chats as far as they go now, before the transcripts still to send: a head naming only those held, partial)
-  if sendable_tr > 0 && k.to != own.to {
-    put_head_known(ask, ws, wire_head(own, tf, Some(k.files)), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
-    k.to = own.to
-    k.made = -1L
-    k.kept = Map::new()
+  if local_chat.length() > 0 {
+    let found = match sources(local_chat) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    for h in local_chat { send(h, false, false, found.get(h))? }
   }
-  for h in lacking_tr { send(h, true)? }
+  let mut i = 0
+  while i < shared_chat.length() {
+    let batch = slice(shared_chat, i)
+    let found = match sources(batch) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    for h in batch { send(h, own_tf.contains(h), true, found.get(h))? }
+    i += CHUNK_SOURCE_BATCH
+  }
+  // (the chats as far as they go now, before the first transcript there is to send: a head naming only those held,
+  // partial; none to send, none put)
+  let mut partial_sent = false
+  i = 0
+  while i < lacking_tr.length() {
+    let batch = slice(lacking_tr, i)
+    let found = match sources(batch) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    let mut any = false
+    for h in batch { if found.contains(h) { any = true } }
+    if !partial_sent && any && k.to != own.to {
+      partial_sent = true
+      put_head_known(ask, ws, wire_head(own, tf, Some(k.files)), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
+      k.to = own.to
+      k.made = -1L
+      k.kept = Map::new()
+    }
+    for h in batch { send(h, true, true, found.get(h))? }
+    i += CHUNK_SOURCE_BATCH
+  }
   let mut preserve = false
   let self_unverified = k.unverified_gens.contains(own.gen)
   match initial {

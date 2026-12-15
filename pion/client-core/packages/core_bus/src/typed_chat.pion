@@ -1,0 +1,623 @@
+// A chat's value as it crosses typed (`TypedView::Chat`), where the app asked for it so (`enable(typed=true)`): what
+// the chat says beside its messages crosses as it is (`head`: the value without its `messages`), and each message
+// crosses whole as `BusJson` (`TypedChatMsg.raw`, read into the app's JSON only as the app shows that message) beside
+// the few fields the app's list reads of every message it holds, those far out of sight too (pion/app's
+// `sfpages::chat_body_keyed`, `sfbase::ChatMessages`, `notice_group_foldable_raw`, `chat_opening`), read here once on
+// the core's thread, so the UI thread neither builds nor walks the JSON of a message it does not show.
+//
+// A field is read as the app reads the JSON the core used to write (`settings::field`, `text`, `flag`, `number`; a
+// key said twice by its last value, a number that is no number as none). A message the same JSON as the one read last
+// for its key (`physical_equal`, as the core's shared values keep what did not change) is taken as it was read
+// (`chat_memo`), so a change of one message reads one message.
+//
+// How many slices an agent's words are drawn in (`md_slices`) is pion/ui's `sf::markdown_pieces` of the message's
+// `md` tree as `md_core.pion`'s `core_pieces` counts it, its shape alone (`MD_TABLE_PIECE_ROWS` and the two after are
+// sf's `md_table_piece_rows`, `md_list_piece_items`, `md_quote_piece_blocks`; pion/app's `chat_typed_test.pion` holds
+// both to the same counts).
+//
+// Every part is immutable and `Send`.
+
+import "base_codec"
+
+/// A message of a chat as it crosses typed: what the app's list reads of every message, and the message whole
+/// (`raw`), read into the app's JSON only as it is shown.
+pub struct TypedChatMsg {
+  /// `seq` (0 where none).
+  pub seq : Double
+  pub ts : String
+  pub outgoing : String
+  pub mine : Bool
+  pub system : Bool
+  pub said : Bool
+  pub author_kind : String
+  /// The agent whose it is (`by.agent`).
+  pub by_agent : String
+  /// How its turn ended (`ending`), "" while it goes on.
+  pub ending : String
+  /// Whether it has a card (`card` an object).
+  pub has_card : Bool
+  /// The keys of what went elsewhere after it (`elsewhere[].key`).
+  pub elsewhere_keys : ImmArray[String]
+  /// Whether it may fold into a run of notices (sfbase `notice_group_foldable_raw`).
+  pub notice_foldable : Bool
+  /// How many notices it stands for (`notice.count` where 2 or more, else 1).
+  pub notice_count : Int
+  /// The last seq its notice folds (`notice.lastSeq`, else its `seq`).
+  pub notice_last_seq : Double
+  pub notice_failed : Bool
+  /// Whether its card is drawn in its words' place (a `vaultAsk`, `phoneAsk`, `signinAsk`, `rigAsk` or `passwordAsk`).
+  pub in_place_card : Bool
+  /// Whether its card holds a `pluginAsk` (drawn in place where the app's plugins are on).
+  pub has_plugin_ask : Bool
+  /// How many slices its words are drawn in where its card is drawn nowhere in their place (1 at least), -1 where its
+  /// `md` is no tree (the app reads its words to say).
+  pub md_slices : Int
+  /// The face over it as a chat opens (its author's picture, none for an agent's or still.fail's).
+  pub opening_face : Option[String]
+  /// Whether its words may hold a link to a station's card (a link's `to` naming a station): the app reads it whole
+  /// as a chat opens only then.
+  pub opening_links_maybe : Bool
+  /// Its login card (`card.type` "login" and a `card.login`): the card's `station` and `login`.
+  pub opening_login : Option[(String, String)]
+  /// The message whole.
+  pub raw : BusJson
+  /// How long the core's JSON text of it would be (as the app counts what it reads: `bus_json_len`).
+  pub bytes : Int
+}
+
+/// A chat's value as it crosses typed.
+pub struct TypedChatView {
+  /// The value without its `messages`.
+  pub head : BusJson
+  pub messages : ImmArray[TypedChatMsg]
+  /// How much longer the core's JSON text of the value is for its `messages` (`bus_json_len` of it with them less
+  /// that of `head`).
+  pub messages_bytes : Int
+}
+
+/// sf's `md_table_piece_rows`.
+let MD_TABLE_PIECE_ROWS : Int = 4
+
+/// sf's `md_list_piece_items`.
+let MD_LIST_PIECE_ITEMS : Int = 3
+
+/// sf's `md_quote_piece_blocks`.
+let MD_QUOTE_PIECE_BLOCKS : Int = 3
+
+// ---------------------------------------------------------------------------------------------------------------------
+// How long a value's JSON text is, as the app counts it (pion/app's `bus_json_sized`, `bus_num_len`).
+
+/// The length the core's JSON text of `j` would have (its strings' lengths and their quotes, a number's digits, the
+/// brackets, colons and commas; no escape counted): pion/app's `bus_json_sized` of it, nothing made.
+pub fn bus_json_len(j : BusJson) -> Int {
+  match j {
+    BusJson::Null => 4
+    BusJson::Bool(b) => if b { 4 } else { 5 }
+    BusJson::Num(d, repr) => if repr.length() > 0 { repr.length() } else { bus_num_len(d) }
+    BusJson::Str(s) => s.length() + 2
+    BusJson::Arr(items) => {
+      let mut n = if items.length() > 0 { items.length() + 1 } else { 2 }
+      for x in items {
+        n = n + bus_json_len(x)
+      }
+      n
+    }
+    BusJson::Obj(fields) => {
+      let mut n = if fields.length() > 0 { fields.length() + 1 } else { 2 }
+      for f in fields {
+        n = n + f.0.length() + 3 + bus_json_len(f.1)
+      }
+      n
+    }
+  }
+}
+
+fn bus_num_len(d : Double) -> Int {
+  if d != d || d - d != 0.0 {
+    return 4
+  }
+  let a = if d < 0.0 { -d } else { d }
+  if a != a.floor() || a >= 9007199254740992.0 {
+    return 18
+  }
+  let mut k = 1
+  let mut x = a
+  while x >= 10.0 {
+    x = x / 10.0
+    k += 1
+  }
+  if d < 0.0 { k + 1 } else { k }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A message.
+
+/// The pieces sf's `core_pieces` cuts tree `nodes` into, counted (`md_pieces_put`'s of each block).
+fn md_pieces_count(nodes : Array[base_codec::Json]) -> Int {
+  let mut n = 0
+  for j in nodes {
+    let (name, kids) = md_name_kids(j)
+    match name {
+      "p" | "h" | "pre" | "hr" => n = n + 1
+      "quote" => n = n + pieces_of(md_block_count(kids), MD_QUOTE_PIECE_BLOCKS)
+      "list" => n = n + pieces_of(kids.length(), MD_LIST_PIECE_ITEMS)
+      "table" => n = n + pieces_of(if kids.length() > 0 { kids.length() } else { 1 }, MD_TABLE_PIECE_ROWS)
+      _ => if kids.length() > 0 { n = n + md_pieces_count(kids) }
+    }
+  }
+  n
+}
+
+/// sf's `md_pieces_put`: one piece where its `all` rows are `most` or fewer, else `most` of them a piece.
+fn pieces_of(all : Int, most : Int) -> Int {
+  if all > most { (all + most - 1) / most } else { 1 }
+}
+
+/// sf's `core_block_count`.
+fn md_block_count(nodes : Array[base_codec::Json]) -> Int {
+  let mut n = 0
+  for j in nodes {
+    let (name, kids) = md_name_kids(j)
+    match name {
+      "p" | "h" | "pre" | "quote" | "list" | "table" | "hr" => n = n + 1
+      _ => if kids.length() > 0 { n = n + md_block_count(kids) }
+    }
+  }
+  n
+}
+
+/// sf's `md_parts` of a tree node: its name and its children.
+fn md_name_kids(j : base_codec::Json) -> (String, Array[base_codec::Json]) {
+  match j {
+    base_codec::Json::Arr(a) if a.length() >= 1 => {
+      let name = match a[0] {
+        base_codec::Json::Str(s) => s
+        _ => ""
+      }
+      if a.length() > 1 {
+        match a[1] {
+          base_codec::Json::Arr(children) => (name, children)
+          _ => (name, [])
+        }
+      } else {
+        (name, [])
+      }
+    }
+    _ => ("", [])
+  }
+}
+
+/// Whether `to` (a link's) may name a station (sf's `link_to_of` reads its `station` as words or a run of them).
+fn to_names_station(to : Option[base_codec::Json]) -> Bool {
+  match bfield(to, "station") {
+    Some(base_codec::Json::Str(s)) => s != ""
+    Some(base_codec::Json::Null) | None => false
+    Some(_) => true
+  }
+}
+
+/// Whether tree `j` holds a link whose `to` may name a station (sf's `md_links_to` reads none other).
+fn md_may_link_station(j : base_codec::Json) -> Bool {
+  match j {
+    base_codec::Json::Arr(items) => {
+      for x in items {
+        if md_may_link_station(x) {
+          return true
+        }
+      }
+      false
+    }
+    base_codec::Json::Obj(fields) => {
+      for f in fields {
+        if f.0 == "to" && f.1 is base_codec::Json::Obj(_) && to_names_station(Some(f.1)) {
+          return true
+        }
+        if md_may_link_station(f.1) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+/// Whether message `s`'s words may hold a link to a station's card as a chat opens (sfbase `post_opening`'s
+/// `links_to_of(…, told=true)`), its `kind` its `authorKind`: a superset, the app reading the message whole to say.
+fn opening_may_link(s : Option[base_codec::Json], kind : String) -> Bool {
+  if bfield(s, "notice") is Some(_) || kind == "station" || kind == "ember" || kind == "stillfail" {
+    return false
+  }
+  match bfield(s, "words") {
+    Some(base_codec::Json::Arr(runs)) => {
+      for r in runs {
+        let rs = Some(r)
+        if btext(rs, "link") != "" && to_names_station(bfield(rs, "to")) {
+          return true
+        }
+      }
+      false
+    }
+    _ =>
+    if kind == "person" || bflag(s, "mine") {
+      false
+    } else {
+      match bfield(s, "md") {
+        Some(md) => md is base_codec::Json::Arr(_) && md_may_link_station(md)
+        None => false
+      }
+    }
+  }
+}
+
+/// sfbase `notice_group_foldable_raw`.
+fn notice_foldable(s : Option[base_codec::Json]) -> Bool {
+  if !bflag(s, "system") || bflag(s, "asked") {
+    return false
+  }
+  let n = bfield(s, "notice")
+  if bflag(n, "openedChat") {
+    return false
+  }
+  let install = bfield(s, "install")
+  if bis_obj(install) && btext(install, "action") != "" {
+    return false
+  }
+  let software = bfield(n, "software")
+  if bis_obj(software) && btext(software, "action") != "" {
+    return false
+  }
+  if btext(n, "retrySession") != "" || btext(n, "againSession") != "" || btext(n, "continueSession") != "" || btext(n, "reassignSession") != "" {
+    return false
+  }
+  !(btext(s, "profile") != "" && btext(n, "profileAction") != "")
+}
+
+/// Message `m` read as the app's list reads it, `raw` its crossing.
+pub fn typed_chat_msg(m : base_codec::Json) -> TypedChatMsg {
+  let (raw, bytes) = from_base_sized(m)
+  typed_chat_msg_of(m, raw, bytes)
+}
+
+fn typed_chat_msg_of(m : base_codec::Json, raw : BusJson, bytes : Int) -> TypedChatMsg {
+  let s = Some(m)
+  let seq = bnumber(s, "seq")
+  let kind = btext(s, "authorKind")
+  let mine = bflag(s, "mine")
+  let system = bflag(s, "system")
+  let notice = bfield(s, "notice")
+  let card = bfield(s, "card")
+  let card_obj = bis_obj(card)
+  let in_place_card = card_obj &&
+  (bis_obj(bfield(card, "vaultAsk")) || bis_obj(bfield(card, "phoneAsk")) || bis_obj(bfield(card, "signinAsk")) ||
+    bis_obj(bfield(card, "rigAsk")) || bis_obj(bfield(card, "passwordAsk")))
+  let has_plugin_ask = card_obj && bis_obj(bfield(card, "pluginAsk"))
+  let text = btext(s, "text")
+  let md_slices = if mine || system || kind == "person" || text == "" {
+    1
+  } else {
+    match bfield(s, "md") {
+      None => 1
+      Some(base_codec::Json::Arr(nodes)) => {
+        let n = md_pieces_count(nodes)
+        if n > 1 { n } else { 1 }
+      }
+      Some(_) => -1
+    }
+  }
+  let keys : Array[String] = []
+  for e in bitems(s, "elsewhere") {
+    keys.push(btext(Some(e), "key"))
+  }
+  let login = btext(card, "login")
+  TypedChatMsg::{
+    seq,
+    ts: btext(s, "ts"),
+    outgoing: btext(s, "outgoing"),
+    mine,
+    system,
+    said: bflag(s, "said"),
+    author_kind: kind,
+    by_agent: btext(bfield(s, "by"), "agent"),
+    ending: btext(s, "ending"),
+    has_card: card_obj,
+    elsewhere_keys: keys.take_imm(),
+    notice_foldable: notice_foldable(s),
+    notice_count: match bnum_of(bfield(notice, "count")) {
+      Some(c) if c >= 2.0 => c.to_int()
+      _ => 1
+    },
+    notice_last_seq: bnum_of(bfield(notice, "lastSeq")).unwrap_or(seq),
+    notice_failed: bflag(notice, "failed"),
+    in_place_card,
+    has_plugin_ask,
+    md_slices,
+    opening_face: if kind == "agent" || kind == "station" || kind == "ember" || kind == "stillfail" {
+      None
+    } else {
+      Some(btext(bfield(s, "by"), "picture"))
+    },
+    opening_links_maybe: opening_may_link(s, kind),
+    opening_login: if btext(card, "type") == "login" && login != "" { Some((btext(card, "station"), login)) } else { None },
+    raw,
+    bytes,
+  }
+}
+
+/// What a chat's messages were read as last (`typed_chat_from_base`'s `chat_memo`): each by its key, and in the order
+/// they came, so a message where it stood before (or as many further on as came before it) is found by its place.
+pub struct ChatMemo {
+  by_key : Map[String, (base_codec::Json, TypedChatMsg)]
+  mut order : Array[(base_codec::Json, TypedChatMsg)]
+}
+
+/// A memo of none read yet.
+pub fn ChatMemo::new() -> ChatMemo {
+  ChatMemo::{ by_key: Map::new(), order: [] }
+}
+
+/// How many messages it holds.
+pub fn ChatMemo::length(self : ChatMemo) -> Int {
+  self.order.length()
+}
+
+/// What it holds let go of.
+pub fn ChatMemo::clear(self : ChatMemo) -> Unit {
+  self.by_key.clear()
+  self.order = []
+}
+
+/// The key a message is kept by in `chat_memo`: its `seq` (as written) and what it was sent as.
+fn memo_key(m : base_codec::Json) -> String {
+  let s = Some(m)
+  let seq = match bfield(s, "seq") {
+    Some(base_codec::Json::Num(d, repr)) => if repr.length() > 0 { repr } else { base_codec::json_num_repr(d, "") }
+    _ => ""
+  }
+  seq + "\u{1}" + btext(s, "outgoing")
+}
+
+/// The most messages a `ChatEmitCache` holds, and the most bytes of their text (`TypedChatMsg.bytes`) together.
+let EMIT_CACHE_MSGS : Int = 128
+
+let EMIT_CACHE_BYTES : Int = 2097152
+
+/// The most fields of a chat's head a `ChatEmitCache` holds.
+let EMIT_CACHE_HEADS : Int = 64
+
+/// What a session's chats were read typed as lately, whichever chat (`typed_chat_from_base`'s `cache`): a message and
+/// a field of a chat's head by the very JSON they were read of (`physical_equal`, as the core's shared values keep what
+/// did not change), so a chat opened again, or gone back to, reads none of what it read before. Bounded: at most
+/// `EMIT_CACHE_MSGS` messages of `EMIT_CACHE_BYTES` together, the first read let go of first, and `EMIT_CACHE_HEADS`
+/// fields, all let go of past it. One session's (an account's) alone: let go of as its account or the bus changes.
+pub struct ChatEmitCache {
+  msgs : Map[String, (base_codec::Json, TypedChatMsg)]
+  mut msg_order : Array[String]
+  mut msg_head : Int
+  mut msg_bytes : Int
+  heads : Map[String, (base_codec::Json, BusJson)]
+}
+
+/// A cache of none read yet.
+pub fn ChatEmitCache::new() -> ChatEmitCache {
+  ChatEmitCache::{ msgs: Map::new(), msg_order: [], msg_head: 0, msg_bytes: 0, heads: Map::new() }
+}
+
+/// What it holds let go of.
+pub fn ChatEmitCache::clear(self : ChatEmitCache) -> Unit {
+  self.msgs.clear()
+  self.msg_order = []
+  self.msg_head = 0
+  self.msg_bytes = 0
+  self.heads.clear()
+}
+
+/// How many messages and head fields it holds, and the bytes of the messages.
+pub fn ChatEmitCache::sizes(self : ChatEmitCache) -> (Int, Int, Int) {
+  (self.msgs.length(), self.heads.length(), self.msg_bytes)
+}
+
+fn ChatEmitCache::msg(self : ChatEmitCache, key : String, m : base_codec::Json) -> Option[TypedChatMsg] {
+  match self.msgs.get(key) {
+    Some((was, made)) if physical_equal(was, m) => Some(made)
+    _ => None
+  }
+}
+
+fn ChatEmitCache::put_msg(self : ChatEmitCache, key : String, m : base_codec::Json, t : TypedChatMsg) -> Unit {
+  // (one larger than the whole budget is never kept)
+  if t.bytes > EMIT_CACHE_BYTES {
+    return
+  }
+  match self.msgs.get(key) {
+    Some((_, was)) => {
+      // (its place in the order kept: let go of as it first came)
+      self.msg_bytes = self.msg_bytes - was.bytes + t.bytes
+      self.msgs.set(key, (m, t))
+    }
+    None => {
+      self.msgs.set(key, (m, t))
+      self.msg_order.push(key)
+      self.msg_bytes = self.msg_bytes + t.bytes
+    }
+  }
+  while (self.msgs.length() > EMIT_CACHE_MSGS || self.msg_bytes > EMIT_CACHE_BYTES) && self.msg_head < self.msg_order.length() {
+    let k = self.msg_order[self.msg_head]
+    self.msg_head = self.msg_head + 1
+    match self.msgs.get(k) {
+      Some((_, was)) => {
+        self.msg_bytes = self.msg_bytes - was.bytes
+        self.msgs.remove(k)
+      }
+      None => ()
+    }
+  }
+  // (the order's taken front moved down once it is the larger part)
+  if self.msg_head >= EMIT_CACHE_MSGS && self.msg_head * 2 >= self.msg_order.length() {
+    let rest : Array[String] = []
+    for i in self.msg_head..<self.msg_order.length() {
+      rest.push(self.msg_order[i])
+    }
+    self.msg_order = rest
+    self.msg_head = 0
+  }
+}
+
+fn ChatEmitCache::head(self : ChatEmitCache, key : String, v : base_codec::Json) -> BusJson {
+  match self.heads.get(key) {
+    Some((was, made)) if physical_equal(was, v) => made
+    _ => {
+      let made = from_base(v)
+      if self.heads.length() >= EMIT_CACHE_HEADS && self.heads.get(key).is_none() {
+        self.heads.clear()
+      }
+      self.heads.set(key, (v, made))
+      made
+    }
+  }
+}
+
+/// The key a message is kept by in a `ChatEmitCache`: its `memo_key` and when it was said, so another chat's of the
+/// same seq seldom takes its place.
+fn emit_key(memo : String, m : base_codec::Json) -> String {
+  memo + "\u{1}" + btext(Some(m), "ts")
+}
+
+/// The `chat` value `j` read typed: each message read again only where it is not the JSON read last for its key
+/// (`chat_memo`, left holding the messages of `j` alone), nor the JSON a session's chat read it of lately (`cache`,
+/// with what its head's fields were read as).
+pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo, cache : Option[ChatEmitCache] = None) -> TypedChatView {
+  let next : Array[(String, base_codec::Json, TypedChatMsg)] = []
+  let prev = chat_memo.order
+  let order : Array[(base_codec::Json, TypedChatMsg)] = []
+  let msgs : Array[TypedChatMsg] = []
+  let head : Array[(String, BusJson)] = []
+  let mut had_messages = false
+  match j {
+    base_codec::Json::Obj(fields) => {
+      // (the last `messages` said, as the app reads it)
+      let mut at = -1
+      for i, f in fields {
+        if f.0 == "messages" {
+          at = i
+        }
+      }
+      for i, f in fields {
+        if f.0 == "messages" {
+          if i == at {
+            had_messages = true
+            match f.1 {
+              base_codec::Json::Arr(items) => {
+                let shift = items.length() - prev.length()
+                for n, m in items {
+                  // (where it stood before, or as many further on as came before it: no key worked out)
+                  let at = if n < prev.length() && physical_equal(prev[n].0, m) {
+                    n
+                  } else if n - shift >= 0 && n - shift < prev.length() && physical_equal(prev[n - shift].0, m) {
+                    n - shift
+                  } else {
+                    -1
+                  }
+                  let t = if at >= 0 {
+                    next.push(("", m, prev[at].1))
+                    prev[at].1
+                  } else {
+                    let key = memo_key(m)
+                    let t = match chat_memo.by_key.get(key) {
+                      Some((was, made)) if physical_equal(was, m) => made
+                      _ =>
+                      match cache {
+                        Some(c) => {
+                          let ek = emit_key(key, m)
+                          match c.msg(ek, m) {
+                            Some(made) => made
+                            None => {
+                              let made = typed_chat_msg(m)
+                              c.put_msg(ek, m, made)
+                              made
+                            }
+                          }
+                        }
+                        None => typed_chat_msg(m)
+                      }
+                    }
+                    next.push((key, m, t))
+                    t
+                  }
+                  order.push((m, t))
+                  msgs.push(t)
+                }
+              }
+              _ => ()
+            }
+          }
+          continue
+        }
+        head.push((f.0, match cache { Some(c) => c.head(f.0, f.1); None => from_base(f.1) }))
+      }
+    }
+    _ => ()
+  }
+  // (what is kept for the next read: this value's messages alone; by key only those found by key or read anew, the
+  // others where they stand, found by their place the next time too)
+  if next.length() == prev.length() && shifted_none(next, prev) {
+    // (those read in a place another stood in: that one's key let go of, then theirs kept, one moved among them too)
+    for i, e in next {
+      if e.0 != "" {
+        chat_memo.by_key.remove(memo_key(prev[i].0))
+      }
+    }
+    for e in next {
+      if e.0 != "" {
+        chat_memo.by_key.set(e.0, (e.1, e.2))
+      }
+    }
+  } else {
+    chat_memo.by_key.clear()
+    for e in next {
+      chat_memo.by_key.set(if e.0 == "" { memo_key(e.1) } else { e.0 }, (e.1, e.2))
+    }
+  }
+  chat_memo.order = order
+  let head_n = head.length()
+  let head_j = match j {
+    base_codec::Json::Obj(_) => BusJson::Obj(head.take_imm())
+    _ => from_base(j)
+  }
+  // (what `messages` adds to the value's text: its key, quotes, colon, comma, and the array)
+  let messages_bytes = if had_messages {
+    let mut n = if msgs.length() > 0 { msgs.length() + 1 } else { 2 }
+    for t in msgs {
+      n = n + t.bytes
+    }
+    // (an object of none but `messages` is written `{}` without it: 2 either way)
+    n + 11 + (if head_n > 0 { 1 } else { 0 })
+  } else {
+    0
+  }
+  TypedChatView::{ head: head_j, messages: msgs.take_imm(), messages_bytes }
+}
+
+/// Whether each message of `next` found by its place stood where it stands now (`prev`'s, none shifted): its key in
+/// the memo then what it was.
+fn shifted_none(next : Array[(String, base_codec::Json, TypedChatMsg)], prev : Array[(base_codec::Json, TypedChatMsg)]) -> Bool {
+  for i, e in next {
+    if e.0 == "" && !physical_equal(prev[i].0, e.1) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether `a` and `b` show the same: the same messages (as read, `physical_equal`), the same of everything else.
+pub fn typed_chat_same(a : TypedChatView, b : TypedChatView) -> Bool {
+  if a.messages.length() != b.messages.length() {
+    return false
+  }
+  for i in 0..<a.messages.length() {
+    if !physical_equal(a.messages[i], b.messages[i]) {
+      return false
+    }
+  }
+  bus_json_equal(a.head, b.head)
+}

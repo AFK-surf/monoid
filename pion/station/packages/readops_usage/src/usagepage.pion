@@ -2017,14 +2017,9 @@ pub fn usage_page_json_str(
 /// the day 31 days ago until now, up to 32 days.
 let SPAN_MAX_MS : Double = 32.0 * 24.0 * 60.0 * 60000.0
 
-/// outflow.ts `outflowUsage` (`outflow.read` v1 `usage`).
-pub fn outflow_usage(
-  db : sql_db::Db,
-  state : readops_core::ReaderState,
-  data : String,
-  ask : base_codec::Json,
-) -> Result[base_codec::Json, readops_core::ReadError] {
-  let args = readops_core::json_val_or_null(ask, "args")
+/// What an `outflowUsage` reads of its args (`from`, `to`, `tz`): `to` at most `SPAN_MAX_MS` after `from`, `tz` within a
+/// day either way; each a whole number, else 0.
+pub fn outflow_usage_span(args : base_codec::Json) -> (Double, Double, Double) {
   let from = whole(readops_core::json_val(args, "from"))
   let asked_to = whole(readops_core::json_val(args, "to"))
   let to = if asked_to < from + SPAN_MAX_MS { asked_to } else { from + SPAN_MAX_MS }
@@ -2036,6 +2031,18 @@ pub fn outflow_usage(
   } else {
     asked_tz
   }
+  (from, to, tz)
+}
+
+/// outflow.ts `outflowUsage` (`outflow.read` v1 `usage`).
+pub fn outflow_usage(
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data : String,
+  ask : base_codec::Json,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  let args = readops_core::json_val_or_null(ask, "args")
+  let (from, to, tz) = outflow_usage_span(args)
   let of = outflow_of(readops_core::json_val(args, "ws"))
   let from_i64 = builders_core::double_to_i64_saturating(from)
   let to_i64 = builders_core::double_to_i64_saturating(to)
@@ -2125,17 +2132,7 @@ pub fn outflow_usage_json(
   ask : base_codec::Json,
 ) -> Result[String, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let from = whole(readops_core::json_val(args, "from"))
-  let asked_to = whole(readops_core::json_val(args, "to"))
-  let to = if asked_to < from + SPAN_MAX_MS { asked_to } else { from + SPAN_MAX_MS }
-  let asked_tz = whole(readops_core::json_val(args, "tz"))
-  let tz = if asked_tz < -1440.0 {
-    -1440.0
-  } else if asked_tz > 1440.0 {
-    1440.0
-  } else {
-    asked_tz
-  }
+  let (from, to, tz) = outflow_usage_span(args)
   let of = outflow_of(readops_core::json_val(args, "ws"))
   let from_i64 = builders_core::double_to_i64_saturating(from)
   let to_i64 = builders_core::double_to_i64_saturating(to)

@@ -489,13 +489,15 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
   if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
+  const hadWakeWork = (hub.store.getSession(key)?.running ?? false) || hub.store.hasPending(key);
+  const released = (await hub.onSessionConfigured?.(key)) === true;
   log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:
   // changed, it goes on by itself (at once).
   const last = hub.store.lastTurn(key);
   const detail = last?.outcome === "failed" ? (last.detail ?? "") : "";
   const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:")) && last?.declared === "waiting";
-  if (detail.startsWith("rate_limit") || retrying) void hub.actor(hub.store.getSession(key) ?? row).goOn();
+  if (!(released && hadWakeWork) && (detail.startsWith("rate_limit") || retrying)) void hub.actor(hub.store.getSession(key) ?? row).goOn();
 }
 
 /// Where an archived session's transcript copy is.

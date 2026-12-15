@@ -730,3 +730,30 @@ test "pool browser refuses a login from another role generation or outside the a
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "profile and pool logins hold auto-updates while active and release when ended" {
+  let root = plt_root("update-hold")
+  let door = plt_door(root)
+  let before = host_runtime::update_holds_count()
+  let p = plt_login("login-hold", true, root + "/homes/login-hold", "needs_code", 9100L)
+  door.logins.pending.set(p.id, p)
+  let entry = plt_entry("plg_hold", p)
+  door.logins.pool_login = Some(entry)
+  door.logins.sync_update_hold()
+  debug_assert(host_runtime::update_holds_count() == before + 1, "active login acquires update hold")
+  // Ending the pool entry while profile login is still active keeps the hold.
+  let snap = pool_snapshot_json("plg_hold", "claude", "", "cancelled", None, None, None, 1000L, 60000L, 0L)
+  door.logins.pool_end(entry, snap, keep=false)
+  debug_assert(host_runtime::update_holds_count() == before + 1, "hold stays while profile login is still active")
+  // Dropping the active profile login releases the hold.
+  let _ = door.logins.drop_login(p.id)
+  debug_assert(host_runtime::update_holds_count() == before, "dropping last active login releases update hold")
+  // Close also releases cleanly if a login is active.
+  let p2 = plt_login("login-hold2", true, root + "/homes/login-hold2", "starting", 9101L)
+  door.logins.pending.set(p2.id, p2)
+  door.logins.sync_update_hold()
+  debug_assert(host_runtime::update_holds_count() == before + 1, "re-acquired hold for second login")
+  door.logins.close()
+  debug_assert(host_runtime::update_holds_count() == before, "close releases update hold")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

@@ -243,7 +243,7 @@ fn MeshDir::exchange_failed(self : MeshDir, j : DirJob, why : String, peer_faile
   j.running = false
   self.active -= 1
   let lower = station_common::ascii_lower(why)
-  if peer_failed && (lower.contains("unknown") && lower.contains("method") || lower.contains("no such method") || lower.contains("unsupported peer method") || lower.contains("session and task key")) {
+  if peer_failed && peer_sync_unavailable(why) {
     j.done = Some(j.word)
     j.wait = 0L
     j.busy_streak = 0

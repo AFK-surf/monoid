@@ -153,8 +153,8 @@ fn ClientCore::chat_find_noted(self : ClientCore, station : String, id : String,
 }
 
 /// At most `most` rows made of their records (or dropped, the record gone) by `put`, noted once `put` holds; whether
-/// more are left. A step of the register's puts them in its own transaction (`chat_find_maint_step`), a search's in one
-/// of their own (`chat_find_step`).
+/// more are left. A search's puts them in a transaction of their own (`chat_find_step`); a step of the register's makes
+/// and writes them a row at a time (`chat_find_make_part`).
 fn ClientCore::chat_find_make(
   self : ClientCore,
   most : Int,
@@ -185,6 +185,44 @@ fn ClientCore::chat_find_make(
     match put(key, made, gone, prev) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(records.length() >= most)
+}
+
+/// At most `most` rows made of their records (or dropped, the record gone) in `d`'s step, each written as it is made
+/// so the step's budget stops it at the row that runs out of it, never after making them all; each pushed to
+/// `made_all` / `gone_all` once written; whether more are left.
+fn ClientCore::chat_find_make_part(
+  self : ClientCore,
+  d : sql::Sql,
+  most : Int,
+  made_all : Array[store::ChatFindMade],
+  gone_all : Array[(String, String)],
+) -> sql::SqlResult[Bool] {
+  let key = self.chat_find_key()
+  let records = match store::chat_find_unmade(d, key, most) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  for r in records {
+    match r.json {
+      Some(json) => {
+        let doc = match base_codec::json_parse(json) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+        }
+        let m = views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang)
+        match store::chat_find_put_one_part(d, key, m, r.prev) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => made_all.push(m)
+        }
+      }
+      None =>
+      match store::chat_find_drop_one_part(d, r.prev) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => gone_all.push((r.station, r.id))
+      }
     }
   }
   sql::SqlResult::Ok(records.length() >= most)
@@ -270,11 +308,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
     made_all.clear()
     gone_all.clear()
-    self.chat_find_make(n, fn(key : String, made : Array[store::ChatFindMade], gone : Array[(String, String)], prev : Map[String, store::ChatFindPrev]) -> sql::SqlResult[Unit] {
-      for m in made { made_all.push(m) }
-      for g in gone { gone_all.push(g) }
-      store::chat_find_put_part(d, key, made, gone, prev=prev)
-    })
+    self.chat_find_make_part(d, n, made_all, gone_all)
   })
   match w {
     sql::Within::Done(more) => {
@@ -1236,7 +1270,10 @@ pub fn ClientCore::chat_find_by_ids(
   if allowed.length() == 0 {
     return out
   }
-  match store::chat_named_many(self.db, allowed, archived_records, columns_only=columns_only) {
+  // (their columns alone read of `chat_opened_named` first, as a chat's links are: what it does not keep held to be kept
+  // after the view; a record never, which it keeps only as the opened list reads it, `chat_opened_slim_json`)
+  let opened_meta = if columns_only && !archived_records { Some(self.opened_meta) } else { None }
+  match store::chat_named_many(self.db, allowed, archived_records, columns_only=columns_only, opened_meta=opened_meta) {
     sql::SqlResult::Ok(rows) => {
       for k in rows.keys() {
         match rows.get(k) {

@@ -30,13 +30,14 @@ test "a change of speed counts as model-speed.ts reads it, and a compaction unde
   let db = context_db()
   let owner = wt_test_owner(scratch("switch-now-speed"))
   let key = "chat:c1"
-  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-c',?1,'compact',100)", [base_codec::json_str(key)]).is_ok(), "compact turn")
   let fast_off = base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt")), ("speed", base_codec::json_null()), ("fast", base_codec::json_bool(false))])
   let standard = base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt")), ("speed", base_codec::json_str("standard")), ("fast", base_codec::json_bool(false))])
   debug_assert(chosen_speed(fast_off) == chosen_speed(standard), "Fast off is standard")
   let stop_tok = host_runtime::CancelToken::new()
-  owner.active.set(key, waiting_run("t-c", stop_tok))
+  // (a compaction keeps no turn: what it is its run says)
+  owner.active.set(key, Running::{ ..waiting_run("t-c", stop_tok), compact: true })
   debug_assert(!switch_now(db, owner, key, switch_run_of("a"), switch_run_of("b")), "a compaction is not stopped")
+  debug_assert(db.first("SELECT 1 FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) is Ok(None), "no turn kept for it")
   debug_assert(!host_runtime::cancelled(stop_tok) && !owner.switching.contains(key), "it goes on")
   db.close()
 }

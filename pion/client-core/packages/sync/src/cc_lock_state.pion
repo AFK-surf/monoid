@@ -141,7 +141,7 @@ fn ClientCore::persist_lock_state_for_workspace(
   }
   let wrote = if drop_safe || kept.is_some() || clear_pending {
     sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lock"), base_codec::json_str(raw)]) {
+      match store::put_workspace_pref_in_burst(b, target_ws, "lock", raw) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -149,18 +149,18 @@ fn ClientCore::persist_lock_state_for_workspace(
       match kept {
         Some(kk) => {
           let logs = if kk.logs.length() > 0 {
-            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs"), base_codec::json_str(mv_logs_json(kk.logs))])
+            store::put_workspace_pref_in_burst(b, target_ws, "lockLogs", mv_logs_json(kk.logs))
           } else {
-            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockLogs")])
+            store::delete_workspace_pref_in_burst(b, target_ws, "lockLogs")
           }
           match logs {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             _ => ()
           }
           let bodies = if kk.bodies.length() > 0 {
-            b.run(store::sql_pref_put(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies"), base_codec::json_str(mv_bodies_json(kk.bodies))])
+            store::put_workspace_pref_in_burst(b, target_ws, "lockBodies", mv_bodies_json(kk.bodies))
           } else {
-            b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockBodies")])
+            store::delete_workspace_pref_in_burst(b, target_ws, "lockBodies")
           }
           match bodies {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -170,7 +170,7 @@ fn ClientCore::persist_lock_state_for_workspace(
         None => ()
       }
       if clear_pending {
-        match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockPending")]) {
+        match store::delete_workspace_pref_in_burst(b, target_ws, "lockPending") {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
@@ -178,7 +178,7 @@ fn ClientCore::persist_lock_state_for_workspace(
       if !drop_safe {
         return sql::SqlResult::Ok(())
       }
-      match b.run(store::sql_pref_delete(), params=[base_codec::json_str(target_ws), base_codec::json_str("lockSafe")]) {
+      match store::delete_workspace_pref_in_burst(b, target_ws, "lockSafe") {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         _ => sql::SqlResult::Ok(())
       }

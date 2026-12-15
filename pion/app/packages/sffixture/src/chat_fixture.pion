@@ -271,7 +271,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
     } else if f.mode == "chat-long" {
       Some(kept_chat("long", fn() { long_chat(3000) }))
     } else if session == "s-c1" {
-      let base = kept_chat("rich/\{f.older}/\{f.mode}/\{f.step}", fn() {
+      let base = kept_chat("rich/\{f.older}/\{f.mode}/\{f.step}/\{fix_away_cause.v}", fn() {
         let v = if outline_mode(f.mode) {
           outline_chat(f.mode, around=f.older > 0)
         } else if f.mode == "chat-overload-before" || f.mode == "chat-overload-after" {
@@ -330,10 +330,13 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
         } else if f.mode == "chat-held" || f.mode.starts_with("chat-handoff") {
           // its station not reached: what is sent is held till it is (looks.ts offlineNote); chat-handoff…: so gone
           // on with on Maple (chat_handoff.mbt)
+          // (chat-handoff-network: down as this device is off the network, the core's `link.cause`)
+          let network = if fix_away_cause.v != "" { fix_away_cause.v == "network" } else { f.mode == "chat-handoff-network" }
           match with_flag(rich_chat(f.older), "offline") {
             codec::Json::Object(m) => {
               let o = m.copy()
-              o.set("offlineNote", codec::Json::String("暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达"))
+              o.set("offlineNote", codec::Json::String(if network { "本机网络不可用：当前显示的是之前读取的内容，发出的消息会在连上后送达「Willow」" } else { "暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达" }))
+              o.set("link", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("offline")), ("cause", codec::Json::String(if fix_away_cause.v != "" { fix_away_cause.v } else if network { "network" } else { "unreached" }))])))
               codec::Json::Object(o)
             }
             v => v
@@ -1019,6 +1022,11 @@ fn outgoing_json_made(id : String, params : codec::Json, state : String, error :
   }
   if error != "" {
     o.set("error", codec::Json::String(error))
+  }
+  // (its files still going up as it was sent, none of each there yet: views.ts uploads)
+  let going = settings::items(p, "uploads")
+  if going.length() > 0 {
+    o.set("uploads", codec::Json::Array(collections::arr_map(going, fn(u) { codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(settings::text(Some(u), "name"))), ("size", codec::Json::Number(settings::number(Some(u), "size"), Option::None)), ("sent", codec::Json::Number(0.0, Option::None))])) })))
   }
   codec::Json::Object(o)
 }

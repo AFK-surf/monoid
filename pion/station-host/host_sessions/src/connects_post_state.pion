@@ -246,6 +246,7 @@ fn notify_connect_post_committed(
   done_rep~ : Option[(host_http::Pending, host_http::Reply)] = None,
 ) -> Unit {
   if job.turn_id == "" {
+    job.comma_bridge.nudge_rows([comma_session_row(job.session)])
     match done_rep {
       Some((done, rep)) => { let _ = done.send(rep) }
       None => ()
@@ -378,7 +379,12 @@ fn connect_post_record_state_in_tx(
           }
         }
       }
-      None => ()
+      None => {
+        // all_done and waiting with no about say none, as Node's chat_post does (conversations.ts).
+        about_th = base_codec::json_null()
+        about_n = base_codec::json_null()
+        about_ts = base_codec::json_null()
+      }
     }
     match t.first(
       "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",

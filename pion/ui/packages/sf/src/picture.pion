@@ -24,6 +24,7 @@ import "view"
 /// Register the host app's vector drawables (brand marks, illustrations, etc.) for `drawable_node` / `drawable_vector`.
 pub fn register_drawables(items : collections::OrderedMap[String, pixels::Vector]) -> Unit {
   drawables.v = items
+  mention_drawings.clear()
 }
 
 ///|

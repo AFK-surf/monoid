@@ -99,12 +99,17 @@ pub fn ClientCore::attach_station_transport(
   if !self.membership.is_workspace_readable(target_ws) {
     return
   }
-  match self.membership.bind_station_checked(target_ws, station) {
+  let canon = match self.membership.bind_station_checked(target_ws, station) {
     Err(_) => return
-    Ok(_) => ()
+    Ok(c) => c
   }
   let _ = self.membership.persist_station_bindings(self.db)
   self.auth.ensure_workspace(target_ws)
+  // (a station linked outside the roster the workspace's rows were found of may keep rows of its own: found again)
+  match self.ws_inventory_clean.get(target_ws) {
+    Some(c) if !c.wanted.contains(canon) && !c.wanted.contains(station) => self.ws_inventory_clean.remove(target_ws)
+    _ => ()
+  }
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
   self.forget_station_contact(station)
   let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
@@ -401,6 +406,8 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
   }
   if resource_key == "chats:" + station {
     self.schedule_marks_read(station, sy, [], [], true, at_once=true)
+    // (and its overview, which its stream opening held back for the confirmation as its lists: `cc_station_hooks.pion`)
+    match self.station_events(station) { Some(ev) => ev.read_overview_again(); None => () }
     let heard_epoch = match self.station_events(station) { Some(ev) => ev.heard_epoch(); None => 0 }
     let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
@@ -742,6 +749,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.profiles_overview.forget_station(st_ws, station)
   self.forget_profile_rows_workspace(st_ws)
   self.profile_parts.forget_station(station)
+  self.chat_gpus_kept.forget("", stations=[station])
   self.search_stamps.clear()
   self.workspace_marks.changed(station, [])
   self.chat_move_reads.remove(station)
@@ -900,8 +908,10 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.reconnect_bg_clear()
   self.archive_slots_clear()
   self.pace_write_due.clear()
+  self.pace_legacy_swept.clear()
   self.profiles_overview.clear()
   self.clear_profile_rows_memos()
+  self.chat_gpus_kept.clear()
   self.attention_made.clear()
   self.made.clear()
   self.chat_rows_moved.clear()
@@ -917,6 +927,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.choose.presets_held = None
   self.chat_pages.clear()
   self.opened_kept.clear()
+  self.moved_cache.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
   self.rollback_unconfirmed_held_reads_on_stop()

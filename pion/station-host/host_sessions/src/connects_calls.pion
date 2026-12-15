@@ -208,7 +208,7 @@ fn new_slack_connect(w : World, job : MemberConnects, asker : Asker, input : bas
   let installed = match install { Some(k) => match made_app(cfg,k) { Some(a) => prop(a,"oauth"); None => base_codec::json_null() }; None => base_codec::json_null() }
   if install.is_some() && !(prop(installed,"botToken") is Str(_)) { return Err(refusal(400,asker.tr("station.slackApp.notInstalled",[]))) }
   let bot_token = match prop(installed,"botToken") { Str(t) => t; _ => trimmed(given,"botToken") }
-  let (identity,errors) = verify_slack_tokens(w,asker.words,app_token,bot_token)
+  let (identity,errors) = verify_slack_tokens(w,asker.words,app_token,Some(bot_token))
   let who = match identity { Some(i) if errors.length() == 0 => i; _ => return Err(refusal(400,if errors.length() == 0 { asker.tr("station.slackApp.badToken",[]) } else { errors.join(asker.tr("station.list.semicolon",[])) })) }
   let app_given = trimmed(given,"appId")
   let made = match install { Some(k) => made_app(cfg,k); None => if app_given != "" { made_app(cfg,app_given) } else { None } }
@@ -346,8 +346,16 @@ fn slack_verify(w : World, data : String, asker : Asker, input : base_codec::Jso
     _ => ()
   }
   let pick = fn(key : String) -> String { if trimmed(input,key) != "" { trimmed(input,key) } else { field(stored,key) } }
-  let from_install = match prop(input,"install") { Str(k) => match made_app(cfg,k) { Some(a) => match at_path(a,["oauth","botToken"]) { Str(t) => Some(t); _ => None }; None => None }; _ => None }
-  let (identity,errors) = verify_slack_tokens(w,asker.words,pick("appToken"),match from_install { Some(t) => t; None => pick("botToken") })
+  let install = trimmed(input,"install")
+  let bot_token = if install != "" {
+    match made_app(cfg,install) {
+      Some(a) => match at_path(a,["oauth","botToken"]) { Str(t) => Some(t); _ => None }
+      None => None
+    }
+  } else {
+    Some(pick("botToken"))
+  }
+  let (identity,errors) = verify_slack_tokens(w,asker.words,pick("appToken"),bot_token)
   Ok(route_answer(base_codec::json_obj([("identity",identity.unwrap_or(base_codec::json_null())),("errors",station_common::json_str_arr(errors))]),"",false))
 }
 

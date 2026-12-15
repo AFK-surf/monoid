@@ -103,6 +103,9 @@ CREATE TABLE IF NOT EXISTS session_compactions (
   session TEXT PRIMARY KEY,
   times TEXT NOT NULL
 ) WITHOUT ROWID;
+-- Sessions whose context a person rotated to go on afresh (store.ts setRuntimeSessionId readBack): few and brief,
+-- kept beside sessions rather than widening every row of it.
+CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
@@ -1769,6 +1772,14 @@ export function addListState(db: DatabaseSync): void {
     db.exec("ROLLBACK");
     throw e;
   }
+}
+
+/// `session_read_back`: the sessions whose context a person rotated to go on afresh (`clear` with `readBack`), told to
+/// read back their earlier work as their next conversation starts; kept so a restart or a handover between engines
+/// keeps it. A row counts only while its session has no runtime session (`runtime_session_id` NULL): any written
+/// deletes it. A side table, as `session_compactions`: `sessions` is read whole by hot reads and never widened for it.
+export function addReadBack(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;");
 }
 
 /// The columns a station in several workspaces came with: which workspace a session's chat

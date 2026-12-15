@@ -352,6 +352,7 @@ fn autoarchive_hide_own_threads(
         Ok(n > 0)
       })
       if hid is Ok(true) {
+        owner.comma_bridge.nudge_rows([comma_thread_row(sql_db::int64_to_json(tid))])
         count += 1
       }
     }

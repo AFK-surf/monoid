@@ -33,7 +33,7 @@ pub let HUB_IDLE_MS : Int64 = 300000L
 /// (`scheduling_policy`: each full station's record of the workspace policy it keeps, station-host hub_sched.pion.
 /// A frame whose item is of a kind not named here is dropped whole, a sync's answer with it.)
 pub let HUB_STATE_KINDS : Array[String] = [
-  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy",
+  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy", "records",
 ]
 
 pub fn hub_is_state_kind(k : String) -> Bool {
@@ -555,8 +555,10 @@ pub fn hub_client_hello_sign_message(
   hub_hello_sign_message(nonce, client_id, 0L, workspaces)
 }
 
-/// Paths that must stay on direct iroh (lock proofs, bulk drive transfers, previews).
-pub fn hub_client_iroh_only_path(path : String) -> Bool {
+/// Paths that must stay on direct iroh (lock proofs, bulk drive transfers, previews), and the vault writes taken only
+/// with a device proof (`deviceOf`: no Hub viewer carries one) when `method` names one (`hub-stream-routes.ts`
+/// `hubIrohOnlyPath`); their reads stay on the Hub.
+pub fn hub_client_iroh_only_path(path : String, method~ : String = "") -> Bool {
   let pb = path.to_bytes()
   let stripped = if path.starts_with("/admin/api/") {
     station_common::slice_bytes_str(pb, 10, pb.length())
@@ -573,8 +575,13 @@ pub fn hub_client_iroh_only_path(path : String) -> Bool {
   } else {
     stripped
   }
-  route.starts_with("/mesh/leaf") || route == "/lock" || route.starts_with("/lock/") ||
-  route == "/drive/read" || route == "/drive/upload" || route.starts_with("/preview/")
+  if route.starts_with("/mesh/leaf") || route == "/lock" || route.starts_with("/lock/") ||
+  route == "/drive/read" || route == "/drive/upload" || route.starts_with("/preview/") {
+    return true
+  }
+  let verb = station_common::ascii_lower(method)
+  verb != "" && verb != "get" && verb != "head" &&
+  (route == "/vault/boxes" || route == "/vault/asks" || route == "/vault/joins" || route == "/vault/joins/dismiss")
 }
 
 /// A frame the hub sent, checked for the fields the station reads; None when it is none (dropped, never thrown).
@@ -678,7 +685,7 @@ pub fn hub_hello(
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
     ("role", s("station")),
-    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors"])),
+    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors", "records"])),
     ("station", s(station)),
     ("workspaces", station_common::json_str_arr(workspaces)),
     ("mode", s(mode)),

@@ -223,9 +223,10 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
     let lease = Lease::{
       ..s,
       session: a.session, hosts: a.hosts.to_imm(), scope_name: "chat", once: false, run_on: "", run_on_name: "",
-      at: now, exp: exp, mine: true, reused: source, mine_end: mine_end,
+      at: now, exp: exp, mine: true, reused: source, mine_end: mine_end, amend_at: 0L,
     }
     self.store_held_grant(entries, held_key(ws, q.id), lease, exp, 0)
+    self.grants_changed(ws)
     Ok(Some(source))
   })
   match res { Ok(v) => v; Err(_) => None }

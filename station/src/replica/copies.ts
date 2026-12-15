@@ -30,6 +30,7 @@ import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, ou
 import type { Runner, WorkPassed } from "./runner.ts";
 import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView } from "./backup-config.ts";
 import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
+import { RetryGate, s3RetryFingerprint } from "./retry-gate.ts";
 import { CHAT_READ_TIMEOUT, type ChatCopy, type ChatReading, newestWhole, readChatSoon } from "./chat.ts";
 
 const DEFAULT_BACKUP: NormalizedBackupConfig = { mode: "auto", stations: [], acceptOthers: true, s3: [] };
@@ -43,6 +44,10 @@ export const GATHER_MS = 1_000;
 export const PEER_LEVEL_MIN_MS = 15_000;
 export const S3_LEVEL_MIN_MS = 60_000;
 export const PEER_LEVEL_COALESCE_BYTES = 16 * 1024;
+/// While a head is large, a burst's next export waits this long after the last whole one: what keepers are sent at most
+/// once a `PEER_LEVEL_MIN_MS` anyway, each pass rewriting the head whole in between. Deletions, a first change after
+/// this quiet, small heads, `settle()`, a pass with `more` and the last pass at close go as before.
+export const EXPORT_BURST_MIN_MS = PEER_LEVEL_MIN_MS;
 
 /// A head is never changed once made (a pass makes a new one), so its estimate is worked out once: each keeper's check
 /// asked it again, walking every file's key.
@@ -65,6 +70,11 @@ export const TRANSCRIPT_GATHER_MS = 30_000;
 /// Between whole sweeps of the transcripts (every file of every session looked at), a gathered burst looks only at the
 /// sessions it changed (`Told.transcriptSessions`); one whole sweep at least this often finds what changed unsaid.
 export const FULL_TRANSCRIPT_SWEEP_MS = 30 * 60_000;
+/// While a head is large, the next transcript gathering waits this long after the last whole transcript pass ended: what
+/// S3 takes at most once a `S3_LEVEL_MIN_MS` anyway, each pass rewriting the head and the chunks of every changed
+/// transcript in between. Small heads, the first change after this quiet, deletions, a whole sweep wanted (what places
+/// want changed), `settle()` and close go as before.
+export const TRANSCRIPT_BURST_MIN_MS = S3_LEVEL_MIN_MS;
 /// A place that could not be brought level is tried again after this, twice as long each time, up to RETRY_MOST_MS.
 export const RETRY_MS = 5_000;
 export const RETRY_MOST_MS = 10 * 60_000;
@@ -362,7 +372,19 @@ export class Copies {
   readonly kept: FolderPlace;
   #told: Told = nothingTold();
   #gathering: (() => void) | null = null;
+  /// When `#gathering` comes (-1: none), and when the last whole pass ended (-1: none yet this run).
+  #gatherAt = -1;
+  #lastPassAt = -1;
+  /// A gathering waits for the pass under way to end (`#gather`): what is told meanwhile goes with it, a deletion at once.
+  #gatherAfterPass = false;
   #transcriptGathering: (() => void) | null = null;
+  /// When `#transcriptGathering` comes (-1: none), when the last whole pass telling the transcripts ended (-1: none yet
+  /// this run), whether one is under way (over passes with `more`), and whether a transcript gathering waits for the
+  /// pass under way to end (`#gatherTranscripts`).
+  #transcriptGatherAt = -1;
+  #lastTranscriptPassAt = -1;
+  #transcriptPassing = false;
+  #transcriptGatherAfterPass = false;
   #configSeq = 0;
   readonly #manifestMemo = new Map<string, Promise<Record<string, number>>>();
   #retrying: (() => void) | null = null;
@@ -371,9 +393,9 @@ export class Copies {
   /// anyway (what places want changed).
   readonly #transcriptSessions = new Set<string>();
   #wholeTranscripts = false;
-  /// When the last whole sweep of the transcripts ended (-1: none yet this run, so the first is whole), and whether one
+  /// When the last whole sweep of the transcripts ended (null: none yet this run, so the first is whole), and whether one
   /// told is still going on over passes.
-  #fullTranscriptsAt = -1;
+  #fullTranscriptsAt: number | null = null;
   #sweeping = false;
   /// What the last `configChanged` found of `#wantsTranscripts`.
   #transcriptsWanted = false;
@@ -441,6 +463,8 @@ export class Copies {
   #telling: (() => void) | null = null;
   /// Persisted backup & restore history per workspace (at most HISTORY_MAX entries, newest first).
   readonly #history: Map<string, BackupRecord[]>;
+  /// Each failing place's backoff, kept across restarts (`retry-gate.ts`).
+  readonly #retryGate: RetryGate;
   #historySeq = 0;
   #savingHistory: Promise<void> | null = null;
   #saveHistoryAgain = false;
@@ -566,6 +590,7 @@ export class Copies {
       history = parseHistoryFile(JSON.parse(readFileSync(historyFile(d.data), "utf8"))); // sync: read once, before the station serves
     } catch {}
     this.#history = history;
+    this.#retryGate = RetryGate.load(d.data, d.fibers.now());
   }
 
   /// Begun: the export told where it is, a first pass (the small tables read whole), the other stations told it is up.
@@ -638,10 +663,8 @@ export class Copies {
     const budget = 10_000;
     this.#peerUntil = this.#d.fibers.now() + budget;
     this.#again = false;
-    this.#gathering?.();
-    this.#gathering = null;
-    this.#transcriptGathering?.();
-    this.#transcriptGathering = null;
+    this.#stopGathering();
+    this.#stopTranscriptGathering();
     this.#retrying?.();
     this.#retrying = null;
     this.#telling?.();
@@ -657,6 +680,7 @@ export class Copies {
       // (a pass under way is killed; an idle process gets a moment to close by itself)
       await this.#d.runner.close(this.#passing !== null ? 0 : 200).catch(() => {});
       while (this.#savingHistory !== null) await this.#savingHistory.catch(() => {});
+      await this.#retryGate.saved();
       this.#sent.flush(true);
       return;
     }
@@ -720,6 +744,7 @@ export class Copies {
 
     await this.#handing?.catch(() => {});
     while (this.#savingHistory !== null) await this.#savingHistory.catch(() => {});
+    await this.#retryGate.saved();
     // (what was counted by now: a level still under way is not waited for, sent.ts)
     this.#sent.flush(true);
   }
@@ -792,8 +817,7 @@ export class Copies {
     if (tell(this.#told, change)) this.#gather();
     if (change.type === "sessionRemoved") {
       // The head that retires a session must also drop its last transcript references.
-      this.#transcriptGathering?.();
-      this.#transcriptGathering = null;
+      this.#stopTranscriptGathering();
       this.#wantTranscripts = false;
       this.#told.transcripts = true;
     } else if (change.type === "session" || change.type === "conversation") {
@@ -802,32 +826,154 @@ export class Copies {
     }
   }
 
-  /// A pass a moment from now (what else changes meanwhile goes with it).
+  /// A pass a moment from now (what else changes meanwhile goes with it): `GATHER_MS`, or while a large head was just
+  /// exported, what is left of `EXPORT_BURST_MIN_MS` since (`#burstLeft`). A deletion never waits for that, and one
+  /// waiting longer than that now (a deletion told, the clock gone back) comes sooner.
   #gather(): void {
-    if (this.#gathering !== null || this.#retrying !== null || this.#closed) return;
-    this.#gathering = this.#d.fibers.after(GATHER_MS, () => { // timer: a debounce of a burst of the store's changes
+    if (this.#closed) return;
+    if (this.#gatherAfterPass) {
+      if (!this.#deletionTold()) return;
+      this.#gatherAfterPass = false;
+    }
+    const now = this.#d.fibers.now();
+    const wait = Math.max(this.#burstLeft(now), GATHER_MS);
+    if (this.#gathering !== null) {
+      // (one waiting longer than that now, a deletion told or the clock gone back, comes sooner)
+      if (this.#gatherAt <= now + wait) return;
+      this.#stopGathering();
+    }
+    if (this.#retrying !== null) return;
+    this.#gatherAt = now + wait;
+    this.#gathering = this.#d.fibers.after(wait, () => { // timer: a debounce of a burst of the store's changes
       this.#gathering = null;
+      this.#gatherAt = -1;
+      const passing = this.#passing;
+      if (passing !== null && this.#burstsHere()) {
+        // (the pass under way ends a whole one: what is left of the burst's wait is counted from then)
+        this.#gatherAfterPass = true;
+        void passing.then(() => {
+          if (!this.#gatherAfterPass) return;
+          this.#gatherAfterPass = false;
+          this.#gather();
+        });
+        return;
+      }
+      // (a pass ended while this waited: the burst waits what is left from it)
+      if (this.#burstLeft(this.#d.fibers.now()) > 0) {
+        this.#gather();
+        return;
+      }
       void this.#pass();
     });
   }
 
-  /// An independently debounced transcript scan (never blocks the 1s chat export pass).
+  #stopGathering(): void {
+    this.#gathering?.();
+    this.#gathering = null;
+    this.#gatherAt = -1;
+    this.#gatherAfterPass = false;
+  }
+
+  /// Whether a deletion is to be exported.
+  #deletionTold(): boolean {
+    return this.#deleting || this.#told.removedSessions.length > 0 || this.#told.removedThreads.length > 0;
+  }
+
+  /// Whether a burst of changes waits here: nothing deleted, and a head large enough that keepers are sent it at most
+  /// once a `PEER_LEVEL_MIN_MS`.
+  #burstsHere(): boolean {
+    if (this.#deletionTold()) return false;
+    const heads = this.#passed?.heads;
+    if (!heads) return false;
+    for (const head of Object.values(heads)) if (estimatedPeerHeadBytes(head) >= PEER_LEVEL_COALESCE_BYTES) return true;
+    return false;
+  }
+
+  /// What is left of `EXPORT_BURST_MIN_MS` since the last whole pass where a burst waits here, else 0 (none yet, longer
+  /// ago, or the clock went back).
+  #burstLeft(now: number): number {
+    if (this.#lastPassAt < 0 || !this.#burstsHere()) return 0;
+    const since = now - this.#lastPassAt;
+    return since >= 0 && since < EXPORT_BURST_MIN_MS ? EXPORT_BURST_MIN_MS - since : 0;
+  }
+
+  /// An independently debounced transcript scan (never blocks the 1s chat export pass): `TRANSCRIPT_GATHER_MS`, or while
+  /// a large head's transcripts were just passed, what is left of `TRANSCRIPT_BURST_MIN_MS` since
+  /// (`#transcriptBurstLeft`). One waiting longer than that now (a whole sweep wanted, a deletion told, the clock gone
+  /// back) comes sooner.
   #gatherTranscripts(): void {
     this.#wantTranscripts = true;
-    if (this.#transcriptGathering !== null || this.#retrying !== null || this.#closed) return;
-    this.#transcriptGathering = this.#d.fibers.after(TRANSCRIPT_GATHER_MS, () => { // timer: a debounce of a burst of transcript writes
+    if (this.#closed) return;
+    if (this.#transcriptGatherAfterPass) {
+      if (!this.#wholeTranscripts && this.#burstsHere()) return;
+      this.#transcriptGatherAfterPass = false;
+    }
+    const now = this.#d.fibers.now();
+    this.#scheduleTranscriptGather(now, Math.max(this.#transcriptBurstLeft(now), TRANSCRIPT_GATHER_MS));
+  }
+
+  /// The transcript gathering `wait` from `now`; one waiting longer than that now comes sooner.
+  #scheduleTranscriptGather(now: number, wait: number): void {
+    if (this.#transcriptGathering !== null) {
+      if (this.#transcriptGatherAt <= now + wait) return;
+      this.#stopTranscriptGathering();
+    }
+    if (this.#retrying !== null || this.#closed) return;
+    this.#transcriptGatherAt = now + wait;
+    this.#transcriptGathering = this.#d.fibers.after(wait, () => { // timer: a debounce of a burst of transcript writes
       this.#transcriptGathering = null;
+      this.#transcriptGatherAt = -1;
+      const passing = this.#passing;
+      if (passing !== null && !this.#sweeping && !this.#wholeTranscripts && this.#transcriptPassing && this.#burstsHere()) {
+        // (the pass under way ends a whole transcript pass: what is left of the burst's wait is counted from then)
+        this.#transcriptGatherAfterPass = true;
+        void passing.then(() => {
+          if (!this.#transcriptGatherAfterPass) return;
+          this.#transcriptGatherAfterPass = false;
+          this.#gatherTranscripts();
+        });
+        return;
+      }
+      // (a transcript pass ended while this waited: the burst waits what is left from it, no more)
+      const at = this.#d.fibers.now();
+      const left = this.#transcriptBurstLeft(at);
+      if (left > 0) {
+        this.#scheduleTranscriptGather(at, left);
+        return;
+      }
       this.#transcriptsDue();
       void this.#pass();
     });
   }
 
+  #stopTranscriptGathering(): void {
+    this.#transcriptGathering?.();
+    this.#transcriptGathering = null;
+    this.#transcriptGatherAt = -1;
+    this.#transcriptGatherAfterPass = false;
+  }
+
+  /// What is left of `TRANSCRIPT_BURST_MIN_MS` since the last whole transcript pass where a burst waits here, else 0
+  /// (none yet, a small head, a deletion told, a whole sweep wanted or under way, longer ago, or the clock went back).
+  #transcriptBurstLeft(now: number): number {
+    if (this.#lastTranscriptPassAt < 0 || !this.#burstsHere() || this.#wholeTranscripts || this.#sweeping) return 0;
+    const since = now - this.#lastTranscriptPassAt;
+    return since >= 0 && since < TRANSCRIPT_BURST_MIN_MS ? TRANSCRIPT_BURST_MIN_MS - since : 0;
+  }
+
   /// The transcripts told of as gathered: the sessions changed alone, or a whole sweep where none was this run, it is
-  /// `FULL_TRANSCRIPT_SWEEP_MS` since the last, what places want changed, or no session says what to look at.
+  /// `FULL_TRANSCRIPT_SWEEP_MS` since the last, what places want changed, or no session says what to look at. While a
+  /// whole sweep goes on over passes only the sessions changed are told (the export looks at them once it ends): a whole
+  /// one told then would start the next sweep after it, whose own length tells another, for ever.
   #transcriptsDue(): void {
     this.#wantTranscripts = false;
     const now = this.#d.fibers.now();
-    if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt < 0 || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
+    if (this.#sweeping && !this.#wholeTranscripts) {
+      if (this.#transcriptSessions.size > 0) (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
+    } else if (this.#passed === null && this.#transcriptSessions.size > 0 && !this.#wholeTranscripts) {
+      // (before the run's first pass: whether it sweeps whole is the export's, by when its last whole sweep ended)
+      (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
+    } else if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt === null || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
       this.#told.transcripts = true;
     } else {
       (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
@@ -846,17 +992,24 @@ export class Copies {
       this.#again = true;
       return false;
     }
+    // (this pass takes what a gathering waits for)
+    this.#stopGathering();
     const told = this.#told;
     this.#told = nothingTold();
     told.noTranscripts = !this.#wantsTranscripts();
     if (told.transcripts === true) {
       // (a whole sweep looks at every session: those gathered meanwhile too)
       delete told.transcriptSessions;
-      this.#transcriptGathering?.();
-      this.#transcriptGathering = null;
+      this.#stopTranscriptGathering();
       this.#wantTranscripts = false;
       this.#transcriptSessions.clear();
       this.#wholeTranscripts = false;
+    }
+    // (a pass telling the transcripts, or the run's first sweeping them whole unasked: its end, over passes with
+    // `more`, is what the next transcript burst waits from; a pass failing leaves it as it was before it)
+    const wasTranscriptPassing = this.#transcriptPassing;
+    if (told.transcripts === true || (told.transcriptSessions?.length ?? 0) > 0 || (this.#fullTranscriptsAt === null && told.noTranscripts !== true)) {
+      this.#transcriptPassing = true;
     }
     this.#again = false;
     const reason = told.transcripts === true
@@ -902,12 +1055,25 @@ export class Copies {
         }
         if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
         this.#passed = passed;
-        if (told.transcripts === true) this.#sweeping = true;
+        // (a whole sweep the export ended before, in a run before this one, as old as it says: the run's first pass swept
+        // none, nor passed the transcripts, unless told to; one it swept itself is this run's sweep, as ever)
+        const age = passed.fullTranscriptsAgeMs;
+        if (this.#fullTranscriptsAt === null && told.transcripts !== true && passed.sweptTranscripts !== true && typeof age === "number" && Number.isFinite(age) && age >= 0) {
+          this.#fullTranscriptsAt = this.#d.fibers.now() - age;
+          if ((told.transcriptSessions?.length ?? 0) === 0) this.#transcriptPassing = wasTranscriptPassing;
+        }
+        // (the run's first pass sweeps whole unasked where the transcripts are wanted: a sweep too)
+        if (told.transcripts === true || (this.#fullTranscriptsAt === null && told.noTranscripts !== true)) this.#sweeping = true;
         if (!passed.more && this.#sweeping) {
           this.#sweeping = false;
           this.#fullTranscriptsAt = this.#d.fibers.now();
         }
+        if (!passed.more && this.#transcriptPassing) {
+          this.#transcriptPassing = false;
+          this.#lastTranscriptPassAt = this.#d.fibers.now();
+        }
         if (!passed.more) {
+          this.#lastPassAt = this.#d.fibers.now();
           for (const [ws, before] of this.#removalBases) {
             const h = passed.heads[ws];
             if (h && (!before || (h.gen === before.gen && h.to > before.to))) this.#peerDeletes.set(ws, { gen: h.gen, to: h.to });
@@ -939,6 +1105,7 @@ export class Copies {
         }
         if (passed.more) this.#again = true;
       } catch (e) {
+        this.#transcriptPassing = wasTranscriptPassing;
         if (this.#closed) {
           if (draining && !this.#s3Stop.signal.aborted) log.warn("copies", "the final export failed", { error: String(e) });
           if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.cancelled", true]], false, { alwaysKeep: true });
@@ -955,10 +1122,8 @@ export class Copies {
         // (what was told goes with the next one, a while from now: its thread started again where it ended)
         this.#merge(told);
         this.#again = false;
-        this.#gathering?.();
-        this.#gathering = null;
-        this.#transcriptGathering?.();
-        this.#transcriptGathering = null;
+        this.#stopGathering();
+        this.#stopTranscriptGathering();
         if (this.#exportError === null) this.#changed(0);
         this.#exportError = (e as Error).message;
         const wait = Math.min(RETRY_MS * 2 ** this.#exportTries, RETRY_MOST_MS);
@@ -993,10 +1158,8 @@ export class Copies {
 
   /// The export done now, and the places levelled: what a test waits for (it does not wait on a timer).
   async settle(): Promise<void> {
-    this.#gathering?.();
-    this.#gathering = null;
-    this.#transcriptGathering?.();
-    this.#transcriptGathering = null;
+    this.#stopGathering();
+    this.#stopTranscriptGathering();
     if (this.#wantTranscripts) this.#transcriptsDue();
     do {
       await this.#pass();
@@ -1005,7 +1168,8 @@ export class Copies {
     for (;;) {
       // Flush any coalescing peer-level timers (non-error pacing waits) so settle() leaves keepers level.
       for (const [k, v] of [...this.#keeping.entries()]) {
-        if (v.busy || v.again === null || v.error !== null) continue;
+        // (a retry after a failure, this run's or kept from before it, waits its time)
+        if (v.busy || v.again === null || v.error !== null || v.tries > 0) continue;
         const [ws, dest] = k.split("\n");
         if (ws === undefined || dest === undefined) continue;
         if (dest.startsWith("s3:")) {
@@ -1022,6 +1186,7 @@ export class Copies {
       if (!busy && this.#handing === null && this.#savingHistory === null) break;
       await Promise.all([...this.#levelling.values(), this.#handing, this.#savingHistory]);
     }
+    await this.#retryGate.saved();
   }
 
   // ── the workspaces and their stations ──
@@ -1116,9 +1281,27 @@ export class Copies {
             v.head = null;
             v.again?.();
             v.again = null;
+            // (a target set anew, or gone: its backoff with it)
+            v.tries = 0;
+            this.#retryGate.clear(k, this.#d.fibers.now());
           }
         }
       }
+    }
+    // (a target waiting out a backoff kept from before this station started, never levelled since so it has no place
+    // above: set anew or gone, its wait goes with its backoff, and it is tried at once)
+    const at = this.#d.fibers.now();
+    for (const [k, v] of this.#keeping) {
+      const dest = k.split("\n")[1];
+      if (dest === undefined || !dest.startsWith("s3:")) continue;
+      const next = s3ById.get(dest.slice(3));
+      if (next !== undefined && (v.tries === 0 || this.#retryGate.get(k, s3RetryFingerprint(next), at) !== undefined)) continue;
+      v.again?.();
+      v.again = null;
+      v.known = null;
+      v.head = null;
+      v.tries = 0;
+      this.#retryGate.clear(k, at);
     }
     const ins = this.#d.places().workspaces.map((w) => w.workspace);
     const s3Keys = new Set(cfg.s3.map((t) => `s3:${t.id}`));
@@ -1129,6 +1312,7 @@ export class Copies {
         if (w === ws && !peerTargets.includes(dest!) && !s3Keys.has(dest!)) {
           this.#keeping.get(k)?.again?.();
           this.#keeping.delete(k);
+          if (dest!.startsWith("s3:")) this.#retryGate.clear(k, at);
         }
       }
       this.#levelAll(ws);
@@ -1191,6 +1375,7 @@ export class Copies {
       onZstd: (v) => { this.#peerZstd.set(peer, v); },
       patch: this.#peerPatch.get(peer) === true,
       onPatch: (v) => { this.#peerPatch.set(peer, v); },
+      retryStopping: { sleep: (ms) => this.#d.fibers.sleep(ms), stopped: () => this.#closed },
     });
   }
 
@@ -1265,6 +1450,8 @@ export class Copies {
     // (it is up: what it holds asked of it again, and brought level where it is one of those that keep this one's)
     const k = this.#keeping.get(`${ws}\n${peer}`);
     if (k !== undefined) k.known = null;
+    // (heard from: tried at once, whatever backoff a failure before kept)
+    this.#retryGate.clear(`${ws}\nstation:${peer}`, this.#d.fibers.now());
     if (acceptCopies && (this.#targets(ws).includes(peer) || (this.#backup().mode === "auto" && this.#keepersOf(ws).includes(peer)))) {
       this.#level(ws, peer, { now: true, fresh: true });
     } else if (!acceptCopies && this.#backup().mode === "auto") {
@@ -1505,8 +1692,26 @@ export class Copies {
     if (this.#closed) return;
     const now = o.now === true;
     const key = `${ws}\n${peer}`;
+    const gateKey = `${ws}\nstation:${peer}`;
     let k = this.#keeping.get(key);
-    if (k === undefined) this.#keeping.set(key, (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }));
+    if (k === undefined) {
+      this.#keeping.set(key, (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }));
+      // (a place failing before this station started again: its backoff goes on where it was)
+      const at = this.#d.fibers.now();
+      const saved = this.#retryGate.get(gateKey, "", at);
+      if (saved !== undefined) {
+        k.tries = saved.tries;
+        if (saved.nextAtMs > at && !now && !this.#closed) {
+          const restored = k;
+          restored.again = this.#d.fibers.after(saved.nextAtMs - at, () => { // timer: a retry after a failure
+            restored.again = null;
+            if (!this.#targets(ws).includes(peer)) return;
+            this.#level(ws, peer, { now: true, fresh: true });
+          });
+          return;
+        }
+      }
+    }
     if (k.busy) {
       k.asked = true;
       return;
@@ -1621,6 +1826,7 @@ export class Copies {
         keeping.answers = false;
         keeping.whole = true;
         keeping.tries = 0;
+        this.#retryGate.noteSuccess(gateKey, keeping.at);
         keeping.partial = false;
         keeping.lacking = 0;
         this.#pruneNonTargets(ws);
@@ -1654,7 +1860,10 @@ export class Copies {
           } else {
             const msg = ((e as Error).message ?? "").toLowerCase();
             const errType = msg.includes("enoent") || msg.includes("no such") ? "enoent" : reason === "offline" || answers || msg.includes("network") || msg.includes("timeout") || msg.includes("unreached") || msg.includes("reset") ? "network" : reason === "old" ? "old" : "other";
-            traces.endInternal(span, "replica.level", [["stillfail.target_kind", "station"], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
+            const attrs: [string, string | number | boolean][] = [["stillfail.target_kind", "station"], ["stillfail.reason", reason], ["stillfail.answers", answers]];
+            if (refusedCopies) attrs.push(["stillfail.refused_copies", true]);
+            attrs.push(["error.type", errType]);
+            traces.endInternal(span, "replica.level", attrs, true, { alwaysKeep: false, slowMs: 500 });
           }
         }
         // (one from before copies, which knows no `replica.*`: nothing to say or retry until it says it is up, as
@@ -1683,8 +1892,18 @@ export class Copies {
           });
         }
         if (reason !== "old" && this.#targets(ws).includes(peer)) {
-          const wait = Math.min(RETRY_MS * 2 ** keeping.tries, RETRY_MOST_MS);
-          keeping.tries++;
+          let wait: number;
+          if (notLan || this.#closed) {
+            // (one off the local network is let back in by `#foundNotLan`'s own backoff; one failing as this station
+            // stops failed for that)
+            wait = Math.min(RETRY_MS * 2 ** keeping.tries, RETRY_MOST_MS);
+            keeping.tries++;
+          } else {
+            const at = this.#d.fibers.now();
+            const next = this.#retryGate.noteFailure(gateKey, "", at);
+            keeping.tries = next.tries;
+            wait = Math.max(1, next.nextAtMs - at);
+          }
           if (!this.#closed) keeping.again = this.#d.fibers.after(wait, () => { // timer: a retry after a failure
             keeping.again = null;
             if (!this.#targets(ws).includes(peer)) return;
@@ -1735,7 +1954,7 @@ export class Copies {
   #levelS3(ws: string, target: NormalizedS3Target, o: { now?: boolean; fresh?: boolean }): void {
     // A multi-pass export carries the deletion in its first pass. Only its final pass can publish.
     const retiring = !!this.#d.retireOldGensNeeded?.(ws, target.id);
-    const now = o.now === true || retiring;
+    const explicit = o.now === true;
     const key = `${ws}\ns3:${target.id}`;
     let k = this.#keeping.get(key);
     if (k === undefined) {
@@ -1743,13 +1962,32 @@ export class Copies {
         key,
         (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }),
       );
+      // (a target failing before this station started again, set as it is now: its backoff goes on where it was,
+      // a retirement waiting or not)
+      const at = this.#d.fibers.now();
+      const saved = this.#retryGate.get(key, s3RetryFingerprint(target), at);
+      if (saved !== undefined) {
+        k.tries = saved.tries;
+        if (saved.nextAtMs > at && !explicit && !this.#closed) {
+          const restored = k;
+          restored.again = this.#d.fibers.after(saved.nextAtMs - at, () => { // timer: a retry after a failure
+            restored.again = null;
+            const latest = this.#backup().s3.find((t) => t.id === target.id);
+            if (latest !== undefined) this.#levelS3(ws, latest, { now: true, fresh: true });
+          });
+          return;
+        }
+      }
     }
+    // A pending retirement skips the coalescing wait of a healthy target, never a failed one's backoff: a target failing
+    // with old generations to retire was tried again as each ordinary export came, the moment the last try failed.
     if (k.busy) {
       k.asked = true;
-      if (now) k.urgent = true;
+      if (explicit) k.urgent = true;
       return;
     }
-    if (k.again !== null && !now) return;
+    const bypassWait = explicit || (retiring && k.error === null && k.tries === 0);
+    if (k.again !== null && !bypassWait) return;
     k.again?.();
     k.again = null;
     // A budget-limited export cannot release objects from the previous complete head.
@@ -1761,7 +1999,7 @@ export class Copies {
     if (o.fresh === true) k.known = null;
     const said = headSaid(head);
     if (k.known !== null && k.head === said && k.error === null && !k.missing && !retiring) return;
-    if (!now && k.at !== null && k.known !== null && k.error === null) {
+    if (!bypassWait && k.at !== null && k.known !== null && k.error === null) {
       const elapsed = this.#d.fibers.now() - k.at;
       if (elapsed >= 0 && elapsed < S3_LEVEL_MIN_MS) {
         const pending = k;
@@ -1803,7 +2041,8 @@ export class Copies {
               keeping.partial = true;
               this.#changed(0);
             }, known, stamp && !store.cloudDeletePending([target.id]) ? stamp.watermark : null, former &&
-              (() => retireFormerLive(place.client, store, this.#d.data, ws, h.origin, this.#was, () => this.#backup(), former)));
+              (() => retireFormerLive(place.client, store, this.#d.data, ws, h.origin, this.#was, () => this.#backup(), former, this.#s3Stop.signal)),
+            this.#s3Stop.signal);
         };
         let { head: syncedHead, done } = await levelNewest(
           head,
@@ -1860,6 +2099,7 @@ export class Copies {
         keeping.at = this.#d.fibers.now();
         keeping.error = null;
         keeping.tries = 0;
+        this.#retryGate.noteSuccess(key, keeping.at);
         this.#record(ws, {
           at: keeping.at,
           kind: "sync",
@@ -1882,7 +2122,7 @@ export class Copies {
           this.#manifestMemo.clear();
           if (e.rebuild) await this.#d.runner.newGenerations(genMade(head.gen));
           this.#told.transcripts = true;
-          if (span && traces) traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"]], true, { alwaysKeep: true });
+          if (span && traces) traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"], ["stillfail.reason", "stale_export"]], true, { alwaysKeep: true });
           await this.settleExport();
           return;
         }
@@ -1890,7 +2130,7 @@ export class Copies {
         if (span && traces) {
           const msg = ((e as Error).message ?? "").toLowerCase();
           const errType = msg.includes("enoent") || msg.includes("no such") ? "enoent" : reason === "offline" || msg.includes("network") || msg.includes("timeout") || msg.includes("unreached") || msg.includes("reset") ? "network" : "other";
-          traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
+          traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"], ["stillfail.reason", reason], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
         }
         if (keeping.error === null) log.warn("copies", "an S3 place not brought level", { ws, s3: target.id, error: (e as Error).message });
         keeping.error = (e as Error).message;
@@ -1912,10 +2152,12 @@ export class Copies {
             error: keeping.error,
           });
         }
-        const wait = Math.min(RETRY_MS * 2 ** keeping.tries, RETRY_MOST_MS);
-        keeping.tries++;
         if (!this.#closed) {
-          keeping.again = this.#d.fibers.after(wait, () => { // timer: a retry after a failure
+          // (the backoff kept across restarts: a station handed over again and again goes on waiting where it was)
+          const at = this.#d.fibers.now();
+          const next = this.#retryGate.noteFailure(key, s3RetryFingerprint(target), at);
+          keeping.tries = next.tries;
+          keeping.again = this.#d.fibers.after(Math.max(1, next.nextAtMs - at), () => { // timer: a retry after a failure
             keeping.again = null;
             const latest = this.#backup().s3.find((t) => t.id === target.id);
             if (latest !== undefined) this.#levelS3(ws, latest, { now: true, fresh: true });

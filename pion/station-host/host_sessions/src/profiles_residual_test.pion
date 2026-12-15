@@ -233,7 +233,8 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
   debug_assert(seen.0 == 3L && seen.1 == 3L, "the snapshot's: " + seen.0.to_string() + ", " + seen.1.to_string())
   debug_assert(calls_now() == 6L, "and the next read sees it")
   // Deterministic verification of `uc_step_session_observed` warm lockless retry & single in-lock fallback:
-  // 1) First mismatch (unrelated table write bumps PRAGMA main.data_version) releases zero-write tx and retries
+  // 1) First mismatch (a call of the session's own written between the snapshot and the write; an unrelated table's
+  //    write alone is written as made, usage_cache_incremental_test.pion) releases zero-write tx and retries
   //    locklessly — verified by a second zero-timeout connection acquiring BEGIN IMMEDIATE during attempt 1.
   match other.exec("CREATE TABLE IF NOT EXISTS unrelated_noise (k INTEGER PRIMARY KEY, v TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
   let other_nowait = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -247,6 +248,10 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
       match other.run("INSERT OR REPLACE INTO unrelated_noise (k, v) VALUES (1, 'tick-0')", []) {
         Ok(_) => ()
         Err(e) => panic("noise tick-0: " + e.message)
+      }
+      match other.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c_retry_1', 1190000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+        Ok(_) => ()
+        Err(e) => panic("usage c_retry_1: " + e.message)
       }
     } else if attempt == 1 {
       // Acquire BEGIN IMMEDIATE with wait_ms=0 and roll back without committing so data_version does not change.
@@ -297,9 +302,9 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
     Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "s9 cleaned after fallback")
     _ => panic("dirty after double mismatch")
   }
-  // c1..c3 (each calls=2 after UPDATE) + c_retry_0 + c_fb_0 + c_fb_1 + c_fb_2 = 6 + 4 = 10 calls in usage_cache_15m.
+  // c1..c3 (each calls=2 after UPDATE) + c_retry_0 + c_retry_1 + c_fb_0 + c_fb_1 + c_fb_2 = 6 + 5 = 11 calls in usage_cache_15m.
   match db.first("SELECT SUM(calls) AS n FROM usage_cache_15m WHERE session = 's9'", []) {
-    Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 10L, "fallback must include latest concurrent inserts, got " + sql_int64_col(r, "n").to_string())
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 11L, "fallback must include latest concurrent inserts, got " + sql_int64_col(r, "n").to_string())
     _ => panic("calls after double mismatch")
   }
   other_nowait.close()

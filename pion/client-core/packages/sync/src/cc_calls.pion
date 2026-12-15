@@ -101,6 +101,7 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+  let original = params
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
   // kept till it is answered: cc_moving_gate.pion)
@@ -111,6 +112,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   self.move_start_noted(id, call_name, params)
   // (under way on `doing` from here until it is answered, as its policy says: cc_call_doing.pion)
   self.begin_call_doing(id, call_name, params)
+  // Gate the current station above. Session writes need the origin to read the destination
+  // station and thread together, even before the destination lists this chat.
+  let params = match call_name {
+    "chat.send" | "chat.retry" | "chat.discard" if proto_str(original, "session").is_some() && proto_int(original, "thread").is_none() => original
+    _ => params
+  }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)
@@ -154,6 +161,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.vouch" => return self.call_rig(id, call_name, params)
     "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" | "plugin.module" => return self.call_plugin(id, call_name, params)
     "plugin.stt.start" | "plugin.stt.audio" | "plugin.stt.end" => return self.call_plugin_stt(id, call_name, params)
+    "plugin.stt.device.start" | "plugin.stt.device.audio" | "plugin.stt.device.end" | "plugin.stt.device.secretStatus" | "plugin.stt.device.setSecret" | "plugin.stt.device.clearSecret" => return self.call_plugin_stt_device(id, call_name, params)
     "password.state" => return self.call_passwords(id, call_name, params)
     "password.setEnabled" => return self.call_passwords(id, call_name, params)
     "password.connect" => return self.call_passwords(id, call_name, params)
@@ -245,7 +253,11 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "progress.set" => return self.call_progress_set(id, params)
     "inbox.dismiss" => return self.call_inbox_dismiss(id, params)
     "inbox.snooze" => return self.call_inbox_snooze(id, params)
+    "inbox.keep" => return self.call_inbox_keep(id, params)
+    "inbox.clearRead" => return self.call_inbox_clear_read(id, params)
     "board.drafts" => return self.call_board_drafts(id, params)
+    "wsRecords.batch" => return self.call_ws_records_batch(id, params)
+    "remote.organizePlan" => return self.call_remote_organize(id, params)
     "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
     "notice.claim" => return self.call_notice_claim(id, params)
     "notice.pushed" => return self.call_notice_pushed(id, params)
@@ -452,6 +464,12 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                     None => ""
                   }
                 }
+              }
+            }
+            if call_name == "decision.close" || call_name == "decision.dismiss" {
+              match proto_int(params, "thread") {
+                Some(th) => self.inbox_auto_keep_chat(st_target, th, seq=match proto_int(params, "seq") { Some(s) => Some(s.to_int64()); None => None })
+                None => ()
               }
             }
             return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id))

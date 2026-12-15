@@ -81,6 +81,17 @@ fn chat_title_of(m : sfbase::Message) -> (String) -> Option[String] {
 }
 
 ///|
+/// The agents of the chat `href` names, one of each maker (maker, runtime), as `m` says them.
+fn linked_agents_of(m : sfbase::Message) -> (String) -> Array[(String, String)] {
+  fn(href) {
+    match m.linked(href) {
+      Some(l) => l.agents
+      Option::None => []
+    }
+  }
+}
+
+///|
 /// Whether a file is drawn as a visualization where its message places it: an HTML one (PlacedFile, kindOf).
 fn is_viz(name : String) -> Bool {
   sfbase::is_viz(name)

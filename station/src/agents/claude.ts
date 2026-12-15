@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { link, mkdir, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { applyClaudePrivacyEnv } from "./claude-privacy-env.ts";
 import { REPO_RULES_COMMAND, hookCommand, hookNode } from "./repo-rules.ts";
 import { SLACK_SPOKEN, SPEAKS, SPEAKS_WRITING } from "../tools/mcp.ts";
 import { RenewRefused } from "../accounts/console.ts";
@@ -28,7 +29,7 @@ import { chars } from "./live.ts";
 import { CLAUDE_TOKEN_MARGIN_MS, machineClaudeToken, type Env, type MachineToken } from "./machine-logins.ts";
 import { fileCredentialsSoon, takeBack, takeBackMissing } from "./no-keychain.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession } from "./own-process.ts";
-import { accessKind, expandRoute, isMachine, keyFile, profileEnv, profileFast, profileModel, takesFast } from "./profiles.ts";
+import { accessKind, expandRoute, isMachine, keyFile, keyHelperCommand, profileEnv, profileFast, profileModel, takesFast } from "./profiles.ts";
 import { runnerBinarySoon, type RunnerInfo } from "./runner.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import type { AgentsHost } from "./mb-agents.ts";
@@ -47,6 +48,7 @@ const TUI_NODE = hookNode(TUI_BRIDGE);
 const tuiRunner = (info: RunnerInfo) => /(?:^|[\\/])claude-tui\.mjs$/.test(info.args[0] ?? "");
 
 const MCP_TOKEN_VAR = "STILLFAIL_MCP_TOKEN";
+
 /// Inherited variables that would let a session authenticate as something other than its profile.
 const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"];
 
@@ -416,7 +418,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     if (options.textOnly) args.push("--strict-mcp-config", "--tools", "", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome");
     if (ours) args.push("--disallowedTools", DISALLOWED.join(","));
     // A key the station renews in a file (a Kimi sign-in's token, minutes long): Claude Code's key helper reads it,
-    // again every minute and after a 401 (Claude Code runs it in a POSIX shell, Git Bash on Windows).
+    // again every minute and after a 401 (in a POSIX shell, or under the cmd.exe Windows gives it: keyHelperCommand).
     const file = keyFile(options.profile);
     const fast = fastFor(options);
     const artifacts = artifactsFor(options);
@@ -424,7 +426,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
       ...(ours ? SETTINGS : {}),
       // With the station's tools, its subagents kept from speaking, whatever a settings file of the machine says of hooks.
       ...(options.textOnly ? {} : { disableAllHooks: false, hooks: hooksOf(ours ? SETTINGS.hooks : {}, SILENT_SUBAGENTS) }),
-      ...(file === undefined ? {} : { apiKeyHelper: `cat '${file.replaceAll("'", `'\\''`)}'` }),
+      ...(file === undefined ? {} : { apiKeyHelper: keyHelperCommand(file) }),
       // The most context it runs with: it compacts on its own at it (its window for the model, clamped to the model's).
       ...(options.context === undefined ? {} : { autoCompactWindow: options.context }),
       // Said either way: one turned on by hand in its home (/fast) would otherwise stay on.
@@ -493,6 +495,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     // Claude Code nudges a model that has gone a few turns without writing to the user to say what it is doing. Here
     // ordinary output reaches nobody, so the nudge turned into status posts in the chat; the instructions say when to post.
     env.CLAUDE_CODE_SILENT_TURN_REMINDER ??= "0";
+    applyClaudePrivacyEnv(env);
 
     // Renewed while it runs, it is never started again for its token; one read from a file again after a 401 is not
     // stopped at the first.

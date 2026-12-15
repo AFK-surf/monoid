@@ -110,15 +110,29 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       _ => Some(r)
     }
   }
+  let flush_piece = fn(card : view::View, corner : Double) {
+    card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui").lends(flush_list_lent, true).lends(rows_ruled_lent, true) |> ignore
+    held(card, fn() { 0.0 }, fn() { 0.0 })
+    // (the hairline over every row but the card's first, across all of it)
+    card.box(fn(rule) {
+      rule
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/controls/card_piece_node.pion@ui")
+      .height(.Is(Some(rule_w)), loc="src/controls/card_piece_node.pion@ui")
+      .ground(.By(fn() { if top() { 0L } else { rule_color() } }), loc="src/controls/card_piece_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/card_piece_node.pion@ui")
+    |> ignore
+    piece_rim_node(card, top, foot, corner)
+  }
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     parent.box(made_for=loc, fn(k) {
       style_node(k, fn() {
         panel_card_ground().then(ui::style(px=room(corner_inset))).then(panel_card_out_node(k))
       }, loc="src/controls/card_piece_node.pion@ui")
-      k.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui").min_height(.By(fn() { least(dialog_card_corner) }), loc="src/controls/card_piece_node.pion@ui").corners(.By(fn() { corners(dialog_card_corner) }), loc="src/controls/card_piece_node.pion@ui").lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
+      k.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui").min_height(.By(fn() { least(look_corner(dialog_card_corner)) }), loc="src/controls/card_piece_node.pion@ui").corners(.By(fn() { corners(look_corner(dialog_card_corner)) }), loc="src/controls/card_piece_node.pion@ui").lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
       |> ignore
       // (what lies on it concentric with the card's corner, its rows the ladder's inset in)
-      corner_card_node(k, fn() { dialog_card_corner }, inset=fn() { corner_inset })
+      corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
       held(k, fn() { if top() { corner_inset } else { 0.0 } }, fn() { if foot() { corner_inset } else { 0.0 } })
     }, loc="src/controls/card_piece_node.pion@ui")
     |> ignore
@@ -126,29 +140,34 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
   }
   if at.look is Look::Wide && wide_list {
     let (pad, corner) = list_card_in(parent)
+    let corner = page_list_corner(parent, corner)
     parent.box(made_for=loc, fn(room) {
       room.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui") |> ignore
       room.box(fn(card) {
         let comma_made = comma_look_set.untracked()
+        // (in Comma's look its settings card as wide_group's: its rows across all of it, a hairline between them)
+        let flush = flush_list_card(card)
+        let inset = if flush { 0.0 } else { pad }
         card
         .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
         // (each piece its own ground to rule 7: its one row `pad` in from its top and its foot too, so the rows of the
         // card stand twice that apart)
-        .padding(.Is((pad, pad, pad, pad)), loc="src/controls/card_piece_node.pion@ui")
+        .padding(.Is((inset, inset, inset, inset)), loc="src/controls/card_piece_node.pion@ui")
         .min_height(.By(fn() { least(corner) }), loc="src/controls/card_piece_node.pion@ui")
         .corners(.By(fn() { corners(corner) }), loc="src/controls/card_piece_node.pion@ui")
         .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/card_piece_node.pion@ui")
         .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
-        if comma_made {
-          card
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
+        if flush {
+          flush_piece(card, corner)
+        } else {
+          corner_card_node(card, fn() { corner }, inset=fn() { pad })
+          rows(card)
+          if comma_made {
+            piece_rim_node(card, top, foot, corner)
+          }
         }
-        corner_card_node(card, fn() { corner }, inset=fn() { pad })
-        rows(card)
       }, loc="src/controls/card_piece_node.pion@ui")
       |> ignore
       under(room, fn() { if foot() { section_foot } else { 0.0 } })
@@ -161,22 +180,20 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       room.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui") |> ignore
       room.box(fn(card) {
         let comma_made = comma_look_set.untracked()
+        let r = page_card_corner()
         card
         .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
         .padding(.Is((card_pad, 0.0, card_pad, 0.0)), loc="src/controls/card_piece_node.pion@ui")
-        .corners(.By(fn() { corners(ui::tree_theme().corner(.Xl3)) }), loc="src/controls/card_piece_node.pion@ui")
+        .corners(.By(fn() { corners(r) }), loc="src/controls/card_piece_node.pion@ui")
         .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/card_piece_node.pion@ui")
         .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
         .lends(part_at, PartAt::{ ..at, list: false, card: true })
         |> ignore
-        if comma_made {
-          card
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
-        }
-        corner_card_node(card, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
+        corner_card_node(card, fn() { r }, inset=fn() { card_pad })
         held(card, fn() { if top() { card_pad } else { wide_gap } }, fn() { if foot() { card_pad } else { 0.0 } })
+        if comma_made {
+          piece_rim_node(card, top, foot, r)
+        }
       }, loc="src/controls/card_piece_node.pion@ui")
       |> ignore
       under(room, fn() { if foot() { section_foot } else { 0.0 } })
@@ -198,8 +215,8 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         // shadow (SettingsPanel's rows on their rounded-2xl card); drawn by the card, so the rows on it say none
         // themselves (card_sep_node) and a piece gone leaves no line of its own)
         let flush = flush_list_card(card)
-        // (its corner the whole list card's in the look it is drawn in, wide_group_node's)
-        let corner = if flush { look_corner(corner) } else { corner }
+        // (its corner the whole list card's in the look it is drawn in, wide_group_node's, in a pane too)
+        let corner = page_list_corner(card, corner)
         card
         .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
         .padding(.Is(if flush { (0.0, 0.0, 0.0, 0.0) } else { (pad, 0.0, pad, 0.0) }), loc="src/controls/card_piece_node.pion@ui")
@@ -208,37 +225,16 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
         if flush {
-          card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui").lends(flush_list_lent, true) |> ignore
-          held(card, fn() { 0.0 }, fn() { 0.0 })
-          // (the hairline over every row but the card's first, across all of it)
-          card.box(fn(rule) {
-            rule
-            .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/controls/card_piece_node.pion@ui")
-            .height(.Is(Some(rule_w)), loc="src/controls/card_piece_node.pion@ui")
-            .ground(.By(fn() { if top() { 0L } else { rule_color() } }), loc="src/controls/card_piece_node.pion@ui")
-            |> ignore
-          }, loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
-          // (the card's rim: one rounded outline the card's height, each piece showing its own part of it (a top its top
-          // and sides, one between its sides, a foot its sides and foot), so where pieces meet there is none)
-          card.box(fn(rim) {
-            let past = corner + 1.0
-            rim
-            .over_at(.By(fn() { (Some(0.0), Some(if top() { 0.0 } else { -past }), Some(0.0), Some(if foot() { 0.0 } else { -past })) }), loc="src/controls/card_piece_node.pion@ui")
-            .corners(.Is(Some((corner, corner, corner, corner))), loc="src/controls/card_piece_node.pion@ui")
-            .edge(.By(fn() { (1.0, theme().p.line) }), loc="src/controls/card_piece_node.pion@ui")
-            |> ignore
-          }, loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
+          flush_piece(card, corner)
         } else {
           if comma_made {
-            card
-            .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-            .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-            |> ignore
+            card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui") |> ignore
           }
           corner_card_node(card, fn() { corner }, inset=fn() { pad })
           held(card, fn() { if top() { ends } else { 0.0 } }, fn() { if foot() { ends } else { desk_list_gap } })
+          if comma_made {
+            piece_rim_node(card, top, foot, corner)
+          }
         }
       }, loc="src/controls/card_piece_node.pion@ui")
       |> ignore
@@ -254,21 +250,31 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
     parent.box(made_for=loc, fn(k) { rows(k) }, loc="src/controls/card_piece_node.pion@ui") |> ignore
     return
   }
-  let (pad, corner) = if in_pane_node(parent) { (corner_inset, card_corner) } else { (list_pad, list_card_corner) }
+  let (pad, own_corner) = if in_pane_node(parent) { (corner_inset, card_corner) } else { (list_pad, list_card_corner) }
+  // (in Comma's look its card as group_node's narrow one is drawn: the look's step for its corner, its raised ground,
+  // a surface's half-point rim drawn once round the whole card whatever pieces it is cut into, no grey slab)
+  let comma = comma_look_set.untracked()
+  let corner = page_list_corner(parent, own_corner)
   parent.box(made_for=loc, fn(room) {
     room.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui") |> ignore
     room.box(fn(card) {
+      let flush = flush_list_card(card)
       card
       .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
-      .padding(.Is((pad, 0.0, pad, 0.0)), loc="src/controls/card_piece_node.pion@ui")
+      .padding(.Is(if flush { (0.0, 0.0, 0.0, 0.0) } else { (pad, 0.0, pad, 0.0) }), loc="src/controls/card_piece_node.pion@ui")
       .min_height(.By(fn() { least(corner) }), loc="src/controls/card_piece_node.pion@ui")
       .corners(.By(fn() { corners(corner) }), loc="src/controls/card_piece_node.pion@ui")
-      .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/card_piece_node.pion@ui")
+      .ground(.By(fn() { if comma { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/card_piece_node.pion@ui")
       .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
       .lends(on_card_lent, true)
       |> ignore
-      corner_card_node(card, fn() { corner }, inset=fn() { pad })
-      held(card, fn() { if top() { pad } else { 0.0 } }, fn() { if foot() { pad } else { 0.0 } })
+      if flush {
+        flush_piece(card, corner)
+      } else {
+        if comma { piece_rim_node(card, top, foot, corner) }
+        corner_card_node(card, fn() { corner }, inset=fn() { pad })
+        held(card, fn() { if top() { pad } else { 0.0 } }, fn() { if foot() { pad } else { 0.0 } })
+      }
     }, loc="src/controls/card_piece_node.pion@ui")
     |> ignore
     under(room, fn() { if foot() { card_piece_under } else { 0.0 } })
@@ -279,3 +285,19 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
 ///|
 /// The room under a narrow list card (group_node's ListCard: 10).
 // moved to 00_init_order.pion: card_piece_under
+
+///|
+/// The rim of a card cut into pieces (card_piece_node's), in `card` (a piece, clipping what it holds): one rounded
+/// outline the card's height, `corner` round, each piece showing its own part of it (a top its top and sides, one
+/// between its sides, a foot its sides and foot), so where pieces meet there is none; a surface's half-point line.
+fn piece_rim_node(card : view::View, top : () -> Bool, foot : () -> Bool, corner : Double) -> Unit {
+  card.box(fn(rim) {
+    let past = corner + 1.0
+    rim
+    .over_at(.By(fn() { (Some(0.0), Some(if top() { 0.0 } else { -past }), Some(0.0), Some(if foot() { 0.0 } else { -past })) }), loc="src/controls/card_piece_node.pion@ui")
+    .corners(.Is(Some((corner, corner, corner, corner))), loc="src/controls/card_piece_node.pion@ui")
+    .edge(.By(fn() { surface_outline() }), loc="src/controls/card_piece_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/card_piece_node.pion@ui")
+  |> ignore
+}

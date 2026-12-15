@@ -55,11 +55,15 @@ fn ClientCore::wire_station_hooks(
   let db = self.db
   let history = self.history
   sync.set_etag_cache(self.etag_cache)
-  events.on_entry_numbers = fn(before, after, numbers) -> Unit {
+  events.woke.parts = self.stream_parts
+  events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
     if db.is_read_only() { return }
-    history.entry_suffix_committed(db.id, station, before, after, numbers)
-    history.entry_span_committed_pairs(db, station, before, after, numbers)
+    // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
+    if removed.length() == 0 { history.entry_suffix_committed(db.id, station, before, after, numbers) }
+    history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed)
     if reads.entry_runs.length() == 0 || after <= before { return }
+    // A thread deleted whole holds no run, whatever was put of it in the same burst.
+    for th in removed { reads.entry_runs.remove(station + "\u{1}" + th.to_string()) }
     // Only a complete, ordered run can carry this prefix across the commit. The
     // following on_entries_committed also handles deletes and unnumbered writes.
     for pair in numbers {
@@ -209,6 +213,9 @@ fn ClientCore::wire_station_hooks(
         } else {
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
           self.read_shared_list(sync, heard_epoch)
+          // (its overview read as a first round reads it, `sync.ts` `#first`: a stream opened afresh is told no overview
+          // until it changes; one kept is read again by its tag)
+          events.read_overview_again()
         }
       } else {
         events.heard_list_read("chats", heard_epoch, false)
@@ -254,10 +261,7 @@ fn ClientCore::wire_station_hooks(
     self.invalidate_all_chat_peeks_for_station(station)
     // (read afresh: where the device is written down again once its lists are, `snapshot`'s `reading`)
     self.client_reports.begin_station_read(station)
-    let _ = rt.fork_quiet_named("overview-missed:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-      events.read_overview_again()
-      done(effect::Exit::Succeeded(()))
-    })
+    events.read_overview_again()
     let heard_epoch = events.heard_reading()
     self.read_shared_list(sync, heard_epoch)
     // (all its marks, as a reading afresh reads them: at once, `#marksWhole`)
@@ -440,17 +444,24 @@ fn ClientCore::wire_station_hooks(
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
-  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool, span : (Int64, Int64)) -> Unit {
+  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
     self.rows_memo.count_commit(Some(span))
     for row in rows {
       self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
     }
-    self.opened_chats_committed(st, rows, before_gen, after_gen, archived_touched)
+    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span)
   }
-  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)]) -> Unit {
+  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]]) -> Unit {
     self.rows_memo.count_commit(span)
     self.rows_memo.invalidate_station(st)
+    // (only this station's rows written: those held of the others' stand, and of its own those no row told names
+    // where the rest changed only their `unread` and `tone`)
+    match (span, named) {
+      (Some((db_before, db_after)), Some(rows)) => self.opened_meta.advance_over_chat_writes(self.db, st, opened_touched_keys(rows), db_before, db_after)
+      (Some((db_before, db_after)), None) => self.opened_meta.advance_over_chat_writes(self.db, st, Map::new(), db_before, db_after, drop_station_all=true)
+      _ => ()
+    }
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {
     self.rows_memo.invalidate_openers()
@@ -725,6 +736,8 @@ pub fn ClientCore::prepare_chats_changed_scope(
   }
   let mut has_unfound_ids = false
   if ids.length() > 0 && preset_threads.is_none() {
+    // (every id not a thread's read in one statement: its listed row, else its archived one)
+    let lookup_ids : Array[String] = []
     for cid in ids {
       if cid.starts_with("thread:") {
         match base_codec::parse_int64_str(cid.slice(7, cid.length())) {
@@ -732,18 +745,18 @@ pub fn ClientCore::prepare_chats_changed_scope(
           _ => ()
         }
       }
-      let mut row_json : Option[(Option[Int], String)] = None
-      match store::search_chat_target(self.db, st, cid) {
-        Some(hit) => row_json = Some((hit.thread, hit.json))
-        None => match store::get_chat_by_key(self.db, st, 0, cid) {
-          sql::SqlResult::Ok(Some(rec)) => row_json = Some((None, rec.json))
-          _ => match store::get_chat_by_key(self.db, st, 1, cid) {
-            sql::SqlResult::Ok(Some(rec)) => row_json = Some((None, rec.json))
-            _ => ()
-          }
-        }
+      lookup_ids.push(cid)
+    }
+    let rows : Map[String, (Option[Int], String)] = if lookup_ids.length() == 0 {
+      Map::new()
+    } else {
+      match store::get_chat_scope_rows_many(self.db, st, lookup_ids) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(_) => Map::new()
       }
-      match row_json {
+    }
+    for cid in lookup_ids {
+      match rows.get(cid) {
         Some((th_col, raw_json)) => {
           match th_col {
             Some(th) if th > 0 => batch_threads.set(th, true)

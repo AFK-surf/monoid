@@ -175,6 +175,9 @@ const SAID = [
   ["pion/client-core/packages/sync/src/station_events_reconnect.pion", stationReconnect, [
     'let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]',
   ]],
+  // (a workspace's records, read as a station's link opens: cc_ws_records.pion, views/ws-records.ts)
+  ["station/src/mesh/ws-records-routes.ts", read("station/src/mesh/ws-records-routes.ts"), ['if (route === "/ws-records") {', 'const since = queryOf(query, "sinceRev");', 'return [200, records.read(ws, owner, recordKinds(queryOf(query, "kinds")), sinceRev)];']],
+  ["pion/station-host/host_mesh/src/ws_records_plane.pion", read("pion/station-host/host_mesh/src/ws_records_plane.pion"), ['if route == "/ws-records" {', 'records_query(api, "sinceRev")']],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
   // (a workspace's plugins, an agent's asks and an installed plugin's module, as the Pion station's member door and
@@ -277,7 +280,7 @@ before(() => {
   shellLibDir = path.dirname(lib);
   const host = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
-  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
+  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
   const objs = [];
   const cc = (src, flags) => {
     const out = path.join(buildDir, `${path.basename(src)}.o`);
@@ -850,6 +853,7 @@ class Loopback {
       return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "GET" && p === "/ws-records") return this.#json(res, 200, { rev: 0, viewer: "", rows: [] }, headers);
     if (method === "POST" && p === "/copies/compact") {
       if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
       return this.#json(res, 202, { accepted: true }, headers);
@@ -1185,6 +1189,24 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(telemetry.headers.traceparent, undefined);
     assert.equal(cloud.sessions.get(bearerOf(telemetry))?.kind, "access");
     await core.call(63, "client.reports", { on: false });
+    state.step = "push key";
+    // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
+    const key = await core.call(17, "push.key", {});
+    assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
+    const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
+    assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
+    state.step = "presence";
+    // a desktop in front (`presence.ts`): said to the cloud a second after it settles, its 204 taken
+    await core.call(18, "client.device", { app: "desktop", build: BUILD, client: "still.fail mbui", userAgent: "Mac OS X" });
+    await core.call(19, "client.focus", { visible: true, focused: true, workspace: WS });
+    const here = await cloud.heard((e) => e.path === "/v1/presence");
+    assert.deepEqual(JSON.parse(here.raw), { focused: true, app: "desktop", workspace: WS, chat: null });
+    assert.equal(bearerOf(here)?.length > 0, true, "said as the account");
+    // (said with the live session's access token and answered 204: asked after the session ends below, its 401 would
+    // end the account in the core and race the sign-out, which would then send no /v1/auth/logout)
+    assert.equal(cloud.sessions.get(bearerOf(here))?.kind, "access", "said with the live session's access token");
+    assert.deepEqual(cloud.endedAsked, [], "nothing asked of a session that ended");
+    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
     state.step = "a refresh token two rotations back";
     // the cloud keeps the last rotation alone to answer again: the refresh token signed in with, two rotations back,
     // is reuse (`refresh_reused`), and its session ends whole (asked of the live session, the core idle meanwhile)
@@ -1201,20 +1223,6 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     const ended = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${lastRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW" }) });
     assert.equal(ended.status, 401);
     assert.equal((await ended.json()).error, "invalid_session");
-    state.step = "push key";
-    // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
-    const key = await core.call(17, "push.key", {});
-    assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
-    const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
-    assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
-    state.step = "presence";
-    // a desktop in front (`presence.ts`): said to the cloud a second after it settles, its 204 taken
-    await core.call(18, "client.device", { app: "desktop", build: BUILD, client: "still.fail mbui", userAgent: "Mac OS X" });
-    await core.call(19, "client.focus", { visible: true, focused: true, workspace: WS });
-    const here = await cloud.heard((e) => e.path === "/v1/presence");
-    assert.deepEqual(JSON.parse(here.raw), { focused: true, app: "desktop", workspace: WS, chat: null });
-    assert.equal(bearerOf(here)?.length > 0, true, "said as the account");
-    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
     state.step = "sign-out";
     // sign-out: /v1/auth/logout with the refresh token, `{ all: false }` (its session's end taken as `account.ts`
     // `logout` takes it: a session already ended signs out all the same)
@@ -1224,6 +1232,7 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(JSON.parse(logout.raw).all, false, "one session signed out, not all");
     assert.equal(bearerOf(logout), lastRefresh, "signed out with the last refresh token");
     assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
+    assert.deepEqual(cloud.endedAsked, [], "nothing asked with the access token of the session ended");
   } finally {
     state.ended = true;
     await core.stop();
@@ -1490,6 +1499,7 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
     await station.heard((e) => e.path === "/moved");
     await station.heard((e) => e.path === "/station-marks");
+    await station.heard((e) => e.path === "/ws-records");
     const file = String.raw`C:\work\报告.md`;
     station.fileFixture = { path: file };
     const params = { station: STATION_ID, key: "s-1", path: file };
@@ -1980,7 +1990,7 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     const list = e => e.path === "/threads" || e.path === "/changed/threads";
     const initial = await station.heard(list);
     assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
-    assert.equal(initial.url.search, "?archived=0", "the live chats' threads first");
+    assert.equal(initial.url.search, "?archived=0&page=", "the live chats' threads first, a page at a time");
     await station.heard(e => e.path === "/batch");
     state.step = "read changed threads after a gap";
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];

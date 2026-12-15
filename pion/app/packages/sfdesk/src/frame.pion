@@ -70,7 +70,7 @@ pub struct WideFrame {
   pub mut rail_drag : signals::Signal[Option[(String, Double, Double)]]
   pub mut editing : signals::Signal[Bool]
   pub mut attention_open : signals::Signal[Bool]
-  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its tab (all | action | done) and
+  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its filter (all | unread | action | history) and
   /// the workspace it lists ("" every one heard of, else that one alone, heard of or not).
   pub mut attention_tab : signals::Signal[String]
   pub mut attention_ws : signals::Signal[String]
@@ -415,13 +415,25 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
 /// The block's line as a node in `n` (as large as what holds the block, over it), where `at` says the block is: drawn
 /// after all the block holds, its rail and its sidebar (side_node), as an old view's
 /// box's border is drawn over what it holds; the block's own box draws none (dock).
+/// In `glass_solid` / Comma look while the folded drawer peeks (`at().glass > 0.001`), this overlay also draws the
+/// drawer's solid hairline border so `side_node`'s opaque top/foot bands never paint over it.
 fn dock_edge_node(n : view::View, at : () -> SideAt) -> Unit {
   n.box(fn(e) {
     e
     .width(.By(fn() { Some(at().block.2) }), loc="src/sfdesk/frame.pion@stillfail")
     .height(.By(fn() { Some(at().block.3) }), loc="src/sfdesk/frame.pion@stillfail")
     .offset(.By(fn() { (at().block.0, at().block.1) }), loc="src/sfdesk/frame.pion@stillfail")
-    .edge(.By(fn() { at().edge }), loc="src/sfdesk/frame.pion@stillfail")
+    .edge(.By(fn() {
+      let a = at()
+      let (w, c) = a.edge
+      if (w > 0.0 && (c & 0xFFL) != 0L) || a.glass <= 0.001 || !e.glass_solid() {
+        (w, c)
+      } else {
+        let k = a.glass
+        let ec = sf::panel_edge()
+        (sf::surface_edge_w(), if k >= 0.999 { ec } else { sf::alpha(ec, k) })
+      }
+    }), loc="src/sfdesk/frame.pion@stillfail")
     |> ignore
     dock_round_node(e, at)
   }, loc="src/sfdesk/frame.pion@stillfail")
@@ -466,7 +478,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
             }
           }), loc="src/sfdesk/frame.pion@stillfail")
           |> ignore
-          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, clips=false) |> ignore
+          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, base_ground=fn() { at().ground }, clips=false, with_edge=false) |> ignore
         }
       }
       dock_round_node(g, at)
@@ -611,6 +623,13 @@ fn pane_finger() -> Bool {
 fn side_brand_h(bar : Bool, top : Double) -> Double {
   if bar {
     0.0
+  } else if comma_tape_row_on_bar() {
+    // (in Comma's look on the tape: comma_tape_brand, what of it is under none taken off its first row's room over it,
+    // band_new_tape_over)
+    sf::dmax(0.0, comma_tape_brand())
+  } else if comma_under_band() {
+    // (in Comma's look under its window bar, as far over the rail's first place beside it as ever)
+    comma_band_under() - side_over_rail + (if side_full_height(bar) { top } else { 0.0 })
     // (followed: as the window's buttons come into the app's top row or leave it, what reads it told)
   } else if ui::window_keys_left_now() && wide.tape.get() {
     tape_brand_under_buttons()
@@ -760,7 +779,7 @@ pub fn tape_shows_right() -> Double {
 /// panel's content, the band the buttons have in a window with no panel, 31 under the buttons).
 fn tape_brand_under_buttons() -> Double {
   let content_top = bar_in_now() + dock_line
-  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0) + bar_in_now()
+  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0 + window_buttons_base_tape()) + bar_in_now()
   let bottom = top + ui::window_points_to_content_now(window_buttons_side)
   let mid = bottom + (top - content_top) + rail_icon_size / 2.0 - content_top
   mid - band_new_top - sf::band_row_h() / 2.0

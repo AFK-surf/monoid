@@ -1,4 +1,5 @@
 import "base_codec"
+import "sql_db"
 import "station_common"
 import "station_sys"
 
@@ -8,7 +9,7 @@ import "station_sys"
 /// The announcements of `sid` the endpoint takes: its roster's, none older than a relay's registered generation.
 fn MeshDir::records(self : MeshDir, sid : String) -> Array[SignedRecord] {
   let s = match self.scopes.get(sid) { Some(s) => s; None => return [] }
-  let kept = match announcements(self.db, sid, s.nodes) { Ok(xs) => xs; Err(e) => { self.said.push(e); return [] } }
+  let kept = match self.kept_announcements(sid, s.nodes) { Ok(xs) => xs; Err(e) => { self.said.push(e); return [] } }
   let out : Array[SignedRecord] = []
   for a in kept {
     match announcement_of(a, sid, s.nodes) {
@@ -17,6 +18,25 @@ fn MeshDir::records(self : MeshDir, sid : String) -> Array[SignedRecord] {
     }
   }
   out
+}
+
+/// `announcements(self.db, sid, nodes)`, read again only once the store may have changed under it: another connection
+/// committed (`PRAGMA data_version` moved) or this one wrote (`records_gen`). A version that cannot be read is no
+/// cache: the store is read as before.
+fn MeshDir::kept_announcements(self : MeshDir, sid : String, nodes : Array[String]) -> Result[Array[SignedRecord], String] {
+  let nodes_key = nodes.join(",")
+  let version = match self.db.first("PRAGMA data_version", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "data_version") { Num(n, _) => Some(n.to_int64()); _ => None }
+    _ => None
+  }
+  match (version, self.records_cache.get(sid)) {
+    (Some(v), Some((dv, gen, key, kept))) if dv == v && gen == self.records_gen && key == nodes_key => return Ok(kept)
+    _ => ()
+  }
+  self.records_cache.remove(sid)
+  let kept = announcements(self.db, sid, nodes)?
+  match version { Some(v) => self.records_cache.set(sid, (v, self.records_gen, nodes_key, kept)); None => () }
+  Ok(kept)
 }
 
 /// What a peer and this station must agree on for `sid` (scope-sync.ts `#word`): each announcement's revision and
@@ -91,7 +111,9 @@ fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Res
 fn MeshDir::publish(self : MeshDir, sid : String, descriptor : base_codec::Json) -> Unit {
   if !self.scopes.contains(sid) { return }
   let bounded = bounded_descriptor(descriptor)
-  match announcement_publish_cached(self.cache, self.db, sid, self.id, bounded, self.seed) {
+  let published = announcement_publish_cached(self.cache, self.db, sid, self.id, bounded, self.seed)
+  self.records_gen += 1L
+  match published {
     Ok((_, true)) => self.changed(sid)
     Ok(_) => ()
     Err(e) => self.said.push("this station's announcement was not kept: " + e)
@@ -161,7 +183,9 @@ fn MeshDir::take_registrations(self : MeshDir, sid : String, records : Array[Sig
 fn MeshDir::take_announcements(self : MeshDir, sid : String, records : Array[SignedRecord]) -> Result[Unit, String] {
   let s = match self.scopes.get(sid) { Some(s) => s; None => return Err("invalid mesh directory exchange") }
   if records.length() > 256 { return Err("invalid mesh directory exchange") }
-  let (changed, cache_updated) = announcement_take_many_cached(self.cache, self.db, records, sid, s.nodes, 0L, min_generations=Some(s.generations))?
+  let taken = announcement_take_many_cached(self.cache, self.db, records, sid, s.nodes, 0L, min_generations=Some(s.generations))
+  self.records_gen += 1L
+  let (changed, cache_updated) = taken?
   if changed { self.changed(sid) }
   if changed || cache_updated { self.reconcile() }
   Ok(())

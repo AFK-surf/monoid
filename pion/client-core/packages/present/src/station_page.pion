@@ -67,14 +67,24 @@ fn sp_link(input : StationPageIn) -> base_codec::Json {
 }
 
 /// `#stationsOf`'s `page` item for one station; its overview decorated for `overview_clock` where given (the clock it
-/// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`).
-pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock : Option[PresentClock] = None) -> base_codec::Json {
+/// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`), or
+/// `decorated` where the caller holds what that makes (`overview_shown` of the same overview and clock).
+pub fn station_page_view(
+  input : StationPageIn,
+  c : PresentClock,
+  overview_clock : Option[PresentClock] = None,
+  decorated : Option[base_codec::Json] = None,
+) -> base_codec::Json {
   let s = input.station
   let lang = c.lang
   let last_seen = s.last_seen
   let read = input.overview
   let shown = match read {
-    Some(o) => overview_shown(o, overview_clock.unwrap_or(c), s.address)
+    Some(o) =>
+    match decorated {
+      Some(d) => d
+      None => overview_shown(o, overview_clock.unwrap_or(c), s.address)
+    }
     None => base_codec::Json::Null
   }
   let unreadable = (read.is_some() && cj_none(shown)) || input.host_unreadable

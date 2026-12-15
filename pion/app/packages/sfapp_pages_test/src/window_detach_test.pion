@@ -1,4 +1,6 @@
+import "codec"
 import "collections"
+import "settings"
 import "sf"
 import "sfapp"
 import "sfapptest"
@@ -285,7 +287,7 @@ test "小屏 on Windows: a web service's page in a window of its own has one 移
     got.v = (docks.length(), before_min, t.audit(), t.window_keys_faults())
   })
   if got.v.0 != 1 { panic("\{got.v.0} 移回主窗口") }
-  if got.v.1 != sf::bar_key_side + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
+  if got.v.1 != sf::bar_key_side() + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
   if got.v.2 != [] { panic("audit \{wd_listed(got.v.2)}") }
   if got.v.3 != [] { panic("window keys \{wd_listed(got.v.3)}") }
   if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) { panic("移回主窗口 not pressed") }
@@ -384,7 +386,7 @@ test "大屏 on a Mac and on Windows: a drive's text read and its film played in
       if got.v.1 { panic("\{at}: a way back in a window of its own") }
       if got.v.2 != [] { panic("\{at}: audit \{wd_listed(got.v.2)}") }
       if got.v.3 != [] { panic("\{at}: window keys \{wd_listed(got.v.3)}") }
-      if platform == 3 && got.v.4 != sf::bar_key_side + 2.0 { panic("\{at}: 移回主窗口 not first of the window's own buttons (\{got.v.4})") }
+      if platform == 3 && got.v.4 != sf::bar_key_side() + 2.0 { panic("\{at}: 移回主窗口 not first of the window's own buttons (\{got.v.4})") }
       if platform == 0 && got.v.4 != -1.0 { panic("\{at}: window keys on a Mac") }
       // (its own buttons the system's again: 移回主窗口 back at the bar's end, still one)
       if platform == 3 {
@@ -652,10 +654,12 @@ test "Windows 窄主窗打开 900x700 宽独立阅读窗与播放窗：桌面顶
 }
 
 ///|
-test "macOS 宽主窗打开 420x360 窄独立终端窗：顶栏保留移回主窗口按钮且点击回收" {
+test "macOS 宽主窗打开 420x360 窄独立终端窗：顶栏保留收入远程标签栏按钮且点击回收" {
   sfapp::new_run()
   let src = sffixture::fixture("terminal")
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true)
+  // (实验性功能's remoteWorkspace on: the new 远程's)
+  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 420.0, 360.0)
@@ -673,20 +677,24 @@ test "macOS 宽主窗打开 420x360 窄独立终端窗：顶栏保留移回主�
   t.set_window_inset_of(wid, true)
   t.run_for(ui::move_most_ms)
   t.in_window(wid, fn() {
-    match t.query(.Button, label=sf::t("web-pages.window.backToMain")) {
+    match t.query(.Button, label=sf::t("web-pages.remote.arc.toTab")) {
       Some(_) => ()
-      Option::None => panic("missing 移回主窗口 button in macOS 420x360 narrow detached Terminal window")
+      Option::None => panic("missing 收入远程标签栏 button in macOS 420x360 narrow detached Terminal window")
     }
     if t.audit() != [] {
       panic("audit faults in macOS 420x360 narrow detached Terminal window")
     }
   })
-  if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) {
-    panic("failed to press 移回主窗口 in macOS narrow detached Terminal window")
+  if !wd_press_in(t, wid, sf::t("web-pages.remote.arc.toTab")) {
+    panic("failed to press 收入远程标签栏 in macOS narrow detached Terminal window")
   }
   t.run_for(ui::move_most_ms)
   if t.windows_beside() != [] {
-    panic("macOS detached Terminal window stayed open after 移回主窗口")
+    panic("macOS detached Terminal window stayed open after 收入远程标签栏")
+  }
+  // (a tab of 远程's again, 远程 in place)
+  if !sfbase::remote_space_has(term) || sfbase::app.nav.top() != .Place("remote") {
+    panic("macOS detached Terminal window not taken back as a tab of 远程's")
   }
 }
 

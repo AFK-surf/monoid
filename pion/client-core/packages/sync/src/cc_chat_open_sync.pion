@@ -517,6 +517,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   weighted : Bool,
   for_sub : Bool,
   read_parent : Option[ChatOpenReadParent] = None,
+  held : Option[ChatOpenHeld] = None,
 ) -> Option[protocol::CoreEvent] {
   if !for_sub || !self.has_live_chat_sync(st) {
     return None
@@ -583,8 +584,8 @@ pub fn ClientCore::prepare_chat_open_sync(
 
   // (its summary and the highest entry held read once for all of the opening's questions: `chat_latest`,
   // `held_entry_max_n` and `effective_read_position` each read them again otherwise)
-  let summary_rec = match store::get_thread(self.db, st, th) {
-    sql::SqlResult::Ok(r) => r
+  let summary_rec = match held_thread_read(self.db, held, st, th) {
+    sql::SqlResult::Ok(r) => r.rec
     _ => None
   }
   let held_max = match store::log_max_n(self.db, "entry", st, th) {
@@ -632,7 +633,9 @@ pub fn ClientCore::prepare_chat_open_sync(
       let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
       let held_in_win = self.entry_window_numbers(st, th, from, to, false)
       let missing_in_win = held_in_win.length() < (to - from + 1)
-      let held_up_to_n = self.entry_window_numbers(st, th, from, n, false)
+      // (those up to `n` of what it holds of the window, ascending: `[from..n]` within `[from..to]`)
+      let held_up_to_n : Array[Int] = []
+      for x in held_in_win { if x <= n { held_up_to_n.push(x) } }
       if missing_in_win && online {
         slot.pending_range = Some((from, to, weighted))
         self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false,
@@ -993,7 +996,7 @@ fn ClientCore::run_chat_open_batch_k(
         Some(ev) => match ev.apply_thread_entries(th, b_json, quiet=true, cut=cut) {
           sql::SqlResult::Ok(_) => {
             match base_codec::json_get(b_json, "last") {
-              Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+              Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
               _ => ()
             }
             entries_ok[0] = true
@@ -1272,7 +1275,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
         }
         if applied {
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           entries_ok[0] = true
@@ -1403,7 +1406,7 @@ fn ClientCore::schedule_chat_open_range(
         }
         if applied {
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           cur.cancel_retry()

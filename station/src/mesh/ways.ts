@@ -21,6 +21,7 @@ import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { type NoticeCode, code } from "../ops/notice-code.ts";
 import type { PeerCall } from "./bus.ts";
+import { peerSyncUnavailable } from "./peer.ts";
 
 /// How long a station waits before it tries a peer again that it could not bring level, at first; each failure after
 /// doubles it, up to RETRY_MOST_MS (as lock-sync.ts's).
@@ -320,8 +321,8 @@ export async function levelWays(ways: Ways, call: PeerCall, peer: string, ws: st
   return wordOf(mine);
 }
 
-/// A station from before the ways were the stations': nothing to bring level with it.
-const before = (e: unknown) => /unknown (ways )?method|no such method|not found/i.test((e as Error)?.message ?? "");
+/// A station from before the ways were the stations', or one refusing them: nothing to bring level with it.
+const before = (e: unknown) => peerSyncUnavailable(e, true);
 
 /// Whenever a workspace's ways change here, or a roster comes, each of its stations is brought level with this one; one
 /// that could not be (offline, the line between them down) is tried again, sooner at first, until it is.

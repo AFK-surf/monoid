@@ -179,7 +179,7 @@ test("handover updates only changed shared rows from an older row version", asyn
   const handed = JSON.parse(readFileSync(file, "utf8"));
   const corrected = { id: "1", ws: "w", lastActiveAt: 10 };
   before.rows["a@x"] = [stable, corrected];
-  for (const rowVersion of [undefined, 3]) {
+  for (const rowVersion of [undefined, 2]) {
     handed.shared.rowVersion = rowVersion;
     writeFileSync(file, JSON.stringify(handed));
     const after = setup(time.clock, { file, previous: previous() }, before);
@@ -187,7 +187,7 @@ test("handover updates only changed shared rows from an older row version", asyn
     await Promise.resolve();
     await after.events.handOver();
     assert.deepEqual(after.reads.filter((op) => op === "sharedOf"), ["sharedOf"]);
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 2);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 3);
     const next = setup(time.clock, { file, previous: previous() }, after);
     const back = await opened(next.events, heard);
     await settle();
@@ -4092,4 +4092,20 @@ test("sparse deadlines preserve registration order through nested opens and snap
   assert.deepEqual(reads, ["inner", "outer", "a", "b", "last"]);
   assert.equal(source.overviewCountsTimer, null);
   for (const c of streams.values()) c.abort();
+});
+
+test("a chat let go to the cloud archive (quiet) is not told chat-changed, its shared row still read again", async () => {
+  // Told chat-changed as it was evicted, devices read it and brought it straight back from the archive.
+  const { events, change, reads } = setup(testClock().clock);
+  const theirs = reader((await events.open(viewer("a@x"), "zh", false, [], [], null)).body as AsyncIterable<Buffer>);
+  await settle();
+  assert.deepEqual(reads, ["sharedOf"]);
+  change({ type: "thread", id: 4, entries: [], quiet: true });
+  await settle();
+  assert.deepEqual(reads, ["sharedOf", "sharedOf"], "the shared chat list still hears it");
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed"), [], "evicted: no chat-changed");
+  change({ type: "thread", id: 4, entries: [] });
+  await settle();
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed").map((e) => e.data), [{ thread: 4 }], "not quiet: told");
+  await theirs.close();
 });

@@ -23,7 +23,7 @@ fn is_vault_call_known(name : String) -> Bool {
     "vault.state" | "vault.lock" | "vault.prompts" | "vault.browseCandidates" | "vault.create" | "vault.delete" | "vault.setLasts" |
     "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" | "vault.addDevice" | "vault.setMembers" | "vault.addMember" |
     "vault.removeMember" | "vault.requestJoin" | "vault.cancelJoin" | "vault.dismissJoin" | "vault.ask" | "vault.hidePrompt" |
-    "vault.approve" | "vault.deny" | "vault.oauthBegin" | "vault.oauthComplete" | "vault.setup" | "vault.revealPendingRecovery" |
+    "vault.approve" | "vault.deny" | "vault.revokeGrant" | "vault.amendGrant" | "vault.oauthBegin" | "vault.oauthComplete" | "vault.setup" | "vault.revealPendingRecovery" |
     "vault.confirmRecovery" | "vault.recover" | "vault.setupPreview" | "vault.rejectTofu" | "vault.acceptTofu" => true
     _ => false
   }
@@ -355,6 +355,9 @@ fn ClientCore::vault_run_more(
       self.vault_approve_k(ws, vp_text(params, "request"), grant_scope, base_codec::json_get(params, "typed"), base_codec::json_get(params, "timeout"), vp_str(params, "vault"), picked, mine, later)
     }
     "vault.deny" => self.vault_deny_k(ws, vp_text(params, "request"), later)
+    // (授权管理: cc_vault_grants.pion)
+    "vault.revokeGrant" => self.vault_change_grant_k(ws, true, params, later)
+    "vault.amendGrant" => self.vault_change_grant_k(ws, false, params, later)
     "vault.oauthBegin" => self.vault_oauth_begin_k(ws, vp_text(params, "vault"), vp_text(params, "provider"), vp_text(params, "back"), vp_text(params, "request"), later)
     "vault.oauthComplete" => self.vault_oauth_complete_k(ws, vp_text(params, "query"), later)
     // (Core Wave 6D-1: set-up and recovery, `cc_vault_setup.pion`, `cc_vault_recover.pion`)

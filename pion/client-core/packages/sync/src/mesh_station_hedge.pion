@@ -47,7 +47,8 @@ fn MeshStationTransport::adb_payload(self : MeshStationTransport, method_name : 
 /// place where it is replaced meanwhile; on a standby way after `hedge_after` where `hedge`; the first head taken and
 /// the rest let go of (`Reply::cancel`), so none is left open on the station. One failed as its link was (`mesh_lost`)
 /// is asked again on the link `pick` gives, at most `STATION_LOST_TRIES` times, again only while each it was asked on
-/// is closed; anything else (a refusal, a station too old, any status) is told as it came.
+/// is closed; anything else (a refusal, a station too old, any status) is told as it came. The head taken is told with
+/// the link it came on and whether that was a standby way (`by_standby`), the link held for the station staying `link`.
 fn MeshStationTransport::head_race_k(
   self : MeshStationTransport,
   link : mesh::Link,
@@ -55,11 +56,11 @@ fn MeshStationTransport::head_race_k(
   pick : ((effect::Exit[mesh::Link]) -> Unit) -> Unit,
   hedge : Bool,
   tries : Int,
-  k : (effect::Exit[(mesh::Link, mesh::Reply)]) -> Unit,
+  k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
 ) -> Unit {
-  let on = fn(l : mesh::Link, out : effect::Exit[mesh::Reply]) -> effect::Exit[(mesh::Link, mesh::Reply)] {
+  let on = fn(l : mesh::Link, out : effect::Exit[mesh::Reply]) -> effect::Exit[(mesh::Link, mesh::Reply, Bool)] {
     match out {
-      effect::Exit::Succeeded(r) => effect::Exit::Succeeded((l, r))
+      effect::Exit::Succeeded(r) => effect::Exit::Succeeded((l, r, false))
       effect::Exit::Failed(e) => effect::Exit::Failed(e)
       effect::Exit::Interrupted => effect::Exit::Interrupted
     }
@@ -106,7 +107,16 @@ fn MeshStationTransport::head_race_k(
   }
   let started = self.sh.rt.now()
   let rt = self.sh.rt
-  let race = HeadRace::{ replies: [None, None], alternate: None, by_standby: false, primary_error: None, alt_error: None, alt_done: false, decided: effect::Deferred::new() }
+  let race = HeadRace::{
+    replies: [None, None],
+    alternate: None,
+    by_standby: false,
+    primary_error: None,
+    alt_error: None,
+    alt_done: false,
+    pick_failed: false,
+    decided: effect::Deferred::new(),
+  }
   let primary_failed : effect::Deferred[effect::EffectError] = effect::Deferred::new()
   // (its own fibers, each interrupted as the race is decided, never waited for: a dial under way on the other way
   // never holds back the head taken, nor an interruption)
@@ -192,7 +202,11 @@ fn MeshStationTransport::head_race_k(
           pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
             match pex {
               effect::Exit::Succeeded(other) => go(other)
-              effect::Exit::Failed(e) => ended(Some(e))
+              // (no link in its place: what the race comes to, never dialled for again, `mesh-wire.ts` `replaced`)
+              effect::Exit::Failed(e) => {
+                race.pick_failed = true
+                ended(Some(e))
+              }
               effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
             }
           })
@@ -225,6 +239,15 @@ fn MeshStationTransport::head_race_k(
     if code == HEAD_INTERRUPTED {
       k(effect::Exit::Interrupted)
     } else if code == HEAD_FAILED {
+      // (its link replaced and no link to be had in its place: that failure said as it came, no dial again)
+      if race.pick_failed {
+        match (race.alt_error, race.primary_error) {
+          (Some(e), _) => k(effect::Exit::Failed(e))
+          (None, Some(e)) => k(effect::Exit::Failed(e))
+          (None, None) => k(effect::Exit::Interrupted)
+        }
+        return
+      }
       // (asked on another link as well and lost there too: that try counted, its link the one looked at)
       let (at, spent) = match race.alternate {
         Some(other) => (other, 1)
@@ -243,7 +266,7 @@ fn MeshStationTransport::head_race_k(
             m.outran(link, (self.sh.rt.now() - started).to_int())
           }
           let on = if code == 0 { link } else { race.alternate.unwrap_or(link) }
-          k(effect::Exit::Succeeded((on, reply)))
+          k(effect::Exit::Succeeded((on, reply, code == 1 && race.by_standby)))
         }
         None => k(effect::Exit::Interrupted)
       }
@@ -263,6 +286,8 @@ struct HeadRace {
   mut primary_error : Option[effect::EffectError]
   mut alt_error : Option[effect::EffectError]
   mut alt_done : Bool
+  /// The link in its place, asked for as its link was replaced, failed (`again`'s `pick`).
+  mut pick_failed : Bool
   decided : effect::Deferred[Int]
 }
 
@@ -306,12 +331,12 @@ fn MeshStationTransport::request_hedged_k(
     link_request_head_k(l, method_name, path, sent, payload, trace, may, told, done)
   }
   let pick = fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
-    self.connect_k(pk, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
+    self.connect_k(pk, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers), asker=mesh_asker(method_name, path))
   }
   let hedge = header_said(headers, NO_HEDGE_HEADER).is_none()
-  self.head_race_k(link, ask, pick, hedge, 0, fn(ex : effect::Exit[(mesh::Link, mesh::Reply)]) -> Unit {
+  self.head_race_k(link, ask, pick, hedge, 0, fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
     match ex {
-      effect::Exit::Succeeded((on, reply)) =>
+      effect::Exit::Succeeded((on, reply, _)) =>
       reply_whole_k(reply, fn(rex : effect::Exit[HttpReply]) -> Unit {
         match (rex, self.mesh_inst, if times_body { on.speed_key() } else { None }) {
           (effect::Exit::Succeeded(_), Some(m), Some(wk)) => {
@@ -351,7 +376,7 @@ fn MeshStationTransport::open_events_k(
     k0(ex)
   }
   let pick = fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
-    self.events_link_k(pk, header_said(headers, "traceparent").unwrap_or(""), trace, said=hub_fallback_said(headers))
+    self.events_link_k(pk, header_said(headers, "traceparent").unwrap_or(""), trace, said=hub_fallback_said(headers), asker=mesh_asker("GET", path))
   }
   let sent = hub_fallback_stripped(headers)
   let ask = fn(l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit {
@@ -362,9 +387,21 @@ fn MeshStationTransport::open_events_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(link) =>
-      self.head_race_k(link, ask, pick, header_said(headers, NO_HEDGE_HEADER).is_none(), 0, fn(ex : effect::Exit[(mesh::Link, mesh::Reply)]) -> Unit {
+      self.head_race_k(link, ask, pick, header_said(headers, NO_HEDGE_HEADER).is_none(), 0, fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
         match ex {
-          effect::Exit::Succeeded((on, reply)) => {
+          effect::Exit::Succeeded((on, reply, by_standby)) => {
+            // (the link held for the station moved on while its head was awaited, or let go of: a head come late on
+            // the one before is never read as the new one's, which the stream would take for the link it opened on)
+            let expected_uid = if by_standby { link.uid } else { on.uid }
+            let link_superseded = match self.active_link {
+              Some(cur) => cur.uid != expected_uid
+              None => true
+            }
+            if link_superseded {
+              reply.cancel()
+              k(effect::Exit::Failed(effect::EffectError::Custom("events stream link superseded")))
+              return
+            }
             match self.events_on {
               Some((n, _)) if n == asked => self.events_on = Some((asked, Some(on)))
               _ => ()

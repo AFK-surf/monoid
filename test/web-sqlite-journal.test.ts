@@ -142,10 +142,10 @@ test("openWasmDb puts a database in WAL on SQLite's own build, and one SQLite ke
   const opened = (path: string, journal: "wal" | "truncate") => openWasmDb({
     journal, open: async () => new sqlite3.oo1.DB(path) as never, memory: () => { throw new Error("unused") }, unlink: () => false,
   }, "x");
-  const pragmas = ["locking_mode", "journal_mode", "synchronous", "cache_size", "journal_size_limit", "wal_autocheckpoint"];
+  const pragmas = ["locking_mode", "auto_vacuum", "journal_mode", "synchronous", "cache_size", "journal_size_limit", "wal_autocheckpoint"];
   const wal = await opened("/web-sqlite-journal-wal.sqlite3", "wal");
   wal.exec("CREATE TABLE t(x); INSERT INTO t VALUES (1)");
-  assert.deepEqual(pragmas.map(k => wal.all(`PRAGMA ${k}`)[0]![0]), ["exclusive", "wal", 1, -16384, 4194304, 1000]);
+  assert.deepEqual(pragmas.map(k => wal.all(`PRAGMA ${k}`)[0]![0]), ["exclusive", 2, "wal", 1, -16384, 4194304, 1000]);
   wal.close();
   // Reopened as an older build would, in TRUNCATE alone: what was committed is there, the file back in TRUNCATE.
   const back = await opened("/web-sqlite-journal-wal.sqlite3", "truncate");
@@ -155,5 +155,6 @@ test("openWasmDb puts a database in WAL on SQLite's own build, and one SQLite ke
   const memory = await opened(":memory:", "wal");
   assert.deepEqual([memory.all("PRAGMA journal_mode")[0]![0], memory.all("PRAGMA locking_mode")[0]![0]], ["memory", "exclusive"]);
   memory.close();
-  assert.match(WASM_PRAGMAS.wal, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL;/);
+  assert.match(WASM_PRAGMAS.wal, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;/);
+  assert.match(WASM_PRAGMAS.truncate, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = TRUNCATE;/);
 });

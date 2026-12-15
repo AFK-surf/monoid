@@ -782,7 +782,7 @@ test "hub wire whole response stops at STATION_DECODE_MOST including the final c
 test "hub wire answer of 18 MiB, past the mesh's 16 MiB, comes whole" {
   let h = FakeHub::new()
   let out : Array[effect::Exit[HttpReply]] = []
-  h.get("/threads?archived=0", out)
+  h.get("/threads?archived=0&page=", out)
   h.welcome()
   let piece = Bytes::new(HUB_CHUNK)
   let want = 18 * 1024 * 1024
@@ -1234,8 +1234,9 @@ test "hub wire: an /events stream fallen back to the P2P link while the Hub lost
     h.station.mesh_transport, h.station.mesh_streams,
     StationEventStream::{
       open_live_k: None,
-      // (the P2P link's stream: open until cut short)
-      open_k: fn(_path : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (the P2P link's stream: its head at once, then open until cut short)
+      open_k: fn(_path : String, _h : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        head([])
         effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
             effect::Exit::Interrupted => mesh_ended.push("interrupted")
@@ -2029,6 +2030,7 @@ test "hub wire cold /events semaphore is scoped per SharedHubLink across distinc
     stream_k: fn(_p, _h, _c, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
   }
   let dummy_sx = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _oh, _op, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
     duplex_k: None,

@@ -119,10 +119,6 @@ fn ps_opt_int64(params : Array[base_codec::Json], i : Int) -> Option[Int64] {
   if i < 0 || i >= params.length() { None } else { sql::col_opt_int64(params, i) }
 }
 
-fn ps_opt_str(params : Array[base_codec::Json], i : Int) -> Option[String] {
-  if i < 0 || i >= params.length() { None } else { sql::col_opt_text(params, i) }
-}
-
 pub fn ParitySimDb::put_entry_row(self : ParitySimDb, station : String, thread : Int, n : Int, raw : String) -> Unit {
   let k = station + " " + thread.to_string()
   let arr = match self.entries.get(k) {
@@ -165,14 +161,6 @@ pub fn ParitySimDb::put_entry_row(self : ParitySimDb, station : String, thread :
     }
     base_codec::JsonParseResult::Err(_) => ()
   }
-}
-
-pub fn ParitySimDb::put_chat_row(self : ParitySimDb, row : ParityChatRow) -> Unit {
-  let key = row.station + ":" + row.archived.to_string() + ":" + row.id
-  if self.chats.get(key).is_none() {
-    self.chat_order.push(key)
-  }
-  self.chats.set(key, row)
 }
 
 pub fn ParitySimDb::put_station_doc(self : ParitySimDb, addr : String, kind : String, json_str : String) -> Unit {

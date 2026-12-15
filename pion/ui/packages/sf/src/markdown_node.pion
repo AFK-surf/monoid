@@ -1154,7 +1154,28 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
     view::WordsLook::{ size: size, weight: if weight > 0 { weight } else { 400 }, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
   }
   let set = fn(w : view::View) {
-    // (how they are set, all from the theme and their size: one binding for the three)
+    // (what a find marks of them, as what it found and where it is change: found_marks, the one it is at counted
+    // through all the words; a search's, every one; and a passage lit where these words have it: passage_marks)
+    let found = fn() {
+      match (md.found_at)() {
+        Some(at) =>
+        found_marks(runs(), (md.found)(), if at == found_all { at } else if at < 0 { -1 } else { let i = at - (md.before)(); if i < 0 { -1 } else { i } })
+        Option::None => []
+      }
+    }
+    // (no find and no passage lit, as nearly always: none, their words not read for it)
+    let marks = fn() {
+      let lit = (md.lit)()
+      let lits = (md.lits)()
+      if (md.found_at)() is Option::None && lit.0 == "" && lits.is_empty() {
+        []
+      } else {
+        let now = runs()
+        let kept = collections::arr_flatten(collections::arr_map(lits, fn(l) { passage_marks(now, (l.0, l.1), before?=l.2) }))
+        collections::arr_concat(collections::arr_concat(found(), kept), passage_marks(now, lit))
+      }
+    }
+    // (how they are set and marked, all from the theme, their size and a find: one binding for the four)
     w
     .words_runs(.By(runs), loc="src/controls/markdown_node.pion@ui")
     .sets_together(fn() {
@@ -1168,32 +1189,10 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
       } else {
         view::RunsLook::{ ..rl, code_scale: rl.code_scale * cs, cjk: tc, code_cjk: cc }
       }
-      (look(), rl, (md.ink)())
+      (look(), rl, (md.ink)(), marks())
     }, fn(s) {
-      w.words_look(.Is(s.0), loc="src/controls/markdown_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/markdown_node.pion@ui").ink(.Is(s.2), loc="src/controls/markdown_node.pion@ui") |> ignore
+      w.words_look(.Is(s.0), loc="src/controls/markdown_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/markdown_node.pion@ui").ink(.Is(s.2), loc="src/controls/markdown_node.pion@ui").runs_marks(.Is(s.3), loc="src/controls/markdown_node.pion@ui") |> ignore
     })
-    |> ignore
-    // (what a find marks of them, as what it found and where it is change: found_marks, the one it is at counted
-    // through all the words; a search's, every one; and a passage lit where these words have it: passage_marks)
-    let found = fn() {
-      match (md.found_at)() {
-        Some(at) =>
-        found_marks(runs(), (md.found)(), if at == found_all { at } else if at < 0 { -1 } else { let i = at - (md.before)(); if i < 0 { -1 } else { i } })
-        Option::None => []
-      }
-    }
-    // (no find and no passage lit, as nearly always: none, their words not read for it)
-    w.runs_marks(.By(fn() {
-      let lit = (md.lit)()
-      let lits = (md.lits)()
-      if (md.found_at)() is Option::None && lit.0 == "" && lits.is_empty() {
-        []
-      } else {
-        let now = runs()
-        let kept = collections::arr_flatten(collections::arr_map(lits, fn(l) { passage_marks(now, (l.0, l.1), before?=l.2) }))
-        collections::arr_concat(collections::arr_concat(found(), kept), passage_marks(now, lit))
-      }
-    }), loc="src/controls/markdown_node.pion@ui")
     |> ignore
     // (what a go-to brings before the eyes in them, where they have it: sought_part)
     w.sought(fn() { collections::opt_map(sought_part(runs(), found(), (md.lit)().0), fn(r) { ui::runs_piece(w, r.0, r.1) }) }) |> ignore
@@ -1666,7 +1665,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   .ground(.By(fn() { theme().p.code_ground }), loc="src/controls/markdown_node.pion@ui")
   |> ignore
   if comma_look_set.untracked() {
-    p.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/markdown_node.pion@ui") |> ignore
+    p.edge(.By(fn() { surface_outline() }), loc="src/controls/markdown_node.pion@ui") |> ignore
   }
   // (its code in a box of its own: wrapped at its width, or on its lines as written in one that scrolls across, what
   // is over it staying)
@@ -1703,20 +1702,21 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         max_lines: 0, diagonal_fractions: false, tabular: Option::None
       }
     }
-    // (each of its lines a line of its own, scrolled across or wrapped: code_block's `breaks`)
+    // (each of its lines a line of its own, scrolled across or wrapped: code_block's `breaks`; how they are set, inked
+    // and marked, all from the theme, its scale and a find: one binding for the four, as a paragraph's)
     w
     .words_runs(.By(runs), loc="src/controls/markdown_node.pion@ui")
-    .words_look(.By(look), loc="src/controls/markdown_node.pion@ui")
-    .runs_look(.By(fn() {
-      { let subject = (code_cjk()); match subject {
-        Option::Some(_) => { let cc = subject; view::RunsLook::{ ..view::runs_plain, code_cjk: cc } }
+    .sets_together(fn() {
+      let rl = match code_cjk() {
+        Some(cc) => view::RunsLook::{ ..view::runs_plain, code_cjk: Some(cc) }
         Option::None => view::runs_plain
-      } }
-    }), loc="src/controls/markdown_node.pion@ui")
-    .runs_marks(.By(marks), loc="src/controls/markdown_node.pion@ui")
+      }
+      (look(), rl, theme().p.text, marks())
+    }, fn(s) {
+      w.words_look(.Is(s.0), loc="src/controls/markdown_node.pion@ui").runs_look(.Is(s.1), loc="src/controls/markdown_node.pion@ui").ink(.Is(s.2), loc="src/controls/markdown_node.pion@ui").runs_marks(.Is(s.3), loc="src/controls/markdown_node.pion@ui") |> ignore
+    })
     .sought(fn() { collections::opt_map(sought_part(runs(), marks(), ""), fn(r) { ui::runs_piece(w, r.0, r.1) }) })
     .words_breaks(.Is(true), loc="src/controls/markdown_node.pion@ui")
-    .ink(.By(fn() { theme().p.text }), loc="src/controls/markdown_node.pion@ui")
     |> ignore
     // (copied as the block of code it is: @ui.picked_html)
     ui::words_shaped(w, fn() { ui::WordsShape::Code(p.id()) }) |> ignore
@@ -1745,11 +1745,11 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .padding(.Is((7.0, 1.0, 7.0, 1.0)), loc="src/controls/markdown_node.pion@ui")
       .gap(.Is(4.0), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
-      .radius(.Is(code_key_h / 2.0), loc="src/controls/markdown_node.pion@ui")
+      .radius(.Is(word_key_corner(code_key_h)), loc="src/controls/markdown_node.pion@ui")
       .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
       // (pressed again while it says so: from then)
-      pressed_node(k, fn() { copy_code(k) }, .Is(code_key_h / 2.0), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
+      pressed_node(k, fn() { copy_code(k) }, .Is(word_key_corner(code_key_h)), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
       icon_node(k, "copy", 12.0, .By(fn() { web().muted }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/controls/markdown_node.pion@ui") |> ignore
       k.box(fn(n) {
         let look = signals::untracked(fn() { md_plain_look(theme().t.caption, 0.0) })
@@ -1809,10 +1809,10 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .min_height(.Is(Some(code_key_h)), loc="src/controls/markdown_node.pion@ui")
       .padding(.Is((7.0, 1.0, 7.0, 1.0)), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
-      .radius(.Is(code_key_h / 2.0), loc="src/controls/markdown_node.pion@ui")
+      .radius(.Is(word_key_corner(code_key_h)), loc="src/controls/markdown_node.pion@ui")
       .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
-      pressed_node(k, fn() { wrapped.set(!wrapped.get()) }, .Is(code_key_h / 2.0), .Button, fn() {
+      pressed_node(k, fn() { wrapped.set(!wrapped.get()) }, .Is(word_key_corner(code_key_h)), .Button, fn() {
         md_wrap_words(wrapped.get())
       }, loc="src/controls/markdown_node.pion@ui")
       k.box(fn(n) {
@@ -2188,7 +2188,8 @@ pub fn command_tabs_node(
     .radius(.Is(look_corner(row_corner)), loc=l)
     .clips(.Is(true), loc=l)
     .ground(.By(fn() { if theme().dark { alpha(0x000000FFL, 0.24) } else { theme().p.card } }), loc=l)
-    .edge(.By(fn() { (1.0, theme().p.line) }), loc=l)
+    // (a point; in Comma's look a surface's half point)
+    .edge(.By(fn() { (if comma_look() { comma_surface_edge_w } else { 1.0 }, theme().p.line) }), loc=l)
     |> ignore
     let copy_button = fn(v : view::View) {
       action_box_node(v, fn() { md_copy_words(copied.get()) }, fn(_) {
@@ -2355,4 +2356,265 @@ pub fn command_tabs_node(
     }, loc=l)
   }, loc=l)
   |> ignore
+}
+
+///|
+/// How many paragraphs md_piece_prewarm_specs gives at most for one message: a long answer or a huge block of code asks
+/// no more of the prewarm queue than this, the rest laid out as it comes, as ever.
+pub let md_prewarm_most : Int = 24
+
+///|
+/// What every block md_piece_prewarm_specs lays out ahead is drawn with: markdown_node's MdNode for words of `size`
+/// (0: the theme's body) in `typography`, its paths chips where `paths` (a message an agent said), nothing found, no
+/// link a card, no file placed, no screen or chat a title.
+fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool) -> MdNode {
+  let base = if size > 0.0 { size } else { theme().t.body }
+  let ps = typography.prose_scale
+  let sz = if ps == 1.0 { base } else { base * ps }
+  MdNode::{
+    size: fn() { sz },
+    line: fn() { 0.0 },
+    apart: false,
+    ink: fn() { theme().p.text },
+    document: false,
+    bleed: fn() { 0.0 },
+    bleed_end: fn() { 0.0 },
+    copy: true,
+    code_keys: true,
+    fit: false,
+    paths,
+    found: fn() { [] },
+    found_at: fn() { Option::None },
+    lit: fn() { ("", 0L) },
+    lits: fn() { [] },
+    before: fn() { 0 },
+    on_link: fn(_) { },
+    on_link_hold: Option::None,
+    on_link_shown: Option::None,
+    link_cards: Option::None,
+    chat_title: fn(_) { Option::None },
+    code: fn(_) { Option::None },
+    files: fn(_) { Option::None },
+    places: false,
+    screens: Option::None,
+    block_at: -1,
+    table_rows: Option::None,
+    rows_by: Option::None,
+    across_of: fn(_) { view::Scroll::across() },
+    tracks_of: fn(_) { Option::None },
+    text_face: fn() { Option::None },
+    code_face: fn() { Option::None },
+    typography: fn() { typography },
+    serif: fn() { false },
+  }
+}
+
+///|
+/// Whether paragraph `xs` is drawn as words alone, its pieces the same however the message is drawn (md_paragraph_kind's
+/// 0, md_rich_runs with nothing told of its links): no image (placed beside its words, or alone), no lone link (a
+/// screen's card, a file placed), no bare link to a screen, a chat or a service (read as its title).
+fn md_prewarm_words_alone(xs : Array[MdInline]) -> Bool {
+  let mut parts = 0
+  let mut lone_link = false
+  for x in xs {
+    guard md_part_is(x) else { continue }
+    parts = parts + 1
+    if parts == 1 {
+      lone_link = x is MdInline::Link(_, _, _)
+    }
+  }
+  if parts == 1 && lone_link {
+    return false
+  }
+  if md_inlines_image(xs) {
+    return false
+  }
+  let screens : Array[(String, LinkTo)] = []
+  bare_screens(xs, screens)
+  let services : Array[(String, LinkTo)] = []
+  inline_services(xs, services)
+  let chats : Array[String] = []
+  bare_chats(xs, chats)
+  screens.is_empty() && services.is_empty() && chats.is_empty()
+}
+
+///|
+/// Whether `xs` holds an image anywhere (in a link, in emphasis).
+fn md_inlines_image(xs : Array[MdInline]) -> Bool {
+  for x in xs {
+    match x {
+      MdInline::Image(_, _) => return true
+      MdInline::Emph(ys) | MdInline::Strong(ys) | MdInline::Strike(ys) => if md_inlines_image(ys) { return true }
+      MdInline::Link(_, ys, _) => if md_inlines_image(ys) { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+/// The paragraphs of a message (`text` as the core read it, `tree`: a message's `md`; none where it is not read yet)
+/// as markdown_node draws them `max_w` wide (its column's width), to lay out ahead (ui::RichPrewarmer::submit): each
+/// paragraph's and heading's words (md_words_node's pieces, look and runs look) and each block of code's (code_block_node's,
+/// on its lines as written), the same paragraph View::words_runs lays out (ui::RichPrewarmSpec::of_words), so the row
+/// finds it in rich_kept; a quote's and a list's blocks too, in the narrower width each is drawn in (md_prewarm_block);
+/// a table's cells on one line, as its columns are measured by them (their widths worked out only as it is laid out).
+/// Of its blocks from `from` up to (not) `upto` (a piece of it: markdown_pieces'), of a list's items, a quote's
+/// blocks or a table's rows only `rows` where the piece is some of them (MdPiece's `rows`), at most `most`. `size`,
+/// `typography`, `paths`: markdown_node's; `scale`: the size of words its node is at (View::words_scale), `face` its
+/// words' face (View::words_face_said); a block of code whose language `code_drawn` says is drawn another way
+/// (markdown_node's `code`) left out. Math, images and lone links' cards are not given: laid out as they come, as ever.
+/// Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
+pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, from~ : Int = 0, upto~ : Int = 1 << 30, rows~ : Option[(Int, Int)] = Option::None, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most) -> Array[ui::RichPrewarmSpec] {
+  let typography = typography.unwrap_or(md_typography_default)
+  let code_drawn = code_drawn.unwrap_or(fn(_) { false })
+  let out : Array[ui::RichPrewarmSpec] = []
+  guard text != "" && tree is Some(_) && max_w > 0.0 && most > 0 else { return out }
+  signals::untracked(fn() {
+    let md = md_prewarm_node(size, typography, paths)
+    let blocks = blocks_of(text, tree)
+    // (a paragraph's words in `xs` as `md` reads them (a quote's in its muted ink), `size` and `weight`, `w` wide, as
+    // md_words_node sets them)
+    let words = fn(md : MdNode, xs : Array[MdInline], size : Double, weight : Int, w : Double) {
+      let runs = md_inlines_runs(md, xs, weight)
+      if runs.is_empty() {
+        return
+      }
+      let look = view::WordsLook::{ size, weight: if weight > 0 { weight } else { 400 }, line: md_line(md, size), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      let cs = typography.code_scale
+      let tc = typography.text_cjk
+      let cc = typography.code_cjk
+      let rl = table_runs_look()
+      let rl = if cs == 1.0 && tc is Option::None && cc is Option::None {
+        rl
+      } else {
+        view::RunsLook::{ ..rl, code_scale: rl.code_scale * cs, cjk: tc, code_cjk: cc }
+      }
+      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=w, look~, set=rl, scale~, face~))
+    }
+    // (a block of code's, as code_block_node sets it on its lines as written: no width to wrap in)
+    let code = fn(lang : String, source : String, colours : Option[String]) {
+      if source == "" || code_drawn(lang) {
+        return
+      }
+      let runs = match colours {
+        Some(ink) => core_ink(source, ink, theme().dark)
+        Option::None => [text::span(source, mono=true)]
+      }
+      let sc = typography.prose_scale * typography.code_scale
+      let look = view::WordsLook::{
+        size: theme().t.caption * sc,
+        weight: 400,
+        line: (if native_input() is .Mouse { code_line_wide } else { 18.0 }) * sc,
+        wrap: false,
+        tracking: view::letters_own,
+        balance: false,
+        max_lines: 0,
+        diagonal_fractions: false,
+        tabular: Option::None,
+      }
+      let rl = match typography.code_cjk {
+        Some(cc) => view::RunsLook::{ ..view::runs_plain, code_cjk: Some(cc) }
+        Option::None => view::runs_plain
+      }
+      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, kept=true, face~))
+    }
+    let full = fn() { out.length() >= most }
+    // (a table's cells, each as table_frame_node sets it, its head's row (0) and its body's: on one line, as
+    // md_table_body_node's tracks measure them, the cells' widths worked out of those measures as it is laid out; what
+    // the host shapes of them the same at whatever width they are then laid out in. Only `rows` where the piece is some
+    // of them (the head's 0), each of a table's pieces giving its own)
+    let table = fn(md : MdNode, t : MdTable, rows : Option[(Int, Int)]) {
+      let rl = table_runs_look(code_scale=typography.code_scale, cjk=typography.text_cjk, code_cjk=typography.code_cjk)
+      let all = [t.head]
+      all.extend(t.rows)
+      for r, row in all {
+        let within = match rows {
+          Some((from, upto)) => r >= from && r < upto
+          Option::None => true
+        }
+        guard within else { continue }
+        let head = r == 0
+        let look = table_words_look_line(head, typography.prose_scale, (md.line)(), line_scale=typography.line_scale)
+        for cell in row {
+          if full() {
+            return
+          }
+          guard !md_inlines_image(cell) else { continue }
+          let runs = md_inlines_runs(md, cell, 0, block_ink=Some(if head { web().muted } else { theme().p.text }))
+          if !runs.is_empty() {
+            out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, face~))
+          }
+        }
+      }
+    }
+    let end = if upto < blocks.length() { upto } else { blocks.length() }
+    for let mut i = if from > 0 { from } else { 0 }; i < end && !full(); i = i + 1 {
+      md_prewarm_block(md, blocks[i], max_w, rows, scale, full, words, code, table, fn(x) { out.push(x) })
+    }
+  })
+  out
+}
+
+///|
+/// Block `b`'s words for md_piece_prewarm_specs, `w` wide, as md_block_node draws it with `md`: a paragraph's and a
+/// heading's words, a block of code's; a quote's blocks inside its bar and room (md_quote_bar, md_quote_in) in the web's
+/// muted ink; a list's items' blocks beside their marker (md_list_node's: md_marker_w, or a number as wide as its last
+/// one's and md_marker_gap at the node's size of words `scale`) and a task's box's room (task_room), a list in them a
+/// level deeper, an ordered list's numbers too (md_plain_look's); a table's cells (`table`). Of a quote's blocks, a list's
+/// items or a table's rows only `items` (from, up to, not) where it is a piece of them; nothing once `full`.
+fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double) -> Unit, code : (String, String, Option[String]) -> Unit, table : (MdNode, MdTable, Option[(Int, Int)]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
+  guard w > 0.0 && !full() else { return }
+  let s = (md.size)()
+  let within = fn(i : Int) {
+    match items {
+      Some((from, upto)) => i >= from && i < upto
+      Option::None => true
+    }
+  }
+  match b {
+    .Paragraph(xs) => if md_prewarm_words_alone(xs) { words(md, xs, s, 0, w) }
+    MdBlock::Heading(level, xs) => {
+      let em = if level == 5 { 0.83 } else if level == 6 { 0.67 } else { 1.0 }
+      if md_prewarm_words_alone(xs) { words(md, xs, s * em, 700, w) }
+    }
+    .CodeBlock(lang, source, colours) => code(lang, source, colours)
+    MdBlock::Table(t) => table(md, t, items)
+    MdBlock::Quote(bs) => {
+      let quoted = MdNode::{ ..md, ink: fn() { web().muted } }
+      let qw = w - md_quote_bar - md_quote_in
+      for i, x in bs {
+        if full() {
+          break
+        }
+        if within(i) {
+          md_prewarm_block(quoted, x, qw, Option::None, scale, full, words, code, table, put)
+        }
+      }
+    }
+    .List(l) => {
+      let marker_w = if l.ordered {
+        dmax(md_marker_w, ui::text_advance("\{l.start + l.items.length() - 1}.", size=ui::sp_at(scale, s)) + md_marker_gap)
+      } else {
+        md_marker_w
+      }
+      for i, it in l.items {
+        if full() {
+          break
+        }
+        if !within(i) {
+          continue
+        }
+        // (its number's words, on one line as md_list_node draws them)
+        if l.ordered {
+          put(ui::RichPrewarmSpec::of_words([text::plain("\{l.start + i}.")], max_w=marker_w, look=md_plain_look(s, md_line(md, s)), scale~))
+        }
+        let iw = w - marker_w - (if l.has_task && it.task is Some(_) { ui::sp_at(scale, task_room) } else { 0.0 })
+        for x in it.blocks {
+          md_prewarm_block(md, x, iw, Option::None, scale, full, words, code, table, put)
+        }
+      }
+    }
+    _ => ()
+  }
 }

@@ -23,6 +23,7 @@ import { followLock } from "./lock-sync.ts";
 import { followPersons } from "./person-sync.ts";
 import { tellLocks } from "./lock-events.ts";
 import { followMarks, stationMarksOf, tellMarks } from "./station-marks.ts";
+import { followRecords, tellRecords, wsRecordsOf } from "./ws-records.ts";
 import { followWays, tellWays, waysOf } from "./ways.ts";
 import { personChainsOf } from "./serve.ts";
 import { deviceBuildsOf } from "./device-builds.ts";
@@ -237,6 +238,16 @@ export const MeshLive = Layer.effectDiscard(
         Effect.sync(() => tellMarks(stationMarksOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
         (stop) => Effect.sync(stop),
       );
+      // The workspaces' records (mesh/ws-records.ts): each full station keeps them all, brought level row by row with
+      // the others (through the hub where it serves `records`: hub-sync.ts), and their changes told to the devices.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => followRecords(wsRecordsOf(cloud.state), cloud.state, call, undefined, (ws) => hub()?.carriesRecords(ws) ?? false, watchHub)),
+        (stop) => Effect.sync(stop),
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => tellRecords(wsRecordsOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
+        (stop) => Effect.sync(stop),
+      );
       // Offline rescue trust snapshot (<data>/rescue/trust.json + .bak), debounced on cloud/ways/lock changes.
       yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -273,9 +284,9 @@ export const MeshLive = Layer.effectDiscard(
           await traces.close();
         }),
       );
-      if (traces.enabled) traces.exportTo((spans) => Effect.runPromise(plane.traces(spans)));
+      if (traces.enabled) traces.exportTo((spans, signal) => Effect.runPromise(plane.traces(spans, signal)));
       // The station's log, waiting since it started (ops/log-export.ts).
-      stationLog.sendWith((body) => Effect.runPromise(plane.logs(body)), plane);
+      stationLog.sendWith((body, signal) => Effect.runPromise(plane.logs(body, signal)), plane);
       const members: Members = { ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
       // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.

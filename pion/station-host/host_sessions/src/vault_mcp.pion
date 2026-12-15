@@ -201,7 +201,12 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       }
       answer(rid, out, done)
     }
-    Cancel(caller,home,request_id,rid,done) => answer(rid, self.door.cancel_request(caller, home, request_id), done)
+    Cancel(caller,home,request_id,rid,done) => {
+      // (secrets.ts `cancel`'s `#settle`: its card closed on the devices following the chat; nothing told the agent)
+      let res = self.door.cancel_request(caller, home, request_id)
+      if res.is_ok() { self.told_decided(w, caller.workspace, request_id.trim()) }
+      answer(rid, res, done)
+    }
     Browse(caller,home,args,rid,done) => answer(rid, self.browse(w, caller, home, match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }), done)
     Reask(caller,home,request_id,rid,done) => answer(rid, self.reask(w, caller, home, request_id), done)
     Member(ask,rest,query,browser) => {
@@ -214,6 +219,20 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body,told=Some(told),cancel=Some(ask.cancel))
       if status >= 200 && status < 300 && ask.method != "GET" {
         if let Some(browser) = browser { browser.grants_changed() }
+      }
+      // (grants taken back by a member: their commands on other stations end there too, secrets.ts `#takeBack`)
+      if status == 200 && (rest == "/grants/revoke" || rest == "/plain/grants/revoke") {
+        match base_codec::json_parse(body) {
+          Ok(b) => {
+            let ids : Array[String] = []
+            match base_codec::json_get(b,"revoked") {
+              Some(Arr(xs)) => { for x in xs { match x { Str(s) => ids.push(s); _ => () } } }
+              _ => ()
+            }
+            self.revoked_away(v.workspace,ids)
+          }
+          Err(_) => ()
+        }
       }
       // (a request decided: its card closed and its chat's agent told before the decision is answered, `#settle`)
       if status == 200 && ask.method == "POST" && decides_request(rest) {
@@ -248,7 +267,7 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
   }
   // (the grant as it is now, after the wait for that station's answer: archived, revoked or run out, not sent; its use
   // renews it, so that station is told the second it lasts to as kept here now, not as it was claimed)
-  let until = match self.door.used(w,remote) { Some(t) => t; None => return Err("this grant ran out or was taken back: ask again") }
+  let until = match self.door.used(w,remote,foreground=true) { Some(t) => t; None => return Err("this grant ran out or was taken back: ask again") }
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done : Channel[String] = Channel::new(1)
   let away = self.away.lock()
@@ -290,16 +309,35 @@ fn close_all(away : Mutex[Map[String,Away]]) -> Unit {
 
 // A session archived (or gone): the grants it sent with commands to other stations taken back there (secrets.ts,
 // the store's `sessionRemoved`).
-fn VaultRuns::archived(self : VaultRuns, session : String) -> Unit {
+// The workspaces whose grants here it ended are answered, to be told so.
+fn VaultRuns::archived(self : VaultRuns, session : String) -> Array[String] {
   let _ = self.cancel_session(session)
-  self.door.end_session(session)
-  let plane = match self.plane { Some(p) => p; None => return }
+  let ended = self.door.end_session_workspaces(session)
+  let plane = match self.plane { Some(p) => p; None => return ended }
   let held = self.away.lock()
   let told : Array[(String,String,String)] = []
   for id in held.keys() { let a = held[id]; if a.session == session { told.push((a.ws,a.station,id)) } }
   self.away.unlock()
   for t in told {
     let (ws,station,id) = t
+    let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:host_mesh::ReplyQueue::new(1),token:0L,wake:0L},allow_rig=true)
+  }
+  ended
+}
+
+// Grants of workspace `ws` taken back (`ids`): the commands sent with them to other stations taken back there.
+fn VaultRuns::revoked_away(self : VaultRuns, ws : String, ids : Array[String]) -> Unit {
+  if ids.length() == 0 { return }
+  let plane = match self.plane { Some(p) => p; None => return }
+  let held = self.away.lock()
+  let told : Array[(String,String)] = []
+  for id in held.keys() {
+    let a = held[id]
+    match a.remote { Some(r) if a.ws == ws && ids.contains(r.grant.grant_id()) => told.push((a.station,id)); _ => () }
+  }
+  self.away.unlock()
+  for t in told {
+    let (station,id) = t
     let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:host_mesh::ReplyQueue::new(1),token:0L,wake:0L},allow_rig=true)
   }
 }

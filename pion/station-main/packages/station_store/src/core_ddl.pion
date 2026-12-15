@@ -16,6 +16,10 @@ pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws T
 // kept in a side table so `sessions` row width and scan cost stay unchanged for uncompacted sessions.
 pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;"
 
+// Sessions whose context a person rotated to go on afresh (store.ts `addReadBack`, `setRuntimeSessionId` readBack),
+// counted only while their runtime session is none: few and brief, kept beside `sessions` rather than widening it.
+pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
   "CREATE TABLE IF NOT EXISTS archive_suggestions (" +
@@ -40,6 +44,7 @@ pub fn core_schema_ddl() -> String {
   "  cwd TEXT, original_runtime TEXT, conv TEXT, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER" +
   ");" +
   SESSION_COMPACTIONS_DDL +
+  SESSION_READ_BACK_DDL +
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +

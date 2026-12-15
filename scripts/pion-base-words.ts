@@ -1,8 +1,9 @@
-// Writes pion/base/packages/mesh/src/words_made.pion from the device base's own words (client/core-ts/src/lang.zh.json
-// and lang.en.json: of no program, the peer "the server"), the keys the mesh says (`core-logic.mesh.*`), so the mesh in
-// Pion says what the one in TypeScript says and no word is written twice by hand. The two files are read as what they
-// are written, nothing of the core loaded. `--check` fails when the file is not what the two make (scripts/check.sh
-// runs it for a change to either side).
+// Writes pion/base/packages/mesh/src/words_made.pion from the device base's own words for its mesh (scripts/
+// pion-base-words.json, `zh` and `en`: of no program, the peer "the server"; still.fail's own over them are
+// client/i18n/catalog's core-logic.mesh.json), the keys the mesh says (`core-logic.mesh.*`), so no word is written twice
+// by hand. They are the TypeScript core's base words as it last had them (git show fc6fef1bae:client/core-ts/src/
+// lang.zh.json, lang.en.json). `--check` fails when the file is not what they make (scripts/check.sh runs it for a
+// change to either side).
 //
 // And the other way, in either mode: every key the mesh says has words. `say` gives a key it has no words for back as
 // the key itself, so one renamed or taken out of the two files would be shown to people as `no_reply`, and nothing
@@ -14,14 +15,14 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const FROM = "client/core-ts/src";
+const FROM = "scripts/pion-base-words.json";
 const MESH = "pion/base/packages/mesh/src";
 const at = (path: string) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 const out = at(`${MESH}/words_made.pion`);
 /// The words of a language as they are written: the keys in the file's order.
 const read = new Map<string, Record<string, string>>();
 function saidIn(lang: string): Record<string, string> {
-  if (!read.has(lang)) read.set(lang, JSON.parse(readFileSync(at(`${FROM}/lang.${lang}.json`), "utf8")) as Record<string, string>);
+  if (read.size === 0) for (const [l, words] of Object.entries(JSON.parse(readFileSync(at(FROM), "utf8")) as Record<string, Record<string, string>>)) read.set(l, words);
   return read.get(lang)!;
 }
 
@@ -35,13 +36,13 @@ const table = (name: string, words: Record<string, string>) => {
   return `fn ${name}(key : String) -> Option[String] {\n${arms}  } else {\n    None\n  }\n}\n`;
 };
 const made =
-  `// Made by scripts/pion-base-words.ts from ${FROM}/lang.zh.json and lang.en.json (the device base's own words):\n// do not edit.\n\n` +
+  `// Made by scripts/pion-base-words.ts from ${FROM} (the device base's own words):\n// do not edit.\n\n` +
   `${table("made_zh", saidIn("zh"))}\n${table("made_en", saidIn("en"))}`;
 
 if (process.argv.includes("--check")) {
   let was = "";
   try { was = readFileSync(out, "utf8"); } catch {}
-  if (was !== made) { console.error(`not what ${FROM}/lang.zh.json and lang.en.json make: ${out} — run node scripts/pion-base-words.ts`); process.exit(1); }
+  if (was !== made) { console.error(`not what ${FROM} makes: ${out} — run node scripts/pion-base-words.ts`); process.exit(1); }
 } else writeFileSync(out, made);
 
 // ── every key the mesh says has words ──
@@ -65,7 +66,7 @@ for (const file of readdirSync(at(MESH)).filter((name) => name.endsWith(".pion")
     }
     const key = `core-logic.mesh.${JSON.parse(said) as string}`;
     for (const lang of ["zh", "en"]) {
-      if (!(key in saidIn(lang))) lacking.push(`${where}: says "${key.slice("core-logic.mesh.".length)}", and ${FROM}/lang.${lang}.json has no ${key}: people would be shown the key itself. Renamed or taken out there? Say the key it has now; a new one is written there first, in both languages`);
+      if (!(key in saidIn(lang))) lacking.push(`${where}: says "${key.slice("core-logic.mesh.".length)}", and ${FROM} has no ${key} in ${lang}: people would be shown the key itself. Renamed or taken out there? Say the key it has now; a new one is written there first, in both languages`);
     }
   }
 }

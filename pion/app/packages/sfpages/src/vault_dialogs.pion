@@ -972,6 +972,10 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
     if initial_name != "" {
       sf::dialog_facts_card_node(v, [(sf::t("common.confirmFact.vault"), initial_name)], loc="src/sfpages/vault_dialogs.pion@stillfail")
     }
+    // (where these devices come from: the person's trusted devices, managed in 安全 alone, never here)
+    sf::words_node(v, fn() {
+      sf::t(if vault_is_workspace(rv()) { "web-pages.vault.devicesDialog.sourceWorkspace" } else { "web-pages.vault.devicesDialog.sourcePersonal" })
+    }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
     v.show(fn() { !pending().is_empty() }, fn(sec) {
       sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       sf::words_node(sec, fn() { sf::t("web-pages.vault.devicesDialog.pendingTitle") }, fn() {
@@ -1044,6 +1048,10 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
   }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("web-pages.vault.devicesDialog.toSecurity") }, fn() {
+      shut()
+      (core.push)(.Security)
+    }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
     sf::foot_spacer_node(v, loc="src/sfpages/vault_dialogs.pion@stillfail")
     sf::button_node(v, fn() { sf::t("common.close") }, fn() { shut() }, tone=.Primary, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
   })

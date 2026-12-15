@@ -337,7 +337,10 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
     let after = self.hub.heads.get(ws).unwrap_or(0L)
     let id = "s" + self.serial.to_string()
     self.hub.memory_sync.set(ws, id)
-    self.hub_send_text(station_mesh::hub_state_sync(id, ws, after, ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND], after == 0L))
+    let kinds = ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND]
+    // (a hub from before refuses a kind it does not know: records asked only of one that keeps them)
+    if self.hub.machine.records { kinds.push("records") }
+    self.hub_send_text(station_mesh::hub_state_sync(id, ws, after, kinds, after == 0L))
     self.hub_put_describe(ws, true)
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
@@ -443,6 +446,8 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
       self.hub.memory_loaded.set(ws, true)
       if self.hub_sync_carried(secs) { self.rosters_changed() }
       if first || mem_changed { self.hub_notify_memory(ws) }
+      // (what the hub keeps of the records is known now: this station's rows it lacks put to it)
+      self.records_publish(ws)
     }
     "fanout.ask.ok" | "sleep.ok" | "sleep.rejected" => { let _ = self.hub_answered(frame, kind, now, secs) }
     "state.put.ok" | "state.put.err" => self.hub_state_put_answered(frame, kind)
@@ -489,6 +494,10 @@ fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now
     let remote = from != self.client.key.id
     if remote && notify_memory { self.hub_notify_memory(ws) }
     return remote
+  }
+  if kind == "records" {
+    self.hub_take_record(ws, key, value, deleted)
+    return false
   }
   if from == self.client.key.id || deleted { return false }
   if kind == "ways" {
@@ -600,6 +609,10 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     None => ()
   }
   match self.hub_marks_peer(ws, request, secs) {
+    Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
+    None => ()
+  }
+  match self.ws_records_peer(ws, request) {
     Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
     None => ()
   }

@@ -145,7 +145,8 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
     .min_height(.Is(Some(rows.to_double() * textarea_line + textarea_in)), loc="src/controls/field_node.pion@ui")
     |> ignore
     match corner {
-      Some(k) => f.radius(.Is(k), loc="src/controls/field_node.pion@ui") |> ignore
+      // (a corner said for it its card's step; in Comma's look a field's, rounded-md, whatever it was said: look_corner)
+      Some(k) => f.radius(.Is(look_corner(k)), loc="src/controls/field_node.pion@ui") |> ignore
       Option::None => f.radius(.By(fn() { field_round() }), loc="src/controls/field_node.pion@ui") |> ignore
     }
     let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, edited?=edited, colors_by=fn() {
@@ -196,7 +197,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
     |> ignore
     if comma_look_set.untracked() {
       // (Comma's look, as the field is made: its xs shadow. Nothing is bound in still.fail's own look)
-      f.shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/field_node.pion@ui") |> ignore
+      f.shadow(.By(fn() { control_shadow() }), loc="src/controls/field_node.pion@ui") |> ignore
     }
     // (pointed at as a whole, as the old frame's box is by its id: lit with the pointer on its padding too; a press
     // there its field's, as on the field: the caret, its menu to paste)
@@ -220,7 +221,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
       } else if p >= 1.0 {
         field_edge(hot=true, solid=solid)
       } else {
-        (control_edge_w, mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
+        (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
       }
     }), loc="src/controls/field_node.pion@ui")
     |> ignore

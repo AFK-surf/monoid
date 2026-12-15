@@ -328,6 +328,12 @@ pub fn project_chat_row_of_record(
     if thread_opt.is_some() && ws_role != "viewer" {
       extra.push(("mayPublish", base_codec::json_bool(true)))
     }
+    if j_bool(raw, "ownsSession") && ws_role != "viewer" {
+      extra.push(("deletable", base_codec::json_bool(true)))
+      if j_arr(raw, "opened").length() > 0 {
+        extra.push(("hasOpened", base_codec::json_bool(true)))
+      }
+    }
     if is_admin {
       extra.push(("mayMove", base_codec::json_bool(true)))
     }

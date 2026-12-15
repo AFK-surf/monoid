@@ -52,12 +52,7 @@ fn ClientCore::archive_names_station(self : ClientCore, topic : protocol::Topic,
         Some((at, th, sess)) => {
           if at == st { return true }
           match self.chat_opened_source(at, th, sess) {
-            Some(row) => {
-              for entry in self.chat_opened_entries(at, row, self.lang, false) {
-                if entry.1 == st { return true }
-              }
-              false
-            }
+            Some(row) => self.chat_opened_stations(at, row).contains(st)
             None => false
           }
         }
@@ -230,11 +225,9 @@ fn ClientCore::archive_rows_confirmed(self : ClientCore, st : String) -> Bool {
 
 /// Whether a station's archive was read whole once (`data.listed(station, "archived")`: `list` of `archived`), what
 /// `views.ts` `listKnown` takes for known.
+/// Held of memory as `cc_list_marks.pion` keeps it.
 fn ClientCore::archive_listed(self : ClientCore, st : String) -> Bool {
-  match self.db.all("SELECT 1 FROM list WHERE station = ? AND list = 'archived'", params=[base_codec::json_str(st)]) {
-    sql::SqlResult::Ok(rows) => rows.length() > 0
-    sql::SqlResult::Err(_) => false
-  }
+  self.list_marked("archived", st)
 }
 
 fn ClientCore::archive_refresh(self : ClientCore, st : String, rows_changed : Bool) -> Unit {

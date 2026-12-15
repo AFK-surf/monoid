@@ -14,7 +14,7 @@ let PD_MIN : Int64 = 60000L
 let PD_GIB : Int64 = 1073741824L
 
 fn pd_mktemp(name : String) -> String {
-  let dir = "/tmp/sf-pd-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sf-pd-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir " + dir)
   dir
 }

@@ -279,9 +279,25 @@ test "over the cap pinned Pion toolchain caches stay, while deleted/idle/superse
     ref_: "refs/pull/9301/merge",
     size: 2328100L,
   }
+  let host_tc = Cache::{
+    ..c,
+    id: "tc-host",
+    key: "pion-station-host-toolchain-Linux-a5da0a9e0f5c4b6e8d2a1f3c7b9e4d6a8c0b2e4f6a8c0e2d4b6f8a0c2e4d6b8a",
+    ref_: "refs/pull/12580/merge",
+    size: 3000000L,
+  }
   let main_c = Cache::{ ..c, id: "main", size: 8000L * mb, accessed: t - 100.0 }
-  let kept = [main_c, station_tc, ui_tc, Cache::{ ..c, id: "feat", ref_: "refs/heads/feat/x", size: 50L * mb, accessed: t }]
+  let kept = [
+    main_c,
+    station_tc,
+    ui_tc,
+    host_tc,
+    Cache::{ ..c, id: "feat", ref_: "refs/heads/feat/x", size: 50L * mb, accessed: t },
+  ]
   cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", 7500L * mb)) == "[feat]", "feat alone")
+  // The host toolchain alone over the cap stays too (run 49288313470 deleted PR 12580's 3 m after it was saved).
+  let host_only = [main_c, host_tc]
+  cache_prune_must(ids_of(over_cap_caches(host_only, "refs/heads/main", 7500L * mb)) == "[]", "host toolchain")
   // Still pruned by deleted_head_cache after 5 m on a non-branch ref (e.g. tag push).
   let heads = heads_of(["refs/heads/main", "refs/heads/feat/x"])
   let active = select_prune_targets([main_c, station_tc], "refs/heads/main", heads, t + 30.0, always_missing)
@@ -301,6 +317,43 @@ test "over the cap pinned Pion toolchain caches stay, while deleted/idle/superse
   }
   let superseded = select_prune_targets([branch_tc, newer_branch_tc], "refs/heads/main", heads, t + 30.0, never_missing)
   cache_prune_must(ids_opt(superseded) == "Some([tc-branch])", ids_opt(superseded))
+  // The host toolchain is bound the same way: a deleted branch's after 5 m, an idle branch's after 2 h, an older pin's.
+  let host_deleted = Cache::{ ..host_tc, id: "tc-host-deleted", ref_: "refs/heads/ci/deleted" }
+  let host_active = select_prune_targets([main_c, host_deleted], "refs/heads/main", heads, t + 30.0, always_missing)
+  cache_prune_must(ids_opt(host_active) == "Some([])", ids_opt(host_active))
+  let host_gone = select_prune_targets([main_c, host_deleted], "refs/heads/main", heads, t + 300.0, always_missing)
+  cache_prune_must(ids_opt(host_gone) == "Some([tc-host-deleted])", ids_opt(host_gone))
+  let host_branch = Cache::{ ..host_tc, id: "tc-host-branch", ref_: "refs/heads/feat/x" }
+  let host_idle = select_prune_targets([host_branch], "refs/heads/main", heads, t + 2.0 * h, never_missing)
+  cache_prune_must(ids_opt(host_idle) == "Some([tc-host-branch])", ids_opt(host_idle))
+  let host_branch_new = Cache::{
+    ..host_branch,
+    id: "tc-host-branch-new",
+    key: "pion-station-host-toolchain-Linux-1b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d",
+    created: t + 10.0,
+    accessed: t + 10.0,
+  }
+  let host_superseded = select_prune_targets(
+    [host_branch, host_branch_new],
+    "refs/heads/main",
+    heads,
+    t + 30.0,
+    never_missing,
+  )
+  cache_prune_must(ids_opt(host_superseded) == "Some([tc-host-branch])", ids_opt(host_superseded))
+  // On the default branch too: a newer pin's host toolchain supersedes the older one at once (the over-cap exemption
+  // gives it no slot of its own, unlike the versioned pinned toolchains').
+  let host_main_old = Cache::{ ..host_tc, id: "tc-host-main-old", ref_: "refs/heads/main", accessed: t - 12.0 * h }
+  let host_main_new = Cache::{
+    ..host_branch_new,
+    id: "tc-host-main-new",
+    ref_: "refs/heads/main",
+    size: 3000000L,
+    created: t + 10.0,
+    accessed: t + 10.0,
+  }
+  let host_main = select_prune_targets([host_main_old, host_main_new], "refs/heads/main", heads, t + 30.0, never_missing)
+  cache_prune_must(ids_opt(host_main) == "Some([tc-host-main-old])", ids_opt(host_main))
 }
 
 test "the repository's caches are held under 7.5 GB, main's never taken for it" {
@@ -639,6 +692,13 @@ test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfi
   // Existing 1-hash and 2-part run_id forms still fold to the same kind.
   k("pion-ui-cas-client-core-linux-x64-v2-" + sha1 + "-49065559304-1", "Some(pion-ui-cas-client-core-linux-x64-v2-" + sha1 + ")")
   k("pion-ui-cas-linux-x64-v10-" + sha1 + "-" + lock1, "Some(pion-ui-cas-linux-x64-v10-" + sha1 + ")")
+  // The web's wasm32 slot (its ssa/ kept) supersedes v1 as a variant of one family.
+  k("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64-v2-" + sha1 + ")")
+  f("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64, true)")
+  f("pion-ui-cas-web-linux-x64-v1-" + sha1 + "-" + lock2, "Some(pion-ui-cas-web-linux-x64, true)")
+  // pdf-worker.wasm's one module a key: a new key supersedes the last.
+  k("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1)")
+  f("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1, false)")
   // Regression: non-pion-ui-cas keys keep their exact existing kind and family behavior.
   k("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677)")
   f("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677, false)")
@@ -786,4 +846,30 @@ test "a variant of a family only moved forward goes 1 hour after a newer one was
     fam_str(family_of("native-cargo-reg-v2-other-" + lock)) == "Some(native-cargo-reg-other, true)",
     "registry of the other lockfiles",
   )
+}
+
+test "the web's wasm32 slot and pdf-worker.wasm prune as their keys move on" {
+  let h = 3600.0
+  let mb = 1000000L
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let t = iso_s("2026-12-15T09:00:00Z")
+  let sha = "57787cdf942f4b5ab0d79ca0a1523348301f7966"
+  let lock1 = "0edf13257d8a3389ed05320fd427cfa1b11ed01ca9e5345a2a54c9cdcd17797f"
+  let lock2 = "5dc4efd0fd061011e6c1dac6214e41fff054b5a7b269d862858e2e2a2dabeb94"
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 60L * mb, created: t, accessed: t }
+  // web v1 (ssa/ dropped) is an older variant of v2's family: gone once it sat an hour after v2 was read, kept before
+  let web_v1 = Cache::{ ..c, id: "w1", key: "pion-ui-cas-web-linux-x64-v1-" + sha + "-" + lock1, created: t - 24.0 * h }
+  let web_v2 = Cache::{ ..c, id: "w2", key: "pion-ui-cas-web-linux-x64-v2-" + sha + "-" + lock2, created: t - 60.0, accessed: t - 60.0 }
+  let idle_hour = select_prune_targets([Cache::{ ..web_v1, accessed: t - 1.0 * h }, web_v2], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(idle_hour) == "Some([w1])", ids_opt(idle_hour))
+  let idle_59m = select_prune_targets([Cache::{ ..web_v1, accessed: t - 3540.0 }, web_v2], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(idle_59m) == "Some([])", ids_opt(idle_59m))
+  // pdf-worker.wasm: one kind, the newest kept; an older one of a megabyte or more goes, a smaller one is left
+  let pdf_old = Cache::{ ..c, id: "p1", key: "pion-pdf-worker-linux-x64-v1-" + lock1, created: t - 600.0, accessed: t - 600.0 }
+  let pdf_new = Cache::{ ..c, id: "p2", key: "pion-pdf-worker-linux-x64-v1-" + lock2, size: 1100000L }
+  let small = select_prune_targets([Cache::{ ..pdf_old, size: 999999L }, pdf_new], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(small) == "Some([])", ids_opt(small))
+  let big = select_prune_targets([Cache::{ ..pdf_old, size: 1000000L }, pdf_new], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(big) == "Some([p1])", ids_opt(big))
 }

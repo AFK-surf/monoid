@@ -19,7 +19,8 @@ fn ses_count_shared_mark_selects(sh : sqlite_shell::SqliteShell, from : Int) -> 
   let mut n = 0
   for i in from..<sh.ran.length() {
     let s = sh.ran[i]
-    if s.contains("SELECT") && s.contains("FROM shared_mark") {
+    // (the station's marks read whole, or a burst's rows' marks read by key: `shared_mark_points_sql`)
+    if s.contains("SELECT") && (s.contains("FROM shared_mark") || s.contains("JOIN shared_mark")) {
       n += 1
     }
   }
@@ -242,7 +243,9 @@ test "real SQLite: apply_shared_delta_in_burst (81 rows) and multi-event chat-sh
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let mut_selects = ses_count_shared_mark_selects(sh, start_mut)
-  ses_must(mut_selects == 2, "mid-burst shared_mark mutation must invalidate cache and reload once (expected 2, got " + mut_selects.to_string() + ")")
+  // (the first `chat-shared` answered of the marks held across bursts since step 2: none read; the pin writes
+  // `shared_mark`, so the second reads them again, once)
+  ses_must(mut_selects == 1, "mid-burst shared_mark mutation must invalidate held marks and reload once (expected 1, got " + mut_selects.to_string() + ")")
   // Verify sh-2 row in SQLite reflects the new pin!
   match core.db.all("SELECT pinned_at FROM chat WHERE station = 'ws/a' AND id = 'sh-2'") {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => ses_must(sql::col_int64(rs[0], 0) == 9999L, "sh-2 must reflect mid-burst pin 9999")

@@ -224,7 +224,7 @@ test("each target reads its own files to its own list: --init, an empty list, --
     const git = initTempGit(dir);
     mkdirSync(join(dir, "scripts"));
     write("station/src/s.ts", 'export const s = "乙";\n');
-    write("client/core-ts/src/c.ts", 'export const c = "甲";\nexport const d = "丙";\n');
+    write("shared/c.ts", 'export const c = "甲";\nexport const d = "丙";\n');
     write("shared/sh.ts", 'export const sh = "己";\n');
     write("web/src/ok.tsx", 'export const ok = <b title={t("k")}>{t("words")}</b>;\n// non-ui: input matcher\nexport const m = /[，；]/;\n');
     // (built code, a test and a declaration are not read)
@@ -235,17 +235,15 @@ test("each target reads its own files to its own list: --init, an empty list, --
     write("pion/station-main/packages/station_ops/src/o.pion", "let o = 1\n");
 
     // A target's list missing fails cleanly; --init names one list.
-    assert.equal(run(["--target", "core"], dir).code, 1);
+    assert.equal(run(["--target", "shared"], dir).code, 1);
     assert.equal(run(["--all", "--init"], dir).code, 1);
     assert.equal(run(["--target", "station", "--init"], dir).code, 0);
-    assert.equal(run(["--target", "core", "--init"], dir).code, 0);
     assert.equal(run(["--target", "shared", "--init"], dir).code, 0);
     assert.equal(run(["--target", "web", "--init"], dir).code, 0);
     assert.equal(run(["--target", "web", "--init"], dir).code, 1, "the list is there: it only falls");
     assert.equal(run(["--target", "pion-core", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-station", "--init"], dir).code, 0);
-    assert.deepEqual(listOf(read("scripts/core-words.allow")), ['client/core-ts/src/c.ts: "丙"', 'client/core-ts/src/c.ts: "甲"']);
-    assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/sh.ts: "己"']);
+    assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/c.ts: "丙"', 'shared/c.ts: "甲"', 'shared/sh.ts: "己"']);
     assert.deepEqual(listOf(read("scripts/station-words.allow")), ['station/src/s.ts: "乙"']);
     // An empty list is its header alone: no line after it.
     assert.equal(read("scripts/web-words.allow"), TARGETS.web!.header);
@@ -262,7 +260,7 @@ test("each target reads its own files to its own list: --init, an empty list, --
     assert.match(added.stderr, /^web words: 1 problem/);
     assert.match(added.stderr, /web\/src\/page\.tsx: "新的"/);
     assert.equal(run(["--all", "--base", "HEAD"], dir).code, 1);
-    assert.equal(run(["--target", "core", "--base", "HEAD"], dir).code, 0, "the core's list is the core's alone");
+    assert.equal(run(["--target", "shared", "--base", "HEAD"], dir).code, 0, "the shared list is shared's alone");
     write("scripts/web-words.allow", TARGETS.web!.header + 'web/src/page.tsx: "新的"\n');
     const anew = run(["--target", "web", "--base", "HEAD"], dir);
     assert.equal(anew.code, 1);
@@ -270,16 +268,16 @@ test("each target reads its own files to its own list: --init, an empty list, --
     write("scripts/web-words.allow", TARGETS.web!.header);
     rmSync(join(dir, "web/src/page.tsx"));
 
-    // A literal gone from the core fails until --update takes it out of the list, which never adds.
-    write("client/core-ts/src/c.ts", 'export const c = "甲";\nexport const e = "丁";\n');
-    const gone = run(["--target", "core"], dir);
+    // A literal gone from shared fails until --update takes it out of the list, which never adds.
+    write("shared/c.ts", 'export const c = "甲";\nexport const e = "丁";\n');
+    const gone = run(["--target", "shared"], dir);
     assert.equal(gone.code, 1);
-    assert.match(gone.stderr, /"丙"\n {4}is in scripts\/core-words\.allow and not in the code any more: take it out \(node scripts\/i18n-words\.ts --target core --update\)/);
-    assert.match(gone.stderr, /"丁"\n {4}a person's words go through t\(/);
+    assert.match(gone.stderr, /"丙"\n {4}is in scripts\/shared-words\.allow and not in the code any more: take it out \(node scripts\/i18n-words\.ts --target shared --update\)/);
+    assert.match(gone.stderr, /"丁"\n {4}a person's words go through the catalog/);
     const updated = run(["--all", "--update"], dir);
     assert.equal(updated.code, 1, "--update takes out, never adds");
-    assert.deepEqual(listOf(read("scripts/core-words.allow")), ['client/core-ts/src/c.ts: "甲"']);
-    write("client/core-ts/src/c.ts", 'export const c = "甲";\n');
+    assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/c.ts: "甲"', 'shared/sh.ts: "己"']);
+    write("shared/c.ts", 'export const c = "甲";\n');
     assert.equal(run(["--all", "--update"], dir).code, 0);
     assert.equal(run(["--all", "--base", "HEAD"], dir).code, 0);
 

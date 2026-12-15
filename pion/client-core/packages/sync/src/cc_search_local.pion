@@ -168,6 +168,7 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   searches.find_kept.clear()
   searches.find_kept_order.clear()
   self.opened_kept.clear()
+  self.moved_cache.clear()
   searches.workspace_docs.clear()
   self.overview_parts.clear()
   self.overview_parts_order.clear()

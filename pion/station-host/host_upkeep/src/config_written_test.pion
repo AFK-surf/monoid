@@ -4,7 +4,7 @@ import "base_codec"
 import "station_sys"
 
 fn cw_dir() -> String {
-  let dir = "/tmp/stillfail-config-written-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-config-written-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::unlink(dir + "/config.json")
   dir

@@ -1,0 +1,47 @@
+import "effect"
+
+// Parity with client/core-ts/test/vault.test.ts's `vaultGrants` boundary test (cc_vault_grants.pion `vault_grants_read`,
+// cc_vault_held.pion `vault_let_go_*`): what each station said of its grants is let go of with the account and the
+// workspace, and a read answered after the account moved on is dropped.
+
+fn vgh_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn vgh_said(core : ClientCore) -> Unit {
+  let by : Map[String, GrantsRead] = Map::new()
+  by.set("st1", GrantsRead::{ offline: false, grants: [] })
+  core.vault.grants.set(OPS_WS, by)
+}
+
+test "parity(vault-grants): the account or workspace let go of takes what was read of its grants" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  vgh_said(core)
+  core.vault_let_go_workspace(OPS_WS)
+  vgh_must(!core.vault.grants.contains(OPS_WS), "the workspace let go of")
+  vgh_said(core)
+  core.vault_let_go_workspace("another")
+  vgh_must(core.vault.grants.contains(OPS_WS), "another workspace's going keeps this one's")
+  core.vault_let_go_account()
+  vgh_must(core.vault.grants.length() == 0, "the account let go of")
+}
+
+test "parity(vault-grants): a read of a station's grants answered after the account moved on is dropped" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  core.set_online(true)
+  let before = st.held.length()
+  core.vault_grants_read(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  if st.held.length() == before {
+    // (no link to ask on: said not reached at once, under the account as it is)
+    vgh_must(core.vault.grants.contains(OPS_WS), "not reached, said")
+    return
+  }
+  core.account_epoch += 1L
+  st.answer(200, "{\"grants\":[{\"id\":\"r_late\"}]}")
+  let _ = rt.run_ready()
+  vgh_must(!core.vault.grants.contains(OPS_WS), "the late answer dropped")
+}

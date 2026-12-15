@@ -186,8 +186,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.reconnect_bg_clear()
   self.archive_slots_clear()
   self.pace_write_due.clear()
+  self.pace_legacy_swept.clear()
   self.profiles_overview.clear()
   self.clear_profile_rows_memos()
+  self.chat_gpus_kept.clear()
   self.attention_made.clear()
   self.made.clear()
   self.chat_rows_moved.clear()
@@ -218,6 +220,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   let renames_waiting = self.ws_renames.clear()
   self.overview_cache.clear_entries()
   self.opened_kept.clear()
+  self.moved_cache.clear()
+  self.opened_meta.clear()
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
   self.pending_wire_events.clear()
@@ -271,6 +275,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.other_presets_reads.clear()
   self.stars_held.clear()
   self.board_drafts_held.clear()
+  self.ws_records_pending.clear()
   // (the drafts' files going up are the account's: the next one's are asked anew)
   self.board_going.clear()
   // (what was chosen, drafted, borrowed or checked is the account's; the device's own records stay)
@@ -396,6 +401,11 @@ pub fn ClientCore::rebind_default_station(
   }
   self.workspace = eff_ws
   self.station = eff_st
+  // (a default station outside the roster its workspace's rows were found of may write rows of its own: found again)
+  match self.ws_inventory_clean.get(eff_ws) {
+    Some(c) if eff_st.starts_with(eff_ws + "/") && !c.wanted.contains(eff_st) => self.ws_inventory_clean.remove(eff_ws)
+    _ => ()
+  }
   self.md_stores.set_default_station(eff_st)
   self.local_outbox.set_station(eff_st)
   self.router.workspace = eff_ws

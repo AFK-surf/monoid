@@ -19,6 +19,8 @@ pub struct S3Backup {
   woken : AtomicInt
   closed : AtomicInt
   history : CopyHistory
+  // Each failing place's backoff kept across restarts, the copies' thread's stations' too (`copies_retry_gate.pion`).
+  retry_gate : RetryGate
 }
 
 struct S3Keeping {
@@ -34,11 +36,12 @@ struct S3Keeping {
   mut reason : String
 }
 
-fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None) -> S3Backup {
+fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None) -> S3Backup {
   let h = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    retry_gate: RetryGate::load(data, clock_now_ms(w)),
   }
   let real = real_data(data)
   // (the station's one backup worker: the cloud archive's uploads give way by the round trips it samples)
@@ -46,7 +49,7 @@ fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runt
   kept.clear()
   kept.push(h)
   UPLOAD_SAMPLER.unlock()
-  spawn(owners, fn() -> Unit { h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }) })
+  spawn(owners, fn() -> Unit { h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces) })
   h
 }
 
@@ -108,14 +111,39 @@ fn S3Backup::reconfigure(self : S3Backup) -> Unit {
   self.notify()
 }
 
-fn S3Backup::close(self : S3Backup) -> Unit {
+// A handover's (copies.ts `#close` with `handover`) aborts at once: the next process already runs on this data
+// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for. A cold stop gives the
+// worker its last level, ten seconds at most.
+fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
   self.closed.store(1)
+  if handover {
+    // (closed before the cancel: the worker makes no new token, skips every target and ends)
+    self.reconfigure()
+    self.wake.close()
+    return
+  }
   self.notify()
   match self.drained.recv_timeout(10000L) {
     Err(_) => self.reconfigure()
     Ok(_) => ()
   }
   self.wake.close()
+}
+
+// A slot's state as the worker first takes it up (copies.ts `#levelS3`): a backoff kept from before this process for
+// the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
+// worker waits by (at once where it is due).
+fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:""}
+  match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
+    Some((tries, next)) => {
+      let left = next - wall_ms
+      s.tries = tries
+      s.again = if left > 0L { mono_ms + left } else { -1L }
+    }
+    None => ()
+  }
+  s
 }
 
 fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> station_replica::S3TargetStatus {
@@ -152,7 +180,18 @@ fn s3_due(last : Int64, now : Int64, closing : Bool) -> Int64 {
   if closing || last < 0L || now < last || now - last >= S3_LEVEL_MIN_MS { -1L } else { last + S3_LEVEL_MIN_MS }
 }
 
-fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, exports : host_runtime::BoundedChan[ExportAsk], refresh : (Int64) -> Unit) -> Unit {
+// When the S3 worker levels a slot next (copies.ts `#levelS3`): -1 at once, else the time it is due. A pending
+// retirement skips a healthy target's coalescing wait, never a failed one's backoff (each ordinary head would try a
+// failing target again at once); only an urgent ask or closing cuts that short.
+fn s3_level_at(tries : Int, again : Int64, last : Int64, now : Int64, closing : Bool, forced : Bool, retiring : Bool) -> Int64 {
+  let want_now = forced || retiring
+  let due = if tries > 0 { again } else { s3_due(last, now, closing || want_now) }
+  let bypass_wait = closing || (if tries > 0 { forced } else { want_now })
+  if due > now && !bypass_wait { due } else { -1L }
+}
+
+fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, exports : host_runtime::BoundedChan[ExportAsk], refresh : (Int64) -> Unit, traces~ : Option[host_runtime::BoundedChan[String]] = None) -> Unit {
+  let on_trace = match traces { Some(t) => Some(copies_trace_to(t)); None => None }
   let targets : Map[String,S3Keeping] = Map::new()
   // (the station's one shared rate, never made anew as the worker starts over: copies.ts keeps one `#pace` for every
   // upload, and the cloud archive's thread may be taking from it meanwhile)
@@ -204,8 +243,10 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           crypto::sha256_hex(target.secret_access_key.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + head.origin
           let state = match targets.get(slot) {
             Some(s) if s.identity == identity => s
-            _ => {
-              let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:""}
+            other => {
+              // (set anew: tried at once, its backoff with what it was)
+              if other is Some(_) { self.retry_gate.clear(ws + "\ns3:" + target.id, clock_now_ms(w)) }
+              let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
               let _ = synced.remove(slot)
               targets.set(slot,s)
               self.record(slot,s,None)
@@ -213,13 +254,13 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
             }
           }
           let now = clock_monotonic_us() / 1000L
-          let urgent = forced || (heads.is_some() && retiring)
-          if urgent || state.tries > 0 || state.done != head_said(head) {
-            let due = if state.tries > 0 { state.again } else { s3_due(synced.get(slot).unwrap_or(-1L), now, closing || urgent) }
-            if due > now && !closing && !urgent {
+          let want_now = forced || (heads.is_some() && retiring)
+          if want_now || state.tries > 0 || state.done != head_said(head) {
+            let due = s3_level_at(state.tries, state.again, synced.get(slot).unwrap_or(-1L), now, closing, forced, heads.is_some() && retiring)
+            if due >= 0L {
               again = earliest(again, due)
             } else {
-              self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh)
+              self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace)
               if state.done == head_said(head) { synced.set(slot, clock_monotonic_us() / 1000L) }
               again = earliest(again, state.again)
             }
@@ -230,6 +271,11 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
     }
     for slot in targets.keys() {
       if active.contains(slot) { continue }
+      // (a target gone from the settings: its backoff with it)
+      let parts = slot.split("\n")
+      let mut kept = false
+      for t in config.s3 { if t.id == parts[1] { kept = true } }
+      if !kept { self.retry_gate.clear(parts[0] + "\ns3:" + parts[1], clock_now_ms(w)) }
       let _ = synced.remove(slot)
       let _ = targets.remove(slot)
       let statuses = self.status.lock()
@@ -247,8 +293,10 @@ fn S3Backup::sync(
   slot : String, mbps : Double, pace : station_replica::Pace,
   stamp : String = "", refresh : (Int64) -> Unit = fn(_) { () },
   send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
+  on_trace : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
   let now_ms = fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } }
+  let start_ms = now_ms()
   let log_err = fn(msg : String) -> Unit { match w { Some(ww) => io_eprintln(ww, msg); None => () } }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let base = station_replica::s3_known_base(target.prefix, key, head.workspace, head.origin)
@@ -390,8 +438,11 @@ fn S3Backup::sync(
       state.tries = 0
       state.again = -1L
       state.reason = ""
+      self.retry_gate.note_success(head.workspace + "\ns3:" + target.id, now_ms())
+      replica_level_s3_ok(on_trace, start_ms, now_ms(), missing)
     }
     Err(e) if e.reason == "refresh" => {
+      replica_level_s3_stale(on_trace, start_ms, now_ms())
       state.live = None
       state.known = None
       state.done = ""
@@ -399,19 +450,22 @@ fn S3Backup::sync(
       state.again = -1L
     }
     Err(e) => {
+      replica_level_s3_failed(on_trace, start_ms, now_ms(), e.why, e.reason)
       // A PUT may have reached the bucket even if its answer was lost.
       state.live = None
       state.known = None
-      if state.tries == 0 { log_err("copies: S3 " + target.id + " failed: " + e.why) }
+      if state.tries == 0 || state.reason == "" { log_err("copies: S3 " + target.id + " failed: " + e.why) }
       // (noted as it begins to fail, or fails for another reason: copies.ts `wasError === null || reason !== prevReason`)
       if state.tries == 0 || state.reason != e.reason {
         if !self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { target.bucket },false,(0,0,0,0L),e.reason,Some(e.why)) { log_err("copies: backup history not saved") }
       }
       state.reason = e.reason
       self.record(slot,state,Some(e))
-      let wait = RETRY_MS * (1L << (if state.tries > 7 { 7 } else { state.tries }))
-      state.tries += 1
-      state.again = clock_monotonic_us() / 1000L + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
+      // (the backoff kept across restarts: a station handed over again and again goes on waiting where it was)
+      let at = now_ms()
+      let (tries, next) = self.retry_gate.note_failure(head.workspace + "\ns3:" + target.id, s3_retry_fingerprint(target), at)
+      state.tries = tries
+      state.again = clock_monotonic_us() / 1000L + (if next - at > 1L { next - at } else { 1L })
     }
   }
 }

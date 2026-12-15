@@ -43,7 +43,7 @@ fn ClientCore::vault_touched(self : ClientCore, ws : String) -> Unit {
       }
       return false
     }
-    if t.name != "vaults" && t.name != "vaultItems" && t.name != "vaultUses" {
+    if t.name != "vaults" && t.name != "vaultItems" && t.name != "vaultUses" && t.name != "vaultGrants" {
       return false
     }
     let w = topic_text(t, "workspace")
@@ -65,7 +65,7 @@ fn ClientCore::vault_touched_all(self : ClientCore, generation_sent : Bool = fal
     self.device_touch("workspaceMarks")
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "lockPrompts" || t.name == "chat" || (inbox_on && t.name == "workspaceMarks")
+    let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "vaultGrants" || t.name == "lockPrompts" || t.name == "chat" || (inbox_on && t.name == "workspaceMarks")
     affected && !(generation_sent && is_vault_topic(t.name))
   })
 }

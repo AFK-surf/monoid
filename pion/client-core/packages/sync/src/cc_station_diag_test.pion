@@ -34,7 +34,7 @@ fn sdg_text(v : base_codec::Json, k : String) -> String {
   }
 }
 
-fn sdg_core(rt : effect::Runtime, st : HeldStation) -> ClientCore {
+fn sdg_core(rt : effect::Runtime, st : HeldStation, listed : String = "") -> ClientCore {
   let core = ops_core(rt, SimAccountDb::new(rt), st)
   // (the wall clock: 2026-11-20 15:50 in UTC+8)
   core.set_choose_host(fn(_a : String) -> Bool { false }, fn() -> Int64 { 1795161000000L })
@@ -42,7 +42,7 @@ fn sdg_core(rt : effect::Runtime, st : HeldStation) -> ClientCore {
   let _ = store::upsert_workspace(
     core.db,
     OPS_WS,
-    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\",\"version\":\"0.1.1288\",\"last_seen\":1795160700}]}",
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\",\"version\":\"0.1.1288\",\"last_seen\":1795160700" + listed + "}]}",
     confirmed=Some(1000L),
   )
   core
@@ -64,7 +64,7 @@ test "stationDiag: the station's stream as it last said, missing with its next t
   sdg_must(told.contains("\"id\":1"), "told as it changed: " + told)
   let missing = sdg_value(core, 2)
   let ms = base_codec::json_stringify(missing)
-  sdg_must(sdg_text(missing, "cause") == "station" && sdg_text(missing, "retryText") == "已连续失败 2 次 · 下次重试 15:50:04", "missing: " + ms)
+  sdg_must(sdg_text(missing, "cause") == "unreached" && sdg_text(missing, "retryText") == "已连续失败 2 次 · 下次重试 15:50:04", "missing: " + ms)
   sdg_must(ms.contains("\"ways\":[]") && ms.contains("\"addresses\":[]") && sdg_text(missing, "relayNodeText") == "中继", "no route made up: " + ms)
   core.note_station_link(OPS_WS + "/st1", ConnectionState::Disconnected("awaiting_admission"))
   let held = sdg_value(core, 3)
@@ -72,6 +72,21 @@ test "stationDiag: the station's stream as it last said, missing with its next t
   core.note_station_link(OPS_WS + "/st1", ConnectionState::Connected)
   let up = sdg_value(core, 4)
   sdg_must(sdg_text(up, "cause") == "silent" && sdg_text(up, "retryText") == "", "up, misses let go: " + base_codec::json_stringify(up))
+}
+
+test "stationDiag: down and listed by the cloud without online (as it lists every station) is unreached; online false says the station" {
+  let rt = effect::Runtime::new()
+  let unlisted = sdg_core(rt, HeldStation::new())
+  unlisted.note_station_link(OPS_WS + "/st1", ConnectionState::Reconnecting(2000))
+  sdg_must(sdg_text(sdg_value(unlisted, 1), "cause") == "unreached", "without online: unreached")
+  let rt2 = effect::Runtime::new()
+  let off = sdg_core(rt2, HeldStation::new(), listed=",\"online\":false")
+  off.note_station_link(OPS_WS + "/st1", ConnectionState::Reconnecting(2000))
+  sdg_must(sdg_text(sdg_value(off, 1), "cause") == "station", "online false: the station")
+  let rt3 = effect::Runtime::new()
+  let on = sdg_core(rt3, HeldStation::new(), listed=",\"online\":true")
+  on.note_station_link(OPS_WS + "/st1", ConnectionState::Reconnecting(2000))
+  sdg_must(sdg_text(sdg_value(on, 1), "cause") == "unreached", "online true: unreached")
 }
 
 test "stationDiag: nothing of a station once its workspace or the account goes, nothing of one not readable" {
@@ -91,7 +106,7 @@ test "stationDiag: nothing of a station once its workspace or the account goes, 
   sdg_must(base_codec::json_stringify(gated).contains("unauthenticated"), "refused: " + base_codec::json_stringify(gated))
 }
 
-test "stationDiag: opening again after it was down stays down; opening first, or after it was up, is not down" {
+test "stationDiag: opening again after it was down stays down; opening first, or after it was up or stopped while up, is not down" {
   let rt = effect::Runtime::new()
   let st = HeldStation::new()
   let core = sdg_core(rt, st)
@@ -100,15 +115,20 @@ test "stationDiag: opening again after it was down stays down; opening first, or
   sdg_must(sdg_text(sdg_value(core, 1), "cause") == "silent", "opening first: not down")
   core.note_station_link(at, ConnectionState::Reconnecting(2000))
   core.note_station_link(at, ConnectionState::Connecting)
-  sdg_must(sdg_text(sdg_value(core, 2), "cause") == "station", "opening again after a miss: down")
+  sdg_must(sdg_text(sdg_value(core, 2), "cause") == "unreached", "opening again after a miss: down")
   core.note_station_link(at, ConnectionState::Connecting)
-  sdg_must(sdg_text(sdg_value(core, 3), "cause") == "station", "opening again and again: still down")
+  sdg_must(sdg_text(sdg_value(core, 3), "cause") == "unreached", "opening again and again: still down")
   core.note_station_link(at, ConnectionState::Disconnected("stopped"))
   core.note_station_link(at, ConnectionState::Connecting)
-  sdg_must(sdg_text(sdg_value(core, 4), "cause") == "station", "opening after it was stopped: down")
+  sdg_must(sdg_text(sdg_value(core, 4), "cause") == "unreached", "opening after it was stopped: down")
   core.note_station_link(at, ConnectionState::Connected)
   core.note_station_link(at, ConnectionState::Connecting)
   sdg_must(sdg_text(sdg_value(core, 5), "cause") == "silent", "opening after it was up: not down")
+  // (stopped while up, a workspace switched from: opened again as it is switched back to, not down)
+  core.note_station_link(at, ConnectionState::Connected)
+  core.note_station_link(at, ConnectionState::Disconnected("stopped"))
+  core.note_station_link(at, ConnectionState::Connecting)
+  sdg_must(sdg_text(sdg_value(core, 7), "cause") == "silent", "opening after it was stopped while up: not down")
 }
 
 test "stationDiag: what is kept of a workspace's stations let go of with it, listed or not" {

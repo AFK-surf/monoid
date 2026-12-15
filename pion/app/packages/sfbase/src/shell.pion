@@ -26,6 +26,15 @@ pub struct Shell {
   pub open_notice_sheet : (Source, ChatRef) -> Bool
   pub notice_sheet_chat : () -> Option[ChatRef]
   pub edit_rail : () -> Unit
+  /// Page `p` opened where 远程 keeps it: a sign-in's screen in a window of its own where the layout sends it there
+  /// (should_open_in_window), a station's screen or terminal a tab of 远程's (remote_space): whether it went.
+  pub window : (Page) -> Bool
+  /// Page `p` taken back from a window of its own into 远程's tabs where the layout has them (a desktop's wide frame:
+  /// sfbase's remote_space), 远程 put in place: whether it went there.
+  pub tab : (Page) -> Bool
+  /// What page `p` held let go of, as its page leaving the stack would (a tab of 远程's closed: a screen's view, a
+  /// terminal's stream), by the source the shell reads.
+  pub release : (Page) -> Unit
   /// Whether its pages are a phone's stack, one shown at a time (a plain chat notification opens in a bottom sheet
   /// over the current page without modifying the stack or workspace; service/history notifications push over it,
   /// open_links.pion's notice_over_stack).
@@ -44,6 +53,9 @@ pub fn bare_shell() -> Shell {
     behind: fn(_) { },
     open: stack_open,
     open_over: stack_open,
+    window: fn(_) { false },
+    tab: fn(_) { false },
+    release: fn(_) { },
     detail: fn(_, _, _) { },
     open_job: fn(_, _, _) { },
     beside: fn(_, _) { Option::None },

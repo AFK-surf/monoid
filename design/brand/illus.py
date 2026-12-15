@@ -136,16 +136,6 @@ def card(x, y):
             + stroke(f"M{f(x + 34)} {f(y + 28)}H{f(x + 52)}", "var(--line)"))
 
 
-def bubble(x, y):
-    """A team chat: a speech bubble, its lines."""
-    w, h = 70, 44
-    d = (f"M{f(x + 7)} {f(y)}H{f(x + w - 7)}a7 7 0 0 1 7 7V{f(y + h - 7)}a7 7 0 0 1-7 7H{f(x + 24)}l-10 9v-9H{f(x + 7)}"
-         f"a7 7 0 0 1-7-7V{f(y + 7)}a7 7 0 0 1 7-7Z")
-    return (stroke(d, "var(--ink)", "var(--panel)")
-            + stroke(f"M{f(x + 12)} {f(y + 14)}H{f(x + 56)}M{f(x + 12)} {f(y + 24)}H{f(x + 44)}", "var(--line)")
-            + stroke(f"M{f(x + 12)} {f(y + 34)}H{f(x + 30)}", "var(--ink)"))
-
-
 # ---- the wires ----
 
 def wire(p0, p1, p2, p3, live=True, dots=(0.5,)):
@@ -193,8 +183,6 @@ def scenes():
     s = (sx2 + sw, sy2 + sh / 2)
     yield "no-profile", svg(320, 160, "A station waiting for an account", station(sx2, sy2)
                             + wire(s, (s[0] + 40, s[1]), (194 - 40, 80), (194, 80), live=False) + card(194, 57))
-    yield "no-connect", svg(320, 160, "A station waiting for a team chat", station(sx2, sy2)
-                            + wire(s, (s[0] + 40, s[1]), (194 - 40, 80), (194, 80), live=False) + bubble(194, 58))
     # signing in: a phone, a laptop and a station, all joined
     px, py = 46, 96
     lx, ly = 138, 34

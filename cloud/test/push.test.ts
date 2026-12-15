@@ -126,6 +126,22 @@ test("a notification says what was said as plain words, Markdown's marks out, as
   assert.equal(noticeBody("block", "选 **A** 还是 *B*", "Claude"), "需要你处理 · 选 A 还是 B");
 });
 
+test("a link, picture or Slack link the text was cut off in the middle of shows as its words, as a chat's row shows it", () => {
+  const cut = "[排查退组失效原因](https://app.example.test/o/01EXAMPLE00000000000000000/" + "a".repeat(64) + "/bot%40hub.01EXAMPLE";
+  assert.equal(noticeBody("done", cut, "Claude"), "Claude: 排查退组失效原因");
+  assert.equal(noticeBody("message", "见 [](https://example.com/very/long", "Bob"), "Bob: 见 [链接]");
+  assert.equal(noticeBody("message", "See [](https://example.com/very/long", "Bob", "en"), "Bob: See [link]");
+  assert.equal(noticeBody("message", "![shot](https://example.com/a/very/long", "Bob"), "Bob: [图片]");
+  assert.equal(noticeBody("message", "[说明](<https://example.com/long", "Bob"), "Bob: 说明");
+  assert.equal(noticeBody("message", "<https://example.com/long|标题", "Bob"), "Bob: 标题");
+  assert.equal(noticeBody("message", "<https://example.com/long", "Bob"), "Bob: [链接]");
+  assert.equal(noticeBody("message", "<https://example.com/long|", "Bob"), "Bob: [链接]");
+  // What is not a cut link stays as it was.
+  assert.equal(noticeBody("message", "[备注](待补充", "Bob"), "Bob: [备注](待补充");
+  assert.equal(noticeBody("message", "第一行 [a](https://unclosed\n第二行", "Bob"), "Bob: 第一行 [a]([链接] 第二行");
+  assert.equal(noticeBody("message", "[a](https://x.y/z) 和 [b](https://x.y/w)", "Bob"), "Bob: a 和 b");
+});
+
 test("a device that says what it shows gets only those kinds, and with its preview off only what happened", () => {
   const shows = showsOf({ kinds: { wait: true, failed: true, done: "off", message: false }, preview: false });
   assert.deepEqual([shown(shows, "block"), shown(shows, "failed"), shown(shows, "done"), shown(shows, "message"), shown(shows, "new_kind")], [true, true, false, false, false]);

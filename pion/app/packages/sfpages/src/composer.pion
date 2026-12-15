@@ -147,6 +147,7 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
 ///|
 fn composing_reset() -> Unit {
   comment_rows_live.clear()
+  composer_comment_fields.clear()
   composer_foot_way.v = Option::None
   composer_width_last.v = ("", "", 0.0, 0.0)
   composing.let_go.clear(loc="src/sfpages/composer.pion@stillfail")
@@ -519,10 +520,7 @@ fn sent_into_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
       sent_refuse(rk, row)
       return
     }
-    let to = match v.thread {
-      Some(th) => ToThread(th)
-      Option::None => ToSession(r.session)
-    }
+    let to = message_target(v, r.session)
     send_taken(src, r.station, to, collections::opt_unwrap(taken), fn(said) {
       // (in the chat or its outbox: what was changed of its history this round let go of)
       if recalled is Some(_) && !(said is .SentRefused(_)) {

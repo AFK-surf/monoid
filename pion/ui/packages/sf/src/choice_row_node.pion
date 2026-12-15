@@ -80,12 +80,19 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       } else {
         (text_in, wide_row_over)
       }
-      let corner = if at.small {
-        small_panel_inner(r_menu)
+      let corner = if list_row_flush(parent) {
+        0.0
+      } else if at.small {
+        menu_item_corner()
       } else if narrow {
         // (a page's row across it square; in a panel, round where it stands in from its sides: panel_row_corner)
+        // (on a card, concentric with the card's corner as it is drawn: look_concentric, in Comma's look the step of its
+        // scale for the card's less how far in the row stands)
         if card {
-          if parent.lent(panel_in_lent) is Some(p) && !p.small { dialog_row_corner } else { row_corner }
+          if comma_look_now() {
+            let (pad, outer) = list_card_in(parent)
+            look_concentric(outer, pad)
+          } else if parent.lent(panel_in_lent) is Some(p) && !p.small { look_concentric(dialog_card_corner, corner_inset) } else { look_concentric(card_corner, corner_inset) }
         } else if in_panel is Some(_) || at.sides > 0.5 {
           panel_row_corner(at, out)
         } else {
@@ -100,12 +107,14 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       } else {
         signals::untracked(fn() { ui::tree_theme().corner(.Xl2) })
       }
+      // (as it is drawn: its ground's corner and its press's alike)
+      let drawn = if narrow && card { corner } else { look_corner(corner) }
       r
       .row(.Is(true), loc="src/controls/choice_row_node.pion@ui")
       .gap(.Is(if compact { panel_row_gap } else { 12.0 }), loc="src/controls/choice_row_node.pion@ui")
       .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/choice_row_node.pion@ui")
       .padding(.Is((side, over, side, over)), loc="src/controls/choice_row_node.pion@ui")
-      .radius(.Is(look_corner(corner)), loc="src/controls/choice_row_node.pion@ui")
+      .radius(.Is(drawn), loc="src/controls/choice_row_node.pion@ui")
       .min_height(.By(fn() { Some(t().items.least) }), loc="src/controls/choice_row_node.pion@ui")
       .lines_up(.By(fn() { Some(if under() { view::Along::Start } else { .Middle }) }), loc="src/controls/choice_row_node.pion@ui")
       |> ignore
@@ -115,7 +124,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       grounded(g)
       if narrow {
         // (a finger's press rippling over it, its corner the row's: row_ripple's)
-        rippled_look(loc=loc, r, .Is(corner), fn() { ch.press() })
+        rippled_look(loc=loc, r, .Is(drawn), fn() { ch.press() })
       }
       // its end: what it has of its own, then its check while it is the one chosen; none of the row's room while it has
       // neither (the old one's end, drawing nothing)

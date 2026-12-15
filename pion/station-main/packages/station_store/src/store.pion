@@ -426,6 +426,33 @@ pub fn touch_session(db : sql_db::Db, key : String, now : Int64) -> Result[Unit,
   }
 }
 
+// Gives `session` the message `n` of `thread` (store.ts `deliver`) and, as hub.ts `give` does, marks it active at `now`
+// so its chat comes up in the lists while a turn is under way. Every delivery of a message goes through here. A
+// delivery already there is not marked again, but one still waiting is where `retry_pending` gives it again (hub.ts
+// `retryPending`). `MAX` keeps a message given late from moving the chat back. Answers whether it was added.
+pub fn deliver_in_tx(t : sql_db::Db, thread : Int64, n : Int64, session : String, now : Int64, retry_pending : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  let key = base_codec::json_str(session)
+  let added = t.run("INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), key])? > 0
+  let waiting = if added || !retry_pending { false } else {
+    t.first("SELECT 1 AS w FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NULL", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), key])?.is_some()
+  }
+  if added || waiting { mark_active_in_tx(t, session, now)? }
+  Ok(added)
+}
+
+// Gives `session` the letter `n` of its chat's own log `thread` (store.ts `deliverLetter`) and marks it active at `now`
+// as hub.ts `deliverLetter` does. Answers whether it was added.
+pub fn deliver_letter_in_tx(t : sql_db::Db, thread : Int64, n : Int64, session : String, now : Int64) -> Result[Bool, sql_db::SqlError] {
+  let added = t.run("INSERT OR IGNORE INTO letter_deliveries (thread, n, session) VALUES (?1, ?2, ?3)", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), base_codec::json_str(session)])? > 0
+  if added { mark_active_in_tx(t, session, now)? }
+  Ok(added)
+}
+
+fn mark_active_in_tx(t : sql_db::Db, session : String, now : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run("UPDATE sessions SET last_active_at = MAX(last_active_at, ?1) WHERE key = ?2", [sql_db::int64_to_json(now), base_codec::json_str(session)])?
+  Ok(())
+}
+
 pub fn Store::set_session_running(self : Store, key : String, running : Bool) -> Result[Bool, sql_db::SqlError] {
   with_write_tx(self.db, "st_set_running", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match t.run(
@@ -561,6 +588,7 @@ fn delete_session_in_tx(
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
     ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
     ("session_compactions", "DELETE FROM session_compactions WHERE session = ?1"),
+    ("session_read_back", "DELETE FROM session_read_back WHERE session = ?1"),
     ("cloud_channel_sessions", "DELETE FROM cloud_channel_sessions WHERE chat_key = ?1"),
     ("cloud_channel_inbound", "DELETE FROM cloud_channel_inbound WHERE chat_key = ?1"),
     ("cloud_channel_outbox", "DELETE FROM cloud_channel_outbox WHERE chat_key = ?1"),
@@ -1111,13 +1139,7 @@ pub fn insert_message_in_tx(
     Err(e) => return Err(e)
   }
   for i in 0..<deliver_to.length() {
-    match t.run(
-      "INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)",
-      [tid_j, sql_db::int64_to_json(next_n), base_codec::json_str(deliver_to[i])],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = deliver_in_tx(t, msg.thread, next_n, deliver_to[i], msg.at)?
   }
   match bring_back_in_tx(t, msg.thread, msg.author_kind, msg.author) {
     Ok(_) => ()

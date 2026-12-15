@@ -364,7 +364,7 @@ test "builders-replica deep: compact_heads, manifest verification, hot head_cach
   let _ = brd_seed_transcript_chat(db, data, "chat:t3", RW3_HOME, "c.jsonl", rw3_str_repeat("{\"m\":\"gamma\"}\n", 40))
   let exp_b = match builders_replica::Exporter::new(
     client, "/", db_path, rep_c, data, RW3_ORIGIN, fn() -> Double { 1700000005000.0 },
-    chunk_bytes=1024, compact_heads=true,
+    chunk_bytes=1024, compact_heads=true, full_transcript_sweep_ms=0.0,
   ) {
     Ok(e) => e
     Err(e) => panic("exp_b: " + e)

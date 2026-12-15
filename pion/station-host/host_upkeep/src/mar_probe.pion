@@ -19,7 +19,8 @@ pub fn probe_mar(w : World, stop : host_runtime::CancelToken, assets : String) -
   for key in ["STILLFAIL_MAR_BIN", "STILLFAIL_AGENT_RUNTIME_BIN", "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
     if env_get(w, key) is Some(value) { env.push((key, value)) }
   }
-  let programs = station_drivers::mar_programs(env, assets, "/", fn(p : String) -> Bool {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let programs = station_drivers::mar_programs(env, assets, sep, fn(p : String) -> Bool {
     match station_sys::stat_raw(p) { Some(raw) => raw.starts_with("file|"); None => false }
   })
   let opts = proc::SpawnOptions::{ cwd: station_sys::tmpdir(), env_set: Map::new(), env_unset: [], clear_env: true }

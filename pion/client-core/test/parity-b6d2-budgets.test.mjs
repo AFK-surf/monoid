@@ -8,7 +8,9 @@ import { backup } from "node:sqlite";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { assertCorpusShape, buildPion, coldRuntime, nodeSql } from "./parity-b6d2-budgets-support.mjs";
-import { PENDING_UNLISTED } from "../../../client/core-ts/src/db/schema.ts";
+// The index the TypeScript core made of `pending` (git show fc6fef1bae:client/core-ts/src/db/schema.ts): a database
+// it wrote keeps it, so this core makes it with the same statement.
+const PENDING_UNLISTED = "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')";
 
 const workspace = "ws";
 const station = "ws/maple";
@@ -288,7 +290,7 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
   assert.deepEqual([...new Set([...registry.matchAll(/name == "([^"]+)"/g)].map(m => m[1]))].sort(), [...corpus.topics].sort());
   const changing = new Set(["live", ...changed.map(c => c.name)]);
   assert.deepEqual(Object.keys(corpus.still).sort(), Object.keys(asked).filter(n => !changing.has(n)).sort());
-  assert.equal(Object.keys(asked).length, 94);
+  assert.equal(Object.keys(asked).length, 95);
   assert.deepEqual(Object.keys(first).sort(), Object.keys(asked).sort());
   assert.equal(causes.length, 45);
   assert.equal(changed.length, 148);
@@ -329,13 +331,8 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
 test("real-size output decoration is repeatable for every ASKED variant", async () => {
   const corpus = loadCorpus();
   const { asked, first, values, types, shapes } = corpus;
-  const root = new URL("../../../", import.meta.url);
-  const source = "client/core-ts/test/real-size-asked.ts";
-  const file = new URL(source, root);
-  // The core CI checkout leaves the TypeScript tests in Git's tree, outside its sparse worktree.
-  const reference = fs.existsSync(file)
-    ? fs.readFileSync(file, "utf8")
-    : execFileSync("git", ["show", "HEAD:" + source], { cwd: root, encoding: "utf8" });
+  // (what the app asks of the real-size workspace: test/scale/asked.ts, the TypeScript core's rig's ASKED moved there)
+  const reference = fs.readFileSync(new URL("./scale/asked.ts", import.meta.url), "utf8");
   const exactNames = reference.split("export const ASKED:")[1].split("\n};")[0];
   const cacheSpans = { modelCache: "d7", "modelCache/h6": "h6" };
   assert.deepEqual([...Object.keys(asked), ...Object.keys(cacheSpans)].sort(),
@@ -734,7 +731,8 @@ test("cold chat and sub-chat pages batch moved links and read archived records o
         const rs = db.all(query, args);
         for (const r of rs) for (const v of r) if (archivedBodies.has(v)) archivedRead++;
         if (/\b(?:FROM|JOIN) moved\b/i.test(query)) moveReads++;
-        if (/^WITH RECURSIVE opened_path/i.test(query)) batches++;
+        // (where the opened chats are now: `moved` walked for them, or read whole once and held while it stands)
+        if (/^WITH RECURSIVE opened_path/i.test(query) || /^SELECT station, session, there_station FROM moved WHERE station >= ''/i.test(query)) batches++;
         if (/json_each\(\?1\) AS k CROSS JOIN chat/i.test(query)) childQueries++;
         return rs;
       },
@@ -1390,13 +1388,13 @@ test("a cold list rebuilds its rows when an older writer removed the table or it
 test("opening after legacy writes derives only their rows and keeps the next open read-only", async () => {
   const sql = nodeSql(path.join(dir, "old-writer.sqlite"));
   const open = () => pion.call(sql, "l5real.initPionDb", {});
-  const unmade = "made IS NULL OR made NOT IN (5, -5)";
+  const unmade = "made IS NULL OR made NOT IN (6, -6)";
   try {
     await open();
     const put = (id, archived, made, record) => sql.run(
       "INSERT INTO chat(station,id,archived,ord,last_active,mine,made,json) VALUES('ws/st',?,?,1,5,1,?,?)",
       [id, archived, made, JSON.stringify(record)]);
-    put("unaffected", 0, -5, { title: "Current" });
+    put("unaffected", 0, -6, { title: "Current" });
     sql.run("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0,waiting=0 WHERE id='unaffected'");
     put("new", 0, null, { title: "New", tags: ["current"], agents: [{ key: "agent", process: "running", watch: { names: ["CI"] } }] });
     put("hidden", 0, 1, { title: "Hidden", hidden: true });
@@ -1410,7 +1408,7 @@ test("opening after legacy writes derives only their rows and keeps the next ope
       const rows = sql.all(q, params);
       if (/SELECT rowid,.*json_extract\(json, '\$\.agents'\)/.test(q)) {
         for (const r of rows) {
-          if (r.length === 2 || (r[4] !== 5 && r[4] !== -5)) repaired.push(r);
+          if (r.length === 2 || (r[4] !== 6 && r[4] !== -6)) repaired.push(r);
         }
       }
       return rows;
@@ -1418,8 +1416,8 @@ test("opening after legacy writes derives only their rows and keeps the next ope
     await pion.call(observed, "l5real.initPionDb", {});
     assert.equal(repaired.length, 3);
     assert.deepEqual(sql.all("SELECT id,made,title,hidden,archived_mark,state,watched,waiting FROM chat ORDER BY id"), [
-      ["archived",5,"Old",0,1,null,0,0], ["hidden",5,"Hidden",1,0,null,0,0],
-      ["new",5,"New",0,0,"run",1,0], ["unaffected",-5,"Current",0,0,null,0,0],
+      ["archived",6,"Old",0,1,null,0,0], ["hidden",6,"Hidden",1,0,null,0,0],
+      ["new",6,"New",0,0,"run",1,0], ["unaffected",-6,"Current",0,0,null,0,0],
     ]);
     assert.deepEqual(sql.all("SELECT session,id FROM chat_agent"), [["agent","new"]]);
     assert.deepEqual(sql.all("SELECT tag,state,watched FROM chat_tag"), [["current","run",1]]);
@@ -1538,7 +1536,8 @@ test("twenty live chat draws reuse file presence and linked and opened chats, in
   assert.deepEqual(original.slice(0, 20).map(x => x[1]), entries.slice(0, 20).map((_, i) => [[key, i < 19]]));
   assert.deepEqual(original.slice(20, 30).map(x => x[2]), links.map((r, i) => [[r.title, r.thread, i === 9]]));
   assert.deepEqual(first.opened.map(o => o.session).sort(), children.map(c => c.id).sort());
-  assert.equal(counts.linked, 1);
+  // (the links' candidates, and the records of the listed ones their mentions read the agents of)
+  assert.equal(counts.linked, 2);
   assert.ok(counts.opened > 0 && counts.kept > 0 && counts.formerly > 0, JSON.stringify(counts));
   Object.assign(counts, { kept: 0, linked: 0, opened: 0, formerly: 0 });
   for (let i = 1; i <= 20; i++) {
@@ -1642,9 +1641,9 @@ test("chat search changes only the offline station's results", async () => {
     const { ok: frames } = await call("budget.advance", { ms: 0 });
     const update = frames.filter(frame => frame.id === 456);
     const offline = await read(457);
-    assert.equal(offline.find(item => item.station === station).offline, "maple 离线", "a search result explains that its station is offline");
+    assert.equal(offline.find(item => item.station === station).offline, "无法连接 maple", "a search result explains that its station is offline");
     assert.equal(update.length, 1, "the held search emits once when a matching station goes offline");
-    assert.match(JSON.stringify(update[0]), /maple 离线/);
+    assert.match(JSON.stringify(update[0]), /无法连接 maple/);
     assert.deepEqual(offline.find(item => item.station === `${workspace}/cedar`), online[1], "the other station's result is unchanged");
   } finally { sql.close(); }
 });
@@ -2489,10 +2488,10 @@ test("station writes keep the rowid, derive state and watch, and alternate the c
         return sql.all("SELECT rowid, made, state, watched, waiting FROM chat WHERE station=? AND archived=? AND id=?", [station, +archived, r.id])[0];
       };
       const [id, ...first] = await write([{ key: r.id, process: "running", watch: { names: ["CI"] } }]);
-      assert.deepEqual(first, [5, "run", 1, 0]);
-      assert.deepEqual(await write([]), [id, -5, null, 0, 0]);
-      assert.deepEqual(await write([{ key: r.id, process: "cold", lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "CI" } }]), [id, 5, "run", 0, 1]);
-      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, -5, "run", 0, 0]);
+      assert.deepEqual(first, [6, "run", 1, 0]);
+      assert.deepEqual(await write([]), [id, -6, null, 0, 0]);
+      assert.deepEqual(await write([{ key: r.id, process: "cold", lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "CI" } }]), [id, 6, "run", 0, 1]);
+      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, -6, "run", 0, 0]);
     }
   } finally { sql.close(); }
 });
@@ -3088,7 +3087,7 @@ test("archive hints only reproject the chat list when the hint itself changes", 
       assert.equal(chat.archivable, true, "the one-tap action is independent of the hint");
     }
 
-    put({ ...done, archiveReminderDismissed: true });
+    put({ ...done, archiveReminderDismissed: true, ownsSession: true, opened: [{ session: "child" }] });
     await call("budget.open", { workspace, station, email, sub: "s1", startMs: now, openAccount: true });
     const kept = listItems(await fresh());
     assert.deepEqual(kept.map(r => [r.id, r.settled, r.kept]), [
@@ -3096,6 +3095,10 @@ test("archive hints only reproject the chat list when the hint itself changes", 
     ]);
     const wholeRow = (await send({ id: id++, subscribe: { topic: "chatRow", station, session: done.session } })).value;
     assert.equal(wholeRow.kept, true);
+    assert.equal(wholeRow.deletable, true);
+    assert.equal(wholeRow.hasOpened, true);
+    assert.equal(kept[0].deletable, undefined);
+    assert.equal(kept[0].hasOpened, undefined);
   } finally { sql.close(); }
 });
 
@@ -4719,7 +4722,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.equal(partWork.overviewsDecorated, 0, `cold stationPart must decorate 0 full overviews: ${JSON.stringify(partWork)}`);
     assert.equal(partWork.profiledPartsDecorated, 1, `profiles & machineLogins share 1 profiled decoration: ${JSON.stringify(partWork)}`);
 
-    // Cold pick (1x = 4 stations): <= 96 KB, only 1 full overview read (target station), others read overviewProfiled.
+    // Cold pick (1x = 4 stations): <= 96 KB, no full overview read: the target's model fields read cut by SQLite
+    // (`store::STATION_MODEL_OVERVIEW_SQL`), the others' overviewProfiled.
     await openCold(one.sql, one.ids, one.primary);
     const pick1x = await pion.call(one.sql, "core.wire", {
       msg: { id: 603, subscribe: { topic: "pick", station: one.primary, of: "new" } },
@@ -4727,7 +4731,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.ok((pick1x.ok.value?.options?.length ?? 0) >= 1 && pick1x.ok.value?.otherStations === false, JSON.stringify(pick1x.ok).slice(0, 300));
     assert.ok(pick1x.count.bytes <= 96 * 1024, `cold 1x pick read ${pick1x.count.bytes} > 98304 bytes`);
     const pick1xWork = (await pion.call(one.sql, "budget.overviewWork", {}, false)).ok;
-    assert.equal(pick1xWork.overviewsRead, 1, `cold 1x pick must read only target full overview: ${JSON.stringify(pick1xWork)}`);
+    assert.equal(pick1xWork.overviewsRead, 0, `cold 1x pick must read no full overview: ${JSON.stringify(pick1xWork)}`);
+    assert.equal(pick1xWork.modelOverviewsCut, 1, `cold 1x pick must read only the target's model overview cut: ${JSON.stringify(pick1xWork)}`);
 
     // In-memory overviewProfiled (when full overview is cached in read scope) runs 0 SQL queries and equals cold SQL overviewProfiled.
     const memProf = await pion.call(one.sql, "budget.overviewProfiled", { station: one.primary, fromMemory: true });
@@ -4805,7 +4810,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.ok((pickProf3x.ok.value?.options?.length ?? 0) >= 1 && pickProf3x.ok.value?.otherStations === false, JSON.stringify(pickProf3x.ok).slice(0, 300));
     assert.ok(pickProf3x.count.bytes <= 216 * 1024, `cold 3x-profiles pick read ${pickProf3x.count.bytes} > 221184 bytes`);
     const pickProf3xWork = (await pion.call(prof3x.sql, "budget.overviewWork", {}, false)).ok;
-    assert.equal(pickProf3xWork.overviewsRead, 1, `cold 3x-profiles pick must read only target full overview: ${JSON.stringify(pickProf3xWork)}`);
+    assert.equal(pickProf3xWork.overviewsRead, 0, `cold 3x-profiles pick must read no full overview: ${JSON.stringify(pickProf3xWork)}`);
+    assert.equal(pickProf3xWork.modelOverviewsCut, 1, `cold 3x-profiles pick must read only the target's model overview cut: ${JSON.stringify(pickProf3xWork)}`);
     if (process.env.CORE_PERF_PRINT) {
       console.log(JSON.stringify({ label: "cold.stationPart.machineLogins.profiles3x", bytes: logins3x.count.bytes, limit: 48 * 1024 }));
       console.log(JSON.stringify({ label: "cold.pick.profiles3x", bytes: pickProf3x.count.bytes, limit: 216 * 1024 }));
@@ -4814,7 +4820,7 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     prof3x.sql.close();
   }
 
-  // 3x stations workspace (12 stations): cold pick <= 240 KB, only 1 full overview read.
+  // 3x stations workspace (12 stations): cold pick <= 240 KB, no full overview read, the target's model fields cut.
   const three = await seedColdWorkspace("cold-3x-pick", 12);
   try {
     await openCold(three.sql, three.ids, three.primary);
@@ -4824,7 +4830,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.ok((pick3x.ok.value?.options?.length ?? 0) >= 1 && pick3x.ok.value?.otherStations === false, JSON.stringify(pick3x.ok).slice(0, 300));
     assert.ok(pick3x.count.bytes <= 240 * 1024, `cold 3x stations pick read ${pick3x.count.bytes} > 245760 bytes`);
     const pick3xWork = (await pion.call(three.sql, "budget.overviewWork", {}, false)).ok;
-    assert.equal(pick3xWork.overviewsRead, 1, `cold 3x pick must read only target full overview: ${JSON.stringify(pick3xWork)}`);
+    assert.equal(pick3xWork.overviewsRead, 0, `cold 3x pick must read no full overview: ${JSON.stringify(pick3xWork)}`);
+    assert.equal(pick3xWork.modelOverviewsCut, 1, `cold 3x pick must read only the target's model overview cut: ${JSON.stringify(pick3xWork)}`);
     if (process.env.CORE_PERF_PRINT) {
       console.log(JSON.stringify({ label: "cold.pick.3x", bytes: pick3x.count.bytes, limit: 240 * 1024 }));
     }

@@ -246,7 +246,7 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
         let out : Array[base_codec::Json] = []
         for i in 0..<rs.length() {
           match cj_num(rs[i], "at") {
-            Some(at) => out.push(cj_with(rs[i], "stamp", present_stamp(at, c)))
+            Some(at) => out.push(cj_with(rs[i], "stamp", if fit_only { present_stamp_unsaid(at, c) } else { present_stamp(at, c) }))
             None => out.push(rs[i])
           }
         }
@@ -341,13 +341,13 @@ pub fn overview_shown(value : base_codec::Json, c : PresentClock, station : Stri
 }
 
 /// Fast, zero-conformed-clone shape-fit check equivalent to `cj_is_obj(overview_shown(value, c, station))`:
-/// skips model-catalog decoration (`makers`/`names`/`series`), skips profile sorting, and validates `SH_Overview`
-/// directly via `conforms_shape`.
+/// skips model-catalog decoration (`makers`/`names`/`series`), skips profile sorting, says no stamp's words
+/// (`present_times_fit`), and validates `SH_Overview` directly via `conforms_shape`.
 pub fn overview_fits(value : base_codec::Json, c : PresentClock, station : String) -> Bool {
   if !cj_is_obj(value) {
     return false
   }
-  conforms_shape("Overview", present_times(present_overview_inner(value, c, Some(station), true), c))
+  conforms_shape("Overview", present_times_fit(present_overview_inner(value, c, Some(station), true), c))
 }
 
 // ── a station's page ──
@@ -427,6 +427,16 @@ fn ps_pool_name(share : base_codec::Json) -> String {
   }
 }
 
+/// The station a copy's host is, by name, else the first eight of its id ("": not a copy).
+fn ps_copy_host(p : base_codec::Json, by_id : Array[StationInfo]) -> String {
+  let host = match cj_string(cj_at(p, "share"), "host") { Some(h) => h; None => return "" }
+  if host == "" { return "" }
+  for s in by_id {
+    if s.id == host { return s.name }
+  }
+  if host.length() > 8 { host.slice(0, 8) } else { host }
+}
+
 fn ps_availability(s : StationInfo, p : base_codec::Json, by_id : Array[StationInfo]) -> (Bool, String) {
   let share = if cj_is_obj(cj_at(p, "share")) { cj_at(p, "share") } else { base_codec::Json::Null }
   let borrowed = cj_string(share, "role") == Some("user") && cj_string(cj_at(p, "access"), "kind") == Some("subscription")
@@ -458,15 +468,19 @@ fn ps_availability(s : StationInfo, p : base_codec::Json, by_id : Array[StationI
 }
 
 /// `stateOf`: how an account is, where that is not simply fine, and whether it needs a look.
-fn ps_state_of(usable : Bool, host_name : String, p : base_codec::Json, serves : Bool, lang : String) -> (base_codec::Json, Bool) {
+/// `copy_host` names a copy's host station ("" when not known); the rest is `WpCtx::state_of`'s.
+fn ps_state_of(usable : Bool, host_name : String, copy_host : String, p : base_codec::Json, serves : Bool, lang : String) -> (base_codec::Json, Bool) {
   let state = fn(text : String, tone : String) -> base_codec::Json {
     base_codec::json_obj([("text", base_codec::json_str(text)), ("tone", base_codec::json_str(tone))])
   }
+  if profile_host_disabled(p) && !usable {
+    return (wp_state_kind(profile_host_disabled_text(p, copy_host, lang), "amber", "host"), false)
+  }
   if cj_false(p, "enabled") && !usable {
-    return (state(i18n::tr(lang, "core-views.present.profile.disabled"), "neutral"), false)
+    return (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabled"), "neutral", "manual"), false)
   }
   if !serves && !usable {
-    return (state(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral"), false)
+    return (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral", "manual"), false)
   }
   if !usable {
     return (state(i18n::tr(lang, "core-views.profiles.away", args=[("station", host_name)]), "red"), true)
@@ -476,9 +490,9 @@ fn ps_state_of(usable : Bool, host_name : String, p : base_codec::Json, serves :
   let check_tone = ps_string_of(cj_get(p, "checkTone"), "undefined")
   if cj_is_obj(cj_at(p, "trouble")) {
     return if green {
-      (state(ps_string_of(cj_get(cj_at(p, "trouble"), "title"), ""), "amber"), true)
+      (wp_trouble_kind(state(ps_string_of(cj_get(cj_at(p, "trouble"), "title"), ""), "amber"), p), true)
     } else {
-      (state(check_text, check_tone), true)
+      (wp_trouble_kind(state(check_text, check_tone), p), true)
     }
   }
   let has_text = match cj_get(p, "checkText") {
@@ -549,7 +563,7 @@ pub fn station_profile_summary(shown : base_codec::Json, s : StationInfo, by_id 
     }
     let serves = profile_serves(p, ws, s.joined)
     let (reachable, away) = ps_availability(s, p, by_id)
-    let (state, look) = ps_state_of(reachable && !cj_false(p, "enabled") && serves, away, p, serves, lang)
+    let (state, look) = ps_state_of(reachable && !cj_false(p, "enabled") && serves, away, ps_copy_host(p, by_id), p, serves, lang)
     match state {
       base_codec::Json::Null => ()
       _ => states.set(id, state)

@@ -63,7 +63,7 @@ function fixture(): string {
     "pion/station/packages/sessions/src/actors.pion": "fn actors() {}\n",
     "client/shell/Cargo.toml": "[package]\nname = \"stillfail-shell\"\n",
     "client/shell/src/iroh_ops.rs": "fn bind() {}\n",
-    "client/shell/src/sql.rs": "fn sql() {}\n",
+    "client/shell/src/adb.rs": "fn adb() {}\n",
     "client/Cargo.lock": [
       "version = 4",
       "",
@@ -145,7 +145,7 @@ test("closure leaves out tests, docs, unreached packages, unused shell modules a
     assert.ok(keys.includes("client/shell/src/iroh_ops.rs"));
     assert.ok(keys.includes("pion/station/pion.lock#base64"));
     assert.ok(keys.includes("client/Cargo.lock#iroh,noq"));
-    for (const k of keys) assert.doesNotMatch(k, /front_test|AGENTS\.md|packages\/sessions|sql\.rs/);
+    for (const k of keys) assert.doesNotMatch(k, /front_test|AGENTS\.md|packages\/sessions|adb\.rs/);
     const before = closure(root);
     edit(root, "client/Cargo.lock", (s) => s.replace('"1.0.0"', '"1.0.1"'));
     edit(root, "pion/station/pion.lock", (s) => s.replace("2222", "3333"));

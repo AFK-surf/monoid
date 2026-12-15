@@ -1152,6 +1152,7 @@ test("a new database has the current columns and usage defaults before upgrades"
   db.exec(SCHEMA);
   db.exec(`SELECT ws FROM archive_policy;
            SELECT told_notes, ws, came_from, began_on, cloud_evicted_at FROM sessions;
+           SELECT session FROM session_read_back;
            SELECT cloud_evicted_at FROM threads;
            SELECT profile, person, thread FROM turns;
            SELECT counter_cutoff, counter_anchor, speed FROM usage_files;
@@ -2642,4 +2643,91 @@ test("unreadCount and messageCount use covering index entries_said and skip lett
   for (let i = 0; i < 120; i++) say(store, thread.id, `10.${i}`, "agent", "a", `bulk ${i}`);
   assert.equal(store.unreadCount("me@x", thread.id), 100, "unreadCount caps at 100");
   assert.equal(store.messageCount(thread.id), 123, "messageCount remains uncapped");
+});
+
+test("a context rotated to go on afresh keeps read_back beside its row until its next conversation, a clear none", () => {
+  const store = memory();
+  session(store, "a");
+  store.setRuntimeSessionId("a", "r1");
+  assert.equal(store.getSession("a")!.readBack, undefined, "a conversation: nothing to read back");
+  store.setRuntimeSessionId("a", null, true);
+  assert.equal(store.getSession("a")!.readBack, true, "rotated afresh: kept for the process after");
+  store.setRuntimeSessionId("a", "r2");
+  assert.equal(store.getSession("a")!.readBack, undefined, "the next conversation lets it go");
+  store.setRuntimeSessionId("a", null, true);
+  store.setRuntimeSessionId("a", null);
+  assert.equal(store.getSession("a")!.readBack, undefined, "a clear reads nothing back");
+  store.setRuntimeSessionId("a", null, true);
+  assert.equal(store.sessionsOf(["a"])[0]!.readBack, true, "read in a batch too");
+  store.deleteSession("a");
+  assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM session_read_back").get() as { n: number }).n, 0, "gone with its session");
+});
+
+test("a rotation whose read-back cannot be kept is rolled back whole, told nothing, and goes through once it can", () => {
+  const store = memory();
+  session(store, "a");
+  store.setRuntimeSessionId("a", "r1");
+  store.db.prepare("INSERT INTO session_compactions (session, times) VALUES ('a', '[1]')").run();
+  store.db.prepare("UPDATE sessions SET compactions = 1 WHERE key = 'a'").run();
+  store.db.exec("CREATE TRIGGER no_read_back BEFORE INSERT ON session_read_back BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  const told: unknown[] = [];
+  const stop = store.subscribe((c) => told.push(c));
+  assert.throws(() => store.setRuntimeSessionId("a", null, true), /injected/);
+  const row = () => store.db.prepare("SELECT runtime_session_id AS id, compactions FROM sessions WHERE key = 'a'").get() as { id: string | null; compactions: number | null };
+  const times = () => store.db.prepare("SELECT COUNT(*) AS n FROM session_compactions WHERE session = 'a'").get() as { n: number };
+  assert.deepEqual({ ...row() }, { id: "r1", compactions: 1 }, "its old context as it was");
+  assert.equal(times().n, 1, "its compaction times kept");
+  assert.equal(store.getSession("a")!.readBack, undefined);
+  assert.deepEqual(told, [], "nothing told");
+  store.db.exec("DROP TRIGGER no_read_back");
+  store.setRuntimeSessionId("a", null, true);
+  stop();
+  assert.deepEqual({ ...row() }, { id: null, compactions: null }, "rotated once it can");
+  assert.equal(times().n, 0);
+  assert.equal(store.getSession("a")!.readBack, true, "and reads its work back");
+  assert.ok(told.length > 0, "told as it went through");
+});
+
+test("a rotation inside a transaction its caller holds is a savepoint of it: a failed one rolls back alone", () => {
+  const store = memory();
+  session(store, "a");
+  session(store, "b");
+  store.setRuntimeSessionId("a", "r1");
+  store.setRuntimeSessionId("b", "r2");
+  const id = (key: string) => (store.db.prepare("SELECT runtime_session_id AS id FROM sessions WHERE key = ?").get(key) as { id: string | null }).id;
+  store.db.exec("BEGIN");
+  store.setRuntimeSessionId("a", null, true);
+  assert.ok(store.db.isTransaction, "the caller's transaction still open");
+  store.db.exec("CREATE TRIGGER no_read_back BEFORE INSERT ON session_read_back BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  assert.throws(() => store.setRuntimeSessionId("b", null, true), /injected/);
+  assert.ok(store.db.isTransaction, "and still open after one that failed");
+  assert.equal(id("b"), "r2", "the failed one rolled back to its savepoint");
+  assert.equal(id("a"), null, "what the caller did before it kept");
+  store.db.exec("DROP TRIGGER no_read_back");
+  store.db.exec("COMMIT");
+  assert.equal(id("a"), null);
+  assert.equal(store.getSession("a")!.readBack, true);
+  assert.equal(id("b"), "r2");
+  assert.equal(store.getSession("b")!.readBack, undefined);
+});
+
+test("a database from before session_read_back gains it on open, its sessions never widened", () => {
+  const path = join(tempdir(), "before-read-back.db");
+  const db = new DatabaseSync(path);
+  const side = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;";
+  assert.ok(SCHEMA.includes(side));
+  db.exec(SCHEMA.replace(side, ""));
+  db.exec("PRAGMA user_version = 13");
+  const colsOf = (d: DatabaseSync) => (d.prepare("SELECT name FROM pragma_table_info('sessions')").all() as { name: string }[]).map((r) => r.name);
+  const before = colsOf(db);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_read_back'").get(), undefined);
+  db.close();
+  const store = Store.open(path, null);
+  store.close();
+  const again = new DatabaseSync(path);
+  const made = again.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_read_back'").get();
+  const after = colsOf(again);
+  again.close();
+  assert.ok(made, "the side table is made");
+  assert.deepEqual(after, before, "sessions keeps its columns");
 });

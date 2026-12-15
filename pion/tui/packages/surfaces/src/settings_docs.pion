@@ -76,6 +76,10 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
     Route::WorkspacePluginView(_, _) => {
       lines.push("A plugin's view is drawn with graphics. Open it in Monoid desktop, mobile or web.")
     }
+    Route::VaultGrants => {
+      lines.push("The grants your stations hold now are seen, given another end or taken back in Monoid desktop or mobile.")
+      lines.push("Open Settings → Vault there, then Current grants.")
+    }
     Route::Permissions => {
       lines.push("Use the Monoid desktop or mobile app on the device where you want to grant operating system permissions.")
     }

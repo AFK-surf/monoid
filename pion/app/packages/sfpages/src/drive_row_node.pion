@@ -174,7 +174,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
           if finger() { (row.open)() } else { (row.press)() }
         }
       }, selected=row.chosen, expanded?=if tree && dir { Some(expanded) } else { Option::None }, in_node=true, fn(g) {
-        sf::row_presses_node(g, .By(fn() { if sf::more_held() { sf::row_corner } else { row_round } }), fn() {
+        sf::row_presses_node(g, .By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else if sf::more_held() { sf::row_corner } else { row_round } }), fn() {
           if signals::untracked(live) {
             if finger() { (row.open)() } else { (row.press)() }
           }

@@ -108,7 +108,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       let bar_over = fn() { window_keys_bar_over_now() }
       b
       .alpha(.By(fn() { (1.0 - gone.shown(b)) * shown(b) }), loc="src/controls/viewer_bar_node.pion@ui")
-      .offset(.By(fn() { (0.0, -(viewer_bar_h + bar_over() + top()) * gone.shown(b)) }), loc="src/controls/viewer_bar_node.pion@ui")
+      .offset(.By(fn() { (0.0, -(viewer_bar_h() + bar_over() + top()) * gone.shown(b)) }), loc="src/controls/viewer_bar_node.pion@ui")
       // (gone or going, it takes no press: what is under it does)
       .presses(.By(fn() { !hidden() }))
       |> ignore
@@ -117,7 +117,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       // soft progressive scroll-edge behind frameless scrollable-document titles (explicitly opted in by overlay callers)
       b.show(at_once=true, fn() { !held() && name() != "" && viewer_bar_backdrop(b) == ScrollEdge }, fn(edge) {
         edge.over(.Is(true), loc="src/controls/viewer_bar_node.pion@ui").lies_along(.Is(view::Lies::Start), loc="src/controls/viewer_bar_node.pion@ui") |> ignore
-        top_scroll_edge_node(edge, fn(_) { top() + viewer_bar_h + bar_over() + ui::Space::px(.S4) }, fn(_) { viewer_bar_h + bar_over() + ui::Space::px(.S4) }, bg=fn() { ink().ground }, shield=false, loc="src/controls/viewer_bar_node.pion@ui")
+        top_scroll_edge_node(edge, fn(_) { top() + viewer_bar_h() + bar_over() + ui::Space::px(.S4) }, fn(_) { viewer_bar_h() + bar_over() + ui::Space::px(.S4) }, bg=fn() { ink().ground }, shield=false, loc="src/controls/viewer_bar_node.pion@ui")
         |> ignore
       }, loc="src/controls/viewer_bar_node.pion@ui")
       // lightweight zero-blur dark top gradient over bright or dark video frames (`player_node`)
@@ -126,8 +126,8 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         .over(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
         .lies_along(.Is(view::Lies::Start), loc="src/controls/viewer_bar_node.pion@ui")
         .width_share(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui")
-        .height(.By(fn() { Some(top() + viewer_bar_h + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
-        .fades(.By(fn() { (0.0, 0.0, 0.0, viewer_bar_h + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
+        .height(.By(fn() { Some(top() + viewer_bar_h() + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
+        .fades(.By(fn() { (0.0, 0.0, 0.0, viewer_bar_h() + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
         |> ignore
         scrim.box(fn(fill) {
           fill.width_share(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui").height_share(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui").ground(.Is(0x00000099L), loc="src/controls/viewer_bar_node.pion@ui").points(.Is(false)) |> ignore
@@ -145,7 +145,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         row
         .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
         .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
-        .height(.By(fn() { Some(viewer_bar_h + bar_over()) }), loc="src/controls/viewer_bar_node.pion@ui")
+        .height(.By(fn() { Some(viewer_bar_h() + bar_over()) }), loc="src/controls/viewer_bar_node.pion@ui")
         .gap(.Is(ui::Space::px(.S4)), loc="src/controls/viewer_bar_node.pion@ui")
         .padding(.By(fn() {
           (bar_start_in(), bar_over(), bar_end_in(width()), hairline_h)
@@ -161,7 +161,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
           .gap(.Is(ui::Space::px(.S3)), loc="src/controls/viewer_bar_node.pion@ui")
           .grow(.By(fn() { if held() { 0.0 } else { 1.0 } }), loc="src/controls/viewer_bar_node.pion@ui")
           .shrink(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui")
-          .min_width(.By(fn() { Some(if back() != "" { bar_back_side } else { 0.0 }) }), loc="src/controls/viewer_bar_node.pion@ui")
+          .min_width(.By(fn() { Some(if back() != "" { bar_back_side_now() } else { 0.0 }) }), loc="src/controls/viewer_bar_node.pion@ui")
           |> ignore
           start.show(fn() { back() != "" }, fn(k) { back_node(k, back, ink, went, tips, loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui")
           // a frameless counter (e.g. "5 / 5") when no title is shown in the bar: no glass of its own, as it is pressed
@@ -172,7 +172,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
               .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
               .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
-              .min_height(.Is(Some(bar_back_side)), loc="src/controls/viewer_bar_node.pion@ui")
+              .min_height(.Is(Some(bar_back_side_now())), loc="src/controls/viewer_bar_node.pion@ui")
               .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
               |> ignore
               m.box(fn(l) {
@@ -356,14 +356,29 @@ fn bar_start_in() -> Double {
 /// The corner radius of the bar's way back: a full 18pt circle (half its 36pt side) on every platform, matching
 /// `bar_tools_pill_corner`.
 fn bar_back_corner() -> Double {
-  bar_back_side / 2.0
+  if comma_look_now() { comma_icon_key_corner + viewer_tools_pad } else { bar_back_side / 2.0 }
+}
+
+///|
+/// The side of the bar's way back as it is made: `bar_back_side`, in Comma's look a lone key's group's (a bar's key
+/// and viewer_tools_pad round it), as high as the tools' pill beside it.
+fn bar_back_side_now() -> Double {
+  if comma_look_set.untracked() { bar_key_side() + 2.0 * viewer_tools_pad } else { bar_back_side }
+}
+
+///|
+/// The side of a tool `v` makes: in a viewer's bar's tools' pill (viewer_tools_pill_lent) in Comma's look a bar's key's
+/// (bar_key_side: 28, as the window bar's keys), else `tool_side`.
+pub fn viewer_tool_side_of(v : view::View) -> Double {
+  if comma_look_set.untracked() && v.lent(viewer_tools_pill_lent).unwrap_or(false) { bar_key_side() } else { tool_side }
 }
 
 ///|
 /// The corner radius of the bar's right tools pill: a full 18pt capsule (`(32 + 2×2) / 2`) on every platform, matching
 /// `window_keys_node` and `back_node`.
 fn bar_tools_pill_corner() -> Double {
-  (tool_side + 2.0 * viewer_tools_pad) / 2.0
+  // (in Comma's look round its keys, radius-sm, viewer_tools_pad out: a bar's keys' group's)
+  if comma_look_now() { comma_icon_key_corner + viewer_tools_pad } else { (tool_side + 2.0 * viewer_tools_pad) / 2.0 }
 }
 
 ///|
@@ -437,19 +452,39 @@ fn back_node(parent : view::View, words : () -> String, ink : () -> ViewerInk, w
         .Finger => b.pressed()
       })
     }
+    // (in Comma's look a key of a bar's, radius-sm, in a group of its own as high as the tools' pill: what is lit the
+    // key, not its group)
+    let comma = comma_look_set.untracked()
+    let side = bar_back_side_now()
     v
     .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
-    .width(.Is(Some(bar_back_side)), loc="src/controls/viewer_bar_node.pion@ui")
-    .height(.Is(Some(bar_back_side)), loc="src/controls/viewer_bar_node.pion@ui")
+    .width(.Is(Some(side)), loc="src/controls/viewer_bar_node.pion@ui")
+    .height(.Is(Some(side)), loc="src/controls/viewer_bar_node.pion@ui")
     .radius(.By(bar_back_corner), loc="src/controls/viewer_bar_node.pion@ui")
     .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
     |> ignore
     glass::liquid_capsule_decorate(v, interactive=true, glass=fn(spot) { viewer_bar_pill_glass(ink(), spot=spot) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) }, clips=true)
-    .ground(.By(fn() { if lit() { ink().hover } else { 0L } }), loc="src/controls/viewer_bar_node.pion@ui")
+    .ground(.By(fn() { if !comma && lit() { ink().hover } else { 0L } }), loc="src/controls/viewer_bar_node.pion@ui")
     |> ignore
-    v.box(fn(i) {
+    let holder = if comma {
+      let k = bar_key_side()
+      v.box(fn(key) {
+        key
+        .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+        .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+        .width(.Is(Some(k)), loc="src/controls/viewer_bar_node.pion@ui")
+        .height(.Is(Some(k)), loc="src/controls/viewer_bar_node.pion@ui")
+        .radius(.Is(comma_icon_key_corner), loc="src/controls/viewer_bar_node.pion@ui")
+        .ground(.By(fn() { if lit() { ink().hover } else { 0L } }), loc="src/controls/viewer_bar_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/viewer_bar_node.pion@ui")
+    } else {
+      v
+    }
+    holder.box(fn(i) {
       i
       .width(.Is(Some(viewer_back_icon)), loc="src/controls/viewer_bar_node.pion@ui")
       .height(.Is(Some(viewer_back_icon)), loc="src/controls/viewer_bar_node.pion@ui")

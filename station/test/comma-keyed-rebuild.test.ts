@@ -230,7 +230,7 @@ test("a station not read keeps what moved of it for the next build", async () =>
   } finally { live.stats.close(); }
 });
 
-test("comma.changed says what moved here: kept through the settle and retries, none past MOVED_MOST or once its tries are spent", async () => {
+test("comma.changed says what moved here: kept through the settle and retries, none past MOVED_MOST; a station that did not take it, any chat once its tries are spent, and it alone", async () => {
   const timers: { ms: number; f: () => void }[] = [];
   const sent: [string, Json][] = [];
   let failing = new Set<string>();
@@ -264,16 +264,17 @@ test("comma.changed says what moved here: kept through the settle and retries, n
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     assert.equal(timers.some((t) => t.ms === 1), false, "the older telling's retry is stopped");
-    assert.deepEqual(sent.slice(-2).map(([p, m]) => [p, m.threads]), [["p1", [7, 8]], ["p2", [7, 8]]], "the superseded telling's keys go with the next");
+    assert.deepEqual(sent.slice(-2).map(([p, m]) => [p, m.threads]), [["p1", [8]], ["p2", [7, 8]]], "the superseded telling's keys go with the next to the station that did not take it alone");
     await run();
     sent.length = 0;
     failing = new Set(["p1"]);
     n.nudge({ threads: [9] });
     await run();
     failing = new Set();
+    sent.length = 0;
     n.nudge({ threads: [10] });
     await run();
-    assert.equal(sent.at(-1)![1].threads, undefined, "after tries spent, the next says any chat");
+    assert.deepEqual(sent.map(([p, m]) => [p, m.threads]), [["p1", undefined], ["p2", [10]]], "after its tries spent, that station is told any chat; the other what moved");
     sent.length = 0;
     n.nudge({ threads: Array.from({ length: MOVED_MOST + 1 }, (_, i) => i + 1) });
     await run();
@@ -422,4 +423,109 @@ test("MOVED_MOST applies to one station at a time, including on retry", async ()
     assert.deepEqual(tasksOf(live.stats.tasks), tasksOf(whole.stats.tasks));
     assert.deepEqual(tasksOf(live.stats.stats), tasksOf(whole.stats.stats));
   } finally { live.stats.close(); whole.stats.close(); }
+});
+
+// A notifier on fake timers: stations in `down` refuse, those in `hung` hold their telling until let go.
+function perPeerRig(peers: () => Promise<string[]>, retryMs: readonly number[] = [1, 2]) {
+  const timers: { ms: number; f: () => void }[] = [];
+  const sent: [string, Json][] = [];
+  const down = new Set<string>();
+  const hung = new Set<string>();
+  const held: { peer: string; fail: (e: Error) => void; ok: () => void }[] = [];
+  const n = peerChangeNotifier({
+    workspaces: () => ["ws"],
+    others: peers,
+    message: (ws: string, keys: ChangedKeys, usage: boolean) => ({ ws, ...(keys === null ? {} : keys), ...(usage ? { usage: true } : {}) }),
+    send: (peer, msg) => {
+      sent.push([peer, msg]);
+      if (hung.has(peer)) return new Promise((ok, fail) => { held.push({ peer, fail, ok: () => ok(undefined) }); });
+      return down.has(peer) ? Promise.reject(new Error("down")) : Promise.resolve();
+    },
+    after: (ms, f) => { timers.push({ ms, f }); return () => { const i = timers.findIndex((t) => t.f === f); if (i >= 0) timers.splice(i, 1); }; },
+    retryMs,
+  });
+  const tick = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
+  const run = async () => { while (timers.length > 0) { timers.shift()!.f(); await tick(); } };
+  // One nudge settled and told: what each station was sent, in order.
+  const round = async (moved?: { threads?: number[]; sessions?: string[] }) => {
+    sent.length = 0;
+    n.nudge(moved);
+    await run();
+    return sent.map(([p, m]) => [p, m.threads, m.usage === true]);
+  };
+  return { n, timers, sent, down, hung, held, tick, run, round };
+}
+
+test("a station down past its tries is told any chat alone, round after round; the others only what moved; back, it reads whole once then by key", async () => {
+  const r = perPeerRig(async () => ["off", "ok"]);
+  try {
+    r.down.add("off");
+    // (each round: `off` refused on every try; `ok` told once, by key)
+    assert.deepEqual(await r.round({ threads: [1] }), [["off", [1], false], ["ok", [1], false], ["off", [1], false], ["off", [1], false]]);
+    for (const t of [2, 3, 4]) {
+      const got = await r.round({ threads: [t] });
+      assert.deepEqual(got.filter(([p]) => p === "ok"), [["ok", [t], false]], `round ${t}: the station that takes it, only chat ${t}`);
+      assert.ok(got.filter(([p]) => p === "off").every(([, threads]) => threads === undefined), `round ${t}: the station down, any chat`);
+    }
+    r.down.delete("off");
+    assert.deepEqual(await r.round({ threads: [5] }), [["off", undefined, false], ["ok", [5], false]], "back: any chat once");
+    assert.deepEqual(await r.round({ threads: [6] }), [["off", [6], false], ["ok", [6], false]], "then by key again");
+  } finally { r.n.close(); }
+});
+
+test("a station that took a telling is not told it again when a newer one takes over while another is still hung", async () => {
+  const r = perPeerRig(async () => ["slow", "ok"]);
+  try {
+    r.hung.add("slow");
+    r.n.nudge({ threads: [1] });
+    r.timers.shift()!.f();
+    await r.tick();
+    assert.deepEqual(r.sent.map(([p, m]) => [p, m.threads]), [["slow", [1]], ["ok", [1]]]);
+    assert.equal(r.held.length, 1, "slow holds its telling");
+    r.hung.delete("slow");
+    assert.deepEqual(await r.round({ threads: [2] }), [["slow", [1, 2], false], ["ok", [2], false]], "the newer: both chats to slow, only the new one to ok");
+    r.held[0]!.fail(new Error("cut"));
+    await r.tick();
+    assert.deepEqual(r.timers, [], "the older telling refused late: nothing tried again");
+    assert.deepEqual(await r.round({ threads: [3] }), [["slow", [3], false], ["ok", [3], false]], "nothing owed after");
+  } finally { r.n.close(); }
+});
+
+test("spending refused past its tries is told again to that station alone, as spending, never any chat", async () => {
+  const r = perPeerRig(async () => ["off", "ok"], [1]);
+  try {
+    r.down.add("off");
+    r.n.usage();
+    await r.run();
+    r.down.delete("off");
+    assert.deepEqual(await r.round({ threads: [5] }), [["off", [5], true], ["ok", [5], false]]);
+    assert.deepEqual(await r.round({ threads: [6] }), [["off", [6], false], ["ok", [6], false]], "told once");
+  } finally { r.n.close(); }
+});
+
+test("a roster not read is tried again with a backoff; spent, its workspace's stations are told any chat; a station gone from it is owed nothing", async () => {
+  let roster: string[] | null = null;
+  const r = perPeerRig(async () => { if (roster === null) throw new Error("roster warming"); return roster; });
+  try {
+    r.n.nudge({ threads: [1] });
+    r.timers.shift()!.f();
+    await r.tick();
+    assert.deepEqual(r.timers.map((t) => t.ms), [1], "the roster is asked again");
+    roster = ["a", "b"];
+    r.timers.shift()!.f();
+    await r.tick();
+    assert.deepEqual(r.sent.map(([p, m]) => [p, m.threads]), [["a", [1]], ["b", [1]]], "read on the retry: told by key");
+    roster = null;
+    await r.round({ threads: [2] });
+    roster = ["a", "b"];
+    assert.deepEqual(await r.round({ threads: [3] }), [["a", undefined, false], ["b", undefined, false]], "its tries spent: any chat");
+    // b down past its tries, then gone from the workspace and back: owed nothing.
+    r.down.add("b");
+    await r.round({ threads: [4] });
+    r.down.delete("b");
+    roster = ["a"];
+    assert.deepEqual(await r.round({ threads: [5] }), [["a", [5], false]]);
+    roster = ["a", "b"];
+    assert.deepEqual(await r.round({ threads: [6] }), [["a", [6], false], ["b", [6], false]], "b, gone and back, by key");
+  } finally { r.n.close(); }
 });

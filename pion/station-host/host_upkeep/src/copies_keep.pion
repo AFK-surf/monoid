@@ -12,6 +12,8 @@ import "host_runtime"
 
 let PEER_LEVEL_MIN_MS : Int64 = 15000L
 let PEER_LEVEL_COALESCE_BYTES : Int = 16384
+// While a head is large, a burst's next export waits this long after the last whole one (copies.ts EXPORT_BURST_MIN_MS).
+let EXPORT_BURST_MIN_MS : Int64 = PEER_LEVEL_MIN_MS
 
 fn estimated_peer_head_bytes(h : station_replica::Head) -> Int {
   if h.transcript_manifest is Some(_) { return PEER_LEVEL_COALESCE_BYTES }
@@ -141,6 +143,7 @@ fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Boo
     fn(w2 : String, p2 : String) -> String { peer_name_in(w, self.data, w2, p2) },
     fn() -> Option[Array[String]] { self.pass_export(w) },
     fn(p2 : String, w2 : String, f : Failed, was_away : Bool) -> (String, Bool) { self.failed_why(w, w2, p2, f, was_away) },
+    on_trace=Some(copies_trace_to(self.handle.traces)),
   )
 }
 
@@ -157,10 +160,27 @@ fn Copies::level_on(
   peer_name : (String, String) -> String,
   pass_export : () -> Option[Array[String]],
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
   if self.stop.load() != 0 { return }
   let key = ws + "\n" + peer
+  let newly = !self.keeping.contains(key)
   let k = self.keeping_of(key)
+  if newly {
+    // (a place failing before this station started again: its backoff goes on where it was, copies.ts `#level`)
+    let at = now_ms()
+    match self.handle.s3.retry_gate.get(ws + "\nstation:" + peer, "", at) {
+      Some((tries, next)) => {
+        k.tries = tries
+        if next > at && !now {
+          k.again_at = next
+          k.again_fresh = true
+          return
+        }
+      }
+      None => ()
+    }
+  }
   // (one level of a place at a time: asked again meanwhile, it goes again once this ends)
   if k.busy { k.asked = true; return }
   if k.again_at >= 0L && !now { return }
@@ -183,13 +203,13 @@ fn Copies::level_on(
   let was_reason = k.reason
   k.busy = true
   self.levelling += 1
-  self.level_once_on(ws, peer, k, was_error, was_reason, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+  self.level_once_on(ws, peer, k, was_error, was_reason, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
   self.levelling -= 1
   k.busy = false
   if k.asked && self.stop.load() == 0 {
     k.asked = false
     if station_common::str_array_contains(self.targets(ws),peer) {
-      self.level_on(ws, peer, k.error is None, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+      self.level_on(ws, peer, k.error is None, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
     }
   }
   // (what a pass asked for meanwhile, once no level is under way)
@@ -198,7 +218,7 @@ fn Copies::level_on(
     self.relevel.clear()
     for x in wss {
       for p in self.targets(x) {
-        self.level_on(x, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+        self.level_on(x, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
       }
     }
   }
@@ -218,7 +238,9 @@ fn Copies::level_once_on(
   peer_name : (String, String) -> String,
   pass_export : () -> Option[Array[String]],
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
+  let start_ms = now_ms()
   let mut result = self.level_newest_on(ws, peer, k.known, ask, sources, pass_export)
   match result {
     Ok((h,Behind)) => {
@@ -253,8 +275,10 @@ fn Copies::level_once_on(
       k.reason = ""
       k.answers = false
       k.tries = 0
+      self.handle.s3.retry_gate.note_success(ws + "\nstation:" + peer, k.at)
       self.prune_non_targets(ws)
       if !self.handle.history.record(ws,now_ms(),"sync","station",peer,peer_name(ws,peer),true,(h.chats,h.messages,h.batches.length(),h.bytes),"",None) { log_err("copies: backup history not saved") }
+      replica_level_station_ok(on_trace, start_ms, now_ms(), missing)
     }
     Ok((_,Behind)) => ()
     Err(f) => {
@@ -271,9 +295,11 @@ fn Copies::level_once_on(
         log_err,
         fn() -> Unit {
           for p in self.targets(ws) {
-            self.level_on(ws, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+            self.level_on(ws, p, false, false, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
           }
         },
+        start_ms=start_ms,
+        on_trace=on_trace,
       )
     }
   }
@@ -295,6 +321,8 @@ fn Copies::on_level_error(
   probe_peer : (Bool) -> (String, Bool),
   log_err : (String) -> Unit,
   on_relevel : () -> Unit,
+  start_ms~ : Int64 = -1L,
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
   let not_lan = f.why == host_mesh::NOT_LAN_WHY
   if not_lan { self.found_not_lan(peer, now_ms()) }
@@ -306,6 +334,9 @@ fn Copies::on_level_error(
   }
   let (reason, answers) = probe_peer(was_error is Some(_) && was_reason == "offline")
   let now_after = now_ms()
+  if self.stop.load() == 0 {
+    replica_level_station_failed(on_trace, if start_ms >= 0L { start_ms } else { now_after }, now_after, f.why, not_lan, reason, answers, refused_copies)
+  }
   if reason != "old" && !not_lan && was_error is None { log_err("copies: a place not brought level (" + ws + ", " + peer + "): " + f.why) }
   if (was_error is None || reason != was_reason) && !not_lan {
     if !self.handle.history.record(ws, now_after, "sync", "station", peer, peer_name, false, (0, 0, 0, 0L), reason, Some(f.why)) { log_err("copies: backup history not saved") }
@@ -315,10 +346,19 @@ fn Copies::on_level_error(
   k.answers = answers
   k.known = None
   if reason != "old" && station_common::str_array_contains(self.targets(ws), peer) {
-    let shift = if k.tries > 7 { 7 } else { k.tries }
-    let wait = RETRY_MS * (1L << shift)
-    k.tries += 1
-    k.again_at = now_after + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
+    if not_lan || self.stop.load() != 0 {
+      // (one off the local network is let back in by `found_not_lan`'s own backoff; one failing as this station
+      // stops failed for that)
+      let shift = if k.tries > 7 { 7 } else { k.tries }
+      let wait = RETRY_MS * (1L << shift)
+      k.tries += 1
+      k.again_at = now_after + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
+    } else {
+      // (the backoff kept across restarts: a station handed over again and again goes on waiting where it was)
+      let (tries, next) = self.handle.s3.retry_gate.note_failure(ws + "\nstation:" + peer, "", now_after)
+      k.tries = tries
+      k.again_at = next
+    }
     k.again_fresh = true
   }
   // (one not reached or refusing copies: the next station after those this one's copies fall to holds them)
@@ -349,6 +389,7 @@ fn Copies::fire_due_keeping(self : Copies, w : World) -> Unit {
     fn(w2 : String, p2 : String) -> String { peer_name_in(w, self.data, w2, p2) },
     fn() -> Option[Array[String]] { self.pass_export(w) },
     fn(p2 : String, w2 : String, f : Failed, was_away : Bool) -> (String, Bool) { self.failed_why(w, w2, p2, f, was_away) },
+    on_trace=Some(copies_trace_to(self.handle.traces)),
   )
 }
 
@@ -361,6 +402,7 @@ fn Copies::fire_due_keeping_on(
   peer_name : (String, String) -> String,
   pass_export : () -> Option[Array[String]],
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
+  on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
   for key in self.keeping.keys() {
     // (a level of one may let another go meanwhile)
@@ -371,7 +413,7 @@ fn Copies::fire_due_keeping_on(
       k.again_fresh = true
       let parts = key.split("\n")
       if station_common::str_array_contains(self.targets(parts[0]), parts[1]) {
-        self.level_on(parts[0], parts[1], true, fresh, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer)
+        self.level_on(parts[0], parts[1], true, fresh, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
       }
     }
   }

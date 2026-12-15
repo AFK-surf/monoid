@@ -74,7 +74,7 @@ test "replica-low-disk parity: next_disk_low_paused hysteresis pauses on Low, ho
 }
 
 test "replica-stations & hardening parity: FolderPlace kept_held, kept_origins, kept_read, strict_head, corrupt fail-closed, and kept_drop" {
-  let root = "/tmp/sf-cp-place-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-cp-place-" + station_sys::random_hex(6).unwrap_or("x")
   let gen_dir = root + "/ws1/" + CP_ORIGIN + "/" + CP_GEN
   let log_dir = gen_dir + "/log"
   let files_dir = root + "/ws1/" + CP_ORIGIN + "/files"
@@ -128,8 +128,8 @@ test "replica-stations & hardening parity: FolderPlace kept_held, kept_origins, 
 }
 
 test "replica-path-escape-security parity: traversal, symlink escape, and own_file_location guards" {
-  let root = "/tmp/sf-cp-sec-" + station_sys::random_hex(6).unwrap_or("x")
-  let secret = "/tmp/sf-cp-secret-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-cp-sec-" + station_sys::random_hex(6).unwrap_or("x")
+  let secret = station_sys::tmpdir() + "/sf-cp-secret-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(root + "/ws1/" + CP_ORIGIN + "/files"), "mkdir files")
   debug_assert(station_sys::write_file_atomic(secret, "top-secret".to_bytes()), "write secret")
 

@@ -210,6 +210,12 @@ struct PanelNodes {
   most : Option[() -> Double]
   flush : Bool
   head_end : Option[(view::View) -> Unit]
+  // (its title kept to one line, cut where it runs long: a chat's own title heading a sheet, as long as it is)
+  title_one_line : Bool
+  // (the ground of a solid sheet it is the page of, where it is not the glass's mix: a chat's, its page's own ground)
+  solid_ground : Option[() -> Int64]
+  // (its head drawn up under the grabber, as compact as a page's bar: a chat's, over the chat it shows)
+  compact_head : Bool
 }
 
 ///|
@@ -807,8 +813,10 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// `dock_first`: hint that an auto-height sheet on Small is expected to open docked full-width (`>= 75%` of viewport
 /// height), avoiding a Frame 0 floating-to-docked re-measure without enabling `grows` detent resizing; `rise()` still
 /// resolves the true floating-vs-docked state from measured layout height before the sheet rises into view.
-pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor) -> Unit {
+pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor, title_one_line? : Bool, solid_ground? : () -> Int64, compact_head? : Bool) -> Unit {
+  let compact_head = match compact_head { Some(v) => v, None => false }
   let w = match w { Some(v) => v, None => panel_w }
+  let title_one_line = match title_one_line { Some(v) => v, None => false }
   let fits = match fits { Some(v) => v, None => false }
   let heads_itself = match heads_itself { Some(v) => v, None => false }
   let fade_out_together = match fade_out_together { Some(v) => v, None => false }
@@ -865,7 +873,7 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
     solid_panel: solid_panel,
     solid_sheet: solid_sheet,
     on_back: back,
-    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end },
+    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end, title_one_line: title_one_line, solid_ground: solid_ground, compact_head: compact_head },
   }), from, gone=gone, opener?=opener)
 }
 
@@ -904,7 +912,7 @@ pub fn stage_panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit
     solid_panel: false,
     solid_sheet: false,
     on_back: Option::None,
-    nodes: PanelNodes::{ body: body, foot: foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: Option::None, flush: false, head_end: Option::None },
+    nodes: PanelNodes::{ body: body, foot: foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: Option::None, flush: false, head_end: Option::None, title_one_line: false, solid_ground: Option::None, compact_head: false },
   }), .Unanchored)
 }
 
@@ -957,6 +965,9 @@ pub fn panel_go_nodes(title : String, body : (view::View, () -> Unit) -> Unit, d
           most: n.most,
           flush: n.flush,
           head_end: Option::None,
+          title_one_line: false,
+          solid_ground: n.solid_ground,
+          compact_head: n.compact_head,
         } }
         // (opened by what opened the stepping panel: on a sheet as far in as its first step, sheet_node's `pressed`)
         panel_page(p, step, from, left)
@@ -1267,6 +1278,37 @@ pub fn presenting() -> Bool {
   // (read: what asks is built again as one is presented or let go)
   presented_said.v.get() |> ignore
   collections::arr_iter(presented_now.v).any(fn(p) { p.open })
+}
+
+///|
+/// Whether anything is presented, and open, over the presented `serial` (later in the window's stack than it).
+fn presented_over(serial : Int) -> Bool {
+  presented_said.v.get() |> ignore
+  match collections::arr_search_by(presented_now.v, fn(q) { q.serial == serial }) {
+    Some(i) => {
+      for k in (i + 1)..<presented_now.v.length() {
+        if presented_now.v[k].open {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+///|
+/// What a presented layer lends what is made in it: whether anything presented is open over it (presented_over).
+let presented_over_lent : view::Lent[() -> Bool] = view::Lent::new()
+
+///|
+/// Whether anything presented is open over what is made in `v`: over the presented layer it is made in (a sheet's, a
+/// panel's), not that layer itself; over the window where it is in none (`presenting`).
+pub fn presenting_over_of(v : view::View) -> () -> Bool {
+  match v.lent(presented_over_lent) {
+    Some(f) => f
+    Option::None => presenting
+  }
 }
 
 ///|
@@ -1725,11 +1767,12 @@ fn taken_as_sheet(p : Presented) -> Bool {
 // moved to 00_init_order.pion: pushed_gap
 
 ///|
-/// How far up a sheet goes for a sheet `over` tall risen under it (the person's 2026-11-02: 「把上一层整个挤上去」,
-/// 「往上推到上面被遮盖」, 「为啥叠着」): its foot, which reaches on under the window's (sheet_under), all of it over that
-/// one, `pushed_gap` apart, its own foot's corners shown; what of it that takes past the window's top is cut off there.
-fn push_of(over : Double) -> Double {
-  over + sheet_under + pushed_gap
+/// How far up a floating sheet goes for a sheet `over` tall risen under it (the person's 2026-11-02: 「把上一层整个挤上去」,
+/// 「往上推到上面被遮盖」, 「为啥叠着」): its foot, drawn `foot_clear` over the window's, all of it over that one,
+/// `pushed_gap` apart, its own foot's corners shown (the foot reaching on under the window's, sheet_under, is not
+/// drawn while it floats, so no room is taken for it).
+fn push_of(over : Double, foot_clear : Double) -> Double {
+  dmax(0.0, over + pushed_gap - foot_clear)
 }
 
 ///|

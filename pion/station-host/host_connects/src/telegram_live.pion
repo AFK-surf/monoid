@@ -294,8 +294,8 @@ fn TgRun::forget(self : TgRun, user : String) -> Unit {
   self.misses = next
 }
 
-fn tg_webhook_url(token : String) -> String {
-  match tg_api(token, "getWebhookInfo", base_codec::json_obj([])) {
+fn tg_webhook_url(w : World, stop : host_runtime::CancelToken, token : String) -> String {
+  match tg_api_stop(w, stop, token, "getWebhookInfo", base_codec::json_obj([])) {
     Ok(info) => match base_codec::json_get(info, "url") {
       Some(base_codec::Json::Str(s)) => s
       _ => ""
@@ -358,11 +358,11 @@ pub fn run_telegram_worker(
       Taken => {
         run.forget(user)
         // (the sessions actor kept the binding and never speaks to Telegram itself: it never waits on the network)
-        let _ = telegram_say(token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.paired", [("station", tg_station_name(data))]))
+        let _ = telegram_say(w, stop, token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.paired", [("station", tg_station_name(data))]))
       }
       Refused => {
         run.misses.push(user)
-        let _ = telegram_say(token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.pairInvalid", []))
+        let _ = telegram_say(w, stop, token, chat_s, host_upkeep::config_lang(w, data).tr("station.telegram.pairInvalid", []))
       }
       // (no word in time, a stop or a closed queue decided nothing: the update comes again, no wrong code is counted)
       Unsettled => return Err("telegram pairing not settled")
@@ -414,14 +414,14 @@ pub fn run_telegram_worker(
         let label = match cb.label {
           Some(l) if cb.admitted => l
           _ => {
-            telegram_answer_callback(token, cb.id, "")
+            telegram_answer_callback(w, stop, token, cb.id, "")
             return Ok(())
           }
         }
         let chat_s = cb.chat.to_string()
         let msg_s = cb.message.to_string()
         if telegram_was_answered(cfg.id, chat_s, msg_s) {
-          telegram_answer_callback(token, cb.id, words.tr("station.telegram.answeredBefore", []))
+          telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
           return Ok(())
         }
         // (the person is known before their message is handed over, as for an event: it is named by it)
@@ -434,7 +434,7 @@ pub fn run_telegram_worker(
         // (a press the sessions actor passed after repeated failures was not taken: the person is told nothing of an answer,
         // the card stays as it was and its button can be pressed again)
         if telegram_take_passed(cfg.id, "cb-" + cb.id) {
-          telegram_answer_callback(token, cb.id, "")
+          telegram_answer_callback(w, stop, token, cb.id, "")
           return Ok(())
         }
         telegram_answered(cfg.id, chat_s, msg_s)
@@ -442,9 +442,9 @@ pub fn run_telegram_worker(
           Some(n) if n != "" => n
           _ => cb.user.name
         }
-        telegram_answer_callback(token, cb.id, words.tr("station.telegram.sent", []))
-        telegram_clear_keyboard(token, chat_s, msg_s)
-        telegram_edit_text(token, chat_s, msg_s, cb.text + "\n\n" + words.tr("station.telegram.answeredBy", [("name", who), ("answer", label)]), false)
+        telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.sent", []))
+        telegram_clear_keyboard(w, stop, token, chat_s, msg_s)
+        telegram_edit_text_stop(w, stop, token, chat_s, msg_s, cb.text + "\n\n" + words.tr("station.telegram.answeredBy", [("name", who), ("answer", label)]), false)
         Ok(())
       }
       Event(ev, user, title) => {
@@ -490,7 +490,7 @@ pub fn run_telegram_worker(
         match telegram_poll_step(err, failures + 1) {
           StepHalt(h) => {
             let url = match h {
-              Webhook => tg_webhook_url(token)
+              Webhook => tg_webhook_url(w, stop, token)
               _ => ""
             }
             if !is_current() { break }

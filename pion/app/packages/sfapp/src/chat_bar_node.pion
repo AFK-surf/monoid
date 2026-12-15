@@ -301,6 +301,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       |> ignore
       if open {
         back_in.v = true
+        e.padding(.By(fn() { if sf::comma_look() { (8.0, 0.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         // (the system's back closes the find, not the chat)
         e.takes_back(find_close) |> ignore
         sfpages::find_bar_node(e, src, r, fn() { collections::opt_bind(view(), fn(v) { v.thread }) }, sfpages::chat_find_list(r), sf::window_tips())
@@ -841,7 +842,7 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
         .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
-        .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+        .radius(.Is(sf::control_corner_for(fn() { 999.0 })), loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)
@@ -891,7 +892,7 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
         .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
-        .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+        .radius(.Is(sf::control_corner_for(fn() { 999.0 })), loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)

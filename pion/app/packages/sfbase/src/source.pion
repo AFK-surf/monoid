@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -302,7 +303,7 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
   if name == "accounts" && src.topic_scope is Option::None && topic.value is Some(now) {
     if last_accounts.v != Some(now) {
       last_accounts.v = Some(now)
-      last_said.v = collections::arr_filter(last_said.v, fn(l) { !physical_equal(l.source, src) })
+      last_said_set(collections::arr_filter(last_said.v, fn(l) { !physical_equal(l.source, src) }))
     }
   }
   // (a view's own source reads through the one it is of, which keeps them: topic_scope none)
@@ -549,6 +550,8 @@ struct LastSaid {
   key : String
   value : codec::Json
   version : Int
+  /// The typed view `value` came with (a `chats` list's rows, chats_typed_of), held while it is.
+  typed : Option[core_bus::TypedView]
 }
 
 ///|
@@ -611,8 +614,28 @@ fn last_put(src : Source, name : String, params : collections::OrderedMap[String
   }
   last_count.v += 1
   let kept = collections::arr_filter(last_said.v, fn(l) { !(physical_equal(l.source, src) && l.key == key) })
-  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v })
-  { let r = last_said; r.v = (if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept }) }
+  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" { (chats_typed_lookup.v)(clean) } else { Option::None } })
+  last_said_set(if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept })
+}
+
+///|
+/// `last_said` as `next` says it: a typed view an entry let go of held (a `chats` list's rows) let go of on the core's
+/// thread (`core_bus::release_view`), never node by node on the UI's.
+fn last_said_set(next : Array[LastSaid]) -> Unit {
+  for l in last_said.v {
+    guard l.typed is Some(view) else { continue }
+    let mut kept = false
+    for n in next {
+      if physical_equal(n, l) {
+        kept = true
+        break
+      }
+    }
+    if !kept {
+      core_bus::release_view(view)
+    }
+  }
+  last_said.v = next
 }
 
 ///|
@@ -640,9 +663,9 @@ fn last_put(src : Source, name : String, params : collections::OrderedMap[String
 /// All invalidation flows through `invalidate_live_or_dispose` + `flush_epoch_bumps` so live watched computeds are
 /// never disposed, keeping downstream reactive graphs (`app_tree` / `app_is` / `root.pick`) intact across boundaries.
 pub fn invalidate_auth_scope(src : Source, matches : (String, collections::OrderedMap[String, codec::Json]) -> Bool) -> Unit {
-  last_said.v = collections::arr_filter(last_said.v, fn(l) {
+  last_said_set(collections::arr_filter(last_said.v, fn(l) {
     !(physical_equal(l.source, src) && matches(l.name, l.params))
-  })
+  }))
   // (the workspace's size said by its list last read may be another account's now: stillfail's reports)
   chats_scale_seen.v = (0, 0)
   // (what the bar's places were told ahead may be what was just forgotten: asked ahead again, bars.pion's
@@ -1214,7 +1237,7 @@ pub fn on_workspace_owner_change(f : (String, String, String) -> Unit) -> Unit {
 
 ///|
 fn last_reset() -> Unit {
-  last_said.v = []
+  last_said_set([])
   // (a run begun anew: what any page kept is from before it)
   flush_epoch_bumps(collections::ordered_map_values_iter(auth_epochs).to_array())
   last_accounts.v = Option::None

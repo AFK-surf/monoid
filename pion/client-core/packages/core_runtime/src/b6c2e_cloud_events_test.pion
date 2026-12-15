@@ -365,8 +365,15 @@ test "B6c-2e R2 an offline roster stays unconfirmed until the first authoritativ
   }
   pion_rt_test_emitted_clear()
   r2_list_entry(h)
-  rcw_must(emitted("Pushed name") == 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "the cold list event requires a full read")
+  // Single-flight MeReconciler coalesces the cold list event behind the already-in-flight authoritative
+  // `/v1/me` and issues the follow-up full read immediately once `authoritative` settles.
+  let has_pending_after_event = match sess.cloud {
+    Some(cs) => cs.has_pending_me_reconcile()
+    None => false
+  }
+  rcw_must(emitted("Pushed name") == 0 && has_pending_after_event && h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "the cold list event requires a full read (coalesced single-flight)")
   h.reply(authoritative, 200, me_json("u-a", [IT_WS1]))
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "the queued cold list event triggers its follow-up full read after authoritative settles")
   rcw_must(sess.core.membership.has_loaded_cloud_me(), "the first authoritative answer is accepted")
   rcw_must(store::get_workspace(sess.core.db, IT_WS2) is sql::SqlResult::Ok(None), "the workspace revoked while offline is purged")
   send(h, sess, "{\"id\":210,\"subscribe\":{\"topic\":\"workspaces\"}}")

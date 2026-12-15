@@ -590,8 +590,9 @@ pub fn take_delta(
     }
     _ => ()
   }
-  match apply_delta_file(ports.fs, app, delta_file, made, sep=ports.sep, expected_raw_size=Some(d.raw_size), deadline_ms=deadline_ms, now_ms=ports.now_ms) {
-    Ok(_) => ()
+  // (what was written is told as it was made, its size and SHA-256: never read back whole)
+  let written = match apply_delta_file(ports.fs, app, delta_file, made, sep=ports.sep, expected_raw_size=Some(d.raw_size), deadline_ms=deadline_ms, now_ms=ports.now_ms) {
+    Ok(w) => w
     Err(_) => {
       remove_tree_best_effort(ports, dir)
       return []
@@ -605,19 +606,11 @@ pub fn take_delta(
     }
     _ => ()
   }
-  match (ports.fs.read_bytes)(made) {
-    Ok(b) => {
-      if b.length().to_int64() == d.raw_size && crypto::sha256_hex(b) == d.raw_sha256 {
-        [("STILLFAIL_ARCHIVE", made), ("STILLFAIL_RELEASE_SHA256", d.raw_sha256)]
-      } else {
-        remove_tree_best_effort(ports, dir)
-        []
-      }
-    }
-    Err(_) => {
-      remove_tree_best_effort(ports, dir)
-      []
-    }
+  if written.size == d.raw_size && written.sha256 == d.raw_sha256 {
+    [("STILLFAIL_ARCHIVE", made), ("STILLFAIL_RELEASE_SHA256", d.raw_sha256)]
+  } else {
+    remove_tree_best_effort(ports, dir)
+    []
   }
 }
 

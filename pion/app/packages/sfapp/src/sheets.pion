@@ -210,7 +210,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
         sf::rippled_node(b, fn() {
           close()
           sfbase::open_page(.Chat(to))
-        }, info_opener_corner, fn() { said }, loc="src/sfapp/sheets.pion@stillfail")
+        }, sf::look_corner(info_opener_corner), fn() { said }, loc="src/sfapp/sheets.pion@stillfail")
         // (read out a link, not a button: where it goes is another chat)
         b.says(.Is(Some(view::said(.Link, label=said))), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         sf::icon_node(b, "spawned", info_opener_icon, .By(fn() { sf::theme().p.accent_text }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
@@ -618,10 +618,9 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
   let title = fn() { sfpages::pull_title(pull()) }
   let url = fn() { settings::text(pull(), "url") }
   k.box(fn(b) {
-    let corner = if sf::in_small_panel_node(b) { sf::small_panel_inner(sf::r_menu) } else { sf::quiet_row_corner }
     sf::style_node(b, fn() { info_flat_row() }, loc="src/sfapp/sheets.pion@stillfail")
     b
-    .radius(.Is(sf::look_corner(corner)), loc="src/sfapp/sheets.pion@stillfail")
+    .radius(.Is(sf::quiet_row_corner_of(b)), loc="src/sfapp/sheets.pion@stillfail")
     .says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     sf::hover_ground_node(b)
@@ -746,7 +745,7 @@ fn info_title_node(h : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
     |> ignore
     line.show(at_once=true, open, fn(b) {
       sf::style_node(b, fn() { info_rename().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, info_rename_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
-      sf::rippled_node(b, fn() { open_rename(src, r, signals::untracked(thread), signals::untracked(title), from=.Node(b)) }, ({ let v : Double = info_rename_side; v }) / 2.0, fn() { sfbase::tr("android-chat.rename.title") }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::rippled_node(b, fn() { open_rename(src, r, signals::untracked(thread), signals::untracked(title), from=.Node(b)) }, sf::icon_key_corner(info_rename_side / 2.0), fn() { sfbase::tr("android-chat.rename.title") }, loc="src/sfapp/sheets.pion@stillfail")
       sf::icon_node(b, "edit", info_icon, .By(fn() { sf::theme().p.text }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
@@ -827,9 +826,10 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     // once, one that comes later from none to all of its height, the sheet going with it, never a step, 2026-11-09 the
     // user: 「好像还存在高度突变的元素」)
     sf::reveal_part_node(col, fn() { settings::items(card(), "latest").length() > 0 }, fn(l) { agent_lines_node(l, card) }, loc="src/sfapp/sheets.pion@stillfail")
-    sf::reveal_part_node(col, fn() { settings::items(card(), "attention").length() > 0 }, fn(n) {
-      agent_notes_node(n, card, 0.0, px=agent_words_in, pb=agent_notes_under, on_compaction=fn() {
-        if !sfbase::chat_moving(src, r) && settings::flag(s(), "canClear") {
+    // (its notes out to the panel's cards' sides, as its figures' tiles under them are)
+    sf::reveal_part_node(col, fn() { settings::items(card(), "attention").length() > 0 }, look=fn(b) { sf::panel_card_out_node(b) }, fn(n) {
+      agent_notes_node(n, card, 0.0, px=0.0, pb=agent_notes_under, on_compaction=fn() {
+        if !sfbase::chat_moving(src, r) && settings::flag(s(), "canAfresh") {
           Some(fn() {
             close()
             sfpages::confirm_afresh_context(src, r, key, doing_key=context_key("session.clear", r.station, key), haptic=true)
@@ -1251,7 +1251,7 @@ fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
       if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
         sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
       }
-    }, ({ let x : Double = agent_stop_h; x }) / 2.0, fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
+    }, sf::word_key_corner(agent_stop_h), fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
     b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
       if busy {
         sf::spinner_node(i, size=agent_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore
@@ -1900,6 +1900,9 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
         Option::None => ()
       }
     }, grounded=false, loc="src/sfapp/sheets.pion@stillfail")
+    // (its glyph's ink, not its unground 32pt box, as far in from the sheet's side as the title's is from the other:
+    // the box's 8pt round the 16pt glyph and the glyph's own 2pt)
+    .margin(.Is((0.0, 0.0, -10.0, 0.0)), loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
   }
   sf::panel_nodes(
@@ -1909,6 +1912,11 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
     solid_panel=true,
     live=live,
     head_end=head_end,
+    // (the chat's own title, however long: one line, cut, as its page's bar says it)
+    title_one_line=true,
+    // (on the chat page's own ground, what is on it drawn as there, its head as compact as the page's bar)
+    solid_ground=fn() { sf::theme().p.bg },
+    compact_head=true,
     gone=clear_if_same,
     fn(v, close) {
       close_ref.v = close
@@ -1924,7 +1932,7 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
             .margin(.Is((0.0, 0.0, 0.0, -sf::sheet_panel_foot)), loc="src/sfapp/sheets.pion@stillfail")
             |> ignore
             sfpages::composer_in_sheet(p)
-            sfdesk::notice_chat_node(p, src, c, tips)
+            sfdesk::notice_chat_node(p, src, c, tips, over_it=fn(o, own, chat_ref) { chat_composer_bar_node(o, own, chat_ref, fn() { true }, fn() { 0 }) }, over_tall=fn() { if ui::system_tabletop() is Some(_) { 0.0 } else { 34.0 } })
           }
           Option::None => ()
         }
@@ -1955,6 +1963,9 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
     from=.Unanchored,
     tall=0.9,
     solid_panel=true,
+    // (on the chat page's own ground, what is on it drawn as there, its head as compact as the page's bar)
+    solid_ground=fn() { sf::theme().p.bg },
+    compact_head=true,
     gone=fn() {
       if side_sheet_open.v > 0 {
         side_sheet_open.v = side_sheet_open.v - 1
@@ -1979,7 +1990,7 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
           if signals::untracked(fn() { shown.get() }) == sfpages::side_tab_of(c) {
             shown.set(sfpages::side_new_tab())
           }
-        })
+        }, over_it=fn(o, own, chat_ref) { chat_composer_bar_node(o, own, chat_ref, fn() { true }, fn() { 0 }) }, over_tall=fn() { if ui::system_tabletop() is Some(_) { 0.0 } else { 34.0 } })
       }, at_once=true, loc="src/sfapp/sheets.pion@stillfail")
   })
 }

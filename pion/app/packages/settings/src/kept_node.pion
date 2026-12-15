@@ -260,7 +260,7 @@ fn kept_parts_node(b : view::View, core : Core) -> Unit {
               return
             }
             if goes {
-              sf::rippled_node(cell, fn() { kept_part_press(core, what) }, sf::row_corner, fn() {
+              sf::rippled_node(cell, fn() { kept_part_press(core, what) }, sf::look_corner(sf::row_corner), fn() {
                 tr(collections::opt_map(part(), fn(p) { p.2 }).unwrap_or(""))
               }, loc="src/sfapp/settings/kept_node.pion@stillfail")
             }

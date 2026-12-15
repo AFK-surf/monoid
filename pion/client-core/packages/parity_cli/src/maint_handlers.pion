@@ -1,7 +1,7 @@
 // The register of what an account's database keeps up (`sync`'s cc_maint.pion), run on a real SQLite file the test
-// holds (`l5real.maint`), against `client/core-ts`'s executor on the same file (`test/parity-maint.test.mjs`): the
-// database opened as an account's, its tasks run a turn at a time with nothing asking (a database alone: `quiet` none),
-// the budgets as the test's host answers them; what ended told. `l5real.maintPolicy`: `maint_whole_may` of each case.
+// holds (`l5real.maint`, as `parity-b6d2-budgets.test.mjs` asks it): the database opened as
+// an account's, its tasks run a turn at a time with nothing asking (a database alone: `quiet` none), the budgets as the
+// test's host answers them; what ended told.
 
 import "base_codec"
 import "effect"
@@ -41,27 +41,4 @@ fn maint_parity(world : World, args : base_codec::Json) -> String {
   }
   let _ = db.close()
   ok_resp(base_codec::json_obj([("opened", base_codec::json_arr(names)), ("steps", base_codec::json_int(steps)), ("told", base_codec::json_arr(told))]))
-}
-
-fn maint_policy_parity(args : base_codec::Json) -> String {
-  let out : Array[base_codec::Json] = []
-  let cases = match base_codec::json_get(args, "cases") {
-    Some(base_codec::Json::Arr(a)) => a
-    _ => []
-  }
-  for c in cases {
-    let spec = match store::maint_spec_of(j_s(c, "task")) {
-      Some(s) => s
-      None => return err_resp("no task " + j_s(c, "task"))
-    }
-    let quiet = match base_codec::json_get(c, "quiet") {
-      Some(base_codec::Json::Obj(_)) => {
-        let q = base_codec::json_get(c, "quiet").unwrap_or(base_codec::json_null())
-        Some(store::MaintQuiet::{ since: j_i64(q, "since"), hidden: j_b(q, "hidden"), first_pending: j_b(q, "firstPending") })
-      }
-      _ => None
-    }
-    out.push(base_codec::json_int(store::maint_whole_may(spec, j_i(c, "tries"), j_i(c, "opens"), quiet, j_i64(c, "now"))))
-  }
-  ok_resp(base_codec::json_arr(out))
 }

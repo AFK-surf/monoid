@@ -59,11 +59,11 @@ fn ChatPage::new(weighted : Bool) -> ChatPage {
   ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0) }
 }
 
-fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool) -> ChatPage {
+fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None) -> ChatPage {
   let key = chat_page_key(station, thread)
   match self.chat_pages.get(key) { Some(p) => return p; None => () }
-  let summary = match store::get_thread(self.db, station, thread) {
-    sql::SqlResult::Ok(t) => t
+  let summary = match held_thread_read(self.db, held, station, thread) {
+    sql::SqlResult::Ok(t) => t.rec
     _ => None
   }
   let (at, at_offset) = match summary {
@@ -222,9 +222,9 @@ fn ClientCore::forget_chat_pages_for_stations(
 }
 
 /// The chat's last entry (its summary's `last`), else the last held.
-fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int) -> Int {
+fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int, held : Option[ChatOpenHeld] = None) -> Int {
   let held_last = match store::log_max_n(self.db, "entry", station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }
-  latest_of(match store::get_thread(self.db, station, thread) { sql::SqlResult::Ok(t) => t; _ => None }, held_last)
+  latest_of(match held_thread_read(self.db, held, station, thread) { sql::SqlResult::Ok(t) => t.rec; _ => None }, held_last)
 }
 
 /// A thread's latest entry: its summary's `last` or the highest held (`held_last`), whichever is higher.

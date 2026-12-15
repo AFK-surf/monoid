@@ -49,7 +49,7 @@
 //        failing every branch's bundle, static and check-linux; the store is asked first. And the readers: the release
 //        keeps 10 of a part, a few hours of main's, so a stable release of the day before found its readers gone and
 //        built all four in its station job, past its 10 minutes. scripts/release-prune.ts deletes a reader there after
-//        14 days. Not pion-harness, the tests' alone.)
+//        14 days.)
 //
 // STILLFAIL_NATIVE=build never downloads (builds what the cache lacks); STILLFAIL_NATIVE=offline neither downloads nor
 // builds. Builds go to $CARGO_TARGET_DIR/native/<part> when it is set (station crates add the target to the part),
@@ -198,6 +198,8 @@ const STATION_PION_INPUTS = [
   ":(exclude,glob)pion/station-main/**/*_test.pion",
   ":(exclude,glob)pion/station-main/**/*_test.c",
   ":(exclude,glob)pion/station-main/**/*-interop.mjs",
+  ":(exclude,glob)pion/station-main/scripts/ci_plan_pion_station_main.py",
+  ":(exclude,glob)pion/station-main/scripts/test_ci_plan_pion_station_main.py",
   ":(exclude,glob)pion/station-main/**/AGENTS.md",
   ":(exclude,glob)pion/station-main/**/CLAUDE.md",
   ":(exclude,glob)pion/station-main/**/README.md",
@@ -245,6 +247,7 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
   ":(exclude,glob)pion/station-host/**/integration/**",
+  ":(exclude,glob)pion/station-host/scripts/parity_audit_lib/**",
   ":(exclude,glob)pion/station-host/**/AGENTS.md",
   ":(exclude,glob)pion/station-host/**/CLAUDE.md",
   ":(exclude,glob)pion/station-host/**/README.md",
@@ -252,20 +255,6 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/AGENTS.md",
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/CLAUDE.md",
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/README.md",
-];
-/// The core tests' stand-in station in Pion (`stillfail-pion-harness`): the full station's packages it drives and its own.
-const PION_HARNESS_INPUTS = [
-  ...STATION_PION_INPUTS,
-  "pion/station-test-harness/build.sh",
-  "pion/station-test-harness/pion.toml",
-  "pion/station-test-harness/pion.lock",
-  "pion/station-test-harness/packages/station_core_harness",
-  // (build.sh compiles and links the replica carry's C itself, not through a pion.toml)
-  "pion/station/packages/builders_replica/native/carry_fs.c",
-  "pion/station/packages/builders_replica/native/carry_fs.h",
-  ":(exclude,glob)pion/station-test-harness/**/AGENTS.md",
-  ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
-  ":(exclude,glob)pion/station-test-harness/**/README.md",
 ];
 type Target = "darwin-arm64" | "linux-x64" | "linux-arm64" | "win32-x64" | "win32-arm64" | "wasm32" | "android-arm64" | "ios-arm64" | "ios-sim-arm64";
 type Part = {
@@ -814,29 +803,6 @@ const PARTS: Record<string, Part> = {
       run("bash", [join(ROOT, "pion/cli/scripts/build.sh"), t, join(out, exe("stillfail-cli")(t))], { env: pionGitAuthEnv(env) });
     },
   },
-  // The core tests' stand-in station in Pion (pion/station-test-harness/packages/station_core_harness, `--builder
-  // harness-*`): the station's own Pion code driven over line JSON by client/core-ts/test/harness.ts, built as
-  // station-pion is (build.sh --core), for this machine's tests and CI's check-core alone.
-  "pion-harness": {
-    files: (t) => [exe("stillfail-pion-harness")(t)],
-    targets: ["darwin-arm64", "linux-x64"],
-    publish: ["linux-x64"],
-    env: "STILLFAIL_PION_HARNESS",
-    rust: false,
-    inputs: PION_HARNESS_INPUTS,
-    recipe: (t) => ({ pionHarness: "native release", shell: t === "darwin-arm64" ? key("shell-apple-station", t) : key("shell-station", t) }),
-    build(t, out) {
-      const mac = osPlatform() === "darwin" && osArch() === "arm64";
-      const linux = osPlatform() === "linux" && osArch() === "x64";
-      if (!mac && !(linux && t !== "darwin-arm64")) {
-        throw new Error(`the pion harness for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
-      }
-      const shell = ensure(t === "darwin-arm64" ? "shell-apple-station" : "shell-station", t);
-      const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
-      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
-      run("bash", [join(ROOT, "pion/station-test-harness/build.sh"), "--core", t, join(out, exe("stillfail-pion-harness")(t))], { env: pionGitAuthEnv(env) });
-    },
-  },
   // The shell (client/shell) as a static library for the stations that are not Macs, the reader's (above): built on a
   // Mac with zig, as the station's crates are (Linux for glibc 2.28 on, Windows MinGW's).
   "shell-station": {
@@ -974,22 +940,24 @@ const PARTS: Record<string, Part> = {
     },
   },
   // mar (AFK-surf/agent-runtime): native agent runtime binary speaking monoid-rpc/1, bundled beside the station
-  // on macOS and Linux. Its release's own build, checked against the SHA-256 its SHA256SUMS gives.
+  // on all station targets. Its release's own build, checked against the SHA-256 its SHA256SUMS gives.
   mar: {
-    files: () => ["mar"],
-    targets: STATION,
+    files: (t) => [exe("mar")(t)],
+    targets: STATION_BINS,
     env: "STILLFAIL_MAR_BIN",
     rust: false,
     recipe: (t) => MAR[t] ?? null,
     build(t, out) {
       const { url, sha256 } = MAR[t] ?? fail(`no mar for ${t}`);
-      const tgz = join(out, "mar.tar.gz");
-      run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", url, "-o", tgz]);
-      const got = createHash("sha256").update(readFileSync(tgz)).digest("hex");
-      if (got !== sha256) throw new Error(`${url}: sha256 ${got}, not ${sha256}`);
-      run(TAR, ["-xzf", tgz, "-C", out]);
-      chmodSync(join(out, "mar"), 0o755);
-      rmSync(tgz);
+      const archive = fetched(out, url, sha256);
+      if (WIN(t)) {
+        if (osPlatform() === "win32") run(TAR, ["-xf", archive, "-C", out]);
+        else run("unzip", ["-q", "-o", archive, "-d", out]);
+      } else {
+        run(TAR, ["-xzf", archive, "-C", out]);
+        chmodSync(join(out, "mar"), 0o755);
+      }
+      rmSync(archive);
     },
   },
   // iroh's relay in dev mode, for the core's mesh tests (client/core-ts/test/mesh.test.ts): n0's own build, the
@@ -1050,12 +1018,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.2";
-const MAR_URL = (target: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${target}.tar.gz`;
+const MAR_VERSION = "0.1.9";
+const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64"), sha256: "770d83433d37a27429be0cdd8aace84f155f5d906b2b182074b495710ced74c9" },
-  "linux-x64": { url: MAR_URL("linux-x64"), sha256: "e17f54f0502d91279a1a4a4f88250149d20753ff8cd54c558fea1c0d3dfec5c9" },
-  "linux-arm64": { url: MAR_URL("linux-arm64"), sha256: "86fdd94c39330e078bcd806d75c31a0d72cefae8839e4ac1cb52e06ffe691b04" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "2ef81b269e0f4eca62a8566ff7bc43967a8b4b794483a6aa26ffdd5149da378f" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "120db6827e05cdcd918b817021163066d3c437958789c3afe838ea7567021ba9" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "105fda2fb4b60f8a7b44652cf971700d00c63c8c9a3a119dc87c5f5789b66833" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "442040a70654b4bbc4d54447be160e86efa48aceca46ead8f68adb54d0f1d815" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "9522494db51b21858a1f0d1b831ce3dfee2230990f53541e149d9c088711b968" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
@@ -2573,8 +2543,7 @@ async function main(argv: string[]) {
       mkdirSync(join(work, "natives"), { recursive: true });
       let any = false;
       try {
-        // (not the tests' program, pion-harness: only check-core runs it, from the release)
-        const parts = ours().filter(([p]) => p !== "pion-harness").map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
+        const parts = ours().map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
         // (the store asked 8 at a time, and the release once for all it lacks, by its API: each asked in turn, a HEAD
         // a part for the release, was ~45 s of the job, 44669202703)
         const stored = await inTurn(parts, 8, ({ name }) => inStore(name));

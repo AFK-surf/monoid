@@ -12,7 +12,6 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::iroh_ops::endpoint_addr;
 use crate::istream::{PIPE_END, PIPE_FAILED};
-use crate::sql::DB_WAIT;
 use crate::{Handle, Shell, counted, stats_json};
 
 /// The answers of every test's shells, each told by its test (the shell's `ctx`, the test's thread's tag) and its id:
@@ -387,7 +386,7 @@ fn backup_timing_is_both_or_neither() {
 }
 
 #[test]
-fn keeps_files_and_records_as_client_ffi_does() {
+fn keeps_files_as_client_ffi_does() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     shell.call(1, "storage.set".into(), br#"{"key":"device"}"#, Some(vec![1, 2, 3]));
@@ -428,19 +427,6 @@ fn keeps_files_and_records_as_client_ffi_does() {
     let path = |key: &str| -> Value { serde_json::from_slice::<Value>(&shell.call_sync("storage.path", format!(r#"{{"key":"{key}"}}"#).as_bytes())).unwrap()["value"].clone() };
     assert_eq!(path("device"), json!(dir.path().join("device").to_string_lossy()));
     assert_eq!(path("a/b"), Value::Null);
-    // The former records store, as client/ffi wrote it: read only.
-    {
-        let conn = rusqlite::Connection::open(dir.path().join("core.db")).unwrap();
-        conn.execute_batch("CREATE TABLE records (tbl TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (tbl, key)) WITHOUT ROWID;").unwrap();
-        for (k, v) in [("s\u{1}a", b"1".to_vec()), ("s\u{1}b", b"22".to_vec()), ("t\u{1}a", Vec::new())] {
-            conn.execute("INSERT INTO records (tbl, key, value) VALUES ('row', ?1, ?2)", rusqlite::params![k, v]).unwrap();
-        }
-    }
-    shell.call(5, "db.read".into(), "{\"table\":\"row\",\"from\":\"s\\u0001\",\"to\":\"s\\u0002\"}".as_bytes(), None);
-    let (json, _, bytes) = answer(5);
-    assert_eq!(json, "{\"keys\":[\"s\\u0001a\",\"s\\u0001b\"],\"sizes\":[1,2]}");
-    assert_eq!(bytes, Some(b"122".to_vec()));
-    assert!(dir.path().join("core.db").exists());
     let out = shell.call_sync("conn.remoteId", br#"{"id":999}"#);
     assert_eq!(String::from_utf8(out).unwrap(), r#"{"error":"no handle 999"}"#);
 }
@@ -450,7 +436,7 @@ fn storage_get_verifies_sha256_off_disk_thread() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let payload = b"hello verified font bytes".to_vec();
-    let expected = hex::encode(ring::digest::digest(&ring::digest::SHA256, &payload).as_ref());
+    let expected = hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &payload).as_ref());
 
     shell.call(101, "storage.set".into(), br#"{"key":"font-test"}"#, Some(payload.clone()));
     assert_eq!(answer(101).1, "");
@@ -897,29 +883,6 @@ fn unpacks_zstd_whole_up_to_its_bound() {
 }
 
 #[test]
-fn attaches_a_database_another_process_keeps() {
-    let dir = TempDir::new();
-    let path = dir.path().join("station.db");
-    // the station's own connection, in WAL, holding it while the shell's is open beside it
-    let station = rusqlite::Connection::open(&path).unwrap();
-    station.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (k TEXT, n INTEGER); INSERT INTO t VALUES ('a', 1);").unwrap();
-    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let sync = |op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    let at = serde_json::to_string(&path.display().to_string()).unwrap();
-    let id = sync("sql.attach", &format!(r#"{{"path":{at},"wait":0}}"#))["value"]["id"].as_u64().unwrap();
-    let rows = sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT k, n FROM t","named":true}}"#));
-    assert_eq!(rows["value"], json!({ "columns": ["k", "n"], "rows": [["a", 1]] }));
-    // both write: neither holds it for itself
-    station.execute("INSERT INTO t VALUES ('b', 2)", []).unwrap();
-    let checkpoint = sync("sql.all", &format!(r#"{{"id":{id},"sql":"PRAGMA wal_checkpoint(PASSIVE)","named":true}}"#));
-    assert_eq!(checkpoint["value"]["columns"], json!(["busy", "log", "checkpointed"]));
-    // a path with no database is not made one
-    let missing = serde_json::to_string(&dir.path().join("none.db").display().to_string()).unwrap();
-    assert!(sync("sql.attach", &format!(r#"{{"path":{missing}}}"#))["error"].is_string());
-    assert!(!dir.path().join("none.db").exists());
-}
-
-#[test]
 fn writes_hashes_and_moves_the_station_programs_files() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
@@ -992,68 +955,11 @@ fn writes_hashes_and_moves_the_station_programs_files() {
         .expect("non-recursive mkdir on existing dir must error")
         .to_string();
     assert!(eexist.contains("EEXIST"), "expected EEXIST in error, got: {eexist}");
-    // fs.utimes updates mtimeMs on both regular files and directories (OAuth lock heartbeat target).
-    let target_ms = 1_700_000_123_456.0_f64;
-    assert_eq!(sync("fs.utimes", json!({ "path": at("a/moved.txt"), "mtimeMs": target_ms }))["value"], Value::Null);
-    let file_mtime = sync("fs.lstat", json!({ "path": at("a/moved.txt") }))["value"]["mtimeMs"].as_f64().unwrap();
-    assert!((file_mtime - target_ms).abs() < 2.0, "file mtimeMs expected ~{target_ms}, got {file_mtime}");
-    assert_eq!(sync("fs.utimes", json!({ "path": at("c/lock"), "mtimeMs": target_ms }))["value"], Value::Null);
-    let dir_mtime = sync("fs.lstat", json!({ "path": at("c/lock") }))["value"]["mtimeMs"].as_f64().unwrap();
-    assert!((dir_mtime - target_ms).abs() < 2.0, "dir mtimeMs expected ~{target_ms}, got {dir_mtime}");
-    assert!(sync("fs.utimes", json!({ "path": at("c/missing"), "mtimeMs": target_ms }))["error"].is_string());
     assert!(sync("fs.remove", json!({ "path": at("a") }))["error"].is_string());
     assert_eq!(sync("fs.remove", json!({ "path": at("a"), "recursive": true }))["value"], Value::Null);
     assert!(!dir.path().join("a").exists());
     assert_eq!(sync("fs.remove", json!({ "path": at("a") }))["value"], Value::Null);
     assert_eq!(sync("crypto.random", json!({ "bytes": 4 }))["value"].as_str().unwrap().len(), 8);
-    // a database of the program's own, made with `create`
-    assert!(sync("sql.attach", json!({ "path": at("own.db") }))["error"].is_string());
-    assert!(sync("sql.attach", json!({ "path": at("own.db"), "create": true }))["value"]["id"].is_u64());
-    assert!(dir.path().join("own.db").exists());
-}
-
-#[test]
-fn keeps_an_accounts_database() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let sync = |op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    let id = sync("sql.open", r#"{"name":"account-a"}"#)["value"]["id"].as_u64().unwrap();
-    assert!(dir.path().join("databases/account-a.db").exists());
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER, x REAL, j TEXT)"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, ?, ?, ?)","params":["a",1,1.5,"{{\"x\":\"中\"}}"]}}"#))["value"], json!(1));
-    assert_eq!(sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, ?, ?, ?)","params":["b",null,null,null]}}"#))["value"], json!(1));
-    let rows = sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT k, n, x, j FROM t ORDER BY k","params":[]}}"#));
-    assert_eq!(rows["value"], json!([["a", 1, 1.5, "{\"x\":\"中\"}"], ["b", null, null, null]]));
-    let bad = sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, 1, 1, 1)","params":["a"]}}"#));
-    assert!(bad["error"].as_str().unwrap().contains("UNIQUE"));
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(false));
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"BEGIN IMMEDIATE"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(true));
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"COMMIT"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(false));
-    assert_eq!(sync("sql.close", &format!(r#"{{"id":{id}}}"#))["value"], Value::Null);
-    assert!(sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT 1"}}"#))["error"].is_string());
-    assert_eq!(sync("sql.delete", r#"{"name":"account-a"}"#)["value"], Value::Null);
-    assert!(!dir.path().join("databases/account-a.db").exists());
-    assert!(sync("sql.open", r#"{"name":"../x"}"#)["error"].is_string());
-    let memory = sync("sql.open", r#"{"name":":memory:"}"#)["value"]["id"].as_u64().unwrap();
-    assert_eq!(sync("sql.all", &format!(r#"{{"id":{memory},"sql":"SELECT 2"}}"#))["value"], json!([[2]]));
-}
-
-#[test]
-fn a_window_of_its_own_finds_an_accounts_database_held_busy_at_once() {
-    let dir = TempDir::new();
-    let app = Shell::start_waiting(dir.path().to_path_buf(), complete, ctx(), DB_WAIT).unwrap();
-    let window = Shell::start_waiting(dir.path().to_path_buf(), complete, ctx(), std::time::Duration::ZERO).unwrap();
-    let sync = |shell: &Shell, op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    assert!(sync(&app, "sql.open", r#"{"name":"account-a"}"#)["value"]["id"].is_u64());
-    // held by the app's run: busy, said at once (not after DB_WAIT)
-    let asked = std::time::Instant::now();
-    let busy = sync(&window, "sql.open", r#"{"name":"account-a"}"#);
-    assert!(busy["error"].as_str().unwrap().contains("locked"), "{busy}");
-    assert!(asked.elapsed() < DB_WAIT / 5, "{:?}", asked.elapsed());
-    // one no one holds: opened as ever
-    assert!(sync(&window, "sql.open", r#"{"name":"account-b"}"#)["value"]["id"].is_u64());
 }
 
 #[test]
@@ -1099,79 +1005,6 @@ fn counts_calls_by_operation() {
     counted("test.op", false);
     let stats = stats_json();
     assert_eq!(stats["calls"]["test.op"], json!([2, 1]));
-}
-
-#[test]
-fn stats_json_does_not_block_on_sqls_lock() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let opened = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap();
-    let id = opened["id"].as_u64().unwrap();
-    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 1);
-
-    // Hold `inner.sqls` (as a slow `sql.open`/`sql.exec`/`sql.close` WAL checkpoint does).
-    // `stats_json()` must return without waiting for `inner.sqls`, and `tally()` must not stall behind `STATS`.
-    let sqls_guard = shell.inner.sqls.lock().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let stats = stats_json();
-        crate::tally("test.stats.nonblocking");
-        let _ = tx.send(stats);
-    });
-    let stats = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .expect("stats_json blocked while inner.sqls lock was held");
-    assert!(stats["sqls"].as_u64().unwrap() >= 1);
-    drop(sqls_guard);
-    worker.join().unwrap();
-
-    shell.inner.sql("sql.close", &json!({ "id": id })).unwrap();
-    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 0);
-}
-
-#[test]
-fn stats_json_tracks_sqls_count_across_lifecycle() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let check_sync = |expected: usize| {
-        assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), expected);
-        assert_eq!(shell.inner.sqls.lock().unwrap().len(), expected);
-    };
-    check_sync(0);
-
-    let mem_id = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap()["id"].as_u64().unwrap();
-    check_sync(1);
-
-    let file_id = shell.inner.sql("sql.open", &json!({ "name": "acct_a" })).unwrap()["id"].as_u64().unwrap();
-    check_sync(2);
-
-    let attach_path = dir.path().join("attached.db");
-    let attach_id = shell
-        .inner
-        .sql("sql.attach", &json!({ "path": attach_path.to_string_lossy(), "create": true, "wait": 0 }))
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
-    check_sync(3);
-    assert!(stats_json()["sqls"].as_u64().unwrap() >= 3);
-
-    // Closing an unknown id must not drift the count.
-    shell.inner.sql("sql.close", &json!({ "id": 999_999_999 })).unwrap();
-    check_sync(3);
-
-    // Deleting `acct_a` drops its open connection and decrements the count.
-    shell.inner.sql("sql.delete", &json!({ "name": "acct_a" })).unwrap();
-    check_sync(2);
-
-    // Closing the already-deleted id is a no-op.
-    shell.inner.sql("sql.close", &json!({ "id": file_id })).unwrap();
-    check_sync(2);
-
-    shell.inner.sql("sql.close", &json!({ "id": attach_id })).unwrap();
-    check_sync(1);
-
-    shell.inner.sql("sql.close", &json!({ "id": mem_id })).unwrap();
-    check_sync(0);
 }
 
 // The DHT's lines as the core takes them: none kept until it takes with `keep`, none once it takes without.
@@ -3056,67 +2889,6 @@ fn ws_open_preserves_handshake_refusal_words() {
         open(96_405, "/message-field"),
         Err("websocket refused (400): line one line two".to_string())
     );
-}
-
-#[test]
-fn rotates_a_log_in_place_keeping_its_tail_and_inode() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let rotate = |id: u64, args: Value| -> Value {
-        shell.call(id, "fs.rotate".into(), args.to_string().as_bytes(), None);
-        let (json, error, _) = answer(id);
-        assert_eq!(error, "");
-        serde_json::from_str::<Value>(&json).unwrap()
-    };
-
-    // Missing file returns false.
-    let missing = dir.path().join("missing.log");
-    assert_eq!(rotate(96_501, json!({ "path": missing.display().to_string(), "cap": 100 })), json!(false));
-
-    // File at or below cap returns false and leaves no .1 or .1.tmp behind.
-    let log = dir.path().join("job.log");
-    let backup = dir.path().join("job.log.1");
-    let tmp = dir.path().join("job.log.1.tmp");
-    std::fs::write(&log, vec![b'a'; 100]).unwrap();
-    assert_eq!(rotate(96_502, json!({ "path": log.display().to_string(), "cap": 100.0 })), json!(false));
-    assert!(!backup.exists() && !tmp.exists());
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 100);
-
-    // File past cap (> 64 KiB so the streaming buffer loops) with custom keep < cap (as floats).
-    let data: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
-    std::fs::write(&log, &data).unwrap();
-    #[cfg(unix)]
-    let ino_before = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(&log).unwrap().ino()
-    };
-    assert_eq!(
-        rotate(96_503, json!({ "path": log.display().to_string(), "cap": 100_000.0, "keep": 80_000.0 })),
-        json!(true)
-    );
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
-    assert!(!tmp.exists());
-    assert_eq!(std::fs::read(&backup).unwrap(), &data[data.len() - 80_000..]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        assert_eq!(std::fs::metadata(&log).unwrap().ino(), ino_before);
-        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-
-    // Default keep (omitted) equals cap.
-    let data2: Vec<u8> = (0..120_000u32).map(|i| ((i * 3) % 251) as u8).collect();
-    std::fs::write(&log, &data2).unwrap();
-    assert_eq!(rotate(96_504, json!({ "path": log.display().to_string(), "cap": 70_000 })), json!(true));
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
-    assert!(!tmp.exists());
-    assert_eq!(std::fs::read(&backup).unwrap(), &data2[data2.len() - 70_000..]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        assert_eq!(std::fs::metadata(&log).unwrap().ino(), ino_before);
-        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
-    }
 }
 
 #[test]

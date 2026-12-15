@@ -11,6 +11,8 @@ import "station_common"
 
 pub enum Command {
   JobUpkeep
+  // A pass asked by hand: the ended jobs it cached are looked up again (`JobUpkeepGate::request`).
+  JobUpkeepFresh
   StopJob(String)
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
@@ -131,6 +133,9 @@ pub enum Request {
   RemoteJobNotice(String,String)
   // Stop a job immediately under critical memory pressure (`host_upkeep` -> sessions actor `admin_stop_job`).
   StopJobNow(String)
+  // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
+  // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
+  TracePayload(String)
   // Effective memory pressure update from `host_upkeep` (`Some("high")` while commands are paused, `Some("normal")` once resumed).
   MemoryPressure(Option[String])
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
@@ -195,6 +200,9 @@ pub enum Request {
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
   SharesChanged(String)
+  // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
+  // them up, as it does after any request it takes.
+  StoreChanged
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
   // What a connects' route came to (connects_door.pion), answered by the actor.
@@ -660,9 +668,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
 
 // The jobs' upkeep asked of the sessions actor, its answer not waited for (an upkeep pass goes on without it): the
 // pool's thread never held by a sessions actor that stalled.
-pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
+pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request], fresh : Bool = false) -> Unit {
   let done : Channel[host_http::Reply] = Channel::new(1)
-  if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
+  let command = if fresh { Command::JobUpkeepFresh } else { Command::JobUpkeep }
+  if box.try_send(Request::Http(command, host_http::Pending::waiting(done))) { wake() }
 }
 
 // Only the disk worker waits for relief. A rejected ask must wake it too.

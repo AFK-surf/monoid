@@ -1,7 +1,7 @@
 # Working on pion/rules (for agents)
 
 - Keep the lock and vault rules pure. Native and wasm32 use the same Pion packages without `World`.
-  The pairing code follows `client/core-ts/src/pair.ts` and uses the crypto dependency pinned in `pion.lock`.
+  The pairing code (`packages/pair/AGENTS.md`) uses the crypto dependency pinned in `pion.lock`.
 - `packages/usage_summary` shares the pure usage rollup between Station and Client Core. Pass calendar functions in from the caller.
 - Rebuild and commit the Wasm module and its runtime with `bash pion/rules/build.sh` when the rules change.
   Node preloads the compiled module at startup through `shared/rules-runtime.ts`. Workers pass a compiled module to
@@ -25,11 +25,10 @@
   first diagnostic within that theorem. Broken imports, syntax errors and timeouts must fail the check.
 - No package calls `debug_assert`, which `pionc test --release` leaves out whole (`pion/client-core/scripts/check-structure.mjs` refuses it here too): tests check with a `panic` of the file's own (`<package>_must`), and `pion-ui.yml` runs them as `--release` builds alone.
 
-- While the web's TypeScript reference uses `client/core-ts/src/rules-frozen.js`, keep all rule results identical.
-  `pion/rules/test/parity.test.mjs` calls every export of the Wasm and holds each fork world to the independent
+- `pion/rules/test/parity.test.mjs` calls every export of the Wasm and holds each fork world to the independent
   TypeScript models (`station/test/`), counting each export's calls so none goes unchecked. Run the parity and
   handle GC suites together.
-- Unlike `rules-frozen.js`, the Wasm runtime refuses any entry, body or record nested past 128 levels with
+- Unlike the TypeScript core's frozen rules that came before it, the Wasm runtime refuses any entry, body or record nested past 128 levels with
   `nesting too deep`, so hostile input cannot exhaust the Wasm stack. Count from the value itself, never the
   transport arrays around it, so every export accepts the same entries; Wasm's own 160 is only a stack guard.
 - Cloud releases every temporary workspace lock state synchronously. Never release a state still used by a station.
@@ -67,6 +66,10 @@
   naming the root genesis cancels it. An undecided cycle cancels nothing. Require every station to serve `rootout`.
   The root log retains authority. Once out, carry nothing for its person. Real admits then bind them like any member.
   Follow the bound person's latest effective open, off and settings, falling back to the root log.
+- `succeed {from, successor}` (moved and linear geneses) counts only from a log its person's effective admit names
+  as owner now, not retired, while rooted and not off. It is a leaf: never in force nor another statement's `prev`
+  (its own is a statement in force or none), so readers that know no `succeed` read the rest the same.
+  `moved_return_ok` checks it; a keeper then pins the linear chain and never the moved genesis again.
 - The per-workspace tag is SHA-256 of `stillfail-person-recovery-ws/1:<sub>:<ws>`. Pin one immutable recovery key
   per tag (64 tags maximum). Verify `stillfail-person-recovery-pub/1` over canonical `{v:1,sub,t,genesis,pub}`.
   Both logs must pin the same key. Check `stillfail-person-succeed/1` over `{v:1,sub,t,root,genesis}`

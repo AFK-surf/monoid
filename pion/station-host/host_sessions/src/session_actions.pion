@@ -138,8 +138,11 @@ fn stop_session_at(
     post_notice()?
     return Ok(())
   }
-  // (a person's stop is a stop: a change of its run asked before it takes nothing up again, `switch_now`)
+  // (a person's stop is a stop: a change of its run or an afresh asked before it takes nothing up again, `switch_now`,
+  // `stop_for_afresh`)
   let _ = owner.switching.remove(key)
+  match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
+  let _ = owner.afresh_pending.remove(key)
   match owner.active.get(key) {
     Some(run) => {
       let _ = stop_waiting_session(db, owner, key)
@@ -262,22 +265,34 @@ fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, 
 
 fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let run = match owner.active.get(key) { Some(r) => r; None => return false }
+  // (a place held for a login being read is no turn to stop: cancelling it would end what waits on the login)
+  if run.turn == "" || owner.failover.login_holds.contains(key) { return false }
   if owner.stopping.get(key) == Some(run.turn) || owner.suspending.contains(key) { return false }
   // (a compaction under way is left to finish, as the Node station's actor leaves one: `compacting`)
-  match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) if text_column(r, "kind") == "compact" => false
-    Ok(_) => true
-    Err(_) => false
-  }
+  !run.compact
 }
 
 fn stop_for_switch_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  stop_quietly(db, owner, key, fn(turn : String) -> Unit { owner.switching.set(key, turn) })
+}
+
+// A person's afresh while a turn runs (session_context.pion `clear_session_at` with `readBack`): the turn stopped as a
+// change of its run stops it, nothing let go of (its wait, its jobs, what waits to be handed), its context rotated as
+// it ends (`owner.clearing` with `read_back`, `afresh_end_of`). Whether it was.
+fn stop_for_afresh(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  stop_quietly(db, owner, key, fn(turn : String) -> Unit { owner.clearing.set(key, (turn, true)) })
+}
+
+// The turn under way stopped for something that goes on after it (`mark`: what is kept for its end), never as the
+// person's stop: nothing it waits on or was yet to be handed let go of. Refused where none runs, a compaction runs, or
+// it is stopping or suspending already.
+fn stop_quietly(db : sql_db::Db, owner : TurnOwner, key : String, mark : (String) -> Unit) -> Bool {
   if !can_switch_now_run(db, owner, key) { return false }
   let run = match owner.active.get(key) { Some(r) => r; None => return false }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)
   let _ = owner.failover.tools.cancel_retry(key)
-  owner.switching.set(key, run.turn)
+  mark(run.turn)
   owner.stopping.set(key, run.turn)
   host_runtime::cancel(run.stop)
   if owner.failover.deferred_runner_launches.contains(key) { wake() }
@@ -318,6 +333,31 @@ fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owne
     Err((_, err)) => io_eprintln(w, "going on with " + key + " on its new run failed: " + err)
     Ok(_) => ()
   }
+}
+
+// The turn a person's afresh stopped before it said a state, ended and its context rotated: the work goes on at once in
+// the new conversation, which reads it back (GO_ON_AFTER_AFRESH), unless a message waiting already started the next
+// turn, or the chat was archived or handed over meanwhile (`switched_go_on`; sessions_actors `afresh_go_on_k`).
+fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
+  if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
+  // (a turn a notice or a letter began has no thread of its own: gone on with in the one it is told in)
+  let thread = afresh_thread(db, key, thread)
+  if thread <= 0L { return }
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  match resume_turn(w, s, e, db, owner, srow, key, thread, station_drivers::GO_ON_AFTER_AFRESH) {
+    Err((_, err)) => io_eprintln(w, "going on with " + key + " in its new conversation failed: " + err)
+    Ok(_) => ()
+  }
+}
+
+// The thread a session gone on afresh goes on in: its turn's, else the one its notices go to (`session_notice_thread`:
+// its last turn's thread, else its home); 0 where it has none.
+fn afresh_thread(db : sql_db::Db, key : String, thread : Int64) -> Int64 {
+  if thread > 0L { return thread }
+  match session_notice_thread(db, key) { Ok(Some(t)) => t; _ => 0L }
 }
 
 fn session_here(db : sql_db::Db, key : String) -> Bool {

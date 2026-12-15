@@ -25,6 +25,21 @@ import "view"
 // far the row has gone, so its way back is its way out run backwards: nothing fades, nothing is put in another's place.
 
 ///|
+/// What the second line of `item`'s row is (chat_row_node's `switch_by`): none (its last message), or the kind
+/// state_line_kind gives its state as it is now (going to another station: its words, led by nothing).
+fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
+  if sfbase::chat_move_shown(item.station, item.session, item.moving) is Some(_) {
+    return Some("")
+  }
+  let text = match (item.state_text, item.decision_text) {
+    (Some(s), _) => s
+    (_, Some(d)) => d
+    _ => return Option::None
+  }
+  Some(state_line_kind(fn() { text }, fn() { sfbase::row_lead(item) }, fn() { item.state_lead_text }))
+}
+
+///|
 /// The row of the chat `item` says as it is now (chat_row's) in `parent`: `lead` whose pictures lead, `on` its chat the
 /// page in view, `list_ground` the list's ground (round its faces), `more` another row under it, `at` where its list
 /// stands; tips in `tips`, pictures asked for on `stint`. `kept`: in a list made once, whether its chat is gone from that
@@ -944,7 +959,7 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, here : Bool, und
             .radius(.Is(row_key_side / 2.0), loc="src/sfpages/chat_row_node.pion@stillfail")
             .padding(.By(fn() { (side(), 0.0, side(), 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
             |> ignore
-            sf::hover_ground_node(c, by=k, on=undo_on, color=fn() { sf::alpha(sf::theme().p.text, 0.08) })
+            sf::hover_ground_node(c, by=k, on=undo_on, color=fn() { sf::theme().p.hover })
             sf::words_node(c, fn() { sf::t("android-chat.archived.undo") }, fn() {
               swipe_words.then(ui::text_style(color=.Data(ink(c, fn(p) { p.text }))))
             }, loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -1041,7 +1056,11 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
             back(vx)
           } else {
             then_whole(fn(i) {
-              if i.swipe_ask is Some(_) {
+              let release = swipe_release_of(i)
+              if release == SwipeRelease::Back {
+                // (its whole row takes the swipe away: back where it rests, nothing archived)
+                back(vx)
+              } else if release == SwipeRelease::Ask {
                 // (one keeping watch, or at work: springs back and asks first, in the core's words: swipeAsk)
                 back(vx)
                 archive_row(src, i, ask=i.swipe_ask, here=here)
@@ -1199,3 +1218,25 @@ fn rename_node(n : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
 /// The row last gone back from by a finger (its name: row_name), the one whose ground stays a while.
 // kept across runs: put back by chat_rows_reset
 // moved to 00_init_order.pion: row_left_said
+
+///|
+/// What a row let go of past its line does, as its whole row says: back where it rests where that takes the swipe away
+/// (its station not reached, or within a first dial's grace), back and asked first where it asks (`swipeAsk`), else
+/// off and archived.
+#derive(Eq)
+pub enum SwipeRelease {
+  Back
+  Ask
+  Away
+}
+
+///|
+pub fn swipe_release_of(i : sfbase::ChatItem) -> SwipeRelease {
+  if !i.swipe_archive {
+    SwipeRelease::Back
+  } else if i.swipe_ask is Some(_) {
+    SwipeRelease::Ask
+  } else {
+    SwipeRelease::Away
+  }
+}

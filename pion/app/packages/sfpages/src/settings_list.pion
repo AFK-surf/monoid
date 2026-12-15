@@ -197,8 +197,9 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))
   work_rows.push(settings_row(.McpServers, "mcp", "plug", sf::t("web-pages.stations.mcp"), words="MCP mcp server tool 服务 工具"))
   work_rows.push(settings_row(.Jobs, "jobs", "watch", sf::t("web-pages.jobs.title"), words=sf::t("web-pages.jobs.title") + " 定时任务 定时监控 后台作业 网页服务 cron watch schedule background job service"))
-  // (a browser has no built-in plugin, Bitwarden's CLI being a machine's: there, the workspace's own alone, where on)
-  if ui::platform() != 4 || settings::experimental_on(core, "plugins") {
+  // (a browser has no Bitwarden, its CLI being a machine's: there, the system's dictation where it has one, and the
+  // workspace's own, where on)
+  if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
   // (自动决策 is 归档's: its one decision, whether a chat is done, is what archiving and its hint go by)
@@ -319,7 +320,7 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
   match r {
     .Fonts => .Appearance
     .SecurityOpen => .Security
-    .VaultItems | .VaultItem(_, _) => settings::Route::Vault
+    .VaultItems | .VaultItem(_, _) | .VaultGrants => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
     .Plugin(_) | .WorkspacePluginView(_, _) => .Plugins
     .Station(_) | .StationMove(_) | .StationsOverview | .Hub | .Scheduling => .Stations
@@ -354,7 +355,27 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
 // moved to 00_init_order.pion: settings_search_active
 
 ///|
+pub fn settings_search_shown() -> Bool {
+  settings_search_open.get() || settings_search_field.text() != ""
+}
+
+///|
+pub fn settings_search_toggle() -> Unit {
+  if signals::untracked(settings_search_shown) {
+    settings_search_reset()
+  } else {
+    settings_search_open.set(true)
+  }
+}
+
+///|
+pub fn settings_search_button_node(a : view::View) -> Unit {
+  sf::icon_button_node(a, "search", fn() { sf::t(if settings_search_shown() { "common.close" } else { "web-pages.settings.search" }) }, settings_search_toggle, icon_now=fn() { if settings_search_shown() { "close" } else { "search" } }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+}
+
+///|
 pub fn settings_search_reset() -> Unit {
+  if settings_search_open.untracked() { settings_search_open.set(false) }
   settings_search_field.set("")
   settings_search_picked.set("")
   settings_search_active.set("")
@@ -406,7 +427,7 @@ fn settings_search_words(query : String) -> Array[String] {
 /// Enter opens by `choose` the one ↑ and ↓ came to, else the first, and Escape empties the field while it holds
 /// words. `steps`: ↑ and ↓ go along the results while it holds words and finds some (where the list lights the one they
 /// are at: the sidebar's); with no words they are left to what they were.
-pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool, results? : () -> Array[SettingsRow], choose? : (SettingsRow) -> Unit, steps? : Bool) -> Unit {
+pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool, results? : () -> Array[SettingsRow], choose? : (SettingsRow) -> Unit, steps? : Bool, focus_on_open? : Bool) -> Unit {
   let at = match at { Some(v) => v, None => .Whole }
   let page = match page { Some(v) => v, None => true }
   let steps = match steps { Some(v) => v, None => false }
@@ -470,12 +491,15 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
       })
       Option::None => None
     }
-    sf::search_input_node(page, own, fn() { sf::t("web-pages.settings.search") }, at=at, edited=fn(_) {
+    let input = sf::search_input_node(page, own, fn() { sf::t("web-pages.settings.search") }, at=at, edited=fn(_) {
       settings_search_picked.set("")
       settings_search_active.set("")
     }, submitted?=submitted, step?=if steps { Some(step) } else { Option::None }, step_can=fn() { !found().is_empty() }, escape=fn() {
       if own.text() == "" {
-        false
+        if focus_on_open == Some(true) && settings_search_open.untracked() {
+          settings_search_open.set(false)
+          true
+        } else { false }
       } else {
         own.set("")
         settings_search_reset()
@@ -485,7 +509,7 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
       settings_search_picked.set("")
       settings_search_active.set("")
     }, loc="src/sfpages/settings_list.pion@stillfail")
-    |> ignore
+    if focus_on_open == Some(true) { page.focus_opens(input) |> ignore }
   }, loc="src/sfpages/settings_list.pion@stillfail")
   |> ignore
 }
@@ -508,7 +532,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       }
     }
     "vault" =>
-    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
+    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("grants", sf::t("web-pages.vault.grants.title"), .VaultGrants, "当前授权 生效中 撤回 调整期限 授权管理 active grants revoke duration"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
     "stations" => {
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
@@ -668,11 +692,18 @@ fn settings_search_children(row : SettingsRow, core : settings::Core, here : set
 }
 
 ///|
+/// What finds 插件 by voice input (设置 › 插件 › 系统听写, a workspace's speech-to-text plugin).
+let settings_words_voice : String = "语音 听写 麦克风 语音输入 speech voice dictation microphone stt"
+
+///|
 /// Every word must be present, case independently, in what the row is called and found by, or its line. A child must
 /// match one word itself: searching a parent's name alone shows that row, not every setting under it. Its parent may
 /// supply the other words.
 fn settings_search_matches(row : SettingsRow, words : Array[String], child : Bool) -> Bool {
-  let own = utf16::to_lower((row.title + " " + row.words))
+  // (插件 found by voice input's words too, its built-in 系统听写 and the workspace's speech plugins being there: on
+  // the list's own search alone, ⌘K's offers kept as they were)
+  let more = if row.key == "plugins" { " " + settings_words_voice } else { "" }
+  let own = utf16::to_lower((row.title + " " + row.words + more))
   let all = utf16::to_lower((own + " " + row.line))
   let mut own_match = false
   for word in words {
@@ -1129,8 +1160,9 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     Option::None
   }
+  let comma = signals::untracked(sf::comma_look_now)
   let blocks = fn() -> Array[String] {
-    let all = ["settings-search"]
+    let all = if !comma || settings_search_shown() { ["settings-search"] } else { [] }
     let found = cards()
     if found.is_empty() && query() != "" {
       all.push("settings-search-empty")
@@ -1140,10 +1172,10 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     all
   }
-  sf::page_node(v, fn() { sf::t("android-settings.title") }, on_back=fn() { settings_search_reset(); on_back() }, frame=frame, blocks, fn(block, id) {
+  sf::page_node(v, fn() { sf::t("android-settings.title") }, on_back=fn() { settings_search_reset(); on_back() }, actions?=if comma { Some(settings_search_button_node) } else { Option::None }, frame=frame, blocks, fn(block, id) {
     if id == "settings-search" {
       // (what it finds, as a key is pressed in it: Enter opens the first)
-      settings_search_node(block, results=fn() {
+      settings_search_node(block, focus_on_open=comma, results=fn() {
         let out : Array[SettingsRow] = []
         for p in parts.untracked() {
           out.extend(p.rows)

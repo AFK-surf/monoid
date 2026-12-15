@@ -95,7 +95,7 @@ const server = http.createServer((req, res) => {
         const artifacts = [
           { id: 150, name: "natives-linux-x64-expired-abc", expired: true, size_in_bytes: 1, digest: "sha256:00", archive_download_url: `${base}/gone` },
           { id: 200, name: "natives-linux-x64-readers-abc", expired: false, size_in_bytes: zip2.length, digest: digest2, archive_download_url: `${base}/zip/${run}/art2` },
-          { id: 201, name: "natives-harness-abc", expired: false, size_in_bytes: zip.length, digest, archive_download_url: `${base}/zip/${run}/art1` },
+          { id: 201, name: "natives-win-reader-abc", expired: false, size_in_bytes: zip.length, digest, archive_download_url: `${base}/zip/${run}/art1` },
           { id: 202, name: "natives-mac-reader-abc", expired: false, size_in_bytes: 1, digest: "sha256:00", archive_download_url: `${base}/gone` },
         ];
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total_count: 104, artifacts }));
@@ -227,7 +227,7 @@ get list502always art "$t/never"
 [ $? = 1 ] || fail "list502always: not 1 without --optional"
 
 # 6. --merge: pagination across pages, dedup keeping newest id, skipping expired and non-matching patterns
-get --merge merge-ok "$t/merge-ok" 'natives-linux-x64-*-abc' 'natives-harness-abc' || fail "merge-ok: exit $?: $(cat "$t/err")"
+get --merge merge-ok "$t/merge-ok" 'natives-linux-x64-*-abc' 'natives-win-reader-abc' || fail "merge-ok: exit $?: $(cat "$t/err")"
 whole "$t/merge-ok"
 [ "$(cat "$t/merge-ok/second.txt" 2>/dev/null)" = from-art2 ] || fail "merge-ok: second.txt missing"
 [ "$(cat "$t/merge-ok/shared.txt" 2>/dev/null)" = newer ] || fail "merge-ok: picked older duplicate instead of newest id"

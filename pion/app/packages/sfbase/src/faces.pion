@@ -362,6 +362,15 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
   }
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   guard prefs is Some(_) else { return }
+  // (every face given, given up or set here forgets what was shaped once, as the batch ends: a start that sets the
+  // three places, their CJK companions and the files of each weight redraws the window once, not at each; a frame
+  // that changes nothing forgets nothing)
+  ui::faces_batch(fn() { faces_set(src, wide, prefs) })
+}
+
+///|
+/// What faces does once the prefs are here, inside one ui::faces_batch.
+fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
   own_ui_wide.set(wide)
   vector_cjk_had(src, prefs)
   // Windows' text tuning follows the switch the frame it changes (off on every other system: win_text_polish)
@@ -759,12 +768,14 @@ pub fn share_face_given() -> Int {
     let files = share_files()
     share_face_asked.v = collections::arr_iter(files).all(fn(f) { f.0.length() > 0 })
     if share_face_asked.v {
-      for file in files {
-        match zip::gunzip(file.0) {
-          Some(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
-          Option::None => ()
+      ui::faces_batch(fn() {
+        for file in files {
+          match zip::gunzip(file.0) {
+            Some(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
+            Option::None => ()
+          }
         }
-      }
+      })
     }
   }
   share_face
@@ -810,10 +821,13 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
           got.set(weight, b)
           if got.length() == files.length() && share_face_whole_asked.v != drawing {
             share_face_whole_asked.v = drawing
-            ui::face_clear(share_face)
-            for w in files {
-              ignore(ui::face_add_bytes(share_face, collections::opt_unwrap(collections::ordered_map_get_mapkey(got, w.1)), weight=w.1))
-            }
+            // (given over as one: the share face's words forgotten once, not at each weight)
+            ui::faces_batch(fn() {
+              ui::face_clear(share_face)
+              for w in files {
+                ignore(ui::face_add_bytes(share_face, collections::opt_unwrap(collections::ordered_map_get_mapkey(got, w.1)), weight=w.1))
+              }
+            })
           }
         }
         Option::None => ()

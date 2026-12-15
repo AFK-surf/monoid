@@ -18,6 +18,7 @@ pub enum MaintJob {
   ChatCounts
   Remake
   EntryThings
+  EntrySpan
   SaidFill
   SlackFill
   SlackWho
@@ -119,6 +120,12 @@ pub struct MaintState {
   mut last_stepped_name : String
   /// Whether the host's budget does not give way (the web's worker, `maint_turn`'s `web`): a rewrite there is in memory.
   mut web : Bool
+  /// Not before when the next quiet WAL checkpoint may go (`cc_maint_wal.pion`): after one, or one held back.
+  mut wal_ckpt_not_before : Int64
+  /// The last quiet checkpoint failed: its wait arms no timer (a shell that cannot run one is never woken for it).
+  mut wal_ckpt_failed : Bool
+  /// The last `wal_checkpoint_turn` ran one (`wal_checkpoint_ran`).
+  mut wal_ckpt_ran : Bool
 }
 
 /// A task ended this open (`core.maint`, `MaintEvent`).
@@ -134,7 +141,7 @@ pub struct MaintTold {
 }
 
 pub fn MaintState::new() -> MaintState {
-  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "", web: false }
+  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "", web: false, wal_ckpt_not_before: 0L, wal_ckpt_failed: false, wal_ckpt_ran: false }
 }
 
 fn maint_task(name : String, job : MaintJob, least : Int64 = 0L) -> MaintTask {
@@ -186,6 +193,8 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   self.maint.spent.clear()
   self.maint.keep = None
   self.maint.begun = false
+  self.maint.wal_ckpt_not_before = 0L
+  self.maint.wal_ckpt_failed = false
   let db = self.db
   if db.is_read_only() || self.membership.is_unauthenticated() {
     return
@@ -205,10 +214,13 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     self.maint_add(maint_task("chat.remake", MaintJob::Remake))
   }
   for name in store::maint_log_indexes_left(db) {
-    self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+    self.maint_add_log_index(name)
   }
   if store::maint_entry_thing_pending(db) {
     self.maint_add(maint_task("entry.things", MaintJob::EntryThings))
+  }
+  if store::maint_entry_span_pending(db) {
+    self.maint_add(maint_task("entry.span", MaintJob::EntrySpan))
   }
   if db.tasks_later.contains("md.copy") {
     self.maint_add(maint_task("md.copy", MaintJob::MdCopy))
@@ -333,9 +345,11 @@ pub fn ClientCore::maint_names(self : ClientCore) -> Array[String] {
   out
 }
 
-/// The log index `name` registered as an open leaves it (a test's: `index:<name>`, its kept opens as the database says).
+/// The log index `name` registered as an open leaves it: a small table's `index:<name>` (its kept opens as the
+/// database says), a large log's `log.index:<name>` (never forced, nothing kept: `store::maint_is_small_index`).
 pub fn ClientCore::maint_add_log_index(self : ClientCore, name : String) -> Unit {
-  self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+  let prefix = if store::maint_is_small_index(name) { "index:" } else { "log.index:" }
+  self.maint_add(maint_task(prefix + name, MaintJob::LogIndex(name)))
 }
 
 /// The room the chats took given back after they were let go of (data.ts `#roomBack`, `cache.clear`,
@@ -585,7 +599,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       break
     }
     let k = self.maint_kept_of(t, spec)
-    let may = store::maint_whole_may(spec, k.0, k.1, quiet, now)
+    let may = store::maint_whole_may(spec, k.0, k.1, quiet, now, web=web)
     if may == 2 || (may == 1 && !self.maint_cooling(t.name, quiet)) {
       force = may == 2
       pick = Some(t)
@@ -757,6 +771,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       s
     }
     MaintJob::EntryThings => store::maint_entry_things(db, b, n)
+    MaintJob::EntrySpan => store::maint_entry_span(db, b, n)
     MaintJob::SaidFill => {
       let s = store::maint_said_fill(db, b, n)
       match s {

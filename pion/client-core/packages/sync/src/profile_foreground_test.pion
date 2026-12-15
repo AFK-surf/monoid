@@ -112,7 +112,8 @@ test "profile foreground: a run stopped and begun again leaves no settling stand
   core.pc_station_written(OPS_WS)
   pcs_turns(rt)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "the run now's settling made it: " + pcs_int(core, "SELECT count(*) FROM pc_dirty").to_string() + " left marked")
-  pcs_must(core.pc.made.get(OPS_WS).unwrap_or(0) - made <= 1 && !core.pc.scheduled.contains(OPS_WS), "once, nothing asked left")
+  // (once: a settling's makings, its two marked stations a slice at a time, and nothing asked left)
+  pcs_must(core.pc.made.get(OPS_WS).unwrap_or(0) - made == pf_makings(2) && !core.pc.scheduled.contains(OPS_WS), "once, nothing asked left: " + (core.pc.made.get(OPS_WS).unwrap_or(0) - made).to_string())
   pcs_same_as_whole(core, rt, "begun again")
   core.stop()
 }

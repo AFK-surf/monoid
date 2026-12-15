@@ -147,16 +147,18 @@ fn things_held_seen(t : ui::Tester, r : sfbase::ChatRef, name : String, open : (
 }
 
 ///|
-test "小屏: the chat's things whose body is nodes: a file's row held by a finger is felt, lit and its menu opened as the old body's is, held and with its menu open, the sheet behind it pushed back and dimmed" {
+test "小屏: the chat's things whose body is nodes: a file's row held by a finger is felt, lit and its menu opened as the old body's is, held and with its menu open, the sheet behind it docked in place and dimmed" {
   let (t, src, r) = things_chat()
   let now = things_held_seen(t, r, "build.log", fn() { open_things(src, r, 7.0) })
   if !(now.3) { panic("assertion failed at things_sheet_wbtest.mbt:210: its menu opened") }
-  // (the sheet behind it pushed back and dimmed: its row up from where it was, the scrim over it)
-  if !(now.4 .1.length() > 0 && now.4 .1[0].1 < now.4 .0) { panic("assertion failed at things_sheet_wbtest.mbt:212: pushed back: \{{ let tup = now.4; repr_tuple([dmath::format_double_shortest(tup.0), repr_array(collections::arr_map(tup.1, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) })), repr_array(collections::arr_map(tup.2, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))]) }}") }
+  // (the sheet behind it, docked across the window's foot, stays where it is under the menu, dimmed: its row where it
+  // was, the scrim over it; pushed up it took its head out of the window and left the page showing under its foot)
+  if !(now.4 .1.length() > 0 && (now.4 .1[0].1 - now.4 .0).abs() <= 0.5) { panic("assertion failed at things_sheet_wbtest.mbt:212: docked in place: \{{ let tup = now.4; repr_tuple([dmath::format_double_shortest(tup.0), repr_array(collections::arr_map(tup.1, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) })), repr_array(collections::arr_map(tup.2, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))]) }}") }
   if !(now.4 .2.length() > 1) { panic("assertion failed at things_sheet_wbtest.mbt:213: dimmed over itself: \{{ let tup = now.4; repr_tuple([dmath::format_double_shortest(tup.0), repr_array(collections::arr_map(tup.1, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) })), repr_array(collections::arr_map(tup.2, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))]) }}") }
-  // (felt, lit while held and while its menu is open, pushed back and dimmed: as the old body's was)
+  // (felt, lit while held and while its menu is open, dimmed in place: its veil as wide as its glass, its edge past
+  // the window's sides)
   { let got = now; let want : String = (
-    #|([LongPress], [], [], true, (353, [(58, 206)], [(0, 0, 390, 844), (0, 22, 390, 675)]))
+    #|([LongPress], [], [], true, (353, [(58, 353)], [(0, 0, 390, 844), (-1, 169, 392, 713)]))
   ); inspect_eq(repr_tuple([repr_array(collections::arr_map(got.0, fn(el) { invar_dbg_haptic(el) })), repr_array(collections::arr_map(got.1, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3)]) })), repr_array(collections::arr_map(got.2, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) })), (got.3).to_string(), { let pair = got.4; repr_tuple([dmath::format_double_shortest(pair.0), repr_array(collections::arr_map(pair.1, fn(it) { repr_tuple([dmath::format_double_shortest(it.0), dmath::format_double_shortest(it.1)]) })), repr_array(collections::arr_map(pair.2, fn(x2) { repr_tuple([dmath::format_double_shortest(x2.0), dmath::format_double_shortest(x2.1), dmath::format_double_shortest(x2.2), dmath::format_double_shortest(x2.3)]) }))]) }]), want, "things_sheet_wbtest.mbt:215") }
 }
 

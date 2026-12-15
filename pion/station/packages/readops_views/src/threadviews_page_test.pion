@@ -1,0 +1,22 @@
+// GET /threads?page=: a page's cursor as sessions.ts `threadsPage` reads it.
+
+fn tvp_before(text : String) -> Int64 {
+  match thread_page_of(text).before {
+    Some(n) => n
+    None => -1L
+  }
+}
+
+test "threadviews thread_page_of reads a positive id, anything else from the newest" {
+  let read : Array[(String, Int64)] = [("", -1L), ("1", 1L), ("0099", 99L), ("9223372036854775807", 9223372036854775807L)]
+  for case in read {
+    if tvp_before(case.0) != case.1 {
+      panic("page " + case.0)
+    }
+  }
+  for text in ["0", "-1", "+5", "1.5", "1e3", "abc", " 7", "9223372036854775808", "99999999999999999999"] {
+    if tvp_before(text) != -1L {
+      panic("no cursor: " + text)
+    }
+  }
+}

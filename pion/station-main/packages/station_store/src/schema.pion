@@ -1045,6 +1045,8 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match add_client_columns_and_merged(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_remaining_columns_and_indexes(db) { Ok(_) => (), Err(e) => return Err(e) }
   add_cloud_archive(db)?
+  // (a context rotated to go on afresh, kept over restarts and handovers: store.ts `addReadBack`)
+  match db.exec(SESSION_READ_BACK_DDL) { Ok(_) => (), Err(e) => return Err(e) }
   match add_letters_table(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_list_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_said_index(db) { Ok(_) => (), Err(e) => return Err(e) }

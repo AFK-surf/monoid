@@ -83,7 +83,7 @@ export type SlotCoordinator = {
   localActiveChanged(accountKeys?: Iterable<string>): void;
 };
 import type { CommaMemory } from "../agents/instructions.ts";
-import { type Actor, type SessionDeps, type Snapshot, linkSkills, openOptions, personOf, postNotice } from "./actor.ts";
+import { type Actor, type SessionDeps, type Snapshot, afreshSettle, linkSkills, openOptions, personOf, postNotice } from "./actor.ts";
 import { ActorsProgram } from "./mb-actor.ts";
 import { Places } from "../ops/places.ts";
 import { threadCommand, type Args } from "./args.ts";
@@ -1206,6 +1206,10 @@ export class Hub {
     await this.actors.get(key)?.suspend(`the chat is held: ${why}`);
   }
 
+  /// Optional hook invoked after `configure()` updates a session's runtime/profile (wired by `move/live.ts` to
+  /// release a move-stopped chat immediately when it no longer depends on the moved-away account).
+  onSessionConfigured?: (key: string) => Promise<boolean>;
+
   /// `holdChat` taken back: what it cut off resumes and what waited goes on, as `unquiet` does. False: it was not held.
   releaseChat(key: string): boolean {
     this.stopNotices.delete(key);
@@ -1791,8 +1795,11 @@ export class Hub {
     const hasAgent = snap.agent != null || codexRunner !== undefined;
     const switchOpen = hasAgent && !snap.stopRequested &&
       snap.switchAfter !== undefined && snap.turn?.id === snap.switchAfter && turnOpen();
-    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || stopTargetOpen) && snap.codexInterruptPending === true;
+    const afreshOpen = hasAgent && !snap.stopRequested &&
+      snap.afreshAfter !== undefined && snap.turn?.id === snap.afreshAfter && turnOpen();
+    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || afreshOpen || stopTargetOpen) && snap.codexInterruptPending === true;
     if (!switchOpen && snap.switchAfter !== undefined) snap = { ...snap, switchAfter: undefined };
+    if (!afreshOpen && snap.afreshAfter !== undefined) snap = { ...snap, afreshAfter: undefined };
 
     // Its process runs on the profile it was started on (the one its runtime session last ran on), which the session may
     // have been moved off since: taken up there, not moved, it moves before its next turn (actor.ts `ensureAgent`).
@@ -1831,14 +1838,23 @@ export class Hub {
         actor.cancelAdopt(generation);
         log.warn("hub", "a session's runtime could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       }
-      // Without a queued end the actor would wait forever. Let recover start the new run.
-      if (agent && switchOpen && !agent.busy() && !queuedTurnEnd) {
+      // Without a queued end the actor would wait forever. Let recover start the new run (an afresh, settled below).
+      if (agent && (switchOpen || afreshOpen) && !agent.busy() && !queuedTurnEnd) {
         await agent.dispose().catch(() => {});
         agent = null;
         log.info("hub", "the old turn ended before handover, resuming with the new settings", { session: row.key });
       }
       if (!agent) actor.cancelAdopt(generation);
       this.options.taking?.();
+    }
+    // A person's afresh whose process was not taken up, or was idle: settled here as its end would be (`afreshSettle`),
+    // never taken up again in its old context nor its wait let go.
+    let afreshWait: { waitingMs: number; waitingSeconds: number } | null = null;
+    if (withProcess && !agent && afreshOpen && snap.turn) {
+      const settled = await afreshSettle(this.deps, row.key, snap.turn.id);
+      // (a wait it said goes on from what was left of it, not anew; an afresh not done owed here)
+      if (settled.declared === "waiting" && typeof snap.midWaitingMs === "number") afreshWait = { waitingMs: snap.midWaitingMs, waitingSeconds: snap.midWaitingSeconds ?? 0 };
+      snap = { ...snap, turn: null, afreshAfter: undefined, ...(settled.owed ? { afreshPending: true } : {}) };
     }
     // A stop-requested turn whose runner already exited (or returned an idle session with no queued terminal event)
     // before adoption must finish stopped here instead of being left open or stuck running — only when the exact
@@ -1867,7 +1883,7 @@ export class Hub {
     // Its runtime not taken up: a turn it had is resumed the usual way (recover), while preserving any session-level
     // pending notices independently of process adoption (never marking the session adopted).
     if (withProcess && !agent) {
-      if (snap.notices.length > 0) {
+      if (snap.notices.length > 0 || afreshWait !== null || snap.afreshPending === true) {
         await actor.adopt(
           {
             key: row.key,
@@ -1876,8 +1892,9 @@ export class Hub {
             turn: null,
             workingFor: [],
             notices: snap.notices,
-            waitingMs: null,
-            waitingSeconds: 0,
+            waitingMs: afreshWait?.waitingMs ?? null,
+            waitingSeconds: afreshWait?.waitingSeconds ?? 0,
+            ...(snap.afreshPending === true ? { afreshPending: true } : {}),
             nudges: 0,
             stopRequested: false,
             idleMs: Math.max(0, this.now() - row.lastActiveAt),
@@ -3199,7 +3216,9 @@ export class Hub {
   /// Starts a session's runtime ahead of a message (the actor's `warm`).
   async warm(key: string) {
     const row = this.store.getSession(key);
-    if (row) await this.actor(row).warm();
+    // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it, which
+    // would take `read_back` with a conversation told nothing; the actor holds back one it rotated itself)
+    if (row && row.readBack !== true) await this.actor(row).warm();
   }
 
   /// Interrupts the session's running turn, or what it waits on, as `-stop` in a thread would.
@@ -3240,7 +3259,7 @@ export class Hub {
   }
 
   /// Clears the session's context between turns, as `-clear` in a thread would (the actor's `clear`; `readBack`: to go on
-  /// afresh): why not, when it cannot now.
+  /// afresh, its work kept, a turn under way too): why not, when it cannot now.
   async clear(key: string, readBack = false): Promise<string | null> {
     const row = this.store.getSession(key);
     if (!row) throw new Error(`unknown session ${key}`);

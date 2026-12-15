@@ -50,8 +50,8 @@ export { Station } from "./station";
 import { sampleOwnRelay } from "./relay-load";
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
-import { PROBE_EVERY_MIN, probeRelays } from "./probes";
-import { evaluateRelayQuarantine, QUARANTINE_CHECK_EVERY_MIN, type QuarantineChange } from "./relay-registry";
+import { PROBE_EVERY_MIN, probeRelays, probeRelaysHttp } from "./probes";
+import { evaluateRelayQuarantine, QUARANTINE_CHECK_EVERY_MIN, relaysToProbeHttp, type QuarantineChange } from "./relay-registry";
 import { allRelayUrls, sameUrl } from "./relays";
 
 /** The minute of each hour the models' catalog is made afresh (`scheduled`). */
@@ -586,15 +586,33 @@ export async function reconcileRelayQuarantine(env: Env): Promise<QuarantineChan
   return applied;
 }
 
-/** The relays probed (probes.ts), each probe's result a `relay probe` line of that relay in Cloud Logging.
+/** The relays probed (probes.ts), each probe's result a `relay probe` line of that relay in Cloud Logging; those silent
+ * or quarantined asked for `/ping` beside (a `relay http probe` line each), within the same wait.
  * Quarantined relays stay included so they automatically recover as soon as a probe succeeds. */
 async function probeAndSay(env: Env): Promise<void> {
-  const found = await probeRelays(allRelayUrls(await env.DIRECTORY.getByName("primary").relaysNow()), (input, init) => fetch(input, init), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const dir = env.DIRECTORY.getByName("primary");
+  const loads = env.RELAY_LOAD.getByName("primary");
+  const get = (input: string, init?: RequestInit) => fetch(input, init);
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const relays = allRelayUrls(await dir.relaysNow());
+  const silent = await (async () => {
+    const state = await dir.relayQuarantineState();
+    const ownNorm = sameUrl(state.own);
+    const candidates = state.relays.filter((r) => r.target === null && sameUrl(r.url) !== ownNorm).map((r) => r.url);
+    if (candidates.length === 0) return [];
+    const { lastSampled } = await loads.healthSnapshot(candidates);
+    return relaysToProbeHttp(state.own, state.relays, lastSampled, nowSeconds());
+  })().catch(() => [] as string[]);
+  const [found, httpFound] = await Promise.all([probeRelays(relays, get, wait), probeRelaysHttp(silent, get, wait)]);
   for (const [relay, lines] of found) await relayToTelemetry(env, relay, null, lines.map((fields) => ({ what: "relay probe", fields })));
+  for (const [relay, lines] of httpFound) await relayToTelemetry(env, relay, null, lines.map((fields) => ({ what: "relay http probe", fields })));
+  const unsettled = silent.filter((relay) => !httpFound.has(relay));
+  if (unsettled.length > 0) console.warn(`relay http probe: refused or unsettled, kept what was found before: ${unsettled.join(", ")}`);
   // Kept for the console's 中继 page too (its latest by relay), which is told to read again.
-  if (found.size > 0) {
-    await env.RELAY_LOAD.getByName("primary").recordProbes(Object.fromEntries(found)).catch(() => undefined);
+  if (found.size > 0) await loads.recordProbes(Object.fromEntries(found)).catch(() => undefined);
+  if (httpFound.size > 0) await loads.recordHttpProbes(Object.fromEntries(httpFound)).catch(() => undefined);
+  if (found.size > 0 || httpFound.size > 0) {
     await reconcileRelayQuarantine(env).catch(() => undefined);
-    await env.DIRECTORY.getByName("primary").tellAdmins({ type: "relays" }).catch(() => undefined);
+    await dir.tellAdmins({ type: "relays" }).catch(() => undefined);
   }
 }

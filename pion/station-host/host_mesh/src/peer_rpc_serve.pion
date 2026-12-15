@@ -305,7 +305,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
       let why = if q.stage is Open { "the other station could not open stream before write: " + d.error } else { d.error }
-      self.pool_handle_stream_error(q, why, now, pre_write)
+      self.pool_handle_stream_error(q, why, now, pre_write, secs=secs)
       return true
     }
     if q.pooled && q.stage is Open && q.connection >= 0L {
@@ -325,6 +325,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   q.metered_write(q.c_writing)
   match q.stage {
     Connect => {
+      let _ = self.net.pool.sync_offline_until.remove(q.peer)
       self.probe_peer_rtt(q.connection, q.peer)
       let alpn = self.conn_value(q.connection, "alpn")
       if (q.body.is_some() || q.source.is_some()) && is_v1_peer_alpn(alpn) {
@@ -565,6 +566,11 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   }
   if !env.has_bytes {
     match self.hub_marks_peer(env.workspace,env.request,secs) {
+      Some(Ok(res)) => { self.reply(q,station_mesh::encode_peer_answer_ok(res,false,true),None); return }
+      Some(Err(why)) => { self.reply(q,station_mesh::encode_peer_answer_err(why,true),None); return }
+      None => ()
+    }
+    match self.ws_records_peer(env.workspace,env.request) {
       Some(Ok(res)) => { self.reply(q,station_mesh::encode_peer_answer_ok(res,false,true),None); return }
       Some(Err(why)) => { self.reply(q,station_mesh::encode_peer_answer_err(why,true),None); return }
       None => ()

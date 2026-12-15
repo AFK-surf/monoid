@@ -634,6 +634,7 @@ fn ProfileDoor::apply_interactive_login_finished_with(
   notify_share_fn : (String) -> Unit,
 ) -> Bool {
   let (changed, settled_opt) = self.logins.on_interactive_finished(id, run_id, res)
+  self.logins.sync_update_hold()
   match settled_opt {
     Some((pid, notify_share)) => {
       self.login_cooldown.clear(pid)

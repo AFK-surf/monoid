@@ -20,7 +20,42 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
     ),
     ("project", "(CASE json_type(" + j + ", '$.project') WHEN 'text' THEN json_extract(" + j + ", '$.project') END)"),
     ("origin_thread", "(CASE WHEN json_type(" + j + ", '$.origin.thread') IN ('integer', 'real') THEN json_extract(" + j + ", '$.origin.thread') END)"),
+    (
+      "tags_json",
+      "(CASE json_type(" + j + ", '$.tags') WHEN 'array' THEN (SELECT CASE WHEN count(*) > 0 THEN json_group_array(jt.value) END\n" +
+      "    FROM json_each(" + j + ", '$.tags') AS jt WHERE jt.type = 'text' AND jt.value <> '') END)",
+    ),
+    (
+      "agents_json",
+      "(CASE json_type(" + j + ", '$.agents') WHEN 'array' THEN (SELECT CASE WHEN count(*) > 0 THEN json_group_array(json_extract(ja.value, '$.key')) END\n" +
+      "    FROM json_each(" + j + ", '$.agents') AS ja WHERE ja.type = 'object' AND json_type(ja.value, '$.key') = 'text') END)",
+    ),
   ]
+}
+
+/// The version of what this core makes of a chat's record (`made` 6 or -6, `meta` `chat_made` "6"): a row so made
+/// holds every column of `chat_columns` as its JSON says, its `chat_tag` and `chat_agent` rows as `tags_json` and
+/// `agents_json` say. 5 was the version before `tags_json` and `agents_json`.
+pub let CHAT_MADE : String = "6"
+
+/// `chat_columns`' expression of `name` of the JSON `j`.
+fn chat_column_of(name : String, j : String) -> String {
+  for c in chat_columns(j) {
+    if c.0 == name { return c.1 }
+  }
+  panic("no chat column " + name)
+}
+
+/// The columns `chat_columns` made before `tags_json` and `agents_json` (`CHAT_MADE` 5): what the triggers of then set.
+fn chat_columns_v5_set(j : String) -> String {
+  let cols = chat_columns(j)
+  let parts : Array[String] = []
+  for i in 0..<cols.length() {
+    if cols[i].0 != "tags_json" && cols[i].0 != "agents_json" {
+      parts.push(cols[i].0 + " = " + cols[i].1)
+    }
+  }
+  parts.join(", ")
 }
 
 /// Every column `ensureChatColumns` adds to `chat`: those only the TypeScript core says, then `chat_columns`.
@@ -48,7 +83,7 @@ pub fn chat_columns_set(j : String) -> String {
 /// to derive again at the next open (a row not derived by this core yet stays as it was: still derived then). Only for
 /// a change that leaves its `agents` (what `state`, `watched` and `waiting` are made of) as they were.
 pub fn sql_chat_json_put(extra : String, where_ : String) -> String {
-  "UPDATE chat SET json = ?1, " + chat_columns_set("?1") + extra + ", made = CASE made WHEN 5 THEN -5 WHEN -5 THEN 5 ELSE made END WHERE " + where_
+  "UPDATE chat SET json = ?1, " + chat_columns_set("?1") + extra + ", made = CASE made WHEN 6 THEN -6 WHEN -6 THEN 6 ELSE made END WHERE " + where_
 }
 
 fn chat_tag_columns() -> String {
@@ -82,12 +117,17 @@ fn chat_tags_of(row : String) -> String {
 
 // `chat_tags_of` but its closing `;`.
 fn chat_tags_put(row : String) -> String {
+  chat_tags_put_from(row, tags_of(row))
+}
+
+// `chat_tags_put` of the tags `from` names (`AS t`).
+fn chat_tags_put_from(row : String, from_ : String) -> String {
   "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
   "          coalesce(" + row + ".hidden, 0), coalesce(" + row + ".led, 0), coalesce(" + row + ".watched, 0),\n" +
   "          " + row + ".thread, " + row + ".session, " + row + ".project, " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread,\n" +
   "          " + row + ".archived_at, coalesce(" + row + ".archived_mark, 0)\n" +
-  "        FROM " + tags_of(row) + "\n" +
+  "        FROM " + from_ + "\n" +
   "        WHERE t.type = 'text' AND t.value <> ''"
 }
 
@@ -136,7 +176,16 @@ fn chat_tag_copied() -> Array[(String, String)] {
 
 // schema.ts `chatTagsMoved`: a record's tag rows made what deleting them all and `chat_tags_of("new")` would make,
 // writing only what differs (the same tags said again, no column moved, write nothing).
+fn chat_tags_moved_v5() -> String {
+  chat_tags_moved_of(chat_tag_names("new"), chat_tags_put("new"))
+}
+
+// `chat_tags_moved_v5` of `tags_json` (`tags_src`): no JSON read where the record was made by this core.
 fn chat_tags_moved() -> String {
+  chat_tags_moved_of(chat_tag_names_src("new"), chat_tags_put_from("new", "json_each(" + tags_src("new") + ") AS t"))
+}
+
+fn chat_tags_moved_of(names : String, put : String) -> String {
   let sets : Array[String] = []
   let moved : Array[String] = []
   for c in chat_tag_copied() {
@@ -144,12 +193,12 @@ fn chat_tags_moved() -> String {
     moved.push(c.0 + " IS NOT " + c.1)
   }
   "DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id\n" +
-  "          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR tag NOT IN (" + chat_tag_names("new") + "));\n" +
+  "          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR tag NOT IN (" + names + "));\n" +
   "        UPDATE chat_tag SET " + sets.join(", ") + "\n" +
   "          WHERE station = new.station AND archived = new.archived AND id = new.id\n" +
   "          AND (" + moved.join(" OR ") + ")\n" +
-  "          AND tag IN (" + chat_tag_names("new") + ");\n" +
-  "        " + chat_tags_put("new") + "\n" +
+  "          AND tag IN (" + names + ");\n" +
+  "        " + put + "\n" +
   "          AND NOT EXISTS (SELECT 1 FROM chat_tag AS h WHERE h.tag = t.value AND h.archived = new.archived AND h.station = new.station AND h.id = new.id);"
 }
 
@@ -160,9 +209,10 @@ fn old_chat_tag_set_body() -> String {
   "        " + chat_tags_of("new")
 }
 
-/// The triggers keeping `chat_agent`, `chat_tag` and the columns made of a record's JSON (schema.ts `chatTriggers`), by
-/// name.
-pub fn chat_tag_triggers() -> Array[(String, String)] {
+/// The triggers as `CHAT_MADE` 5 made them (schema.ts `chatTriggers`), each parsing the record's JSON: a database
+/// with them takes those of `chat_tag_triggers` without making `chat_agent`, `chat_tag` or `chat_counts` again, as both
+/// keep the same rows.
+pub fn chat_tag_triggers_v5() -> Array[(String, String)] {
   [
     (
       "chat_agent_put",
@@ -209,6 +259,123 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
       "        OR old.archived_at IS NOT new.archived_at OR old.archived_mark IS NOT new.archived_mark\n" +
       "        OR (old.json -> '$.tags') IS NOT (new.json -> '$.tags'))\n" +
       "      BEGIN\n" +
+      "        " + chat_tags_moved_v5() + "\n" +
+      "      END",
+    ),
+    (
+      "chat_tag_drop",
+      "CREATE TRIGGER chat_tag_drop AFTER DELETE ON chat\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;\n" +
+      "      END",
+    ),
+    ("chat_counts_put", CHAT_COUNTS_PUT),
+    ("chat_counts_set", CHAT_COUNTS_SET),
+    ("chat_counts_drop", CHAT_COUNTS_DROP),
+    (
+      "chat_made_set",
+      CHAT_COUNTS_MADE + "\n" +
+      "        UPDATE chat SET made = NULL, " + chat_columns_v5_set("new.json") + " WHERE rowid = new.rowid;\n" +
+      "        DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;\n" +
+      "        " + chat_tags_derived("new") + "\n" +
+      "      END",
+    ),
+  ]
+}
+
+// Whether `row` was made by this core as it makes a record now (`CHAT_MADE`): its `tags_json` and `agents_json` as its
+// JSON says, its `chat_tag` and `chat_agent` rows as they say.
+fn chat_fresh(row : String) -> String {
+  "coalesce(" + row + ".made, 0) IN (6, -6)"
+}
+
+// The tags of `row` as `tags_json` says them where it is made so (`chat_fresh`), else its JSON's `tags` array as it
+// stands: what reads them takes its texts not empty alone either way.
+fn tags_src(row : String) -> String {
+  "(CASE WHEN " + chat_fresh(row) + " THEN " + row + ".tags_json WHEN json_type(" + row + ".json, '$.tags') = 'array' THEN json_extract(" + row + ".json, '$.tags') END)"
+}
+
+// The sessions among `row`'s agents, as `tags_src` reads its tags.
+fn agents_src(row : String) -> String {
+  "(CASE WHEN " + chat_fresh(row) + " THEN " + row + ".agents_json ELSE " + chat_column_of("agents_json", row + ".json") + " END)"
+}
+
+// `chat_tag_names` of `tags_src`.
+fn chat_tag_names_src(row : String) -> String {
+  "SELECT t.value FROM json_each(" + tags_src(row) + ") AS t\n" +
+  "          WHERE t.type = 'text' AND t.value <> ''"
+}
+
+// `chat_agents_of` of `agents_src`.
+fn chat_agents_src(row : String) -> String {
+  "INSERT INTO chat_agent (station, session, archived, id)\n" +
+  "        SELECT DISTINCT " + row + ".station, a.value, " + row + ".archived, " + row + ".id\n" +
+  "        FROM json_each(" + agents_src(row) + ") AS a\n" +
+  "        WHERE NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = " + row + ".station AND session = a.value AND archived = " + row + ".archived AND id = " + row + ".id);"
+}
+
+// What a record's tags or agents said by its JSON alone moved: only asked where `old` or `new` was not made by this
+// core (`chat_fresh`), whose `tags_json` / `agents_json` may not say them.
+fn chat_json_moved(field : String) -> String {
+  "((NOT " + chat_fresh("old") + " OR NOT " + chat_fresh("new") + ") AND (old.json -> '$." + field + "') IS NOT (new.json -> '$." + field + "'))"
+}
+
+/// The triggers keeping `chat_agent`, `chat_tag` and the columns made of a record's JSON, by name. A record this core
+/// made (`chat_fresh`) is read by its `tags_json` and `agents_json` alone, and one with neither tags nor agents runs
+/// none of their statements; one made otherwise is read of its JSON, as `chat_tag_triggers_v5` reads every one.
+pub fn chat_tag_triggers() -> Array[(String, String)] {
+  [
+    (
+      "chat_agent_put",
+      "CREATE TRIGGER chat_agent_put AFTER INSERT ON chat\n" +
+      "      WHEN new.agents_json IS NOT NULL OR NOT " + chat_fresh("new") + "\n" +
+      "        OR EXISTS (SELECT 1 FROM chat_agent WHERE station = new.station AND archived = new.archived AND id = new.id)\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_agent WHERE station = new.station AND archived = new.archived AND id = new.id AND session NOT IN (SELECT a.value FROM json_each(" + agents_src("new") + ") AS a);\n" +
+      "        " + chat_agents_src("new") + "\n" +
+      "      END",
+    ),
+    (
+      "chat_agent_set",
+      "CREATE TRIGGER chat_agent_set AFTER UPDATE OF station, archived, id, agents_json, json ON chat\n" +
+      "      WHEN old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR old.agents_json IS NOT new.agents_json\n" +
+      "        OR " + chat_json_moved("agents") + "\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_agent WHERE station = old.station AND archived = old.archived AND id = old.id\n" +
+      "          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR session NOT IN (SELECT a.value FROM json_each(" + agents_src("new") + ") AS a));\n" +
+      "        " + chat_agents_src("new") + "\n" +
+      "      END",
+    ),
+    (
+      "chat_agent_drop",
+      "CREATE TRIGGER chat_agent_drop AFTER DELETE ON chat\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_agent WHERE station = old.station AND archived = old.archived AND id = old.id;\n" +
+      "      END",
+    ),
+    (
+      "chat_tag_put",
+      "CREATE TRIGGER chat_tag_put AFTER INSERT ON chat\n" +
+      "      WHEN new.tags_json IS NOT NULL OR NOT " + chat_fresh("new") + "\n" +
+      "        OR EXISTS (SELECT 1 FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id)\n" +
+      "      BEGIN\n" +
+      "        DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;\n" +
+      "        " + chat_tags_put_from("new", "json_each(" + tags_src("new") + ") AS t") + ";\n" +
+      "      END",
+    ),
+    (
+      "chat_tag_set",
+      "CREATE TRIGGER chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark, tags_json, json ON chat\n" +
+      "      WHEN (old.made IS NOT new.made OR old.json IS new.json)\n" +
+      "        AND (old.tags_json IS NOT NULL OR new.tags_json IS NOT NULL OR NOT " + chat_fresh("old") + " OR NOT " + chat_fresh("new") + ")\n" +
+      "        AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id\n" +
+      "        OR old.pinned_at IS NOT new.pinned_at OR old.last_active IS NOT new.last_active OR old.ord IS NOT new.ord\n" +
+      "        OR old.mine IS NOT new.mine OR old.hidden IS NOT new.hidden OR old.led IS NOT new.led OR old.watched IS NOT new.watched\n" +
+      "        OR old.thread IS NOT new.thread OR old.session IS NOT new.session OR old.project IS NOT new.project OR old.state IS NOT new.state\n" +
+      "        OR old.tone IS NOT new.tone OR old.asks IS NOT new.asks OR old.unread IS NOT new.unread\n" +
+      "        OR old.archived_at IS NOT new.archived_at OR old.archived_mark IS NOT new.archived_mark\n" +
+      "        OR old.tags_json IS NOT new.tags_json OR " + chat_json_moved("tags") + ")\n" +
+      "      BEGIN\n" +
       "        " + chat_tags_moved() + "\n" +
       "      END",
     ),
@@ -231,6 +398,29 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
       "      END",
     ),
   ]
+}
+
+/// Whether a trigger kept as `was` keeps the rows `chat_tag_triggers`' `name` (`stmt`) keeps, so that taking it makes
+/// none of `chat_agent`, `chat_tag` (`.0`) or `chat_counts` (`.1`) again: one of `chat_tag_triggers_v5`, or
+/// `chat_tag_set` and `chat_made_set` as they were before (schema.ts `oldChatTagSetBody`, `CHAT_MADE_OLD`).
+fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, Bool) {
+  let w = spaced(was)
+  let mut v5 = stmt
+  for t in chat_tag_triggers_v5() {
+    if t.0 == name { v5 = t.1 }
+  }
+  if w == spaced(v5) {
+    return (true, true)
+  }
+  if name == "chat_tag_set" {
+    let same = w == spaced(v5.replace(chat_tags_moved_v5(), old_chat_tag_set_body())) || w == spaced(stmt.replace(chat_tags_moved(), old_chat_tag_set_body()))
+    return (same, true)
+  }
+  if name == "chat_made_set" {
+    let same = w == spaced(v5.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD)) || w == spaced(stmt.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD))
+    return (same, false)
+  }
+  (false, !name.starts_with("chat_counts_"))
 }
 
 /// `chat_agent`, `chat_tag`, their indexes, `chat_project`, `chat_unread`, `chat_listed` and the covering `chat_session`,
@@ -556,7 +746,7 @@ pub fn sql_chat_unmade() -> String {
 
 /// Combined single-row UPDATE writing both SQL-derived `chat_columns` and core-derived `(state, watched, waiting, made)`.
 pub fn sql_chat_derive_row() -> String {
-  "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 5 WHERE rowid = ?"
+  "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 6 WHERE rowid = ?"
 }
 
 /// Derive `chat_columns` of every row not derived yet (legacy helper; production uses `derive_chat_step_in`).
@@ -772,10 +962,14 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   let mut tags_changed = false
   for item in remake {
     let (name, stmt) = item
-    if name.starts_with("chat_counts_") || name == "chat_made_set" { counts_changed = true }
-    // (`chat_tag_set` as it was before writing only what moved keeps the same rows: no `chat_tag` made again)
-    let same_rows = name == "chat_tag_set" && had.get(name).is_some() && spaced(had.get(name).unwrap_or("")) == spaced(stmt.replace(chat_tags_moved(), old_chat_tag_set_body()))
-    if !name.starts_with("chat_counts_") && !same_rows && (name != "chat_made_set" || spaced(had.get(name).unwrap_or("")) != spaced(stmt.replace(CHAT_COUNTS_MADE, CHAT_MADE_OLD))) {
+    // (a trigger of `CHAT_MADE` 5, or `chat_tag_set` as it was before writing only what moved, keeps the same rows: no
+    // `chat_agent`, `chat_tag` or `chat_counts` made again; `chat_counts_*` made again are counted again)
+    let (same_tags, same_counts) = match had.get(name) {
+      Some(was) => chat_trigger_same_rows(name, stmt, was)
+      None => (false, false)
+    }
+    if (name.starts_with("chat_counts_") || name == "chat_made_set") && !same_counts { counts_changed = true }
+    if !name.starts_with("chat_counts_") && !same_tags {
       tags_changed = true
     }
   }
@@ -794,7 +988,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   let mut pending = had.contains(CHAT_COUNTS_REMAKE)
-  if !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && read_chat_made() == Some("5") {
+  if !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && read_chat_made() == Some(CHAT_MADE) {
     match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() == 0 {
@@ -807,7 +1001,9 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   let made_of_json = chat_columns("json")
   let mut derive = false
   for i in 0..<made_of_json.length() {
-    if has_name(missing, made_of_json[i].0) {
+    // (`tags_json` and `agents_json` are of no `chat_tag` row: the triggers read the JSON where a row has none yet)
+    let own = made_of_json[i].0 == "tags_json" || made_of_json[i].0 == "agents_json"
+    if !own && has_name(missing, made_of_json[i].0) {
       derive = true
     }
   }
@@ -941,9 +1137,21 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       sql::SqlResult::Ok(empty) => empty
     }
     let made_val = if unmade_old { None } else { read_chat_made() }
+    // (rows of `CHAT_MADE` 5 differ from this core's only by `tags_json` and `agents_json`, which no count reads and the
+    // triggers read the JSON for till they are made: `chat.derive` makes them after the first views)
+    let made_known = made_val == Some(CHAT_MADE) || made_val == Some("5")
+    // (rows not derived at all, `made` NULL: an older writer's, whose counts may be off)
+    let unmade_seen = if chat_empty || !made_known || db.indexes_later.contains("chat_unmade") {
+      !chat_empty
+    } else {
+      match b.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows.length() != 0
+      }
+    }
     let derived = if chat_empty {
-      if made_val != Some("5") {
-        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str("5")]) {
+      if made_val != Some(CHAT_MADE) {
+        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -954,29 +1162,17 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => n
       }
-    } else {
+    } else if !made_known || (unmade_seen && !db.indexes_later.contains("chat_unmade")) {
       // Cold open: derive at most one page (O(1)) before first views; `chat.derive` finishes any remainder.
-      if made_val != Some("5") {
-        match derive_chat_step_burst(b, 256) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok((n, _)) => n
-        }
-      } else if !db.indexes_later.contains("chat_unmade") {
-        match b.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) if rows.length() != 0 =>
-          match derive_chat_step_burst(b, 256) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok((n, _)) => n
-          }
-          sql::SqlResult::Ok(_) => 0
-        }
-      } else {
-        0
+      match derive_chat_step_burst(b, 256) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok((n, _)) => n
       }
+    } else {
+      0
     }
     // A legacy REPLACE can skip the DELETE trigger. Reuse the derive probe and refill after chat.derive.
-    if !chat_empty && (counts_changed || derived > 0 || db.indexes_later.contains("chat_unmade")) {
+    if !chat_empty && (counts_changed || (derived > 0 && unmade_seen) || db.indexes_later.contains("chat_unmade")) {
       if waits {
         match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1068,7 +1264,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     sql::SqlResult::Ok(_) => None
   }
   let update_sql = sql_chat_derive_row()
-  if made_val == Some("5") {
+  if made_val == Some(CHAT_MADE) {
     let rows = match b.all("SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT ?", params=[base_codec::json_int(n)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => rows
@@ -1104,7 +1300,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
   let mut updated = 0
   for row in rows {
     let made_ok = match row[4] {
-      base_codec::Json::Num(v, _) => v == 5.0 || v == -5.0
+      base_codec::Json::Num(v, _) => v == 6.0 || v == -6.0
       _ => false
     }
     if made_ok { continue }
@@ -1122,7 +1318,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     updated += 1
   }
   if rows.length() < n {
-    match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str("5")]) {
+    match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }

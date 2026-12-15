@@ -1,7 +1,5 @@
 #!/usr/bin/env sh
-# Build and run `live_shell_smoke` linked against real Rust `libstillfail_shell` (`rusqlite` WAL + Tokio), twice: its
-# SQLite answered in the process as the apps answer it (`sql_native`, over the shell's own `sf_sqlite3_*`), then asked of
-# the shell (`--sqlite=shell`).
+# Run the native SQLite driver against the bundled SQLite in libstillfail_shell.
 # Usage: sh pion/client-core/packages/live_shell_smoke/run_live.sh [target_dir]
 #   STILLFAIL_SHELL_LIB=<libstillfail_shell.a|.so|.dylib> names the shell to link (its `.libs` beside it, where there is
 #   one); otherwise a Cargo build's under [target_dir], then the one `scripts/native.ts` keeps for this machine.
@@ -52,17 +50,8 @@ SHELL_DIR="$(dirname "$SHELL_LIB")"
 
 # (`sql_native`'s C, `station_sqlite.c` and `sql_native_os.c`, comes with the package: its `[link.<os>]`)
 cc -O2 -Wall -Wextra -Werror -c "$ROOT/pion/base/packages/shell/native/shell_pion.c" -o "$OUT_DIR/shell_pion.o"
-if [ "${SHELL_LIB%.a}" != "$SHELL_LIB" ]; then
-  "$PIONC" build --emit-staticlib "$OUT_DIR/liblive_shell_smoke.a" "$ROOT/pion/client-core/packages/live_shell_smoke"
-  cc -O2 -c -I"$PION_RT_DIR" "$PION_RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
-  # shellcheck disable=SC2086
-  cc -O2 "$OUT_DIR/liblive_shell_smoke.a" "$OUT_DIR/shell_pion.o" "$OUT_DIR/pion_rt.o" "$SHELL_LIB" $EXTRA_LIBS -lpthread -lm -ldl -o "$OUT_DIR/live_shell_smoke"
-else
-  "$PIONC" build "$ROOT/pion/client-core/packages/live_shell_smoke" \
-    -l "$OUT_DIR/shell_pion.o" \
-    -l "$SHELL_LIB" \
-    -o "$OUT_DIR/live_shell_smoke"
-fi
-for MODE in direct shell; do
-  DYLD_LIBRARY_PATH="$SHELL_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" LD_LIBRARY_PATH="$SHELL_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT_DIR/live_shell_smoke" "--sqlite=$MODE"
-done
+"$PIONC" build --emit-staticlib "$OUT_DIR/liblive_shell_smoke.a" "$ROOT/pion/client-core/packages/live_shell_smoke"
+cc -O2 -c -I"$PION_RT_DIR" "$PION_RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
+# shellcheck disable=SC2086
+cc -O2 "$OUT_DIR/liblive_shell_smoke.a" "$OUT_DIR/shell_pion.o" "$OUT_DIR/pion_rt.o" "$SHELL_LIB" $EXTRA_LIBS -lpthread -lm -ldl -o "$OUT_DIR/live_shell_smoke"
+DYLD_LIBRARY_PATH="$SHELL_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" LD_LIBRARY_PATH="$SHELL_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT_DIR/live_shell_smoke"

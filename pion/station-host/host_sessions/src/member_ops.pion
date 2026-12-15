@@ -89,7 +89,7 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
   let pairs = reader_serve::query_pairs(query)
   let later = fn(job : OpsJob) -> Option[Option[host_http::Reply]] { submit_ops(pool, job) }
   if ask.method == "GET" && path == "/usage" {
-    return Some(get_usage(w, db, owner, ask, pairs))
+    return Some(get_usage(db, owner, ask, pairs))
   }
   if ask.method == "GET" && path == "/resources" {
     let copied : Map[String, String] = Map::new()

@@ -17,7 +17,7 @@ import "view"
 // pointed at, its time in that place and 归档 at its top right; right clicked, its menu at the pointer; renamed in
 // place. With a finger: 66 high and in the phone's type; held, its time, and held long its menu; a chat is swiped left
 // to archive it. The menu is the presenters' (@sf.menu): 固定,
-// 重命名, 保留, 复制会话链接, 转到频道, 归档, 分享给其他 workspace, 分享图片, each where the chat has it.
+// 重命名, 保留, 复制会话链接, 转到频道, 归档, 分享给其他 workspace, 分享图片, 永久删除, each where the chat has it.
 //
 // One mark for one meaning everywhere (the user, 2026-10-28: 「agent 各种颜色和形状的点很混乱」).
 
@@ -508,11 +508,37 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   if item.may_move {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, submenu=fn() { chat_move_submenu_items(src, item) }, fn() { open_chat_move(src, item, from=share_from()) })))
   }
+  if item.deletable && !src.read_only && item.station != "" && item.session != "" {
+    rule_after(items)
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.deletePermanently"), icon="trash", danger=true, fn() {
+      delete_row(src, item, archived)
+    })))
+  }
   // (no line closing the menu: nothing after the chat's own group)
   if collections::arr_last(items) is Some(Option::None) {
     items.pop() |> ignore
   }
   items
+}
+
+/// Use the same preview and confirmation as the archive. Leave the chat only after the station deletes it.
+fn delete_row(src : sfbase::Source, item : sfbase::ChatItem, leave : () -> Unit) -> Unit {
+  let key = "delete/" + item.station + "/" + item.session
+  let blocked = fn() { sfbase::doing(key) || sfbase::chat_moving_refused(src, row_ref(item)) }
+  if blocked() { return }
+  let row = settings::obj([
+    ("station", settings::str(item.station)),
+    ("session", settings::str(item.session)),
+    ("title", settings::str(item.title)),
+    ("hasOpened", if item.has_opened { codec::Json::True } else { codec::Json::False }),
+  ])
+  sfbase::archive_delete_confirm(row, sf::t("web-main.chat.deletePermanently"), sf::t("web-pages.archive.deleteText"), src.call, fn(params) {
+    if blocked() { return }
+    sfbase::act(src, sf::t("common.delete"), key, "session.delete", params, done=sf::t("web-pages.archive.deleted"), ok=fn(_) {
+      leave()
+      leave_archived(item)
+    })
+  })
 }
 
 /// Thread id used for personal hide/unhide: the still.fail chat thread if present, else the external connect's origin thread.
@@ -882,7 +908,7 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
         Some(th) => Some(th)
         Option::None => item.thread
       }
-      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
+      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread, deletable: item.deletable && thread == item.thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
     }
     Option::None => {
       let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))

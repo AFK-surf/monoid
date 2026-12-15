@@ -236,6 +236,7 @@ test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQ
   debug_assert(marks_calls > 0 && marks_calls <= 20, "expected bounded SQL calls for 50-thread chatMarks own=1, got " + marks_calls.to_string())
 
   db.close()
+  host_native::release_shell()
 }
 
 test "parity(skills-list): Pion skill_fs_cached hits cache on repeat collect_skills and invalidates immediately on edit" {
@@ -371,4 +372,5 @@ test "memory_cached deduplicates cloud/state reads, hits cache with 0 fs.read, a
     Err(e) => panic(readops_core::read_error_message(e))
   }
   debug_assert(cache.misses == 4 && cache.hits == 2, "expected second cache hit after blobs refresh")
+  host_native::release_shell()
 }

@@ -58,19 +58,6 @@ export const TARGETS: Record<string, Target> = {
 # (agent instructions, tool schemas, input regexes), mark the line with \`// non-ui: <reason>\` instead of adding here.
 `,
   },
-  core: {
-    dir: "client/core-ts/src",
-    list: "scripts/core-words.allow",
-    exts: [".ts"],
-    excludeDirs: [],
-    message: `a person's words go through t("…") or tr(lang, "…") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/core-*.json, same keys in all five), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/core-words.allow.`,
-    header: `# Chinese (or Japanese, Korean) string literal lines of client/core-ts/src that are not a person's words, or not yet
-# the catalog's (scripts/i18n-words.ts --target core): what an agent is told, what is matched on input, data kept. This
-# list only falls: \`node scripts/i18n-words.ts --target core --update\` takes out what the code no longer says. A
-# person's words go through t()/tr() and client/i18n/catalog/<lang>/core-*.json, never in here. For new non-user-facing
-# literals, mark the line with \`// non-ui: <reason>\` instead of adding here.
-`,
-  },
   shared: {
     dir: "shared",
     list: "scripts/shared-words.allow",
@@ -102,7 +89,7 @@ export const TARGETS: Record<string, Target> = {
     list: "scripts/pion-core-words.allow",
     exts: [".pion"],
     // (the parity harness ships in no app)
-    excludeDirs: ["parity_cli"],
+    excludeDirs: ["parity_cli", "core_gate"],
     // As scripts/gen-pion-i18n.mjs reads them: the packages' `src`, not the one catalog it writes.
     reads: (path) => path.split("/").includes("src") && !/^i18n\/src\/catalog_gen(_[0-9]+)?\.pion$/.test(path),
     message: `a person's words go through i18n::tr(lang, "…") (or tr_branded) with the key the TypeScript core says, and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json, same keys in all five; node scripts/gen-pion-i18n.mjs --client-core), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-core-words.allow (a run of #| raw lines takes it standalone on the line before the run: after #| it is the string's words).`,

@@ -60,6 +60,37 @@ fn ProfileLogins::cleanup_home_async(self : ProfileLogins, home : String) -> Uni
   }
 }
 
+// A new sign-in's home that made no profile, removed once its account's own Chrome has ended (at once where none was
+// opened or it ended; never while one is still there, nor where its end was not confirmed: then kept, said).
+fn ProfileLogins::drop_login_home(self : ProfileLogins, p : ProfileLogin) -> Unit {
+  match p.page.browser_gone_now() {
+    Some(Ok(_)) => self.cleanup_home_async(p.home)
+    Some(Err(_)) => ()
+    None => {
+      p.page.wait_then(2,1)
+      self.homes_after_browser.push((p.page,p.home))
+    }
+  }
+}
+
+// The homes waiting on their Chrome's end whose Chrome ended: removed (or kept where that end was not confirmed).
+fn ProfileLogins::homes_after_browser_ended(self : ProfileLogins) -> Bool {
+  if self.homes_after_browser.length() == 0 { return false }
+  let left : Array[(host_connects::LoginPageLife,String)] = []
+  let mut any = false
+  for item in self.homes_after_browser {
+    let (life,home) = item
+    match life.browser_gone_now() {
+      Some(Ok(_)) => { life.waited(); self.cleanup_home_async(home); any = true }
+      Some(Err(_)) => { life.waited(); any = true }
+      None => left.push(item)
+    }
+  }
+  self.homes_after_browser.clear()
+  for item in left { self.homes_after_browser.push(item) }
+  any
+}
+
 fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : ProfileLogin, err : String) -> Unit {
   let mut can_cleanup = true
   match self.interactive.get(id) {
@@ -75,7 +106,7 @@ fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : Profil
   p.error = Some(err)
   self.close_page(p, if p.fresh { "" } else { p.home })
   if p.fresh && p.created.is_none() && can_cleanup {
-    self.cleanup_home_async(p.home)
+    self.drop_login_home(p)
   }
 }
 
@@ -179,6 +210,7 @@ fn ProfileLogins::launch_interactive_login_with(
   }
   self.pending.set(id, p)
   self.interactive.set(id, st)
+  self.sync_update_hold()
   match kind {
     Cursor | Colab => ()
     Console | Kimi | KimiGlobal | Copilot => {
@@ -278,8 +310,12 @@ fn ProfileLogins::on_interactive_polled(
       p.state = "verifying"
       st.next_poll_at = 0L
       st.in_flight = true
+      st.gate.hold_page(p.page)
       if !self.submit_interactive(LoginFinish(id, run_id, st.provider, p.runtime, p.home, p.fresh, st.device_id, st.auth_base, access, refresh, expires_in_ms, org, st.cancel, st.gate)) {
         self.fail_interactive(id, p, "the station is busy; try again shortly")
+      } else {
+        // (its page's work is done: closed now, its account's own Chrome ending while the commit is prepared)
+        self.close_page(p, p.home)
       }
       true
     }

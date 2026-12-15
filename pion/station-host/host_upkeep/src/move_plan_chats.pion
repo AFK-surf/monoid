@@ -191,10 +191,10 @@ fn chat_external_cannot(
   None
 }
 
-// Node `handover.ts:938-957` `accountsOf` + `pastLeft` over a chat group's member rows:
-// merges `row.profile`, `row.profiles`, and `runtime_sessions` (`h_ran`); past-only profiles that have
-// `account_of == None` (this machine's own logins or removed profiles not currently active on any member) are
-// excluded from `needed` and reported in `left` (`leaves`).
+// Node `handover.ts` `accountsOf` + `pastLeft` over a chat group's member rows:
+// merges `row.profile`, `row.profiles`, and `runtime_sessions` (`h_ran`); profiles not active on any member's
+// `row.profile` that are either unmovable (`account_of == None`) or only came from historical `runtime_sessions`
+// (not in any member's `row.profiles`) are excluded from `needed` and reported in `left` (`leaves`).
 fn chat_group_accounts(
   profiles : Array[base_codec::Json],
   known : Map[String, base_codec::Json],
@@ -203,6 +203,7 @@ fn chat_group_accounts(
 ) -> (Array[String], Array[String], Array[String]) {
   let all : Array[String] = []
   let now : Array[String] = []
+  let listed : Array[String] = []
   for m in members {
     match sql_db::row_val(m, "profile") {
       Str(p) if p != "" => {
@@ -212,6 +213,7 @@ fn chat_group_accounts(
       _ => ()
     }
     for p in parse_json_str_list(sql_db::row_val(m, "profiles")) {
+      if !listed.contains(p) { listed.push(p) }
       if !all.contains(p) { all.push(p) }
     }
     for p in parse_json_str_list(sql_db::row_val(m, "h_ran")) {
@@ -222,7 +224,7 @@ fn chat_group_accounts(
   let left : Array[String] = []
   for pid in all {
     let is_unmovable = resolve_account_of(profiles, known, here, pid).is_none()
-    if is_unmovable && !now.contains(pid) {
+    if !now.contains(pid) && (is_unmovable || !listed.contains(pid)) {
       left.push(pid)
     } else {
       needed.push(pid)

@@ -144,9 +144,10 @@ fn ClientCore::moved_off_allowed(self : ClientCore, ws : String) -> Option[proto
 
 /// `bindable`: where a `bind` of `sub`'s by this device would count in `ws`, their log aside: the state in force names
 /// them and binds them to no log, the chain as it moved bound them to none, and this device is one it names as an own
-/// app device of theirs by the signer it keeps. The `moved` entry's hash and the signer.
+/// app device of theirs by the signer it keeps, one that can seal their own lock's key (no sealer, none begins here).
+/// The `moved` entry's hash and the signer.
 fn ClientCore::moved_bindable(self : ClientCore, ws : String, sub : String) -> Option[(String, String)] {
-  if self.device_kind != "app" {
+  if self.device_kind != "app" || self.lock_writes.personal_host.is_none() {
     return None
   }
   let (force, entries) = match self.moved_force(ws) {

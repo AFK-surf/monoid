@@ -285,6 +285,16 @@ test "telegram download: a stop given asks Telegram nothing and is said as stopp
   }
 }
 
+test "telegram send: a stop given asks Telegram nothing and is said as stopped, a stop not given lets the call go" {
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(tg_stop_gate(stop) is Ok(_), "no stop, no gate")
+  host_runtime::cancel(stop)
+  match tg_stop_gate(stop) {
+    Err(e) => debug_assert(e == tg_stopped_error(), "stopped, not a network error: " + e)
+    Ok(_) => panic("a stop given must hold the call back")
+  }
+}
+
 test "telegram status comes back to open once the state file can be written again" {
   let data = make_temp_dir("tg_status")
   let key = "ws|1|bot"

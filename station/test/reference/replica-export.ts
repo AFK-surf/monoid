@@ -35,10 +35,40 @@ export * from "../../src/replica/export.ts";
 
 export const CHUNK_PLAIN_BYTES = 4 * 1024 * 1024;
 export const TRANSCRIPT_PASS_FILES = 512;
-export const TRANSCRIPT_PASS_BYTES = 32 * 1024 * 1024;
+/// What a pass's transcripts are budgeted (`#packTranscript`'s weighted bytes): a chunk written charges its plain bytes, a
+/// chunk found written an eighth of them rounded up (read and hashed only). A bound at files' ends: a pass starts no
+/// file once what it packed charged this, and packs a file it started whole, whatever it charges (one larger than this
+/// goes in a pass of its own). Where every chunk is found written a pass reads about eight times this, past that by at
+/// most its last file.
+export const TRANSCRIPT_PASS_BYTES = 64 * 1024 * 1024;
 export const TRANSCRIPT_PASS_DELETES = 2000;
+/// A whole fold of a generation for what only takes room or is said twice (a chat evicted to its archive, a chat back
+/// from it, a transcript gone from the disk: `Out.deferred`) waits, counted in `meta` (`compact_pending:<ws>`, and
+/// `compact_since:<ws>` the first of them), until a pass with nothing more finds the first this long ago or this many
+/// waiting; any whole fold takes them. A deletion and transcripts no longer wanted fold at once.
+export const COMPACT_AFTER_MS = 20 * 3600 * 1000;
+export const COMPACT_PENDING_MAX = 500;
+/// How long the last whole transcript sweep (`meta("full_transcripts_at")`) spares a run's first pass another
+/// (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
+export const FULL_TRANSCRIPT_SWEEP_MS = 30 * 60_000;
 /// Keys or paths a statement when the transcripts of the sessions told are read by them (`#exportTranscriptSessions`).
 const TR_KEYS_CHUNK = 200;
+
+/// What a workspace's sessions were found to have: each path with its room (`paths` sorted by code units), what could
+/// not be read, and what could not be packed whole this sweep (`packFailed`: never a twin kept in place).
+type WsFound = { found: Map<string, string | null>; paths: string[]; unreadableDirs: Set<string>; unreadablePaths: Set<string>; packFailed: Set<string> };
+
+/// The first of `sorted` (by code units) not before `k`.
+function sortedAt(sorted: string[], k: string): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid]! < k) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 export const CHUNK_GC_GRACE_MS = 10 * 60_000;
 /** How long export.db's connection waits for its lock: longer than the process before holds it at a handover (copies.ts `#close`'s 10 s budget + runner.ts `closeGraceMs` 2 s). */
 export const EXPORT_STATE_WAIT_MS = 15_000;
@@ -54,7 +84,9 @@ function isPrunedBrainRel(relParts: readonly string[]): boolean {
   return (
     (relParts.length === 1 && relParts[0] === "scratch") ||
     (relParts.length === 2 && relParts[0] === ".system_generated" && relParts[1] === "steps") ||
-    (relParts.length === 3 && relParts[0] === ".system_generated" && relParts[1] === "logs" && relParts[2] === "chunks")
+    (relParts.length === 3 && relParts[0] === ".system_generated" && relParts[1] === "logs" && relParts[2] === "chunks") ||
+    // (messages not yet delivered to the agent: each gone a moment after it is, never one to keep)
+    (relParts.length === 3 && relParts[0] === ".system_generated" && relParts[1] === "messages" && relParts[2] === "undelivered")
   );
 }
 
@@ -77,6 +109,7 @@ function isPrunedBrainPath(dataDir: string, p: string): boolean {
   if (parts[7] === "scratch") return true;
   if (parts.length >= 9 && parts[7] === ".system_generated" && parts[8] === "steps") return true;
   if (parts.length >= 10 && parts[7] === ".system_generated" && parts[8] === "logs" && parts[9] === "chunks") return true;
+  if (parts.length >= 10 && parts[7] === ".system_generated" && parts[8] === "messages" && parts[9] === "undelivered") return true;
   return false;
 }
 
@@ -363,10 +396,39 @@ const strip = (row: Row): Row => {
   return rest;
 };
 const num = (v: unknown) => (typeof v === "bigint" ? Number(v) : typeof v === "number" ? v : 0);
+/// The whole folds waiting of a workspace once a pass said `deferred` more (`COMPACT_AFTER_MS`): how many, since when
+/// (0 for none), and whether one is due now: only in a pass with nothing more (never midway through a replay or a sweep
+/// cut short) of a generation with batches, the first this long ago or this many waiting. The first waiting is now; a
+/// clock gone back before it counts from now, never early (export.pion `compact_next`).
+export function compactNext(
+  oldPending: number, oldSince: number, deferred: number, more: boolean, hasBatches: boolean, now: number, afterMs: number, pendingMax: number,
+): { pending: number; since: number; due: boolean } {
+  const pending = oldPending + deferred;
+  if (pending <= 0) return { pending: 0, since: 0, due: false };
+  const since = oldSince <= 0 || now < oldSince ? now : oldSince;
+  return { pending, since, due: !more && hasBatches && (now - since >= afterMs || pending >= pendingMax) };
+}
+
+/// Whether the last whole transcript sweep, ended at `last` (`meta("full_transcripts_at")`), spares a run's first pass
+/// another at `now`: less than `sweepMs` before, the clock not gone back (export.pion `sweep_fresh`).
+export function sweepFresh(last: number | null, now: number, sweepMs: number): boolean {
+  return last !== null && last >= 0 && now >= last && now - last < sweepMs;
+}
+
+/// A number `meta` holds, `fallback` where it holds none (as export.pion `parse_double_or`: its text read as JSON).
+const parseMetaNum = (v: string, fallback: number): number => {
+  try {
+    const n: unknown = JSON.parse(v.trim());
+    return typeof n === "number" ? n : fallback;
+  } catch {
+    return fallback;
+  }
+};
 
 /// A workspace's generation as it is being written: its head and what this pass adds to it, as record lines (`bytes`
-/// of them), the files they name and whether one deletes a session or a thread.
-type Out = { head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; messages: number };
+/// of them), the files they name, whether one deletes a session or a thread (folded whole at once), and how many said
+/// what a whole fold would let go of but need not at once (`deferred`: `COMPACT_AFTER_MS`).
+type Out = { head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; deferred: number; messages: number };
 
 export type ExporterOptions = {
   /// stillfail.db, read only.
@@ -392,6 +454,12 @@ export type ExporterOptions = {
   transcriptPassDeletes?: number;
   /// Grace period (ms) before orphan transcript chunks are removed from disk (default 10 minutes; 0 for immediate GC).
   chunkGcGraceMs?: number;
+  /// How long the first whole fold waiting waits at most (default `COMPACT_AFTER_MS`).
+  compactAfterMs?: number;
+  /// How many whole folds waiting fold at once (default `COMPACT_PENDING_MAX`).
+  compactPendingMax?: number;
+  /// How long the last whole transcript sweep spares a run's first pass another (default `FULL_TRANSCRIPT_SWEEP_MS`).
+  fullTranscriptSweepMs?: number;
   /// False: batches left as they were written, never folded (a test's, to restore a generation from them as written).
   fold?: boolean;
   /// True: emit compact `transcriptManifest` heads in IPC `pass()` results (TS runner enables via `--compact-heads`; default false for MoonBit compatibility).
@@ -431,6 +499,12 @@ export class Exporter {
   /// Sessions told of (`Told.transcriptSessions`) while a sweep was under way or the logs came first: looked at alone
   /// once it is over (what they wrote may lie behind its cursor), never a second sweep.
   readonly #pendingTr = new Set<string>();
+  /// The workspace a sweep was cut short in (by its budget, or its `tr_del`s), as its sessions were found to have: the
+  /// passes going on with it begin at its cursor, without finding every session's transcripts again. One at most.
+  #sweepWsCache: { ws: string; st: WsFound } | null = null;
+  /// Where a look at the sessions told (`#exportTranscriptSessions`) was cut short by its budget: the workspaces it
+  /// finished, and the one it stopped in as then found, with its AGY databases and where it stopped.
+  #trSessionsResume: { doneWs: Set<string>; ws: string; st: WsFound; agy: [string, string][]; cursor: string } | null = null;
   /// Last observed `(gen, to)` per workspace (`-1` for `Fresh`): detects external exporter advancement.
   #seenHead = new Map<string, { gen: string; to: number }>();
   readonly #manifestCache = new Map<string, { rootHash: string; leafHashes: string[] }>();
@@ -457,6 +531,15 @@ export class Exporter {
   }
   get #transcriptPassDeletes(): number {
     return this.#o.transcriptPassDeletes !== undefined && this.#o.transcriptPassDeletes > 0 ? this.#o.transcriptPassDeletes : TRANSCRIPT_PASS_DELETES;
+  }
+  get #compactAfterMs(): number {
+    return this.#o.compactAfterMs !== undefined && this.#o.compactAfterMs >= 0 ? this.#o.compactAfterMs : COMPACT_AFTER_MS;
+  }
+  get #compactPendingMax(): number {
+    return this.#o.compactPendingMax !== undefined && this.#o.compactPendingMax > 0 ? this.#o.compactPendingMax : COMPACT_PENDING_MAX;
+  }
+  get #fullTranscriptSweepMs(): number {
+    return this.#o.fullTranscriptSweepMs !== undefined && this.#o.fullTranscriptSweepMs >= 0 ? this.#o.fullTranscriptSweepMs : FULL_TRANSCRIPT_SWEEP_MS;
   }
   get #chunkGcGraceMs(): number {
     return this.#o.chunkGcGraceMs !== undefined && this.#o.chunkGcGraceMs >= 0 ? this.#o.chunkGcGraceMs : CHUNK_GC_GRACE_MS;
@@ -521,6 +604,8 @@ export class Exporter {
 
   /// A sweep over: the next starts from each workspace's first path.
   #endSweep(): void {
+    this.#sweepWsCache = null;
+    this.#trSessionsResume = null;
     this.#transcriptCursor.clear();
     this.#transcriptScanDone.clear();
     this.#transcriptWsDone.clear();
@@ -555,7 +640,8 @@ export class Exporter {
     const floor = Math.max(Number.isFinite(after) ? after : 0, Number.isFinite(knownMade) ? knownMade : 0);
     const gen = genName(Math.max(this.#o.now(), floor + 1), randomBytes(4).toString("hex"));
     this.#setMeta(`gen:${ws}`, gen);
-    this.#state.prepare("DELETE FROM meta WHERE k = ?").run(`head_state:${ws}`);
+    // (what waited for a whole fold was of the generation before)
+    this.#state.prepare("DELETE FROM meta WHERE k IN (?, ?, ?, ?)").run(`head_state:${ws}`, `compact_pending:${ws}`, `compact_since:${ws}`, `replay_defer:${ws}`);
     // (what was written of this workspace before belongs to another generation)
     this.#state.prepare("DELETE FROM digests WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM threads WHERE ws = ?").run(ws);
@@ -570,6 +656,8 @@ export class Exporter {
     this.#transcriptCursor.delete(ws);
     this.#transcriptScanDone.delete(ws);
     this.#transcriptWsDone.delete(ws);
+    this.#sweepWsCache = null;
+    this.#trSessionsResume = null;
     if (dropped > 0) this.#transcriptsPending = true;
     return gen;
   }
@@ -678,7 +766,7 @@ export class Exporter {
       }
       this.#seenHead.set(ws, { gen, to: curTo });
       const head: Head = check.kind === "use" ? check.head : freshHead(ws, gen);
-      outs.set(ws, { head, lines: [], bytes: 0, files: {}, gone: false, messages: 0 });
+      outs.set(ws, { head, lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
     }
     if (rebuildLegacy) {
       const oldAfter = Number(this.#meta("after") ?? 0);
@@ -696,7 +784,7 @@ export class Exporter {
       for (const ws of names.keys()) {
         const gen = this.#genOf(ws);
         this.#seenHead.set(ws, { gen, to: -1 });
-        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, gone: false, messages: 0 });
+        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
       }
     }
     if (this.#meta("entries") === null) {
@@ -705,15 +793,34 @@ export class Exporter {
       this.#setMeta("ended", JSON.stringify([-1, 0]));
       this.#known = false;
     }
-    // `whole`: a `gone` or `tr_del` said folds the generation whole (the history let go of what it held); not for a
-    // `.db-wal` checkpointed into its database (the tail keeps its `tr_del`, nothing earlier to let go of).
+    // A session deleted this pass (`gone`), or before and its sweep not yet over (`meta("session_gone_sweep")`): the
+    // transcripts are swept whole, each `tr_del` of that sweep folding at once (its transcripts go from the copy then).
+    let goneKept = this.#meta("session_gone_sweep") !== null;
+    // An export.db from before transcript deletions were kept across passes (`session_gone_sweep`): a session deleted
+    // then may have left its transcripts unswept, so its first sweep here is swept as a deletion's (fail-closed); a
+    // fresh one (no transcripts indexed) has nothing to sweep.
+    if (this.#meta("transcript_deletes_tracked") === null) {
+      if (this.#state.prepare("SELECT 1 FROM transcript_files LIMIT 1").get() !== undefined) goneKept = true;
+      this.#setMeta("transcript_deletes_tracked", "1");
+    }
+    let goneNow = false;
+    // `whole`: a `gone` said folds the generation whole at once (the history let go of what it held), as does a `tr_del`
+    // while no place wants the transcripts or a deleted session's sweep goes on; another `tr_del` waits for its whole
+    // fold (`Out.deferred`). Not for a `.db-wal` checkpointed into its database (the tail keeps its `tr_del`, nothing
+    // earlier to let go of).
     const say = (ws: string, rec: Rec, whole = true) => {
       const out = outs.get(ws);
       if (out === undefined) return;
       const line = Buffer.from(JSON.stringify(rec) + "\n", "utf8");
       out.lines.push(line);
       out.bytes += line.length;
-      if (whole && ("gone" in rec || "tr_del" in rec)) out.gone = true;
+      if (whole && "gone" in rec) {
+        out.gone = true;
+        if (rec.gone === "session") goneNow = true;
+      } else if (whole && "tr_del" in rec) {
+        if (this.#noTranscripts || goneKept || goneNow) out.gone = true;
+        else out.deferred++;
+      }
       if ("file" in rec) out.files[rec.file] = rec.size;
     };
     /// Whether this pass has as much as a batch holds, or read as much as a pass reads: the rest is the next pass's.
@@ -741,7 +848,14 @@ export class Exporter {
       replaying.add(replayKey(r.ws, r.thread));
       replayingWs.add(r.ws);
     }
-    const replay = (ws: string, thread: number) => {
+    // `fold`: a member gone from the thread (its previews of another workspace go only by a fold whole, at the replay's
+    // end); else a chat back from its archive, whose fold waits only where all the workspace replays is such (kept in
+    // `meta` across restarts as `replay_defer:<ws>`, written only as its replay begins: one left by an exporter from
+    // before, or a member gone, folds whole).
+    const replay = (ws: string, thread: number, fold: boolean) => {
+      const had = replayingWs.has(ws);
+      if (fold) this.#state.prepare("DELETE FROM meta WHERE k = ?").run(`replay_defer:${ws}`);
+      else if (!had) this.#setMeta(`replay_defer:${ws}`, "1");
       replaying.add(replayKey(ws, thread));
       replayingWs.add(ws);
       this.#state.prepare("INSERT OR IGNORE INTO replaying (ws, thread) VALUES (?, ?)").run(ws, thread);
@@ -772,10 +886,11 @@ export class Exporter {
       putDigest.run(ws, k, d);
       if (tracked && old !== undefined) {
         if (!cold && old === hash) return again();
-        if (cold && !old.startsWith("cold:")) outs.get(ws)!.gone = true;
+        // (its rows and files still in the batches before: let go of by the whole fold it waits for)
+        if (cold && !old.startsWith("cold:")) outs.get(ws)!.deferred++;
         else if (!cold && !old.startsWith("live:")) {
-          if (table === "threads") replay(ws, num(clean.id));
-          else for (const link of all(READS.sessionThreads, String(clean.key))) replay(ws, num(link.thread));
+          if (table === "threads") replay(ws, num(clean.id), false);
+          else for (const link of all(READS.sessionThreads, String(clean.key))) replay(ws, num(link.thread), false);
         }
       }
       say(ws, { r: table, row: clean });
@@ -846,7 +961,7 @@ export class Exporter {
             left = true;
           }
         }
-        if (left) replay(ws, thread);
+        if (left) replay(ws, thread, true);
       }
       for (const r of members) {
         changed(ws, "thread_sessions", r, republish);
@@ -927,7 +1042,14 @@ export class Exporter {
       this.#forgetSweep();
       this.#transcriptsPending = true;
     }
-    const scanTranscripts = !this.#known || wantTranscripts || this.#transcriptsPending;
+    // A run's first pass sweeps the transcripts whole unless the last whole sweep ended `fullTranscriptSweepMs` ago at
+    // most (a restart soon after: what changed since is told by its session, and copies.ts sweeps once that is over).
+    let fresh = false;
+    if (!this.#known && !this.#noTranscripts) {
+      const v = this.#meta("full_transcripts_at");
+      fresh = sweepFresh(v === null ? null : parseMetaNum(v, -1), Math.floor(this.#o.now()), this.#fullTranscriptSweepMs);
+    }
+    let scanTranscripts = (!this.#known && !fresh) || wantTranscripts || this.#transcriptsPending;
     const sessRows: Row[] = [];
     const runRows = new Map<string, Row[]>();
     /// Whether `sessRows` and `runRows` hold the sessions already (the small tables were read whole this pass).
@@ -1011,7 +1133,7 @@ export class Exporter {
               say(ws, { gone: "thread", id: num(key[0]) });
               dropThread(ws, num(key[0]));
             } else {
-              if (table === "thread_sessions" && s.has("threads|[" + num(key[0]) + "]")) replay(ws, num(key[0]));
+              if (table === "thread_sessions" && s.has("threads|[" + num(key[0]) + "]")) replay(ws, num(key[0]), true);
               const named: Row = {};
               keyColumns(table).forEach((c, i) => (named[c] = key[i] ?? null));
               say(ws, { del: table, key: named });
@@ -1066,12 +1188,17 @@ export class Exporter {
         this.#setMeta(table, String(at));
       }
       if (!more && replaying.size > 0) {
-        // Its rows are all said: each workspace it was of is folded whole this pass, and `replaying` emptied once the
-        // heads are written (in this pass's transaction: a pass stopped before leaves it, and the next one folds).
+        // Its rows are all said: each workspace a member left is folded whole this pass (another workspace's previews
+        // go), each a chat came back to waits for a whole fold (what it said again); `replaying` emptied once the heads
+        // are written (in this pass's transaction: a pass stopped before leaves it).
         replayDone = true;
         for (const ws of replayingWs) {
+          const memberLeft = this.#meta(`replay_defer:${ws}`) !== "1";
           const out = outs.get(ws);
-          if (out !== undefined) out.gone = true;
+          if (out !== undefined) {
+            if (memberLeft) out.gone = true;
+            else out.deferred++;
+          }
         }
       }
       for (const [k, sql] of [["turns", READS.turns], ["ended", READS.ended]] as const) {
@@ -1109,6 +1236,10 @@ export class Exporter {
     let sweepCompleted = false;
     // (a sweep under way before this pass, or one waiting on the logs: what the sessions told wrote may lie behind it)
     const sweptBefore = this.#inTranscriptSweep() || more;
+    // A session deleted: a whole sweep, another after one under way (its cursor may be past the session's files).
+    const goneSweep = goneKept || goneNow;
+    if (goneNow && this.#inTranscriptSweep()) this.#transcriptResweep = true;
+    if (goneSweep) scanTranscripts = true;
     if (scanTranscripts) {
       if (wantTranscripts && this.#inTranscriptSweep()) this.#transcriptResweep = true;
       if (more) {
@@ -1117,11 +1248,13 @@ export class Exporter {
         // The sessions the transcripts are found by, read only once the logs are caught up and outside the pass's row
         // budget: read before, on a station with more sessions than PASS_ROWS, they used up every pass's budget ahead
         // of the logs, so `more` never came false and nothing after them (logs, transcripts) was exported again.
-        if (!loadedTranscriptSessions && !this.#noTranscripts) this.#transcriptSessions(sessRows, runRows);
+        // (read once a workspace not found before asks for them: a sweep going on in the one it was cut short in reads
+        // none of them)
+        const loadSessions = !loadedTranscriptSessions && !this.#noTranscripts;
         // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
         const transcriptsMore = this.#noTranscripts
-          ? this.#exportTranscripts(outs, [], new Map(), wsOfSession, say)
-          : this.#exportTranscripts(outs, sessRows, runRows, wsOfSession, say);
+          ? this.#exportTranscripts(outs, [], new Map(), false, wsOfSession, say)
+          : this.#exportTranscripts(outs, sessRows, runRows, loadSessions, wsOfSession, say);
         if (transcriptsMore) {
           this.#transcriptsPending = true;
           more = true;
@@ -1139,8 +1272,11 @@ export class Exporter {
     }
     // The sessions told of alone (`transcriptSessions`): looked at now where no sweep goes on, else once it is over.
     const toldTr = told.transcriptSessions ?? [];
+    // (a session told again may have written behind where a look cut short stopped, or in a workspace it finished)
+    if (toldTr.length > 0) this.#trSessionsResume = null;
     if (this.#noTranscripts) {
       this.#pendingTr.clear();
+      this.#trSessionsResume = null;
     } else if (scanTranscripts) {
       if (sweptBefore) for (const k of toldTr) this.#pendingTr.add(k);
       if (sweepCompleted && this.#pendingTr.size > 0) more = true;
@@ -1156,23 +1292,42 @@ export class Exporter {
         }
       }
     }
+    // When the last whole sweep ended: gone with a sweep owed (cut short, wanted again, a generation begun) or none wanted.
+    // (whole milliseconds, read once: what is kept, the age said and the folds waiting by one time)
+    const nowMs = Math.floor(this.#o.now());
+    // (a deleted session's sweep over once one ends with none owed after it)
+    const goneOwed = goneSweep && !(sweepCompleted && !this.#transcriptsPending);
+    if (goneSweep) {
+      if (goneOwed) this.#setMeta("session_gone_sweep", "1");
+      else this.#state.exec("DELETE FROM meta WHERE k = 'session_gone_sweep'");
+    }
+    if (this.#noTranscripts || this.#transcriptsPending || goneOwed) this.#state.exec("DELETE FROM meta WHERE k = 'full_transcripts_at'");
+    else if (sweepCompleted) this.#setMeta("full_transcripts_at", String(nowMs));
+    let fullTranscriptsAgeMs: number | undefined;
+    const fullAt = this.#meta("full_transcripts_at");
+    if (fullAt !== null) {
+      const last = parseMetaNum(fullAt, -1);
+      if (last >= 0 && nowMs >= last) fullTranscriptsAgeMs = nowMs - last;
+    }
     let wrote = 0;
     const heads: Record<string, Head> = {};
     for (const [ws, out] of outs) {
+      this.#compactDue(ws, out, more, nowMs);
       if (out.lines.length > 0) {
         this.#write(ws, out);
         wrote++;
       } else if (out.gone && out.head.batches.length > 0) {
-        // (a replay ended by a pass with nothing to say: its fold whole all the same)
+        // (a replay ended or folds waiting due in a pass with nothing to say: its fold whole all the same, as a head one
+        // further on, so no place holds another head of the same `to`)
         const dir = genDir(this.#root(), ws, out.head.gen);
-        out.head = this.#fold(dir, out.head, true);
+        out.head = this.#fold(dir, this.#o.fold === false ? out.head : this.#headFurther(out.head), true);
         this.#saveCommittedHeadState(ws, out.head);
         this.#seenHead.set(ws, { gen: out.head.gen, to: out.head.to });
         wrote++;
       }
       heads[ws] = this.#o.compactHeads === true ? this.#compactHead(ws, out.head) : out.head;
     }
-    if (replayDone) this.#state.exec("DELETE FROM replaying");
+    if (replayDone) this.#state.exec("DELETE FROM replaying; DELETE FROM meta WHERE k LIKE 'replay_defer:%';");
     if (this.#o.compactHeads === true) {
       this.#gcManifests(outs);
     }
@@ -1180,7 +1335,30 @@ export class Exporter {
     if (sweepCompleted) {
       this.#gcTranscriptChunks();
     }
-    return { heads, more, wrote, read: this.#read };
+    const passed: Passed = { heads, more, wrote, read: this.#read };
+    if (fullTranscriptsAgeMs !== undefined) passed.fullTranscriptsAgeMs = fullTranscriptsAgeMs;
+    if (sweepCompleted) passed.sweptTranscripts = true;
+    return passed;
+  }
+
+  /// `out`'s whole folds waiting (`COMPACT_AFTER_MS`): those it said this pass counted in, a whole fold of its generation
+  /// asked for (`out.gone`) where they are due, and none left waiting once a whole fold takes them. Within the pass's
+  /// transaction: a pass failed counts nothing.
+  #compactDue(ws: string, out: Out, more: boolean, now: number): void {
+    const pk = `compact_pending:${ws}`;
+    const sk = `compact_since:${ws}`;
+    const oldPendingText = this.#meta(pk);
+    const oldSinceText = this.#meta(sk);
+    const oldPending = oldPendingText === null ? 0 : parseMetaNum(oldPendingText, 0);
+    const oldSince = oldSinceText === null ? 0 : parseMetaNum(oldSinceText, 0);
+    const { pending, since, due } = compactNext(oldPending, oldSince, out.deferred, more, out.head.batches.length > 0, now, this.#compactAfterMs, this.#compactPendingMax);
+    if (due) out.gone = true;
+    if (out.gone || pending <= 0) {
+      if (oldPending !== 0 || oldSince !== 0) this.#state.prepare("DELETE FROM meta WHERE k IN (?, ?)").run(pk, sk);
+      return;
+    }
+    if (pending !== oldPending) this.#setMeta(pk, String(pending));
+    if (since !== oldSince) this.#setMeta(sk, String(since));
   }
 
   /// Every session and runtime session, for finding transcripts by: in a short read of their own, not counted in the
@@ -1283,6 +1461,15 @@ export class Exporter {
     this.#seenHead.set(ws, { gen: out.head.gen, to: out.head.to });
   }
 
+  /// `head` one further on (`to` + 1, made now, this run's), as `#write` makes a head of the batches it adds: a whole fold
+  /// of a pass with nothing to say is a head no place holds already.
+  #headFurther(head: Head): Head {
+    const to = head.to + 1;
+    const runs = [...head.runs];
+    if (runs.length === 0 || runs[runs.length - 1]!.run !== this.run) runs.push({ run: this.run, from: to });
+    return { ...head, made: this.#o.now(), to, runs: runs.slice(-RUNS_KEPT) };
+  }
+
   /// The generation's batches folded where they built up: all of them where something was deleted (so a deletion
   /// deletes in the copies too, its files with it), else the last FOLD_RUN where they are small and of about one size.
   /// Folded through a working database on disk (`Folded`), written back as batches of at most BATCH_BYTES: nothing of
@@ -1312,7 +1499,9 @@ export class Exporter {
       try {
         for (const b of take) for (const line of decodeBatch(readFileSync(join(dir, "log", b))).lines) folded.apply(line); // sync: in the export's own thread (worker.ts)
         const from = batchSpan(take[0]!)!.from;
-        const to = batchSpan(take[take.length - 1]!)!.to;
+        // (a whole fold of a head gone further than its batches, `#headFurther`: up to it)
+        const lastTo = batchSpan(take[take.length - 1]!)!.to;
+        const to = all && h.to > lastTo ? h.to : lastTo;
         const whole = take.length === bs.length;
         const names: string[] = [];
         for (const run of runsOf(whole ? folded.records() : folded.partial(), this.#most)) {
@@ -1653,41 +1842,36 @@ export class Exporter {
     return agy;
   }
 
+  /// A whole sweep's pass: each workspace not done this sweep, its sessions' transcripts found (or, for the one a pass
+  /// before was cut short in, taken as then found: `#sweepWsCache`), scanned from its cursor within the pass's budget,
+  /// the rows of files no longer there let go of once its scan is through. `loadSessions`: `sessRows` and `runRows` are
+  /// read here, only once a workspace's sessions are needed. True when there is more.
   #exportTranscripts(
     outs: Map<string, Out>,
     sessRows: Row[],
     runRows: Map<string, Row[]>,
+    loadSessions: boolean,
     wsOfSession: (ws: unknown) => string,
     say: (ws: string, rec: Rec, whole?: boolean) => void,
   ): boolean {
-    const byWs = new Map<string, Map<string, string | null>>();
-    const unreadableDirsByWs = new Map<string, Set<string>>();
-    const unreadablePathsByWs = new Map<string, Set<string>>();
-    for (const ws of outs.keys()) {
-      byWs.set(ws, new Map());
-      unreadableDirsByWs.set(ws, new Set());
-      unreadablePathsByWs.set(ws, new Set());
-    }
-    // The brains walked in each workspace: sessions of one workspace sharing a brain walk it once.
-    const walkedBrains = new Map<string, Set<string>>();
-    for (const sess of sessRows) {
-      const ws = wsOfSession(sess.ws);
-      const foundMap = byWs.get(ws);
-      if (foundMap === undefined) continue;
-      // A workspace whose transcripts are all exported this sweep is not looked at again until the next one.
-      if (this.#transcriptWsDone.has(ws)) continue;
-      let walked = walkedBrains.get(ws);
-      if (walked === undefined) walkedBrains.set(ws, (walked = new Set()));
-      const unreadableDirs = unreadableDirsByWs.get(ws)!;
-      const unreadablePathsWs = unreadablePathsByWs.get(ws)!;
-      const addUnreadableDir = (d: string) => {
-        unreadableDirs.add(d);
-      };
-      const addUnreadablePath = (p: string) => {
-        unreadablePathsWs.add(p);
-      };
-      this.#findSessionTranscripts(sess, runRows, foundMap, walked, addUnreadableDir, addUnreadablePath);
-    }
+    // Each workspace's sessions, in the order read: looked through only as the scan below comes to the workspace, so a
+    // pass its budget ends early walks no directory of the workspaces after. Read and grouped only as the first
+    // workspace not taken from `#sweepWsCache` needs them.
+    let sessByWs: Map<string, Row[]> | null = null;
+    const sessionsOf = (ws: string): Row[] => {
+      if (sessByWs === null) {
+        sessByWs = new Map();
+        if (loadSessions) this.#transcriptSessions(sessRows, runRows);
+        for (const sess of sessRows) {
+          const w = wsOfSession(sess.ws);
+          if (!outs.has(w) || this.#transcriptWsDone.has(w)) continue;
+          let xs = sessByWs.get(w);
+          if (xs === undefined) sessByWs.set(w, (xs = []));
+          xs.push(sess);
+        }
+      }
+      return sessByWs.get(ws) ?? [];
+    };
     const maxFiles = this.#transcriptPassFiles;
     const maxBytes = this.#transcriptPassBytes;
     const maxDeletes = this.#transcriptPassDeletes;
@@ -1698,13 +1882,30 @@ export class Exporter {
     const parentUnreadableCache = new Map<string, boolean>();
     const ancestorLstatCache = new Map<string, "dir" | "other" | "err">();
     const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-    for (const ws of [...byWs.keys()].sort(byCodeUnits)) {
+    for (const ws of [...outs.keys()].sort(byCodeUnits)) {
       if (truncated) break;
       if (this.#transcriptWsDone.has(ws)) continue;
-      const foundMap = byWs.get(ws)!;
-      const unreadableDirs = unreadableDirsByWs.get(ws)!;
-      const unreadablePaths = unreadablePathsByWs.get(ws)!;
-      const paths = [...foundMap.keys()].sort(byCodeUnits);
+      // As a pass before found them, where it was cut short in this workspace. Files made since are found by the next
+      // sweep, or sooner where their session is told (`transcriptSessions`, after this one).
+      const fromCache = this.#sweepWsCache !== null && this.#sweepWsCache.ws === ws;
+      let st: WsFound;
+      if (fromCache) {
+        st = this.#sweepWsCache!.st;
+      } else {
+        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set(), packFailed: new Set() };
+        // (sessions of one workspace sharing a brain walk it once)
+        const walked = new Set<string>();
+        const found = st;
+        for (const sess of sessionsOf(ws)) {
+          this.#findSessionTranscripts(sess, runRows, found.found, walked, (d) => found.unreadableDirs.add(d), (p) => found.unreadablePaths.add(p));
+        }
+        st.paths = [...st.found.keys()].sort(byCodeUnits);
+      }
+      const foundMap = st.found;
+      const unreadableDirs = st.unreadableDirs;
+      const unreadablePaths = st.unreadablePaths;
+      const packFailed = st.packFailed;
+      const paths = st.paths;
       const existingByPath = new Map<string, { room: string | null; size: number; mtime: number }>();
       for (const row of this.#state.prepare("SELECT path, room, size, mtime FROM transcript_files WHERE ws = ?").all(ws) as { path: string; room: string | null; size: number; mtime: number }[]) {
         existingByPath.set(row.path, { room: row.room, size: row.size, mtime: row.mtime });
@@ -1713,7 +1914,12 @@ export class Exporter {
       let wsTruncated = false;
       const scanDone = this.#transcriptScanDone.has(ws);
       const cursor = this.#transcriptCursor.get(ws);
-      for (const path of paths) {
+      // Paths before `start` were gone through already in this sweep: kept as found while still files, not read again
+      // until the next sweep. Only a row's path can be among those to delete, so only it is looked at, and only after
+      // the loop where it matters (below).
+      const start = scanDone ? paths.length : cursor !== undefined ? sortedAt(paths, cursor) : 0;
+      for (let pi = start; pi < paths.length; pi++) {
+        const path = paths[pi]!;
         // A path is found whether or not it is there (a `.db-wal`, an annotation): one gone is not kept.
         let st;
         try {
@@ -1723,11 +1929,6 @@ export class Exporter {
           continue;
         }
         if (!st.isFile()) continue;
-        // Gone through already in this sweep: kept as found, not read again until the next sweep.
-        if (scanDone || (cursor !== undefined && path < cursor)) {
-          active.add(path);
-          continue;
-        }
         const room = foundMap.get(path) ?? null;
         const size = Number(st.size);
         const mtime = Number(st.mtimeNs / 1_000_000n);
@@ -1746,19 +1947,39 @@ export class Exporter {
         const packed = this.#packTranscript(ws, path, room, size, mtime, mode, say);
         if (packed === null) {
           unreadablePaths.add(path);
+          packFailed.add(path);
           continue;
         }
         active.add(path);
         doneFiles++;
         doneBytes += packed;
       }
-      const oldPaths = [...existingByPath.keys()].sort(byCodeUnits);
+      // A row's path behind the cursor counts as seen while it is a file (what an earlier pass found unreadable, read
+      // now, is no longer).
+      const behind = (path: string) => {
+        try {
+          if (this.#lstatPath(path).isFile()) active.add(path);
+          if (fromCache) unreadablePaths.delete(path);
+        } catch (e) {
+          if (!isMissingError(e)) unreadablePaths.add(path);
+          else if (fromCache) unreadablePaths.delete(path);
+        }
+      };
+      let deletesCut = false;
       if (wsTruncated) {
         // The derived caches no longer exported go whatever else is found: by their path alone, so a sweep that keeps
-        // being cut short still lets them go. That path says it, not the disk: no readability check is needed.
+        // being cut short still lets them go. That path says it, not the disk: no readability check is needed. Where no
+        // row is one, nothing is looked at.
+        const prunedOld = [...existingByPath.keys()].filter((p) => isPrunedBrainPath(this.#o.dataDir, p)).sort(byCodeUnits);
+        if (prunedOld.length > 0) {
+          for (let pi = 0; pi < start; pi++) {
+            const path = paths[pi]!;
+            if (existingByPath.has(path) && isPrunedBrainPath(this.#o.dataDir, path)) behind(path);
+          }
+        }
         let deletedInWs = false;
-        for (const oldPath of oldPaths) {
-          if (active.has(oldPath) || !isPrunedBrainPath(this.#o.dataDir, oldPath)) continue;
+        for (const oldPath of prunedOld) {
+          if (active.has(oldPath)) continue;
           if (doneDeletes >= maxDeletes) break;
           this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, oldPath);
           deletedInWs = true;
@@ -1770,10 +1991,14 @@ export class Exporter {
           this.#manifestCache.delete(ws);
         }
       } else {
+        for (let pi = 0; pi < start; pi++) {
+          const path = paths[pi]!;
+          if (existingByPath.has(path)) behind(path);
+        }
+        const oldPaths = [...existingByPath.keys()].sort(byCodeUnits);
         this.#transcriptCursor.delete(ws);
         this.#transcriptScanDone.add(ws);
         let deletedInWs = false;
-        let deletesCut = false;
         for (const oldPath of oldPaths) {
           if (active.has(oldPath) || unreadablePaths.has(oldPath) || pathUnderAnyDir(oldPath, unreadableDirs)) continue;
           if (!isPrunedBrainPath(this.#o.dataDir, oldPath)) {
@@ -1846,22 +2071,29 @@ export class Exporter {
           }
           this.#state.prepare("DELETE FROM transcript_files WHERE ws = ? AND path = ?").run(ws, oldPath);
           deletedInWs = true;
-          say(ws, { tr_del: oldPath }, !this.#walCheckpointed(oldPath, active));
+          say(ws, { tr_del: oldPath }, !this.#transcriptKeptInPlace(oldPath, active, packFailed));
           doneDeletes++;
         }
         if (deletedInWs) {
           this.#tfCache.delete(ws);
           this.#manifestCache.delete(ws);
         }
-        if (!deletesCut) this.#transcriptWsDone.add(ws);
+      }
+      if (wsTruncated || deletesCut) {
+        // (the next pass goes on in this workspace from here)
+        this.#sweepWsCache = { ws, st };
+      } else {
+        this.#sweepWsCache = null;
+        this.#transcriptWsDone.add(ws);
       }
     }
     if (!truncated) this.#endSweep();
     return truncated;
   }
 
-  /// `ws`'s file at `path` packed: its chunks written (or found written), its row put, said. Its bytes, or null where it
-  /// could not be read whole.
+  /// `ws`'s file at `path` packed: its chunks written (or found written), its row put, said. What it charges the pass's
+  /// budget (each chunk written its plain bytes, each found written an eighth of them, rounded up), or null where it could
+  /// not be read whole.
   #packTranscript(
     ws: string,
     path: string,
@@ -1875,6 +2107,7 @@ export class Exporter {
     const chunksDir = join(this.#o.replica, "chunks");
     const chunks: string[] = [];
     let readBytes = 0;
+    let budgetBytes = 0;
     let readFailed = false;
     let fd: number | null = null;
     try {
@@ -1893,6 +2126,8 @@ export class Exporter {
         const cacheKey = alreadyZst ? `raw:${plainHash}` : plainHash;
         const known = this.#state.prepare("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?").get(cacheKey) as { chunk_hash: string } | undefined;
         let ch: string;
+        // (a chunk named before charges an eighth, its file in `chunks/` or not, as the Pion export counts it)
+        budgetBytes += known !== undefined ? Math.floor((n + 7) / 8) : n;
         if (known !== undefined && existsSync(join(chunksDir, known.chunk_hash))) { // sync: in the export's own thread (worker.ts)
           ch = known.chunk_hash;
         } else {
@@ -1916,7 +2151,7 @@ export class Exporter {
     this.#tfCache.delete(ws);
     this.#manifestCache.delete(ws);
     say(ws, path.endsWith(".zst") ? { tr: path, room, size, mtime, mode, chunks, raw: true } : { tr: path, room, size, mtime, mode, chunks });
-    return readBytes;
+    return budgetBytes;
   }
 
   /// A `.db-wal` gone while its database is still a file (`active`: found so this pass): SQLite checkpointed it into the
@@ -1931,6 +2166,21 @@ export class Exporter {
     } catch {
       return false;
     }
+  }
+
+  /// A transcript gone while its packed or unpacked twin was found and packed this sweep (`active`, not `packFailed`):
+  /// cold storage packed `.jsonl` into `.jsonl.zst` where it lay, or unpacked it back, which takes nothing away, so its
+  /// `tr_del` needs no fold whole, as a `.db-wal` checkpointed into its database (`#walCheckpointed`). A twin only on
+  /// disk (unread, or the transcripts not packed at all), or any other path, and it was deleted.
+  #transcriptKeptInPlace(path: string, active: Set<string>, packFailed: Set<string>): boolean {
+    if (this.#noTranscripts) return false;
+    if (this.#walCheckpointed(path, active)) return true;
+    if (isPrunedBrainPath(this.#o.dataDir, path)) return false;
+    let twin: string;
+    if (path.endsWith(".jsonl")) twin = path + ".zst";
+    else if (path.endsWith(".jsonl.zst")) twin = path.slice(0, -".zst".length);
+    else return false;
+    return active.has(twin) && !packFailed.has(twin);
   }
 
   /// The transcripts of the sessions told (`Told.transcriptSessions`) alone, between whole sweeps: those sessions and
@@ -1977,18 +2227,39 @@ export class Exporter {
     let doneBytes = 0;
     let truncated = false;
     const byCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    // (taken once: kept again only where this look is cut short too)
+    const resume = this.#trSessionsResume;
+    this.#trSessionsResume = null;
+    // The workspaces finished by the look a pass before cut short, those after it gone on with where it stopped.
+    const doneWs = resume?.doneWs ?? new Set<string>();
     for (const ws of [...byWs.keys()].sort(byCodeUnits)) {
       if (truncated) break;
-      const foundMap = new Map<string, string | null>();
-      const unreadablePaths = new Set<string>();
-      const walked = new Set<string>();
-      const agy: [string, string][] = [];
-      for (const sess of byWs.get(ws)!) {
-        agy.push(...this.#findSessionTranscripts(sess, runRows, foundMap, walked, () => {}, (p) => unreadablePaths.add(p)));
+      if (doneWs.has(ws)) continue;
+      // As the look before found them where it stopped in this workspace, and from where it stopped: its sessions'
+      // directories (an AGY brain of thousands of files) are not walked again each pass.
+      let st: WsFound;
+      let agy: [string, string][];
+      let start = 0;
+      if (resume !== null && resume.ws === ws) {
+        st = resume.st;
+        agy = resume.agy;
+        start = sortedAt(st.paths, resume.cursor);
+      } else {
+        st = { found: new Map(), paths: [], unreadableDirs: new Set(), unreadablePaths: new Set(), packFailed: new Set() };
+        const found = st;
+        const walked = new Set<string>();
+        agy = [];
+        for (const sess of byWs.get(ws)!) {
+          agy.push(...this.#findSessionTranscripts(sess, runRows, found.found, walked, (d) => found.unreadableDirs.add(d), (p) => found.unreadablePaths.add(p)));
+        }
+        st.paths = [...st.found.keys()].sort(byCodeUnits);
       }
-      const paths = [...foundMap.keys()].sort(byCodeUnits);
-      // The rows of those paths, and of the `.db-wal`s not found beside their databases, read by path.
-      const asked = [...paths, ...agy.map(([, wal]) => wal).filter((wal) => !foundMap.has(wal))];
+      const foundMap = st.found;
+      const unreadablePaths = st.unreadablePaths;
+      const packFailed = st.packFailed;
+      const paths = st.paths;
+      // The rows of those paths not looked at before, and of the `.db-wal`s (each found or not), read by path.
+      const asked = [...paths.slice(start), ...agy.map(([, wal]) => wal).filter((wal) => !foundMap.has(wal) || sortedAt(paths, wal) < start)];
       const existingByPath = new Map<string, { room: string | null; size: number; mtime: number }>();
       for (let at = 0; at < asked.length; at += TR_KEYS_CHUNK) {
         const part = asked.slice(at, at + TR_KEYS_CHUNK);
@@ -1998,19 +2269,20 @@ export class Exporter {
         }
       }
       const active = new Set<string>();
-      for (const path of paths) {
-        let st;
+      for (let pi = start; pi < paths.length; pi++) {
+        const path = paths[pi]!;
+        let lst;
         try {
-          st = this.#lstatPath(path);
+          lst = this.#lstatPath(path);
         } catch (e) {
           if (!isMissingError(e)) unreadablePaths.add(path);
           continue;
         }
-        if (!st.isFile()) continue;
+        if (!lst.isFile()) continue;
         const room = foundMap.get(path) ?? null;
-        const size = Number(st.size);
-        const mtime = Number(st.mtimeNs / 1_000_000n);
-        const mode = Number(st.mode) & 0o777;
+        const size = Number(lst.size);
+        const mtime = Number(lst.mtimeNs / 1_000_000n);
+        const mode = Number(lst.mode) & 0o777;
         const existing = existingByPath.get(path);
         if (existing !== undefined && existing.size === size && existing.mtime === mtime && existing.room === room) {
           active.add(path);
@@ -2018,11 +2290,13 @@ export class Exporter {
         }
         if (doneFiles > 0 && (doneFiles >= maxFiles || doneBytes >= maxBytes)) {
           truncated = true;
+          this.#trSessionsResume = { doneWs, ws, st, agy, cursor: path };
           break;
         }
         const packed = this.#packTranscript(ws, path, room, size, mtime, mode, say);
         if (packed === null) {
           unreadablePaths.add(path);
+          packFailed.add(path);
           continue;
         }
         active.add(path);
@@ -2049,6 +2323,7 @@ export class Exporter {
         this.#tfCache.delete(ws);
         this.#manifestCache.delete(ws);
       }
+      if (!truncated) doneWs.add(ws);
     }
     return truncated;
   }

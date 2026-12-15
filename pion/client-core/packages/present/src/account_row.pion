@@ -103,6 +103,22 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
       ])
     }
   }
+  // (a copy its host or pool turned off, where none of its own is here: its pool's name and its host's id)
+  let off = if cj_true(item, "editable") {
+    base_codec::Json::Null
+  } else {
+    match wp_host_off(list) {
+      Some((pool, host_id)) => {
+        let o : Array[(String, base_codec::Json)] = [("host", base_codec::json_str(host_id))]
+        match pool {
+          Some(n) => o.push(("pool", base_codec::json_str(n)))
+          None => ()
+        }
+        base_codec::json_obj(o)
+      }
+      None => base_codec::Json::Null
+    }
+  }
   let fs : Array[(String, base_codec::Json)] = [
     ("several", base_codec::json_bool(cj_true(item, "several"))),
     ("usable", base_codec::json_bool(cj_true(item, "usable"))),
@@ -112,6 +128,7 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
     ("awayOnly", base_codec::json_bool(away_only)),
     ("host", base_codec::json_str(host)),
     ("trouble", trouble),
+    ("off", off),
     ("canBatchShare", base_codec::json_bool(cj_true(item, "canBatchShare"))),
   ]
   for k in ["shared", "shareAuto", "batchShareAllowAuto"] {
@@ -172,7 +189,19 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, station : Stri
     None => None
   }
   let usable = cj_true(seed, "usable")
-  let (state, look) = cx.state_of(usable, away_name, p, on, cj_true(seed, "anyServes"))
+  let copy_host = wp_str(cj_at(share, "host"))
+  let (state, look) = if usable {
+    cx.state_of(usable, away_name, if copy_host == "" { "" } else { name(copy_host) }, p, on, cj_true(seed, "anyServes"))
+  } else {
+    let off = cj_at(seed, "off")
+    let host_off = if cj_is_obj(off) {
+      let host_id = wp_str(cj_at(off, "host"))
+      Some((cj_string(off, "pool"), if host_id == "" { "" } else { name(host_id) }))
+    } else {
+      None
+    }
+    cx.off_state(host_off, cj_arr(seed, "avail").length() > 0, cj_true(seed, "anyServes"), away_name)
+  }
   let access = cj_at(p, "access")
   let subscription = cj_string(access, "kind") == Some("subscription") || cj_true(access, "login")
   let email = cj_string(p, "email").unwrap_or("")

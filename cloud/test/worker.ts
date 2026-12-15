@@ -693,6 +693,9 @@ export class Directory extends ProductionDirectory {
   expireProvisionKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE provision_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }
+  resetProvisionKeysMigration() {
+    this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'provision_keys_workspace_level'");
+  }
   /** `n` stations more listed in a workspace (none of them a machine), to reach its limit without enrolling each. */
   fillStations(workspace: string, n: number) {
     for (let i = 0; i < n; i++) this.ctx.storage.sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?)", workspace, String(i).padStart(64, "f"), `filler ${i}`, nowSeconds(), "test");

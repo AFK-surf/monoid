@@ -146,6 +146,22 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
     out.push("ui.tree")
     out.push("ui.patch_state")
   }
+  if may(Effect::UiEmbed("service", "", "", "")) {
+    let mut has_main_page = false
+    for v in m.contributes.views {
+      if v.slot == "main_page" {
+        has_main_page = true
+      }
+    }
+    if has_main_page {
+      if caps.ui_services.length() > 0 {
+        out.push("ui.service")
+      }
+      if caps.ui_files.length() > 0 {
+        out.push("ui.file")
+      }
+    }
+  }
   // (a hook alone is told of the workspace: a chat's title under `chats.meta`)
   if cls == OpClass::Hook {
     for w in caps.workspace_read {

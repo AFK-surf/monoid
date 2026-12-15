@@ -139,10 +139,11 @@ fn dec_new(w : Double, view : () -> sfbase::ChatView, draw : (view::View, Messag
 
 ///|
 /// An agent's post as the nodes draw it in its row (message_others_node, message_decision_node under them), `m` as it changes.
-fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int) -> ui::Tester {
+fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int, comma? : Bool) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 0 }
 
   dec_new(w, fn() { dec_view() }, platform=platform, fn(f, here) {
+    sf::set_comma_look(comma.unwrap_or(false))
     message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, fn(r) {
       message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { m().by.maker }, fn() { m().by.runtime }) |> ignore }, fn(h) {
         message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent) }, fn() {
@@ -779,4 +780,23 @@ test "multi-select options card at 320w and 390w with 1.3x font scale: zero trun
   ui::log("MULTI_VS_SINGLE_NODES single=\{n_single} multi=\{n_multi} delta=\{delta}")
   if delta > 8 { panic("multi-select node delta \{delta} exceeded 8 (single=\{n_single}, multi=\{n_multi})") }
   decision_reply_reset()
+}
+
+///|
+test "Comma reply buttons sit eight points from the end and foot of text and multiple-choice cards" {
+  for post in [dec_msg("text"), dec_multi_msg("asked")] {
+    rows_reset()
+    decision_reply_reset()
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), []), fn() { post }, comma=true)
+    t.run_for(ui::move_most_ms)
+    let (x, y, w, h) = t.get(.Button, label="回复").rect
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) {
+      b.radius == 16.0 && (b.x + b.w - x - w - 8.0).abs() < 0.5 && (b.y + b.h - y - h - 8.0).abs() < 0.5
+    })
+    let faults = t.corner_faults()
+    sf::set_comma_look(false)
+    if shells.is_empty() || w < 72.0 || h != 32.0 || !faults.is_empty() {
+      panic("reply button failed its card geometry: " + faults.join(", "))
+    }
+  }
 }

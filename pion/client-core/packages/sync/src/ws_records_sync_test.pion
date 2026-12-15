@@ -1,0 +1,124 @@
+// A workspace's records as this core keeps them (cc_ws_records.pion), as client/core-ts/test/ws-records.test.ts holds
+// the TypeScript core's: read as the link opens and again from where it was read as the station tells `wsRecords`;
+// a write shown at once and what the station kept taking its place; a plan for the 远程 page made here where the
+// station is one from before.
+
+import "base_codec"
+import "effect"
+
+fn wsr_value(core : ClientCore, id : Int) -> base_codec::Json {
+  b6b_wire_value(ch_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"wsRecords\",\"workspace\":\"" + CH_WS + "\"}}"), "value")
+}
+
+fn wsr_ids(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  match base_codec::json_get(v, "rows") {
+    Some(base_codec::Json::Arr(rows)) => { for r in rows { out.push(j_str(r, "id")) } }
+    _ => ()
+  }
+  out.join(",")
+}
+
+let WSR_ROWS : String = "{\"rev\":2,\"viewer\":\"ana@x\",\"rows\":[" +
+"{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"t1\",\"rank\":\"V\",\"body\":{\"name\":\"Team\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}," +
+"{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"V\",\"body\":{\"name\":\"Mine\"},\"updatedAt\":6,\"updatedBy\":\"st1\"}]}"
+
+test "wsRecords: read as the link opens, then from where it was read as the station tells; deletions taken" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, WSR_ROWS)
+  let _ = rt.run_ready()
+  let v = wsr_value(core, 100)
+  ch_must(j_str(v, "viewer") == "ana@x" && wsr_ids(v) == "f1,t1", "kept and shown in order: " + base_codec::json_stringify(v))
+  b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":3}")
+  station.answer("GET", "/ws-records?sinceRev=2", 200, "{\"rev\":3,\"viewer\":\"ana@x\",\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
+  let _ = rt.run_ready()
+  ch_must(wsr_ids(wsr_value(core, 101)) == "t1", "the deletion taken")
+  core.stop()
+}
+
+test "wsRecords.batch: the station's rows kept; a refused op never sent" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, WSR_ROWS)
+  let _ = rt.run_ready()
+  ch_start(core, 7, "wsRecords.batch", "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f2\",\"body\":{\"name\":\"Two\"}}]}")
+  let _ = rt.run_ready()
+  ch_must(wsr_ids(wsr_value(core, 102)) == "f2,f1,t1", "shown at once (its rank none, first)")
+  station.answer("POST", "/ws-records/batch", 200, "{\"rev\":3,\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f2\",\"rank\":\"\",\"body\":{\"name\":\"Two\"},\"updatedAt\":20,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_get(ch_later(core, 7), "ok").is_some(), "answered")
+  ch_must(wsr_ids(wsr_value(core, 103)) == "f2,f1,t1" && core.ws_records_pending.length() == 0, "kept as the station kept it")
+  let refused = ch_call(core, 8, "wsRecords.batch", "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i1\",\"body\":{\"folderId\":\"t1\",\"title\":\"x\",\"until_gone\":true,\"target\":{}}}]}")
+  ch_must(base_codec::json_stringify(b6b_required(refused)).contains("untilGone") || base_codec::json_stringify(b6b_required(refused)).contains("sign-in"), "refused here")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/ws-records/batch") == 1, "the refused one never sent")
+  core.stop()
+}
+
+test "remote.organizePlan: a station from before (404) leaves the plan to the same rules here" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  ch_start(core, 9, "remote.organizePlan", "{\"workspace\":\"" + CH_WS + "\",\"folders\":[],\"items\":[{\"key\":\"k\",\"title\":\"t\",\"station\":\"abcdef99\",\"targetKind\":\"screen\"}]}")
+  let _ = rt.run_ready()
+  station.answer("POST", "/ws-records/organize-remote", 404, "{\"error\":\"no route\"}")
+  let _ = rt.run_ready()
+  let plan = base_codec::json_stringify(ch_later(core, 9))
+  ch_must(plan.contains("new-1") && plan.contains("abcdef"), "a plan made here: " + plan)
+  core.stop()
+}
+
+fn wsr_names(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  match base_codec::json_get(v, "rows") {
+    Some(base_codec::Json::Arr(rows)) => {
+      for r in rows {
+        out.push(j_str(base_codec::json_get(r, "body").unwrap_or(base_codec::json_null()), "name"))
+      }
+    }
+    _ => ()
+  }
+  out.join(",")
+}
+
+test "wsRecords.batch: two writes of one row on their way, the first answered leaves the second shown" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, "{\"rev\":0,\"viewer\":\"ana@x\",\"rows\":[]}")
+  let _ = rt.run_ready()
+  let op = fn(name : String) -> String {
+    "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f1\",\"body\":{\"name\":\"" + name + "\"}}]}"
+  }
+  ch_start(core, 7, "wsRecords.batch", op("One"))
+  let _ = rt.run_ready()
+  ch_start(core, 8, "wsRecords.batch", op("Two"))
+  let _ = rt.run_ready()
+  ch_must(wsr_names(wsr_value(core, 110)) == "Two", "the later write shown")
+  station.answer("POST", "/ws-records/batch", 200, "{\"rev\":1,\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{\"name\":\"One\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  ch_must(core.ws_records_pending.length() == 1 && wsr_names(wsr_value(core, 111)) == "Two", "the first's answer leaves the second's row")
+  station.answer("POST", "/ws-records/batch", 200, "{\"rev\":2,\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{\"name\":\"Two\"},\"updatedAt\":6,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  ch_must(core.ws_records_pending.length() == 0 && wsr_names(wsr_value(core, 112)) == "Two", "as the station kept it")
+  core.stop()
+}

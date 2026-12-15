@@ -26,6 +26,9 @@ enum BrowserCmd {
   SweepLoginPages
   LoginScreens(String,Channel[Result[ImmArray[BrowserScreenInfo],String]])
   CloseLoginScreen(String,String,Channel[Result[Unit,String]])
+  LoginScreenAction(String,String,String,String,Channel[Result[Unit,(Int,String)]])
+  OpenLoginSibling(String,String,String,Channel[Result[String,(Int,String)]])
+  AccountClosing(String,Channel[Option[(LoginPageLife,Int)]])
   HandleBrowser(String,Channel[Result[String,String]])
   HandleSignIn(String,Channel[Result[String,String]])
 }
@@ -58,11 +61,12 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
         if event is Source(_,_) && box.receive() is Some(cmd) {
           let refresh = sweep_browser_archives(w,browser,archives)
           let update = changes_browser_screens(cmd)
-          let prior = browser.chrome.login_tabs.length()
+          let prior = browser.chrome.login_tabs.length()+browser.chrome.accounts.length()
           dispatch_browser_cmd(w,proc_scope,browser,cmd)
           if !(cmd is ChromeTargets(_,_)) { browser.watch_chrome_targets(w,proc_scope,box) }
           browser.chrome.sweep_login_tabs(w)
-          if refresh || update || browser.chrome.login_tabs.length() != prior { views.changed() }
+          browser.chrome.sweep_accounts(w,proc_scope)
+          if refresh || update || browser.chrome.login_tabs.length()+browser.chrome.accounts.length() != prior { views.changed() }
           let _ = snapshot.lock()
           snapshot.set(browser.running().to_imm())
           snapshot.unlock()
@@ -71,6 +75,7 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
     }
     stop_browser_mailbox(box)
     let _ = sweep_browser_archives(w,browser,archives)
+    browser.chrome.end_accounts(w)
     browser.stop_all(handover=handover.load() == 1)
     let _ = snapshot.lock()
     snapshot.set([])
@@ -113,7 +118,7 @@ fn BrowserManager::archive_session(self : BrowserManager, w : World, session : S
 
 fn changes_browser_screens(cmd : BrowserCmd) -> Bool {
   match cmd {
-    BrowserScreenRequest(_,_,_) | OpenLoginPage(_,_) | CloseLoginScreen(_,_,_) | HandleBrowser(_,_) | FarviewNotice(_,_,_) => true
+    BrowserScreenRequest(_,_,_) | OpenLoginPage(_,_) | CloseLoginScreen(_,_,_) | LoginScreenAction(_,_,_,_,_) | OpenLoginSibling(_,_,_,_) | HandleBrowser(_,_) | FarviewNotice(_,_,_) => true
     _ => false
   }
 }
@@ -175,6 +180,9 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
     SweepArchives | SweepLoginPages | SweepBrowserGrants => ()
     LoginScreens(workspace,reply) => { let _ = reply.send(browser.chrome.login_screens(w,workspace)) }
     CloseLoginScreen(target,workspace,reply) => { let _ = reply.send(browser.chrome.close_login_screen(w,target,workspace)) }
+    LoginScreenAction(target,workspace,action,raw_url,reply) => { let _ = reply.send(browser.chrome.login_screen_action(w,target,workspace,action,raw_url)) }
+    OpenLoginSibling(from_target,workspace,raw_url,reply) => { let _ = reply.send(browser.chrome.open_login_sibling(w,from_target,workspace,raw_url)) }
+    AccountClosing(home,reply) => { let _ = reply.send(browser.chrome.account_closing(home)) }
     HandleBrowser(raw, reply) => {
       let res = match browser_proto::BrowserToolRequest::from_json(raw) {
         Ok(req) if !browser_live_session(browser.data_dir,req.session) => Err("no such chat session")
@@ -219,6 +227,9 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
     SweepArchives | SweepLoginPages | SweepBrowserGrants | BrowserGrantActivity(_,_,_,_) | ChromeTargets(_,_) | BrowserUserViewClosed(_) => ()
     LoginScreens(_,reply) => { let _ = reply.send(Err(error)) }
     CloseLoginScreen(_,_,reply) => { let _ = reply.send(Err(error)) }
+    LoginScreenAction(_,_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
+    OpenLoginSibling(_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
+    AccountClosing(_,reply) => { let _ = reply.send(None) }
     OpenLoginPage(_,reply) | HandleBrowser(_,reply) | HandleSignIn(_,reply) => { let _ = reply.send(Err(error)) }
   }
 }

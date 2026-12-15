@@ -121,6 +121,7 @@ pub enum Effect {
   UiPatchState(Json)
   UiDraftFollowup(String)
   UiStationRpc(Int64, String, Json) // id, op, payload
+  UiEmbed(String, String, String, String) // embed_kind ("service"|"file"), station, target (jobName|path), root (""|root)
   EmitTranscript(Int64, Int64, String, Bool) // id, segment, text, final
 }
 
@@ -156,6 +157,7 @@ pub fn effect_id(e : Effect) -> Int64 {
     Effect::UiPatchState(_) => 0L
     Effect::UiDraftFollowup(_) => 0L
     Effect::UiStationRpc(id, _, _) => id
+    Effect::UiEmbed(_, _, _, _) => 0L
     Effect::EmitTranscript(id, _, _, _) => id
   }
 }
@@ -176,6 +178,7 @@ pub fn effect_kind(e : Effect) -> String {
     Effect::UiPatchState(_) => "ui_patch"
     Effect::UiDraftFollowup(_) => "ui_draft"
     Effect::UiStationRpc(_, _, _) => "ui_rpc"
+    Effect::UiEmbed(_, _, _, _) => "ui_embed"
     Effect::EmitTranscript(_, _, _, _) => "emit_transcript"
   }
 }
@@ -218,6 +221,7 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
       Effect::UiPatchState(_) => true
       Effect::UiDraftFollowup(_) => true
       Effect::UiStationRpc(_, _, _) => true
+      Effect::UiEmbed(_, _, _, _) => true
       _ => false
     }
     OpClass::Connect =>
@@ -226,6 +230,7 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
       Effect::UiPatchState(_) => false
       Effect::UiDraftFollowup(_) => false
       Effect::UiStationRpc(_, _, _) => false
+      Effect::UiEmbed(_, _, _, _) => false
       _ => true
     }
     _ =>
@@ -314,6 +319,12 @@ pub fn effect_json(e : Effect) -> Json {
     Effect::UiPatchState(p) => obj([("kind", kind), ("patch", p)])
     Effect::UiDraftFollowup(t) => obj([("kind", kind), ("text", js(t))])
     Effect::UiStationRpc(_, op, payload) => obj([("id", ji(id)), ("kind", kind), ("op", js(op)), ("payload", payload)])
+    Effect::UiEmbed(ek, station, target, root) =>
+    if ek == "file" {
+      obj([("kind", kind), ("embedKind", js(ek)), ("station", js(station)), ("root", js(root)), ("path", js(target))])
+    } else {
+      obj([("kind", kind), ("embedKind", js(ek)), ("station", js(station)), ("jobName", js(target))])
+    }
     Effect::EmitTranscript(_, segment, text, fin) =>
     obj([("id", ji(id)), ("kind", kind), ("segment", ji(segment)), ("text", js(text)), ("final", Json::Bool(fin))])
   }
@@ -343,6 +354,17 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
   }
   if kind == "ui_draft" {
     return Ok(Effect::UiDraftFollowup(need_s(j, "text")?))
+  }
+  if kind == "ui_embed" {
+    let ek = need_s(j, "embedKind")?
+    let station = need_s(j, "station")?
+    if ek == "service" {
+      return Ok(Effect::UiEmbed("service", station, need_s(j, "jobName")?, ""))
+    }
+    if ek == "file" {
+      return Ok(Effect::UiEmbed("file", station, need_s(j, "path")?, need_s(j, "root")?))
+    }
+    return Err("effect field `embedKind` must be `service` or `file`")
   }
   let id = need_i(j, "id")?
   if id <= 0L {

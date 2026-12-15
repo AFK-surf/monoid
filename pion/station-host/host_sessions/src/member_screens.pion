@@ -76,11 +76,27 @@ fn MemberScreens::read(self : MemberScreens, w : World) -> host_http::Reply {
   let id = host_connects::agent_browser_screen_id(raw).unwrap_or("")
   for source in sources {
     if source.id == id {
-      if source.closable && ask.method == "POST" && self.path.split("/").length() == 4 && self.path.ends_with("/close") {
-        if ask.viewer.read_only() { return said(403,"read-only") }
-        return match self.connects.close_login_screen(id,ask.viewer.workspace) {
-          Ok(_) => reply(200,"{}")
-          Err(e) => said(502,e)
+      if source.closable && ask.method == "POST" && parts.length() == 4 {
+        let verb = parts[3]
+        if verb == "close" {
+          if ask.viewer.read_only() { return said(403,"read-only") }
+          return match self.connects.close_login_screen(id,ask.viewer.workspace) {
+            Ok(_) => reply(200,"{}")
+            Err(e) => said(502,e)
+          }
+        }
+        if verb == "open-url" || verb == "reload" || verb == "back" || verb == "forward" {
+          if ask.viewer.read_only() { return said(403,"read-only") }
+          let raw_url = if verb == "open-url" {
+            match base_codec::json_get(ask.json(),"url") {
+              Some(Str(u)) => u
+              _ => return said(400,words.tr("station.screen.badUrl",[]))
+            }
+          } else { "" }
+          return match self.connects.login_screen_action(id,ask.viewer.workspace,verb,raw_url) {
+            Ok(_) => reply(200,"{}")
+            Err((status,e)) => said(status,if e == "station.screen.badUrl" { words.tr("station.screen.badUrl",[]) } else { e })
+          }
         }
       }
       let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }

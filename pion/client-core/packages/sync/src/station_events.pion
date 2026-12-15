@@ -274,10 +274,10 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
     exprs.push(col.1)
     updates.push(col.0 + " = excluded." + col.0)
   }
-  updates.push("made = CASE WHEN chat.made = 5 THEN -5 ELSE 5 END")
+  updates.push("made = CASE WHEN chat.made = 6 THEN -6 ELSE 6 END")
   let conflict = if only_new { "DO NOTHING" } else { "DO UPDATE SET " + updates.join(", ") }
   "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, waiting, made, " +
-  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, r.waiting, 5, " +
+  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, r.waiting, 6, " +
   exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched, ? AS waiting) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
 }
 
@@ -676,7 +676,7 @@ pub struct StationEvents {
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
-  mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)]) -> Unit
+  mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
   mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
   mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
@@ -684,17 +684,17 @@ pub struct StationEvents {
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
-  mut on_rows_untracked : (String, Option[(Int64, Int64)]) -> Unit
+  mut on_rows_untracked : (String, Option[(Int64, Int64)], Option[Array[RowTold]]) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
-  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool, (Int64, Int64)) -> Unit
+  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, ArchivedTold, (Int64, Int64)) -> Unit
   mut count_read : Option[(String) -> views::CountRead]
   mut rows_told_counts : Option[views::CountRead]
   mut chat_gen_of : Option[() -> Int64]
   rows_told : Array[RowTold]
   // where each row is among them, by its id
   rows_told_at : Map[String, Int]
-  mut rows_told_untracked : Bool
-  mut rows_told_archived_touched : Bool
+  mut rows_told_untracked : Int
+  rows_told_archived : ArchivedTold
   mut rows_told_archived_projects : Bool
   mut rows_told_archived_tags : Bool
   mut rows_told_db_gen : Int64
@@ -813,7 +813,7 @@ pub fn StationEvents::new(
 ) -> StationEvents {
   StationEvents::{
     kept_docs: StationSearches::new(fn() -> Unit { }),
-    on_entry_numbers: fn(_, _, _) -> Unit {},
+    on_entry_numbers: fn(_, _, _, _) -> Unit {},
     on_entries_committed: fn(_, _, _) -> Unit {},
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
@@ -878,16 +878,16 @@ pub fn StationEvents::new(
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
-    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)]) -> Unit {},
+    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]]) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
-    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit {},
+    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit {},
     count_read: None,
     rows_told_counts: None,
     chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
-    rows_told_untracked: false,
-    rows_told_archived_touched: false,
+    rows_told_untracked: 0,
+    rows_told_archived: ArchivedTold::{ touched: false, keys: [], all: false },
     rows_told_archived_projects: false,
     rows_told_archived_tags: false,
     rows_told_db_gen: -1L,
@@ -1034,7 +1034,7 @@ pub fn StationEvents::set_on_rows_changed(self : StationEvents, cb : (String, Ar
 /// The events of what a station holds in memory alone, taken by `on_memory_event` (`station/sync.ts` `#event`).
 fn is_memory_event(name : String) -> Bool {
   name == "drive-transfers" || name == "screens" || name == "terminals" || name == "presets" || name == "stars" || name == "presetProjects" ||
-  name == "progress" || name == "boardDrafts" || name == "move" ||
+  name == "progress" || name == "boardDrafts" || name == "wsRecords" || name == "move" ||
   name == "adb-grant" || name == "adb-revoke" || name == "projects" || name == "projectsInfo" || name == "workspaceSettings" ||
   name == "ways" ||
   name == "person" ||
@@ -1218,6 +1218,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.cancel_marks_retry()
   self.paused_for_admission = true
+  self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
   self.stream_epoch += 1L
@@ -1264,7 +1265,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
-  self.on_entry_numbers = fn(_, _, _) -> Unit {}
+  self.on_entry_numbers = fn(_, _, _, _) -> Unit {}
   self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }

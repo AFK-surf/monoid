@@ -13,46 +13,144 @@ pub struct DrawReads {
   mut opened_chat_gen : Int64
   mut lineage : Map[String, Option[store::ChatNamed]]
   mut linked : Map[String, Option[store::ChatNamed]]
+  // (`chat`'s generation every one of `linked` was read at, -1 where they were not all read at one)
+  mut linked_chat_gen : Int64
+  // (whether `linked` holds the records of the listed ones it names, as the opened list does: `with_records`)
+  mut linked_records : Bool
+  // (what a linked chat's mention says of its agents, by its key in `linked`: the record and language it was made of,
+  // and it; let go of with its key)
+  mut linked_agents : Map[String, (String, String, Array[base_codec::Json])]
   mut stations : Map[String, String]
   mut held : Map[String, Bool]
   mut originals : Map[String, String]
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ stations: Map::new(), opened: Map::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: Map::new(), linked: Map::new(), held: Map::new(), originals: Map::new() }
+  DrawReads::{ stations: Map::new(), opened: Map::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: Map::new(), linked: Map::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), held: Map::new(), originals: Map::new() }
 }
 
-fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool, failed : Option[Array[Bool]] = None) -> Map[String, store::ChatNamed] {
-  let prior = if links { self.linked } else { self.opened }
+/// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
+/// (their records, an archived one's not) read them, each kept till what it was read of is written. One the other
+/// list holds as read of `chat` as it stands now (`chat_gen`, of `ClientCore::chat_gen_now`; none below 0) is taken
+/// from it, never read again where it says the same: the opened list's every one for the links (its record let go
+/// of), and the links' none or archived one for the opened list (its columns are all that list reads of it), never a
+/// listed one, whose record the links never read.
+/// Both read `chat_opened_named` first (`opened_meta`): the links keep there their columns alone, the opened list a
+/// listed one with its record too (over a links' row of it); the links `with_records` read as the opened list does (a
+/// listed one's slim record too, what a mention says of its chat's agents) and keep it there as it does, and then take
+/// from the opened list, and give it, every one as it is.
+fn DrawReads::named(
+  self : DrawReads,
+  db : sql::Sql,
+  targets : Array[(String, String)],
+  links : Bool,
+  failed : Option[Array[Bool]] = None,
+  opened_meta : Option[store::OpenedMetaPending] = None,
+  chat_gen : Int64 = -2L,
+  with_records : Bool = false,
+) -> Map[String, store::ChatNamed] {
+  let records = !links || with_records
+  // (the links read before without their records, or with them, hold nothing these would read the same)
+  let prior = if !links { self.opened } else if self.linked_records == records { self.linked } else { Map::new() }
+  let gen = chat_gen
+  let other : Option[Map[String, Option[store::ChatNamed]]] = if gen < 0L {
+    None
+  } else if links {
+    if self.opened_chat_gen == gen { Some(self.opened) } else { None }
+  } else {
+    if self.linked_chat_gen == gen { Some(self.linked) } else { None }
+  }
   let next : Map[String, Option[store::ChatNamed]] = Map::new()
   let out : Map[String, store::ChatNamed] = Map::new()
   let missing : Array[(String, String)] = []
+  let mut carried = false
   for pair in targets {
     let (st, id) = pair
     let k = st + "\u{1}" + id
     match prior.get(k) {
-      Some(v) => next.set(k, v)
-      None => missing.push((st, id))
+      Some(v) => {
+        next.set(k, v)
+        carried = true
+      }
+      None => match draw_named_shared(other, k, links, if links { records } else { self.linked_records }) {
+        Some(v) => next.set(k, v)
+        None => missing.push((st, id))
+      }
     }
   }
+  let mut read_all = true
   if missing.length() > 0 {
-    match store::chat_named_many(db, missing, false, columns_only=links) {
+    match store::chat_named_many(db, missing, false, columns_only=!records, opened_meta=opened_meta) {
       sql::SqlResult::Ok(read) => { for pair in missing {
         let (st, id) = pair
         let k = st + "\u{1}" + id
         next.set(k, read.get(k))
       } }
-      sql::SqlResult::Err(_) => match failed {
-        Some(f) => if f.length() > 0 { f[0] = true }
-        None => ()
+      sql::SqlResult::Err(_) => {
+        read_all = false
+        match failed {
+          Some(f) => if f.length() > 0 { f[0] = true }
+          None => ()
+        }
       }
     }
   }
   for k in next.keys() {
     match next.get(k) { Some(Some(hit)) => out.set(k, hit); _ => () }
   }
-  if links { self.linked = next } else { self.opened = next }
+  if links {
+    self.linked = next
+    self.linked_records = records
+    for k in self.linked_agents.keys() {
+      if !next.contains(k) { self.linked_agents.remove(k) }
+    }
+    // (those carried were read at the generation said before, or at another)
+    self.linked_chat_gen = if gen >= 0L && read_all && (!carried || self.linked_chat_gen == gen) { gen } else { -1L }
+  } else {
+    self.opened = next
+  }
   out
+}
+
+/// What the mention of linked chat `k` (its key in `linked`) says of its agents, of its record `json` in `lang`
+/// (present::linked_chat_agents): made again only as its record or the language moved, none for one with no record.
+fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String) -> Array[base_codec::Json] {
+  let raw = match json { Some(j) => j; None => return [] }
+  match self.linked_agents.get(k) {
+    Some((was, in_lang, agents)) if was == raw && in_lang == lang => return agents
+    _ => ()
+  }
+  let agents = present::linked_chat_agents(Some(raw), lang)
+  self.linked_agents.set(k, (raw, lang, agents))
+  agents
+}
+
+/// What the other list of a page's reads holds of `k` that the one asked (`links`) would read the same: for the
+/// links, the opened list's every one, its record let go of unless the links read records too; for the opened list,
+/// the links' none or archived one, or every one where they were read with their records (`records`: whether the
+/// links read, or were read, with them).
+fn draw_named_shared(other : Option[Map[String, Option[store::ChatNamed]]], k : String, links : Bool, records : Bool) -> Option[Option[store::ChatNamed]] {
+  let m = match other { Some(m) => m; None => return None }
+  match m.get(k) {
+    Some(None) => Some(None)
+    Some(Some(hit)) => if links {
+      Some(Some(if records { hit } else { store::ChatNamed::{ ..hit, json: None } }))
+    } else if hit.archived || records {
+      Some(Some(hit))
+    } else {
+      None
+    }
+    None => None
+  }
+}
+
+/// `chat`'s write generation as the page reads record it (`station_searches.chat_table_gen`), -2 where its writes
+/// are not observed on this database yet.
+fn ClientCore::chat_gen_now(self : ClientCore) -> Int64 {
+  match self.station_searches.observed_db {
+    Some(db) if physical_equal(db, self.db) => self.station_searches.chat_table_gen.gen
+    _ => -2L
+  }
 }
 
 fn ClientCore::forget_drawn_named_pages(self : ClientCore, prefix : String) -> Map[String, Bool] {
@@ -356,7 +454,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
       }
     }
   }
-  let found = memo.named(self.db, parts, true)
+  let found = memo.named(self.db, parts, true, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now(), with_records=true)
   let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
   let mut out = view
@@ -424,6 +522,8 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(if title == "" { i18n::tr(lang, "core-views.new_chat") } else { title }))]
           match c.thread { Some(t) => fields.push(("thread", base_codec::json_int(t))); None => () }
           if c.archived { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", kj_str(i18n::tr(lang, "core-views.search.archived")))) }
+          let agents = memo.agents_of(k, c.json, lang)
+          if agents.length() > 0 { fields.push(("agents", base_codec::json_arr(agents))) }
           chats.push(base_codec::json_obj(fields))
         }
         if chats.length() > 0 { item = present::cj_with(item, "chats", base_codec::json_arr(chats)) }

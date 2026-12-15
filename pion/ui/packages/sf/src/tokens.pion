@@ -1,3 +1,5 @@
+import "comma_tokens"
+import "comma_ui"
 import "collections"
 import "dmath"
 import "glass"
@@ -281,6 +283,13 @@ pub fn window_follow(alone : Double) -> paint::CornerOf {
 /// page's with none open beside it) the window's (tape_edge); the others, never in the window's corners, the tape's
 /// corner. Whether the panel is in use now or on its way over: where it will be.
 pub fn tape_corners(left~ : Bool, right~ : Bool) -> FixedArray[paint::CornerOf] {
+  if comma_look_set.untracked() {
+    // (Comma's card's corner each, those at the window's edge said so: comma_tape_edge)
+    let corner : paint::CornerOf = .Own(comma_card_corner)
+    let l = if left { comma_tape_edge } else { corner }
+    let r = if right { comma_tape_edge } else { corner }
+    return [l, r, r, l]
+  }
   // (along a screen whose corners the host says, an iPhone Duo's: concentric with them, so the screen cuts none of a
   // panel's line, the user 2026-10-27: native_bars.mbt)
   // (each corner the screen's there: an iPhone Duo's outer screen square along its hinge)
@@ -356,11 +365,59 @@ pub fn room_of(x : Double) -> ui::Space {
 }
 
 ///|
+/// Non-negative room (`>= 0`, NaN clamped to 0) for computed padding or gap insets.
+pub fn inset_room(x : Double) -> ui::Space {
+  room(if x >= 0.0 { x } else { 0.0 })
+}
+
+///|
+/// Non-negative extra clearance past `corner` beyond `already` (plus optional `extra`), for trailing tags/chips.
+pub fn corner_clear(corner : Double, already : Double, extra? : Double) -> Double {
+  let extra = match extra { Some(v) => v, None => 0.0 }
+  let v = corner - already + extra
+  if v >= 0.0 { v } else { 0.0 }
+}
+
+///|
+/// Look-aware concentric inset for a `height`-tall capsule/key inside a surface whose default corner is `own_corner`.
+/// When the active look's corner (`look_corner(own_corner)`) is too tight to nest `height` concentrically
+/// (`capsule_in < 0`), falls back to `fallback` (defaulting to the active look's corner, clamped `>= 0`).
+pub fn look_capsule_in(own_corner : Double, height : Double, fallback? : Double) -> Double {
+  let c = look_corner(own_corner)
+  let ci = paint::capsule_in(c, height)
+  if ci >= 0.0 {
+    ci
+  } else {
+    let fb = match fallback { Some(v) => v, None => c }
+    if fb >= 0.0 { fb } else { 0.0 }
+  }
+}
+
+///|
+/// Drawn corner of a sidebar/tape navigation item in the active look: Comma's `rounded-xl` (`comma_float_corner`),
+/// or still.fail's `row_corner`. Shared by `nav_item_node` and sidebar quota rows so geometry never drifts.
+pub fn side_item_corner() -> Double {
+  if comma_look_set.untracked() { comma_float_corner } else { row_corner }
+}
+
+///|
+/// Bottom padding override for a sidebar/tape nav item showing `height`-tall foot capsules in a `meta_h` row.
+/// Returns `None` in Comma look (where chips are rounded rectangles inside a 12pt card, keeping the item's
+/// symmetric padding) and `Some(inset >= 0)` in still.fail look for concentric corner alignment.
+pub fn nav_foot_capsule_pb(height : Double, meta_h : Double) -> Option[Double] {
+  if comma_look_set.untracked() {
+    Option::None
+  } else {
+    Some(dmax(0.0, paint::capsule_in(row_corner, height) - (meta_h - height) / 2.0))
+  }
+}
+
+///|
 /// The same in a corner `corner` round, as a style's room `less` the room it has already.
 pub fn capsule_fit_room(corner : Double, height : Double, alone : Double, less? : Double) -> ui::Space {
   let less = match less { Some(v) => v, None => 0.0 }
 
-  room(capsule_fit(corner, height, alone) - less)
+  inset_room(capsule_fit(corner, height, alone) - less)
 }
 
 ///|
@@ -605,6 +662,7 @@ pub fn pane_foot_card() -> ui::Style {
 /// button, a field there: concentric with the card's corner), and its ground reaching past the card's words (card_pad
 /// in) to there: across the card, or at its start with its words where they were (`words_in`: its own padding).
 pub fn card_foot_in(height : Double) -> Double {
+  if comma_look_set.untracked() { return comma_tokens::space_md }
   paint::capsule_in(card_corner, height)
 }
 
@@ -703,14 +761,14 @@ pub fn top_reach_corner(_height : Double) -> Double {
 pub fn capsule_room(corner : Double, height : Double, less? : Double) -> ui::Space {
   let less = match less { Some(v) => v, None => 0.0 }
 
-  room(paint::capsule_in(corner, height) - less)
+  inset_room(paint::capsule_in(corner, height) - less)
 }
 
 ///|
 /// How far in from a capsule's ends (`outer` high) one `height` high stands in it, concentric with them (a dot, a
 /// button in a capsule's end), as a style's room.
 pub fn capsule_end_room(outer : Double, height : Double) -> ui::Space {
-  room(paint::capsule_in(outer / 2.0, height, room=outer / 2.0))
+  inset_room(paint::capsule_in(outer / 2.0, height, room=outer / 2.0))
 }
 
 ///|
@@ -778,7 +836,7 @@ pub fn card_block_out(top? : Bool, foot? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: panel_words
 
 ///|
-/// A button's height (32, matching icon_button_side / float_button_side / bar_key_side / dialog_close; button_height):
+/// A button's height (32, matching icon_button_side / float_button_side / bar_key_side() / dialog_close; button_height):
 /// a capsule, @ui.capsule_in(card_corner, 32) = 10 in from a card's corner where it stands in one.
 // moved to 00_init_order.pion: button_h
 
@@ -848,10 +906,17 @@ pub fn row_tile_side_node(parent : view::View, t : view::View) -> () -> Option[D
 // moved to 00_init_order.pion: r_menu
 
 ///|
-/// Corner radius for a menu or pick row inside `r_menu`: Comma's `radius-sm` (6 pt, concentric with 12 pt menu
-/// container + 6 pt `panel_pad`), or `small_panel_inner(r_menu)` in the default look.
-fn menu_item_corner() -> Double {
-  if comma_look_set.untracked() { 6.0 } else { small_panel_inner(r_menu) }
+/// Corner radius for a menu or pick row inside `r_menu` (any row of a small panel: a menu's, a chat's info's, a
+/// picker's): Comma's `radius-sm` (comma_menu_row_corner, concentric with 12 pt menu container + 6 pt `panel_pad`),
+/// or `small_panel_inner(r_menu)` in the default look. Read as it is made, as look_corner.
+pub fn menu_item_corner() -> Double {
+  menu_corner_for(fn() { small_panel_inner(r_menu) })
+}
+
+///|
+/// menu_item_corner as a style's corner (a kept style's: made again as the look changes).
+pub fn menu_item_radius() -> ui::Radius {
+  rounded(menu_item_corner())
 }
 
 ///|
@@ -988,6 +1053,7 @@ pub fn comma_look() -> Bool {
 pub fn set_dark(dark : Option[Bool]) -> Unit {
   dark_set.set(dark)
   glass::set_dark(dark)
+  comma_ui::set_dark(dark)
 }
 
 ///|
@@ -1334,6 +1400,37 @@ fn plain_grounds(p : Palette) -> Palette {
 }
 
 ///|
+/// `p`'s hovered (`hover`) and chosen (`selected`) grounds held to the floors every dark theme shares (hover_floor,
+/// chosen_floor): each lifted just far enough that, laid on the lightest grounds they stand on (list, raised, card,
+/// card2, canvas), it stands off them by the floor's WCAG ratio, however the accent's grounds, Comma's look or the
+/// plain grey tint came to be: the hover's opacity up, the chosen ground toward white (its hue, or its grey, kept). A light
+/// theme is as it is: its washes darken what is already bright and clear.
+fn lit_grounds(p : Palette, dark : Bool) -> Palette {
+  guard dark else { return p }
+  let grounds = [p.list, p.raised, p.card, p.card2, p.canvas]
+  let seen = fn(c : Int64, floor : Double, lay : (Int64, Int64) -> Int64) -> Bool {
+    let mut clear = true
+    for g in grounds {
+      if ui::contrast_ratio(g, lay(g, c)) < floor {
+        clear = false
+      }
+    }
+    clear
+  }
+  let mut hover = p.hover
+  while (hover & 0xFFL) < hover_most && !seen(hover, hover_floor, over) {
+    hover += 1L
+  }
+  let mut share = 0.0
+  let mut selected = p.selected
+  while share < chosen_most && !seen(selected, chosen_floor, fn(_, c) { c }) {
+    share += 0.01
+    selected = mix(0xFFFFFFFFL, share, p.selected)
+  }
+  Palette::{ ..p, hover: hover, selected: selected }
+}
+
+///|
 /// `p` in the colour theme `key` (light or dark as `dark`), its accent and its grounds: the orange's palette as it is.
 /// With `plain`, the grounds the orange's own in no hue (plain_grounds) whatever the theme: the accent alone is its.
 fn accented(p : Palette, dark : Bool, key : String, plain? : Bool) -> Palette {
@@ -1384,7 +1481,7 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
   let t : Theme = Theme::{
     dark: dark,
     touch: touch,
-    p: contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more),
+    p: lit_grounds(contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more), dark),
     t: if touch { narrow_type } else if comma { comma_wide_type } else { wide_type },
     rows: if touch { narrow_rows } else { wide_rows },
     control_h: if touch { narrow_control_h } else { wide_control_h },
@@ -1487,13 +1584,13 @@ pub fn theme() -> Theme {
 ///|
 /// Comma's xs shadow under a raised control (blur, down, colour), light or dark as the theme.
 pub fn comma_shadow_xs() -> (Double, Double, Int64) {
-  if theme().dark { (2.0, 1.0, 0x00000052L) } else { (2.0, 1.0, 0x1018280DL) }
+  comma_ui::elevation_shadow(.Xs, dark=theme().dark)
 }
 
 ///|
 /// Comma's sm shadow under a card or popover (blur, down, colour), light or dark as the theme.
 pub fn comma_shadow_sm() -> (Double, Double, Int64) {
-  if theme().dark { (4.0, 2.0, 0x0000005CL) } else { (3.0, 1.0, 0x10182814L) }
+  comma_ui::elevation_shadow(.Sm, dark=theme().dark)
 }
 
 ///|
@@ -1504,7 +1601,7 @@ pub fn comma_shadow_sm() -> (Double, Double, Int64) {
 pub fn look_corner(own : Double) -> Double {
   if !comma_look_set.untracked() || own >= 1000.0 {
     own
-  } else if own >= 30.0 {
+  } else if own >= 25.0 {
     comma_card_corner
   } else if own >= 20.0 {
     comma_float_corner
@@ -1535,7 +1632,7 @@ fn comma_palette(dark : Bool) -> Palette {
 /// The palette, light or dark (what a page drawn apart from the frame's own is told: a visualization's, viz_file.mbt).
 pub fn palette_of(dark : Bool) -> Palette {
   if comma_look_set.get() {
-    return comma_palette(dark)
+    return lit_grounds(comma_palette(dark), dark)
   }
   let a = accent_set.get()
   let key = if a == rainbow_accent_key {
@@ -1543,7 +1640,7 @@ pub fn palette_of(dark : Bool) -> Palette {
   } else {
     a
   }
-  accented(if dark { dark_palette } else { light_palette }, dark, key, plain=grounds_plain.get())
+  lit_grounds(accented(if dark { dark_palette } else { light_palette }, dark, key, plain=grounds_plain.get()), dark)
 }
 
 // ---------------------------------------------------------------------------
@@ -2220,7 +2317,7 @@ fn sheet_grabber_style(dark : Bool, more : Bool) -> ui::Style {
 /// not), `least` at least (the look's own room between them, where it has more: 2). Only the room between keys: one
 /// at a row's end stands where it stood (concentric with its corner).
 pub fn keys_gap(size? : Double, least? : Double) -> ui::Space {
-  let size = match size { Some(v) => v, None => bar_key_side }
+  let size = match size { Some(v) => v, None => bar_key_side() }
   let least = match least { Some(v) => v, None => 2.0 }
 
   room(keys_apart(size=size, least=least))
@@ -2229,11 +2326,12 @@ pub fn keys_gap(size? : Double, least? : Double) -> ui::Space {
 ///|
 /// keys_gap's room as a number (where it is worked into a width: a key coming in with the room before it).
 pub fn keys_apart(size? : Double, least? : Double) -> Double {
-  let size = match size { Some(v) => v, None => bar_key_side }
+  let size = match size { Some(v) => v, None => bar_key_side() }
   let least = match least { Some(v) => v, None => 2.0 }
 
   ignore(size)
-  least
+  // (in Comma's look at least its keys' gap-xs: two keys' grounds never meet)
+  if comma_look_set.untracked() { dmax(least, comma_keys_gap) } else { least }
 }
 
 ///|
@@ -2243,7 +2341,7 @@ pub fn keys_apart(size? : Double, least? : Double) -> Double {
 ///|
 /// A row of keys `size` across (a bar's, a player's group, a viewer's tools): keys_gap between them, in its middle.
 pub fn keys_row(size? : Double) -> ui::Style {
-  let size = match size { Some(v) => v, None => bar_key_side }
+  let size = match size { Some(v) => v, None => bar_key_side() }
 
   keys_row_look.then(ui::style(gap=keys_gap(size=size)))
 }
@@ -2257,11 +2355,11 @@ pub fn keys_row(size? : Double) -> ui::Style {
 /// as far in as makes the last concentric with the panel's top right corner (capsule_fit), else clear of it; `side` the
 /// last's height (a round button's 32: line_end_in; a capsule's of words, its own).
 pub fn tape_bar_end_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoots, alone : Double, side? : Double) -> Double {
-  let side = match side { Some(v) => v, None => bar_key_side }
+  let side = match side { Some(v) => v, None => bar_key_side() }
 
   // (the panel at the window's right edge, the window's own buttons over its top right corner where they are the
   // app's: its bar's last before them, alone: window_keys)
-  if k[1] == tape_edge && ui::window_keys_own_now() {
+  if (k[1] == tape_edge || k[1] == comma_tape_edge) && ui::window_keys_own_now() {
     return window_keys_room_tape(roots=roots) - window_in + alone
   }
   line_end_in(k[1].radius(roots), alone, side=side)
@@ -2271,7 +2369,7 @@ pub fn tape_bar_end_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoo
 /// In a panel whose corners are `k` (worked out from `roots`), a round button at its start (a settings page's back)
 /// in its top left corner, as tape_bar_end_of.
 pub fn tape_bar_start_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoots, alone : Double, side? : Double) -> Double {
-  let side = match side { Some(v) => v, None => bar_key_side }
+  let side = match side { Some(v) => v, None => bar_key_side() }
 
   line_end_in(k[0].radius(roots), alone, side=side)
 }
@@ -2282,7 +2380,7 @@ pub fn tape_bar_start_of(k : FixedArray[paint::CornerOf], roots : paint::CornerR
 /// height): on the line in the tape's corner, concentric with it (tape_line: a taller one as far in as makes it so, its
 /// middle on the line); in one that follows the window (too square for a button there) clear of it.
 pub fn line_end_in(corner : Double, alone : Double, side? : Double) -> Double {
-  let side = match side { Some(v) => v, None => bar_key_side }
+  let side = match side { Some(v) => v, None => bar_key_side() }
 
   if (corner - tape_corner).abs() <= 0.5 || capsule_fits(corner, side) {
     paint::capsule_in(corner, side)
@@ -2295,13 +2393,20 @@ pub fn line_end_in(corner : Double, alone : Double, side? : Double) -> Double {
 /// How far in from the window's side a bar's last button stands at the window's top corner in a window's whole: where
 /// the bar's buttons can follow the window's corner (bar_keys_link: a Mac's 16), as far as from the bar's top, so
 /// concentric with it; else past the arc where needed. `roots`: what the window's corner is worked out from (the old
-/// views', as they ask it; a node's, followed: @ui.tree_corner_roots_now).
-pub fn window_end_in(alone : Double, roots? : paint::CornerRoots) -> Double {
+/// views', as they ask it; a node's, followed: @ui.tree_corner_roots_now). `bare`: the bar's last is a key of its own,
+/// not a group of keys (bar_pill_group_node's) whose edge stands bar_group_pad out from its keys.
+pub fn window_end_in(alone : Double, roots? : paint::CornerRoots, bare? : Bool) -> Double {
   let roots = match roots { Some(v) => v, None => ui::corner_roots() }
+  let bare = match bare { Some(v) => v, None => false }
 
   // (the window's own buttons there where the app draws them: the bar's last before them, alone: window_keys)
   if ui::window_keys_own_now() {
     return window_keys_room(roots=roots) + alone
+  }
+  // (in Comma's look its window bar's last key, or the edge of its last group of keys, as far in from the window's side
+  // as from its top)
+  if comma_look_set.untracked() {
+    return if bare { bar_keys_top() } else { bar_keys_top() - bar_group_pad }
   }
   match bar_keys_link() {
     Some(_) => window_key_in(alone, roots=roots)
@@ -2321,7 +2426,12 @@ pub fn window_key_in(alone : Double, roots? : paint::CornerRoots) -> Double {
 ///|
 /// Where a bar-sized control linked to the window may stand, given that its drawn corner must fit in its box.
 fn window_link_in(link : paint::CornerOf, alone : Double, roots : paint::CornerRoots) -> Double {
-  if link.follows(roots) && link.radius(roots) <= bar_key_side / 2.0 + 0.5 {
+  // (in Comma's look as far in from the window's side as from its top, whatever its corner: its window bar's keys
+  // stand off both edges alike, round by their controls' corner, not on the window's curve)
+  if comma_look_set.untracked() {
+    return bar_keys_top()
+  }
+  if link.follows(roots) && link.radius(roots) <= bar_key_side() / 2.0 + 0.5 {
     bar_keys_top()
   } else {
     window_corner_past(alone, roots=roots)
@@ -2362,8 +2472,10 @@ pub fn window_corner_clear(alone : Double) -> Double {
 /// 8). Not a circle beside an arc it could never follow (the user, 2026-10-25: as the settings' ground is). None in a
 /// panel of its own on the tape, where the bar's buttons are round on the tape's line, concentric with its corner.
 pub fn bar_keys_link() -> Option[paint::CornerOf] {
-  // (not in the window's corner where its own buttons are there, the app's: window_keys)
-  if in_pane() || ui::window_keys_own_now() {
+  // (not in the window's corner where its own buttons are there, the app's: window_keys; nor in Comma's look, where a
+  // bar's keys are its icon keys' radius-sm wherever they stand (ShellIconButton), as far in from the window's side as
+  // from its top: window_end_in)
+  if in_pane() || ui::window_keys_own_now() || comma_look_set.untracked() {
     return Option::None
   }
   Some(window_corner_key())
@@ -2373,18 +2485,30 @@ pub fn bar_keys_link() -> Option[paint::CornerOf] {
 /// The corner of a bar's key standing at the window's top corner (bar_keys_link, the window's own buttons' last):
 /// the window's followed from as far in as it stands from the top (bar_keys_top), round where it cannot be.
 pub fn window_corner_key() -> paint::CornerOf {
-  .Follow(.Window, bar_keys_top(), bar_key_side / 2.0)
+  if comma_look_set.untracked() { return .Own(comma_menu_row_corner) }
+  .Follow(.Window, bar_keys_top(), bar_key_side() / 2.0)
+}
+
+///|
+/// A bar's group of keys' height (bar_pill_group_node's `height` round keys of bar_key_side, bar_group_pad in).
+pub fn bar_group_h() -> Double {
+  bar_key_side() + 2.0 * bar_group_pad
 }
 
 ///|
 /// How far under a bar's top its buttons stand (a bar 45 high, its line under it; a 32 button's 6).
 pub fn bar_keys_top() -> Double {
-  dmax(0.0, (wide_bar_h - hairline_h - bar_key_side) / 2.0)
+  dmax(0.0, (wide_bar_h() - hairline_h - bar_key_side()) / 2.0)
+}
+
+///|
+pub fn tape_line_now() -> Double {
+  if comma_look_set.untracked() { paint::capsule_in(comma_card_corner, 32.0) } else { tape_line }
 }
 
 ///|
 pub fn tape_bar_over() -> Double {
-  dmax(0.0, tape_line - (wide_bar_h - hairline_h - 32.0) / 2.0)
+  dmax(0.0, tape_line_now() - bar_keys_top())
 }
 
 ///|
@@ -2774,7 +2898,7 @@ pub fn composer_box_corner(own : Double) -> Double {
 /// as makes the last, and what stands at the foot's start (a 删除), concentric with its corners (dialog_r), the row
 /// reaching past its sides' room `pad` to there at both ends.
 pub fn dialog_corner_foot(pad : Double) -> ui::Style {
-  let at = paint::capsule_in(dialog_r, button_height())
+  let at = dialog_foot_inset()
   ui::style(pb=room(at), ml=room(at - pad), mr=room(at - pad))
 }
 
@@ -2783,7 +2907,7 @@ pub fn dialog_corner_foot(pad : Double) -> ui::Style {
 /// sides as makes the last, and what stands at the foot's start (the model panel's account), concentric with its corner
 /// (r_menu), the row reaching past or inset inside its padding (panel_pad) to there at both ends.
 pub fn panel_corner_foot() -> ui::Style {
-  let d = paint::capsule_in(r_menu, button_height()) - panel_pad
+  let d = panel_foot_inset() - panel_pad
   let at = room(d)
   if d >= 0.0 {
     ui::style(pl=at, pr=at, pb=at)
@@ -2802,9 +2926,9 @@ pub fn panel_corner_foot() -> ui::Style {
 /// rail's corner `corner` (the closed bar's, the tape's sidebar panel's): linked to it, concentric with it; where that
 /// is as round as the ground's half, a circle (a corner round enough for one: a pane's 34, 19 in; a bar's 21, 6 in).
 pub fn rail_ground_radius(corner : paint::CornerOf, ground_in : Double, alone? : Double, roots? : paint::CornerRoots) -> ui::Radius {
+  if comma_look_set.untracked() { return .Exact(comma_menu_row_corner) }
   let roots = match roots { Some(v) => v, None => ui::corner_roots() }
   let alone = match alone { Some(v) => v, None => small_corner }
-
   let link : paint::CornerOf = .Follow(corner, ground_in, alone)
   // (as round as its half or rounder there, a circle: a corner round enough for one)
   if link.radius(roots) >= rail_ground_side / 2.0 - 0.5 {
@@ -2840,6 +2964,7 @@ pub fn closed_bar_corner(ground_in : Double) -> ui::Radius {
 ///|
 /// The same as a link.
 pub fn closed_bar_of(ground_in : Double) -> paint::CornerOf {
+  if comma_look_set.untracked() { return .Own(comma_float_corner) }
   window_follow(ground_in + rail_ground_side / 2.0)
 }
 
@@ -3027,4 +3152,145 @@ pub fn Theme::find_active_bg(self : Theme) -> Int64 {
 /// Full-row jump flash band ground in `Theme` (`self.p.secondary_bg`).
 pub fn Theme::flash_bg(self : Theme) -> Int64 {
   self.p.secondary_bg
+}
+
+///|
+/// A page's card's corner (page_card_node's, the settings' whole cards): the theme's Xl3, Comma's settings card
+/// (rounded-2xl) in its look.
+pub fn page_card_corner() -> Double {
+  if comma_look_set.untracked() {
+    comma_card_corner
+  } else {
+    ui::tree_theme().corner(.Xl3)
+  }
+}
+
+///|
+/// icon_key_corner as a kept style's corner (made again as the look changes): a circle's, or radius-sm.
+pub fn icon_key_radius() -> ui::Radius {
+  if comma_look_set.untracked() { .Exact(comma_icon_key_corner) } else { .Full }
+}
+
+///|
+/// A key of words `height` high (a pill in still.fail's look): in Comma's look a button's corner (rounded-md:
+/// comma_control_corner). Its ground's corner and its press's alike.
+pub fn word_key_corner(height : Double) -> Double {
+  if comma_look_set.untracked() { comma_control_corner } else { height / 2.0 }
+}
+
+///|
+/// word_key_corner as a kept style's corner: a pill's, or rounded-md.
+pub fn word_key_radius() -> ui::Radius {
+  if comma_look_set.untracked() { .Exact(comma_control_corner) } else { .Full }
+}
+
+///|
+/// A control's corner where it is a capsule in still.fail's look (a button of words, a chip, a key to record a
+/// shortcut): in Comma's look its controls' (Button's rounded-md: comma_control_corner). Read as it is made.
+pub fn capsule_control_corner() -> Double {
+  control_corner_for(fn() { 1.0e6 })
+}
+
+///|
+/// The corner a card of a page's rows is drawn with (a group's card, a list card, a card cut into pieces: `own`, its
+/// corner in still.fail's look, list_card_in's): in Comma's look on a page (in no pane nor panel) Comma's settings
+/// card's (SettingsPanel's rounded-2xl: comma_card_corner) whatever its own, as round as page_card_corner's whole cards
+/// beside it, so every card of a settings page is one shell; in a pane or a panel, or in still.fail's own look, the
+/// look's step for its own (look_corner). Read once as the card is made, as look_corner.
+pub fn page_list_corner(v : view::View, own : Double) -> Double {
+  if comma_look_set.untracked() && !in_pane_node(v) && !(v.lent(panel_in_lent) is Some(_)) {
+    comma_card_corner
+  } else {
+    look_corner(own)
+  }
+}
+
+///|
+/// A settings card's shell on `v` (a card of rows a page holds whole: notify_node's kinds): round as a page's card,
+/// on the card's ground; in Comma's look on the raised ground with a surface's half-point line, as Comma's settings
+/// cards (rounded-2xl, border 0.5, no shadow).
+pub fn settings_card_shell_node(v : view::View) -> Unit {
+  let comma_made = comma_look_set.untracked()
+  v
+  .radius(.By(page_card_corner), loc="src/controls/tokens.pion@ui")
+  .ground(.By(fn() { if comma_made { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/tokens.pion@ui")
+  .edge(.By(fn() { if comma_made { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/tokens.pion@ui")
+  |> ignore
+}
+
+///|
+/// A standalone card's style `s` (a card of its own on a page, on the card's ground) in Comma's look as Comma's
+/// settings cards are: the raised ground, a surface's half-point line, rounded-2xl; in still.fail's own look `s` as it
+/// is. Read as it is built (the look is known by then, and a change of it builds the page again).
+pub fn comma_card_style(s : ui::Style) -> ui::Style {
+  if comma_look_set.untracked() {
+    s.then(ui::css("bg=Raised border=B0_5 border_color=Line")).then(ui::style(radius=.Exact(comma_card_corner)))
+  } else {
+    s
+  }
+}
+
+///|
+/// The lines between a settings card's rows (`card`, what holds them) in Comma's look, as Comma's settings rows have
+/// them (border-b 0.5, none under the last): one between each two its layout lays out next to each other, none over
+/// the first nor under the last, none for a row not shown (View::between: what a show hides is not laid out); rule_w
+/// thick, in rule_color, across the whole card to its sides (its rows `side` in from them), as the grouped list's
+/// lines are (card_piece_node's flush card). None in still.fail's own look.
+pub fn settings_rows_rule_node(card : view::View, side : Double) -> Unit {
+  if !comma_look_set.untracked() {
+    return
+  }
+  card.between(.By(fn() { if comma_look() { Some(view::between_line(rule_color(), width=rule_w, inset=(-side, -side))) } else { Option::None } }), loc="src/controls/tokens.pion@ui").lends(rows_ruled_lent, true) |> ignore
+}
+
+///|
+/// What a card that draws the lines between its rows itself (settings_rows_rule_node) lends what is made on it: a row
+/// rule a page puts in by hand there (card_rule_node) draws none, so no line is drawn twice.
+let rows_ruled_lent : view::Lent[Bool] = view::Lent::new()
+
+///|
+/// The style radius for a capsule control. Keep Full for the native style resolver.
+pub fn capsule_control_radius() -> ui::Radius {
+  if comma_look_set.untracked() { .Exact(comma_control_corner) } else { .Full }
+}
+
+///|
+pub fn surface_edge_w() -> Double {
+  if comma_look_set.untracked() { comma_surface_edge_w } else { 1.0 }
+}
+
+///|
+pub fn icon_key_corner(fallback : Double) -> Double {
+  if comma_look_set.untracked() { comma_icon_key_corner } else { fallback }
+}
+
+///|
+pub fn control_corner_for(fallback : () -> Double) -> Double {
+  if comma_look_set.untracked() { comma_control_corner } else { fallback() }
+}
+
+///|
+pub fn menu_corner_for(fallback : () -> Double) -> Double {
+  if comma_look_set.untracked() { comma_menu_row_corner } else { fallback() }
+}
+
+///|
+pub fn float_corner_for(fallback : () -> Double) -> Double {
+  if comma_look_set.untracked() { comma_float_corner } else { fallback() }
+}
+
+///|
+/// For mounted controls that follow changes to the active look.
+pub fn control_corner_live(fallback : () -> Double) -> Double {
+  if comma_look() { comma_control_corner } else { fallback() }
+}
+
+///|
+pub fn surface_outline(width~ : Double = comma_surface_edge_w) -> (Double, Int64) {
+  if comma_look() { (width, theme().p.line) } else { (0.0, 0L) }
+}
+
+///|
+pub fn control_shadow() -> (Double, Double, Int64) {
+  if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) }
 }

@@ -19,6 +19,9 @@ struct BrowserViewOpen {
 }
 
 fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String, read_only : Bool, peek : Bool) -> Result[BrowserViewOpen,(Int,String)] {
+  if account_screen_parts(id).is_some() {
+    return match self.account_view(w,id) { Some(view) => Ok(view); None => Err((404,"This screen is no longer on this station")) }
+  }
   if valid_chrome_target(id) {
     if let Some(process) = self.running() {
       if let Some(source) = self.login_tab_view(w,process,id) { return Ok(source) }
@@ -480,7 +483,7 @@ pub fn serve_browser_screen(w : World, stop : host_runtime::CancelToken, fd : In
 }
 
 fn browser_screen_link(w : World, link : SocketStream, data : String, assets : String, connects : ConnectsHandle, reader : ScreenReader, screen : String, options : String, read_only : Bool, workspace : String, session_visible : (String) -> Bool, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths]) -> Result[Unit,String] {
-  let key = match browser_screen_segment(screen) { Some(key) if valid_user_screen(key) || valid_chrome_target(key) || valid_farview_target(key) => key; _ => return screen_failure(link,w,404,"This screen is no longer on this station") }
+  let key = match browser_screen_segment(screen) { Some(key) if valid_user_screen(key) || valid_chrome_target(key) || valid_farview_target(key) || account_screen_parts(key).is_some() => key; _ => return screen_failure(link,w,404,"This screen is no longer on this station") }
   let doc = match base_codec::json_parse(options) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let video = desktop_video_options(doc)
   let peek = video.peek

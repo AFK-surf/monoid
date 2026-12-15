@@ -27,6 +27,10 @@ struct FrameRefresh {
   /// Only the subscriptions a hidden app left behind (`flush_unseen_runtime_topics`).
   deferred_only : Bool
   dirty_pages : Bool
+  /// What is left of a refresh that gave way between its subscriptions (`emit_topic_refresh_sliced`): only these of
+  /// its readers are made, and what `sess.core` says of the topic itself was said already.
+  only_sub_ids : Option[Map[Int64, Bool]]
+  skip_core_deltas : Bool
 }
 
 /// The topics the frames drained said again, in the order they were said, under the account they were said of: each
@@ -40,10 +44,13 @@ struct FrameRefreshes {
   /// While an app's message is taken: where what it said again begins in `waiting` (what waited before it is a wake's
   /// to make, never the message's, `pion_core_runtime_send`); -1 between messages.
   mut own_from : Int
+  /// While an app's message is taken: how many of what it said again it has made, across each drain of it, so a later
+  /// drain of the same message whose frame slice is spent makes none at once (`run_own_refreshes`).
+  mut own_ran : Int
 }
 
 fn FrameRefreshes::new() -> FrameRefreshes {
-  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L, own_from: -1 }
+  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L, own_from: -1, own_ran: 0 }
 }
 
 /// None waits (what a message said again, if one is taken, begins at the start).
@@ -53,6 +60,7 @@ fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
   if self.own_from > 0 {
     self.own_from = 0
   }
+  self.own_ran = 0
 }
 
 /// How many wait.
@@ -99,6 +107,8 @@ fn refresh_later(
     focus_targets,
     deferred_only,
     dirty_pages,
+    only_sub_ids: None,
+    skip_core_deltas: false,
   })
 }
 
@@ -110,10 +120,17 @@ fn refresh_later_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit 
   }
 }
 
+/// One topic said again: the readers it reaches made one at a time, and where `may_yield` says the turn is spent once
+/// one of them was made, the rest left as what this answers (its place in the queue kept: the caller puts it back).
 /// Only a completed refresh with no filter can stand in for the call's own refresh of that topic.
-fn run_frame_refresh(sess : RuntimeSession, r : FrameRefresh, whole : Option[Array[String]]) -> Unit {
+fn run_frame_refresh(
+  sess : RuntimeSession,
+  r : FrameRefresh,
+  whole : Option[Array[String]],
+  may_yield : Option[() -> Bool] = None,
+) -> Option[FrameRefresh] {
   let from = pion_core_mono_us()
-  emit_topic_refresh(
+  let left = emit_topic_refresh_sliced(
     sess,
     r.name,
     changed_keys=r.changed_keys,
@@ -124,13 +141,24 @@ fn run_frame_refresh(sess : RuntimeSession, r : FrameRefresh, whole : Option[Arr
     only=r.only.unwrap_or(fn(_topic) { true }),
     deferred_only=r.deferred_only,
     dirty_pages=r.dirty_pages,
+    only_sub_ids=r.only_sub_ids,
+    skip_core_deltas=r.skip_core_deltas,
+    should_yield=may_yield,
   )
   sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
-  if whole is Some(names) && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
+  let rest = match left {
+    RefreshLeft::Done => None
+    // (its pages' dirty marks not all cleared: the same refresh again, its readers after them)
+    RefreshLeft::DirtyPages => Some(r)
+    RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids) })
+  }
+  if whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
   r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
-  r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages {
+  r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages &&
+  r.only_sub_ids.is_none() && !r.skip_core_deltas {
     names.push(r.name)
   }
+  rest
 }
 
 /// The topics waiting made, the first at once, then each while the app sends nothing and any background wake slice
@@ -148,6 +176,11 @@ fn run_frame_refreshes(
   if q.own_from >= 0 {
     return run_own_refreshes(sess, whole)
   }
+  // (between a topic's readers too: the app's messages, or a wake's slice spent, once one of them is made; the one in
+  // hand counted among what waits)
+  let may_yield = fn() -> Bool {
+    q.left() < FRAME_REFRESHES_MOST && (app_waits() || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US))
+  }
   let mut first = true
   while q.head < q.waiting.length() {
     if !first && (app_waits() || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US)) && q.left() <= FRAME_REFRESHES_MOST {
@@ -156,11 +189,17 @@ fn run_frame_refreshes(
     first = false
     let r = q.waiting[q.head]
     q.head += 1
-    run_frame_refresh(sess, r, whole)
+    let rest = run_frame_refresh(sess, r, whole, may_yield=Some(may_yield))
     // (its account moved on while it was made: what waits is of the one before)
-    if q.epoch != sess.core.account_epoch {
+    if q.epoch != sess.core.account_epoch || sess.stopped {
       q.let_go()
       return false
+    }
+    if rest is Some(more) {
+      // (what it left goes first in a later turn, before what was said after it)
+      q.head -= 1
+      q.waiting[q.head] = more
+      break
     }
   }
   if q.head >= q.waiting.length() {
@@ -183,23 +222,44 @@ fn run_frame_refreshes(
   true
 }
 
-/// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing, as a
-/// wake makes them), what waited before it left in its place for the wake the host runs after the message; whether any
-/// is left.
+/// A message's own refreshes' slice (one 60 Hz frame, `core.fg`'s slow mark), counted from when the message was taken:
+/// what it said again past it is left to the wake the host runs after the message.
+let OWN_REFRESH_SLICE_US : Int64 = 16000L
+
+/// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing and the
+/// message is inside `OWN_REFRESH_SLICE_US`, or while more than `FRAME_REFRESHES_MOST` wait), what waited before it
+/// left in its place for the wake the host runs after the message; whether any is left. The first is made at once only
+/// if none of the message's was made yet: a second drain of it past its slice (`client.focus`'s unseen pages after its
+/// own drain) leaves all it adds to the wake.
 fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]]) -> Bool {
   let q = sess.refreshes
   let start = if q.own_from > q.head { q.own_from } else { q.head }
+  let taken_at = sess.telemetry.steps.taken_at
+  let slice_from = if taken_at > 0L { taken_at } else { pion_core_mono_us() }
   let mut at = start
   while at < q.waiting.length() {
-    if at > start && app_waits() {
+    let rem = start - q.head + (q.waiting.length() - at)
+    if (at > start || q.own_ran > 0) && (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US) &&
+    rem <= FRAME_REFRESHES_MOST {
       break
     }
     let r = q.waiting[at]
     at += 1
-    run_frame_refresh(sess, r, whole)
-    if q.epoch != sess.core.account_epoch {
+    let may_yield = fn() -> Bool {
+      start - q.head + (q.waiting.length() - at) < FRAME_REFRESHES_MOST &&
+      (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US)
+    }
+    let rest = run_frame_refresh(sess, r, whole, may_yield=Some(may_yield))
+    q.own_ran += 1
+    if q.epoch != sess.core.account_epoch || sess.stopped {
       q.let_go()
       return false
+    }
+    if rest is Some(more) {
+      // (what it left stays the message's, first of what is left of it, for the wake after it)
+      at -= 1
+      q.waiting[at] = more
+      break
     }
   }
   // (those made taken out: what waited before them, then what of the message's is left, from the start again)
@@ -276,7 +336,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   } else {
     wake_turn(dev, steps, wake_from, wake_yielded)
   }
-  let next_due = client_telemetry_turn(dev, shell_due)
+  let next_due = telemetry_turn_noted(dev, steps, shell_due, wake_spent(own, wake_from, wake_yielded))
   let mut drained = false
   let frame_from = pion_core_mono_us()
   for i in 0..<slots.length() {
@@ -302,7 +362,22 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   } else if !run_tasks_noted(dev, steps, wake_from) {
     return Some(dev.sh.rt.now())
   }
-  earlier_due(next_due, client_telemetry_turn(dev, dev.sh.rt.next_timer()))
+  earlier_due(next_due, telemetry_turn_noted(dev, steps, dev.sh.rt.next_timer(), wake_spent(own, wake_from, wake_yielded)))
+}
+
+/// Whether this turn has no room left for background work: an app's message being taken (`own`), or a wake that gave
+/// way or spent its slice (`WAKE_SLICE_US`).
+fn wake_spent(own : Int64, wake_from : Int64, wake_yielded : Array[Bool]) -> Bool {
+  own >= 0L || wake_yielded[0] || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US)
+}
+
+/// The client's traces' turn (`client_telemetry_turn`), a step of its own (`telemetry:export`): a batch due is made
+/// only by a wake with its slice left and no message of the app's waiting, never inside one being taken (`spent`).
+fn telemetry_turn_noted(dev : RuntimeSession, steps : CoreSteps, next : Option[Int64], spent : Bool) -> Option[Int64] {
+  let from = pion_core_mono_us()
+  let due = client_telemetry_turn(dev, next, later=spent || app_waits())
+  steps.note_part("telemetry", "export", from, pion_core_mono_us())
+  due
 }
 
 /// A wake's turn of the shell: its answers and `secure.*`'s (src/secure.pion), one a step, then the tasks and timers
@@ -344,7 +419,7 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yi
 fn tick_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Bool {
   let rt = dev.sh.rt
   let from : Array[Int64] = [pion_core_mono_us()]
-  if rt.tick_while(fn() -> Bool {
+  let ticked = rt.tick_while(fn() -> Bool {
     let now = pion_core_mono_us()
     // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
     // is kept, so a task under a millisecond costs a clock read and a field's look alone)
@@ -361,7 +436,16 @@ fn tick_noted(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64) -> Boo
     }
     from[0] = now
     !app_waits() && now - wake_from < WAKE_SLICE_US
-  }) {
+  })
+  // (what ran after the last task's look: the timers of an instant that readied no task, `fire_timer_tid`'s callbacks,
+  // never followed by one; noted as the timers' step, not left to the turn's `rest`)
+  let tail_end = pion_core_mono_us()
+  if tail_end - from[0] >= 1000L {
+    steps.note_part("timer", "", from[0], tail_end)
+  } else {
+    steps.turn_note("timer", "<1ms", from[0], tail_end)
+  }
+  if ticked {
     return true
   }
   if !rt.idle() {

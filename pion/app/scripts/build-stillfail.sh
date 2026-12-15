@@ -234,16 +234,68 @@ case "$PLATFORM" in
         exit 1
       fi
     fi
-    "$PIONC_BIN" build $BUILD_MODE \
+    # The page's wasm32 modules (the app, its core, the PDF worker) are independent builds, each its own workspace and
+    # wasm-opt, over pionc's one CAS (safe to share between processes, as worktrees share it): they run side by side,
+    # each into a log of its own shown whole as it ends, and the first to fail fails the build once all have ended.
+    # STILLFAIL_WEB_SERIAL=1 builds them one after another.
+    # A step failing before they are waited for (a missing file, a copy) still waits for them as the script exits, so
+    # none goes on writing into $OUT once it has.
+    WASM_LOGS="$(mktemp -d "${TMPDIR:-/tmp}/build-stillfail-web.XXXXXX")"
+    WASM_JOBS=""
+    PDF_BUILT=0
+    wasm_exit() {
+      wasm_rc=$?
+      trap - EXIT
+      for wasm_job_entry in $WASM_JOBS; do
+        wait "${wasm_job_entry##*:}" 2>/dev/null || true
+      done
+      rm -rf "$WASM_LOGS"
+      exit "$wasm_rc"
+    }
+    trap wasm_exit EXIT
+    wasm_job() {
+      wasm_name="$1"
+      shift
+      if [ "${STILLFAIL_WEB_SERIAL:-0}" = "1" ]; then
+        wasm_t0="$(date +%s)"
+        "$@"
+        echo "build-stillfail.sh: $wasm_name built in $(($(date +%s) - wasm_t0))s"
+        return 0
+      fi
+      (
+        wasm_t0="$(date +%s)"
+        "$@"
+        echo "build-stillfail.sh: $wasm_name built in $(($(date +%s) - wasm_t0))s"
+      ) > "$WASM_LOGS/$wasm_name.log" 2>&1 &
+      WASM_JOBS="$WASM_JOBS $wasm_name:$!"
+    }
+    wasm_jobs_wait() {
+      wasm_failed=""
+      for wasm_job_entry in $WASM_JOBS; do
+        wasm_name="${wasm_job_entry%%:*}"
+        if wait "${wasm_job_entry##*:}"; then
+          cat "$WASM_LOGS/$wasm_name.log"
+        else
+          wasm_failed="$wasm_failed $wasm_name"
+          echo "build-stillfail.sh: $wasm_name failed:" >&2
+          cat "$WASM_LOGS/$wasm_name.log" >&2
+        fi
+      done
+      WASM_JOBS=""
+      if [ -n "$wasm_failed" ]; then
+        echo "build-stillfail.sh: wasm32 builds failed:$wasm_failed" >&2
+        exit 1
+      fi
+    }
+    wasm_job stillfail_web.wasm "$PIONC_BIN" build $BUILD_MODE \
       --target wasm32 \
       "$APP_DIR/packages/stillfail_web" \
       -o "$OUT/stillfail_web.wasm"
     if [ "${STILLFAIL_NO_CORE_WASM:-0}" != "1" ]; then
-      "$PIONC_BIN" build $BUILD_MODE \
+      wasm_job core.wasm "$PIONC_BIN" build $BUILD_MODE \
         --target wasm32 \
         "$REPO_ROOT/pion/client-core/packages/core_runtime" \
         -o "$OUT/core.wasm"
-      chmod u+w "$OUT/core.wasm"
     fi
     if [ -z "${INVAR_WEB_DIR:-}" ]; then
       INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
@@ -328,13 +380,17 @@ case "$PLATFORM" in
           PDF_WASM_OPT="$HOME/.moon/bin/moon-wasm-opt"
         fi
       fi
+      PDF_BUILT=1
       if [ "${PION_NO_WASM_OPT:-0}" = "1" ] || [ -z "$PDF_WASM_OPT" ]; then
-        PION_NO_WASM_OPT=1 "$PIONC_BIN" build --release --target wasm32 --wasm-plugin -o "$OUT/pdf-worker.wasm" "$FOLIO_WORKER_DIR"
+        wasm_job pdf-worker.wasm env PION_NO_WASM_OPT=1 "$PIONC_BIN" build --release --target wasm32 --wasm-plugin \
+          -o "$OUT/pdf-worker.wasm" "$FOLIO_WORKER_DIR"
       else
-        PIONC="$PIONC_BIN" PION_WASM_OPT="$PDF_WASM_OPT" sh "$FOLIO_WORKER_DIR/build.sh" "$OUT"
+        wasm_job pdf-worker.wasm env PIONC="$PIONC_BIN" PION_WASM_OPT="$PDF_WASM_OPT" sh "$FOLIO_WORKER_DIR/build.sh" "$OUT"
       fi
-      chmod u+w "$OUT/pdf-worker.wasm"
     fi
+    wasm_jobs_wait
+    [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || chmod u+w "$OUT/core.wasm"
+    [ "$PDF_BUILT" = 0 ] || chmod u+w "$OUT/pdf-worker.wasm"
     # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
     # without it opens one that closes at once (scripts/native.ts's ghostty-vt wasm32; GHOSTTY_VT_WASM another one).
     GVT_WASM="${GHOSTTY_VT_WASM:-}"

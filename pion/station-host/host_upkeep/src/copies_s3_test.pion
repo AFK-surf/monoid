@@ -33,7 +33,7 @@ fn test_s3_open(key : Bytes, logical : String, sealed : Bytes) -> Bytes {
 test "S3 uploads authenticated ciphertext and resumes missing objects after paginated listing" {
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
-  let root = "/tmp/host-upkeep-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+  let root = station_sys::tmpdir() + "/host-upkeep-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
   let batch_dir = root + "/replica/own/w1/" + GEN + "/log"
   debug_assert(station_sys::mkdir_p(batch_dir), "create backup fixture")
   let batch = "zstd batch fixture".to_bytes()
@@ -144,7 +144,7 @@ test "S3 uploads authenticated ciphertext and resumes missing objects after pagi
 test "S3 publishes a head with unavailable attachments but requires transcript chunks" {
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
-  let root = "/tmp/host-upkeep-s3-missing-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+  let root = station_sys::tmpdir() + "/host-upkeep-s3-missing-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
   let batch_dir = root + "/replica/own/w1/" + GEN + "/log"
   let batch_path = batch_dir + "/" + S3_BATCH
   debug_assert(station_sys::mkdir_p(batch_dir), "create backup fixture")

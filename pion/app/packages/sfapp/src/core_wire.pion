@@ -36,6 +36,11 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
   client.show_kept_params(sfbase::topic_shown_kept_params)
   // (a chat list's first window told the core before the list is asked, each time it is; a chat's before the chat)
   client.tells_before(sfbase::chats_told_before)
+  // (a chats list's rows handed typed, found by the value they came with: core::typed_views)
+  sfbase::chats_typed_lookup.v = core::typed_of
+  // (a chat's messages handed typed beside its keyed list, each read into JSON only as it shows: core::typed_views)
+  sfbase::chat_typed_beside.v = core::typed_messages_beside
+  sfbase::chat_typed_decode.v = core::bus_json_to_codec
   unsub
 }
 

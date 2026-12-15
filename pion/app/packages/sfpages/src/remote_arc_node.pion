@@ -1,0 +1,629 @@
+import "collections"
+import "motion"
+import "paint"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// 远程 on a desktop's wide frame as a browser's workspace is (Arc's): its sidebar of tabs (remote_arc_list_node:
+// 新建 (⌘T: the machines' panel over what is shown, remote_launcher_node's), the folders, 今日打开 and its 清理, the
+// windows of their own, 所有机器 at its foot) beside its canvas
+// (remote_arc_canvas_node): the launchpad (remote_hub_node's page, never a screen joined by itself) while no tab is
+// shown, else the tab shown, drawn as its page is in a pane of its own with its own bar. What a tab shows is kept going as another is shown (sfbase's remote_space), let go of as it is closed.
+
+///|
+/// A line of the sidebar of tabs: its top's room, 新建, a heading, the rule between the folders and 今日打开, a tab,
+/// a window of its own, what it says with none, its foot's room; a heading of the folders, a folder, a bookmark, what an
+/// empty folder says; 一键整理's bar, where it puts tabs and a tab it puts there.
+#derive(Eq)
+enum ArcLine {
+  Top
+  Find
+  Head(String)
+  Rule
+  Tab(String)
+  Win(Int)
+  Empty
+  Foot
+  FHead(String)
+  Folder(String, String)
+  Item(String, String)
+  FEmpty(String, String)
+  PlanBar
+  PlanDest(String)
+  PlanItem(String)
+}
+
+///|
+fn arc_line_key(l : ArcLine) -> String {
+  match l {
+    ArcLine::Top => "top"
+    ArcLine::Find => "find"
+    ArcLine::Head(h) => "h/" + h
+    ArcLine::Rule => "rule"
+    ArcLine::Tab(id) => "t/" + id
+    ArcLine::Win(wid) => "w/" + wid.to_string()
+    ArcLine::Empty => "empty"
+    ArcLine::Foot => "foot"
+    ArcLine::FHead(r) => "fh/" + r
+    ArcLine::Folder(r, id) => "f/" + r + "/" + id
+    ArcLine::Item(r, id) => "i/" + r + "/" + id
+    ArcLine::FEmpty(r, id) => "fe/" + r + "/" + id
+    ArcLine::PlanBar => "plan"
+    ArcLine::PlanDest(d) => "pd/" + d
+    ArcLine::PlanItem(k) => "pi/" + k
+  }
+}
+
+///|
+/// What workspace `ws`'s sidebar of tabs lists now, in its order: 一键整理's plan where one is shown (where it puts
+/// tabs, each with the tabs it puts there), the team's folders and the person's own (each folder's bookmarks under it
+/// while it is open), 今日打开's tabs (those of no folder's bookmark, nor moved by the plan), the windows of their own.
+fn arc_lines(src : sfbase::Source, ws : String) -> Array[ArcLine] {
+  let tabs = sfbase::remote_space_tabs(ws)
+  let (folders, items) = sfbase::remote_records(src, ws)
+  let plan = match sfbase::remote_plan() {
+    Some(p) if p.ws == ws => Some(p)
+    _ => Option::None
+  }
+  let planned = fn(id : String) {
+    match plan {
+      Some(p) => collections::arr_any(p.moves, fn(m) { m.key == id })
+      Option::None => false
+    }
+  }
+  let today = collections::arr_filter(tabs, fn(t) { !collections::arr_any(items, fn(i) { sfbase::remote_item_holds(ws, i, t.page) }) && !planned(t.id) })
+  let wins = arc_windows()
+  let out : Array[ArcLine] = [ArcLine::Top, ArcLine::Find]
+  match plan {
+    Some(p) => {
+      out.push(ArcLine::PlanBar)
+      for d in rplan_dests(src, p) {
+        out.push(ArcLine::PlanDest(d))
+        for m in p.moves {
+          if rplan_dest(src, ws, m) == d {
+            out.push(ArcLine::PlanItem(m.key))
+          }
+        }
+      }
+    }
+    Option::None => ()
+  }
+  for realm in ["team", "personal"] {
+    let these = collections::arr_filter(folders, fn(f) { f.realm == realm })
+    if these.is_empty() {
+      continue
+    }
+    out.push(ArcLine::FHead(realm))
+    for f in these {
+      out.push(ArcLine::Folder(realm, f.id))
+      if sfbase::remote_folder_folded(realm, f.id) {
+        continue
+      }
+      let mine = collections::arr_filter(items, fn(i) { i.realm == realm && i.folder == f.id })
+      if mine.is_empty() {
+        out.push(ArcLine::FEmpty(realm, f.id))
+      }
+      for i in mine {
+        out.push(ArcLine::Item(realm, i.id))
+      }
+    }
+  }
+  if !folders.is_empty() || !today.is_empty() {
+    if !folders.is_empty() || plan is Some(_) {
+      out.push(ArcLine::Rule)
+    }
+    out.push(ArcLine::Head("today"))
+    for t in today {
+      out.push(ArcLine::Tab(t.id))
+    }
+  }
+  if !wins.is_empty() {
+    out.push(ArcLine::Head("windows"))
+    for w in wins {
+      out.push(ArcLine::Win(w.0))
+    }
+  }
+  if tabs.is_empty() && wins.is_empty() && folders.is_empty() {
+    out.push(ArcLine::Empty)
+  }
+  out.push(ArcLine::Foot)
+  out
+}
+
+///|
+/// The windows of their own of this run a tab could hold (a screen's, a terminal's), the account in view's.
+fn arc_windows() -> Array[(Int, sfbase::Page)] {
+  sfbase::open_remote_windows()
+}
+
+///|
+/// What a tab of 远程's says under its name: its station's (or its site's), else nothing.
+fn arc_tab_under(src : sfbase::Source, p : sfbase::Page) -> String {
+  match p {
+    sfbase::Page::Screen(at) => remote_station_name(src, at.station)
+    sfbase::Page::Terminal(at) => remote_station_name(src, at.station)
+    _ => ""
+  }
+}
+
+///|
+/// The sidebar of 远程's tabs in node `v` (sfdesk's remote_side_node's), standing `at`, of the workspace `ws` says: the
+/// room `top` keeps over it, `foot` under it; a row pressed, its tab shown, then `on_pick` (the pane brought in).
+pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, top~ : () -> Double, foot~ : () -> Double, on_pick? : () -> Unit) -> Unit {
+  let on_pick = match on_pick { Some(x) => x, None => fn() { } }
+  let lines = signals::computed(fn(_) { arc_lines(src, ws()) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  v.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+  arc_keys_on(v, src, ws)
+  remote_folders_seen_by(v, src, ws)
+  v.box(fn(list) {
+    list.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    // (gone on by itself while a row carried is held at its top or its foot: remote_folders_node's)
+    let sc = view::Scroll::list()
+    remote_drag_scrolls(list, sc)
+    list.scrolls(sc, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), 0.0) }, fn(col) {
+      // (rows come and go in their places at once: a row moved by 一键整理 glides itself, remote_folders_node's rflip)
+      col.each(fn() { lines.get() }, arc_line_key, at_once=true, fn(line, now) {
+        sf::style_node(line, fn() { sf::list_line(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+        match now.untracked() {
+          ArcLine::Top => line.height(.By(fn() { Some(top()) }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+          ArcLine::Foot => line.height(.By(fn() { Some(sf::list_foot_in(at)) }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+          ArcLine::Find => arc_find_node(line, src, ws)
+          ArcLine::Head("today") => rtoday_head_node(line, src, ws, at, tips, fn() { !rloose_tabs(src, ws()).is_empty() && sfbase::remote_plan() is Option::None })
+          ArcLine::Head(_) => sf::list_heading_node(line, fn() { sf::t("web-pages.remote.arc.windows") }, at, loc="src/sfpages/remote_arc_node.pion@stillfail")
+          ArcLine::FHead(realm) => rfolders_head_node(line, at, realm)
+          ArcLine::Folder(realm, id) => {
+            let find = fn() { collections::arr_find_first(sfbase::remote_records(src, ws()).0, fn(f) { f.realm == realm && f.id == id }) }
+            guard signals::untracked(find) is Some(first) else { return }
+            rfolder_row_node(line, src, ws, at, tips, fn() { find().unwrap_or(first) })
+          }
+          ArcLine::Item(realm, id) => {
+            let find = fn() { collections::arr_find_first(sfbase::remote_records(src, ws()).1, fn(i) { i.realm == realm && i.id == id }) }
+            guard signals::untracked(find) is Some(first) else { return }
+            ritem_row_node(line, src, ws, at, tips, fn() { find().unwrap_or(first) }, on_pick)
+          }
+          ArcLine::FEmpty(_, _) => rfolder_empty_node(line)
+          ArcLine::PlanBar => rplan_bar_node(line, src)
+          ArcLine::PlanDest(d) => rplan_dest_node(line, src, ws, at, d)
+          ArcLine::PlanItem(k) => rplan_item_node(line, src, ws, at, tips, k)
+          ArcLine::Rule =>
+          line.box(fn(r) {
+            r.height(.Is(Some(1.0)), loc="src/sfpages/remote_arc_node.pion@stillfail").margin(.Is((arc_rule_in, arc_rule_room, arc_rule_in, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail").ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+          |> ignore
+          ArcLine::Empty =>
+          line.box(fn(b) {
+            sf::style_node(b, fn() { said_box() }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+            sf::words_node(b, fn() { sf::t("web-pages.remote.arc.empty") }, fn() { said_words }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+          |> ignore
+          ArcLine::Tab(id) => {
+            let first = signals::untracked(fn() { sfbase::remote_space_tab(ws(), id) })
+            guard first is Some(first) else { return }
+            let item = fn() { sfbase::remote_space_tab(ws(), id).unwrap_or(first) }
+            arc_tab_row_node(line, src, ws, at, tips, item, on_pick)
+          }
+          ArcLine::Win(wid) => arc_window_row_node(line, src, ws, at, tips, wid)
+        }
+      }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    })
+    |> ignore
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  |> ignore
+  // (所有机器 at its foot, whatever is above it: the launchpad shown, chosen while it is)
+  v.box(fn(f) {
+    f.padding(.By(fn() { (0.0, arc_foot_over, 0.0, foot()) }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    f.box(fn(line) {
+      sf::style_node(line, fn() { sf::list_line(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+      line.box(fn(slot) {
+        sf::style_node(slot, fn() { sf::list_row_slot(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+        let on = fn() { sfbase::remote_space_active(ws()) == "" }
+        arc_line_row_node(slot, at, "boxes", fn() { sf::t("web-pages.remote.arc.all") }, fn() { "" }, on, fn() { false }, fn() {
+          sfbase::remote_space_select(signals::untracked(ws), "")
+          on_pick()
+        })
+        |> ignore
+      }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  |> ignore
+  // (what a mouse carries, over all of it)
+  remote_drag_ghost_node(v)
+}
+
+///|
+/// 新建 in `line` (its ⌘T beside it, weaker): pressed, the machines' panel beside it (remote_launcher_toggle), the
+/// tab shown under it as it was; pressed again, closed.
+fn arc_find_node(line : view::View, src : sfbase::Source, ws : () -> String) -> Unit {
+  let t = fn() { sf::theme() }
+  line.box(fn(o) {
+    o.padding(.Is((arc_find_in, 0.0, arc_find_in, arc_find_under)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    let key = sf::action_box_node(o, fn() { sf::t("web-pages.remote.newSession") }, fn(k) { remote_launcher_toggle(src, signals::untracked(ws), .Node(k)) }, expanded=remote_launcher_open, fn(k) {
+      k
+      .row(.Is(true), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .height(.By(fn() { Some(sf::band_row_h()) }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      // (Comma's: a control's corner, as the filter's beside the chats' 新建对话 has it; else round)
+      .radius(.By(fn() { if sf::comma_look() { sf::comma_control_corner } else { 1.0e6 } }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .padding(.Is((arc_find_pad, 0.0, arc_find_pad, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .gap(.Is(arc_find_gap), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      // (Comma's: a control of its own, a raised ground and a surface's line, the hover's under the hand; else a faint
+      // ground of the ink)
+      .ground(.By(fn() { if sf::lit_node(k) || remote_launcher_open() { t().p.hover } else if sf::comma_look() { t().p.raised } else { sf::alpha(t().p.text, arc_find_tint) } }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .edge(.By(fn() { if sf::comma_look() { (sf::surface_edge_w(), t().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      |> ignore
+      sf::icon_node(k, "plus", arc_find_icon, .By(fn() { t().p.muted }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      k.box(fn(n) {
+        n.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+        sf::words_node(n, fn() { sf::t("web-pages.remote.newSession") }, fn() { ui::text_style(size=.Ui, color=.Muted, w=.Cut, wrap=false) }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+      |> ignore
+      sf::words_node(k, fn() { "⌘T" }, fn() { ui::text_style(size=.Caption, color=.Muted, wrap=false) }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    remote_launcher_key_is(key)
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A one-line row of the sidebar in `slot` (a chat's row's makings: sf's list_row_node): its mark `icon` (in the accent
+/// while `lit`, or `lit_ink`'s), its words, what it says beside them (`note`; `shares`: both cut in proportion where
+/// they do not fit, a long note never squeezing out the words), its ground the selected one's while `on`; pressed,
+/// `press`. Not `goes`: it holds what is laid over it alone (its keys), pressed nowhere, said no link, no ground under
+/// the hand. Its row, for what is laid over it.
+fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : () -> String, note : () -> String, on : () -> Bool, lit : () -> Bool, press : () -> Unit, icon_now? : () -> String, end_room? : () -> Double, lit_ink? : () -> Int64, shares? : Bool, goes? : Bool, mark_made? : (view::View, () -> Int64) -> Unit) -> view::View {
+  let shares = shares.unwrap_or(false)
+  let goes = goes.unwrap_or(true)
+  let t = fn() { sf::theme() }
+  let lit_ink = match lit_ink { Some(f) => f, None => fn() { t().p.primary } }
+  let finger = !signals::untracked(sf::pointer_rests)
+  let end_room = match end_room { Some(f) => f, None => fn() { 0.0 } }
+  let row = slot.box(fn(_) { }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  let hand = if !finger && goes {
+    motion::hover_fade(row, fn() { sf::lit_in_node(slot) }, duration_ms=sf::dur_ms, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  } else {
+    fn() { 0.0 }
+  }
+  let chosen = motion::hover_fade(row, on, duration_ms=sf::dur_ms, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  let ground = fn() {
+    let p = t().p
+    let h = hand()
+    let o = chosen()
+    let base = if h <= 0.0 && o <= 0.0 { 0L } else { sf::over(sf::alpha(p.hover, h * (1.0 - o)), sf::alpha(p.selected, o)) }
+    if finger && row.press_shown() { sf::over(base, sf::alpha(p.text, 0.05)) } else { base }
+  }
+  sf::list_row_node(row, at, ground=ground, high=false, end_room=end_room, slotted=true, mark=fn(k) {
+    // (`mark_made`: a mark of its own in the mark's place (a station's), given the ink the icon's would be in)
+    if mark_made is Some(made) {
+      made(k, fn() { if lit() { lit_ink() } else { t().p.text } })
+      return
+    }
+    match icon_now {
+      Some(f) => sf::icon_node(k, icon, remote_row_mark, .By(fn() { if lit() { lit_ink() } else { t().p.muted } }), name_now=f, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      Option::None => sf::icon_node(k, icon, remote_row_mark, .By(fn() { if lit() { lit_ink() } else { t().p.muted } }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    }
+  }, fn(h) {
+    h.box(fn(n) {
+      n.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(if shares { Option::None } else { Some(0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      sf::words_node(n, title, fn() { if on() { t().chat_list.title_unread } else { t().chat_list.title } }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    |> ignore
+    h.show(fn() { note() != "" }, fn(s) {
+      // (`shares`: a long note gives way as its words do, each cut in proportion, neither squeezed out nor past the end)
+      s.shrink(.Is(if shares { 1.0 } else { 0.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(if shares { Some(0.0) } else { Option::None }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      sf::words_node(s, note, fn() { t().chat_list.last }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  }, fn(_) { }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  if goes {
+    row.says(.By(fn() { Some(view::said(view::Role::Link, label=title())) }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    sf::presses_held_node(row, press, ui::long_press_ms, fn(_) { })
+  }
+  row
+}
+
+///|
+/// What can be done to tab `id` of workspace `ws` (its row's menu): 移至文件夹, a window of its own, closed.
+fn arc_tab_menu(src : sfbase::Source, ws : String, tab : sfbase::RemoteTabItem) -> Array[Option[sf::MenuItem]] {
+  let out : Array[Option[sf::MenuItem]] = []
+  let id = tab.id
+  match remote_tab_move_item(src, ws, tab) {
+    Some(m) => out.push(Some(m))
+    Option::None => ()
+  }
+  if sfbase::window_opens_for(tab.page) {
+    out.push(Some(sf::menu_item_of(sf::t("web-pages.remote.arc.toWindow"), icon="external", fn() { arc_to_window(ws, id) })))
+  }
+  out.push(Option::None)
+  out.push(Some(sf::menu_item_of(sf::t("web-pages.remote.arc.close"), icon="close", danger=true, fn() { sfbase::remote_space_close(ws, id) })))
+  out
+}
+
+///|
+/// Tab `id` of workspace `ws` handed to a window of its own (在新窗口打开): what it shows goes on there as it was, the
+/// tab gone without letting go of it.
+fn arc_to_window(ws : String, id : String) -> Unit {
+  guard signals::untracked(fn() { sfbase::remote_space_tab(ws, id) }) is Some(tab) else { return }
+  if sfbase::open_window(tab.page) {
+    sfbase::remote_space_detach(ws, id)
+  }
+}
+
+///|
+/// A tab's row in `line`, as `item` says it now: its mark, its name and its station's; the one shown its selected
+/// ground; under a mouse × at its end, a finger's always; right clicked or held, its menu (arc_tab_menu).
+fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, item : () -> sfbase::RemoteTabItem, on_pick : () -> Unit) -> Unit {
+  let t = fn() { sf::theme() }
+  let finger = !signals::untracked(sf::pointer_rests)
+  let first = signals::untracked(item)
+  line.box(fn(slot) {
+    sf::style_node(slot, fn() { sf::list_row_slot(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    let over_today = rtab_drop(slot, src, ws, first.id)
+    let on = fn() {
+      sfbase::remote_space_active(ws()) == item().id || over_today()
+    }
+    let keys_show = fn() { finger || sf::lit_in_node(slot) || slot.focus_within() }
+    let open_menu = fn(x : Double, y : Double) {
+      let menu = arc_tab_menu(src, signals::untracked(ws), signals::untracked(item))
+      sf::menu(menu, from=sf::at_point(x, y))
+    }
+    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(item().page) }, fn() { arc_tab_under(src, item().page) }, on, fn() {
+      item().page is sfbase::Page::Screen(a) && a.until_gone
+    }, fn() {
+      sfbase::remote_space_select(signals::untracked(ws), signals::untracked(item).id)
+      on_pick()
+    }, icon_now=fn() { sfbase::remote_page_icon(item().page) }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } })
+    row.on_menu(fn(m) { open_menu(m.wx, m.wy) }) |> ignore
+    rtab_carried(row, ws, first.id)
+    slot.show(keys_show, fn(o) {
+      o
+      .over(.Is(true), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .lies_along(.Is(.End), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .padding(.By(fn() { (0.0, 0.0, rkeys_end(), 0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      |> ignore
+      sf::icon_button_node(o, "close", fn() { sf::t("web-pages.remote.arc.close") + " " + sfbase::remote_page_title(item().page) }, fn() {
+        sfbase::remote_space_close(signals::untracked(ws), signals::untracked(item).id)
+      }, tips=tips, size=row_key_side, icon_size=row_icon, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    ignore(t)
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A window of its own's row in `line` (window `wid`'s page): its mark, its name, ↗ beside it; pressed, its window to
+/// the front; right clicked or held, 收入远程标签栏 or 关闭窗口.
+fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, wid : Int) -> Unit {
+  ignore(src)
+  let page = fn() { sfbase::window_here_page(wid) }
+  guard signals::untracked(page) is Some(first) else { return }
+  let finger = !signals::untracked(sf::pointer_rests)
+  let now = fn() { page().unwrap_or(first) }
+  let signing = fn() { now() is sfbase::Page::Screen(a) && a.until_gone }
+  line.box(fn(slot) {
+    sf::style_node(slot, fn() { sf::list_row_slot(at) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    let keys_show = fn() { finger || sf::lit_in_node(slot) || slot.focus_within() }
+    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first), fn() { sfbase::remote_page_title(now()) }, fn() {
+      if signing() { sf::t("web-pages.remote.live.signIn") } else { "↗" }
+    }, fn() { false }, signing, fn() { sfbase::focus_standalone_window(wid) |> ignore }, end_room=fn() { if keys_show() { sf::row_keys_room(1) } else { 0.0 } })
+    row.on_menu(fn(m) {
+      let p = signals::untracked(now)
+      sf::menu([
+        Some(sf::menu_item_of(sf::t("web-pages.remote.arc.toTab"), icon="window-dock", fn() {
+          if sfbase::window_take_back(p) {
+            sfbase::remote_space_open(signals::untracked(ws), p) |> ignore
+          }
+        })),
+        Option::None,
+        Some(sf::menu_item_of(sf::t("web-pages.remote.live.closeWindow"), icon="close", danger=true, fn() { sfbase::close_standalone_window(wid) })),
+      ], from=sf::at_point(m.wx, m.wy))
+    })
+    |> ignore
+    slot.show(keys_show, fn(o) {
+      o
+      .over(.Is(true), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .lies_along(.Is(.End), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .padding(.By(fn() { (0.0, 0.0, rkeys_end(), 0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      |> ignore
+      sf::icon_button_node(o, "close", fn() { sf::t("web-pages.remote.live.closeWindow") + " " + sfbase::remote_page_title(now()) }, fn() { sfbase::close_standalone_window(wid) }, tips=tips, size=row_key_side, icon_size=row_icon, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// 远程's canvas in `v` beside its sidebar of tabs, of the workspace `ws` says: the launchpad (`launch` makes it) while
+/// no tab is shown, else the tab shown made as its page is in a pane of its own (its bar's ends `bar_ends`, its foot's
+/// room `foot_pad`, its width `width`). `shown`:
+/// whether the pane is in view (a screen's pictures paused while it is not); `keep_screen`: whether another holds a
+/// screen still as its tab's node goes. Its keys: ⌘T the machines' panel (remote_launcher_by_key), ⌘W the tab shown closed, ⌘⇧] and ⌘⇧[ the next and
+/// the one before.
+pub fn remote_arc_canvas_node(v : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, launch : (view::View) -> Unit, bar_ends? : sf::BarEnds, foot_pad? : () -> Double, width? : () -> Double, shown? : () -> Bool) -> Unit {
+  let bar_ends = match bar_ends { Some(x) => x, None => sf::BarEnds::{ start: fn() { 12.0 }, end: fn() { 12.0 }, over: sf::window_keys_bar_over_now } }
+  let foot_pad = match foot_pad { Some(x) => x, None => fn() { 0.0 } }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
+  v
+  .grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail")
+  // (its own ground beside the sidebar of tabs; bare, nothing open, the pane's whole and on the pane's own ground, as
+  // another place's page is: remote_sidebar_shown)
+  .ground(.By(fn() { if remote_sidebar_shown() { sf::theme().p.bg } else { 0L } }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+  |> ignore
+  arc_keys_on(v, src, ws)
+  remote_folders_seen_by(v, src, ws)
+  // (the launchpad while no tab is shown, else the tab shown)
+  v.pick(at_once=true, fn() { sfbase::remote_space_active(ws()) != "" }, fn(body, tab_shown) {
+    body.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    if tab_shown {
+      arc_side_node(body, src, ws, tips, fn() { sfbase::remote_space_active(ws()) }, bar_ends, foot_pad, width, shown)
+    } else {
+      // (the launchpad's previews asked only while it shows: none while the pane is out of sight)
+      body.lends(sfbase::page_shows_lent, fn() { shown() && sfbase::remote_space_active(ws()) == "" }) |> ignore
+      launch(body)
+    }
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+}
+
+///|
+/// The tab `which` says (the one shown) in `v`: made again as it is another, its keys over its bar's end
+/// (arc_keys_node: 在新窗口打开, 关闭标签), its page in its own pane under them.
+fn arc_side_node(v : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, which : () -> String, bar_ends : sf::BarEnds, foot_pad : () -> Double, width : Option[() -> Double], shown : () -> Bool) -> Unit {
+  v.pick(at_once=true, which, fn(b, id) {
+    b.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+    guard signals::untracked(fn() { sfbase::remote_space_tab(ws(), id) }) is Some(tab) else { return }
+    // (its keys' room kept at its bar's end, before the window's buttons, for arc_keys_node over it)
+    let ends = sf::BarEnds::{ ..bar_ends, end: fn() { (bar_ends.end)() + arc_keys_w(tab.page) } }
+    arc_tab_node(b, src, ws, tips, tab, ends, foot_pad, width, shown)
+    b.box(fn(o) {
+      o
+      .over(.Is(true), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .lies_along(.Is(.End), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h() + (bar_ends.over)()) }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .padding(.By(fn() { (0.0, (bar_ends.over)(), (bar_ends.end)(), 1.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_arc_node.pion@stillfail")
+      .takes_unseen(.Is(true))
+      |> ignore
+      arc_keys_node(o, ws, tips, id)
+    }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+}
+
+///|
+/// The room a tab's keys take at its bar's end (arc_keys_node's): 在新窗口打开 where a window of its own can open for
+/// `page`, and 关闭标签. Followed.
+fn arc_keys_w(page : sfbase::Page) -> Double {
+  let n = if sfbase::window_opens_for(page) { 2.0 } else { 1.0 }
+  n * arc_key() + arc_key_gap() * n
+}
+
+///|
+/// Tab `id`'s keys in `o` over its bar's end: 在新窗口打开 (where a window of its own can open: the tab handed to it as
+/// it is), then 关闭标签 (its × the outermost).
+fn arc_keys_node(o : view::View, ws : () -> String, tips : sf::TipLayer, id : String) -> Unit {
+  o.gap(.By(arc_key_gap), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+  let opens = fn() { collections::opt_map_or(sfbase::remote_space_tab(ws(), id), false, fn(t) { sfbase::window_opens_for(t.page) }) }
+  o.show(at_once=true, opens, fn(k) {
+    sf::icon_button_node(k, "external", fn() { sf::t("web-pages.remote.arc.toWindow") }, fn() { arc_to_window(signals::untracked(ws), id) }, tips=tips, size=arc_key(), icon_size=arc_key_icon, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  sf::icon_button_node(o, "close", fn() { sf::t("web-pages.remote.arc.close") }, fn() { sfbase::remote_space_close(signals::untracked(ws), id) }, tips=tips, size=arc_key(), icon_size=arc_key_icon, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+}
+
+///|
+/// Tab `tab` of 远程's in `b` as its page is drawn in a pane of its own: a station's screen, a terminal (a new one's
+/// key its own as the station names it); its × the tab closed (arc_keys_node's 关闭标签 and 在新窗口打开 at its
+/// bar's end, the pane's own none).
+fn arc_tab_node(b : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, tab : sfbase::RemoteTabItem, pads : sf::BarEnds, foot_pad : () -> Double, width : Option[() -> Double], shown : () -> Bool) -> Unit {
+  let id : signals::Ref[String] = signals::ref_new(tab.id)
+  let close = fn() { sfbase::remote_space_close(signals::untracked(ws), id.v) }
+  match tab.page {
+    sfbase::Page::Screen(at) =>
+    screen_pane_node(b, src, at, fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: foot_pad(), named: false } }, on_close=close, in_tab=true, tab_pads=pads, pane_width?=width, shown=shown, loc="src/sfpages/remote_arc_node.pion@stillfail")
+    sfbase::Page::Terminal(at) =>
+    terminal_pane_node(b, src, at, back=fn() { sf::t("web-main.rail.remote") }, on_back=close, top=fn() { 0.0 }, width?=width, in_tab=true, bar_pads=pads, tips=tips, keep_open=fn() {
+      signals::untracked(fn() { sfbase::remote_space_tab(signals::untracked(ws), id.v) is Some(_) })
+    }, on_resolved=fn(real_id, real_cwd) {
+      id.v = sfbase::remote_space_replace(signals::untracked(ws), id.v, .Terminal(sfbase::TerminalAt::{ ..at, terminal: real_id, cwd: if real_cwd != "" { real_cwd } else { at.cwd } }))
+    }, on_switch_page=fn(next) {
+      if sfbase::remote_space_kind(next) {
+        sfbase::remote_space_open(signals::untracked(ws), next) |> ignore
+      } else {
+        sfbase::open_page(next)
+      }
+    })
+    _ => ()
+  }
+}
+
+///|
+/// The sidebar's rule between the folders and 今日打开: in from its sides, the room over it.
+let arc_rule_in : Double = 16.0
+
+///|
+let arc_rule_room : Double = 8.0
+
+///|
+/// The room over 所有机器 at the sidebar's foot.
+let arc_foot_over : Double = 4.0
+
+///|
+/// 新建 (a band's row high): in from the sidebar's sides, the room under it, its ends' room, the room after its mark,
+/// how much of the ink its ground is, its mark's size.
+let arc_find_in : Double = 8.0
+
+///|
+let arc_find_under : Double = 8.0
+
+///|
+let arc_find_pad : Double = 12.0
+
+///|
+let arc_find_gap : Double = 8.0
+
+///|
+let arc_find_tint : Double = 0.05
+
+///|
+let arc_find_icon : Double = 16.0
+
+///|
+/// A tab's keys over its bar's end: their side (a bar's key's, Comma's in its look), their icons', the room between
+/// them (Comma's keys' gap at least, two keys' grounds never meeting).
+fn arc_key() -> Double {
+  sf::bar_key_side()
+}
+
+///|
+let arc_key_icon : Double = 16.0
+
+///|
+fn arc_key_gap() -> Double {
+  sf::keys_apart(least=6.0)
+}
+
+///|
+/// 远程's keys where `v` holds the keyboard's focus (its sidebar, its canvas): ⌘T the machines' panel (shown again,
+/// closed), ⌘W the tab shown closed,
+/// ⌘⇧] and ⌘⇧[ (⌃⇥, ⌃⇧⇥) the next tab shown and the one before, round.
+fn arc_keys_on(v : view::View, src : sfbase::Source, ws : () -> String) -> Unit {
+  let step = fn(by : Int) {
+    let cur_ws = signals::untracked(ws)
+    let tabs = signals::untracked(fn() { sfbase::remote_space_tabs(cur_ws) })
+    guard !tabs.is_empty() else { return false }
+    let now = signals::untracked(fn() { sfbase::remote_space_active(cur_ws) })
+    let mut at = -1
+    for i, t in tabs {
+      if t.id == now {
+        at = i
+      }
+    }
+    let n = tabs.length()
+    let next = if at < 0 { if by > 0 { 0 } else { n - 1 } } else { ((at + by) % n + n) % n }
+    sfbase::remote_space_select(cur_ws, tabs[next].id)
+    true
+  }
+  v
+  .key_context("Remote")
+  .on_action("remote.tab_new", fn(_) {
+    remote_launcher_by_key(src, signals::untracked(ws))
+    true
+  })
+  .on_action("remote.tab_close", fn(_) {
+    let cur_ws = signals::untracked(ws)
+    let now = signals::untracked(fn() { sfbase::remote_space_active(cur_ws) })
+    guard now != "" else { return false }
+    sfbase::remote_space_close(cur_ws, now)
+    true
+  })
+  .on_action("remote.tab_next", fn(_) { step(1) })
+  .on_action("remote.tab_back", fn(_) { step(-1) })
+  |> ignore
+}

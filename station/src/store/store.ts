@@ -30,9 +30,9 @@ import {
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
-import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
+import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { recordSessionCompaction } from "./usage-compact.ts";
@@ -847,9 +847,14 @@ export * from "./rows.ts";
 export { SCHEMA_VERSION } from "./schema.ts";
 
 // The chats a restart cut off, kept across restarts (cutOffKept, cutOffDetail, letCutOffBe): one text each with
-// host_sessions `cut_off_sql.pion`. Each read by an index (turns_ended, turns_by_session, entries' key, opened_chats').
+// host_sessions `cut_off_kept.pion`. Each read by an index (sessions_live, turns_by_session, entries' key,
+// opened_chats'). CUT_OFF_KEPT reads as WAITING_FOR_PEOPLE does: each session not archived (sessions_live), its latest
+// turn (turns_by_session, by rowid so the index covers it), kept when a restart cut that turn off. It costs as many
+// sessions as are open, not every turn of the week: read by turns_ended it went through every turn ended since ?1
+// for the few a restart cut off (306 ms at the median on a busy station). An archived chat is never offered again
+// (hub.ts `#interruptedRows`), so leaving it out changes nothing offered.
 export const CUT_OFF_KEPT =
-  "SELECT t.session_key FROM turns t WHERE t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key = t.session_key AND u.started_at > t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = t.session_key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2";
+  "SELECT s.key AS session_key FROM sessions s INDEXED BY sessions_live JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = s.key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2";
 export const CUT_OFF_AT =
   "SELECT ended_at FROM turns WHERE session_key = ?1 AND detail = 'other: cut off by restart' ORDER BY started_at DESC LIMIT 1";
 export const CUT_OFF_LAST =
@@ -1050,6 +1055,7 @@ export class Store {
       addProjectColumns(db);
       addDeferredFileColumns(db);
       addCloudArchive(db);
+      addReadBack(db);
       addUsageColumns(db);
       installUsageSpan(db);
       addUsageTotals(db);
@@ -1212,6 +1218,22 @@ export class Store {
     }, true);
   }
 
+  /// `run` written whole or not at all: a transaction of its own (`#tx`), or within one its caller holds open a
+  /// savepoint, rolled back alone where `run` throws and the caller's transaction left as it was.
+  #atomic<T>(name: string, run: () => T): T {
+    if (!this.db.isTransaction) return this.#tx(run);
+    this.db.exec(`SAVEPOINT ${name}`); // deferred: inside the caller's transaction
+    let result: T;
+    try {
+      result = run();
+    } catch (e) {
+      try { this.db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`); } catch {}
+      throw e;
+    }
+    this.db.exec(`RELEASE ${name}`);
+    return result;
+  }
+
   /// A transaction that writes, committed when `run` returns, rolled back when it throws: it takes the database's writing
   /// from its start, waiting its turn as long as busy_timeout says, unless tryWrite asks to retry elsewhere. Begun
   /// deferred (rusqlite's transaction()), it read
@@ -1318,14 +1340,14 @@ export class Store {
   // ── sessions ──
 
   getSession(key: string): SessionRow | null {
-    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.key = ?", key);
+    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times, CASE WHEN s.runtime_session_id IS NULL THEN EXISTS (SELECT 1 FROM session_read_back WHERE session = s.key) ELSE 0 END AS read_back FROM sessions s WHERE s.key = ?", key);
     return r ? toSession(r) : null;
   }
 
   /// The sessions of `keys` that there are, read in one statement.
   sessionsOf(keys: readonly string[]): SessionRow[] {
     if (keys.length === 0) return [];
-    return this.#all("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?))", JSON.stringify(keys)).map(toSession);
+    return this.#all("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times, CASE WHEN s.runtime_session_id IS NULL THEN EXISTS (SELECT 1 FROM session_read_back WHERE session = s.key) ELSE 0 END AS read_back FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?))", JSON.stringify(keys)).map(toSession);
   }
 
   /// A session's workspace (null: the home one's), undefined where there is no such session: asked for each change
@@ -1355,7 +1377,7 @@ export class Store {
   readonly #tokenKey = new Map<string, string>();
 
   sessionByToken(token: string): SessionRow | null {
-    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times FROM sessions s WHERE s.token = ?", token);
+    const r = this.#one("SELECT s.*, CASE WHEN s.compactions > 0 THEN (SELECT times FROM session_compactions WHERE session = s.key) END AS compaction_times, CASE WHEN s.runtime_session_id IS NULL THEN EXISTS (SELECT 1 FROM session_read_back WHERE session = s.key) ELSE 0 END AS read_back FROM sessions s WHERE s.token = ?", token);
     return r ? toSession(r) : null;
   }
 
@@ -1570,9 +1592,17 @@ export class Store {
     const first = hasRuntimeOrderIndex(this.db)
       ? "(SELECT runtime FROM runtime_sessions INDEXED BY runtime_sessions_ordered WHERE session_key = ?9 ORDER BY at, rowid LIMIT 1), " : "";
     const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL" : "";
-    this.#with((changes) => {
+    const write = () => {
       this.#run(`UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
-      if (resetTranscript) this.#run("DELETE FROM session_compactions WHERE session = ?", key);
+      if (resetTranscript) {
+        this.#run("DELETE FROM session_compactions WHERE session = ?", key);
+        this.#run("DELETE FROM session_read_back WHERE session = ?", key);
+      }
+    };
+    this.#with((changes) => {
+      // (a reset is the row and what is kept beside it, written together or not at all)
+      if (resetTranscript) this.#atomic("set_session_runtime", write);
+      else write();
       changes.push({ type: "session", key });
     });
   }
@@ -1635,11 +1665,18 @@ export class Store {
   }
 
   /// null: none now (its context cleared by hand); those it ran in stay in `runtime_sessions`. Where its context stands
-  /// changes with it (read/usage.ts `usageNow`), and how often it compacted counts afresh with another.
-  setRuntimeSessionId(key: string, id: string | null): void {
+  /// changes with it (read/usage.ts `usageNow`), and how often it compacted counts afresh with another. `readBack`: none
+  /// now as it goes on afresh, its next conversation told to read its work back (`read_back`, kept over restarts and
+  /// handovers, in `session_read_back`); any id written lets that go.
+  setRuntimeSessionId(key: string, id: string | null, readBack = false): void {
     this.#with((changes) => {
-      this.#run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", id, key);
-      this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", id, key);
+      // (one transaction: a rotation whose read-back cannot be kept leaves the old context as it was, told nothing)
+      this.#atomic("set_runtime_session_id", () => {
+        this.#run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", id, key);
+        this.#run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", id, key);
+        if (id === null && readBack) this.#run("INSERT OR IGNORE INTO session_read_back (session) SELECT key FROM sessions WHERE key = ?", key);
+        else this.#run("DELETE FROM session_read_back WHERE session = ?", key);
+      });
       changes.push({ type: "session", key }, { type: "conversation", key });
     });
   }
@@ -2659,7 +2696,7 @@ export class Store {
       .map((r) => ({ effort: r.effort as string, n: Number(r.n) }));
   }
 
-  /// The sessions whose latest turn a restart cut off (`detail` 'other: cut off by restart', ended since `since`) and
+  /// The sessions not archived whose latest turn a restart cut off (`detail` 'other: cut off by restart', ended since `since`) and
   /// that no person let be since (`cut_off_let_be`), newest cut off first, `most` at most: what hub.ts offers to take up
   /// again after a restart, so a second restart still offers them (host_sessions `cut_off_kept`, the same statement).
   cutOffKept(since: number, most: number): string[] {
@@ -2846,6 +2883,48 @@ export class Store {
     return { changed, prev };
   }
 
+  /// A chat an agent opened, named as its opener named it (chat_create `title`): its session by it, and its chat by it as
+  /// an agent's name (`autoTitle`), never as one people gave it.
+  nameOpenedChat(child: string, thread: number, title: string): void {
+    this.#with((changes) => {
+      this.#tx(() => {
+        this.#run("UPDATE sessions SET title = ? WHERE key = ?", title, child);
+        this.#run("UPDATE threads SET auto_title = ?, auto_title_n = ? WHERE id = ?", title, this.lastEntry(thread), thread);
+      });
+      changes.push({ type: "session", key: child }, { type: "thread", id: thread, entries: [] });
+    });
+  }
+
+  /// A chat of session `child` renamed by the chat leading it here or on another station (chat_configure `title`), in one
+  /// transaction: its session, its chat as an agent's name not counted against its own agent's changes (titles.ts
+  /// `CHANGES`), and, where it keeps one (`mirror`), the title its leader `opener` knows it by.
+  nameLedChat(child: string, thread: number, title: string, opener: { parentStation: string; parent: string }, mirror: boolean): void {
+    this.#with((changes) => {
+      this.#tx(() => {
+        // (checked again where nothing else writes: a person may have named it, or another taken it up, since it was read)
+        if (this.#one("SELECT 1 AS x FROM opened_chats WHERE child_station = '' AND child = ? AND parent_station = ? AND parent = ? AND led = 1", child, opener.parentStation, opener.parent) === undefined) {
+          throw new Error("only the chat that leads it (for: \"me\") can rename it; rename your own chat with chat_post's title");
+        }
+        if (this.#one("SELECT 1 AS x FROM threads WHERE id = ? AND TRIM(COALESCE(title, '')) = ''", thread) === undefined) throw new Error("people named this chat; only they can rename it");
+        this.#run("UPDATE sessions SET title = ? WHERE key = ?", title, child);
+        this.#run("UPDATE threads SET auto_title = ?, auto_title_n = ? WHERE id = ? AND auto_title IS NOT ?", title, this.lastEntry(thread), thread, title);
+        if (mirror) this.#run("UPDATE opened_chats SET title = ? WHERE child_station = '' AND child = ?", title, child);
+      });
+      changes.push({ type: "session", key: child }, { type: "thread", id: thread, entries: [] }, { type: "chatMark", thread: null, session: child });
+      if (opener.parentStation === "") changes.push({ type: "chatMark", thread: null, session: opener.parent }, { type: "session", key: opener.parent });
+    });
+  }
+
+  /// The title this station's session `parent` knows the chat it leads on another station by, as it renamed it there
+  /// (chat_configure `title`): only while it still leads it, so an answer come late never names one another took up.
+  setOpenedTitle(childStation: string, child: string, parent: string, title: string): void {
+    this.#with((changes) => {
+      // (a chat opened here and handed over since keeps its row as opened here: `handed_over` says where it went)
+      const n = this.#run("UPDATE opened_chats SET title = ? WHERE (child_station = ? OR (child_station = '' AND EXISTS (SELECT 1 FROM handed_over WHERE session = opened_chats.child AND station = ?))) AND child = ? AND parent_station = '' AND parent = ? AND led = 1 AND title IS NOT ?", title, childStation, childStation, child, parent, title);
+      if (n > 0) changes.push({ type: "chatMark", thread: null, session: parent }, { type: "session", key: parent });
+    });
+  }
+
   /// Silently unbinds a local child chat from a deleted cross-station parent (`parentUnbind`).
   /// Only updates rows matching `(child_station = '', child, parent, parent_station = peer OR '')` where `led IS NOT 0`,
   /// emitting `chatMark` and `session` when changed.
@@ -3025,9 +3104,12 @@ export class Store {
     });
   }
 
-  /// A receipt that no longer holds what is on the disk (a transcript packed since): sealed again next round.
-  cloudReceiptStale(anchor: string, target: string): void {
-    this.db.prepare("UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ? AND target_id = ? AND evicted_at IS NULL").run(anchor, target);
+  /// A receipt that no longer holds what is on the disk (a transcript packed since): sealed again next round. An evicted
+  /// receipt is the only record of what was let go, so a missing object leaves it as it is; `includeEvicted` marks it too
+  /// once its archive checked out whole and the disk holds something it does not (a conversation partly back, which
+  /// otherwise is checked again every round and never sealed anew).
+  cloudReceiptStale(anchor: string, target: string, includeEvicted = false): void {
+    this.db.prepare(`UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ? AND target_id = ?${includeEvicted ? "" : " AND evicted_at IS NULL"}`).run(anchor, target);
   }
 
   /// A conversation's receipts marked as read again (brought back for a while: its eviction waits).
@@ -3188,12 +3270,24 @@ export class Store {
     return cloudEvictedSession(this.db, key);
   }
 
-  /// A conversation's chat and turns let go for its cloud archive, as `plan` checked it (false: it changed).
-  cloudEvict(plan: CloudEvictPlan): boolean {
+  /// When a round of upkeep last let conversations go to their cloud archive (null: none yet), store/cloud-archive.ts
+  /// `cloudLastEvictAt`.
+  cloudLastEvictAt(): number | null {
+    return cloudLastEvictAt(this.db);
+  }
+
+  /// The latest conversation `anchor`'s receipts were read (-1: never), store/cloud-archive.ts `cloudMaxTouchedAt`.
+  cloudMaxTouchedAt(anchor: string): number {
+    return cloudMaxTouchedAt(this.db, anchor);
+  }
+
+  /// A conversation's chat and turns let go for its cloud archive, as `plan` checked it (false: it changed); a round of
+  /// upkeep's time (`cooldownAt`) kept with it.
+  cloudEvict(plan: CloudEvictPlan, cooldownAt?: number): boolean {
     return this.#with((changes) => {
-      const done = this.#tx(() => cloudEvictInTx(this.db, plan, this.now()));
+      const done = this.#tx(() => cloudEvictInTx(this.db, plan, this.now(), cooldownAt));
       if (done) {
-        for (const id of plan.threads) changes.push({ type: "thread", id, entries: [] });
+        for (const id of plan.threads) changes.push({ type: "thread", id, entries: [], quiet: true });
         for (const key of plan.members) changes.push({ type: "session", key });
       }
       return done;
@@ -3209,7 +3303,8 @@ export class Store {
   cloudChatBack(threads: readonly number[]): void {
     this.#with((changes) => {
       this.#tx(() => this.db.prepare("UPDATE threads SET cloud_evicted_at = NULL WHERE id IN (SELECT value FROM json_each(?1))").run(JSON.stringify(threads)));
-      for (const id of threads) changes.push({ type: "thread", id, entries: [] });
+      // (`quiet`, as `cloudEvict`: what it says is the same, so no device is told to read it again)
+      for (const id of threads) changes.push({ type: "thread", id, entries: [], quiet: true });
     });
   }
 
@@ -3514,6 +3609,7 @@ export class Store {
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
         this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
         this.#run("DELETE FROM session_compactions WHERE session = ?", key);
+        this.#run("DELETE FROM session_read_back WHERE session = ?", key);
         this.#capAdmittedOf.delete(key);
         // Unbind surviving led children (never physically DELETE FROM opened_chats) so they become independent.
         for (const r of this.#all("UPDATE opened_chats SET led = 0 WHERE parent_station = '' AND parent = ? AND led IS NOT 0 RETURNING child_station, child", key)) {

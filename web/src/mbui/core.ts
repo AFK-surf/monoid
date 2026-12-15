@@ -8,7 +8,7 @@ import { workerPage } from "../core/worker-page.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
-import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
+import { ClientErrors, type ErrorPost, fatalText, isNoise, thrownText, WEB_FATAL } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { acceptExtensionNavigation, stillfailWindowNavigateTarget } from "./navigate.ts";
 import { PageHistory, placeOf } from "./page-history.ts";
@@ -27,6 +27,7 @@ import { handedOn } from "../login/handed.ts";
 declare const __BUILD__: string | null;
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
+import { SpeechInput } from "./speech.ts";
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 
 /// The worker's name, as the web's pages name theirs (src/core/client.ts): one build's pages share its core.
@@ -47,7 +48,7 @@ const cores = new CoreWorker<PageWorker>();
 const REPORT_FIRST = 2 ** 31 + 1;
 let nextReport = REPORT_FIRST;
 
-const gate = new ErrorGate();
+const errors = new ClientErrors();
 
 /// This browser's storage, where it has one (a private window's may refuse).
 function kept(): KeptIn | null {
@@ -61,22 +62,31 @@ function kept(): KeptIn | null {
 // (someone's referral code the page was opened with was taken off its address and kept before this was fetched,
 // boot-gate.ts: claimed as the account that signs in, referral.ts)
 
-/// An error of the page's or of its core's worker, sent to the core as the app's are (its `client.error` span, mbui's
-/// reports.mbt), only while the worker runs.
-function reportClientError(source: string, message: string): void {
+/// The core's worker running now, as where a `client.error` goes (null: none).
+function errorPost(): ErrorPost {
   const worker = cores.current;
-  if (!worker) return;
-  const summary = gate.pass(source, message, Date.now());
-  if (summary === null) return;
-  worker.postMessage({ id: nextReport++, call: "client.error", params: { source, message: summary } });
+  if (!worker) return null;
+  return (source, message) => worker.postMessage({ id: nextReport++, call: "client.error", params: { source, message } });
+}
+
+/// An error of the page's or of its core's worker, sent to the core as the app's are (its `client.error` span,
+/// pion/app's reports.pion), while the worker runs; the app's end (`web_fatal`) kept until one does (client-error.ts).
+function reportClientError(source: string, message: string): void {
+  errors.report(errorPost(), source, message);
 }
 
 let errorsHeard = false;
 
-/// The page's errors not caught and promises refused with nobody to hear it, reported (once a page).
+/// The page's errors not caught, promises refused with nobody to hear it, and the app's Wasm instance ending
+/// (`invar:fatal`: a trap, a Pion panic, its `main` throwing), reported (once a page, before the app's script loads, so
+/// an end before its first frame is heard too).
 function hearErrors(): void {
   if (errorsHeard) return;
   errorsHeard = true;
+  addEventListener("invar:fatal", (event: Event) => {
+    const text = fatalText(event);
+    if (text !== null) reportClientError(WEB_FATAL, text);
+  });
   addEventListener("error", (event: ErrorEvent) => {
     const text = thrownText(event.error) || (event.message ?? "");
     if (isNoise(text) || isNoise(event.message ?? "")) return;
@@ -141,9 +151,9 @@ function startWorker(): void {
       cores.ended(started);
       host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
     };
-    hearErrors();
     return started;
   });
+  errors.flush(errorPost());
 }
 
 function start(): boolean {
@@ -204,6 +214,7 @@ pageLife(globalThis, document, {
     try {
       // Let the app wait for auth before the new worker can answer join.
       cores.resume(() => host()?.post("core", JSON.stringify({ rejoin: true })));
+      errors.flush(errorPost());
     } catch (error) {
       host()?.post("core", JSON.stringify({ fatal: error instanceof Error ? error.message : String(error) }));
     }
@@ -224,6 +235,7 @@ function load(src: string): Promise<void> {
 /// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
 /// (handover.ts), once the accounts are handed (below).
 const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
+hearErrors();
 startWorker();
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
@@ -273,6 +285,11 @@ try {
   // A failed boot must reach start.ts before this page answers the service worker.
   if (appBoot !== null) await appBoot;
   else await beforeRun();
+} catch (failed) {
+  // (reported as the app's end, once: one its instance's `invar:fatal` said already is the same summary, the gate's)
+  const text = thrownText(failed);
+  if (text !== "" && !isNoise(text)) reportClientError(WEB_FATAL, text);
+  throw failed;
 } finally {
   delete bootGlobal.__mbappBoot;
   delete bootGlobal.__mbBeforeRun;
@@ -410,8 +427,11 @@ const pageHistory = new PageHistory(
 /// The desktop app's address for the link the page loaded on, where it is only offered (link-handoff.ts).
 let desktopOffer: string | null = null;
 
+/// The voice input's microphone and the browser's own recognizer (speech.ts), what they hear posted as a host's.
+const speech = new SpeechInput((channel, json, bytes) => host()?.post(channel, json, bytes));
+
 /// What the app tells the page by name (hostapi's app_tell, past the host's own `invar.page.*`): the page's own
-/// names taken here, any other left to what the host had (its `said` too).
+/// names taken here (the voice input's `speech.*` among them), any other left to what the host had (its `said` too).
 const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): void; said?(name: string): string } } | undefined)!.appCalls;
 (host() as { appCalls?: unknown } | undefined)!.appCalls = {
   ...hostCalls,
@@ -419,9 +439,11 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
     if (name === "stillfail.page.origin") return location.origin;
     if (name === "stillfail.page.beta") return BETA ? "1" : "";
     if (name === "stillfail.page.build") return typeof __BUILD__ === "string" ? __BUILD__ : "";
+    if (name === "speech.capabilities") return speech.capabilities();
     return hostCalls?.said?.(name) ?? "";
   },
   tell(name: string, arg: string): void {
+    if (speech.tell(name, arg)) return;
     if (name === "stillfail.page.place") {
       const place = placeOf(arg);
       if (place !== null) {

@@ -127,6 +127,8 @@ extern int64_t pion_sf_android_tell(
     int64_t b_len,
     int64_t n,
     int64_t m);
+/* (its last start's Pion panic, the native crash's detail for Cloud Trace: `host_detail`) */
+extern char *pion_sf_android_detail(const void *what, int64_t what_len);
 #endif
 
 #if defined(__APPLE__)
@@ -388,7 +390,17 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 }
 #endif
 
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+/* The voice input's calls (stillfail_speech_{apple.m,android.c}, speech_calls_utf8.h's SF_SPEECH_CALLS_ALONE): handed
+ * to the host from here, which also keeps their object in a statically linked app (nothing else names it there, and
+ * an archive member is taken only for a name still wanted). */
+extern void stillfail_speech_calls_use(void);
+#endif
+
 void pion_stillfail_host_attach(void) {
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    stillfail_speech_calls_use();
+#endif
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     /* Prompt to move into /Applications before starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();
@@ -450,6 +462,7 @@ void pion_stillfail_host_attach(void) {
     stillfail_host_station_win_init();
 #elif defined(__ANDROID__)
     pion_stillfail_set_tell_fn(pion_sf_android_tell);
+    pion_stillfail_set_detail_fn(pion_sf_android_detail);
 #endif
 
 #if defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)

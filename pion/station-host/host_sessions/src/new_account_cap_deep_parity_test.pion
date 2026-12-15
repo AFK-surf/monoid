@@ -297,6 +297,7 @@ fn nac_fake_running(prof : String, key : String, tid : Int64) -> Running {
     stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: tid, trigger_ts: "",
     opening: false,
     direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -424,7 +425,7 @@ test "parity(new-account-cap): real TurnOwner deliver_pending_with FIFO queue, s
   owner.active.clear()
   owner.active.set("s1", nac_fake_running("cc1", "s1", 1L))
   owner.active.set("s2", nac_fake_running("cc2", "s2", 2L))
-  match cap_account_state(None, db, owner, cfg_shared_j, "cc2", "s3") {
+  match cap_account_state(None, ProfileStatusSnapshot::load(db), owner, cfg_shared_j, "cc2", "s3") {
     Some((_, _, cap_o, act, _, acc_k, local)) => debug_assert(cap_o == Some(2) && act == 2 && local == 2 && acc_k.contains("acct-shared"), "shared accountKey aggregates min_cap=2 and active=2 across cc1+cc2")
     None => panic("expected shared account state")
   }

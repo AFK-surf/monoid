@@ -229,13 +229,25 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   }
 
   if op == "sql.exec" {
-    if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_thread_digest() || stmt == sql_ensure_sync_tag() {
+    if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_thread_digest() || stmt == sql_ensure_chat_opened_named() || stmt == sql_drop_chat_opened_meta() || stmt == sql_ensure_sync_tag() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == sql_budget_indexes() || stmt == sql_budget_small_indexes() || stmt == sql_budget_said_indexes() || stmt == sql_said_station_at_index() || stmt == sql_said_at_index() || stmt == SLACK_SAID_AT_DDL {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     for def in entry_thing_defs() {
+      if stmt == def.1 {
+        self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
+    for def in entry_span_defs() {
+      if stmt == def.1 {
+        self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
+    for def in entry_span_fill_defs() {
       if stmt == def.1 {
         self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
         return shell::AskResult::Ok(base_codec::json_null())
@@ -435,7 +447,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       rows.push(base_codec::json_arr([base_codec::json_int(i + 1), base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_null(), base_codec::json_null()]))
       if rows.length() == 256 { break }
     }
-  } else if stmt == sql_chat_derive_row() || stmt == "UPDATE chat SET state = ?, watched = ?, waiting = ?, made = 5 WHERE rowid = ?" {
+  } else if stmt == sql_chat_derive_row() || stmt == "UPDATE chat SET state = ?, watched = ?, waiting = ?, made = 6 WHERE rowid = ?" {
     self.derived_chats = param_int(p, 3)
     changed = 1
   } else if stmt == "SELECT value FROM meta WHERE key = ? LIMIT 1" {
@@ -445,7 +457,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   } else if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" || stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')" {
     if param_str(p, 0) == CHAT_MADE_KEY {
       self.chat_made = param_str(p, 1)
-      if self.chat_made == "5" {
+      if self.chat_made == CHAT_MADE {
         self.derived_chats = self.chats.length()
       }
     }

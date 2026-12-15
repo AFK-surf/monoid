@@ -41,7 +41,7 @@ pub fn decide_mode(mode : String) -> Bool {
     "chat-jobs-bar", "chat-things", "chat-things-side", "chat-info-pulls", "chat-info-bare",
     "chat-jobs-side", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-pop-acp", "chat-model-accounts", "chat-find", "chat-agent-card",
     "chat-station-tag", "home-attention", "home-syncing", "home-foot", "home-foot-many", "home-shared", "home-shared-bell",
-    "triage-home", "triage-place", "triage-phase2", "triage-review",
+    "triage-home", "triage-place", "triage-phase2", "triage-linear", "triage-review",
   ].contains(mode)
 }
 
@@ -149,6 +149,7 @@ pub fn fix_context_actions(chat : codec::Json) -> codec::Json {
             }
             session.set("canCompact", codec::Json::True)
             session.set("canClear", codec::Json::True)
+            session.set("canAfresh", codec::Json::True)
             ao.set("session", codec::Json::Object(session))
             codec::Json::Object(ao)
           }
@@ -343,7 +344,7 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
         context.set("compactionLevel", codec::Json::String("amber"))
         context.set("compactionText", codec::Json::String("压缩 6 次"))
         context.set("compactionTip", codec::Json::String("累计压缩 6 次，近 3 小时 3 次，平均间隔 30 分钟"))
-        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("amber")), ("text", codec::Json::String("上下文已压缩 6 次（近 3 小时 3 次），建议交接新对话")), ("kind", codec::Json::String("compaction"))])))
+        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("amber")), ("text", codec::Json::String("上下文已压缩 6 次（近 3 小时 3 次）")), ("kind", codec::Json::String("compaction"))])))
       } else if f.mode == "chat-agent-compacted-red" {
         context.set("compacted", codec::Json::String("当前会话已压缩 12 次"))
         context.set("compactions", codec::Json::Number(12.0, Some("12")))
@@ -351,7 +352,7 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
         context.set("compactionLevel", codec::Json::String("red"))
         context.set("compactionText", codec::Json::String("压缩 12 次"))
         context.set("compactionTip", codec::Json::String("累计压缩 12 次，近 3 小时 6 次，平均间隔 22 分钟"))
-        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("red")), ("text", codec::Json::String("上下文已压缩 12 次（近 3 小时 6 次），建议交接新对话")), ("kind", codec::Json::String("compaction"))])))
+        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("red")), ("text", codec::Json::String("上下文已压缩 12 次（近 3 小时 6 次）")), ("kind", codec::Json::String("compaction"))])))
       }
       let card_fields : Array[(String, codec::Json)] = [("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(context)), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))]))])), ("attention", codec::Json::Array(attention))]
       if f.mode == "chat-bar-compacted-amber" {
@@ -792,10 +793,18 @@ pub fn fix_triage_marks() -> codec::Json {
 /// Phase 2 triage fixture (`triage-phase2`): fictional chat items (one with a long title, for a row's hover) and the
 /// system items the core lists, each answered in place (`lock_pair`, `lock_pending`, `vault_ask`), plus a pre-snoozed
 /// item (`已延后 N`), dynamically filtered by live fixture `dismissed` and `snoozed` maps.
+/// A chat read in it is kept there read (`read`: the core's `inbox.keep`, live in `kept`, true kept and false taken out);
+/// `linear` (`triage-linear`) has one more done chat read and kept from the start.
 pub fn fix_triage_phase2_marks(
   dismissed : collections::OrderedMap[String, Bool],
   snoozed : collections::OrderedMap[String, Double],
+  kept? : collections::OrderedMap[String, Bool],
+  read? : collections::OrderedMap[String, Bool],
+  linear? : Bool,
 ) -> codec::Json {
+  let kept = match kept { Some(k) => k; Option::None => collections::ordered_map_new() }
+  let read_by = match read { Some(r) => r; Option::None => collections::ordered_map_new() }
+  let linear = match linear { Some(l) => l; Option::None => false }
   let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
   let sys = fn(kind : String, source : String, ws : String, station : String, station_name : String, title : String, what : String, dk : String, route : String, tid : String, mins : Double) -> codec::Json {
     let tf : Array[(String, codec::Json)] = [("route", codec::Json::String(route))]
@@ -839,6 +848,12 @@ pub fn fix_triage_phase2_marks(
     chat("wait", "ws1", "ws1/st1", "Willow", "very.long.agent.workflow.review.session.title@example.com（测试）", "要你确认：先跑全量回归再合并吗？", 13.0, "s-c5", 4.0, "chat:ws1/st1/s-c5", 6.0),
     chat("done", "ws1", "ws1/st1", "Willow", "给设置页加一个深色模式开关", "做完了：开关和三处颜色都改好了", 11.0, "s-c4", 30.0, "chat:ws1/st1/s-c4", 65.0),
   ]
+  if linear {
+    raw_ws1.push(chat("done", "ws1", "ws1/st1", "Willow", "周报的模板", "改好了：加了本周进展一栏", 19.0, "s-c10", 6.0, "chat:ws1/st1/s-c10", 30.0))
+    raw_ws1.push(chat("done", "ws1", "ws1/st1", "Willow", "和 Ana 一起看新版的引导页", "Ana：第二屏的插画可以再小一点", 15.0, "s-c6", 9.0, "chat:ws1/st1/s-c6", 120.0))
+  }
+  // (read and kept from the start: what `linear` shows of a chat read in the inbox)
+  let pre_kept = if linear { ["chat:ws1/st1/s-c6"] } else { [] }
   // Pre-snoozed item unless explicitly unsnoozed (`until <= 0`).
   let default_snooze_dk = "lock_pending:ws1:pa-2"
   let default_snooze_item = sys("wait", "lock_pending", "ws1", "", "", "旧手机等你批准", "lin@example.com", default_snooze_dk, "security", "pa-2", 22.0)
@@ -867,6 +882,28 @@ pub fn fix_triage_phase2_marks(
       return
     }
     let k = settings::text(Some(it), "kind")
+    let kept_now = match kept.get(dk) {
+      Some(on) => on
+      Option::None => pre_kept.contains(dk)
+    }
+    // (read as its station keeps it: by `chat.read`, or from the start where kept from the start)
+    let st = settings::text(Some(it), "station")
+    let was_read = pre_kept.contains(dk) || read_by.get(st + "#" + settings::number(Some(it), "thread").to_int64().to_string()) == Some(true) || read_by.get(st + "/" + settings::text(Some(it), "session")) == Some(true)
+    // (taken out of the inbox, read or not: gone; read and not kept: gone as it was before the inbox kept any)
+    if k == "done" && kept.get(dk) == Some(false) { return }
+    if k == "done" && was_read && !kept_now { return }
+    let read = k == "done" && was_read && kept_now
+    if read {
+      ws1_items.push(match it {
+        codec::Json::Object(o) => {
+          let m = o.copy()
+          m.set("read", codec::Json::True)
+          codec::Json::Object(m)
+        }
+        _ => it
+      })
+      return
+    }
     if k == "alert" { a1 += 1 } else if k == "wait" { w1 += 1 } else { u1 += 1 }
     ws1_items.push(it)
   }
@@ -881,7 +918,7 @@ pub fn fix_triage_phase2_marks(
     ("tone", codec::Json::String(tone1)),
     ("badge", n((a1 + w1 + u1).to_double())),
     ("items", codec::Json::Array(ws1_items)),
-    ("itemCount", n(ws1_items.length().to_double())),
+    ("itemCount", n((a1 + w1 + u1).to_double())),
     ("itemTone", codec::Json::String(tone1)),
     ("actionCount", n((a1 + w1).to_double())),
   ]

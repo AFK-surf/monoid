@@ -103,6 +103,8 @@ struct StreamWoke {
   // by thread: how far the station took a read asked here, the floor of its marks (`floor_station_reads`); and a read
   // asked here it has not taken, its rows shown read over what it says meanwhile (`shown_read_mark`)
   reads_confirmed : Map[Int, Int]
+  // (the whole marks a `GET /marks` answer last wrote with its tag: `marks_replay`)
+  mut marks_kept : Option[MarksKept]
   reads_asked : Map[Int, Int]
   mut shared_dirty_gen : Int
   mut shared_delta_projected : Int
@@ -146,6 +148,19 @@ struct StreamWoke {
   mut recorder_line : Option[(String) -> Unit]
   mut cloud_down_getter : Option[() -> Bool]
   mut sse_json_parses : Int
+  mut parts : Option[StreamParts]
+}
+
+/// What a stream's chunk took on the core's thread, said to its host as it is read (`sse_fed`), its events parsed and
+/// put together (`sse_parsed`) and written (`sse_applied`): the host's clock (µs) and where each part is noted
+/// (`core_runtime`'s `sse:feed`, `sse:parse`, `sse:apply` steps). None: no clock read, nothing said.
+pub struct StreamParts {
+  now : () -> Int64
+  note : (String, Int64, Int64) -> Unit
+}
+
+pub fn StreamParts::new(now : () -> Int64, note : (String, Int64, Int64) -> Unit) -> StreamParts {
+  StreamParts::{ now, note }
 }
 
 /// The streams opened of every station's, each numbered by it (`link.ts` `streamsOpened`): a station's stream made
@@ -153,7 +168,7 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0 }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -185,19 +200,102 @@ fn StationEvents::sse_event_valid_for_ws(self : StationEvents, ev : wire::Event)
   self.parse_sse_event_for_ws(ev).is_some()
 }
 
+/// Whether events of this name are made one with others of a chunk (`coalesce_between_parsed`), so read before.
+fn is_coalesced_sse_event_name(name : String) -> Bool {
+  name == "overview" || name == "overview-patch" || is_whole_coalesced_event(name)
+}
+
+/// The most of an event's text a slice of a chunk takes beyond its first (`drain_sse_burst_k`).
+pub let SSE_SLICE_MAX_BYTES : Int = 32768
+
+/// An event whose writing alone may take most of a turn: told in a slice of its own.
+fn sse_event_heavy(pe : ParsedSseEvent) -> Bool {
+  pe.ev.name == "overview"
+}
+
+/// Whether a chunk is told a slice at a time rather than at once: more events than a slice takes, or more than one
+/// told (an id alone, made nothing of, costs nothing) where its text is more than a slice's or one of them is heavy.
+fn sse_chunk_needs_slicing(evs : Array[ParsedSseEvent], limit : Int) -> Bool {
+  if evs.length() > limit { return true }
+  let mut told = 0
+  let mut heavy = false
+  let mut bytes = 0
+  for pe in evs {
+    if pe.ev.name.length() > 0 { told += 1 }
+    heavy = heavy || sse_event_heavy(pe)
+    bytes += pe.ev.data.length()
+  }
+  told > 1 && (heavy || bytes > SSE_SLICE_MAX_BYTES)
+}
+
+fn sse_whole_slot(name : String) -> Int {
+  if name == "screens" { 0 } else if name == "terminals" { 1 } else if name == "move" { 2 } else { -1 }
+}
+
+/// The `screens`, `terminals` or `move` events of one run between `missed`s (`at`), read as making them one needs
+/// (`coalesce_between_parsed`): the latest that reads from the end, then from the start up to the first that reads.
+/// Where the latest says an id, those between are left unread: made nothing of, as any but the first and latest
+/// are, their ids heard all the same.
+fn StationEvents::sse_whole_run_read(self : StationEvents, seg : Array[wire::Event], at : Array[Int], read : Array[Option[ParsedSseEvent]]) -> Unit {
+  let mut last = at.length() - 1
+  while last >= 0 {
+    let pe = self.parse_sse_event_for_ws(seg[at[last]])
+    read[at[last]] = pe
+    if pe.is_some() { break }
+    last -= 1
+  }
+  let skips = last >= 0 && match seg[at[last]].id { Some(eid) => eid.length() > 0; None => false }
+  let mut first = 0
+  while first < last {
+    let pe = self.parse_sse_event_for_ws(seg[at[first]])
+    read[at[first]] = pe
+    first += 1
+    if skips && pe.is_some() { break }
+  }
+  at.clear()
+}
+
+/// Each event of a run with no `lock` read before its events are made one (`None`: not to be told). With `defer`,
+/// an event made one with none (`is_coalesced_sse_event_name`) that says an id is left to be read in its own slice
+/// (`apply_sse_batch_parsed`), counted as heard there just as here; one with no id is read now, as a stream that
+/// cannot take it decides by what was read (`process_sse_chunk_with_cap_parsed`).
+fn StationEvents::sse_seg_read(self : StationEvents, seg : Array[wire::Event], defer : Bool) -> Array[Option[ParsedSseEvent]] {
+  let read : Array[Option[ParsedSseEvent]] = []
+  let wholes : Array[Array[Int]] = [[], [], []]
+  for ev in seg {
+    let slot = if defer { sse_whole_slot(ev.name) } else { -1 }
+    if slot >= 0 {
+      wholes[slot].push(read.length())
+      read.push(None)
+    } else if defer && ev.id.is_some() && ev.name != "missed" && !is_coalesced_sse_event_name(ev.name) {
+      read.push(Some(ParsedSseEvent::{ ev, payload: None }))
+    } else {
+      let pe = self.parse_sse_event_for_ws(ev)
+      // (nothing is made one across a `missed` that reads)
+      if ev.name == "missed" && pe.is_some() {
+        for w in wholes { self.sse_whole_run_read(seg, w, read) }
+      }
+      read.push(pe)
+    }
+  }
+  for w in wholes { self.sse_whole_run_read(seg, w, read) }
+  read
+}
+
 /// Parse & validate JSON + workspace once before coalescing each non-`lock` run of an incoming SSE chunk
 /// (`link.ts:1132-1155`). Preserves exact per-index cursor `id` ordering so cross-slice yields never advance
 /// `last_event_id` past events still queued in later slices, and invalid/cross-workspace events never clobber
-/// valid events.
-fn StationEvents::prepare_sse_chunk_parsed(self : StationEvents, raw_evs : Array[wire::Event]) -> Array[ParsedSseEvent] {
+/// valid events. With `defer_non_coalesced`, only what coalescing needs is read now (`sse_seg_read`).
+fn StationEvents::prepare_sse_chunk_parsed(self : StationEvents, raw_evs : Array[wire::Event], defer_non_coalesced : Bool = false) -> Array[ParsedSseEvent] {
   let evs : Array[ParsedSseEvent] = []
   let seg : Array[wire::Event] = []
   let flush_seg = fn() -> Unit {
     if seg.length() == 0 { return }
+    let read = self.sse_seg_read(seg, defer_non_coalesced)
     let valid_seg : Array[ParsedSseEvent] = []
     let valid_idx : Array[Int] = []
     for ci in 0..<seg.length() {
-      match self.parse_sse_event_for_ws(seg[ci]) {
+      match read[ci] {
         Some(pe) => {
           valid_seg.push(pe)
           valid_idx.push(ci)
@@ -237,6 +335,46 @@ fn StationEvents::prepare_sse_chunk_parsed(self : StationEvents, raw_evs : Array
   }
   flush_seg()
   evs
+}
+
+/// A stream's chunk read (`Sse::feed`), timed as `sse:feed` where a host listens (`StreamParts`).
+fn StationEvents::sse_fed(self : StationEvents, parser : wire::Sse, chunk : Bytes) -> wire::FeedResult {
+  match self.woke.parts {
+    None => parser.feed(chunk)
+    Some(p) => {
+      let from = (p.now)()
+      let fed = parser.feed(chunk)
+      (p.note)("feed", from, (p.now)())
+      fed
+    }
+  }
+}
+
+/// `prepare_sse_chunk_parsed`, timed as `sse:parse` where a host listens.
+fn StationEvents::sse_parsed(self : StationEvents, raw_evs : Array[wire::Event], defer_non_coalesced : Bool = false) -> Array[ParsedSseEvent] {
+  match self.woke.parts {
+    None => self.prepare_sse_chunk_parsed(raw_evs, defer_non_coalesced~)
+    Some(p) => {
+      let from = (p.now)()
+      let evs = self.prepare_sse_chunk_parsed(raw_evs, defer_non_coalesced~)
+      (p.note)("parse", from, (p.now)())
+      evs
+    }
+  }
+}
+
+/// A chunk's events written as they came (`process_sse_chunk_with_cap_parsed`), timed as `sse:apply` where a host
+/// listens.
+fn StationEvents::sse_applied(self : StationEvents, evs : Array[ParsedSseEvent], stream_cap : Option[WorkspaceCapability], expected_uid : Int) -> Result[Bool, String] {
+  match self.woke.parts {
+    None => self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true)
+    Some(p) => {
+      let from = (p.now)()
+      let applied = self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true)
+      (p.note)("apply", from, (p.now)())
+      applied
+    }
+  }
 }
 
 /// Wire-level compatibility wrapper over `prepare_sse_chunk_parsed` for tests inspecting `Array[wire::Event]`.
@@ -880,6 +1018,7 @@ fn StationEvents::drain_sse_burst_k(
   let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
   let mut processed = 0
   let mut yielded_early = false
+  let mut cut = false
   match self.woke.is_page_waiting {
     Some(is_waiting) => {
       while processed < limit && pending_head[0] < pending_evs.length() {
@@ -906,12 +1045,24 @@ fn StationEvents::drain_sse_burst_k(
       }
     }
     None => {
-      let take = if rem < limit { rem } else { limit }
+      // (at least one, then while the slice's text stays within `SSE_SLICE_MAX_BYTES` and no heavy event is in it; an
+      // id alone goes with any)
       let slice : Array[ParsedSseEvent] = []
       let start = pending_head[0]
-      for i in start..<(start + take) {
-        slice.push(pending_evs[i])
+      let mut bytes = 0
+      let mut heavy = false
+      while slice.length() < limit && start + slice.length() < pending_evs.length() {
+        let pe = pending_evs[start + slice.length()]
+        let n = pe.ev.data.length()
+        if slice.length() > 0 && pe.ev.name.length() > 0 && (heavy || sse_event_heavy(pe) || bytes + n > SSE_SLICE_MAX_BYTES) {
+          cut = true
+          break
+        }
+        heavy = heavy || sse_event_heavy(pe)
+        bytes += n
+        slice.push(pe)
       }
+      let take = slice.length()
       pending_head[0] = start + take
       match self.process_sse_chunk_with_cap_parsed(slice, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
         Ok(true) => {
@@ -929,7 +1080,7 @@ fn StationEvents::drain_sse_burst_k(
       }
     }
   }
-  if pending_head[0] < pending_evs.length() && (yielded_early || processed >= limit) {
+  if pending_head[0] < pending_evs.length() && (yielded_early || processed >= limit || cut) {
     // Amortized O(1) prefix compaction: keep backing array memory strictly O(current backlog) under sustained streams.
     if pending_head[0] >= 64 && pending_head[0] * 2 >= pending_evs.length() {
       let tail : Array[ParsedSseEvent] = []
@@ -996,6 +1147,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true) -> Unit {
   self.stream_epoch += 1L
+  self.clear_overview_fetch()
   self.woke.reads_confirmed.clear()
   self.woke.reads_asked.clear()
   self.move_read_after = None
@@ -1056,6 +1208,7 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   }
   self.clear_shared_reconciliation()
   self.stopped = true
+  self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
   self.stop_idle_watch()

@@ -144,14 +144,13 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
 
 /// A marked chat's row as `marks.ts` reads it; its state line (`what`) made now only where `said` asks it and the row
 /// may be listed (`marks_may_list`), else as a list first names it (`MarkedRow::what_of`).
-fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
-  lang : String, said : Bool) -> Option[MarkedRow] {
-  let text = sql::col_text(r, 2)
+fn read_marked_row(station : String, id : String, last_active : Int64, text : String, unread_col : Option[Int64],
+  me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
   let raw = parse_json_or_null(text)
   if j_bool(raw, "archived") || is_led_subchat(raw) { return None }
   let agents = j_arr(raw, "agents")
   let mine = j_bool(raw, "mine")
-  let unread = match sql::col_opt_int64(r, 3) {
+  let unread = match unread_col {
     Some(v) => v != 0L
     None => j_bool(raw, "unread")
   }
@@ -194,11 +193,10 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
   } else {
     (None, text)
   }
-  let id = sql::col_text(r, 0)
   let thread = j_opt_int(raw, "thread")
   Some(MarkedRow::{
     id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: j_opt_str_any(raw, "title").unwrap_or(""),
-    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread,
+    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active), thread,
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
     login, quick, waits, system, mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
@@ -342,23 +340,7 @@ fn row_contrib(
   is_fails_gone : Bool,
   sign : Int,
 ) -> (Option[String], Option[String]) {
-  let waits = row.waits && !card_settled && (row.system || !has_active_outbox)
-  let asked_opt = if has_unsent {
-    Some("alert")
-  } else if waits {
-    Some("wait")
-  } else if row.muted {
-    None
-  } else if row.waits {
-    row.fallback_tone
-  } else {
-    row.tone
-  }
-  let failure_opt = if !has_unsent && asked_opt == Some("alert") { row.failure } else { None }
-  let tone_opt : Option[String] = match failure_opt {
-    Some(_) => if is_fails_gone { None } else { asked_opt }
-    None => asked_opt
-  }
+  let (tone_opt, failure_opt) = row_effective_tone(row, has_unsent, has_active_outbox, card_settled, is_fails_gone)
   if !(row.by_person && tone_opt == Some("done")) && row.block && !row.muted {
     base.elsewhere += sign
   }
@@ -392,6 +374,97 @@ fn row_contrib(
     }
   }
   (tone_opt, failure_opt)
+}
+
+/// What one `MarkedRow` says now, its tone and the failure it is listed by, given its unsent message, its outbox still
+/// sending, its card answered here and its failure put away (`failsGone`): the one rule `row_contrib` counts by and
+/// `MarksMemo::summary_inbox_items` lists by (`marks.ts` `rowTone`).
+fn row_effective_tone(
+  row : MarkedRow,
+  has_unsent : Bool,
+  has_active_outbox : Bool,
+  card_settled : Bool,
+  is_fails_gone : Bool,
+) -> (Option[String], Option[String]) {
+  let waits = row.waits && !card_settled && (row.system || !has_active_outbox)
+  let asked_opt = if has_unsent {
+    Some("alert")
+  } else if waits {
+    Some("wait")
+  } else if row.muted {
+    None
+  } else if row.waits {
+    row.fallback_tone
+  } else {
+    row.tone
+  }
+  let failure_opt = if !has_unsent && asked_opt == Some("alert") { row.failure } else { None }
+  let tone_opt : Option[String] = match failure_opt {
+    Some(_) => if is_fails_gone { None } else { asked_opt }
+    None => asked_opt
+  }
+  (tone_opt, failure_opt)
+}
+
+/// What a row of a station is read under, as `build_station_mark_slice` and `MarksMemo::summary_inbox_items` read it
+/// alike: its unsent message, whether its outbox still sends (or the station took a message after its card), its card
+/// answered here, and its failure put away.
+fn marks_row_inputs(
+  row : MarkedRow,
+  st_unsent : Map[Int, base_codec::Json],
+  st_active : Map[Int, Bool],
+  st_sent_in : Map[Int, Int],
+  changing : MarksChanging,
+  fails_gone : Map[String, Bool],
+) -> (Option[base_codec::Json], Bool, Bool, Bool) {
+  let unsent_opt : Option[base_codec::Json] = match row.thread {
+    Some(th) => st_unsent.get(th)
+    None => None
+  }
+  let has_active_outbox = match row.thread {
+    Some(th) => {
+      if st_active.contains(th) {
+        true
+      } else {
+        match row.decision_seq {
+          Some(cseq) => st_sent_in.get(th).unwrap_or(0) > cseq
+          None => false
+        }
+      }
+    }
+    None => false
+  }
+  let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
+  let is_fg = match row.failure {
+    Some(fk) => fails_gone.contains(fk)
+    None => false
+  }
+  (unsent_opt, has_active_outbox, settled, is_fg)
+}
+
+/// The seq a listed item of `tone` says (`MarkItem.seq`): its card's where it waits, its last message's where unread.
+fn marks_item_seq(tone : String, row : MarkedRow) -> Option[Int] {
+  if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
+}
+
+/// A listed row's `MarkItem` as it was last made, and what it was made of: taken again by reference while each is the
+/// same (`build_station_mark_slice`), so a page's change walk stops at it.
+struct MarksRowItemCache {
+  row : MarkedRow
+  tone : String
+  failure : Option[String]
+  unsent : Option[base_codec::Json]
+  login : Option[String]
+  program : String
+  login_ends : Option[Int64]
+  item : base_codec::Json
+}
+
+/// A chat's unsent-message item as it was last made, of its chat and message (`build_station_mark_slice`).
+struct MarksUnsentItemCache {
+  chat : MarksUnsentChat
+  message : base_codec::Json
+  item : base_codec::Json
 }
 
 struct MarksStation {
@@ -572,6 +645,9 @@ struct MarksStationSlice {
   has_items : Bool
   marked_items : Array[(Int, Int64, base_codec::Json)]
   unsent_items : Array[(Int, Int64, base_codec::Json)]
+  /// Each listed row's item by its id, and each unsent chat's by its thread, as made (none in a summary's slice).
+  row_items : Map[String, MarksRowItemCache]
+  unsent_item_cache : Map[Int, MarksUnsentItemCache]
 }
 
 struct MarksWorkspace {
@@ -595,6 +671,10 @@ struct MarksWorkspace {
   muted : Bool
   has_items : Bool
   items : base_codec::Json
+  /// The items listed without their answers (`withoutOptions`) as made, in order: those they were made of and those
+  /// made, each taken again while the first is the same object (`marks_reuse_at`).
+  bare_in : Array[base_codec::Json]
+  bare_out : Array[base_codec::Json]
   mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
   mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
 }
@@ -620,7 +700,16 @@ pub struct MarksMemo {
   empty_changing : MarksChanging
   unsent_chats_by_station : Map[String, MarksUnsentStation]
   empty_unsent_chats : Map[Int, MarksUnsentChat]
+  /// A summary's slice's items made (none), shared, never written.
+  empty_row_items : Map[String, MarksRowItemCache]
+  empty_unsent_items : Map[Int, MarksUnsentItemCache]
+  /// No item: shared, never written.
+  empty_jsons : Array[base_codec::Json]
   outbox_summary_by_station : Map[String, MarksOutboxSummaryCache]
+  /// Each workspace's stations as its marks were last made, by address: their names (`marks_kept.pion`).
+  station_names : Map[String, Map[String, String]]
+  /// Each workspace's stations' places in its list as its marks were last made (`marks_kept.pion`).
+  station_rank : Map[String, Map[String, Int]]
   mut db_id : Int
   mut outbox_gen : Int64
   mut outbox_notified_gen : Int64
@@ -660,7 +749,12 @@ pub fn MarksMemo::new() -> MarksMemo {
     empty_changing: marks_changing_none(),
     unsent_chats_by_station: Map::new(),
     empty_unsent_chats: Map::new(),
+    empty_row_items: Map::new(),
+    empty_unsent_items: Map::new(),
+    empty_jsons: [],
     outbox_summary_by_station: Map::new(),
+    station_names: Map::new(),
+    station_rank: Map::new(),
     db_id: -1,
     outbox_gen: -1L,
     outbox_notified_gen: -1L,
@@ -709,6 +803,8 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
   self.changing_loaded = false
   self.unsent_chats_by_station.clear()
   self.outbox_summary_by_station.clear()
+  self.station_names.clear()
+  self.station_rank.clear()
   self.prefs_gen = -1L
   self.prefs_loaded = false
   self.prefs_doc = base_codec::Json::Null
@@ -719,6 +815,8 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
 pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String], keep_sent_in~ : Bool = false) -> Unit {
   self.workspaces.remove(ws)
   self.workspaces.remove(ws + "\u{1}s")
+  self.station_names.remove(ws)
+  self.station_rank.remove(ws)
   let slice_prefix = ws + "\u{0}"
   for k in self.slices.keys() {
     if k.starts_with(slice_prefix) { self.slices.remove(k) }
@@ -1033,16 +1131,16 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
     self.outbox_gen = gen
     return sql::SqlResult::Ok(self.outbox_by_station)
   }
-  let rows = match db.all(store::sql_outbox_all()) {
+  let rows = match store::list_all_outbox(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
   let next_failed : Map[String, Map[Int, base_codec::Json]] = Map::new()
   let next_active : Map[String, Map[Int, Bool]] = Map::new()
   for i in 0..<rows.length() {
-    let st = sql::col_text(rows[i], 0)
-    let th = sql::col_int(rows[i], 1)
-    let (failed_opt, has_active) = marks_parse_outbox_row(sql::col_text(rows[i], 2))
+    let st = rows[i].station
+    let th = rows[i].thread
+    let (failed_opt, has_active) = marks_parse_outbox_row(rows[i].json)
     match failed_opt {
       Some(m) => {
         match next_failed.get(st) {
@@ -1248,14 +1346,16 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
   }
   let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
   let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
+  // (its id, when, its JSON and its unread)
+  let of = fn(r : sql::SqlRow) -> (String, Int64, String, Option[Int64]) { (r.col_text(0), r.col_int64(1), r.col_text(2), r.col_opt_int64(3)) }
   let select = if prior.is_none() {
-    db.all("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
-      params=[base_codec::json_str(station)])
+    store::rows_typed(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
+      [sql::SqlParam::Text(station)], of)
   } else {
     let ids : Array[base_codec::Json] = []
     for key in dirty { ids.push(base_codec::json_str(key)) }
-    db.all(fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
-      params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(station)])
+    store::rows_typed(db, fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)], of)
   }
   let held = match select {
     sql::SqlResult::Ok(rows) => rows
@@ -1268,7 +1368,7 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
     }
   }
   for r in held {
-    match read_marked_row(station, r, me, lang, need_ordered) {
+    match read_marked_row(station, r.0, r.1, r.2, r.3, me, lang, need_ordered) {
       Some(row) => { st.put_row(row); changed = true }
       None => ()
     }
@@ -1292,4 +1392,22 @@ fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> 
     if !physical_equal(a[i], b[i]) { return false }
   }
   true
+}
+
+/// What was made of `it` before, where the items it was made among (`was_in`, in order, each made into `was_out`'s at
+/// its place) hold it as the same object at `at` or the next place: the place after it, and what was made. A list that
+/// moved by an item or two keeps every other item's in one walk, no key made or looked up.
+pub fn marks_reuse_at(
+  was_in : Array[base_codec::Json],
+  was_out : Array[base_codec::Json],
+  at : Int,
+  it : base_codec::Json,
+) -> Option[(Int, base_codec::Json)] {
+  if at < was_in.length() && physical_equal(was_in[at], it) {
+    return Some((at + 1, was_out[at]))
+  }
+  if at + 1 < was_in.length() && physical_equal(was_in[at + 1], it) {
+    return Some((at + 2, was_out[at + 1]))
+  }
+  None
 }

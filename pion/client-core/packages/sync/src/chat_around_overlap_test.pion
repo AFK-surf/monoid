@@ -111,10 +111,10 @@ test "chat.around overlap writes only new or byte-different rows of a sparse pag
   let numbers : Array[String] = []
   let writes : Array[String] = []
   let notify = core.events.on_entry_numbers
-  core.events.on_entry_numbers = fn(before, after, pairs) -> Unit {
+  core.events.on_entry_numbers = fn(before, after, pairs, removed) -> Unit {
     ch_must(after - before == pairs.length().to_int64(), "entry generation follows actual writes")
     for pair in pairs { numbers.push(pair.1.to_string()) }
-    notify(before, after, pairs)
+    notify(before, after, pairs, removed)
   }
   let invalidate = core.events.on_entry_written
   core.events.on_entry_written = fn(th, n) -> Unit {

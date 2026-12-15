@@ -180,7 +180,7 @@ fn ClientCore::move_members(self : ClientCore, station : String, item : String) 
     }
   }
   let add = fn(s : String) -> Unit { if s != "" && !out.contains(s) { out.push(s) } }
-  match self.db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[base_codec::json_str(station), base_codec::json_int(th)]) {
+  match self.db.all(store::THREAD_MEMBERS, params=[base_codec::json_str(station), base_codec::json_int(th)]) {
     sql::SqlResult::Ok(rows) => { for row in rows { add(sql::col_text(row, 0)) } }
     _ => ()
   }
@@ -219,7 +219,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
       add(self.lookup_session_for_thread(station, th))
       if out.length() == 0 {
         // A thread can be open before the list arrives, or after its row has been archived.
-        match self.db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[base_codec::json_str(station), base_codec::json_int(th)]) {
+        match self.db.all(store::THREAD_MEMBERS, params=[base_codec::json_str(station), base_codec::json_int(th)]) {
           sql::SqlResult::Ok(rows) => { for row in rows { add(Some(sql::col_text(row, 0))) } }
           _ => ()
         }
@@ -417,7 +417,7 @@ fn ClientCore::check_moves_on_return(self : ClientCore, station : String) -> Uni
   let after = ev.overview_reads_begun + 1
   ev.move_read_after = Some(after)
   // A previous read on this same stream cannot answer for this connection, even after a push confirms it.
-  ev.overview_fetch = None
+  ev.clear_overview_fetch()
   self.moves_wait_for(station, after)
   let account = self.account_epoch
   let epoch = ev.stream_epoch

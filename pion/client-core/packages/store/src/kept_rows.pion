@@ -27,6 +27,29 @@ fn kept_declarations() -> Array[KeptDecl] {
   ]
 }
 
+/// The covering index a kept table's language sweep (`kept_for_language`) reads its keys of, by its name: none for a
+/// table that sweep does not read by `key`.
+fn kept_key_index(table : String) -> Option[(String, String)] {
+  match table {
+    "chat_row" | "profile_row" => Some((table + "_key", "CREATE INDEX " + table + "_key ON " + table + " (key)"))
+    _ => None
+  }
+}
+
+/// The kept tables' key indexes an open left to after the first views (their table held rows): by name, with its
+/// statement, for `maint_log_indexes_left` and `maint_log_index` (`log.index:<name>`, never forced: the sweep reads
+/// the same rows without it).
+pub fn kept_key_indexes() -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for d in kept_declarations() {
+    match kept_key_index(d.table) {
+      Some((name, ddl)) => out.push((name, d.table, ddl))
+      None => ()
+    }
+  }
+  out
+}
+
 fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   let drop = fn(row : String) -> String {
     let id = if self.source == "chat" { " AND id = " + row + ".id" } else { "" }
@@ -74,8 +97,23 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
     }
     let key = "kept " + d.table
     let version = snapshot.get(key)
-    if !remake && (invalidated || version != Some(d.version)) {
+    let emptied = !remake && (invalidated || version != Some(d.version))
+    if emptied {
       statements.push("DELETE FROM " + d.table)
+    }
+    // (its key index made with the table, or where it is emptied now or holds no rows: else after the first views, a
+    // task of the register, never on a cold start; what is kept is never let go of for it)
+    match kept_key_index(d.table) {
+      Some((name, idx)) => {
+        let had = snapshot.get(name).unwrap_or("")
+        if remake {
+          statements.push(idx)
+        } else if spaced(had) != idx && (emptied || table_is_empty(db, "SELECT 1 FROM " + d.table + " LIMIT 1")) {
+          if had != "" { statements.push("DROP INDEX " + name) }
+          statements.push(idx)
+        }
+      }
+      None => ()
     }
     if statements.length() == 0 && version == Some(d.version) {
       db.verified_tables.set(d.table, true)
@@ -86,7 +124,7 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
       for s in statements {
         match b.exec(s) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(key), base_codec::json_str(d.version)])
+      b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
     })
     match result { sql::SqlResult::Ok(_) => db.verified_tables.set(d.table, true); _ => () }
   }
@@ -96,18 +134,30 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
 // page asks for list_workspace_station_documents, which includes its full JSON.
 pub fn list_workspace_stations_merged(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[StationDocRow]] {
   if !db.verified_tables.contains("station_fit") { return list_workspace_station_documents(db, workspace) }
+  // (each kept key's value as `json_each` already read it, never `s.json -> o.fullkey`, which parses the whole row
+  // again for every key; a number SQLite could print otherwise than it is written, a real or an integer past 64
+  // bits, is read as written)
+  let value = "CASE o.type WHEN 'object' THEN json(o.value) WHEN 'array' THEN json(o.value) WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') " +
+  "WHEN 'real' THEN s.json -> o.fullkey WHEN 'integer' THEN CASE typeof(o.value) WHEN 'integer' THEN o.value ELSE s.json -> o.fullkey END ELSE o.value END"
+  // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`: none of another's read)
+  let (where_ws, params) = if workspace.length() > 0 {
+    (
+      "s.address >= ?2 AND s.address < ?3 AND ",
+      [sql::SqlParam::Text(OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")],
+    )
+  } else {
+    ("", [sql::SqlParam::Text(OVERVIEW_FIT_KEY)])
+  }
   let stmt = "SELECT s.address,s.confirmed,CASE WHEN f.readable IS NULL THEN s.json ELSE " +
-  "json_set((SELECT json_group_object(o.key, s.json -> o.fullkey) FROM json_each(s.json) o " +
+  "json_set((SELECT json_group_object(o.key, " + value + ") FROM json_each(s.json) o " +
   "WHERE o.key IN ('id','name','online','reconnecting','stateBusy','stateText','summary','problems','joined','mine','emoji','icon','face','line','blocked','protect','lastSeen','version','way','home','host') " +
   "OR (f.readable=1 AND o.key IN ('acceptAutoChats','counts','viewer','autoChats','features','disk','drive','overview'))), '$._overviewUnreadable', json(CASE f.readable WHEN 0 THEN 'true' ELSE 'false' END)) END " +
-  "FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=? WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
-  let rows = match db.all(stmt, params=[base_codec::json_str(OVERVIEW_FIT_KEY),base_codec::json_str(workspace)]) {
+  "FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE " + where_ws + "s.kind='overview' ORDER BY s.address"
+  let projected = match rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> StationDocRow {
+    StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
-  }
-  let projected : Array[StationDocRow] = []
-  for r in rows {
-    projected.push(StationDocRow::{address: sql::col_text(r,0),kind: "overview",json: sql::col_text(r,2),confirmed: sql::col_opt_int64(r,1)})
   }
   list_workspace_station_documents(db, workspace, overviews=Some(projected))
 }
@@ -120,13 +170,19 @@ pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
   if db.verified_tables.contains(checked) { return }
   for table in ["chat_row", "profile_row", "station_fit"] {
     if !db.verified_tables.contains(table) { continue }
-    let clause = if table == "station_fit" { "shapes GLOB 'pion/*' AND shapes<>?" } else { "key GLOB 'pion/*' AND substr(key,1,length(?1))<>?1" }
     let current = match table {
       "chat_row" => LISTED_CHAT_KEY_PREFIX + lang + "/"
       "station_fit" => OVERVIEW_FIT_KEY
       _ => "pion/1/" + lang + "/"
     }
-    let params = [base_codec::json_str(current)]
+    // (a Pion key not of this language: `pion/` up to it, and from past it up to `pion0`, '0' the byte after '/', both
+    // ranges of `<table>_key` alone; `current` ends in '/', so `current_end` is the first key after every one it begins)
+    let (clause, params) = if table == "station_fit" {
+      ("shapes GLOB 'pion/*' AND shapes<>?", [base_codec::json_str(current)])
+    } else {
+      let current_end = current.slice(0, current.length() - 1) + "0"
+      ("(key >= 'pion/' AND key < ?1) OR (key >= ?2 AND key < 'pion0')", [base_codec::json_str(current), base_codec::json_str(current_end)])
+    }
     match db.all("SELECT 1 FROM " + table + " WHERE " + clause + " LIMIT 1", params=params) {
       sql::SqlResult::Ok(rs) if rs.length() > 0 => match db.run("DELETE FROM " + table + " WHERE " + clause,params=params) {
         sql::SqlResult::Err(_) => return
@@ -154,16 +210,9 @@ pub fn get_usage_rollup(db : sql::Sql, address : String, key : String) -> sql::S
   if !db.verified_tables.contains(table) {
     return sql::SqlResult::Ok(None)
   }
-  match db.all("SELECT json FROM " + table + " WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(key)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
-    }
-  }
+  row_typed(db, "SELECT json FROM " + table + " WHERE address = ? AND key = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> String {
+    r.col_text(0)
+  })
 }
 
 fn json_str_array(items : Array[String]) -> String {
@@ -184,17 +233,16 @@ pub fn get_usage_rollups_batch(db : sql::Sql, addresses : Array[String], key : S
   if !db.verified_tables.contains(table) || addresses.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  match db.all(
+  match db.query_each(
     "SELECT address, json FROM " + table + " WHERE key = ? AND address IN (SELECT value FROM json_each(?))",
-    params=[base_codec::json_str(key), base_codec::json_str(json_str_array(addresses))],
+    [sql::SqlParam::Text(key), sql::SqlParam::Text(json_str_array(addresses))],
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), r.col_text(1))
+      true
+    },
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for i in 0..<rows.length() {
-        out.set(sql::col_text(rows[i], 0), sql::col_text(rows[i], 1))
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
 
@@ -204,17 +252,16 @@ pub fn stations_with_usage(db : sql::Sql, addresses : Array[String]) -> sql::Sql
   if addresses.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  match db.all(
+  match db.query_each(
     "SELECT address FROM station WHERE kind = 'usage' AND address IN (SELECT value FROM json_each(?))",
-    params=[base_codec::json_str(json_str_array(addresses))],
+    [sql::SqlParam::Text(json_str_array(addresses))],
+    fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), true)
+      true
+    },
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for i in 0..<rows.length() {
-        out.set(sql::col_text(rows[i], 0), true)
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
 
@@ -225,10 +272,10 @@ pub fn put_usage_rollup(db : sql::Sql, address : String, key : String, json : St
   if !db.verified_tables.contains(table) || db.is_read_only() {
     return sql::SqlResult::Ok(())
   }
-  match db.run("INSERT OR REPLACE INTO " + table + " (address, key, json) VALUES (?, ?, ?)", params=[
-    base_codec::json_str(address),
-    base_codec::json_str(key),
-    base_codec::json_str(json),
+  match db.run_typed("INSERT OR REPLACE INTO " + table + " (address, key, json) VALUES (?, ?, ?)", [
+    sql::SqlParam::Text(address),
+    sql::SqlParam::Text(key),
+    sql::SqlParam::Text(json),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
