@@ -498,7 +498,7 @@ test "chat_opened_memo_sql_failure_resets_draw_opened_cache_id" {
   let second_a = core.chat_opened(st, row_a, "zh", draw=Some(draw))
   com_must(physical_equal(second_a, first_a), "row_a cache hit preserved after row_b failure")
   com_must(draw.opened_cache_id == id_a, "row_a cache hit restores draw.opened_cache_id")
-  com_must(draw.opened.contains("ws/a\u{1}sub-0") && !draw.opened.contains("ws/a\u{1}sub-1"), "draw.opened synced cleanly to row_a targets")
+  com_must(draw.opened.holds("ws/a\u{1}sub-0") && !draw.opened.holds("ws/a\u{1}sub-1"), "draw.opened synced cleanly to row_a targets")
 }
 
 test "chat_opened_memo_incremental_patch_queries_only_dirty_subchat_with_zero_moved_or_workspace_sql" {
@@ -606,7 +606,7 @@ test "chat_opened_memo_subchat_snapshot_refreshes_open_parent_page_subscription"
     Some(p) => p
     None => panic("no parent page")
   }
-  com_must(page.draw.opened.contains("ws/a\u{1}sub-2"), "parent page draws sub-2")
+  com_must(page.draw.opened.holds("ws/a\u{1}sub-2"), "parent page draws sub-2")
   let _ = core.outbox.take()
   // Production row shape: opener carries {session, title, led} without parent thread id.
   let row = base_codec::json_obj([
@@ -680,7 +680,7 @@ test "chat_opened_memo_cross_station_subchat_snapshot_refreshes_open_parent_page
     Some(p) => p
     None => panic("no parent page")
   }
-  com_must(page.draw.opened.contains("ws/b\u{1}sub-remote"), "parent page on ws/a draws sub-remote on ws/b")
+  com_must(page.draw.opened.holds("ws/b\u{1}sub-remote"), "parent page on ws/a draws sub-remote on ws/b")
   let _ = core.outbox.take()
   let _ = ev_b.apply_snapshot(base_codec::json_arr([
     base_codec::json_obj([

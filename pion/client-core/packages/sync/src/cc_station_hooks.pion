@@ -401,6 +401,9 @@ fn ClientCore::wire_station_hooks(
   })
   let staged_row_threads : Map[Int, Bool] = Map::new()
   let staged_row_sessions : Map[String, Bool] = Map::new()
+  // (what rows told say of the chats a commit wrote: ids, their sessions before and after, and whether any write was
+  // not told of them, an archived row's or an untracked one: `ToldSessions`)
+  let told = ToldSessions::new()
   let note_row_doc = fn(doc_opt : Option[base_codec::Json]) -> Unit {
     let doc = match doc_opt {
       Some(d) => d
@@ -453,6 +456,7 @@ fn ClientCore::wire_station_hooks(
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span)
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]]) -> Unit {
+    told.unsure = true
     self.rows_memo.count_commit(span)
     self.rows_memo.invalidate_station(st)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names
@@ -464,6 +468,7 @@ fn ClientCore::wire_station_hooks(
     }
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {
+    told.unsure = true
     self.rows_memo.invalidate_openers()
     if projects_changed { self.rows_memo.archive_filters.invalidate_projects(st) }
     if tags_changed { self.rows_memo.archive_filters.invalidate_tags(st) }
@@ -474,6 +479,7 @@ fn ClientCore::wire_station_hooks(
     let _ = self.local_outbox.activate_restore_guards(st, rows)
     for row in rows {
       staged_row_sessions.set(row.id, true)
+      told.note(row)
       note_row_doc(row.before)
       note_row_doc(row.after)
     }
@@ -503,7 +509,9 @@ fn ClientCore::wire_station_hooks(
     local_outbox.rollback_staged_pending()
   })
   events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String], commit : RowCommit) -> Unit {
-    let drawn_pages = self.forget_drawn_chats_pages(st, ids)
+    let known = told.take(ids)
+    let drawn_pages = self.forget_drawn_chats_pages(st, ids, known_sessions=known)
+    let drawn_seq = self.drawn_named_seq.n
     self.workspace_marks_changed(st, ids)
     self.classify_rows_changed(st)
     let batch_threads : Map[Int, Bool] = Map::new()
@@ -528,6 +536,8 @@ fn ClientCore::wire_station_hooks(
       // Both the immediate and the frame refresh treat this shared set as read-only.
       row_ids=Some(ids_set),
     )
+    sc.drawn_seq = drawn_seq
+    sc.known_sessions = known
     commit.changed = Some(sc)
     self.page_rows_changed(sc)
     if self.is_frame_driven() {
@@ -697,6 +707,10 @@ pub struct ChatsChangedScope {
   // Exact committed ids. batch_sessions also names agents, openers and aliases.
   row_ids : Option[Map[String, Bool]]
   pub drawn_pages : Map[String, Bool]
+  // (the chats pages were told they name as its pages let go of what they held of it, and the sessions of its chats
+  // where rows told said them: a frame's second look skipped where none was told since)
+  mut drawn_seq : Int64
+  mut known_sessions : Option[Map[String, Bool]]
 }
 
 pub fn ClientCore::prepare_chats_changed_scope(
@@ -791,6 +805,8 @@ pub fn ClientCore::prepare_chats_changed_scope(
     batch_sessions,
     row_ids,
     drawn_pages,
+    drawn_seq: -1L,
+    known_sessions: None,
   }
 }
 
@@ -800,7 +816,7 @@ fn ClientCore::event_chat_scope(self : ClientCore, ev : CoreEvent, st : String, 
       Some(sc) => {
         // Late references affect the parent chat's linked titles, opened
         // list and lineage. Its four subpages consume none of these fields.
-        let late = self.forget_drawn_chats_pages(st, ids)
+        let late = if self.drawn_named_seq.n == sc.drawn_seq { Map::new() } else { self.forget_drawn_chats_pages(st, ids, known_sessions=sc.known_sessions) }
         for pk in self.take_pending_drawn_pages(st).keys() { late.set(pk, true) }
         for pk in late.keys() {
           sc.drawn_pages.set(pk, true)
