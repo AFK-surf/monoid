@@ -500,3 +500,43 @@ test "the pages read in from a file are counted, only ever growing: the connecti
   let _ = ok(sql::delete_db(r.sh, "acct"))
   r.done()
 }
+
+test "a PASSIVE checkpoint read as rows moves the file's log into the database and keeps every statement prepared; exec lets them go" {
+  let r = rig("-ckpt")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER PRIMARY KEY, body TEXT)"))
+  let parts : Array[String] = []
+  for _i in 0..<2000 { parts.push("x") }
+  let body = parts.join("")
+  for i in 0..<200 {
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(i), sql::SqlParam::Text(body)]))
+  }
+  let _ = ok(db.all("SELECT count(*) FROM t"))
+  let kept = kept_count(db.id)
+  must(kept >= 2, "kept " + kept.to_string())
+  // (busy, frames in the log, frames moved into the database)
+  let said : Array[(Int, Int, Int)] = []
+  let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
+    said.push((row.col_int(0), row.col_int(1), row.col_int(2)))
+    true
+  }))
+  must(said.length() == 1, "one row")
+  let (busy, log, moved) = said[0]
+  must(busy == 0 && log > 0 && moved == log, "the log moved whole: " + busy.to_string() + " " + log.to_string() + " " + moved.to_string())
+  must(kept_count(db.id) == kept + 1, "every statement kept, the checkpoint's too: " + kept_count(db.id).to_string())
+  // (the next commit begins the log again from its start: a few frames, not what was there before)
+  let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Int(1000), sql::SqlParam::Text("y")]))
+  let after : Array[Int] = []
+  let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(row : sql::SqlRow) -> Bool {
+    after.push(row.col_int(1))
+    true
+  }))
+  must(after.length() == 1 && after[0] > 0 && after[0] < log, "the log begun again: " + after[0].to_string() + " of " + log.to_string())
+  must(sql::col_int(ok(db.all("SELECT count(*) FROM t"))[0], 0) == 201, "every row read")
+  // (an exec of it lets every statement the connection keeps go: why the core reads it as rows)
+  let _ = ok(db.exec("PRAGMA wal_checkpoint(PASSIVE)"))
+  must(kept_count(db.id) == 0, "exec let them go: " + kept_count(db.id).to_string())
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

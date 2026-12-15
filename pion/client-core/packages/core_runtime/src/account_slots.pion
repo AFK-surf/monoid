@@ -283,6 +283,8 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     startup_sync_fiber: None,
     wakes: 0,
     refreshes: FrameRefreshes::new(),
+    wal_ckpt_gen: 0,
+    wal_ckpt_fiber: None,
   }
 }
 
@@ -750,6 +752,7 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   }
   let dev = slot_dev(slot)
   slot.stopped = true
+  wal_hidden_let_go(slot)
   slot.desired_mesh_stations.clear()
   for addr in slot.mesh_transports.keys() {
     slot.core.detach_station_transport(addr)

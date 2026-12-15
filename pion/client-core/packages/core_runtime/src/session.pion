@@ -143,6 +143,11 @@ struct RuntimeSession {
   login_sessions : Map[String, LoginSessionsRead]
   // `(sub + ":" + ws_id)` whose disk `cred:<ws>` deletion/overwrite failed; survives `account.switch` A -> B -> A.
   cred_disk_delete_failed : Map[String, Bool]
+  /// The account's log checkpointed while nothing waits (wal_checkpoint.pion): the hidden app's checkpoint waiting,
+  /// told apart by its generation, and the writes asked of the shell as the last one ran.
+  mut wal_ckpt_gen : Int
+  mut wal_ckpt_fiber : Option[effect::Fiber[Unit]]
+  mut wal_ckpt_writes : Int64
 }
 
 struct WorkerRoot {
@@ -511,6 +516,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)
   sess.stopped = true
+  wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()
   sess.startup_trace = None
   match sess.comma { Some(comma) => { sess.comma = None; comma.stop() }; None => () }
@@ -654,6 +660,9 @@ fn new_runtime_session(
     refreshes: FrameRefreshes::new(),
     login_sessions: Map::new(),
     cred_disk_delete_failed: match cred_disk_delete_failed { Some(m) => m; None => Map::new() },
+    wal_ckpt_gen: 0,
+    wal_ckpt_fiber: None,
+    wal_ckpt_writes: 0L,
   }
   sess.slots.primary = Some(sess)
   wire_workspaces_merge(sess)
