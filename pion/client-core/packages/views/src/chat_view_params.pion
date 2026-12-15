@@ -212,29 +212,18 @@ fn thread_member_keys(thread : base_codec::Json) -> Array[String] {
 }
 
 /// A chat's agent `key` as its page reads it (`views.ts` `agent(…, forChat)`), and its jobs, of its row (`row_opt`,
-/// `store::session_agent_rows_many`): its detail as held (its summary as listed in it, `session_detail`), else its
+/// `store::session_agent_cards_many`): its detail as held (its summary as listed in it, `session_detail`), else its
 /// summary (as listed, else as held: one column of one row), else as the chat's row (`row`) lists it with the row's
 /// connect (`#rowAgent`); none where none is known.
-fn chat_agent_raw_from_row(row_opt : Option[store::SessionAgentRow], key : String, row : base_codec::Json) -> Option[(base_codec::Json, Option[Array[base_codec::Json]])] {
+fn chat_agent_raw_from_card(row_opt : Option[store::SessionAgentCard], key : String, row : base_codec::Json) -> Option[(base_codec::Json, Option[Array[base_codec::Json]])] {
   let summary = match row_opt {
     Some(r) => {
-      match r.detail {
-        Some(base_codec::Json::Obj(fs)) => {
-          let detail = base_codec::Json::Obj(fs)
-          let jobs = match base_codec::json_get(detail, "jobs") {
-            Some(base_codec::Json::Arr(xs)) => Some(xs)
-            _ => Some([])
-          }
-          let sess = match r.summary {
-            Some(s) => Some(s)
-            None => base_codec::json_get(detail, "session")
-          }
-          return match sess {
-            Some(base_codec::Json::Obj(ss)) => Some((base_codec::Json::Obj(ss), jobs))
-            _ => None
-          }
+      if r.detail_is_obj {
+        let sess = if r.summary.is_some() { r.summary } else { r.detail_session }
+        return match sess {
+          Some(base_codec::Json::Obj(fs)) => Some((base_codec::Json::Obj(fs), if r.jobs.is_some() { r.jobs } else { Some([]) }))
+          _ => None
         }
-        _ => ()
       }
       r.summary
     }
@@ -256,13 +245,13 @@ fn chat_agent_raw_from_row(row_opt : Option[store::SessionAgentRow], key : Strin
   None
 }
 
-/// `chat_agent_raw_from_row` of each of `keys` in order (a key named twice twice), their rows read in one statement.
+/// `chat_agent_raw_from_card` of each of `keys` in order (a key named twice twice), with up to 200 missing rows per statement.
 fn chat_agents_raw_many(db : sql::Sql, station : String, keys : Array[String], row : base_codec::Json) -> (Array[base_codec::Json], Array[Option[Array[base_codec::Json]]]) {
-  let rows = store::session_agent_rows_many(db, station, keys)
-  let raw : Array[base_codec::Json] = []
-  let jobs : Array[Option[Array[base_codec::Json]]] = []
+  let rows = store::session_agent_cards_many(db, station, keys)
+  let raw : Array[base_codec::Json] = Array::with_capacity(keys.length())
+  let jobs : Array[Option[Array[base_codec::Json]]] = Array::with_capacity(keys.length())
   for key in keys {
-    match chat_agent_raw_from_row(rows.get(key), key, row) {
+    match chat_agent_raw_from_card(rows.get(key), key, row) {
       Some((ra, js)) => {
         raw.push(ra)
         jobs.push(js)
@@ -594,9 +583,19 @@ pub fn project_chat_by_params(
       let chat_agents_raw : Array[base_codec::Json] = []
       let chat_agents_out : Array[base_codec::Json] = []
       let row_connect = j_opt_str_any(chat_doc, "connect")
+      let cards = store::session_agent_cards_many(db, eff_station, agent_keys)
       for ki in 0..<agent_keys.length() {
         let ak = agent_keys[ki]
-        let raw_opt = match raw_agent_from_session_tables(db, eff_station, ak) {
+        let card = cards.get(ak)
+        let session = match card {
+          Some(c) => match (c.summary, c.detail_session) {
+            (Some(v), _) => Some(v)
+            (None, Some(base_codec::Json::Obj(fs))) => Some(base_codec::Json::Obj(fs))
+            _ => None
+          }
+          None => None
+        }
+        let raw_opt = match session {
           Some(sa) => Some(sa)
           None => row_agent_by_key.get(ak)
         }
@@ -607,7 +606,7 @@ pub fn project_chat_by_params(
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(ra, connect_hint, reads, lang=lang, jobs=store::session_jobs(db, eff_station, ak), now=now_ms.to_double()))
+            chat_agents_out.push(chat_agent_shown(ra, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, now=now_ms.to_double()))
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()

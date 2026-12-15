@@ -804,10 +804,17 @@ pub fn project_chat(
     None => ([], [])
   }
   if thread_rec.is_none() {
-    for r in j_arr(chat_doc, "agents") {
+    let agents = j_arr(chat_doc, "agents")
+    let keys : Array[String] = []
+    for r in agents {
+      let key = j_str(r, "key")
+      if key.length() > 0 { keys.push(key) }
+    }
+    let cards = store::session_agent_cards_many(db, station, keys)
+    for r in agents {
       let key = j_str(r, "key")
       chat_agents_raw.push(r)
-      chat_agents_jobs.push(if key.length() > 0 { store::session_jobs(db, station, key) } else { None })
+      chat_agents_jobs.push(match cards.get(key) { Some(c) => c.session_jobs; None => None })
     }
   }
   let chat_agents_out : Array[base_codec::Json] = []
