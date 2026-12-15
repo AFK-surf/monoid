@@ -25,6 +25,21 @@ import "view"
 // far the row has gone, so its way back is its way out run backwards: nothing fades, nothing is put in another's place.
 
 ///|
+/// What the second line of `item`'s row is (chat_row_node's `switch_by`): none (its last message), or the kind
+/// state_line_kind gives its state as it is now (going to another station: its words, led by nothing).
+fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
+  if sfbase::chat_move_shown(item.station, item.session, item.moving) is Some(_) {
+    return Some("")
+  }
+  let text = match (item.state_text, item.decision_text) {
+    (Some(s), _) => s
+    (_, Some(d)) => d
+    _ => return Option::None
+  }
+  Some(state_line_kind(fn() { text }, fn() { sfbase::row_lead(item) }, fn() { item.state_lead_text }))
+}
+
+///|
 /// The row of the chat `item` says as it is now (chat_row's) in `parent`: `lead` whose pictures lead, `on` its chat the
 /// page in view, `list_ground` the list's ground (round its faces), `more` another row under it, `at` where its list
 /// stands; tips in `tips`, pictures asked for on `stint`. `kept`: in a list made once, whether its chat is gone from that

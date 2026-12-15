@@ -688,17 +688,173 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       }
     }
   })
-  // Prewarm shaping and subpixel glyph rasterization for upcoming offscreen rows after a drawn frame
-  // without creating View nodes or scheduling extra frames.
-  let warm_queued : signals::Ref[Bool] = signals::ref_new(false)
+  // Prewarm shaping and subpixel glyph rasterization for the rows round what shows, at rest, without creating View
+  // nodes: a moment after the list rests (sidebar_warm_order's window: the rows coming under what shows, then those
+  // just over it), a few rows a run (sidebar_warm_chunk's budget), the next run a moment later while some of the
+  // window is left; none once all of it is warmed, nor while the list is in hand or going on, nor while the page is
+  // covered (at_moment_active).
   let warm_env : signals::Ref[String] = signals::ref_new("")
   let warmed : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  // (the next run waiting, called off as the list moves again or the page goes)
+  let warm_next : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   v.owns(fn() {
-    warm_queued.v = false
     warm_env.v = ""
     warmed.clear()
+    (warm_next.v)()
+    warm_next.v = fn() { }
   })
   |> ignore
+  // (the list neither in hand nor going on: told only as that changes, not as it moves)
+  let list_rests = signals::computed(fn(_) { !sidebar_warm_should_skip(scroll.in_hand(), scroll.goes_on()) }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  let warm_off = fn() {
+    !v.alive() ||
+    !signals::untracked(current) ||
+    signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() || !list_rests.get() }) ||
+    !ui::words_ahead_able()
+  }
+  // (one run: the window's rows not warmed yet, as many as the budget lets; whether some are left)
+  let warm_run = fn() -> Bool {
+    signals::untracked(fn() {
+      let (list_x, _, list_w, list_h) = v.laid_window_now()
+      if list_w <= 0.0 || list_h <= 0.0 {
+        return false
+      }
+      let words_scale = v.words_scale()
+      let theme = sf::theme()
+      let l = theme.chat_list
+      let env_key = "\{id}|\{filter}|\{dmath::format_double_shortest(list_x)}|\{dmath::format_double_shortest(list_w)}|\{dmath::format_double_shortest(words_scale)}|\{theme.dark}"
+      if warm_env.v != env_key || warmed.length() > 256 {
+        warm_env.v = env_key
+        warmed.clear()
+      }
+      let row_pad = match frame.at {
+        sf::ListAt::Whole => sf::phone_row_in.px()
+        .Side | sf::ListAt::Tape => sf::band_pad_in(frame.at)
+      }
+      let base_x = list_x + sf::list_line_in(frame.at) + row_pad
+      let marked_x = base_x + row_mark_w() + row_mark_gap()
+      let heading_x = list_x +
+      (match frame.at {
+        sf::ListAt::Whole => ui::Space::S5.px()
+        .Side | sf::ListAt::Tape => sf::list_line_in(frame.at) + sf::heading_in_at(frame.at)
+      })
+      let top_cov = (frame.top)()
+      let scroll_y = scroll.drawn(v.tree)
+      let row_h = sf::dmax(1.0, l.row_h)
+      let vis_start = sf::dmax(0.0, (scroll_y - top_cov) / row_h).to_int()
+      let vis_count = sf::dmax(1.0, (list_h - top_cov) / row_h).to_int()
+      let heading_look = ui::style_words(l.heading_words)
+      let heading_tab = ui::style_tabular(l.heading_words)
+      // (the list's rows in order as they show, each with its day's words: a collapsed group's none but the open
+      // chat's, as `listed` has them)
+      let grp = is_grouped.get()
+      let cur_open = open_chat()
+      let rows_in : Array[(String, sfbase::ChatItem)] = []
+      for d in days() {
+        if !grp || !sfbase::group_collapsed(src, id, d.key) {
+          for item in d.items {
+            rows_in.push((d.label, item))
+          }
+        } else {
+          match cur_open {
+            Some(r) =>
+            { for item in d.items {
+              if sfbase::row_is(item, r) {
+                rows_in.push((d.label, item))
+                break
+              }
+            } }
+            None => ()
+          }
+        }
+      }
+      let order = sidebar_warm_order(vis_start, vis_count, rows_in.length())
+      let warm_start_ms = hostapi::wall_ms()
+      let warmed_now = signals::ref_new(0)
+      let more = sidebar_warm_chunk(order, fn(i) { collections::ordered_set_contains_mapkey(warmed, "r/" + sfbase::row_name(rows_in[i].1)) }, fn() { hostapi::wall_ms() - warm_start_ms }, fn(i) {
+        let (label, item) = rows_in[i]
+        let hk = "h/" + label
+        if !collections::ordered_set_contains_mapkey(warmed, hk) {
+          warmed.insert(hk)
+          ui::words_ahead(label, heading_look, heading_x, words_scale, tabular=heading_tab) |> ignore
+        }
+        warmed.insert("r/" + sfbase::row_name(item))
+        warmed_now.v = warmed_now.v + 1
+        let title_text = if item.hidden == Some(true) {
+          item.title + " · " + sf::t("web-main.filter.hidden")
+        } else {
+          item.title
+        }
+        let title_style = if item.unread { l.title_unread } else { l.title }
+        let title_ox = if sfbase::row_tone(item) != "" { marked_x } else { base_x }
+        ui::words_ahead(title_text, ui::style_words(title_style), title_ox, words_scale, tabular=ui::style_tabular(title_style))
+        |> ignore
+        let state = match item.state_text {
+          Some(s) => Some(s)
+          Option::None => item.decision_text
+        }
+        match state {
+          Some(st) => {
+            let lead = sfbase::row_lead(item)
+            let turn = lead == "decision" || lead == "need"
+            let st_style = if item.unsent {
+              l.state_alert
+            } else if turn {
+              l.state_turn
+            } else {
+              l.state_quiet
+            }
+            match lead {
+              "need" | "done" | "archive" | "wait" | "watch" =>
+              if item.state_rest != "" {
+                ui::words_ahead(item.state_rest, ui::style_words(st_style), marked_x, words_scale, tabular=ui::style_tabular(st_style))
+                |> ignore
+              }
+              "decision" if item.state_lead_text != "" && st.starts_with(item.state_lead_text) => {
+                let lead_style = st_style.then(l.state_lead)
+                let lead_w = ui::words_ahead(item.state_lead_text, ui::style_words(lead_style), base_x, words_scale, tabular=ui::style_tabular(lead_style))
+                let rest = utf16::clamped_view(st, start=utf16::len(item.state_lead_text))
+                ui::words_ahead(rest, ui::style_words(st_style), base_x + lead_w, words_scale, tabular=ui::style_tabular(st_style))
+                |> ignore
+              }
+              _ =>
+              ui::words_ahead(st, ui::style_words(st_style), base_x, words_scale, tabular=ui::style_tabular(st_style))
+              |> ignore
+            }
+          }
+          Option::None =>
+          match item.last {
+            Some(last) if last != "" =>
+            ui::words_ahead(last, ui::style_words(l.last), base_x, words_scale, tabular=ui::style_tabular(l.last))
+            |> ignore
+            _ => ()
+          }
+        }
+      })
+      if warmed_now.v > 0 {
+        ui::words_ahead_flush()
+      }
+      more
+    })
+  }
+  // (a run, and the next a moment after it while the window has rows left: never past the window's last)
+  let warm_go : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let warm_after = fn() {
+    (warm_next.v)()
+    warm_next.v = v.at_moment_active(v.cause_at() + sidebar_warm_gap_ms, fn() {
+      warm_next.v = fn() { }
+      (warm_go.v)()
+    }, later=true, loc="src/sfpages/sidebar_node.pion@stillfail")
+  }
+  warm_go.v = fn() {
+    if warm_off() {
+      return
+    }
+    if warm_run() {
+      warm_after()
+    }
+  }
+  // (told before the frame ends, so the first run's moment is the wake that frame asks for: none in the frame itself)
   v.reacts(fn() {
     (
       current(),
@@ -706,142 +862,14 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       v.words_scale(),
       sfbase::first_page_waits.get(),
       sfbase::first_splash_leaving.get(),
+      list_rests.get(),
     )
   }, fn(_) {
-    if !signals::untracked(current) ||
-    signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() || sidebar_warm_should_skip(scroll.in_hand(), scroll.goes_on()) }) ||
-    warm_queued.v {
-      return
+    (warm_next.v)()
+    warm_next.v = fn() { }
+    if !warm_off() {
+      warm_after()
     }
-    warm_queued.v = true
-    ui::after_drawn_frame(fn() {
-      warm_queued.v = false
-      if !v.alive() ||
-      !signals::untracked(current) ||
-      signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() || sidebar_warm_should_skip(scroll.in_hand(), scroll.goes_on()) }) ||
-      !ui::words_ahead_able() {
-        return
-      }
-      signals::untracked(fn() {
-        let (list_x, _, list_w, list_h) = v.laid_window_now()
-        if list_w <= 0.0 || list_h <= 0.0 {
-          return
-        }
-        let words_scale = v.words_scale()
-        let theme = sf::theme()
-        let l = theme.chat_list
-        let env_key = "\{id}|\{filter}|\{dmath::format_double_shortest(list_x)}|\{dmath::format_double_shortest(list_w)}|\{dmath::format_double_shortest(words_scale)}|\{theme.dark}"
-        if warm_env.v != env_key || warmed.length() > 256 {
-          warm_env.v = env_key
-          warmed.clear()
-        }
-        let row_pad = match frame.at {
-          sf::ListAt::Whole => sf::phone_row_in.px()
-          .Side | sf::ListAt::Tape => sf::band_pad_in(frame.at)
-        }
-        let base_x = list_x + sf::list_line_in(frame.at) + row_pad
-        let marked_x = base_x + row_mark_w() + row_mark_gap()
-        let heading_x = list_x +
-        (match frame.at {
-          sf::ListAt::Whole => ui::Space::S5.px()
-          .Side | sf::ListAt::Tape => sf::list_line_in(frame.at) + sf::heading_in_at(frame.at)
-        })
-        let top_cov = (frame.top)()
-        let scroll_y = scroll.drawn(v.tree)
-        let row_h = sf::dmax(1.0, l.row_h)
-        let vis_start = sf::dmax(0.0, (scroll_y - top_cov) / row_h).to_int()
-        let vis_count = sf::dmax(1.0, (list_h - top_cov) / row_h).to_int()
-        let start = if vis_start + vis_count > 2 { vis_start + vis_count - 2 } else { 0 }
-        let heading_look = ui::style_words(l.heading_words)
-        let heading_tab = ui::style_tabular(l.heading_words)
-        let warm_start_ms = hostapi::wall_ms()
-        let mut idx = 0
-        let mut count = 0
-        for d in days() {
-          if sidebar_warm_budget_reached(count, hostapi::wall_ms() - warm_start_ms) {
-            break
-          }
-          let mut day_warmed = false
-          for item in d.items {
-            let cur = idx
-            idx = idx + 1
-            if cur < start {
-              continue
-            }
-            if sidebar_warm_budget_reached(count, hostapi::wall_ms() - warm_start_ms) {
-              break
-            }
-            if !day_warmed {
-              day_warmed = true
-              let hk = "h/" + d.label
-              if !collections::ordered_set_contains_mapkey(warmed, hk) {
-                warmed.insert(hk)
-                ui::words_ahead(d.label, heading_look, heading_x, words_scale, tabular=heading_tab) |> ignore
-              }
-            }
-            let rk = "r/" + sfbase::row_name(item)
-            if collections::ordered_set_contains_mapkey(warmed, rk) {
-              continue
-            }
-            warmed.insert(rk)
-            count = count + 1
-            let title_text = if item.hidden == Some(true) {
-              item.title + " · " + sf::t("web-main.filter.hidden")
-            } else {
-              item.title
-            }
-            let title_style = if item.unread { l.title_unread } else { l.title }
-            let title_ox = if sfbase::row_tone(item) != "" { marked_x } else { base_x }
-            ui::words_ahead(title_text, ui::style_words(title_style), title_ox, words_scale, tabular=ui::style_tabular(title_style))
-            |> ignore
-            let state = match item.state_text {
-              Some(s) => Some(s)
-              Option::None => item.decision_text
-            }
-            match state {
-              Some(st) => {
-                let lead = sfbase::row_lead(item)
-                let turn = lead == "decision" || lead == "need"
-                let st_style = if item.unsent {
-                  l.state_alert
-                } else if turn {
-                  l.state_turn
-                } else {
-                  l.state_quiet
-                }
-                match lead {
-                  "need" | "done" | "archive" | "wait" | "watch" =>
-                  if item.state_rest != "" {
-                    ui::words_ahead(item.state_rest, ui::style_words(st_style), marked_x, words_scale, tabular=ui::style_tabular(st_style))
-                    |> ignore
-                  }
-                  "decision" if item.state_lead_text != "" && st.starts_with(item.state_lead_text) => {
-                    let lead_style = st_style.then(l.state_lead)
-                    let lead_w = ui::words_ahead(item.state_lead_text, ui::style_words(lead_style), base_x, words_scale, tabular=ui::style_tabular(lead_style))
-                    let rest = utf16::clamped_view(st, start=utf16::len(item.state_lead_text))
-                    ui::words_ahead(rest, ui::style_words(st_style), base_x + lead_w, words_scale, tabular=ui::style_tabular(st_style))
-                    |> ignore
-                  }
-                  _ =>
-                  ui::words_ahead(st, ui::style_words(st_style), base_x, words_scale, tabular=ui::style_tabular(st_style))
-                  |> ignore
-                }
-              }
-              Option::None =>
-              match item.last {
-                Some(last) if last != "" =>
-                ui::words_ahead(last, ui::style_words(l.last), base_x, words_scale, tabular=ui::style_tabular(l.last))
-                |> ignore
-                _ => ()
-              }
-            }
-          }
-        }
-        if count > 0 {
-          ui::words_ahead_flush()
-        }
-      })
-    })
   })
   let lead = fn() {
     match read().0 {
@@ -1135,10 +1163,12 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   }, reused=fn(k) {
     if k.starts_with("r/") && motion.gone_item(k) is Option::None {
       let name = utf16::exact_view(k, start=2)
-      let code = match signals::untracked(fn() { item_of(name) }) {
-        Some(item) => home_row_shape(item)
-        Option::None => 0
-      }
+      let code = signals::untracked(fn() {
+        match item_of(name) {
+          Some(item) => home_row_shape(item, lead())
+          Option::None => 0
+        }
+      })
       Some(code)
     } else if k.starts_with("h/") {
       Some(100)
@@ -1173,8 +1203,8 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
 }
 
 ///|
-/// Maximum offscreen rows and wall-clock milliseconds prewarmed in a single
-/// idle `after_drawn_frame` callback so `frame-end` never spikes during scrolls.
+/// Maximum offscreen rows and wall-clock milliseconds prewarmed in a single run of the list's warming at rest, so no
+/// frame's end spikes.
 let sidebar_warm_row_budget : Int = 4
 
 ///|
@@ -1191,15 +1221,82 @@ fn sidebar_warm_budget_reached(count : Int, elapsed_ms : Double) -> Bool {
 }
 
 ///|
-/// Structural shape bucket for recycled Home chat rows so rows with matching
-/// title-mark, state/last line, and station-mark subtrees reuse without teardown.
-fn home_row_shape(item : sfbase::ChatItem) -> Int {
-  let has_tone = sfbase::row_tone(item) != ""
-  let has_state = item.state_text is Some(_) || item.decision_text is Some(_)
-  let line_bucket = if !has_state { 0 } else if has_tone { 2 } else { 1 }
-  let has_station = if sf::has_station_mark(item.station_emoji, item.station_icon) { 2 } else { 0 }
-  let has_origin = if item.connect && item.offline is Option::None && item.reconnecting is Option::None { 1 } else { 0 }
-  line_bucket * 4 + has_station + has_origin
+/// How many rows under what shows, and over it, the list warms at rest (sidebar_warm_order's window), and how long after
+/// one run the next comes while some of the window is left.
+let sidebar_warm_ahead : Int = 24
+
+///|
+let sidebar_warm_behind : Int = 8
+
+///|
+let sidebar_warm_gap_ms : Double = 16.0
+
+///|
+/// The rows of a list of `total` warmed at rest, in turn, with `vis_count` rows showing from row `vis_start`: from the
+/// last two that show down to sidebar_warm_ahead under them, then up from the first that shows over them, as far as
+/// sidebar_warm_behind.
+fn sidebar_warm_order(vis_start : Int, vis_count : Int, total : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  if total <= 0 {
+    return out
+  }
+  // (what shows reckoned past the list's rows, as one of fewer rows than its column's heights say may be: each row
+  // put out one of the list's, never past its last)
+  let below = if vis_start + vis_count > 2 { vis_start + vis_count - 2 } else { 0 }
+  let below = if below > total { total } else { below }
+  let end = if vis_start + vis_count + sidebar_warm_ahead < total { vis_start + vis_count + sidebar_warm_ahead } else { total }
+  let end = if end < below { below } else { end }
+  for i in below..<end {
+    out.push(i)
+  }
+  let mut i = (if vis_start < below { vis_start } else { below }) - 1
+  if i >= total {
+    i = total - 1
+  }
+  while i >= 0 && i >= vis_start - sidebar_warm_behind {
+    out.push(i)
+    i = i - 1
+  }
+  out
+}
+
+///|
+/// One run of the warming: the rows of `order` not `warmed` yet, each warmed (`warm`) till the budget is reached
+/// (sidebar_warm_budget_reached, `elapsed` its time so far), at least one. Whether some of `order` is left for another
+/// run.
+fn sidebar_warm_chunk(order : Array[Int], warmed : (Int) -> Bool, elapsed : () -> Double, warm : (Int) -> Unit) -> Bool {
+  let mut count = 0
+  for i in order {
+    if warmed(i) {
+      continue
+    }
+    // (at least a row a run, so each run comes nearer the window's end)
+    if count > 0 && sidebar_warm_budget_reached(count, elapsed()) {
+      return true
+    }
+    warm(i)
+    count = count + 1
+  }
+  false
+}
+
+///|
+/// The pool a recycled Home chat row is put by in (`0..12`): its second line's kind (row_line_kind: none, or
+/// state_line_kind's five) and whether who is in it shows faces (row_with_people). A row taken for another of its
+/// pool keeps its second line's `switch_by` and its faces' `show` as they are, the subtrees a row taken across pools
+/// made again most (58% of what Home's scroll made, its faces 60% of that, the second line 31%). The title's mark, the
+/// marks after it and the station's are a node or two each where they differ, so no pool of their own: each kept
+/// apart would split the pool into more rows made whole than they save.
+fn home_row_shape(item : sfbase::ChatItem, lead : String) -> Int {
+  let kind = match row_line_kind(item) {
+    Option::None => 0
+    Some("static") => 1
+    Some("wait") => 2
+    Some("watch") => 3
+    Some("decision") => 4
+    Some(_) => 5
+  }
+  kind * 2 + (if row_with_people(item, lead) { 1 } else { 0 })
 }
 
 ///|
