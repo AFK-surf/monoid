@@ -1673,6 +1673,111 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         )
         self.assertEqual(got, {"test_harness"}, logs)
 
+    def run_cached_main(self, runs, jobs=None):
+        mg = self.base("c" * 40, id=95, run_number=95, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        return self.run_main(runs, jobs=jobs, mg_runs=[mg], pr_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")})
+
+    def test_main_cache_hard_inputs_refresh_only_their_scope(self) -> None:
+        station = {"main_unit", "test_harness"}
+        groups = set(planner.MAIN_CACHE_GROUPS)
+        for path, expected in (
+            ("pion/station-host/pion.lock", groups - station),
+            ("pion/station-host/host_upkeep/pion.lock", groups - station),
+            ("pion/station-host/pion.toml", groups - station),
+            ("pion/tools/codecgen/pion.toml", groups - station),
+            ("pion/sched/pion.toml", groups - station),
+            ("pion/base/pion.toml", groups),
+            ("pion/rules/pion.toml", groups),
+            ("pion/station/pion.toml", station),
+            ("pion/station/pion.lock", station),
+            ("pion/station-test-harness/packages/example/pion.lock", station),
+            ("pion/station-main/pion.toml", station),
+            ("pion/station-test-harness/pion.lock", station),
+            ("pion/station/TOOLCHAIN", groups),
+            ("pion/station/scripts/ensure-pionc.sh", groups),
+            (".github/actions/pion-cas/action.yml", groups),
+        ):
+            with self.subTest(path=path):
+                base = self.git("rev-parse", "HEAD")
+                self.commit(path)
+                got, logs = self.run_cached_main([self.base(base, updated_at="2027-01-15T07:55:00Z")])
+                self.assertEqual(got, expected, logs)
+                self.assertTrue(any(f"hard cache input {path!r}" in line for line in logs), logs)
+
+    def test_main_cache_shared_source_throttle(self) -> None:
+        self.commit("pion/station/packages/sql_db/src/meter.pion")
+        for ts, refresh in (("07:15:00", True), ("07:29:59", True), ("07:30:00", False), ("07:45:00", False)):
+            with self.subTest(ts=ts):
+                got, logs = self.run_cached_main([self.base(self.shas[-1], updated_at=f"2027-01-15T{ts}Z")])
+                self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS) if refresh else set(), logs)
+                message = "refreshing main CAS cache" if refresh else "throttling main CAS refresh"
+                self.assertTrue(any(message in line and "meter.pion" in line for line in logs), logs)
+
+    def test_main_cache_shared_source_scopes_and_exemptions(self) -> None:
+        groups = set(planner.MAIN_CACHE_GROUPS)
+        hosts = groups - {"main_unit", "test_harness"}
+        for path, expected in (
+            ("pion/station/packages/sql_db/src/sql_db_test.pion", set()),
+            ("pion/station/packages/sql_db/README.md", set()),
+            ("pion/station-host/tests/e2e/foo.test.ts", set()),
+            ("pion/station-main/scripts/test_ci_plan_pion_station_main.py", set()),
+            ("pion/station-test-harness/pion.toml", set()),
+            ("pion/station-host/host_runtime/src/x.pion", hosts),
+            ("pion/station-host/host_connects/tests/src/main.pion", hosts),
+            ("pion/station-main/packages/station_common/src/x.pion", groups),
+            ("pion/base/packages/base_codec/notes.md", set()),
+            ("pion/base/packages/base_codec/src/json.pion", groups),
+            ("pion/rules/packages/form/src/form.pion", groups),
+            ("pion/sched/packages/sched_core/src/core.pion", hosts),
+            ("pion/tools/codecgen/packages/codecgen_rt/src/runtime.pion", hosts),
+        ):
+            with self.subTest(path=path):
+                base = self.git("rev-parse", "HEAD")
+                self.commit(path)
+                got, logs = self.run_cached_main([self.base(base, updated_at="2027-01-15T06:00:00Z")])
+                self.assertEqual(got, expected, logs)
+
+    def test_main_cache_missing_jobs_refresh_only_unresolved_groups(self) -> None:
+        runs = [self.base(self.shas[-1]), self.base(self.shas[0], id=40, run_number=40)]
+        # Omit run 40 so jobs_of raises after the other groups have a verified writer.
+        jobs = {50: _station_api_jobs("host_upkeep", "main_unit"), 95: _station_api_jobs()}
+        got, logs = self.run_cached_main(runs, jobs)
+        self.assertEqual(got, {"host_upkeep", "main_unit"}, logs)
+        self.assertTrue(any("run 40 jobs unavailable" in line for line in logs), logs)
+
+    def test_main_cache_unverifiable_writer_never_falls_back(self) -> None:
+        from unittest.mock import patch
+
+        head = self.shas[-1]
+        other = self.commit("other.txt")
+        self.git("checkout", "-q", "--detach", head)
+        older = self.base(head, id=40, run_number=40)
+        for sha in ("bad", other):
+            got, logs = self.run_cached_main([older, self.base(sha)])
+            self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS), logs)
+            self.assertTrue(any("cannot verify" in line and "run 50" in line for line in logs), logs)
+        with patch.object(planner, "_changes", side_effect=OSError("diff failed")) as diff:
+            got, logs = self.run_cached_main([older, self.base(self.shas[0])])
+            self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS), logs)
+            self.assertTrue(any("diff failed" in line for line in logs), logs)
+            diff.assert_called_once_with(self.shas[0], "HEAD")
+
+    def test_main_cache_uses_last_actual_pass_per_group(self) -> None:
+        from unittest.mock import patch
+
+        recent = self.commit("pion/station/packages/sql_db/src/meter.pion")
+        self.commit("docs/b.md")
+        runs = [
+            self.base(self.shas[-1], id=40, run_number=40, updated_at="2027-01-15T07:15:00Z"),
+            self.base(recent, updated_at="2027-01-15T07:50:00Z"),
+        ]
+        jobs = {40: _station_api_jobs(), 50: _station_api_jobs("host_upkeep"), 95: _station_api_jobs()}
+        with patch.object(planner, "_changes", wraps=planner._changes) as diff:
+            got, logs = self.run_cached_main(runs, jobs)
+            self.assertEqual(got, {"host_upkeep"}, logs)
+            self.assertTrue(any("main run 40 2700s ago" in line for line in logs), logs)
+            self.assertEqual(diff.call_count, 2)
+
     def test_main_reuses_ancestor_merge_group_tree_evidence(self) -> None:
         # MQ wave: base (shas[1]) -> C1 (shas[2], touches test_harness, MG 91 passed) -> HEAD (unrelated docs, MG 92 skipped test_harness).
         c1_sha = self.shas[2]
