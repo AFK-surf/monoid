@@ -4,6 +4,7 @@ import "base_codec"
 import "effect"
 import "sql"
 import "store"
+import "views"
 
 // Loading previews cannot be evicted. Every transition to Failed
 // touches the LRU, so none can survive above this capacity. The LRU is a list linked through
@@ -195,6 +196,18 @@ fn ChatPeekStore::touch_lru(self : ChatPeekStore, sk : String) -> Unit {
 
 fn ChatPeekStore::get(self : ChatPeekStore, station : String, key : String) -> Option[ChatPeekSlot] {
   self.slots.get(chat_peek_slot_key(station, key))
+}
+
+/// The row its station gave for `key`, read under `auth_gen`, in words of `lang` as it is asked: what the station said
+/// is kept as it came, so a language changed words it anew with nothing read again (none where it is not that read's).
+fn ChatPeekStore::loaded_row(self : ChatPeekStore, station : String, key : String, auth_gen : Int64, lang : String) -> Option[views::NormalizedChatRow] {
+  match self.get(station, key) {
+    Some(slot) => match slot.state {
+      ChatPeekState::Loaded(Some(row), ag) if ag == auth_gen => Some(views::normalize_archived_station_row(row, lang))
+      _ => None
+    }
+    None => None
+  }
 }
 
 fn ChatPeekStore::begin_load(self : ChatPeekStore, station : String, key : String) -> (Int64, Int64, Int64) {

@@ -77,11 +77,12 @@ fn station_offline_note_ssv(briefs : Array[StationBrief], lang : String = "zh") 
   }
 }
 
-pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json) -> base_codec::Json {
+pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String) -> base_codec::Json {
+  let (title, untitled) = chat_row_title_with_flag(doc, lang)
   let fields = [
     ("id", base_codec::json_str(id)),
     ("session", base_codec::json_str(j_opt_str(doc, "session").unwrap_or(id))),
-    ("title", base_codec::json_str(j_opt_str(doc, "title").unwrap_or(id))),
+    ("title", base_codec::json_str(title)),
     ("agents", base_codec::json_arr(j_arr(doc, "agents"))),
     ("unread", base_codec::json_bool(j_bool(doc, "unread"))),
     ("station", base_codec::json_str(station)),
@@ -90,6 +91,9 @@ pub fn search_chat_item(station : String, station_name : String, id : String, th
   ]
   push_opt_int(fields, "thread", thread)
   push_opt_bool(fields, "hidden", j_opt_bool(doc, "hidden"))
+  if untitled {
+    fields.push(("untitled", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(fields)
 }
 
@@ -112,8 +116,14 @@ pub fn search_message_chat(
   row_record_taken(chat, raw)
 }
 
+/// What a search finds a chat's title by: the name it was given or made of it, `""` where no one named it (never the
+/// new chat's words it is shown with).
+fn search_title_of(doc : base_codec::Json, lang : String) -> String {
+  chat_row_title_opt(doc, lang).unwrap_or("")
+}
+
 pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words : Array[String], lang : String) -> Int {
-  let title = listed_chat_title(doc, lang)
+  let title = search_title_of(doc, lang)
   if contains_all_words_ssv(title, words) {
     return 2
   }
@@ -146,7 +156,7 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
 pub fn listed_search_find(
   station : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String,
 ) -> store::ChatFindMade {
-  let title = listed_chat_title(doc, lang)
+  let title = search_title_of(doc, lang)
   let (_, origin) = listed_chat_origin(doc, lang)
   let parts = [origin.unwrap_or("")]
   match base_codec::json_get(doc, "last") {
@@ -188,7 +198,7 @@ pub fn listed_search_find(
     Some(base_codec::Json::Num(n, _)) => n == 1.0
     _ => false
   }
-  let untitled = chat_row_title_opt(doc, lang).is_none()
+  let untitled = title.length() == 0
   let has_origin = match base_codec::json_get(doc, "origin") {
     Some(base_codec::Json::Null) | None => false
     _ => true
@@ -306,7 +316,8 @@ pub fn RowsMemo::shown_title_keys(
     if !key.starts_with(prefix) || found.contains(key) { continue }
     let entry = match self.rows.get(key) { Some(e) => e; None => continue }
     let station = j_str(entry.row, "station")
-    if entry.archived || !stations.contains(station) || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
+    // (a row shown as a new chat: no title to find it by)
+    if entry.archived || !stations.contains(station) || j_bool(entry.row, "untitled") || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
       continue
     }
     candidates.push((entry.last_active, station, j_str(entry.row, "id")))
@@ -678,7 +689,7 @@ pub fn project_search(
     for pair in shown {
       let (h, doc) = pair
       let brief = match station_brief_map.get(h.station) { Some(b) => b; None => continue }
-      let item = search_chat_item(h.station, brief.name, h.id, h.thread, h.last_active, doc)
+      let item = search_chat_item(h.station, brief.name, h.id, h.thread, h.last_active, doc, lang)
       items_out.push(match show_chat { Some(show) => show(h, doc, item); None => item })
     }
   }

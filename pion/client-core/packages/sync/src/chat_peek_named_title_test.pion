@@ -103,3 +103,25 @@ test "chat_peek_named_title: an archived Slack chat a station from before tells 
   let v = cpn_peek_legacy("k-legacy-slack", "{\"session\":{\"key\":\"k-legacy-slack\",\"title\":null,\"runtime\":\"claude\",\"archivedAt\":1700000000000},\"threads\":[{\"id\":32,\"surface\":\"slack\",\"channel\":\"C1\",\"firstText\":\"<@U1> legacy slack\\nmore\",\"createdAt\":1700000000000}]}")
   ch_must(present::cj_string(v, "title") == Some("legacy slack"), "its first line: " + base_codec::json_stringify(v))
 }
+
+test "chat_peek_named_title: a peek its station answered is said again in the language changed to, nothing read again" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = ChStation::new()
+  let core = ch_core(rt, station, backing=Some(sim))
+  let addr = ch_st("st1")
+  let peek = "{\"topic\":\"chatPeek\",\"station\":\"" + addr + "\",\"session\":\"chat:c-arch1\"}"
+  let _ = ch_topic(core, 1, peek)
+  let _ = rt.run_ready()
+  let path = "/chats?archived=1&session=chat%3Ac-arch1"
+  station.answer("GET", path, 200, "{\"rows\":[" + cpn_row("{\"thread\":{\"surface\":\"chat\",\"channel\":\"CHAT\"},\"firstText\":null,\"channelName\":null}") + "]}")
+  let _ = rt.run_ready()
+  let zh = ch_topic(core, 2, peek)
+  ch_must(present::cj_string(zh, "title") == Some("新对话"), "never named, in Chinese: " + base_codec::json_stringify(zh))
+  core.set_row_language("en")
+  let _ = rt.run_ready()
+  let en = ch_topic(core, 3, peek)
+  ch_must(present::cj_string(en, "title") == Some("New chat"), "in English now: " + base_codec::json_stringify(en))
+  ch_must(present::cj_string(present::cj_at(en, "last"), "preview") == Some("Quoted a message"), "its last line in English too: " + base_codec::json_stringify(en))
+  ch_must(station.count("GET", path) == 1, "nothing read again")
+}

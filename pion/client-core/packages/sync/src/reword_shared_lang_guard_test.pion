@@ -18,7 +18,8 @@ fn rsl_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-let RSL_NAMED : String = "{\"thread\":{\"surface\":\"ember\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}"
+// (a Slack direct message: what it is called is said in the core's language, never kept titled "")
+let RSL_NAMED : String = "{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"D1\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}"
 
 fn rsl_row(id : String, thread : Int) -> String {
   "{\"id\":\"" + id + "\",\"thread\":" + thread.to_string() + ",\"lastActiveAt\":" + (1000 + thread).to_string() + ",\"named\":" + RSL_NAMED + "}"

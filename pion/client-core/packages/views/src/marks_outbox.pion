@@ -74,7 +74,7 @@ fn marks_unsent_raw_of(rec : Option[store::ChatRecord], th : Int) -> MarksUnsent
     id,
     session: j_opt_str(raw, "session").unwrap_or(id),
     change_thread: j_opt_int(raw, "thread").unwrap_or(th),
-    title: j_opt_str_any(raw, "title").unwrap_or(""),
+    title: given_title_of(raw).unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(0L),
     mine: j_bool(raw, "mine"),
     watch: has_active_watch(j_arr(raw, "agents")),

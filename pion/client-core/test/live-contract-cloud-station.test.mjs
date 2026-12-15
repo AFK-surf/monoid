@@ -2094,6 +2094,11 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         const language = await core.call(14, "prefs.set", { language: "en" });
         assert.ok(!language.error, JSON.stringify(language));
       }
+      // (an unnamed chat is kept titled "", and called a new chat, in the device's language, only as it is shown)
+      const untitledShown = scenario === "stream" ? "New chat" : "新对话";
+      core.send({ id: 15, subscribe: { topic: "chatRow", station: STATION_ID, session: "s-hidden" } });
+      const hiddenRow = await core.waitFor((m) => m.id === 15 && m.value?.title === untitledShown, "an unnamed chat's row shown as a new chat");
+      assert.equal(hiddenRow.value.untitled, true);
       await core.close();
       readAccountDb(dataDir, (db) => {
         const saved = row(db, "chat-1");
@@ -2117,7 +2122,8 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         assert.equal(JSON.parse(hidden.json).hidden, true);
         assert.equal(db.prepare("SELECT v FROM shared_mark WHERE kind = 'hidden' AND k = '2'").get()?.v, "1");
         assert.equal(hidden.unread, 1);
-        assert.equal(hidden.title, scenario === "stream" ? "New chat" : "新对话");
+        assert.equal(hidden.title, "", "no new chat's words are kept: the chat is called one only as it is shown");
+        assert.equal(JSON.parse(hidden.json).title, "");
         const sidecar = db.prepare("SELECT digest, named, quoted_only, local_admin FROM shared_sidecar WHERE id = 'chat-1'").get();
         assert.ok(sidecar.digest);
         assert.deepEqual(JSON.parse(sidecar.named), named);

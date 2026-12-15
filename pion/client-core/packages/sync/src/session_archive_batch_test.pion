@@ -199,7 +199,7 @@ fn sabt_archived(i : Int, project : String, marked : Bool, title : String) -> ba
 }
 
 fn sabt_page(rows : Array[base_codec::Json], clear : Bool) -> ArchivedPage {
-  ArchivedPage::{ rows, seen: Map::new(), prev_ord: None, upper: Some(5000L), lower: None, clear, done: true }
+  ArchivedPage::{ rows: archived_rows_in_words(rows), seen: Map::new(), prev_ord: None, upper: Some(5000L), lower: None, clear, done: true }
 }
 
 fn sabt_put(core : ClientCore, page : ArchivedPage) -> ArchivePagePutResult {

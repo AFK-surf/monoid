@@ -4,6 +4,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
+import "views"
 import "sql"
 
 enum ArchiveDemand {
@@ -394,8 +395,8 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     (ArchiveDemand::Fleet(needed), Some(at)) if at < needed => Some(needed)
     _ => None
   }
-  let worded : Array[base_codec::Json] = []
-  for row in rows { worded.push(archived_row_in_words(row, self.lang)) }
+  let worded : Array[views::NormalizedChatRow] = []
+  for row in rows { worded.push(views::normalize_archived_station_row(row, self.lang)) }
   let page = ArchivedPage::{
     rows: worded, seen: r.seen, prev_ord: r.ord, upper: r.upper, lower: end,
     clear: cursor == "" && !self.archive_rows_confirmed(r.station),

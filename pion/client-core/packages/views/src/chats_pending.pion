@@ -52,7 +52,8 @@ fn pending_list_row(
   lang : String,
   now_ms : Int64,
 ) -> (String, Bool, Int64, base_codec::Json) {
-  let p_title = chat_title_or_new(j_opt_str_any(pj, "title"), lang)
+  let p_named = title_text(pj, "title")
+  let p_title = chat_title_or_new(p_named, lang)
   let p_at = match j_opt_int64(pj, "createdAt") {
     Some(v) => v
     None => match j_opt_int64(pj, "at") {
@@ -74,6 +75,9 @@ fn pending_list_row(
     ("unread", base_codec::json_bool(false)),
     ("agents", base_codec::json_arr([])),
   ]
+  if p_named.is_none() {
+    fields.push(("untitled", base_codec::json_bool(true)))
+  }
   push_opt_int(fields, "thread", row_thread)
   if is_pending {
     fields.push(("pending", base_codec::json_bool(true)))

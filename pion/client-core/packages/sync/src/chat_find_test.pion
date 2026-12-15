@@ -571,3 +571,16 @@ test "chat_find: queried shareIn shows loading when index has unrelated rows and
   cf_must(pushed.contains("\"loading\":false") && pushed.contains("Unique target"), "queried shareIn refreshes with target once chat.find finishes: " + pushed)
   core.stop()
 }
+
+test "shareIn: a chat no one named is listed as a new chat, never with a blank title" {
+  let doc = fn(title : String) -> base_codec::Json {
+    match base_codec::json_parse("{\"id\":\"c-1\",\"session\":\"s-1\",\"title\":\"" + title + "\"}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let unnamed = share_in_row("ws/st1", "Maple", "c-1", Some(1), doc(""), "en")
+  cf_must(present::cj_string(unnamed, "title") == Some("New chat"), "untitled: " + base_codec::json_stringify(unnamed))
+  let named = share_in_row("ws/st1", "Maple", "c-1", Some(1), doc(" Plan "), "en")
+  cf_must(present::cj_string(named, "title") == Some("Plan"), "named, as its list shows it: " + base_codec::json_stringify(named))
+}

@@ -565,6 +565,37 @@ pub fn maint_said_fill(db : sql::Sql, b : Option[sql::Budget], n : Int) -> Maint
   )
 }
 
+/// `meta`'s key of the language every shared row kept with words of its own (`named`, quoted only, the local admin's)
+/// is worded in, where known: written in the transaction of the rows worded in it (`reword_shared_rows`, the last step of
+/// `shared.reword`), let go of in the burst of any such row worded in another.
+pub let SHARED_ROWS_LANG_META_KEY : String = "shared_rows_lang"
+
+/// `meta`'s key of `shared.reword` under way: the `[lang, station, id]` of `shared_sidecar` its last step reached.
+pub let SHARED_REWORD_KEY : String = "shared_reword"
+
+/// `meta`'s key saying the rows kept before a chat no one named was kept titled `""` were worded again (`"1"`), written
+/// with `SHARED_ROWS_LANG_META_KEY` as every shared row is worded.
+pub let SHARED_REWORD_V_KEY : String = "shared_reword_v"
+
+/// Whether `shared.reword` is pending for `lang`: the rows not worded again since titles were kept `""`, or not said to
+/// be in `lang`. One read of `meta` by its key.
+pub fn maint_shared_reword_pending(db : sql::Sql, lang : String) -> Bool {
+  match db.all("SELECT key, value FROM meta WHERE key IN (?, ?)", params=[base_codec::json_str(SHARED_REWORD_V_KEY), base_codec::json_str(SHARED_ROWS_LANG_META_KEY)]) {
+    sql::SqlResult::Ok(rows) => {
+      let mut v = false
+      let mut in_lang = false
+      for r in rows {
+        let k = sql::col_text(r, 0)
+        let value = sql::col_text(r, 1)
+        if k == SHARED_REWORD_V_KEY && value == "1" { v = true }
+        if k == SHARED_ROWS_LANG_META_KEY && value == lang { in_lang = true }
+      }
+      !(v && in_lang)
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
 pub fn maint_slack_fill_pending(db : sql::Sql) -> Bool {
   match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(SLACK_FILL_KEY)]) {
     sql::SqlResult::Ok(rows) => rows.length() > 0

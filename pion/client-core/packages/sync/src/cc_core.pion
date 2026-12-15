@@ -961,12 +961,12 @@ pub fn ClientCore::new(
   }
   // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
   match lang {
-    Some(l) => core.set_row_language(i18n::normalize_lang(l))
+    Some(l) => core.init_row_language(i18n::normalize_lang(l))
     None =>
     match store::get_device_prefs(db) {
       sql::SqlResult::Ok(p) =>
       match base_codec::json_get(p, "lang") {
-        Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.set_row_language(i18n::normalize_lang(l)) }
+        Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.init_row_language(i18n::normalize_lang(l)) }
         _ => ()
       }
       sql::SqlResult::Err(_) => ()

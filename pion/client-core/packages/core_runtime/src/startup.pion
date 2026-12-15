@@ -620,7 +620,7 @@ fn sync_device_prefs_into_account_db_result(
     Some(c) => {
       c.set_prefs_override(if same_as_sqlite { None } else { Some(view_target) })
       match base_codec::json_get(view_target, "lang") {
-        Some(base_codec::Json::Str(l)) => c.set_row_language(i18n::normalize_lang(l))
+        Some(base_codec::Json::Str(l)) => c.set_row_language(i18n::normalize_lang(l), reword=false)
         _ => ()
       }
     }
@@ -840,7 +840,7 @@ fn seed_core_prefs(
   if prefs_unread {
     if !existing_err {
       match base_codec::json_get(existing, "lang") {
-        Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l))
+        Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
         _ => ()
       }
     }
@@ -853,7 +853,7 @@ fn seed_core_prefs(
     StorageRead::ReadError(_) => {
       if !existing_err {
         match base_codec::json_get(existing, "lang") {
-          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l))
+          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
           _ => ()
         }
       }
@@ -875,7 +875,7 @@ fn seed_core_prefs(
           _ => ()
         }
         match base_codec::json_get(existing, "lang") {
-          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l))
+          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
           _ => ()
         }
         existing
