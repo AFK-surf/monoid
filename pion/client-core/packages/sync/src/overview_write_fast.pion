@@ -525,9 +525,17 @@ fn StationEvents::keep_overview_json(
 /// Each profile's projection for borrowing (`project_borrow_profile`) as last made here, by the very profile it was
 /// made of: a profile is never changed after it is made, so one kept by reference (as an `overview-patch` keeps every
 /// profile it does not move) projects as it did.
+/// What it was made of is kept too (`inputs`, as told, and each one's sort key), with the order they were sorted in
+/// (`order`: at each place the input there; `place`: each input's place), so profiles moved without moving their keys
+/// are put in their places, nothing sorted again (`borrow_memo_in_place`). `inputs` is a copy of the list told: a profile
+/// is never changed, but the list holding it may be.
 pub struct BorrowMemo {
   raws : Array[base_codec::Json]
   projected : Array[base_codec::Json]
+  inputs : Array[base_codec::Json]
+  keys : Array[present::RawProfileKey]
+  order : Array[Int]
+  place : Array[Int]
 }
 
 /// Whole looks over what a memo holds a call before it is indexed by `id`: a look is a pointer's compare a profile
@@ -539,10 +547,31 @@ let BORROW_MEMO_SCANS : Int = 64
 fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo]) -> (base_codec::Json, Option[BorrowMemo]) {
   match present::cj_get(raw, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
-      let sorted = present::sort_raw_overview_profiles(ps)
+      match memo {
+        Some(m) => match borrow_memo_in_place(ps, m) {
+          Some(next) => return (borrow_projected(raw, next.projected), Some(next))
+          None => ()
+        }
+        None => ()
+      }
+      // (each key taken where its profile is the very one at its place, else made)
+      let keys : Array[present::RawProfileKey] = Array::with_capacity(ps.length())
+      for i in 0..<ps.length() {
+        keys.push(match memo {
+          Some(m) if m.inputs.length() == ps.length() && physical_equal(m.inputs[i], ps[i]) => m.keys[i]
+          _ => present::raw_profile_key(ps[i])
+        })
+      }
+      let order = present::raw_profile_order(keys)
+      let place : Array[Int] = Array::make(ps.length(), 0)
+      let sorted : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      for at in 0..<order.length() {
+        place[order[at]] = at
+        sorted.push(ps[order[at]])
+      }
       let olds = match memo {
         Some(m) => m
-        None => BorrowMemo::{ raws: [], projected: [] }
+        None => BorrowMemo::{ raws: [], projected: [], inputs: [], keys: [], order: [], place: [] }
       }
       let out : Array[base_codec::Json] = []
       // (where one is not at its place: a few places either side of where the last found was moved to (one added or
@@ -605,12 +634,45 @@ fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo
           None => project_borrow_profile(p)
         })
       }
-      let projected = base_codec::json_obj([
-        ("sharing", base_codec::json_bool(present::cj_true(raw, "sharing"))),
-        ("profiles", base_codec::json_arr(out)),
-      ])
-      (projected, Some(BorrowMemo::{ raws: sorted, projected: out }))
+      (borrow_projected(raw, out), Some(BorrowMemo::{ raws: sorted, projected: out, inputs: ps.copy(), keys, order, place }))
     }
     _ => (base_codec::Json::Null, None)
   }
+}
+
+fn borrow_projected(raw : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("sharing", base_codec::json_bool(present::cj_true(raw, "sharing"))),
+    ("profiles", base_codec::json_arr(profiles)),
+  ])
+}
+
+/// `memo` brought to `ps` without sorting: where as many are told as it was made of and each one not the very one at
+/// its place keeps its sort key, the order stands (a stable sort orders by the keys alone), and each such one is put
+/// at its input's place and projected again; else none.
+fn borrow_memo_in_place(ps : Array[base_codec::Json], memo : BorrowMemo) -> Option[BorrowMemo] {
+  let n = ps.length()
+  if n == 0 || memo.inputs.length() != n || memo.keys.length() != n || memo.place.length() != n || memo.raws.length() != n || memo.projected.length() != n {
+    return None
+  }
+  let moved : Array[(Int, present::RawProfileKey)] = []
+  for i in 0..<n {
+    if physical_equal(memo.inputs[i], ps[i]) { continue }
+    let k = present::raw_profile_key(ps[i])
+    if !present::raw_profile_keys_same(k, memo.keys[i]) { return None }
+    moved.push((i, k))
+  }
+  if moved.length() == 0 {
+    return Some(memo)
+  }
+  let raws = memo.raws.copy()
+  let projected = memo.projected.copy()
+  let keys = memo.keys.copy()
+  for m in moved {
+    let at = memo.place[m.0]
+    raws[at] = ps[m.0]
+    projected[at] = project_borrow_profile(ps[m.0])
+    keys[m.0] = m.1
+  }
+  Some(BorrowMemo::{ raws, projected, inputs: ps.copy(), keys, order: memo.order, place: memo.place })
 }
