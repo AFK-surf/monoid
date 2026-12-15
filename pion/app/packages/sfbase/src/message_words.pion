@@ -28,7 +28,7 @@ pub fn ref_mention_at_color(accent : Int64) -> Int64 {
 
 ///|
 /// Single definition of a mention's `WordsSet` form for the composer editor (`@` lighter, title in `accent`).
-pub fn ref_mention_sets(from : Int, to : Int, accent : Int64) -> Array[ui::WordsSet] {
+pub fn ref_mention_sets(from : Int, to : Int, accent : Int64, icon~ : Bool = false) -> Array[ui::WordsSet] {
   if to <= from {
     return []
   }
@@ -38,7 +38,8 @@ pub fn ref_mention_sets(from : Int, to : Int, accent : Int64) -> Array[ui::Words
       to: from + 1,
       weight: 0,
       style: 0,
-      color: ref_mention_at_color(accent),
+      // Keep the advance and caret stops of @ under the station icon.
+      color: if icon { 0xFFFFFF00L } else { ref_mention_at_color(accent) },
       ground: 0L,
       strike: false,
       leads: false,
@@ -90,7 +91,7 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
   let shown = if agents.length() > ref_marks_most { ref_marks_most } else { agents.length() }
   let extra = agents.length() - shown
   let marks : Array[text::InlineDrawing] = []
-  // Stations keep the composer's @ even after delivery. Only chats have agent marks.
+  // Only chat links have agent marks. Station links use a text prefix in sent messages.
   let marked = (link != "" || !on_primary) && words::station_of_ref(link, origin=cloud_origin()).is_none()
   if marked && shown == 0 {
     match sf::mention_monoid_drawing() {

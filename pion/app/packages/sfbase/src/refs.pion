@@ -324,10 +324,10 @@ fn refs_styles_mapped(f : RefField, text : String, spans : Array[ui::AtomicSpan]
 ///|
 /// Attaches mention styling (`Field::sets`), copy serialization (`Field::on_copy`), and closed-menu cleanup to
 /// draft `key`'s field. Zero core RPCs.
-pub fn refs_follow(_src : Source, key : String, input : ui::Field) -> Unit {
+pub fn refs_follow(_src : Source, key : String, input : ui::Field, station_icons~ : Bool = false) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
-  input.sets(refs_sets_by(key, fn() { sf::alpha(sf::theme().p.subtle, mark_ink_share) }))
+  input.sets(refs_sets_by(key, fn() { sf::alpha(sf::theme().p.subtle, mark_ink_share) }, station_icons~))
   input.on_copy(fn(selected, rel_spans) {
     words::serialize_mentions(refs_shown_of(f, selected, rel_spans))
   })
@@ -668,7 +668,7 @@ fn refs_line_may_be_item(words : String, end : Int) -> Bool {
 /// How draft `key`'s field sets its words as they are written (`Field::sets`):
 /// Markdown styles computed on serialized form and mapped back to editor offsets (skipping mention interiors), merged
 /// with mention styles from the single definition (`ref_mention_sets`).
-pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64) -> (String) -> Array[ui::WordsSet] {
+pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64, station_icons~ : Bool = false) -> (String) -> Array[ui::WordsSet] {
   let accent = match accent { Some(a) => a, Option::None => fn() { sf::theme().p.accent } }
   let made : signals::Ref[Option[(String, Array[ui::AtomicSpan], Int64, Int64, Array[ui::WordsSet])]] = signals::ref_new(Option::None)
   fn(s) {
@@ -711,7 +711,8 @@ pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64)
           set.push(styles[i])
           i += 1
         }
-        for ms in ref_mention_sets(sp.start, sp.end, acc) {
+        let icon = station_icons && ref_station_address(f, sp).is_some()
+        for ms in ref_mention_sets(sp.start, sp.end, acc, icon~) {
           set.push(ms)
         }
       }
@@ -723,6 +724,22 @@ pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64)
     made.v = Some((s, spans, ink, acc, set))
     set
   }
+}
+
+fn ref_station_address(f : RefField, span : ui::AtomicSpan) -> Option[String] {
+  guard collections::ordered_map_get_mapkey(f.span_links, span.id) is Some(link) else { return None }
+  words::station_of_ref(link, origin=cloud_origin())
+}
+
+///|
+/// The station links in the field, by span ID and UTF-16 offset. A typed @ has no span.
+pub fn refs_station_spans(key : String, input : ui::Field) -> Array[(Int, Int, String)] {
+  let spans = input.spans()
+  if spans.is_empty() { return [] }
+  let f = ref_field(key)
+  collections::arr_filter_map(spans, fn(sp) {
+    collections::opt_map(ref_station_address(f, sp), fn(address) { (sp.id, sp.start, address) })
+  })
 }
 
 ///|

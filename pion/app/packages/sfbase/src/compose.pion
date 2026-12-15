@@ -313,7 +313,7 @@ fn writing_cached(src : Source, key : String) -> Writing {
       // field's words followed for what the core reads of them, and the core's composer topic adopted)
       let following = signals::held_while_read(fn() {
         // (what the core reads of its field's words: its marks, its `@` words, refs.mbt; its `/` skills, skills.mbt)
-        refs_follow(src, key, state.field)
+        refs_follow(src, key, state.field, station_icons=true)
         skills_follow(key, state.field)
         signals::effect(fn() {
           let t = topic.get()

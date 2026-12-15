@@ -871,3 +871,44 @@ test "station mention search leaves @station available as a chat title query" {
   t.draw()
   if t.ime().1 != "@Station docs " { panic("station must be a normal search term") }
 }
+
+///|
+test "station mention draws its station icon at the prefix through edits and draft restore" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("发给 @map")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  let key = "ws1/st1:s-c1"
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
+  let check = fn(at : Int) {
+    t.run_for(ui::move_most_ms)
+    let lines = collections::opt_unwrap(field.lines())
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let (x, y) = lines.place(at)
+    let icons = collections::arr_filter(tree.drawn(), fn(d) {
+      tree.drawn_name(d.id) == "sf/pic/glyph/laptop" && d.y >= lines.room.1 && d.y < lines.room.1 + lines.room.3
+    })
+    if icons.length() != 1 || (icons[0].x - x).abs() > 1.0 || (icons[0].y + icons[0].h / 2.0 - y - lines.line_h() / 2.0).abs() > 1.0 {
+      panic("expected Maple's laptop at its @")
+    }
+  }
+  check(3)
+  let saved = sfbase::refs_serialized(key, field)
+  field.pick(0, 0)
+  t.compose("han")
+  check(6)
+  t.compose("")
+  t.type_text("🌙\n")
+  check(6)
+  sfbase::refs_put(key, field, "")
+  t.draw()
+  sfbase::refs_put(key, field, saved)
+  check(3)
+  if t.ime().1 != "发给 @Maple " { panic("the icon changed the draft") }
+  t.backspace()
+  t.backspace()
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "发给 " || !sfbase::refs_station_spans(key, field).is_empty() { panic("station not removed as one mention") }
+}
