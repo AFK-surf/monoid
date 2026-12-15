@@ -1,6 +1,5 @@
-// The pages on the core: `useTopic` renders a topic's current value, `useCall`
-// makes calls. Components that want the same topic share one subscription.
-import { useCallback, useContext, useRef, useSyncExternalStore } from "preact/compat";
+// The pages on the core: `useTopic` renders a topic's current value. Components that want the same topic share one subscription.
+import { useCallback, useContext, useSyncExternalStore } from "preact/compat";
 import { InBones } from "@stillfail/ui/inBones.ts";
 import { BUILT_AT } from "./built.ts";
 import { connectCore, type CoreClient, type CoreError, type Topic } from "./client.ts";
@@ -138,35 +137,3 @@ export function useTopic<T = unknown>(topic: Topic | null): TopicState<T> {
   // On the server (the site built to HTML) the same: what is known already.
   return useSyncExternalStore(subscribe, snapshot, snapshot) as TopicState<T>;
 }
-
-/**
- * What a component takes from a topic (`select` of its state): drawn again only when that changes (`same`, by default
- * the same value), not each time anything else in the topic does. `select` may be a new function each render.
- */
-export function useTopicSelect<T, S>(topic: Topic | null, select: (state: TopicState<T>) => S, same: (a: S, b: S) => boolean = Object.is): S {
-  if (useContext(InBones)) topic = null;
-  const key = topic ? topicKey(topic) : null;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const subscribe = useCallback((listener: () => void) => (topic && key ? listen(key, topic, listener) : () => undefined), [key]);
-  const pick = useRef(select);
-  pick.current = select;
-  // The state last taken from and how, and what was taken: the same while both are (a render's new `select` takes again,
-  // and keeps what it had if that is the same).
-  const last = useRef<{ key: string | null; state: TopicState<unknown> | null; select: unknown; picked: S } | null>(null);
-  const snapshot = () => {
-    const state = (key ? entry(key, topic!).state : IDLE) as TopicState<T>;
-    const was = last.current;
-    if (was && was.key === key && was.state === state && was.select === pick.current) return was.picked;
-    const picked = pick.current(state);
-    last.current = { key, state, select: pick.current, picked: was && was.key === key && same(was.picked, picked) ? was.picked : picked };
-    return last.current.picked;
-  };
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
-/** `call(name, params)` on the page's core. */
-function useCall(): (name: string, params?: unknown, onProgress?: (value: unknown) => void, signal?: AbortSignal) => Promise<unknown> {
-  const quiet = useContext(InBones);
-  return useCallback((name: string, params?: unknown, onProgress?: (value: unknown) => void, signal?: AbortSignal) => quiet ? Promise.resolve(undefined) : core().call(name, params, onProgress, signal), [quiet]);
-}
-

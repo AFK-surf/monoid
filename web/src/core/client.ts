@@ -1,4 +1,3 @@
-import { UNTRACKED_OPERATIONS } from "./operations.ts";
 // The UI's side of the core: one channel to the worker
 // that runs it, calls with request ids, and subscriptions that survive the
 // worker being replaced. Each tab has a dedicated Worker; one of them runs the
@@ -129,7 +128,7 @@ export type Topic =
   // How its person likes it on this device, and what the device is (prefs.ts).
   | { topic: "prefs" }
   // What people set going on this device and the core has not finished: each call that changes something, until it
-  // answers (client/core-ts/src/doing.ts; doing.ts).
+  // answers (client/core-ts/src/doing.ts).
   | { topic: "doing" }
   | { topic: "composer"; key: string }
   | { topic: "previewLoad"; station: string; port: number }
@@ -280,20 +279,6 @@ const RETRY_MS = [0, 1000, 2000, 5000, 10_000, 30_000];
 /** A worker that answered before and says nothing this long after the page is back is taken for gone. */
 export const WAKE_ANSWER_MS = 5000;
 
-// Promise identity survives thin generated bindings. Only identifying scalar params are retained, never bodies/tokens.
-interface CallDetails { name: string; on: Record<string, string | number | boolean>; tracked: boolean }
-const calls = new WeakMap<Promise<unknown>, CallDetails>();
-let capturing: CallDetails[] | undefined;
-/** Identifies the call behind a thin .then/async adapter. Multi-call orchestration keeps local feedback. */
-export function captureCall<T>(run: () => Promise<T>): { promise: Promise<T>; details: CallDetails | undefined } {
-  const parent = capturing;
-  const found: CallDetails[] = [];
-  capturing = found;
-  try { const promise = run(); return { promise, details: calls.get(promise) ?? (found.length === 1 ? found[0] : undefined) }; }
-  finally { capturing = parent; }
-}
-export const callDetails = (promise: Promise<unknown>) => calls.get(promise);
-
 export class CoreClient {
   readonly #open: Opener;
   readonly #schedule: (ms: number, run: () => void) => void;
@@ -408,11 +393,6 @@ export class CoreClient {
         signal.addEventListener("abort", onAbort, { once: true });
       }
     });
-    const on = Object.fromEntries(Object.entries((params ?? {}) as Record<string, unknown>).filter(([k, v]) =>
-      !/token|code|password|secret/i.test(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))) as CallDetails["on"];
-    const details = { name, on, tracked: !UNTRACKED_OPERATIONS.has(name) };
-    calls.set(promise, details);
-    capturing?.push(details);
     return promise;
   }
 

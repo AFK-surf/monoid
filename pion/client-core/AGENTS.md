@@ -44,7 +44,7 @@ Rules only: what each source does is in its head comment (one naming client/core
 - Read work follows sent work: answering a query or applying a sync cause reads at most 2x what it sends or writes (or 8 KB) and stays constant as the workspace grows 3x (`test/pion-scale-gate.test.mjs`, `test/pc-scale-gate.test.mjs`, `test/parity-b6d2-budgets.test.mjs`, whose known lists only fall).
 - `sensitive` topics, kept values stripped of logins, `authGen` / `vaultGen` and a protected write's `CallAuth`: `packages/core_runtime/AGENTS.md` (Authorization and what is kept).
 - An account keeps a gate for each of the cloud's rate limits (`cc_account_limited.pion`), closed until its `Retry-After`: that bucket's background reads wait behind it, each asked once as it opens; one gate never holds another's reads, and what a person asks is never held by one.
-- `shared/ops.ts` and `shared/shapes/schema.ts` are the contracts the UIs' bindings and types are made of (`scripts/operations.ts`, `scripts/shapes.ts`): edit the source and run the script, never the outputs.
+- `shared/shapes/schema.ts` is the contract the web's types are made of (`scripts/shapes.ts`): edit the source and run the script, never the output.
 
 ### What is kept
 
