@@ -2,13 +2,13 @@
 // shipped; `pion-ui.yml` builds and runs it):
 //
 //   core_gate perf [<repo root>]   the reads a page asks and the writes the core makes, held to their budgets and plans
-//   core_gate budgets-a [<repo root>]   wire, chat and archive budgets on SQLite
+//   core_gate budgets [<repo root>]   wire, view, schema and SQL budgets on SQLite
 //   core_gate view-work [<repo root>]   topic reads and emitted frames at three sizes
 //   core_gate pc-scale [<repo root>]    account and station scaling, with pc-scale-alloc <spec.json> workers
 //   core_gate sfreplay-rpc         the protocol functions `test/sfreplay-audit.test.mjs` holds to the TypeScript ones
 
 fn usage(world : World) -> Int {
-  io_eprintln(world, "usage: core_gate (perf|budgets-a|view-work|pc-scale) [<repo root>] | core_gate sfreplay-rpc")
+  io_eprintln(world, "usage: core_gate (perf|budgets|view-work|pc-scale) [<repo root>] | core_gate sfreplay-rpc")
   2
 }
 
@@ -24,8 +24,8 @@ pub fn main(world : World) -> Int {
   if cmd == "pc-scale-alloc" && args.length() == 3 {
     return pc_alloc_main(world, args[2])
   }
-  if cmd == "budgets-a" {
-    return budgets_a(world, if args.length() > 2 { args[2] } else { "." })
+  if cmd == "budgets" {
+    return budgets(world, if args.length() > 2 { args[2] } else { "." })
   }
   if cmd == "perf" {
     return perf_main(world, if args.length() > 2 { args[2] } else { "." })

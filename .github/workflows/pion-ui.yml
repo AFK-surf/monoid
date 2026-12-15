@@ -3659,8 +3659,8 @@ jobs:
 
   # `pion/client-core`'s own checks: format, the workspace's tests, including `core_runtime`, as `--release` builds
   # (what ships; no package of `pion/client-core` calls `debug_assert`, which `check-structure.mjs` refuses, so a debug
-  # build would test nothing more there, and a test build type-checks every package of the workspace, `parity_cli` and
-  # the `#verify` kernels among them, so no `pionc check` runs beside it), the POSIX and Android `secure.*` natives
+  # build would test nothing more there, and a test build type-checks every package in the workspace, including
+  # the `#verify` kernels, so no `pionc check` runs beside it), the POSIX and Android `secure.*` natives
   # (Android's over a made-up JavaVM, under ASan and UBSan), the structure gate, and the perf, alloc, wire-budget and
   # b6e3 view suites. The natives run beside the client core. `pion/rules` and `pion/sched` (amd64 and arm64) are tested
   # in pion-rules-sched, which this group turns on too.
@@ -3786,7 +3786,7 @@ jobs:
       # Stands in for AFK-surf/pion's "cache progress after a cut" change (unindexed products adopted into the index,
       # `testmeta` written per task) until the pin includes it, then goes: pionc 57380b7a indexes a test pool's objects
       # and binaries only when the whole pool ends, so a cut round's finished ones are saved unindexed, and the next
-      # round's first other pionc to end (parity_cli's build, the rules' tests) sweeps them as orphans older than its
+      # round's first other pionc to end (core_gate's build, the rules' tests) sweeps them as orphans older than its
       # 10-minute grace before the pool probes them. Products are published by rename, so a file with a product's name
       # is whole; refreshed, the pool takes it (a probe needs the file, not its index row) and indexes it as it ends.
       # Each generation is refreshed once: only what is newer than the marker (what the last cut round published), and
@@ -3826,12 +3826,8 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
-          # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
-          # commit's fsyncs wait on it (some 20,000 a file; a schema suite 52 s and parity-b6d2-budgets 61 s on a
-          # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Taken once, by the step's first shell, only
-          # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
-          # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
-          # TMPDIR); else TMPDIR stays as it was. The shell that made it, and only that one, removes it at the end
+          # Keep the native suites' temporary databases on tmpfs when it has room and can
+          # execute the alloc gate. Only the shell that made the directory removes it.
           node_tmp_made=""
           if [ -z "${CORE_TEST_NODE_TMP+set}" ]; then
             node_tmp_made="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -3944,56 +3940,37 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
             "$RUNNER_TEMP/core_secure_android_test"
-            # Native parity and the unit suites share the same release dependency objects.
-            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
+            # The native gates and the unit suites share the same release dependency objects.
             (
               cd "$test_root"
-              TIMEFORMAT="parity_cli release build: %3R s"
-              time "$PIONC" build --release -o "$PION_PARITY_BIN" pion/client-core/packages/parity_cli
               TIMEFORMAT="core_gate release build: %3R s"
               time "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
             )
-            # Older suite helpers ask pionc to build parity_cli into their own temp directories.
-            # Give each helper a copy of the release binary. Forward the runtime fixture build as usual.
-            export PION_CI_COMPILER="$PIONC"
-            export PION_RT_LIB="${PION_RT_LIB:-$(dirname "$PIONC")/../lib/libpionrt.a}"
-            cat > "$RUNNER_TEMP/pionc-parity" <<'SH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          if [[ "$#" == 4 && "$1" == build && "$2" == -o && "$4" == pion/client-core/packages/parity_cli ]]; then
-            cp "$PION_PARITY_BIN" "$3"
-          else
-            exec "$PION_CI_COMPILER" "$@"
-          fi
-          SH
-            chmod +x "$RUNNER_TEMP/pionc-parity"
             # (what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only
-            # falls; the wire budgets in their own file so they run in parallel. The live contract job runs the 3-scale
+            # falls; the wire budgets in their own process so they run in parallel. The live contract job runs the 3-scale
             # view work and the account and station scale gate off these four CPUs)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             # (the store's plans and its reads at 1× and 3× the workspace, counted on the system's SQLite: KNOWN_* and
-            # GROWS only fall. Beside the Node suites, its own log, waited for after them)
+            # GROWS only fall. Beside the allocation suite, its own log, waited for after them)
             (
               TIMEFORMAT="core_gate perf: %3R s"
               time "$RUNNER_TEMP/core_gate" perf "$PWD"
             ) > "$RUNNER_TEMP/core_gate_perf.log" 2>&1 &
             PID_PERF=$!
             (
-              TIMEFORMAT="core_gate budgets-a: %3R s"
-              time "$RUNNER_TEMP/core_gate" budgets-a "$PWD"
-            ) > "$RUNNER_TEMP/core_gate_budgets_a.log" 2>&1 &
-            PID_BUDGETS_A=$!
+              TIMEFORMAT="core_gate budgets: %3R s"
+              time "$RUNNER_TEMP/core_gate" budgets "$PWD"
+            ) > "$RUNNER_TEMP/core_gate_budgets.log" 2>&1 &
+            PID_BUDGETS=$!
             RC_NATIVE_SUITES=0
-            PIONC="$RUNNER_TEMP/pionc-parity" \
-              node --test --test-concurrency=3 \
+            node --test \
               --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
-              pion/client-core/test/core-alloc-gate.test.mjs \
-              pion/client-core/test/parity-b6d2-budgets.test.mjs || RC_NATIVE_SUITES=$?
+              pion/client-core/test/core-alloc-gate.test.mjs || RC_NATIVE_SUITES=$?
             wait "$PID_PERF" || { RC_NATIVE_SUITES=$?; echo "core_gate perf failed"; }
-            wait "$PID_BUDGETS_A" || { RC_NATIVE_SUITES=$?; echo "core_gate budgets-a failed"; }
-            cat "$RUNNER_TEMP/core_gate_perf.log" "$RUNNER_TEMP/core_gate_budgets_a.log"
+            wait "$PID_BUDGETS" || { RC_NATIVE_SUITES=$?; echo "core_gate budgets failed"; }
+            cat "$RUNNER_TEMP/core_gate_perf.log" "$RUNNER_TEMP/core_gate_budgets.log"
             exit "$RC_NATIVE_SUITES"
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
