@@ -211,6 +211,11 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  // (`station_kind_addr_confirmed`: made now of an empty `station`, else after the first views (`log.index`), since
+  // making it reads every overview whole, past its JSON to `confirmed`; reads go by `station_kind_address` till then)
+  if !names.contains(STATION_CONFIRMED_NAME) && table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1") {
+    let _ = db.exec(STATION_CONFIRMED)
+  }
   // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: retired synchronously
   // only when `chat_session` is already current and not deferred in `indexes_later`, so no zero-index gap occurs)
   if names.contains("chat_session_order") && !db.indexes_later.contains("chat_session") {
@@ -257,6 +262,12 @@ fn sql_budget_small_indexes() -> String {
   "CREATE INDEX IF NOT EXISTS station_kind_address ON station(kind, address);" +
   "CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz';"
 }
+
+/// What the stations' pages read of `station` beside its key: its kind, address and `confirmed`, so a read of a row's
+/// `confirmed` and its parts kept apart (`station_part`) reads none of its JSON, which `confirmed` follows in the row
+/// (an overview's runs to megabytes of overflow pages). Of `station_kind_address`'s columns first, it serves its reads.
+pub let STATION_CONFIRMED_NAME : String = "station_kind_addr_confirmed"
+pub let STATION_CONFIRMED : String = "CREATE INDEX IF NOT EXISTS station_kind_addr_confirmed ON station (kind, address, confirmed)"
 
 pub fn sql_drop_chat_session_order() -> String {
   "DROP INDEX IF EXISTS chat_session_order"

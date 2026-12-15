@@ -54,7 +54,7 @@ test "an open of an account whose overviews all have their parts kept reads no o
   let lines : Array[String] = []
   for r in plans { lines.push(sql::col_text(r, 3)) }
   let plan = lines.join(" | ")
-  kli_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_address (kind=?)") && plan.contains("SEARCH s2 USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)") && !plan.contains("SCAN"), "plan: " + plan)
+  kli_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && plan.contains("SEARCH s2 USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)") && !plan.contains("SCAN"), "plan: " + plan)
   // (as many VM steps as the same check with no overview at all: the overview's subquery never ran)
   let checked = s.ran.length()
   let _ = spr_int(again, "SELECT count(*) FROM (" + SPR_MISSING + ")")

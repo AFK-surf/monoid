@@ -427,6 +427,9 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   if name == "slack_said_user" {
     return db.exec_index(SLACK_SAID_USER_DDL)
   }
+  if name == STATION_CONFIRMED_NAME {
+    return db.exec_index(STATION_CONFIRMED)
+  }
   for k in kept_key_indexes() {
     if k.0 == name {
       // (one of an older statement let go of first: what is kept stands)
@@ -483,6 +486,10 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   }
   if tables.contains("session") && !indexes.contains(SESSION_LISTED_KEY_NAME) {
     out.push(SESSION_LISTED_KEY_NAME)
+  }
+  // (the stations' kind, address and `confirmed`: an open made it only of an empty table, `ensure_open_schema`)
+  if tables.contains("station") && !indexes.contains(STATION_CONFIRMED_NAME) {
+    out.push(STATION_CONFIRMED_NAME)
   }
   for l in log_numbers() {
     if !indexes.contains(l.0) {
