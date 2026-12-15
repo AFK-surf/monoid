@@ -1250,6 +1250,38 @@ fn SharedHubLink::connector_send_k(
   })
 }
 
+/// Whether the workspace's Hub waits a probe's backoff, or its probe's dial, after a socket lost (`retry_probe`), not
+/// refused by the cloud.
+fn HubClientPool::backing_off(self : HubClientPool, workspace : String) -> Bool {
+  match self.routes.get(workspace) {
+    Some(url) => self.probes.contains(url) && !self.refused_urls.contains(url)
+    None => false
+  }
+}
+
+/// The link a station's request goes on, never one that would hold it on a Hub known to be failing: a socket lost or
+/// refused waits its probe's backoff (`retry_probe`) and is dialled by that probe alone, and the probe's own dial serves
+/// no request till it is welcomed (the slow steps, the token, the open and the handshake, behind it; its rosters a round
+/// trip under its handshake's deadline, told a workspace at a time by `complete_roster`), so a request meanwhile goes
+/// on P2P at once (`hub_down`) and the streams fallen back come back by `presence_moved` as it does. A first dial, and
+/// one after a wake or an authorization change let go of the backoff, is shared by every request as ever.
+fn HubClientPool::route_link(self : HubClientPool, workspace : String) -> Option[SharedHubLink] {
+  let url = match self.routes.get(workspace) {
+    Some(value) => value
+    None => return None
+  }
+  if self.refused_urls.contains(url) {
+    return None
+  }
+  let failing = self.backing_off(workspace)
+  match self.links.get(url) {
+    Some(link) if !link.closed => {
+      if link.welcomed || !failing { Some(link) } else { None }
+    }
+    _ => if failing { None } else { self.link(workspace) }
+  }
+}
+
 fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[SharedHubLink] {
   let url = match self.routes.get(workspace) {
     Some(value) => value
