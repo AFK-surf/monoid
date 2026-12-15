@@ -1,5 +1,5 @@
 // File-backed SQLite shell for `parity_cli` physical write-amplification gates (`perf.physicalWriteGate`).
-// Uses `native/sql_phys_meter.c` (real `libsqlite3` with WAL/cache_size PRAGMAs matching `client/shell/src/sql.rs`)
+// Uses `native/sql_phys_meter.c` (real `libsqlite3` with WAL/cache_size PRAGMAs matching `pion/client-core/packages/sql_native/src/sql_native.pion`)
 // to read exact `SQLITE_DBSTATUS_CACHE_WRITE` (`dirty_pages`) and `sqlite3_commit_hook` (`commits`).
 
 import "base_codec"

@@ -1,5 +1,5 @@
 // The budgets a statement or a step runs under on a station's connection (`Db::*_within`): the station's host of the
-// contract the shell keeps too (client/shell/src/sql.rs). Every statement is measured into `sqlite_ffi`'s meter.
+// contract the shell keeps too (pion/client-core/packages/sql_native/src/sql_native.pion). Every statement is measured into `sqlite_ffi`'s meter.
 
 import "base_codec"
 import "sqlite_ffi"
@@ -156,7 +156,7 @@ fn Db::begin_failed[T](self : Db, e : SqlError, t0 : Int64) -> Within[T] {
 
 /// Why a step's budget is spent as it begins (`sqlite_ffi::BY_*`), or 0: no steps left, its time already out, or
 /// giving way with the app's messages already waiting. Such a step runs no BEGIN and is out at once, as on every host
-/// (client/shell `sql.rs` `begin`, client/core-ts `WasmSql.step`).
+/// (sql_native, web `WasmSql.step`).
 fn spent_at_start(b : Budget) -> Int {
   if b.steps == 0L {
     sqlite_ffi::BY_STEPS

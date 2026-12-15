@@ -1,5 +1,5 @@
 // A host's own SQLite beside the shell (`register_native_driver`): what the shell's `sql.*` asks answer
-// (client/shell/src/sql.rs), answered in the process with no JSON between, for a shell whose databases are a directory
+// (web/src/core/wasm-sql.ts), answered in the process with no JSON between, for a shell whose databases are a directory
 // of the host's (`shell::Shell::direct_sql_dir`, a native host's). Every other shell (the web's, a test's stand-in,
 // `sqlite_shell`) is asked as ever. A handle keeps the way it was opened (`Sql::use_native`) till it is closed.
 // Answers and failures are the shell's own: the same `ASK_PREEMPTED` / `ASK_REFUSED` messages, rows, counts and meter.
@@ -90,7 +90,7 @@ fn ask_of[T](r : Result[T, shell::ShellError], ok : (T) -> base_codec::Json) -> 
   }
 }
 
-/// A parameter as the shell binds one given as JSON (sql.rs `sql_params`): null, `true` as 1, a whole number as an
+/// A parameter as the shell binds one given as JSON: null, `true` as 1, a whole number as an
 /// integer (its exact digits where it has them), another as a real, text, bytes (an array of numbers) as a blob, an
 /// object as its JSON text.
 pub fn param_of_json(p : base_codec::Json) -> SqlParam {

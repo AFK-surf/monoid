@@ -1,9 +1,6 @@
 // What each statement cost, by its SQL's fingerprint: a table a connection, kept in C beside the connection
-// (station_sqlite.c `stq_meter_*`: a statement takes its own connection's lock alone), as the shell keeps its own
-// (client/shell/src/sql_meter.rs) and the web its (client/core-ts/src/hosts/sql-meter.ts). The fingerprint is the SQL
-// with every literal and parameter a `?`, never a value it was given, the same in all three (held to
-// client/shell/tests/sql_fingerprints.json). `sql_db` measures every statement into it; a test's shell over SQLite
-// (pion/client-core's sqlite_shell) too.
+// (station_sqlite.c `stq_meter_*`). The station and native apps share this meter. The web (web/src/core/sql-meter.ts)
+// uses the same fingerprints (client/shell/tests/sql_fingerprints.json). Each literal and parameter becomes a `?`.
 
 let METER_TEXT_MOST : Int = 300
 
@@ -39,7 +36,7 @@ fn fp_at(b : Bytes, i : Int) -> Int {
   b[i].to_int() & 0xFF
 }
 
-/// `sql` as its fingerprint reads it (sql_meter.rs `normalize`, byte for byte): comments and runs of white space gone
+/// `sql` as its fingerprint reads it: comments and runs of white space gone
 /// (one space kept where there was any), each string, number, blob and positional parameter a `?`, a list of them `?+`,
 /// a list of groups of them `(?)+` / `(?+)+`.
 pub fn normalize_sql(sql : String) -> String {

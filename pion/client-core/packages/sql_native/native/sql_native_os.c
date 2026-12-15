@@ -1,5 +1,5 @@
 // What `sql_native` needs of the system beside SQLite (`station_sqlite.c`): the databases' directory made, a database's
-// files removed, how long an account's database is waited for as it opens (client/shell/src/sql.rs `open_wait`), and
+// files removed, how long an account's database is waited for as it opens, and
 // whether a column's text is valid UTF-8 (its fast path past a lossy decode). Paths are UTF-8; on Windows each is
 // taken as UTF-16 (`_wmkdir`, `_wunlink`), so a directory under a name in any script is the one SQLite opens.
 

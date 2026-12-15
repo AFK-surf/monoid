@@ -1,18 +1,12 @@
-//! The native shell of the core in TypeScript in the apps (client/core-ts `hosts/bridge.ts`; apps/mbui/engine runs it
-//! in Hermes from C++): everything the core asks of its host that a JS engine has not, done on tokio's threads and on
-//! a thread for the disk, and answered through a C callback. What it does is what the Rust core's native host (client/ffi) did (reqwest,
-//! tokio-tungstenite, a file per storage key in the data directory, TCP to adbd) and what the station's addon does for
-//! Node (iroh), so a phone moving from the Rust core keeps its sign-in. Each signed-in account's database is SQLite,
-//! `databases/<name>.db` (beside the storage keys' files: `accounts` is one), used synchronously by the core's thread
-//! (`sql.*`); the former `core.db` is only read, once.
+//! Native I/O for the Pion core. The core calls bundled SQLite directly through the sf_sqlite3_* exports.
 //!
-//! Operations are named and take JSON and maybe bytes; bridge.ts lists them. `sf_shell_call` answers later through
+//! Operations are named and take JSON and maybe bytes. `sf_shell_call` answers later through
 //! `complete(ctx, id, json, error, bytes)` from any thread; `sf_shell_call_sync` answers at once.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use iroh::Endpoint;
@@ -48,11 +42,7 @@ mod mesh;
 mod net;
 mod screen_dgram;
 mod screen_tap;
-mod sql;
-mod sql_meter;
 mod sqlite_ffi;
-#[cfg(test)]
-mod sql_tests;
 #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 mod tar;
 mod tls;
@@ -76,7 +66,6 @@ use iroh_ops::Kept;
 use istream::Halves;
 use net::{HttpResponse, Listener, SocketClose, SocketRead, SocketWrite, WsBounds, WsCloseGuard, WsFrame, WsWrite, http_client};
 use screen_tap::Tell;
-use sql::{DbHandle, open_wait};
 use tls::tls_config;
 use zstd_ops::Unzstd;
 
@@ -189,9 +178,8 @@ pub(crate) struct Inner {
     pub(crate) complete: Complete,
     pub(crate) ctx: Ctx,
     pub(crate) dir: PathBuf,
-    /// One thread does every file and database job, in the order they were asked for (as the Rust core's did).
+    /// One thread does every file job, in the order they were asked for (as the Rust core's did).
     disk: Mutex<mpsc::Sender<Job>>,
-    pub(crate) db: Arc<Mutex<DbHandle>>,
     pub(crate) tls: Arc<rustls::ClientConfig>,
     /// Cached client TLS config with `http/1.1` ALPN for raced HTTPS requests (reuses TLS session cache).
     pub(crate) tls_h1: Arc<rustls::ClientConfig>,
@@ -206,21 +194,8 @@ pub(crate) struct Inner {
     pub(crate) fetches: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
     pub(crate) handles: Mutex<handles::Handles>,
     pub(crate) next: AtomicU64,
-    /// The accounts' databases open, by id, with their files: each with a lock of its own (sql.rs `Sqls`).
-    pub(crate) sqls: sql::Sqls,
-    /// What the statements of the connections closed since the last take cost, by fingerprint (`sql.meter`): each
-    /// open connection keeps its own (sql.rs `Conn`), merged in as it closes.
-    pub(crate) closed: Mutex<sql_meter::Sums>,
-    /// Whether the core's app has messages waiting (`sf_shell_set_waiting`), for a budget that gives way to them.
-    pub(crate) waiting: Arc<sql_meter::Waiting>,
-    /// A test's ceiling on every statement's steps outside a step (`sql.meter {strict}`); 0 none.
-    pub(crate) strict: AtomicU64,
-    /// Open SQLite connection count (`sqls.len()`), read lock-free by `stats_json` so stats never wait on SQLite I/O.
-    pub(crate) sqls_count: AtomicUsize,
     /// Files being read a part at a time (`text.open`), by id.
     pub(crate) texts: Mutex<HashMap<u64, TextReader>>,
-    /// How long an account's database is waited for as it is opened, while another process holds it (`open_wait`).
-    pub(crate) open_wait: std::time::Duration,
     /// Where a message for the app goes straight from here (`sf_shell_set_say`): none, nothing is tapped.
     pub(crate) say: Mutex<Option<(Say, Ctx)>>,
     /// Where a tapped view's records are offered first (`sf_shell_set_media`): none, all are said.
@@ -276,8 +251,7 @@ pub(crate) fn counted(op: &str, started: bool) {
 
 pub(crate) fn stats_json() -> Value {
     // Snapshot `calls` and live shell refs under `STATS`, then drop `STATS` before reading per-shell state so
-    // `counted()`/`tally()` across shell threads never stall behind per-shell locks, and never lock `inner.sqls`
-    // (which is held across synchronous SQLite disk I/O, WAL checkpoints, and busy waits).
+    // `counted()`/`tally()` across shell threads never stall behind per-shell locks.
     let (calls, shells) = {
         let mut stats = STATS.lock().unwrap();
         stats.shells.retain(|w| w.strong_count() > 0);
@@ -286,14 +260,12 @@ pub(crate) fn stats_json() -> Value {
         (calls, shells)
     };
     let mut handles: HashMap<&'static str, u64> = HashMap::new();
-    let mut sqls = 0usize;
     for inner in shells {
         for h in inner.handles.lock().unwrap().values() {
             *handles.entry(h.kind()).or_default() += 1;
         }
-        sqls += inner.sqls_count.load(Ordering::Acquire);
     }
-    json!({ "calls": calls, "handles": handles, "sqls": sqls })
+    json!({ "calls": calls, "handles": handles })
 }
 
 impl Tell for Inner {
@@ -420,7 +392,6 @@ impl Inner {
                 self.drop_handle(id_of(&a)?);
                 Ok(Answer::json(json!({})))
             }
-            "db.read" => self.db_read(&a).await,
             "fetch"
             | "stream.open"
             | "stream.read"
@@ -561,7 +532,10 @@ impl Inner {
         if let Some(value) = crypto::run_sync(op, a)? {
             return Ok(value);
         }
-        self.run_iroh_sync(op, a)
+        if op.starts_with("iroh.") || op.starts_with("conn.") || op == "dht.said" {
+            return self.run_iroh_sync(op, a);
+        }
+        Err(format!("no operation {op}"))
     }
 }
 
@@ -578,10 +552,6 @@ fn demote_background_thread() {
 
 impl Shell {
     pub fn start(dir: PathBuf, complete: Complete, ctx: *mut c_void) -> std::io::Result<Shell> {
-        Shell::start_waiting(dir, complete, ctx, open_wait())
-    }
-
-    pub(crate) fn start_waiting(dir: PathBuf, complete: Complete, ctx: *mut c_void, open_wait: std::time::Duration) -> std::io::Result<Shell> {
         std::fs::create_dir_all(&dir)?;
         // Two threads in an app; a station's program says how many it is to have (STILLFAIL_SHELL_THREADS: the station's
         // front, whose threads carry every byte of the station's iroh, its addon's on as many as the machine has cores).
@@ -604,7 +574,6 @@ impl Shell {
         let tls_h1 = Arc::new(tls::tls_config_with_ca(None, Some(&["http/1.1".to_string()])));
         let http = Mutex::new(http_client(&tls, false));
         let http_follow = Mutex::new(http_client(&tls, true));
-        let db = Arc::new(Mutex::new(DbHandle { path: dir.join("core.db"), conn: None }));
         #[cfg(any(target_os = "android", feature = "station"))]
         let adb = adb::Adb::new(dir.clone());
         let inner = Arc::new(Inner {
@@ -612,7 +581,6 @@ impl Shell {
             ctx: Ctx(ctx),
             dir,
             disk: Mutex::new(jobs),
-            db,
             tls,
             tls_h1,
             http,
@@ -621,13 +589,7 @@ impl Shell {
             fetches: Mutex::default(),
             handles: Mutex::default(),
             next: AtomicU64::new(1),
-            sqls: Mutex::default(),
-            closed: Mutex::default(),
-            waiting: Arc::default(),
-            strict: AtomicU64::new(0),
-            sqls_count: AtomicUsize::new(0),
             texts: Mutex::default(),
-            open_wait,
             say: Mutex::default(),
             media: Mutex::default(),
             #[cfg(any(target_os = "android", feature = "station"))]
@@ -713,20 +675,9 @@ impl Shell {
         };
         counted(op, true);
         counted(op, false);
-        // `preempted` and `refused` only for a call that gave a budget or opened a step (sql.rs `SqlFail`).
-        let done = match op {
-            "sql.all.bin" => match self.inner.sql_all_bin(&args) {
-                Ok(frame) => return frame,
-                Err(e) => Err(e),
-            },
-            _ if op.starts_with("sql.") => self.inner.sql(op, &args),
-            _ => self.inner.run_sync(op, &args).map_err(sql::SqlFail::Error),
-        };
-        let out = match done {
+        let out = match self.inner.run_sync(op, &args) {
             Ok(value) => json!({ "value": value }),
-            Err(sql::SqlFail::Error(error)) => json!({ "error": error }),
-            Err(sql::SqlFail::Preempted(p)) => json!({ "preempted": p }),
-            Err(sql::SqlFail::Refused(why)) => json!({ "refused": why }),
+            Err(error) => json!({ "error": error }),
         };
         serde_json::to_vec(&out).unwrap_or_default()
     }

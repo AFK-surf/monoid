@@ -1,4 +1,4 @@
-// A shell's `sql.*` asks answered on real SQLite, in memory, as `client/shell/src/sql.rs` answers them: for tests that
+// A shell's `sql.*` asks answered on real SQLite, in memory, as `sql_native` answers them: for tests that
 // run the cores' real statements on a real engine (the schema, its triggers and indexes, constraints, a value's
 // storage class, what a broken row reads as) instead of a stand-in that only recognises the statements it was written
 // for. Test support only (`[dev-dependencies]`).
@@ -6,7 +6,7 @@
 // A named database lives as long as the test's `SqliteShell`: each one is a shared in-memory database a connection of
 // the shell's own keeps open, so a database closed and opened again by its name (an app started again on the same
 // account) finds what was written, until `sql.delete` or `dispose`. `:memory:` is one of its own, gone as it is closed.
-// What sql.rs does with a file (WAL, an exclusive lock, a busy wait) has no meaning in memory and is left out.
+// What sql_native does with a file (WAL, an exclusive lock, a busy wait) has no meaning in memory and is left out.
 
 import "base_codec"
 import "effect"
@@ -89,9 +89,9 @@ pub struct SqliteShell {
   pub mut fail_commits : Int
   // (where its shell's asks find it: itself, let go of as it is disposed, the one loop of it)
   holder : Array[SqliteShell]
-  /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one (sql.rs `Waiting`).
+  /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one.
   waiting : Ptr
-  // (every statement run and the µs it took, only ever growing: `sql.total`, as sql.rs `TOTAL_CALLS`, `TOTAL_US`)
+  // (every statement run and the µs it took, only ever growing: `sql.total`)
   mut total_calls : Int64
   mut total_us : Int64
 }
@@ -218,7 +218,7 @@ fn id_arg(args : base_codec::Json) -> Option[Int] {
   }
 }
 
-/// `sql.*` op `op` with `args`, as sql.rs `Inner::sql` answers it.
+/// `sql.*` op `op` with `args`.
 pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::Json) -> shell::AskResult {
   match self.refuse.get(op) {
     Some(m) => return shell_err(m)
@@ -321,7 +321,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     if conn.step != 0 { return shell_err(shell::ASK_REFUSED + "step_open") }
     if !db.autocommit() { return shell_err(shell::ASK_REFUSED + "in_transaction") }
     let b = budget_arg(args)
-    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host (sql.rs `begin`):
+    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host:
     // spent is no steps left, its time already out (`ms: 0`), or giving way with the app's messages already waiting.
     let spent = if b.0 == 0L {
       sqlite_ffi::BY_STEPS
@@ -392,7 +392,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   if conn.step == 2 {
     return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(conn.out))
   }
-  // A budget of the call's own, or the test's ceiling where none is armed (sql.rs `statement`).
+  // A budget of the call's own, or the test's ceiling where none is armed.
   let own = match base_codec::json_get(args, "budget") { Some(_) => Some(budget_arg(args)); None => None }
   let at = if op == "sql.run" { conn.write_index(sql) } else { -1 }
   let print = if at >= 0 { conn.writes[at].print } else { sqlite_ffi::print_of(sql) }
@@ -483,7 +483,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   shell_err("no operation " + op)
 }
 
-/// A parameter as sql.rs `sql_params` binds it: whole numbers as integers, others as reals, text, null, `true` as 1,
+/// A parameter as sql_native binds it: whole numbers as integers, others as reals, text, null, `true` as 1,
 /// bytes (an array of numbers) as a blob, an object as its JSON text.
 fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
   match p {
@@ -515,7 +515,7 @@ fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
   }
 }
 
-/// A column as sql.rs reads it into JSON.
+/// A column as sql_native reads it into JSON.
 fn column_json(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
   let t = st.column_type(i)
   if t == sqlite_ffi::COL_INTEGER {
@@ -537,7 +537,7 @@ fn column_json(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
 }
 
 /// `sql` prepared, bound and stepped to its end: its columns' names and rows (`rows`: kept; else a statement giving
-/// a row is refused, as rusqlite's `execute` refuses one).
+/// a row is refused).
 /// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
 /// waiting on another's lock.
 fn stopped(code : Int, by : Int) -> Bool {
@@ -664,7 +664,7 @@ fn reads_alone(db : sqlite_ffi::Db, sql : String) -> Bool {
 }
 
 /// The 3 fingerprints of the most steps among the statements that ended in the last `ms`, every connection's merged
-/// (a core's turn reads several), each with its calls, steps and µs summed (sql.rs `sql.turn`).
+/// (a core's turn reads several), each with its calls, steps and µs summed.
 fn SqliteShell::turn(self : SqliteShell, ms : Int64) -> base_codec::Json {
   // (fp, text, calls, steps, µs)
   let list : Array[(String, String, Int64, Int64, Int64)] = []

@@ -2616,10 +2616,10 @@ test("plan asks pion-station-main's planner which shells its wait-shell waits on
   // A PR's planner is asked --pr, as pion-station-main's is, which leaves host_token to the queue: neither waits.
   assert.deepEqual(planOf("pull_request", "a..b", ["pion/client-core/packages/sync/src/mesh_station_connect.pion"]),
     { pion_station_need_x64: "false", pion_station_need_arm64: "false", pion_station_need_e2e: "false" });
-  assert.deepEqual(planOf("pull_request", "a..b", ["client/shell/src/sql.rs"]),
+  assert.deepEqual(planOf("pull_request", "a..b", ["client/shell/src/sqlite_ffi.rs"]),
     { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
   // client/shell: all three.
-  assert.deepEqual(planOf("merge_group", "a..b", ["client/shell/src/sql.rs"]),
+  assert.deepEqual(planOf("merge_group", "a..b", ["client/shell/src/sqlite_ffi.rs"]),
     { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
   // A pion/app change: none, and natives asks nothing (#12642).
   for (const event of ["pull_request", "merge_group"]) {

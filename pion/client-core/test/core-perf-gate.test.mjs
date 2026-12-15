@@ -791,7 +791,7 @@ test("a TypeScript core's write on thread drops the digests it makes stale, and 
 
 // Physical SQLite write-amplification and real COMMIT regression gates (Wave-2 G1):
 // runs on a real file-backed WAL SQLite database (`parity_cli`'s `sql_phys_meter.c`, matching
-// `client/shell/src/sql.rs` PRAGMAs) and measures `SQLITE_DBSTATUS_CACHE_WRITE` (`dirtyPages`)
+// `pion/client-core/packages/sql_native/src/sql_native.pion` PRAGMAs) and measures `SQLITE_DBSTATUS_CACHE_WRITE` (`dirtyPages`)
 // and `sqlite3_commit_hook` (`commits`).
 test("physical SQLite dirty_pages and real COMMIT regression gates", async () => {
   const dbPath = path.join(dir, "physical-write-gate.db");
