@@ -78,8 +78,8 @@ fn plugin_find_service_job(v : Option[codec::Json], st_addr : String, job_name :
         let nm = settings::text(Some(j), "name")
         let port = settings::number(Some(j), "port").to_int()
         let open = settings::flag(Some(j), "open")
-        let status = settings::text(Some(j), "status")
-        if st == st_addr && nm == job_name && port > 0 && open && (status == "running" || status == "exited") {
+        let state = settings::text(Some(j), "state")
+        if st == st_addr && nm == job_name && port > 0 && open && (state == "running" || state == "exited") {
           return Some(j)
         }
       }
@@ -128,7 +128,7 @@ fn plugin_embed_service_node(parent : view::View, src : sfbase::Source, ws : Str
       ServiceNow::{
         port: settings::number(j, "port").to_int(),
         name: job_name,
-        restarting: settings::text(j, "status") == "exited",
+        restarting: settings::text(j, "state") == "exited",
         restarts: settings::number(j, "restarts").to_int(),
         session: settings::text(j, "session"),
       }
