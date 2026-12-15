@@ -17,8 +17,6 @@ from ci_plan_pion_ui import (
     GROUP_RUNS,
     MAIN_INPUTS,
     PLAN_STEP,
-    REALSIZE_FULLSTACK_STEPS,
-    REALSIZE_UI_STEPS,
     checkouts,
     choose_baseline,
     group_evidence,
@@ -382,7 +380,7 @@ class PlanPionUiTest(unittest.TestCase):
 
     def test_pull_request_vs_merge_group_tiering(self) -> None:
         # Ordinary UI change on pull_request keeps fast feedback (ui_check, ui_smoke)
-        # while deferring heavy host, ui_suites (10 jobs), host_win (2 Windows VMs), and fullstack to merge_group.
+        # while deferring heavy host, ui_suites (8 runs), host_win (2 Windows VMs), and fullstack to merge_group.
         pr = plan_paths(["pion/ui/packages/sf/src/button.pion"], event="pull_request")
         self.assertTrue(pr["ui_check"])
         self.assertTrue(pr["ui_smoke"])
@@ -801,7 +799,7 @@ class PlanPionUiTest(unittest.TestCase):
         routed = {
             "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
             "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
-            "pion-app-replay-motion", "pion-app-realsize", "pion-app-replay-flows",
+            "pion-app-realsize", "pion-app-fullstack", "pion-app-replay-flows",
             "pion-client-core-contract",
         }
         hosted_linux = {
@@ -1221,15 +1219,21 @@ class MainPlanTest(unittest.TestCase):
             next(a for a in api if a["name"] == "pion-ui-check")["steps"].append({"name": "Upload", "conclusion": c})
             self.assertIsNotNone(group_evidence(api)["ui_check"], c)
 
-    def test_realsize_run_for_one_group_is_no_evidence_for_the_other(self) -> None:
-        for skipped, bad, good in ((REALSIZE_UI_STEPS, "ui_suites", "fullstack"), (REALSIZE_FULLSTACK_STEPS, "fullstack", "ui_suites")):
-            api = _api_jobs()
-            for st in next(a for a in api if a["name"] == "pion-app-realsize")["steps"]:
-                if st["name"] in skipped:
-                    st["conclusion"] = "skipped"
-            ev = group_evidence(api)
-            self.assertIsNotNone(ev[bad])
-            self.assertIsNone(ev[good])
+    def test_realsize_and_fullstack_are_each_their_own_groups_evidence(self) -> None:
+        # (pion-app-realsize runs for ui_suites alone, pion-app-fullstack for fullstack alone: no job two groups share)
+        for name, bad, good in (("pion-app-realsize", "ui_suites", "fullstack"),
+                                ("pion-app-fullstack", "fullstack", "ui_suites")):
+            for c in ("failure", "skipped", "cancelled"):
+                ev = group_evidence(_api_jobs(lambda n: c if n == name else "success"))
+                self.assertIsNotNone(ev[bad], (name, c))
+                self.assertIsNone(ev[good], (name, c))
+        self.assertEqual(GROUP_RUNS["fullstack"], {"pion-app-fullstack": ()})
+        self.assertEqual(GROUP_RUNS["ui_suites"]["pion-app-realsize"], ())
+        self.assertNotIn("pion-app-replay-motion", GROUP_RUNS["ui_suites"])
+        self.assertEqual(
+            [job_of(r) for g, runs in GROUP_RUNS.items() for r, steps in runs.items() if steps], [],
+            "no group gates steps of a job another group runs",
+        )
 
     def test_sfapp_smoke_and_rules_sched_are_each_their_own_groups_evidence(self) -> None:
         # (pion-app-sfapp-smoke runs for ui_smoke alone, pion-rules-sched for rules_sched alone,
@@ -1477,7 +1481,7 @@ class MainPlanTest(unittest.TestCase):
         # Without evidence from the preceding push, a skip alone proves nothing.
         ok = {k: None for k in ALL_KEYS}
         out1, _ = plan_main(["client/i18n/present.ts"], self.sparse, ok)
-        # (a job two groups share ran for the planned one, the other's steps skipped: pion-app-realsize's full-stack steps)
+        # (the groups not planned skipped whole)
         api = _history_jobs(*[g for g in ALL_KEYS if not out1[g]])
         out2, _ = plan_main([], self.sparse, group_evidence(api))
         self.assertEqual({k for k, v in out2.items() if v}, {k for k, v in out1.items() if not v})
@@ -2428,7 +2432,7 @@ class MainPushTest(unittest.TestCase):
         # 3. Fresh schedule run at HEAD that warmed only cache-writing ui_suites jobs (motion jobs skipped) counts as warmed!
         sched_jobs = _history_jobs()
         for j in sched_jobs:
-            if j["name"].startswith(("pion-app-ui-motion", "pion-app-pages-motion", "pion-app-replay-motion", "pion-client-core-contract")):
+            if j["name"].startswith(("pion-app-ui-motion", "pion-app-pages-motion", "pion-client-core-contract")):
                 j["conclusion"] = "skipped"
                 j["steps"] = []
         got, logs = run_sched(
@@ -2457,27 +2461,19 @@ class MainPushTest(unittest.TestCase):
         got, logs = run_sched([self.base(head, id=150, run_number=150, updated_at=fresh_ts)], {150: _history_jobs()}, sha="f" * 40)
         self.assertEqual(got, set(m.SCHEDULE_WARM_GROUPS), logs)
 
-    def test_whole_and_partial_realsize_skips(self) -> None:
+    def test_realsize_and_fullstack_skips(self) -> None:
         a, b = self.pair()
         for groups in [ALL_KEYS, ("ui_suites", "fullstack"), ("fullstack",), ("ui_suites",)]:
             got, logs = self.run_main([b, a], {40: _history_jobs(), 50: _history_jobs(*groups)})
             self.assertEqual(got, set(), logs)
             self.assertEqual(self.gets, ["listing", 50, 40])
-        for g, gates in [("fullstack", REALSIZE_FULLSTACK_STEPS), ("ui_suites", REALSIZE_UI_STEPS)]:
-            for name in REALSIZE_UI_STEPS + REALSIZE_FULLSTACK_STEPS:
-                for change in ("missing", "duplicate", "wrong"):
-                    jobs = _history_jobs(g)
-                    steps = next(j["steps"] for j in jobs if j["name"] == "pion-app-realsize")
-                    step = next(s for s in steps if s["name"] == name)
-                    if change == "missing":
-                        steps.remove(step)
-                    elif change == "duplicate":
-                        steps.append(step)
-                    else:
-                        step["conclusion"] = "success" if name in gates else "skipped"
-                    got, logs = self.run_main([b, a], {40: _history_jobs(), 50: jobs})
-                    self.assertIn(g, got, (name, change, logs))
-                    self.assertEqual(self.gets, ["listing", 50])
+        # (a job of one group that did not pass is that group's alone to run again)
+        for g, name in [("fullstack", "pion-app-fullstack"), ("ui_suites", "pion-app-realsize")]:
+            for c in ("failure", "cancelled"):
+                jobs = _history_jobs()
+                next(j for j in jobs if j["name"] == name)["conclusion"] = c
+                got, logs = self.run_main([b, a], {40: _history_jobs(), 50: jobs})
+                self.assertIn(g, got, (name, c, logs))
 
     def test_both_runs_and_plans_must_succeed_once(self) -> None:
         a, b = self.pair()
