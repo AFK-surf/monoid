@@ -689,6 +689,9 @@ fn query_jobs_ends_from_db(db : sql_db::Db, ids : Array[String]) -> Result[Map[S
 // using a separate read-only SQLite connection (`PRAGMA query_only = ON`) so the sessions actor
 // thread and its writer DB are never blocked or queried. Serialized single-flight per station
 // (`JobUpkeepGate`) so concurrent `JobUpkeep` requests never race `rotate_in_place` on `.1`.
+// `known_terminal` is the gate's cache of jobs already seen ended within their keep window
+// (`station_jobs::upkeep_files_with_ends`); the reader connection opens only when a pass has
+// something to look up, so a pass over cached jobs alone touches no SQLite at all.
 struct JobUpkeepJob {
   db_path : String
   jobs_dir : String
@@ -698,6 +701,7 @@ struct JobUpkeepJob {
   waiters : ImmArray[host_http::Pending]
   running : AtomicInt
   on_done : Option[host_runtime::Mailbox[Request]]
+  known_terminal : Mutex[Map[String, Int64]]
 }
 
 fn JobUpkeepJob::notify_done(self : JobUpkeepJob) -> Unit {
@@ -729,7 +733,9 @@ fn JobUpkeepJob::run_with(
   for id in self.running_ids { rids.push(id) }
   let rlogs : Array[String] = []
   for p in self.running_logs { rlogs.push(p) }
-  let result = station_jobs::upkeep_files_with_ends(fs, self.jobs_dir, rids, rlogs, self.now_ms, lookup)
+  let result = self.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> station_jobs::JobUpkeepResult {
+    station_jobs::upkeep_files_with_ends(fs, self.jobs_dir, rids, rlogs, self.now_ms, lookup, known_terminal=Some(kt))
+  })
   let body = base_codec::json_stringify(base_codec::json_obj([("capped", base_codec::json_int(result.capped))]))
   for w in self.waiters {
     let _ = w.send(reply(200, body))
@@ -739,22 +745,37 @@ fn JobUpkeepJob::run_with(
 }
 
 fn JobUpkeepJob::run(self : JobUpkeepJob) -> Unit {
-  let ro_db_res = match sql_db::Db::attach(self.db_path, wait_ms=250) {
-    Ok(ro) => match ro.exec("PRAGMA query_only = ON;") {
-      Ok(_) => Ok(ro)
-      Err(e) => { ro.close(); Err(e.message) }
+  self.run_opening(fn() -> Result[sql_db::Db, String] {
+    match sql_db::Db::attach(self.db_path, wait_ms=250) {
+      Ok(ro) => match ro.exec("PRAGMA query_only = ON;") {
+        Ok(_) => Ok(ro)
+        Err(e) => { ro.close(); Err(e.message) }
+      }
+      Err(e) => Err(e.message)
     }
-    Err(e) => Err(e.message)
-  }
+  })
+}
+
+// The reader is opened on the pass's first lookup only (`open` at most once), then reused by its later batches.
+fn JobUpkeepJob::run_opening(self : JobUpkeepJob, open : () -> Result[sql_db::Db, String]) -> Unit {
+  let mut ro_db_res : Option[Result[sql_db::Db, String]] = None
   let _ = self.run_with(station_jobs::sys_fs(), fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
-    match ro_db_res {
+    let opened = match ro_db_res {
+      Some(r) => r
+      None => {
+        let r = open()
+        ro_db_res = Some(r)
+        r
+      }
+    }
+    match opened {
       Ok(ro) => query_jobs_ends_from_db(ro, ids)
       Err(e) => Err(e)
     }
   })
   match ro_db_res {
-    Ok(ro) => ro.close()
-    Err(_) => ()
+    Some(Ok(ro)) => ro.close()
+    _ => ()
   }
 }
 
@@ -766,10 +787,11 @@ struct JobUpkeepGate {
   mut in_flight : Bool
   running : AtomicInt
   pending : Array[host_http::Pending]
+  known_terminal : Mutex[Map[String, Int64]]
 }
 
 fn JobUpkeepGate::new() -> JobUpkeepGate {
-  JobUpkeepGate::{ in_flight: false, running: AtomicInt::new(0), pending: [] }
+  JobUpkeepGate::{ in_flight: false, running: AtomicInt::new(0), pending: [], known_terminal: Mutex::new(Map::new()) }
 }
 
 fn JobUpkeepGate::poll(
@@ -801,7 +823,7 @@ fn JobUpkeepGate::request(
   }
   self.in_flight = true
   self.running.store(1)
-  if submit_job_upkeep(waits, Some(box), self.running, data, jobs, now_ms, [done]) {
+  if submit_job_upkeep(waits, Some(box), self.running, self.known_terminal, data, jobs, now_ms, [done]) {
     return None
   }
   self.running.store(0)
@@ -825,7 +847,7 @@ fn JobUpkeepGate::finished(
   self.pending.clear()
   self.in_flight = true
   self.running.store(1)
-  if !submit_job_upkeep(waits, Some(box), self.running, data, jobs, now_ms, batch) {
+  if !submit_job_upkeep(waits, Some(box), self.running, self.known_terminal, data, jobs, now_ms, batch) {
     self.running.store(0)
     self.in_flight = false
     for w in batch {
@@ -847,6 +869,7 @@ fn submit_job_upkeep(
   waits : WaitPool,
   box : Option[host_runtime::Mailbox[Request]],
   running : AtomicInt,
+  known_terminal : Mutex[Map[String, Int64]],
   data : String,
   jobs : station_jobs::JobManager,
   now_ms : Int64,
@@ -867,6 +890,7 @@ fn submit_job_upkeep(
     waiters: ImmArray::from_array(waiters),
     running: running,
     on_done: box,
+    known_terminal: known_terminal,
   }
   waits.submit(Job::JobUpkeepAsked(job))
 }
