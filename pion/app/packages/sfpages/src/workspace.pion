@@ -404,6 +404,7 @@ fn ws_mark_node(parent : view::View, w : () -> sfbase::Workspace) -> Unit {
 fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
   let m = fn() { Some(mark()) }
   parent.show(fn() { settings::text(m(), "tone") != "" }, fn(box) {
+    sf::popover_morph_trailing_alpha(box)
     sf::style_node(box, fn() { ws_counts() }, in_row=true, loc="src/sfpages/workspace.pion@stillfail")
     // (as tall as the row's first line, its marks across its middle: on that line, whatever is under it)
     box.height(.By(fn() {

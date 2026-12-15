@@ -141,6 +141,7 @@ fn bar_pill_group_with(parent : view::View, body : (view::View) -> Unit, height?
   let eff_edge = if comma_made { fn() { if comma_look() { (comma_control_edge_w, theme().p.line) } else { solid_edge() } } } else { solid_edge }
   let eff_shadow = if comma_made { fn() { if comma_look() { comma_shadow_xs() } else { glass_control_shadow() } } } else { glass_control_shadow }
   glass::liquid_pill_group_node(loc=loc, parent, fn(g) {
+    if comma_made { lend_popover_anchor(g) }
     comma_group_round(g, height, pad)
     body(g)
   }, height=height, pad=pad, gap=gap, direction=.Horizontal, solid=eff_solid, tint?=tint, shadow=eff_shadow, solid_edge=eff_edge, adaptive=adaptive)

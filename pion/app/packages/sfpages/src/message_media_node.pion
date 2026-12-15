@@ -434,7 +434,7 @@ fn media_coming_fade(parent : view::View, which : () -> Int, since_for : (Int, D
 
 ///|
 fn media_coming_room_style(corner : Double, h : Double) -> ui::Style {
-  if corner <= h / 2.0 + 4.0 {
+  if corner < h / 2.0 + 4.0 {
     ui::style(w=.Full, h=.Full, justify=.JCenter, align=.ACenter)
   } else if corner == sf::message_file_corner && h == coming_pill_h {
     coming_room()
