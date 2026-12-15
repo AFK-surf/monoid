@@ -1779,14 +1779,16 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                             float_way.target()
                           }
                           // (floating, its buttons concentric in its foot's corners: capsules standing in from them as far
-                          // as makes them so; where the corners are too tight for that (a small screen corner), or the
-                          // look's buttons are no capsules (Comma's), the foot's own room)
+                          // as makes them so; where the corners are too tight for that (a small screen corner), the foot's
+                          // own room)
                           let foot_r = {
                             let (br, bl) = sheet_foot_corners()
                             dmax(br, bl)
                           }
-                          let at = paint::capsule_in(foot_r, button_height())
-                          if (ft > 0.001 || ft_x > 0.001) && at >= 12.0 && !comma_look() {
+                          // (Comma's buttons, no capsules: their own corner concentric with the foot's, standing in as far
+                          // as that takes, where that is more than the foot's own room)
+                          let at = if comma_look() { foot_r - comma_control_corner } else { paint::capsule_in(foot_r, button_height()) }
+                          if (ft > 0.001 || ft_x > 0.001) && at >= 12.0 && (!comma_look() || at > 20.0) {
                             let base_px = 20.0
                             let base_pb = if x.ruled { 16.0 } else { 24.0 }
                             let px = base_px + (at - base_px) * ft_x

@@ -350,6 +350,11 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     Some(p) =>
     items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon=if p { "pin-off" } else { "pin" }, quick=true, fn() {
       ui::haptic(ui::Haptic::Confirm)
+      // (the Arc sidebar: pinned, it goes to the top at once, unpinned back to its folder, the list's lines making their
+      // way there: folder_flip's)
+      if sfbase::arc_sidebar_on(src) {
+        flip_arm_pin(item, !p)
+      }
       let acted = sfbase::acted_here_row("pin", r, fn(x) { (x.pinned == Some(true)) == !p }, absent=p)
       sfbase::act(src, sf::t(if p { "android-chat.unpin.verb" } else { "android-chat.pin.verb" }), "", "chat.pin", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("pinned", (if (!p) { codec::Json::True } else { codec::Json::False }))])), ok=fn(_) {
         sfbase::acted_here_done(acted, true)
@@ -449,10 +454,18 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
         .At(x, y, w, h) => sf::Anchor::At(x, y, w, h)
       }
     }
-    group("web-main.chat.organize", "folder", [
-      Some(sf::menu_item_of(sf::t("web-main.chat.setProject"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_project_picker(body, close, src, item) }, fn() { open_row_project_picker(src, item, from=anchor()) })),
+    let organize : Array[Option[sf::MenuItem]] = [
+      Some(sf::menu_item_of(sf::t("web-main.folders.move_to"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_project_picker(body, close, src, item) }, fn() { open_row_project_picker(src, item, from=anchor()) })),
       Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })),
-    ])
+    ]
+    // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: up, down, as it stands)
+    if !sf::pointer_rests() && folder_move_offered(src, item, -1) {
+      organize.push(Some(sf::menu_item_of(sf::t("web-main.folders.move_up"), icon="arrow-up", fn() { folder_move(src, item, -1) })))
+    }
+    if !sf::pointer_rests() && folder_move_offered(src, item, 1) {
+      organize.push(Some(sf::menu_item_of(sf::t("web-main.folders.move_down"), icon="arrow-down", fn() { folder_move(src, item, 1) })))
+    }
+    group("web-main.chat.organize", "folder", organize)
   }
   rule_after(items)
   // Where the chat goes.

@@ -1,0 +1,196 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+
+// How the list is shown and its folders' chats ordered: its rows a line each, this device's prefs (`listDisplay`:
+// "compact", none the standard two; said here at once over what the core says till it says the same, refused put
+// back as it was where nothing said since, why said); a chat put in its place in a folder by hand, the account's
+// (`project.reorder`: beside a chat of it, or first; the core keeps each workspace's order, takes it along as a folder
+// is renamed, merged or let go of, and lists those it names first in that order, the rest after by time).
+
+///|
+/// The chat `station`/`id` as a folder's order names it (a new chat's by its `clientKey` till the station names it).
+pub fn folder_chat_key(station : String, id : String) -> String {
+  station + "/" + id
+}
+
+///|
+/// A chat item as its folder's order names it: by its id, the key the core reads an order's chats by (a chat not
+/// named by its station yet, by its clientKey).
+pub fn folder_chat_key_of(item : ChatItem) -> String {
+  folder_chat_key(item.station, if item.id != "" { item.id } else { item.client_key })
+}
+
+///|
+/// Whether this device's list shows its rows a line each (`prefs.listDisplay`), as said here last.
+pub fn list_compact(src : Source) -> Bool {
+  projects_prefs_tick.get() |> ignore
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let live = settings::field(prefs, "listDisplay") is Some(codec::Json::String("compact"))
+  match list_compact_said.v {
+    Some((said, _, settled)) => {
+      if settled && said == live {
+        list_compact_said.v = Option::None
+      }
+      said
+    }
+    Option::None => live
+  }
+}
+
+///|
+/// This device's list's rows a line each (`on`) or the standard two: said at once, kept by `prefs.set`.
+pub fn set_list_compact(src : Source, on : Bool) -> Unit {
+  if signals::untracked(fn() { list_compact(src) }) == on {
+    return
+  }
+  let before = list_compact_said.v
+  folder_order_gen.v += 1
+  let gen = folder_order_gen.v
+  list_compact_said.v = Some((on, gen, false))
+  bump_prefs_tick()
+  let body = settings::obj([("listDisplay", if on { codec::Json::String("compact") } else { codec::Json::Null })])
+  (src.call)("prefs.set", body, fn(res) {
+    match list_compact_said.v {
+      Some((said, g, _)) if g == gen => {
+        match res {
+          Ok(_) => list_compact_said.v = Some((said, gen, true))
+          Err(_) => list_compact_said.v = before
+        }
+        bump_prefs_tick()
+      }
+      _ => ()
+    }
+    match res {
+      Err(e) => folder_order_refused(e)
+      Ok(_) => ()
+    }
+  })
+}
+
+///|
+fn folder_order_refused(e : codec::Json) -> Unit {
+  let msg = settings::text(Some(e), "message")
+  toast_later(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") })
+}
+
+///|
+/// Where a chat put in a folder goes by hand among its chats (`chat.classify`'s `place`, as `project.reorder` takes it):
+/// the key it is put under (folder_chat_key; "" the core's own of it), first (`at`: "first") or before or after a chat
+/// of it, the other keys it was said by (`aliases`) let go of.
+pub struct FolderPlace {
+  pub moved : String
+  pub at : Option[String]
+  pub before : Option[String]
+  pub after : Option[String]
+  pub aliases : Array[String]
+}
+
+///|
+/// Place `p` as the core takes it.
+pub fn folder_place_json(p : FolderPlace) -> codec::Json {
+  let fields : Array[(String, codec::Json)] = []
+  if p.moved != "" {
+    fields.push(("move", codec::Json::String(p.moved)))
+  }
+  for f in [("at", p.at), ("before", p.before), ("after", p.after)] {
+    match f.1 {
+      Some(x) if x != "" => fields.push((f.0, codec::Json::String(x)))
+      _ => ()
+    }
+  }
+  if !p.aliases.is_empty() {
+    fields.push(("aliases", codec::Json::Array(collections::arr_map(p.aliases, codec::Json::string))))
+  }
+  settings::obj(fields)
+}
+
+///|
+/// Where a chat taken out of a folder by `project.reorder` stood there (its `prev`): whether it was in its order at all
+/// (`in_from`), first (`at`: "first") or after a chat, and before which (keys: folder_chat_key).
+pub struct ReorderPrev {
+  pub in_from : Bool
+  pub at : Option[String]
+  pub after : Option[String]
+  pub before : Option[String]
+}
+
+///|
+/// Chat `moved` (folder_chat_key) of workspace `ws` put in its place in folder `folder` by hand (`project.reorder`):
+/// before chat `before`, else after `after`, else first (`at`: "first"); taken out of folder `remove_from`'s order
+/// (where it stood there told back: ReorderPrev); `aliases` the other keys it was said by, let go of. Refused, why said.
+/// `top`: among the Arc sidebar's top instead (`moved`, `before`, `after` its `pin:` and `project:` keys: arc_pin_key).
+pub fn project_reorder(src : Source, ws : String, moved : String, folder? : String, at? : String, before? : String, after? : String, remove_from? : String, aliases? : Array[String], top~ : Bool = false, on_done? : (Result[Option[ReorderPrev], String]) -> Unit) -> Unit {
+  let on_done = on_done.unwrap_or(fn(_) { })
+  let fields : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws)), ("move", codec::Json::String(moved))]
+  let text = fn(k : String, v : Option[String]) {
+    match v {
+      Some(x) if x != "" || k == "folder" || k == "removeFrom" => fields.push((k, codec::Json::String(x)))
+      _ => ()
+    }
+  }
+  // (the Arc sidebar's top: a pinned chat or a folder among the others (`pin:`, `project:` keys), no folder named)
+  if top {
+    fields.push(("top", codec::Json::True))
+  } else {
+    text("folder", folder)
+  }
+  text("at", at)
+  text("before", before)
+  text("after", after)
+  text("removeFrom", remove_from)
+  match aliases {
+    Some(xs) if !xs.is_empty() => fields.push(("aliases", codec::Json::Array(collections::arr_map(xs, codec::Json::string))))
+    _ => ()
+  }
+  (src.call)("project.reorder", settings::obj(fields), fn(res) {
+    match res {
+      Ok(v) =>
+      {
+        let p = settings::field(Some(v), "prev")
+        let opt = fn(k : String) { match settings::field(p, k) { Some(codec::Json::String(x)) => Some(x); _ => Option::None } }
+        on_done(Ok(if p is Some(codec::Json::Object(_)) {
+          Some(ReorderPrev::{ in_from: settings::flag(p, "inFrom"), at: opt("at"), after: opt("after"), before: opt("before") })
+        } else {
+          Option::None
+        }))
+      }
+      Err(e) => {
+        folder_order_refused(e)
+        on_done(Err(settings::text(Some(e), "message")))
+      }
+    }
+  })
+}
+
+///|
+/// What is said here of the list's look let go of (an account's, as it goes).
+pub fn folder_order_reset() -> Unit {
+  list_compact_said.v = Option::None
+  folder_order_gen.v = 0
+}
+
+///|
+/// The key chat `i` stands by at the Arc sidebar's top (`pin:<station>/<id>`, its session where it has no id yet), as
+/// the core's arc-top.ts `pinKeysOf` says it first.
+pub fn arc_pin_key(i : ChatItem) -> String {
+  "pin:" + i.station + "/" + (if i.id != "" { i.id } else { i.session })
+}
+
+///|
+/// Chat `i` pinned or not (`chat.pin`): pinned, first at its workspace's Arc sidebar's top at once (the core's); refused,
+/// why said.
+pub fn chat_pin(src : Source, i : ChatItem, pinned : Bool, on_done? : (Bool) -> Unit) -> Unit {
+  let on_done = on_done.unwrap_or(fn(_) { })
+  (src.call)("chat.pin", settings::obj([("station", codec::Json::String(i.station)), ("session", codec::Json::String(i.session)), ("pinned", if pinned { codec::Json::True } else { codec::Json::False })]), fn(res) {
+    match res {
+      Ok(_) => on_done(true)
+      Err(e) => {
+        toast_later(settings::text(Some(e), "message"))
+        on_done(false)
+      }
+    }
+  })
+}

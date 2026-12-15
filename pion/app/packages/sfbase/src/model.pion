@@ -302,6 +302,8 @@ pub struct ChatDay {
   /// The group was made collapsed by the core (it carries no rows but the chat open in it).
   pub collapsed : Bool
   pub day_breaks : Array[(Int, String)]
+  /// A folder's own mark (`glyph:<name>[:<colour>]`, else an emoji; "" its folder's): the core's `icon`.
+  pub group_icon : String
   pub items : Array[ChatItem]
 }
 
@@ -595,6 +597,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         unread_count: settings::number(gs, "unreadCount").to_int(),
         collapsed: settings::flag(gs, "collapsed"),
         day_breaks: day_breaks,
+        group_icon: settings::text(gs, "icon"),
         items: row_items,
       }
     })
@@ -614,6 +617,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         unread_count: 0,
         collapsed: false,
         day_breaks: [],
+        group_icon: "",
         items: row_items,
       }
     })

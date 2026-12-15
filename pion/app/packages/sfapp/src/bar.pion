@@ -100,15 +100,9 @@ fn bar_rad(track : Double) -> Double {
 // moved to 00_init_order.pion: bar_hold_ms
 
 ///|
-/// Horizontal and bottom outer margin of the small-screen Liquid Glass bottom tab bar (also used to align
-/// bottom-left floating overlays flush with the bar and its scroll-collapsed orb).
+/// Horizontal and bottom outer margin of the small-screen Liquid Glass bottom tab bar (also used to align its
+/// scroll-collapsed orb).
 // moved to 00_init_order.pion: bar_inset_edge
-
-///|
-/// Distance from the bottom of the window to the top edge of the small-screen Liquid Glass bottom tab bar.
-fn bar_top_from_foot() -> Double {
-  nav_foot() + bar_inset_edge + bar_laid_now().track
-}
 
 ///|
 /// What a place's top page keeps clear at its foot for the bar in a window `win_w` wide (Places.kt BAR_ROOM: the bar,
@@ -682,13 +676,6 @@ fn BarModel::pulse_flex_drag(self : BarModel, peak : Double, at : Double) -> Uni
 
 ///|
 // moved to 00_init_order.pion: bar
-
-///|
-/// Whether the bottom bar's menu currently occupies the space directly above its resting track (used by Home's
-/// bottom-left floating group pill to step aside cleanly).
-fn bar_obstructs_above() -> Bool {
-  bar_menu.open.get()
-}
 
 ///|
 /// Whether the lifted-lens icon mirror layer (`bar_places_lens_node`) is mounted.

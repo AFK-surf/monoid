@@ -217,7 +217,7 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
   }
   let rows : Array[sfbase::ChatItem] = []
   let key = sfbase::pane_scroll_key(src, w.id, sfbase::filter_of(src, w.id))
-  let grouped = sfbase::list_group_by(src, w.id) == "project"
+  let grouped = sfbase::query_grouped(sfbase::pane_list_query(src, w.id, sfbase::filter_of(src, w.id)))
   for d in collections::ordered_map_get_mapkey(sfbase::shown_days, key).unwrap_or([]) {
     if !grouped || !sfbase::group_collapsed(src, w.id, d.key) {
       rows.extend(d.items)

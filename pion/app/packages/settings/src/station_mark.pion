@@ -188,7 +188,8 @@ pub fn mark_offline(core : Core, name : String) -> Unit {
 /// The mark picker (openMarkPick) for `name`, whose mark is `emoji` and `icon` now: `save(emoji, icon)` sets one,
 /// `what` naming it should it fail ("" and "" take it away). What it holds is nodes of the window's tree, made once as it
 /// opens (@sf.panel_nodes).
-pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String, what : String, save : (String, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
+/// `pictures` false: no picture side (the icons' and the emoji's alone).
+pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String, what : String, save : (String, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, pictures~ : Bool = true) -> Unit {
   let set = fn(e : String, i : String) {
     if e != emoji || i != icon {
       save(e, i, fn(r) {
@@ -200,6 +201,30 @@ pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String,
       })
     }
   }
+  mark_pick_open(core.say, if pictures { Some(core) } else { Option::None }, name, emoji, icon, set)
+}
+
+///|
+/// The mark picker for a folder (`name`), whose mark is `icon` now (an icon's `glyph:<name>:<colour>`, else an emoji; ""
+/// none): the icons' and the emoji's sides alone, `save(next)` setting the one picked ("" none: the folder's own mark
+/// again), why it failed said by `say`.
+pub fn open_folder_mark_pick(name : String, icon : String, say : (String) -> Unit, save : (String, (Result[Unit, String]) -> Unit) -> Unit) -> Unit {
+  let (emoji, glyph_icon) = if icon.starts_with("glyph:") { ("", icon) } else { (icon, "") }
+  mark_pick_open(say, Option::None, name, emoji, glyph_icon, fn(e, i) {
+    let next = if i.starts_with("glyph:") { i } else { e }
+    save(next, fn(r) {
+      match r {
+        Ok(_) => ()
+        Err(why) => say(why)
+      }
+    })
+  })
+}
+
+///|
+/// The mark picker opened for `name` (its mark `emoji` and `icon` now), `set(emoji, icon)` what it picks; a picture's side
+/// only with `pictures` (whose core asks for one), `say` saying what failed.
+fn mark_pick_open(say : (String) -> Unit, pictures : Option[Core], name : String, emoji : String, icon : String, set : (String, String) -> Unit) -> Unit {
   let glyph = glyph_of(icon)
   let picture = icon.starts_with("data:image/") ||
   icon.starts_with("https://") ||
@@ -221,13 +246,13 @@ pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String,
       st.up.v = false
       close()
     }
-    mark_pick_body(v, core, st, emoji, icon, glyph, picture, set, close)
+    mark_pick_body(v, say, pictures, st, emoji, icon, glyph, picture, set, close)
   }, from=.Unanchored, tall=mark_tall, gone=fn() { st.up.v = false })
 }
 
 ///|
 /// What the picker holds, in node `v`, given what sets a mark and what closes it.
-fn mark_pick_body(v : view::View, core : Core, st : MarkPick, emoji : String, icon : String, glyph : Option[(String, String)], picture : Bool, set : (String, String) -> Unit, close : () -> Unit) -> Unit {
+fn mark_pick_body(v : view::View, say : (String) -> Unit, pictures : Option[Core], st : MarkPick, emoji : String, icon : String, glyph : Option[(String, String)], picture : Bool, set : (String, String) -> Unit, close : () -> Unit) -> Unit {
   let pick = fn(e : String, i : String) {
     close()
     set(e, i)
@@ -253,14 +278,14 @@ fn mark_pick_body(v : view::View, core : Core, st : MarkPick, emoji : String, ic
       st.reading.set("")
       match made {
         Some(url) => pick("", url)
-        Option::None => (core.say)(tr("android-settings.station.imageFailed"))
+        Option::None => say(tr("android-settings.station.imageFailed"))
       }
     })
   }, loc="src/sfapp/settings/station_mark.pion@stillfail")
   // (filling its share, it lays out its own sides: a page's room)
   v.box(fn(b) {
     sf::style_node(b, fn() { mark_body() }, loc="src/sfapp/settings/station_mark.pion@stillfail")
-    mark_head_node(b, st)
+    mark_head_node(b, st, pictures=pictures is Some(_))
     // each side all of what is under the sides, one in the other's place at once (a tab's): its field, the icons'
     // colours, the grid; a picture's its own. A picture its own side, as the icons and the emoji are; none the grid's
     // first cell, on both of theirs: neither at the end of the hundreds of icons, scrolled to, nor a card under the
@@ -268,7 +293,10 @@ fn mark_pick_body(v : view::View, core : Core, st : MarkPick, emoji : String, ic
     b.pick(fn() { st.side.get() }, fn(room, side) {
       room.grow(.Is(1.0), loc="src/sfapp/settings/station_mark.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_mark.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
       if side == 2 {
-        mark_picture_node(room, core, st, icon, picture, pick)
+        match pictures {
+          Some(core) => mark_picture_node(room, core, st, icon, picture, pick)
+          Option::None => ()
+        }
         return
       }
       mark_field_node(room, st, side == 1, pick)
@@ -285,13 +313,13 @@ fn mark_pick_body(v : view::View, core : Core, st : MarkPick, emoji : String, ic
 
 ///|
 /// The sides across node `v`: the icons', the emoji's, a picture's.
-fn mark_head_node(v : view::View, st : MarkPick) -> Unit {
+fn mark_head_node(v : view::View, st : MarkPick, pictures~ : Bool = true) -> Unit {
   v.box(fn(h) {
     sf::style_node(h, fn() { mark_head() }, loc="src/sfapp/settings/station_mark.pion@stillfail")
     h.box(fn(line) {
       line.row(.Is(true), loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
       line.box(fn(slot) {
-        sf::segmented_node(slot, fn() { [tr("android-settings.station.glyphs"), "Emoji", tr("android-settings.station.pictures")] }, fn() { st.side.get() }, fn(i) { st.side.set(i) }, loc="src/sfapp/settings/station_mark.pion@stillfail")
+        sf::segmented_node(slot, fn() { if pictures { [tr("android-settings.station.glyphs"), "Emoji", tr("android-settings.station.pictures")] } else { [tr("android-settings.station.glyphs"), "Emoji"] } }, fn() { st.side.get() }, fn(i) { st.side.set(i) }, loc="src/sfapp/settings/station_mark.pion@stillfail")
       }, loc="src/sfapp/settings/station_mark.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_mark.pion@stillfail")
