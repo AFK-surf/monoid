@@ -96,6 +96,10 @@ pub struct ComposerManager {
   draft_saves : Map[String, ComposerState]
   mut draft_save_scheduled : Bool
   mut draft_save_generation : Int
+  // (the drafts written in the deferred batch open as of these counts: `composer_draft_save.pion`)
+  draft_soon : Map[String, ComposerState]
+  mut draft_soon_losses : Int64
+  mut draft_soon_commits : Int64
   state_order : Array[String]
   mut seq : Int
   mut edits : Int
@@ -118,6 +122,9 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
     draft_saves: Map::new(),
     draft_save_scheduled: false,
     draft_save_generation: 0,
+    draft_soon: Map::new(),
+    draft_soon_losses: 0L,
+    draft_soon_commits: 0L,
     state_order: [],
     seq: 1,
     edits: 0,
@@ -156,6 +163,7 @@ pub fn ComposerManager::clear_station(self : ComposerManager, station : String) 
     }
     if matches {
       self.draft_saves.remove(k)
+      self.draft_soon.remove(k)
       self.states.remove(k)
     } else {
       next_order.push(k)
