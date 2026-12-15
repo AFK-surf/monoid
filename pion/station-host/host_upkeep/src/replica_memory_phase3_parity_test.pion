@@ -50,6 +50,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
+    retry_gate: RetryGate::load(base, 0L),
   }
   CopiesHandle::{
     s3: s3,

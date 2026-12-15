@@ -43,6 +43,7 @@ import { Store } from "../src/store/store.ts";
 import type { Traces } from "../src/mesh/traces.ts";
 import { markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
 import { HOME, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
+import { retryGateFile, s3RetryFingerprint } from "../src/replica/retry-gate.ts";
 
 type Json = any;
 const scopes: Scope.Closeable[] = [];
@@ -1671,6 +1672,117 @@ test("a failing S3 target with old generations to retire keeps its backoff: ordi
   await clock.move(20_000);
   await copies.levelsSettled();
   assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+});
+
+test("a failing S3 target's backoff is kept across restarts, retiring or not, and set anew is tried at once", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target({ includeTranscripts: false });
+  const clock = testClock();
+  const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: [target] };
+  const origin = sid("a"), data = dataDir("s3-gate"), db = join(data, "stillfail.db");
+  const store = Store.open(db, join(data, "archive"));
+  const key = `${HOME}\ns3:${target.id}`;
+  const gate = () => JSON.parse(readFileSync(retryGateFile(data), "utf8")) as { v: number; entries: Record<string, { tries: number; nextAtMs: number; fp: string }> };
+  // (one station process: a restart is a new one on the same data directory, the last handed over)
+  const run = async () => {
+    const fibers = new Fibers("copies", clock);
+    const runner = new ProgramRunner({ db, replica: join(data, "replica"), dataDir: data, origin });
+    const copies = new Copies({
+      data, store, runner, fibers, here: () => origin, backup: () => backup,
+      places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "Home" }] }),
+      roster: () => [], ask: async () => { throw new Error("no keepers"); }, changed: () => {},
+      restart: async () => null,
+      retireOldGensNeeded: (ws, id) => store.retireOldGensNeeded(ws, id),
+      clearRetireOldGens: (ws, id, mark) => store.clearRetireOldGens(ws, id, mark),
+    });
+    const unsubscribe = store.subscribe(c => copies.told(c));
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      unsubscribe();
+      await copies.close(undefined, { handover: true });
+      await fibers.close();
+    };
+    t.after(close);
+    await copies.start();
+    return { copies, close };
+  };
+  t.after(() => store.close());
+  const thread = chat(store, data, "chat:stay", null, 1);
+  chat(store, data, "chat:gone", null, 1);
+  let read = 10;
+  const settled = async (copies: Copies) => {
+    await copies.settleExport();
+    await copies.levelsSettled();
+  };
+
+  let one = await run();
+  await one.copies.settle();
+  assert.equal(existsSync(retryGateFile(data)), false, "a target that goes well writes no backoff");
+
+  // (failing: 5 s, then 10 s, then 20 s, each kept; past the healthy target's coalescing wait)
+  s3.failAll = true;
+  await clock.move(S3_LEVEL_MIN_MS);
+  store.setRead("p@x", thread, ++read);
+  await settled(one.copies);
+  assert.equal(s3.failed, 1);
+  await clock.move(5_000);
+  await settled(one.copies);
+  await clock.move(10_000);
+  await settled(one.copies);
+  assert.equal(s3.failed, 3);
+  const failedAt = clock.currentTimeMillisUnsafe();
+  await one.close();
+  const kept = gate().entries[key]!;
+  assert.deepEqual(kept, { tries: 3, nextAtMs: failedAt + 20_000, fp: s3RetryFingerprint(target) });
+  const text = readFileSync(retryGateFile(data), "utf8");
+  for (const secret of [target.secretAccessKey, target.encryptionKey]) assert.ok(!text.includes(secret), "no secret kept");
+
+  // (a deletion to retire waits too: the next process goes on waiting 20 s, never back to 5 s)
+  store.deleteSession("chat:gone");
+  assert.ok(store.retireOldGensNeeded(HOME, target.id) > 0);
+  const two = await run();
+  store.setRead("p@x", thread, ++read);
+  await settled(two.copies);
+  await clock.move(5_000);
+  await settled(two.copies);
+  assert.equal(s3.failed, 3, "the backoff kept is waited across the restart, retiring or not");
+  await clock.move(15_000 - 1);
+  await settled(two.copies);
+  assert.equal(s3.failed, 3);
+  await clock.move(1);
+  await settled(two.copies);
+  assert.equal(s3.failed, 4, "tried once the kept backoff ended");
+  await two.close();
+  assert.equal(gate().entries[key]!.tries, 4);
+  assert.equal(gate().entries[key]!.nextAtMs, clock.currentTimeMillisUnsafe() + 40_000);
+
+  // (set anew while the next process waits out the 40 s kept: tried at once, its backoff begun again)
+  const three = await run();
+  store.setRead("p@x", thread, ++read);
+  await settled(three.copies);
+  assert.equal(s3.failed, 4, "waiting out the kept backoff");
+  backup.s3 = [{ ...target, includeTranscripts: true }];
+  three.copies.configChanged();
+  await settled(three.copies);
+  assert.equal(s3.failed, 5, "a target set anew is tried at once");
+  await three.close();
+  assert.equal(gate().entries[key]!.tries, 1);
+  assert.equal(gate().entries[key]!.fp, s3RetryFingerprint(backup.s3[0]!));
+
+  // (answering again: brought level once its retry comes, its backoff forgotten)
+  s3.failAll = false;
+  const four = await run();
+  store.setRead("p@x", thread, ++read);
+  await settled(four.copies);
+  assert.equal(s3.failed, 5);
+  await clock.move(5_000);
+  await settled(four.copies);
+  assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+  await four.close();
+  assert.deepEqual(gate().entries, {}, "a target that went well keeps no backoff");
 });
 
 test("a healthy S3 target publishes an ordinary export at once while old generations wait to retire", async t => {

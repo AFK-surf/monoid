@@ -30,6 +30,7 @@ import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, ou
 import type { Runner, WorkPassed } from "./runner.ts";
 import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView } from "./backup-config.ts";
 import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
+import { RetryGate, s3RetryFingerprint } from "./retry-gate.ts";
 import { CHAT_READ_TIMEOUT, type ChatCopy, type ChatReading, newestWhole, readChatSoon } from "./chat.ts";
 
 const DEFAULT_BACKUP: NormalizedBackupConfig = { mode: "auto", stations: [], acceptOthers: true, s3: [] };
@@ -462,6 +463,8 @@ export class Copies {
   #telling: (() => void) | null = null;
   /// Persisted backup & restore history per workspace (at most HISTORY_MAX entries, newest first).
   readonly #history: Map<string, BackupRecord[]>;
+  /// Each failing place's backoff, kept across restarts (`retry-gate.ts`).
+  readonly #retryGate: RetryGate;
   #historySeq = 0;
   #savingHistory: Promise<void> | null = null;
   #saveHistoryAgain = false;
@@ -587,6 +590,7 @@ export class Copies {
       history = parseHistoryFile(JSON.parse(readFileSync(historyFile(d.data), "utf8"))); // sync: read once, before the station serves
     } catch {}
     this.#history = history;
+    this.#retryGate = RetryGate.load(d.data, d.fibers.now());
   }
 
   /// Begun: the export told where it is, a first pass (the small tables read whole), the other stations told it is up.
@@ -676,6 +680,7 @@ export class Copies {
       // (a pass under way is killed; an idle process gets a moment to close by itself)
       await this.#d.runner.close(this.#passing !== null ? 0 : 200).catch(() => {});
       while (this.#savingHistory !== null) await this.#savingHistory.catch(() => {});
+      await this.#retryGate.saved();
       this.#sent.flush(true);
       return;
     }
@@ -739,6 +744,7 @@ export class Copies {
 
     await this.#handing?.catch(() => {});
     while (this.#savingHistory !== null) await this.#savingHistory.catch(() => {});
+    await this.#retryGate.saved();
     // (what was counted by now: a level still under way is not waited for, sent.ts)
     this.#sent.flush(true);
   }
@@ -1152,7 +1158,8 @@ export class Copies {
     for (;;) {
       // Flush any coalescing peer-level timers (non-error pacing waits) so settle() leaves keepers level.
       for (const [k, v] of [...this.#keeping.entries()]) {
-        if (v.busy || v.again === null || v.error !== null) continue;
+        // (a retry after a failure, this run's or kept from before it, waits its time)
+        if (v.busy || v.again === null || v.error !== null || v.tries > 0) continue;
         const [ws, dest] = k.split("\n");
         if (ws === undefined || dest === undefined) continue;
         if (dest.startsWith("s3:")) {
@@ -1169,6 +1176,7 @@ export class Copies {
       if (!busy && this.#handing === null && this.#savingHistory === null) break;
       await Promise.all([...this.#levelling.values(), this.#handing, this.#savingHistory]);
     }
+    await this.#retryGate.saved();
   }
 
   // ── the workspaces and their stations ──
@@ -1263,9 +1271,27 @@ export class Copies {
             v.head = null;
             v.again?.();
             v.again = null;
+            // (a target set anew, or gone: its backoff with it)
+            v.tries = 0;
+            this.#retryGate.clear(k, this.#d.fibers.now());
           }
         }
       }
+    }
+    // (a target waiting out a backoff kept from before this station started, never levelled since so it has no place
+    // above: set anew or gone, its wait goes with its backoff, and it is tried at once)
+    const at = this.#d.fibers.now();
+    for (const [k, v] of this.#keeping) {
+      const dest = k.split("\n")[1];
+      if (dest === undefined || !dest.startsWith("s3:")) continue;
+      const next = s3ById.get(dest.slice(3));
+      if (next !== undefined && (v.tries === 0 || this.#retryGate.get(k, s3RetryFingerprint(next), at) !== undefined)) continue;
+      v.again?.();
+      v.again = null;
+      v.known = null;
+      v.head = null;
+      v.tries = 0;
+      this.#retryGate.clear(k, at);
     }
     const ins = this.#d.places().workspaces.map((w) => w.workspace);
     const s3Keys = new Set(cfg.s3.map((t) => `s3:${t.id}`));
@@ -1276,6 +1302,7 @@ export class Copies {
         if (w === ws && !peerTargets.includes(dest!) && !s3Keys.has(dest!)) {
           this.#keeping.get(k)?.again?.();
           this.#keeping.delete(k);
+          if (dest!.startsWith("s3:")) this.#retryGate.clear(k, at);
         }
       }
       this.#levelAll(ws);
@@ -1412,6 +1439,8 @@ export class Copies {
     // (it is up: what it holds asked of it again, and brought level where it is one of those that keep this one's)
     const k = this.#keeping.get(`${ws}\n${peer}`);
     if (k !== undefined) k.known = null;
+    // (heard from: tried at once, whatever backoff a failure before kept)
+    this.#retryGate.clear(`${ws}\nstation:${peer}`, this.#d.fibers.now());
     if (acceptCopies && (this.#targets(ws).includes(peer) || (this.#backup().mode === "auto" && this.#keepersOf(ws).includes(peer)))) {
       this.#level(ws, peer, { now: true, fresh: true });
     } else if (!acceptCopies && this.#backup().mode === "auto") {
@@ -1652,8 +1681,26 @@ export class Copies {
     if (this.#closed) return;
     const now = o.now === true;
     const key = `${ws}\n${peer}`;
+    const gateKey = `${ws}\nstation:${peer}`;
     let k = this.#keeping.get(key);
-    if (k === undefined) this.#keeping.set(key, (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }));
+    if (k === undefined) {
+      this.#keeping.set(key, (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }));
+      // (a place failing before this station started again: its backoff goes on where it was)
+      const at = this.#d.fibers.now();
+      const saved = this.#retryGate.get(gateKey, "", at);
+      if (saved !== undefined) {
+        k.tries = saved.tries;
+        if (saved.nextAtMs > at && !now && !this.#closed) {
+          const restored = k;
+          restored.again = this.#d.fibers.after(saved.nextAtMs - at, () => { // timer: a retry after a failure
+            restored.again = null;
+            if (!this.#targets(ws).includes(peer)) return;
+            this.#level(ws, peer, { now: true, fresh: true });
+          });
+          return;
+        }
+      }
+    }
     if (k.busy) {
       k.asked = true;
       return;
@@ -1768,6 +1815,7 @@ export class Copies {
         keeping.answers = false;
         keeping.whole = true;
         keeping.tries = 0;
+        this.#retryGate.noteSuccess(gateKey, keeping.at);
         keeping.partial = false;
         keeping.lacking = 0;
         this.#pruneNonTargets(ws);
@@ -1833,8 +1881,18 @@ export class Copies {
           });
         }
         if (reason !== "old" && this.#targets(ws).includes(peer)) {
-          const wait = Math.min(RETRY_MS * 2 ** keeping.tries, RETRY_MOST_MS);
-          keeping.tries++;
+          let wait: number;
+          if (notLan || this.#closed) {
+            // (one off the local network is let back in by `#foundNotLan`'s own backoff; one failing as this station
+            // stops failed for that)
+            wait = Math.min(RETRY_MS * 2 ** keeping.tries, RETRY_MOST_MS);
+            keeping.tries++;
+          } else {
+            const at = this.#d.fibers.now();
+            const next = this.#retryGate.noteFailure(gateKey, "", at);
+            keeping.tries = next.tries;
+            wait = Math.max(1, next.nextAtMs - at);
+          }
           if (!this.#closed) keeping.again = this.#d.fibers.after(wait, () => { // timer: a retry after a failure
             keeping.again = null;
             if (!this.#targets(ws).includes(peer)) return;
@@ -1893,6 +1951,22 @@ export class Copies {
         key,
         (k = { to: 0, at: null, error: null, reason: null, missing: 0, busy: false, again: null, tries: 0, asked: false, known: null, head: null, partial: false, lacking: 0, answers: false, whole: false }),
       );
+      // (a target failing before this station started again, set as it is now: its backoff goes on where it was,
+      // a retirement waiting or not)
+      const at = this.#d.fibers.now();
+      const saved = this.#retryGate.get(key, s3RetryFingerprint(target), at);
+      if (saved !== undefined) {
+        k.tries = saved.tries;
+        if (saved.nextAtMs > at && !explicit && !this.#closed) {
+          const restored = k;
+          restored.again = this.#d.fibers.after(saved.nextAtMs - at, () => { // timer: a retry after a failure
+            restored.again = null;
+            const latest = this.#backup().s3.find((t) => t.id === target.id);
+            if (latest !== undefined) this.#levelS3(ws, latest, { now: true, fresh: true });
+          });
+          return;
+        }
+      }
     }
     // A pending retirement skips the coalescing wait of a healthy target, never a failed one's backoff: a target failing
     // with old generations to retire was tried again as each ordinary export came, the moment the last try failed.
@@ -1901,7 +1975,7 @@ export class Copies {
       if (explicit) k.urgent = true;
       return;
     }
-    const bypassWait = explicit || (retiring && k.error === null);
+    const bypassWait = explicit || (retiring && k.error === null && k.tries === 0);
     if (k.again !== null && !bypassWait) return;
     k.again?.();
     k.again = null;
@@ -2013,6 +2087,7 @@ export class Copies {
         keeping.at = this.#d.fibers.now();
         keeping.error = null;
         keeping.tries = 0;
+        this.#retryGate.noteSuccess(key, keeping.at);
         this.#record(ws, {
           at: keeping.at,
           kind: "sync",
@@ -2065,10 +2140,12 @@ export class Copies {
             error: keeping.error,
           });
         }
-        const wait = Math.min(RETRY_MS * 2 ** keeping.tries, RETRY_MOST_MS);
-        keeping.tries++;
         if (!this.#closed) {
-          keeping.again = this.#d.fibers.after(wait, () => { // timer: a retry after a failure
+          // (the backoff kept across restarts: a station handed over again and again goes on waiting where it was)
+          const at = this.#d.fibers.now();
+          const next = this.#retryGate.noteFailure(key, s3RetryFingerprint(target), at);
+          keeping.tries = next.tries;
+          keeping.again = this.#d.fibers.after(Math.max(1, next.nextAtMs - at), () => { // timer: a retry after a failure
             keeping.again = null;
             const latest = this.#backup().s3.find((t) => t.id === target.id);
             if (latest !== undefined) this.#levelS3(ws, latest, { now: true, fresh: true });

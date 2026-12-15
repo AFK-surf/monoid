@@ -29,6 +29,7 @@ import { handOver, FolderPlace, type Known, type Place, level, nothingHeld } fro
 import { readCopy, takeBack } from "./reference/replica-restore.ts";
 import type { Told } from "../src/replica/export.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
+import { retryGateFile } from "../src/replica/retry-gate.ts";
 import { Store } from "../src/store/store.ts";
 import { HOME, OTHER, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
 
@@ -969,6 +970,56 @@ test("a keeper that answers but whose copies time out is tried again and gets no
   await mesh.settle();
   assert.deepEqual(holders(mesh, HOME, A).sort(), [first!, second!].sort());
   assert.equal(((await a.copies.overview(HOME)) as Json).keepers.find((k: Json) => k.station === first).error, null);
+});
+
+test("a keeper failing is waited for across restarts as it was, and tried at once once it says it is up", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const others = ["b", "c", "d"].map(id);
+  mesh.rosters.set(HOME, [A, ...others]);
+  const made = station();
+  let a = mesh.add(A, [HOME], made);
+  for (const s of others) mesh.add(s, [HOME]);
+  const [first] = keepers(HOME, A, [A, ...others]);
+  const key = `${HOME}\nstation:${first!}`;
+  const gate = () => JSON.parse(readFileSync(retryGateFile(a.data), "utf8")).entries[key];
+  const puts = () => [...(mesh.asked.get(first!) ?? new Map()).entries()].filter(([k]) => k.startsWith("put:")).reduce((n, [, v]) => n + v, 0);
+  // (it answers, but its puts time out: this station's uplink full)
+  mesh.slow.add(first!);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(RETRY_MS);
+  await mesh.settle();
+  await mesh.clock.move(2 * RETRY_MS);
+  await mesh.settle();
+  assert.equal(gate().tries, 3);
+  assert.equal(gate().fp, "");
+  assert.equal(gate().nextAtMs, mesh.clock.currentTimeMillisUnsafe() + 4 * RETRY_MS);
+  // (started again: the next process waits the 20 s kept, never 5 s again)
+  await a.copies.close(undefined, { handover: true });
+  a = mesh.add(A, [HOME], made);
+  await a.copies.start();
+  chat(made.store, made.data, "chat:after", null, 2);
+  await mesh.settle();
+  const before = puts();
+  await mesh.clock.move(4 * RETRY_MS - 1);
+  await mesh.settle();
+  assert.equal(puts(), before, "nothing put before the kept backoff ends");
+  await mesh.clock.move(1);
+  await mesh.settle();
+  assert.ok(puts() > before, "tried again once it ended");
+  assert.equal(gate().tries, 4);
+  // (it says it is up: tried at once, its backoff begun again)
+  const tried = puts();
+  mesh.nodes.get(first!)!.copies.configChanged();
+  await mesh.settle();
+  assert.ok(puts() > tried, "tried at once as it said it is up");
+  assert.equal(gate().tries, 1);
+  // (fast again: brought level, nothing kept of its backoff)
+  mesh.slow.delete(first!);
+  await mesh.clock.move(RETRY_MS);
+  await mesh.settle();
+  assert.equal(gate(), undefined);
 });
 
 test("with both keepers away, the stand-ins are brought their first copies one at a time", async () => {
