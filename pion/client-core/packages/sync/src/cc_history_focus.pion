@@ -359,9 +359,17 @@ fn ClientCore::history_slice_summaries(
           None => need_last.push(id)
         }
       }
-      None => {
-        missing.push(id)
-        spans.set(id, None)
+      None => match self.thread_position_cached(st, id) {
+        // (one held as let go to the cloud archive is planned of its position alone, its entries neither read nor
+        // held as a span: every reader of its summary looks at `cloud_evicted` first)
+        Some((last, true)) => {
+          sums.set(id, store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0, cloud_evicted: true })
+          spans.set(id, None)
+        }
+        _ => {
+          missing.push(id)
+          spans.set(id, None)
+        }
       }
     }
   }

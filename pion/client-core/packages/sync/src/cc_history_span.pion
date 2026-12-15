@@ -148,6 +148,39 @@ fn ClientCore::thread_lasts_of(self : ClientCore, st : String) -> Option[ThreadL
   Some(t)
 }
 
+/// Bring a station's positions held up to the table's generation before its thread list's watch moves on (a `finish`
+/// forgets the writes it recorded, a `release` the watch): what was written since is let go of alone, never the
+/// station's all as a later read past the moved watch would. Nothing is held of a station not yet read.
+fn ClientCore::sync_thread_lasts_if_present(self : ClientCore, st : String) -> Unit {
+  if self.db.is_read_only() || self.db.is_closed() { return }
+  let h = self.history
+  if h.thread_last_db_id != self.db.id || !h.thread_lasts.contains(st) { return }
+  let _ = self.thread_lasts_of(st)
+}
+
+/// Hold the positions of a thread list's rows as written (`put_thread_in_burst`: `thread.last` of `last`, `thread.json`
+/// the row but `last`, `read` and `unread`), under `thread_gen` while it is still the table's: a row's `last` as
+/// `COALESCE(t.last, 0)` reads it and its `cloudEvicted` as `store::HISTORY_CLOUD_EVICTED` does (JSON `true` alone). Only
+/// rows the list wrote, or found as written, and no write since names (`delta.fresh` of a list whose watch finished).
+fn ClientCore::seed_thread_lasts_from_rows(self : ClientCore, st : String, thread_gen : Int64, rows : Array[base_codec::Json]) -> Unit {
+  if self.db.is_read_only() || self.db.is_closed() || rows.length() == 0 { return }
+  if self.db.table_generation("thread") != thread_gen { return }
+  for row in rows {
+    let id = match thread_row_id(row) { Some(id) => id; None => continue }
+    let last = match j_opt_u64(row, "last") {
+      None => 0
+      Some(v) if v <= MAX_I32_JSON_INT => v.to_int()
+      // (one past what a position holds is read of the table)
+      Some(_) => continue
+    }
+    let evicted = match base_codec::json_get(row, "cloudEvicted") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    self.thread_last_put(st, id, thread_gen, last, evicted)
+  }
+}
+
 /// Let go of what is held of `stations`.
 fn HistoryState::thread_last_drop_stations(self : HistoryState, stations : Array[String]) -> Unit {
   for st in stations {

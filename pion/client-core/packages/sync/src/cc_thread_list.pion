@@ -116,6 +116,8 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
     }
     None => None
   }
+  // (the positions held of the station are brought up before the watch they follow is let go of)
+  self.sync_thread_lasts_if_present(st)
   link.clear_thread_list()
   let watch = store::watch_thread_list(self.db, st)
   link.thread_watch = watch
@@ -174,7 +176,15 @@ fn ClientCore::ask_thread_list(
   complete_retry_with_digests : Option[((() -> Unit) -> Unit) -> Unit] = None,
 ) -> Unit {
   let finish = fn(ok : Bool, retry : Bool) -> Unit {
-    if !ok { match watch { Some(w) => w.release(); None => () } }
+    if !ok {
+      match watch {
+        Some(w) => {
+          self.sync_thread_lasts_if_present(st)
+          w.release()
+        }
+        None => ()
+      }
+    }
     complete(ok, retry)
   }
   if !valid() { finish(false, false); return }
@@ -210,6 +220,7 @@ fn ClientCore::ask_thread_list(
     // valid() checks the same connected stream when the read started connected.
     match (sent_held, watch) {
       (Some(h), Some(w)) if connected && self.thread_held_valid(st, h) => {
+        self.sync_thread_lasts_if_present(st)
         match store::thread_since(self.db, st, gen) {
           Some(changes) if changes.rows.length() == 0 && changes.water.length() == 0 && changes.absent.length() == 0 && w.finish() => {
             // finish moved the start past any writes on other stations.
@@ -281,10 +292,23 @@ fn ClientCore::ask_thread_list(
           }
         }
         let finalize = fn() -> Unit {
-          // Discard the list's own writes before tracking the next offer.
+          // Discard the list's own writes before tracking the next offer, the positions held brought up past them first.
+          // Every row `fresh` names is as the list wrote it, or found it written, and no write since names it (a write
+          // since leaves `fresh` and lets go of what is held of it): where the watch accounts for every write to this
+          // moment and finishes, the rows are held as positions too, so the history plans of them with no statement.
+          self.sync_thread_lasts_if_present(st)
           let stamp = match watch {
-            Some(w) if w.finish() => self.new_thread_held(st, link, delta)
-            _ => None
+            Some(w) => {
+              let gen_now = self.db.table_generation("thread")
+              let covered = store::thread_covered(self.db, st, gen_now)
+              if w.finish() {
+                if covered { self.seed_thread_lasts_from_rows(st, gen_now, delta.fresh) }
+                self.new_thread_held(st, link, delta)
+              } else {
+                None
+              }
+            }
+            None => None
           }
           if delta.changed { self.thread_list_changed(st) }
           for id in delta.recheck.keys() { self.schedule_read_summary(st, id, self.rt.now()) }
@@ -293,7 +317,13 @@ fn ClientCore::ask_thread_list(
             match (stamp, watch, link.thread_watch) {
               (Some(next), Some(w), Some(now)) if physical_equal(w, now) => self.prepare_thread_held(st, link, next, delta.fresh, valid, on_done=on_done)
               _ => {
-                match watch { Some(w) => w.release(); None => () }
+                match watch {
+                  Some(w) => {
+                    self.sync_thread_lasts_if_present(st)
+                    w.release()
+                  }
+                  None => ()
+                }
                 on_done()
               }
             }
@@ -783,7 +813,13 @@ fn ClientCore::prepare_thread_held(
     let fresh_sums : Array[(Int, String)] = []
     self.thread_digests_k(st, link, next, rows, fresh_sums, 0, current, fn(ex : effect::Exit[Unit]) -> Unit {
       if link.thread_held.is_none() {
-        match watch { Some(w) => w.release(); None => () }
+        match watch {
+          Some(w) => {
+            self.sync_thread_lasts_if_present(st)
+            w.release()
+          }
+          None => ()
+        }
       }
       on_done()
       done(ex)
