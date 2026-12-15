@@ -38,7 +38,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) { return }
   let next = if base_codec::json_eq(kept, before) { prefs } else { j_set_field(prefs, "openChat", kept) }
   let next = if base_codec::json_eq(legacy, paths) { next } else { j_set_field(next, "lastChat", legacy) }
-  match self.commit_prefs_doc(next) {
+  match self.commit_prefs_doc(next, defer_commit=true) {
     Err(_) => return
     Ok(_) => ()
   }

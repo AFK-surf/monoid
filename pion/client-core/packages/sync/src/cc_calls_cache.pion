@@ -33,10 +33,38 @@ struct CacheUsageGoing {
   mut drive : Int64
   /// How many of `sorted` have their titles read.
   mut titled : Int
+  /// Whether `read`'s pages are all read.
+  mut read_done : Bool
+  /// The chats' files kept read so far, a page a turn (`DriveKept::chat_files_page`), and where the next page begins.
+  chat_files : Array[ChatKept]
+  /// Their ids, so one whose `used` fell between pages is not taken twice.
+  chat_files_seen : Map[String, Bool]
+  mut chat_files_after : Option[(Int64, Int64)]
+  mut chat_files_done : Bool
+  /// Whether `drive` is read.
+  mut drive_done : Bool
+}
+
+fn CacheUsageGoing::new(epoch : Int64, read : store::CacheUsageRead) -> CacheUsageGoing {
+  CacheUsageGoing::{
+    epoch,
+    read,
+    sorted: None,
+    loose: [],
+    drive: 0L,
+    titled: 0,
+    read_done: false,
+    chat_files: [],
+    chat_files_seen: Map::new(),
+    chat_files_after: None,
+    chat_files_done: false,
+    drive_done: false,
+  }
 }
 
 /// What is kept of each chat read whole (`read`'s chats) made `CacheShown`s, each of a station this account may read
-/// with the files of its sessions kept, the one keeping most first; those of no chat known kept apart (`loose`).
+/// with the files of its sessions kept (`chat_files`, read before a page a turn), the one keeping most first; those of no
+/// chat known kept apart (`loose`).
 fn ClientCore::cache_usage_sort(self : ClientCore, going : CacheUsageGoing) -> Unit {
   let chats : Array[CacheShown] = []
   for c in going.read.chats() {
@@ -54,7 +82,8 @@ fn ClientCore::cache_usage_sort(self : ClientCore, going : CacheUsageGoing) -> U
     }
   }
   let loose : Array[base_codec::Json] = []
-  for f in self.drive_kept.chat_files() {
+  sort_chat_kept_ties(going.chat_files)
+  for f in going.chat_files {
     match by_session.get(f.station + "\u{0}" + f.key) {
       Some(c) => c.files.push(f)
       None => if self.can_read_station(f.station) { loose.push(chat_kept_json(f, true)) }
@@ -71,7 +100,9 @@ fn ClientCore::cache_usage_sort(self : ClientCore, going : CacheUsageGoing) -> U
   }
   going.sorted = Some(sorted)
   going.loose = loose
-  going.drive = self.drive_kept.usage()
+  // (what was read only to be sorted let go of before the titles' pages)
+  going.chat_files.clear()
+  going.chat_files_seen.clear()
 }
 
 /// What the files kept of a chat's sessions take.
@@ -221,7 +252,7 @@ pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
   let going = match self.cache_usage_read {
     Some(g) if g.epoch == self.account_epoch => g
     _ => {
-      let g = CacheUsageGoing::{ epoch: self.account_epoch, read: store::CacheUsageRead::new(self.db), sorted: None, loose: [], drive: 0L, titled: 0 }
+      let g = CacheUsageGoing::new(self.account_epoch, store::CacheUsageRead::new(self.db))
       self.cache_usage_read = Some(g)
       g
     }
@@ -229,7 +260,26 @@ pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
   let sorted = match going.sorted {
     Some(s) => s
     None => {
-      if going.read.step() { self.cache_usage_sort(going) }
+      // (a step a turn: the counts' pages, the chats' files kept a page at a time, the drives' total, then the sort)
+      if !going.read_done {
+        if going.read.step() { going.read_done = true }
+      } else if !going.chat_files_done {
+        let (page, next, done) = self.drive_kept.chat_files_page(going.chat_files_after, DRIVE_CHAT_FILES_STEP)
+        for f in page {
+          let fid = chat_kept_id(f.station, f.key, f.name)
+          if going.chat_files_seen.get(fid).is_none() {
+            going.chat_files_seen.set(fid, true)
+            going.chat_files.push(f)
+          }
+        }
+        going.chat_files_after = next
+        going.chat_files_done = done
+      } else if !going.drive_done {
+        going.drive = self.drive_kept.usage()
+        going.drive_done = true
+      } else {
+        self.cache_usage_sort(going)
+      }
       return true
     }
   }

@@ -445,7 +445,9 @@ fn ClientCore::set_chat_place_mem(
   match seq_opt {
     None => {
       self.cache_chat_place_lru(pk, None)
-      let _ = store::delete_workspace_pref(self.db, ws, dk)
+      let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        store::delete_workspace_pref_in_burst(b, ws, dk)
+      })
     }
     Some(seq) => {
       self.cache_chat_place_lru(pk, Some((seq, eff_off)))
@@ -457,7 +459,11 @@ fn ClientCore::set_chat_place_mem(
         ("at", base_codec::json_int(seq)),
         ("offset", off_j),
       ]
-      let _ = store::put_workspace_pref(self.db, ws, dk, base_codec::json_stringify(base_codec::json_obj(fields)))
+      let raw = base_codec::json_stringify(base_codec::json_obj(fields))
+      // (a place in a chat only: committed with the account's deferred transaction, never a commit of its own)
+      let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        store::put_workspace_pref_in_burst(b, ws, dk, raw)
+      })
     }
   }
 }
