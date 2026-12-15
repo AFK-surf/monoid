@@ -69,11 +69,18 @@ pub fn remote_workspace_off_reset() -> Unit {
 }
 
 ///|
+/// 实验性功能 › 点击 Agent 直接切换模型 (`agentClickModel`) as the prefs were last told (features_from_prefs): a press on
+/// one of a chat's agents (its segment in the capsule over the composer, a message's picture or name) opens its model
+/// picker in place of its card, which no rest opens then, and a running one's segment has a stop beside it. Followed.
+// monoid-process-global: the device's 实验性功能 switch, one for every window as the prefs are
+pub let agent_click_model_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+///|
 // monoid-process-global: what sfpages puts away of the new 远程's transient parts as its switch goes off (its panel, the plan, a carry), set once as it is linked
 pub let remote_workspace_off_hook : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 ///|
-/// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`), told their signals as the
+/// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`, `agentClickModel`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
 pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
@@ -96,6 +103,7 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
       remote_workspace_off_reset()
     }
   }
+  agent_click_model_feature.set(settings::feature_from(prefs, "agentClickModel"))
   let cq = settings::feature_from(prefs, "cmdQuote")
   if cq != cmd_quote_told.v {
     cmd_quote_told.v = cq
