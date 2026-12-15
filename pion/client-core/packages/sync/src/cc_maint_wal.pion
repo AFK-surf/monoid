@@ -4,7 +4,8 @@
 // checkpoint does. Run by `core_runtime`'s `wal_checkpoint_wake` after the register's step, where no task is pending,
 // one account's slot a wake: hidden, 5 s after the app last asked anything, for any write; shown, 30 s after, and only
 // once `WAL_CKPT_SHOWN_MIN_WRITES` are owed. Never on the web (its worker's SQLite keeps no WAL on disk), a temporary or
-// read-only handle, or before the first views.
+// read-only handle, or before the first views. The app hidden checkpoints at once on the same reckoning
+// (`wal_checkpoint_hidden_now`, `core_runtime`'s `wal_focus_moved`): one engine, never a second for what one gave back.
 
 import "sql"
 import "store"
@@ -80,4 +81,37 @@ pub fn ClientCore::wal_checkpoint_turn(self : ClientCore, now : Int64, hidden : 
 /// Whether the last `wal_checkpoint_turn` ran a checkpoint (or tried to).
 pub fn ClientCore::wal_checkpoint_ran(self : ClientCore) -> Bool {
   self.maint.wal_ckpt_ran
+}
+
+/// The checkpoint of a hidden app (`core_runtime`'s `wal_focus_moved`, a moment after it is hidden), made at once where
+/// anything is owed, on the same reckoning as `wal_checkpoint_turn`'s: what it gave back cleared and the next held
+/// `WAL_CKPT_GAP_MS` off, so a wake's quiet one after it finds nothing owed; one held back by a reader, or failed, tried
+/// again no sooner than `WAL_CKPT_BUSY_BACKOFF_MS`. Read as rows (`query_each`), never `all` or `exec`: `sql_native`'s
+/// `exec` lets every statement kept prepared go. Answers whether it ran a statement.
+pub fn ClientCore::wal_checkpoint_hidden_now(self : ClientCore, now : Int64, web : Bool) -> Bool {
+  let db = self.db
+  if web || db.temporary || db.is_read_only() || db.is_closed() || self.membership.is_unauthenticated() || !db.confirmed_autocommit() || db.wal_dirty_writes() <= 0L {
+    return false
+  }
+  // (its one row: whether a reader held it back, then the log's pages and those given back)
+  let busy : Array[Int64] = [0L]
+  match db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(r : sql::SqlRow) -> Bool {
+    busy[0] = r.col_int64(0)
+    true
+  }) {
+    sql::SqlResult::Ok(_) if busy[0] == 0L => {
+      db.clear_wal_dirty_writes()
+      self.maint.wal_ckpt_not_before = now + WAL_CKPT_GAP_MS
+      self.maint.wal_ckpt_failed = false
+    }
+    sql::SqlResult::Ok(_) => {
+      self.maint.wal_ckpt_not_before = now + WAL_CKPT_BUSY_BACKOFF_MS
+      self.maint.wal_ckpt_failed = false
+    }
+    sql::SqlResult::Err(_) => {
+      self.maint.wal_ckpt_not_before = now + WAL_CKPT_BUSY_BACKOFF_MS
+      self.maint.wal_ckpt_failed = true
+    }
+  }
+  true
 }

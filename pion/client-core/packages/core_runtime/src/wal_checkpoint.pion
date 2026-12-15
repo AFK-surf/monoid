@@ -1,21 +1,14 @@
-// The account's write-ahead log moved into its database while nothing waits on the core's thread: a little after the
-// app is hidden (`wal_focus_moved`), and at the tail of a wake once the app has said nothing for a while
-// (`wal_idle_turn`). SQLite's own checkpoint (`wal_autocheckpoint = 4000`, sql_native.pion) stays the bound; left to it
-// alone, the commit that crosses it copies up to 16 MB and syncs it while the person waits (a frame's step held the
-// core 114-374 ms on Android).
+// The account's write-ahead log moved into its database a little after the app is hidden (`wal_focus_moved`), on the
+// one reckoning of `sync`'s `cc_maint_wal.pion` (`wal_checkpoint_hidden_now`): what it gave back cleared from what the
+// database owes (`Sql::wal_dirty_writes`) and the next held off, so the quiet checkpoint a wake makes
+// (`core_runtime.pion` `wal_checkpoint_wake`, the one that runs while the app is shown or stays hidden) finds nothing
+// owed after it and never makes a second. SQLite's own checkpoint (`wal_autocheckpoint = 4000`, sql_native.pion) stays
+// the bound; left to it alone, the commit that crosses it copies up to 16 MB and syncs it while the person waits (a
+// frame's step held the core 114-374 ms on Android).
 //
-// A checkpoint is read as rows (`query_each`), never `exec`: `sql_native`'s `exec` of anything but a transaction's
-// words lets every statement the connection keeps prepared go. PASSIVE waits for no one and fails open: whatever it
-// answers, nothing else waits on it.
+// PASSIVE waits for no one and fails open: whatever it answers, nothing else waits on it.
 
 import "effect"
-import "sql"
-
-/// How long the app has said nothing before a wake checkpoints the log (`maint_asked`, the register's quiet).
-let WAL_IDLE_QUIET_MS : Int64 = 15000L
-
-/// How many writes since the last checkpoint make one worth a wake's tail.
-let WAL_IDLE_CKPT_WRITES : Int64 = 250L
 
 /// How long the app stays hidden before its log is checkpointed: the system's hiding animation goes first, and a
 /// person switching straight back costs nothing.
@@ -29,15 +22,9 @@ fn wal_may_checkpoint(sess : RuntimeSession) -> Bool {
   db.confirmed_autocommit()
 }
 
-/// The writes asked of the shell since `sess`'s last checkpoint.
-fn wal_writes_since(sess : RuntimeSession) -> Int64 {
-  sql::statements(sess.sh).write_calls - sess.wal_ckpt_writes
-}
-
-/// One PASSIVE checkpoint of `sess`'s account database, its answer let go of; the writes counted from now.
-fn wal_passive_checkpoint(sess : RuntimeSession) -> Unit {
-  let _ = sess.core.db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(_r : sql::SqlRow) -> Bool { true })
-  sess.wal_ckpt_writes = sql::statements(sess.sh).write_calls
+/// Whether `sess`'s account database owes its log a checkpoint (anything written since the last one).
+fn wal_owed(sess : RuntimeSession) -> Bool {
+  sess.core.db.wal_dirty_writes() > 0L && !sess.core.maint_web()
 }
 
 /// The checkpoint waiting for the app to stay hidden let go of (shown again, hidden anew, the session stopping).
@@ -56,7 +43,7 @@ fn wal_hidden_let_go(sess : RuntimeSession) -> Unit {
 /// checkpoint after `WAL_HIDE_DELAY_MS` if the app is still hidden, under the same account.
 fn wal_focus_moved(sess : RuntimeSession, shown : Bool) -> Unit {
   wal_hidden_let_go(sess)
-  if shown || wal_writes_since(sess) <= 0L || !wal_may_checkpoint(sess) {
+  if shown || !wal_owed(sess) || !wal_may_checkpoint(sess) {
     return
   }
   let gen = sess.wal_ckpt_gen
@@ -69,32 +56,10 @@ fn wal_focus_moved(sess : RuntimeSession, shown : Bool) -> Unit {
         return
       }
       sess.wal_ckpt_fiber = None
-      if sess.core.account_epoch == epoch && !sess.core.attend_shown() && wal_writes_since(sess) > 0L && wal_may_checkpoint(sess) {
-        wal_passive_checkpoint(sess)
+      if sess.core.account_epoch == epoch && !sess.core.attend_shown() && wal_owed(sess) && wal_may_checkpoint(sess) {
+        let _ = sess.core.wal_checkpoint_hidden_now(sess.sh.rt.now(), sess.core.maint_web())
       }
       done(effect::Exit::Succeeded(()))
     })
   }))
-}
-
-/// A wake's tail, nothing else to do: the first slot whose log took `WAL_IDLE_CKPT_WRITES` writes and whose app said
-/// nothing for `WAL_IDLE_QUIET_MS` checkpointed (one a wake). Answers whether one was, and when the next is due (now
-/// where another waits; the end of the quiet where one waits only for it).
-fn wal_idle_turn(sess : RuntimeSession) -> (Bool, Option[Int64]) {
-  let mut ran = false
-  let mut due : Option[Int64] = None
-  for s in all_slots(sess) {
-    if wal_writes_since(s) < WAL_IDLE_CKPT_WRITES || !wal_may_checkpoint(s) {
-      continue
-    }
-    let now = s.sh.rt.now()
-    let quiet_at = s.core.maint_asked() + WAL_IDLE_QUIET_MS
-    if now < quiet_at || ran {
-      due = earlier_due(due, Some(if now < quiet_at { quiet_at } else { now }))
-      continue
-    }
-    wal_passive_checkpoint(s)
-    ran = true
-  }
-  (ran, due)
 }
