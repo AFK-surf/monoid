@@ -298,28 +298,142 @@ fn uc_put_sql(n : Int) -> String {
   out.to_string()
 }
 
-fn uc_write_precomputed_in(t : sql_db::Db, session : String, rows : Array[UsageCacheRow]) -> Result[Unit, sql_db::SqlError] {
-  let s = base_codec::json_str(session)
-  let _ = t.run(USAGE_CACHE_SESSION_DROP, [s])?
-  let mut at = 0
-  while at < rows.length() {
-    let n = uc_put_chunk(rows.length() - at)
-    let args : Array[base_codec::Json] = []
-    for i in at..<(at + n) {
-      let r = rows[i]
-      args.push(base_codec::json_str(r.ws))
-      args.push(base_codec::json_int64(r.quarter))
-      args.push(base_codec::json_str(r.session))
-      args.push(base_codec::json_str(r.profile))
-      args.push(base_codec::json_str(r.runtime))
-      args.push(base_codec::json_str(r.model))
-      args.push(base_codec::json_int64(r.fast))
-      for v in r.m {
-        args.push(base_codec::json_int64(v))
-      }
+fn uc_put_args(rows : Array[UsageCacheRow], at : Int, n : Int) -> Array[base_codec::Json] {
+  let args : Array[base_codec::Json] = []
+  for i in at..<(at + n) {
+    let r = rows[i]
+    args.push(base_codec::json_str(r.ws))
+    args.push(base_codec::json_int64(r.quarter))
+    args.push(base_codec::json_str(r.session))
+    args.push(base_codec::json_str(r.profile))
+    args.push(base_codec::json_str(r.runtime))
+    args.push(base_codec::json_str(r.model))
+    args.push(base_codec::json_int64(r.fast))
+    for v in r.m {
+      args.push(base_codec::json_int64(v))
     }
-    let _ = t.run(uc_put_sql(n), args)?
-    at = at + n
+  }
+  args
+}
+
+/// A session's quarters read as they are kept, by its index (`usage_cache_15m_session`): one seek, its rows alone.
+pub let UC_EXISTING_READ : String = "SELECT scope, quarter, profile, runtime, model, fast, records, calls, total_in, cache_read, cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in FROM usage_cache_15m INDEXED BY usage_cache_15m_session WHERE session = ?1"
+
+/// One kept quarter let go of by its whole key (the primary key's one seek).
+pub let UC_ROW_DROP : String = "DELETE FROM usage_cache_15m WHERE scope = ?1 AND quarter = ?2 AND session = ?3 AND profile = ?4 AND runtime = ?5 AND model = ?6 AND fast = ?7"
+
+/// What keys a kept quarter and a made one alike: every column of the primary key but the session, theirs both.
+fn uc_row_key(ws : String, quarter : Int64, profile : String, runtime : String, model : String, fast : Int64) -> String {
+  ws + "\u{0}" + quarter.to_string() + "\u{0}" + profile + "\u{0}" + runtime + "\u{0}" + model + "\u{0}" + fast.to_string()
+}
+
+/// The quarters kept of `session` now, by `uc_row_key`.
+pub fn uc_existing_session_rows(db : sql_db::Db, session : String) -> Result[Map[String, UsageCacheRow], sql_db::SqlError] {
+  let out : Map[String, UsageCacheRow] = Map::new()
+  db.each_row(UC_EXISTING_READ, [base_codec::json_str(session)], fn(c : sql_db::RowCursor) -> Unit {
+    let ws = c.str(0)
+    let quarter = c.raw_i64(1)
+    let profile = c.str(2)
+    let runtime = c.str(3)
+    let model = c.str(4)
+    let fast = c.raw_i64(5)
+    let m : Array[Int64] = []
+    for i in 0..<14 {
+      m.push(c.raw_i64(6 + i))
+    }
+    out.set(uc_row_key(ws, quarter, profile, runtime, model, fast), UsageCacheRow::{ ws, quarter, session, profile, runtime, model, fast, m })
+  })?
+  Ok(out)
+}
+
+/// What writing a session's quarters made afresh changes of those kept: `changed`, the made ones not kept as they are
+/// (new keys, or a metric apart); `removed`, the kept ones no longer made.
+pub struct UsageCacheSessionDiff {
+  pub existing_count : Int
+  pub total_want : Int
+  pub removed : Array[UsageCacheRow]
+  pub changed : Array[UsageCacheRow]
+}
+
+pub fn uc_diff_session_rows(existing : Map[String, UsageCacheRow], rows : Array[UsageCacheRow]) -> UsageCacheSessionDiff {
+  let changed : Array[UsageCacheRow] = []
+  let wanted : Map[String, Bool] = Map::new()
+  for r in rows {
+    let k = uc_row_key(r.ws, r.quarter, r.profile, r.runtime, r.model, r.fast)
+    wanted.set(k, true)
+    match existing.get(k) {
+      Some(e) => {
+        let mut same = e.m.length() == r.m.length()
+        let mut i = 0
+        while same && i < r.m.length() {
+          if e.m[i] != r.m[i] {
+            same = false
+          }
+          i = i + 1
+        }
+        if !same {
+          changed.push(r)
+        }
+      }
+      None => changed.push(r)
+    }
+  }
+  let removed : Array[UsageCacheRow] = []
+  for k in existing.keys() {
+    if !wanted.contains(k) {
+      removed.push(existing[k])
+    }
+  }
+  UsageCacheSessionDiff::{ existing_count: existing.length(), total_want: rows.length(), removed, changed }
+}
+
+/// `USAGE_CACHE_SESSION_PUT` of `n` rows as an upsert: a kept quarter's metrics set in place, its key and so its
+/// indexes (`usage_cache_15m_quarter`, `usage_cache_15m_session`) untouched; a new key put.
+fn uc_upsert_sql(n : Int) -> String {
+  uc_put_sql(n) +
+  " ON CONFLICT (scope, quarter, session, profile, runtime, model, fast) DO UPDATE SET records = excluded.records, calls = excluded.calls, total_in = excluded.total_in, cache_read = excluded.cache_read, cont = excluded.cont, drop_count = excluded.drop_count, drop_hot = excluded.drop_hot, drop_ttl = excluded.drop_ttl, drop_switch = excluded.drop_switch, expected_tok = excluded.expected_tok, lost_tok = excluded.lost_tok, lost_1h = excluded.lost_1h, lost_5m = excluded.lost_5m, lost_in = excluded.lost_in"
+}
+
+/// A session's quarters made afresh (`rows`, whole: `cacheOfSession`'s) written over those kept, `diff` being what they
+/// change of them as read in the same snapshot, and its note let go of. What is kept after is `rows`, row for row, as
+/// a whole rewrite leaves it; only what changed is written: a session a new call adds to changes its last quarter
+/// alone, and one noted again for nothing writes no quarter.
+fn uc_write_diff_in(t : sql_db::Db, session : String, rows : Array[UsageCacheRow], diff : UsageCacheSessionDiff) -> Result[Unit, sql_db::SqlError] {
+  let s = base_codec::json_str(session)
+  // (by key while some kept quarter stays and few go: each one let go of is a statement of its own)
+  if diff.existing_count > 0 && rows.length() > 0 && diff.removed.length() < diff.existing_count &&
+  diff.removed.length() <= UC_PUT_CHUNK_MAX {
+    for r in diff.removed {
+      let _ = t.run(
+        UC_ROW_DROP,
+        [
+          base_codec::json_str(r.ws),
+          base_codec::json_int64(r.quarter),
+          s,
+          base_codec::json_str(r.profile),
+          base_codec::json_str(r.runtime),
+          base_codec::json_str(r.model),
+          base_codec::json_int64(r.fast),
+        ],
+      )?
+    }
+    let mut at = 0
+    while at < diff.changed.length() {
+      let n = uc_put_chunk(diff.changed.length() - at)
+      let _ = t.run(uc_upsert_sql(n), uc_put_args(diff.changed, at, n))?
+      at = at + n
+    }
+  } else {
+    // (a session not kept yet, one let go of whole, or one whose kept quarters mostly go: made again whole)
+    if diff.existing_count > 0 {
+      let _ = t.run(USAGE_CACHE_SESSION_DROP, [s])?
+    }
+    let mut at = 0
+    while at < rows.length() {
+      let n = uc_put_chunk(rows.length() - at)
+      let _ = t.run(uc_put_sql(n), uc_put_args(rows, at, n))?
+      at = at + n
+    }
   }
   let _ = t.run(USAGE_CACHE_SESSION_DONE, [s])?
   Ok(())
@@ -329,7 +443,8 @@ fn uc_write_precomputed_in(t : sql_db::Db, session : String, rows : Array[UsageC
 /// quarter kept on, its note let go of.
 pub fn usage_cache_write_session(t : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   let rows = usage_cache_of_session(t, session, usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS)?
-  uc_write_precomputed_in(t, session, rows)
+  let diff = uc_diff_session_rows(uc_existing_session_rows(t, session)?, rows)
+  uc_write_diff_in(t, session, rows, diff)
 }
 
 fn uc_sessions(db : sql_db::Db, most : Int) -> Result[Array[String], sql_db::SqlError] {
@@ -411,8 +526,10 @@ pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Resul
 }
 
 /// Recompute and commit one dirty session without holding `BEGIN IMMEDIATE` across its call scan:
-/// 1. Compute `rows` inside a deferred read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version`.
-/// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, commit `rows` directly.
+/// 1. Compute `rows`, and what they change of the session's kept quarters (`uc_diff_session_rows`), inside a deferred
+///    read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version`.
+/// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, write only that change
+///    (`uc_write_diff_in`): the kept quarters are still those the snapshot read.
 /// 3. `PRAGMA main.data_version` ticks on any table write (`jobs`, `processes`, `sessions`, etc.). On the first
 ///    mismatch, release the zero-write transaction immediately and retry the lockless snapshot once while the session's
 ///    B-tree pages are warm in cache; only if the warm retry also collides, recompute this single session inside
@@ -430,17 +547,18 @@ pub fn uc_step_session_observed(
   while attempt < 2 {
     let snap = db.read_snapshot_err(
       fn(e : sql_db::SqlError) { e },
-      fn() -> Result[Option[(Int64, Array[UsageCacheRow])], sql_db::SqlError] {
+      fn() -> Result[Option[(Int64, Array[UsageCacheRow], UsageCacheSessionDiff)], sql_db::SqlError] {
         if !uc_is_dirty(db, session)? {
           return Ok(None)
         }
         let rows = usage_cache_of_session(db, session, from_ms)?
+        let diff = uc_diff_session_rows(uc_existing_session_rows(db, session)?, rows)
         let ver = uc_data_version(db)?
         on_after_snapshot(attempt)
-        Ok(Some((ver, rows)))
+        Ok(Some((ver, rows, diff)))
       },
     )?
-    let (read_ver, rows) = match snap {
+    let (read_ver, rows, diff) = match snap {
       Some(pair) => pair
       None => return Ok((attempt, false))
     }
@@ -449,7 +567,7 @@ pub fn uc_step_session_observed(
       fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
         let cur_ver = uc_data_version(t)?
         if cur_ver == read_ver {
-          uc_write_precomputed_in(t, session, rows)?
+          uc_write_diff_in(t, session, rows, diff)?
           return Ok(1)
         }
         if !uc_is_dirty(t, session)? {
