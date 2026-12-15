@@ -1011,7 +1011,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         )
         routed_linux = {
             "station-host", "station-host-sessions", "station-host-portable",
-            "station-host-e2e", "station-host-token", "station-host-upkeep",
+            "station-host-linux-bin", "station-host-e2e", "station-host-token", "station-host-upkeep",
             "station-host-engines", "station-host-rows-parity", "pion-main-unit", "wait-shell",
             "launcher-guards-and-harness",
         }
@@ -1026,9 +1026,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "every job in pion-station-main.yml must be classified as routed_linux or non_linux",
         )
         sqlite_jobs = {
-            "station-host", "station-host-sessions", "station-host-e2e",
-            "station-host-token", "station-host-upkeep", "station-host-engines",
-            "station-host-rows-parity",
+            "station-host", "station-host-sessions", "station-host-linux-bin",
+            "station-host-token", "station-host-upkeep",
         }
         forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
         for name, expected_runner in non_linux.items():

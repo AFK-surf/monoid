@@ -222,20 +222,25 @@ test("each writable pionc CAS slot has one bounded save step after its restore",
   assert.match(action, /if \[ "\$GITHUB_REF" != refs\/heads\/main \]; then\n\s+echo "pion-cas: not saving on a branch/);
 });
 
-test("all station-host-e2e shards restore the same host CAS and only faults-0 on main saves it", () => {
+test("station-host-linux-bin builds the shared host once with slot station-host-e2e-faults-0 and downstream consumers drop pion-cas", () => {
   const workflow = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
-  const job = workflow.split("\n  station-host-e2e:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
-  assert.ok(job);
-  const shards = [...job.matchAll(/^          - shard: (\S+)$/gm)].map((m) => m[1]!);
-  assert.equal(shards.filter((shard) => shard.toLowerCase() === "faults-0").length, 1, "one writer in the matrix");
-  const steps = job.split(/\n(?= {6}- )/).filter((s) => s.includes("uses: ./.github/actions/pion-cas"));
+  const jobBlockOf = (name: string) => workflow.split(`\n  ${name}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
+  const builder = jobBlockOf("station-host-linux-bin");
+  assert.ok(builder, "station-host-linux-bin job exists");
+  const steps = builder.split(/\n(?= {6}- )/).filter((s) => s.includes("uses: ./.github/actions/pion-cas"));
   assert.equal(steps.length, 2, "one restore and one save");
   const [restore, save] = steps;
   assert.ok(restore && save);
-  assert.doesNotMatch(restore, /^\s*(?:- )?if:/m, "every shard restores");
+  assert.doesNotMatch(restore, /^\s*(?:- )?if:/m, "builder always restores");
   assert.match(restore, /^        with: \{ slot: station-host-e2e-faults-0, seed: station-host-engines \}$/m);
   assert.match(save, /^        with: \{ mode: save, slot: station-host-e2e-faults-0, key: "\$\{\{ steps\.pion-cas\.outputs\.key \}\}", hit: "\$\{\{ steps\.pion-cas\.outputs\.hit \}\}" \}$/m);
-  assert.equal(save.split("\n")[0]?.trim(), "- if: always() && !cancelled() && github.ref == 'refs/heads/main' && matrix.shard == 'faults-0'");
+  assert.equal(save.split("\n")[0]?.trim(), "- if: always() && !cancelled() && github.ref == 'refs/heads/main'");
+  for (const consumer of ["station-host-e2e", "station-host-engines", "station-host-rows-parity"]) {
+    const block = jobBlockOf(consumer);
+    assert.ok(block, `${consumer} job exists`);
+    assert.doesNotMatch(block, /uses: \.\/\.github\/actions\/pion-cas/, `${consumer} must not restore or save pion-cas`);
+    assert.match(block, /uses: actions\/download-artifact@v8/, `${consumer} downloads the shared host binary`);
+  }
 });
 
 function casHash(yml: string, name: string) {
