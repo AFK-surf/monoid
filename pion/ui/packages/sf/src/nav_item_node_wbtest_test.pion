@@ -136,3 +136,39 @@ test "nav_title_node aligns bare row_tag_node on first-line baseline across web_
     }
   }
 }
+
+///|
+test "nav_item_node with foot_capsule in Comma look never produces negative bottom padding across platforms and font scales" {
+  for at in [ListAt::Side, ListAt::Tape] {
+    for web in [false, true] {
+      for scale in [1.0, 1.3] {
+        ui::set_web_lines(web)
+        let t = ui::Tester::tree(w=320.0, h=200.0, platform=if web { 0 } else { 2 }, theme=fn() { ui_theme() }, fn(root) {
+          set_comma_look(true)
+          root.box(fn(list) {
+            list.width(.Is(Some(300.0))) |> ignore
+            nav_item_node(
+              list,
+              at,
+              fn() { false },
+              fn() { "Sample account" },
+              fn(_) { },
+              fn(_) { },
+              fn(h) { nav_title_node(h, fn() { "Sample account" }) },
+              foot=fn(f) { f.box(fn(_) { }) |> ignore },
+              foot_on=fn() { true },
+              foot_capsule=fill_chip_small_h,
+            )
+          }) |> ignore
+        })
+        if scale != 1.0 {
+          t.set_font_scale(scale)
+        }
+        t.draw()
+        t.set_font_scale(1.0)
+        set_comma_look(false)
+        ui::set_web_lines(false)
+      }
+    }
+  }
+}

@@ -111,7 +111,9 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         // (a capsule on its last line kept as far in from its foot corner as one of its height is from a corner)
         let item = match (at, foot_capsule) {
           (Side, Some(h)) | (ListAt::Tape, Some(h)) if foot_on() => {
-            let bottom = paint::capsule_in(look_corner(row_corner), h) - (l.meta_h - h) / 2.0
+            // (by the corner it is drawn with: in Comma's look a sidebar item's, rounded-xl; none past its foot)
+            let corner = if comma_look_set.untracked() { comma_float_corner } else { row_corner }
+            let bottom = dmax(0.0, paint::capsule_in(corner, h) - (l.meta_h - h) / 2.0)
             l.item.then(ui::style(pb=room(bottom)))
           }
           _ =>
