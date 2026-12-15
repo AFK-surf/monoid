@@ -406,7 +406,7 @@ fn wal_checkpoint_wake(sess : RuntimeSession) -> (Option[Int64], Bool) {
     if !s.core.maint_begun() {
       s.core.maint_begin()
     }
-    let due = s.core.wal_checkpoint_turn(s.sh.rt.now(), !s.core.attend_shown(), s.core.maint_web())
+    let due = s.core.wal_checkpoint_turn(s.sh.rt.now(), !s.core.attend_shown(), s.core.maint_web(), clock_ms=Some(fn() -> Int64 { pion_core_mono_us() / 1000L }))
     if s.core.wal_checkpoint_ran() {
       // (the slots after it looked at by the next wake, at once; the last, the soonest of those before it and its own)
       if i + 1 < slots.length() {

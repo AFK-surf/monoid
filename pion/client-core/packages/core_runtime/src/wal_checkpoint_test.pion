@@ -1,6 +1,6 @@
 // The account's log checkpointed while nothing waits (`wal_checkpoint.pion`), on real SQLite through the runtime's own
 // send and wakes: hidden, once after `WAL_HIDE_DELAY_MS` and only if still hidden, under the same account, with
-// something written; and one reckoning with the wake's quiet checkpoint (`wal_checkpoint_wake`), so neither makes a
+// enough writes; and one reckoning with the wake's quiet checkpoint (`wal_checkpoint_wake`), so neither makes a
 // second for what the other gave back.
 
 import "base_codec"
@@ -39,7 +39,7 @@ fn wc_after(f : PfFix, ms : Int) -> Unit {
 
 test "hidden: one checkpoint after the delay, none before it, none shown again within it, none with nothing written" {
   let f = pf_open(1)
-  wc_write(f, 3)
+  wc_write(f, 128)
   let start = f.s.ran.length()
   wc_hide(9201)
   wc_after(f, 199)
@@ -55,7 +55,8 @@ test "hidden: one checkpoint after the delay, none before it, none shown again w
   pf_must(wc_ckpts(f, again) == 0, "nothing written, none: " + wc_ckpts(f, again).to_string())
   // (written, hidden and shown again within the delay: none, nothing left waiting)
   wc_show(9204)
-  wc_write(f, 2)
+  wc_after(f, sync::WAL_CKPT_GAP_MS.to_int())
+  wc_write(f, 128)
   let back = f.s.ran.length()
   wc_hide(9205)
   wc_after(f, 100)
@@ -78,7 +79,7 @@ test "hidden: one checkpoint after the delay, none before it, none shown again w
 test "hidden: another account mounted, a read-only database, a transaction open or the session stopped: none" {
   let f = pf_open(1)
   // (the account moved on while it waited)
-  wc_write(f, 1)
+  wc_write(f, 128)
   let start = f.s.ran.length()
   wc_hide(9211)
   f.sess.core.account_epoch += 1L
@@ -131,8 +132,8 @@ fn wc_settled(f : PfFix) -> Unit {
 test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake's quiet one makes no second" {
   let f = pf_open(1)
   wc_settled(f)
-  wc_write(f, 3)
-  pf_must(f.sess.core.db.wal_dirty_writes() >= 3L, "owed: " + f.sess.core.db.wal_dirty_writes().to_string())
+  wc_write(f, 128)
+  pf_must(f.sess.core.db.wal_dirty_writes() >= 128L, "owed: " + f.sess.core.db.wal_dirty_writes().to_string())
   let start = f.s.ran.length()
   wc_hide(9231)
   wc_idle(f, 200)
@@ -145,8 +146,8 @@ test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake
     pf_must(wc_ckpts(f, start) == 1, "no second after " + ms.to_string() + " ms: " + wc_ckpts(f, start).to_string())
   }
   // (written again while hidden: the wake's one alone gives it back, once, after the gap)
-  wc_write(f, 2)
-  wc_idle(f, 30000)
+  wc_write(f, 128)
+  wc_idle(f, sync::WAL_CKPT_GAP_MS.to_int())
   pf_must(wc_ckpts(f, start) == 2, "the wake's one for what came after: " + wc_ckpts(f, start).to_string())
   pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "given back")
   wc_idle(f, 60000)
@@ -159,6 +160,7 @@ test "shown: the wake's quiet checkpoint alone, once enough is owed and the app 
   wc_show(9241)
   wc_settled(f)
   let start = f.s.ran.length()
+  f.sess.core.db.clear_wal_dirty_writes()
   wc_write(f, (sync::WAL_CKPT_SHOWN_MIN_WRITES - 1L).to_int())
   wc_idle(f, 60000)
   pf_must(wc_ckpts(f, start) == 0, "too few owed: " + wc_ckpts(f, start).to_string())
@@ -172,4 +174,27 @@ test "shown: the wake's quiet checkpoint alone, once enough is owed and the app 
   wc_idle(f, 120000)
   pf_must(wc_ckpts(f, start) == 1, "nothing owed, none more: " + wc_ckpts(f, start).to_string())
   pf_close(f, "shown quiet checkpoint")
+}
+
+test "small writes and the cooldown do not start a hide timer" {
+  let f = pf_open(1)
+  f.sess.core.db.clear_wal_dirty_writes()
+  let start = f.s.ran.length()
+  wc_write(f, 1)
+  wc_hide(9251)
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "one write starts no timer")
+  wc_after(f, 200)
+  pf_must(wc_ckpts(f, start) == 0, "no early checkpoint")
+  wc_show(9252)
+  wc_write(f, 128)
+  wc_hide(9253)
+  wc_after(f, 200)
+  pf_must(wc_ckpts(f, start) == 1, "first burst")
+  wc_show(9254)
+  wc_write(f, 128)
+  wc_hide(9255)
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "no timer in the gap")
+  wc_after(f, 200)
+  pf_must(wc_ckpts(f, start) == 1, "no repeat")
+  pf_close(f, "hide cooldown")
 }
