@@ -38,12 +38,15 @@ fn remote_launcher_toggle(src : sfbase::Source, ws : String, from : sf::Anchor) 
     sf::Anchor::Node(k) => Some(fn() { sf::dmin(remote_launcher_most, k.window_h() * remote_launcher_share) })
     _ => Option::None
   }
-  sf::panel_nodes("", fn(v, close) {
+  // (beside 新建 it heads itself, its head the panel's own words' size; in the window's middle a dialog's title and
+  // its close button on that title's line, what to choose by under them)
+  let anchored = from is sf::Anchor::Node(_)
+  sf::panel_nodes(if anchored { "" } else { sf::t("web-pages.remote.newSession") }, fn(v, close) {
     remote_launcher_body(v, src, ws, fn() {
       remote_launcher_shown.set(0)
       close()
     })
-  }, from=from, w=remote_launcher_w, heads_itself=true, most?=most, gone=fn() { remote_launcher_shown.set(0) })
+  }, from=from, w=if anchored { remote_launcher_w } else { remote_launcher_dialog_w }, heads_itself=anchored, most?=most, gone=fn() { remote_launcher_shown.set(0) })
   remote_launcher_shown.set(sf::last_presented())
 }
 
@@ -120,23 +123,34 @@ fn remote_launcher_body(v : view::View, src : sfbase::Source, ws : String, close
     let pad = if sf::in_dialog_node(col) { 0.0 } else { remote_launcher_in }
     col.gap(.Is(remote_launcher_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail").padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     sf::style_node(col, fn() { sf::panel_card_last_node(col) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    col.box(fn(head) {
-      head.row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").gap(.Is(remote_launcher_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_height(.Is(Some(remote_launcher_head_h)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
-      // (in a dialog in the window's middle: clear of its close button, its title where its cards' words start)
-      sf::style_node(head, fn() { sf::untitled_clear_node(head) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-      let title_in = if sf::in_dialog_node(head) { 0.0 } else { remote_launcher_title_in }
-      head.box(fn(n) {
-        n.grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail").padding(.Is((title_in, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
-        n.says(.By(fn() { Some(view::said(.Heading, label=sf::t("web-pages.remote.newSession"))) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
-        sf::words_node(n, fn() { sf::t("web-pages.remote.newSession") }, fn() { ui::text_style(size=.Ui, weight=.Semibold, w=.Cut, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    if !sf::in_dialog_node(col) {
+      col.box(fn(head) {
+        head.row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").gap(.Is(remote_launcher_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_height(.Is(Some(remote_launcher_head_h)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        head.box(fn(n) {
+          n.grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail").padding(.Is((remote_launcher_title_in, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+          n.says(.By(fn() { Some(view::said(.Heading, label=sf::t("web-pages.remote.newSession"))) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+          sf::words_node(n, fn() { sf::t("web-pages.remote.newSession") }, fn() { ui::text_style(size=.Ui, weight=.Semibold, w=.Cut, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+        |> ignore
+        remote_mine_all_node(head, m)
       }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
       |> ignore
-      remote_mine_all_node(head, m)
-    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    |> ignore
-    // (many machines: the filter's line, the keyboard in it as the panel opens (sf's panel_search_input_node), two
-    // letters finding one)
-    col.show(fn() { m.filters() }, fn(f) { sf::panel_search_input_node(f, field, fn() { sf::t("web-pages.remote.hub.search") }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      // (many machines: the filter's line, the keyboard in it as the panel opens (sf's panel_search_input_node), two
+      // letters finding one)
+      col.show(fn() { m.filters() }, fn(f) { sf::panel_search_input_node(f, field, fn() { sf::t("web-pages.remote.hub.search") }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    } else {
+      // (in a dialog in the window's middle, under its title: the filter and 与我有关 / 全部 on one line, as on 远程's
+      // own head; the filter's alone where there are many machines, 与我有关 / 全部 alone where there are few)
+      col.show(fn() { m.filters() || m.all() || m.others() }, fn(line) {
+        line.row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").gap(.Is(remote_launcher_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        line.show(fn() { m.filters() }, fn(f) {
+          f.grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+          sf::panel_search_input_node(f, field, fn() { sf::t("web-pages.remote.hub.search") }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+        line.show(fn() { !m.filters() }, fn(gap) { gap.grow(.Is(1.0), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+        remote_mine_all_node(line, m)
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    }
     remote_panel_lists_node(col, src, m, tips.unwrap_or(sf::TipLayer::new(fn() { Option::None })), close)
     col.show(fn() { m.stations.get().is_empty() }, fn(e) { remote_empty_node(e, .Whole) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     col.show(fn() { !m.stations.get().is_empty() && m.listed().is_empty() && m.running().is_empty() }, fn(e) {
@@ -345,7 +359,8 @@ fn remote_machine_line_node(line : view::View, src : sfbase::Source, m : RemoteM
   line.box(fn(slot) {
     sf::style_node(slot, fn() { sf::list_row_slot(.Side, one_line=true) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     // (its mark in the accent while an agent drives it)
-    arc_line_row_node(slot, .Side, "monitor", name, fn() { remote_station_said(src, (m.ws)(), address) }, fn() { false }, fn() { remote_station_driven(src, address) }, fn() { }, end_room=keys, lit_ink=fn() { sf::theme().p.accent }, shares=true, goes=false, mark_made=fn(k, ink) {
+    // (how it is cut first, its name whole while it can be: a Linux station's runs past 80 characters)
+    arc_line_row_node(slot, .Side, "monitor", name, fn() { remote_station_said(src, (m.ws)(), address) }, fn() { false }, fn() { remote_station_driven(src, address) }, fn() { }, end_room=keys, lit_ink=fn() { sf::theme().p.accent }, shares=true, note_first=true, goes=false, mark_made=fn(k, ink) {
       // (the station's own mark, as everywhere it is shown)
       sfbase::station_mark_at_node(k, fn() { address }, fn() { remote_station_marks(src, (m.ws)(), address).0 }, fn() { remote_station_marks(src, (m.ws)(), address).1 }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     }) |> ignore
@@ -428,7 +443,9 @@ fn remote_machines_node(v : view::View, src : sfbase::Source, m : RemoteMachines
 
 ///|
 /// Station `address`'s line in `row` (a group's row: sf's link_row_node, one line): its own mark (the accent's while
-/// an agent drives it), its name, how it is after it on the same line where its keys say their words (cut first), and at its end what can be opened on it at once
+/// an agent drives it), its name, how it is after it on the same line where its keys say their words (on its name's
+/// baseline, cut down to nothing before its name loses a letter: a Linux station's CPU and kernel run past 80
+/// characters), and at its end what can be opened on it at once
 /// (remote_machine_keys_node), each then `on_pick`. Itself it opens nothing: its keys do.
 fn remote_machine_row_node(row : view::View, src : sfbase::Source, m : RemoteMachines, address : String, words_keys : () -> Bool, tips : sf::TipLayer, on_pick : () -> Unit) -> Unit {
   let t = fn() { sf::theme() }
@@ -451,7 +468,7 @@ fn remote_machine_row_node(row : view::View, src : sfbase::Source, m : RemoteMac
       let in_panel = sf::panel_tips_of(s) is Some(_)
       sf::words_node(s, said, fn() { if remote_station_driven(src, address) { ui::text_style(size=.Caption, color=if in_panel { .Fg } else { .Accent }, w=.Cut, wrap=false) } else { ui::text_style(size=.Caption, color=.Muted, w=.Cut, wrap=false) } }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-  }, control=fn(c) { remote_machine_keys_node(c, src, address, name, words_keys, tips, on_pick) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  }, title_after_baseline=true, title_after_cuts=true, control=fn(c) { remote_machine_keys_node(c, src, address, name, words_keys, tips, on_pick) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
 }
 
 ///|
@@ -552,7 +569,8 @@ fn remote_icon_key_node(p : view::View, icon : String, said : () -> String, labe
 
 ///|
 /// A key a machine has not in `p` (`words`: a light key's mark and `label`, else its mark alone), where its column has
-/// it: in the muted ink (as faint as words may be and still be read), on no ground, no line, no ground under the hand; read out as `said`, its `tip` under the pointer, pressed it says
+/// it: in the muted ink (its mark alone at remote_key_off_alpha of it, as faint as a mark may be and still be seen; its
+/// words as faint as words may be and still be read), on no ground, no line, no ground under the hand; read out as `said`, its `tip` under the pointer, pressed it says
 /// `toast` (why) and opens nothing.
 fn remote_key_off_node(p : view::View, words : Bool, icon : String, label : () -> String, said : () -> String, tip : () -> String, toast : () -> String, tips : sf::TipLayer) -> Unit {
   let t = fn() { sf::theme() }
@@ -571,13 +589,18 @@ fn remote_key_off_node(p : view::View, words : Bool, icon : String, label : () -
       sf::words_node(k, label, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     } else {
       k.width(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
-      sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { t().p.muted }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { sf::alpha(t().p.muted, remote_key_off_alpha) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     }
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   // (read out as one that does nothing now, as it does (ARIA's aria-disabled): its focus and its press kept, to say why)
   key.says(.By(fn() { Some(view::said(.Button, label=said(), disabled=true)) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
   sf::tip_node(tips, key, tip, side=.Bottom) |> ignore
 }
+
+///|
+/// How faint the mark of a key a machine has not is, alone on its line beside keys it has: the faintest whose mark is
+/// still seen (3 to 1) on a panel's grey, light and dark.
+let remote_key_off_alpha : Double = 0.66
 
 ///|
 /// Past this many machines a quiet filter's line comes over them (a few: each seen and pressed at once).
@@ -587,6 +610,11 @@ let remote_quiet_most : Int = 6
 /// The machines' panel: its width, at most this tall beside 新建 or this share of the window, its room in, between its
 /// parts, its head's height and its title's room in.
 let remote_launcher_w : Double = 440.0
+
+///|
+/// The machines' panel as a dialog in the window's middle (⌘T with no 新建 in view): its width, room for the filter
+/// and 与我有关 / 全部 on one line.
+let remote_launcher_dialog_w : Double = 480.0
 
 ///|
 let remote_launcher_most : Double = 520.0

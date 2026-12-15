@@ -2,7 +2,8 @@ import "codec"
 import "collections"
 
 // 远程 at real size (place-remote-20, place-remote-20-folders): twenty machines online, all made up, each with what can
-// be opened on it (its display, its browser, a terminal) and what runs on it. studio-east-0 and office-north-1 are
+// be opened on it (its display, its browser, a terminal) and what runs on it; four Linux machines say how they are
+// at the length a station's long CPU and kernel make it (80 and more characters). studio-east-0 and office-north-1 are
 // ws1/st1 and ws1/st2, so what 远程's modes give Willow and Maple (an agent driving a tab, the person's own tab, a
 // terminal) runs on them; dev-box-1 has one terminal of the person's own, us-west-build-2 and eu-fra-gpu-1 one each
 // of someone else's.
@@ -67,19 +68,19 @@ fn remote20_list() -> Array[Remote20] {
     m("st1", "studio-east-0", "Apple M5 Max · 空闲", true, true, true, "", false),
     m("st2", "office-north-1", "Ryzen 7 · 忙碌", true, true, true, "", false),
     m("r3", "office-north-2", "Ryzen 7 · 空闲", true, true, true, "", false),
-    m("r4", "us-west-build-1", "Linux x64 · 空闲", false, false, true, "", false),
-    m("r5", "us-west-build-2", "Linux x64 · 忙碌", false, false, true, "~/build/release", false),
+    m("r4", "us-west-build-1", "8 个 agent 正在运行 · AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics · 21 GB · Linux 6.12.121+deb13-amd64", false, false, true, "", false),
+    m("r5", "us-west-build-2", "6 个 agent 正在运行 · INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz · 26 GB · Linux 6.12.121+deb13-cloud-amd64", false, false, true, "~/build/release", false),
     m("r6", "eu-fra-gpu-0", "NVIDIA L40S · 空闲", true, false, true, "", false),
     m("r7", "eu-fra-gpu-1", "NVIDIA L40S · 忙碌", true, false, true, "~/train/run-42", false),
     m("r8", "sg-edge-0", "ARM64 · 空闲", false, false, true, "", false),
     m("r9", "sg-edge-1", "ARM64 · 空闲", false, false, true, "", false),
     m("r10", "lab-mac-mini-1", "Apple M4 · 空闲", true, true, true, "", false),
     m("r11", "lab-mac-mini-2", "Apple M4 · 空闲", true, true, true, "", false),
-    m("r12", "lab-linux-a", "Ubuntu 24.04 · 空闲", true, false, true, "", false),
+    m("r12", "lab-linux-a", "空闲 · AMD Ryzen 7 7700 8-Core Processor · 62 GB · Linux 6.12.94+deb13-amd64", true, false, true, "", false),
     m("r13", "lab-linux-b", "Ubuntu 24.04 · 空闲", true, false, true, "", false),
     m("r14", "ci-arm64-0", "ARM64 CI · 忙碌", false, false, true, "", false),
     m("r15", "ci-arm64-1", "ARM64 CI · 空闲", false, false, true, "", false),
-    m("r16", "ci-x64-0", "x64 CI · 空闲", false, false, true, "", false),
+    m("r16", "ci-x64-0", "5 个 agent 正在运行 · Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz · 8 GB · Linux 6.8.0-1019-gcp", false, false, true, "", false),
     m("r17", "ci-x64-1", "x64 CI · 空闲", false, false, true, "", false),
     m("r18", "dev-box-1", "Intel i9 · 空闲", true, true, true, "~/work/api", true),
     m("r19", "dev-box-2", "Intel i9 · 空闲", true, true, true, "", false),
@@ -104,7 +105,7 @@ pub fn remote20_stations_topic() -> codec::Json {
 ///|
 /// Station `station`'s `screens` where it is one of the twenty but studio-east-0 and office-north-1 (远程's own
 /// modes give theirs): its display where it has one, its browser to make a tab of where it has one.
-pub fn remote20_screens(station : String) -> Option[codec::Json] {
+pub fn remote20_screens(station : String, mode? : String) -> Option[codec::Json] {
   guard station != "ws1/st1" && station != "ws1/st2" else { return Option::None }
   guard remote20_of(station) is Some(r) else { return Option::None }
   let screens : Array[codec::Json] = if r.desktop {
@@ -112,8 +113,41 @@ pub fn remote20_screens(station : String) -> Option[codec::Json] {
   } else {
     []
   }
+  if mode.unwrap_or("") == "place-remote-20-peek" {
+    screens.extend(remote20_peeks(station))
+  }
   let b = if r.browser { codec::Json::True } else { codec::Json::False }
   Some(obj([("screens", codec::Json::Array(screens)), ("browser", b), ("control", b), ("outdated", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+}
+
+///|
+/// What place-remote-20-peek (远程 at real size with five of 已打开's cards, three and two, each previewed live, as a
+/// desktop showed them) has open besides on `station` (studio-east-0's whole, in place of Willow's: remote20_peek_st1):
+/// office-north-2's browser a page with a site.
+fn remote20_peeks(station : String) -> Array[codec::Json] {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  match station {
+    "ws1/r3" => [obj([("id", str("browser:u_ddg")), ("kind", str("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("peek", codec::Json::True), ("site", str("duckduckgo.com")), ("title", str("DuckDuckGo")), ("width", n(1280.0)), ("height", n(720.0)), ("line", str("duckduckgo.com · 1280 × 720")), ("link", str(""))])]
+    _ => []
+  }
+}
+
+///|
+/// studio-east-0's `screens` in place-remote-20-peek: its display, a simulator of the person's own and two tabs of its
+/// browser with no site, each said as a station says them (its size and that no one watches it): 已打开's first line
+/// three cards whose words run past a card, as a desktop showed them.
+pub fn remote20_peek_st1() -> codec::Json {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let tab = fn(id : String, title : String) {
+    obj([("id", str(id)), ("kind", str("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("peek", codec::Json::True), ("title", str(title)), ("width", n(1280.0)), ("height", n(720.0)), ("line", str("浏览器标签页 · 1280 × 720 · 无人在看")), ("link", str(""))])
+  }
+  let screens = [
+    obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("studio-east-0 的屏幕")), ("width", n(3024.0)), ("height", n(1964.0)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]),
+    obj([("id", str("sim:iphone18")), ("kind", str("simulator")), ("mine", codec::Json::True), ("peek", codec::Json::True), ("title", str("iPhone 18 Pro · iOS 27.0")), ("width", n(1206.0)), ("height", n(2622.0)), ("line", str("iOS 模拟器 · 1206 × 2622 · 无人在看")), ("link", str(""))]),
+    tab("browser:u_new", "New Tab"),
+    tab("browser:u_blank", "about:blank"),
+  ]
+  obj([("screens", codec::Json::Array(screens)), ("browser", codec::Json::True), ("control", codec::Json::True), ("outdated", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)])
 }
 
 ///|

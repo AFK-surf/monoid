@@ -3969,7 +3969,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "screens" if fleet_mode(mode) && text(Some(codec::Json::Object(params)), "station") != "ws1/st1" =>
     Some(obj([("screens", codec::Json::Array([])), ("outdated", codec::Json::False), ("control", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
     // (远程 at real size: the eighteen besides studio-east-0 and office-north-1, remote20_fixture.pion)
-    "screens" if remote20_mode(mode) && remote20_screens(text(Some(codec::Json::Object(params)), "station")) is Some(_) => remote20_screens(text(Some(codec::Json::Object(params)), "station"))
+    // (place-remote-20-peek: studio-east-0's of its own, remote20_peek_st1)
+    "screens" if mode == "place-remote-20-peek" && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" => Some(remote20_peek_st1())
+    "screens" if remote20_mode(mode) && remote20_screens(text(Some(codec::Json::Object(params)), "station")) is Some(_) => remote20_screens(text(Some(codec::Json::Object(params)), "station"), mode=mode)
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" && mode.starts_with("place-remote") =>
     Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),)
     // (Willow's: Maple is away, none of its own known)
