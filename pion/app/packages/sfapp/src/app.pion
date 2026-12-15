@@ -1152,6 +1152,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   root.pick(fn() { (if sfbase::share_over.get() { 1 } else { 0 }) + (if sf::comma_look() { 2 } else { 0 }) }, fn(o, which) {
     let over = which % 2 == 1
     o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
+    // (under a viewer at rest whose ground covers the window whole: nothing of it drawn, its layout kept,
+    // sfbase::viewer_covers_whole)
+    o.group_alpha(.By(fn() { if sfbase::viewer_covers_whole(o) { 0.0 } else { 1.0 } }), loc="src/sfapp/app.pion@stillfail") |> ignore
     if over {
       over_tree(o, src)
     } else {
