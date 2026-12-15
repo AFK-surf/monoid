@@ -41,11 +41,11 @@ fn nl_refused(r : Result[(String, Int64), sql_db::SqlError], why : String) -> Un
 test "an agent's chat_create title is the agent's name, never people's" {
   let db = nl_db()
   let (key, thread) = nl_chat(db, "", 2000L)
-  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { name_opened_chat(t, thread, "  Build Android ") }) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { name_opened_chat(t, key, thread, "  Build Android ") }) { Ok(_) => (); Err(e) => panic(e.message) }
   let tid = base_codec::json_int64(thread)
   nl_check(nl_text(db, "SELECT title FROM threads WHERE id=?1", tid, "title") == "", "people's title stays empty")
   nl_check(nl_text(db, "SELECT auto_title FROM threads WHERE id=?1", tid, "auto_title") == "Build Android", "the agent's name is kept trimmed")
-  nl_check(nl_text(db, "SELECT title FROM sessions WHERE key=?1", base_codec::json_str(key), "title") == "", "its session is not named")
+  nl_check(nl_text(db, "SELECT title FROM sessions WHERE key=?1", base_codec::json_str(key), "title") == "Build Android", "its session is named by it")
   // (the agent's own chat_post title is still held to how often it may change it)
   nl_check(may_name(db, thread, "Other").is_err(), "people have said too little since")
 }
@@ -69,8 +69,11 @@ test "the chat that leads a chat renames it, as often as it likes, never over pe
   nl_check(nl_text(db, "SELECT auto_title FROM threads WHERE id=?1", tid, "auto_title") == "[-2] Build Android", "renamed each time")
   nl_check(nl_text(db, "SELECT CAST(auto_title_changes AS TEXT) AS c FROM threads WHERE id=?1", tid, "c") == "0", "not counted against its own agent")
   nl_check(nl_text(db, "SELECT title FROM opened_chats WHERE child=?1", base_codec::json_str(child), "title") == "[-2] Build Android", "what its leader opened says it")
+  nl_check(nl_text(db, "SELECT title FROM sessions WHERE key=?1", base_codec::json_str(child), "title") == "[-2] Build Android", "its session says it (chat_list)")
   nl_refused(rename("", "chat:someone", child, "Mine"), "only the chat that leads it")
   nl_refused(rename("near", leader, child, "Mine"), "only the chat that leads it")
   nl_refused(rename("", leader, named, "Other"), "people named this chat")
   nl_refused(rename("", leader, child, " "), "must not be empty")
+  nl_refused(rename("", leader, child, "\u{3000}"), "must not be empty")
+  match led_title("A\u{3000}\u{00A0}B") { Ok(t) => nl_check(t == "A B", "white space beyond ASCII collapses as JavaScript's: " + t); Err(e) => panic(e.message) }
 }

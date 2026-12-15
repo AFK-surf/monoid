@@ -81,14 +81,13 @@ export function nameLedChat(hub: Hub, child: string, parentStation: string, pare
   const thread = (hub.store.sessionHomeThread(child) ?? hub.store.latestThread(child))?.thread;
   if (!thread) throw new Error(`session ${child} has no conversation yet`);
   if (thread.title !== null && thread.title.trim() !== "") throw new Error("people named this chat; only they can rename it");
-  // (not counted against what its own agent may change after: `CHANGES`)
-  if (hub.store.autoTitle(thread.id).title !== title) hub.store.setAutoTitle(thread.id, title, false);
-  // (a row with no title reads the chat's as it is: chat_configure `for: "me"`'s)
-  if (opener.title !== null) hub.store.setOpenedTitle("", child, title);
+  // (a row of what opened it with no title reads the chat's as it is: chat_configure `for: "me"`'s)
+  hub.store.nameLedChat(child, thread.id, title, opener, opener.title !== null);
   return `Titled the chat "${title}".`;
 }
 
-/// A title a leader gives its chat (chat_create's at most): one line, spaces collapsed.
+/// A title a leader gives its chat (chat_create's at most): one line, spaces collapsed (JavaScript's `\s`, the Pion
+/// station's `led_title` alike).
 export function ledTitle(given: string): string {
   const title = given.split(/\s+/u).filter((w) => w !== "").join(" ");
   if (title === "") throw new Error("title must not be empty");

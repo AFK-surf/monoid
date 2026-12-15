@@ -523,7 +523,7 @@ async function retitle(hub: Hub, key: string, ws: string | null, chat: string, g
   if (answer?.retitled !== true || target === "" || typeof answer.text !== "string") {
     throw new Error(`station ${station} is not updated yet: its chats cannot be renamed from here`);
   }
-  hub.store.setOpenedTitle(station, target, title);
+  hub.store.setOpenedTitle(station, target, key, typeof answer.title === "string" && answer.title !== "" ? answer.title : title);
   return answer.text;
 }
 

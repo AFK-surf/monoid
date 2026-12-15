@@ -148,7 +148,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       }
     }
     let (child,tid) = new_chat(w,db,r.data,"",base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
-    name_opened_chat(db,tid,title)?
+    name_opened_chat(db,child,tid,title)?
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
     let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }

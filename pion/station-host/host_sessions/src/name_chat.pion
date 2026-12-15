@@ -110,28 +110,38 @@ fn is_manually_archived(db : sql_db::Db, thread : Int64) -> Bool {
   match db.first("SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=?1 AND s.archived_by='manual' LIMIT 1", [t]) { Ok(Some(_)) => true; _ => false }
 }
 
-// opened.ts `makeChat`: a chat an agent opened is named as an agent names it (`auto_title`), never as people name one,
-// which no agent may change after (`may_name`).
-fn name_opened_chat(t : sql_db::Db, thread : Int64, title : String) -> Result[Unit, sql_db::SqlError] {
+// opened.ts `makeChat`, store.ts `nameOpenedChat`: a chat an agent opened is named as an agent names it (`auto_title`),
+// never as people name one, which no agent may change after (`may_name`); its session by it too.
+fn name_opened_chat(t : sql_db::Db, key : String, thread : Int64, title : String) -> Result[Unit, sql_db::SqlError] {
   let given = title.trim()
   if given == "" { return Ok(()) }
+  let _ = t.run("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(given), base_codec::json_str(key)])?
   station_store::set_auto_title(t, thread, given, false)
 }
 
 // titles.ts `LED_LONGEST`: how long a title chat_create or a leader gives may run.
 let LED_TITLE_LONGEST : Int = 120
 
+// The white space JavaScript's `\s` takes beyond ASCII's.
+let LED_TITLE_SPACES : Array[String] = [
+  "\u{00A0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}",
+  "\u{2008}", "\u{2009}", "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}",
+]
+
 // titles.ts `ledTitle`: a title a leader gives its chat, one line, spaces collapsed.
 fn led_title(given : String) -> Result[String, sql_db::SqlError] {
   let words : Array[String] = []
   let mut word = StringBuilder()
   let mut has = false
-  for i in 0..<given.length() {
-    let c = given.code_unit_at(i)
+  // (JavaScript's `\s` beyond ASCII: what Node's `ledTitle` splits on)
+  let mut spaced = given
+  for ws in LED_TITLE_SPACES { spaced = spaced.replace(ws, " ") }
+  for i in 0..<spaced.length() {
+    let c = spaced.code_unit_at(i)
     if c == 32 || (c >= 9 && c <= 13) {
       if has { words.push(word.to_string()); word = StringBuilder(); has = false }
     } else {
-      word.write_string(given.slice(i, i + 1))
+      word.write_string(spaced.slice(i, i + 1))
       has = true
     }
   }
@@ -162,6 +172,7 @@ fn name_led_chat(db : sql_db::Db, child : String, parent_station : String, paren
   let thread = int_column(row, "id")
   let had = station_store::auto_title(db, thread)?
   if had.title != Some(title) { station_store::set_auto_title(db, thread, title, false)? }
+  let _ = db.run("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(title), k])?
   // (a row with no title reads the chat's as it is: chat_configure `for: "me"`'s)
   let _ = db.run("UPDATE opened_chats SET title=?1 WHERE child_station='' AND child=?2 AND title IS NOT NULL AND title IS NOT ?1", [base_codec::json_str(title), k])?
   Ok(("Titled the chat \"" + title + "\".", thread))

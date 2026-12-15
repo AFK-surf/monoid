@@ -136,7 +136,7 @@ async function makeChat(
   const options: NewChat = { ...more, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: null, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
   const made = await madeChat(hub, options, usual !== null, o.inherited && (o.model !== null || o.effort !== null));
   const title = o.title?.trim() ?? "";
-  if (title !== "") hub.store.setAutoTitle(made[1].id, title, false);
+  if (title !== "") hub.store.nameOpenedChat(made[0], made[1].id, title);
   return made;
 }
 

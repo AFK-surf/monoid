@@ -530,6 +530,7 @@ test("chat_configure renames a chat it leads, here and on another station, never
     assert.equal(await near.call(leader, "chat_configure", { chat: child, title: "  Build   Android " }), 'Titled the chat "Build Android".');
     assert.equal(near.store.getThread(childThread.id)!.autoTitle, "Build Android");
     assert.equal(near.store.getThread(childThread.id)!.title, null);
+    assert.equal(near.store.getSession(child)!.title, "Build Android");
     await near.call(leader, "chat_configure", { chat: child, title: "[-1] Build Android" });
     await near.call(leader, "chat_configure", { chat: child, title: "[-2] Build Android" });
     assert.equal(near.store.getThread(childThread.id)!.autoTitle, "[-2] Build Android");
@@ -544,6 +545,8 @@ test("chat_configure renames a chat it leads, here and on another station, never
     assert.match(await near.refused(leader, "chat_configure", { chat: child, title: "X", model: "claude-opus-4-6" }), /cannot be combined/);
     assert.match(await near.refused(leader, "chat_configure", { title: "X" }), /chat_post's title/);
     assert.match(await near.refused(leader, "chat_configure", { chat: child, title: " " }), /must not be empty/);
+    assert.match(await near.refused(leader, "chat_configure", { chat: child, title: "\u3000" }), /must not be empty/);
+    assert.match(await near.refused(leader, "chat_configure", { chat: child, title: "X", tags: [] }), /cannot be combined/);
 
     // A chat it leads on another station: renamed there, and so in what it opened here.
     const [remote, remoteThread] = await newSession(far.hub, web({ ws: "w" }));
@@ -560,6 +563,12 @@ test("chat_configure renames a chat it leads, here and on another station, never
     // only by its leader there too
     await assert.rejects(configureForPeer(far.hub, { session: other, chat: farLink, title: "Mine" }, "w", "near"), /only the chat that leads it/);
     await assert.rejects(configureForPeer(far.hub, { session: leader, chat: farLink, title: "Mine" }, "w", "elsewhere"), /only the chat that leads it/);
+
+    // An answer come after another chat took it up names nothing here.
+    near.store.setOpenedLed("far", remote, false);
+    await near.call(leader, "chat_configure", { chat: farLink, title: "Late" }).catch(() => {});
+    assert.equal(near.store.openedRecord("far", remote)!.title, "Far work");
+    near.store.setOpenedLed("far", remote, true);
 
     // A station from before reads no title: refused, never taken as renamed.
     near.hub.onPeer(async () => ({ text: JSON.stringify({ session: remote }), target: remote }));

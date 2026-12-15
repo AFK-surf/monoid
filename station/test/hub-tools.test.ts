@@ -1436,7 +1436,7 @@ test("an agent opens a chat here: it begins with its message, goes to its starte
   // Named as its opener named it, an agent's name its leader may change later, not one people gave it.
   assert.equal(thread.title, null);
   assert.equal(thread.autoTitle, "安卓构建");
-  assert.equal(r.session(child).title, null);
+  assert.equal(r.session(child).title, "安卓构建");
   assert.equal(thread.createdBy, r.thread("C1", a.threadTs).createdBy);
   // Its first message: the opener's, headed as its opening, with the file; handed to its agent.
   const [first] = r.said(thread.id);

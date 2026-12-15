@@ -2883,13 +2883,39 @@ export class Store {
     return { changed, prev };
   }
 
-  /// The title its opener knows an opened chat by, as its leader renamed it (chat_configure `title`).
-  setOpenedTitle(childStation: string, child: string, title: string): void {
+  /// A chat an agent opened, named as its opener named it (chat_create `title`): its session by it, and its chat by it as
+  /// an agent's name (`autoTitle`), never as one people gave it.
+  nameOpenedChat(child: string, thread: number, title: string): void {
     this.#with((changes) => {
-      for (const r of this.#all("UPDATE opened_chats SET title = ? WHERE child_station = ? AND child = ? AND title IS NOT ? RETURNING parent, parent_station", title, childStation, child, title)) {
-        if (childStation === "") changes.push({ type: "chatMark", thread: null, session: child });
-        if (r.parent_station === "") changes.push({ type: "chatMark", thread: null, session: r.parent as string }, { type: "session", key: r.parent as string });
-      }
+      this.#tx(() => {
+        this.#run("UPDATE sessions SET title = ? WHERE key = ?", title, child);
+        this.#run("UPDATE threads SET auto_title = ?, auto_title_n = ? WHERE id = ?", title, this.lastEntry(thread), thread);
+      });
+      changes.push({ type: "session", key: child }, { type: "thread", id: thread, entries: [] });
+    });
+  }
+
+  /// A chat of session `child` renamed by the chat leading it here or on another station (chat_configure `title`), in one
+  /// transaction: its session, its chat as an agent's name not counted against its own agent's changes (titles.ts
+  /// `CHANGES`), and, where it keeps one (`mirror`), the title its leader `opener` knows it by.
+  nameLedChat(child: string, thread: number, title: string, opener: { parentStation: string; parent: string }, mirror: boolean): void {
+    this.#with((changes) => {
+      this.#tx(() => {
+        this.#run("UPDATE sessions SET title = ? WHERE key = ?", title, child);
+        this.#run("UPDATE threads SET auto_title = ?, auto_title_n = ? WHERE id = ? AND auto_title IS NOT ?", title, this.lastEntry(thread), thread, title);
+        if (mirror) this.#run("UPDATE opened_chats SET title = ? WHERE child_station = '' AND child = ?", title, child);
+      });
+      changes.push({ type: "session", key: child }, { type: "thread", id: thread, entries: [] }, { type: "chatMark", thread: null, session: child });
+      if (opener.parentStation === "") changes.push({ type: "chatMark", thread: null, session: opener.parent }, { type: "session", key: opener.parent });
+    });
+  }
+
+  /// The title this station's session `parent` knows the chat it leads on another station by, as it renamed it there
+  /// (chat_configure `title`): only while it still leads it, so an answer come late never names one another took up.
+  setOpenedTitle(childStation: string, child: string, parent: string, title: string): void {
+    this.#with((changes) => {
+      const n = this.#run("UPDATE opened_chats SET title = ? WHERE child_station = ? AND child = ? AND parent_station = '' AND parent = ? AND led = 1 AND title IS NOT ?", title, childStation, child, parent, title);
+      if (n > 0) changes.push({ type: "chatMark", thread: null, session: parent }, { type: "session", key: parent });
     });
   }
 
