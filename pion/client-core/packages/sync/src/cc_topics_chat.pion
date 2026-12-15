@@ -162,6 +162,7 @@ pub fn ClientCore::answer_chats_topic(
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
   work : Option[ChatListWork] = None,
+  for_sub : Bool = true,
 ) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -215,6 +216,7 @@ pub fn ClientCore::answer_chats_topic(
   let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
   let rows_began = match work { Some(w) => (w.now)(); None => 0L }
+  let paging = self.chats_paging_of(ws_scope, filter, topic)
   match views::project_chats(
     self.db,
     ws_scope,
@@ -249,9 +251,10 @@ pub fn ClientCore::answer_chats_topic(
     }),
     out_unknown_runtimes=unknown,
     fails_gone_by_station=self.current_fails_gone_by_station(ws_scope, briefs),
-    paging=self.chats_paging_of(ws_scope, filter, topic),
+    paging~,
   ) {
     sql::SqlResult::Ok(j) => {
+      self.chats_window_fold(topic, ws_scope, paging, for_sub)
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
       let value = self.with_chats_station(j, ws_scope, briefs, parts, host, unknown, working, filtered=filtered)
       match work {

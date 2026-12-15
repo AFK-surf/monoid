@@ -297,6 +297,8 @@ pub struct ChatDay {
   pub alert_count : Int
   pub asking_count : Int
   pub unread_count : Int
+  /// The group was made collapsed by the core (it carries no rows but the chat open in it).
+  pub collapsed : Bool
   pub day_breaks : Array[(Int, String)]
   pub items : Array[ChatItem]
 }
@@ -588,6 +590,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         alert_count: settings::number(gs, "alertCount").to_int(),
         asking_count: settings::number(gs, "askingCount").to_int(),
         unread_count: settings::number(gs, "unreadCount").to_int(),
+        collapsed: settings::flag(gs, "collapsed"),
         day_breaks: day_breaks,
         items: row_items,
       }
@@ -606,6 +609,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         alert_count: 0,
         asking_count: 0,
         unread_count: 0,
+        collapsed: false,
         day_breaks: [],
         items: row_items,
       }

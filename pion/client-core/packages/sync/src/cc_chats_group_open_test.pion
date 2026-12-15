@@ -1,0 +1,302 @@
+// A project group opened from collapsed costs the window nothing that the groups after it showed (`chats.window`'s
+// rows grow by the group's share as the list is made with it open: `ChatsWindows.bases`), and a collapsed group says so
+// (`collapsed`), on the wire as `cc_chats_group_paging_test.pion` reads it.
+
+import "base_codec"
+import "effect"
+import "present"
+
+fn go_chats() -> Array[base_codec::Json] {
+  let now = 1790000000000L
+  let out : Array[base_codec::Json] = []
+  let mut th = 1
+  let add = fn(p : String, n : Int, proj : String, act : Bool) -> Unit {
+    for i in 0..<n {
+      out.push(gp_chat(p + i.to_string(), th, proj, now - th.to_int64() * 1000L, running=act))
+      th += 1
+    }
+  }
+  add("u", 3, "", true)
+  add("a", 5, "alpha", true)
+  add("b", 5, "beta", true)
+  add("d", 6, "delta", false)
+  add("g", 6, "gamma", true)
+  add("z", 4, "zeta", true)
+  out
+}
+
+fn go_collapse(core : ClientCore, id : Int, d : Bool, x : Array[String]) -> Unit {
+  let xs : Array[String] = []
+  for k in x { xs.push("\\\"" + k + "\\\"") }
+  let _ = gp_call(core, id, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":" + d.to_string() + ",\\\"x\\\":[" + xs.join(",") + "]}\"}}")
+}
+
+fn go_window_rows(core : ClientCore) -> Int {
+  let ks = core.chats_windows.rows.keys()
+  gp_must(ks.length() == 1, "one list window kept: " + ks.length().to_string())
+  core.chats_windows.rows.get(ks[0]).unwrap_or(-1)
+}
+
+let GO_CLOSED : String = "unclassified=u0,u1,u2 project:alpha= project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta="
+let GO_OPEN : String = "unclassified=u0,u1,u2 project:alpha=a0,a1,a2,a3,a4 project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta="
+
+test "opening a collapsed group grows the window by its share: later groups keep rows and headers" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, false, ["project:alpha", "project:zeta"])
+  let _ = gp_window(core, 2, "", 14)
+  let (s1, m1) = gp_groups(core, 3, "")
+  gp_must(s1 == GO_CLOSED && m1 == 0, "collapsed alpha and zeta: got " + s1 + " more " + m1.to_string())
+  go_collapse(core, 4, false, ["project:zeta"])
+  let (s2, m2) = gp_groups(core, 5, "")
+  gp_must(s2 == GO_OPEN && m2 == 0, "alpha opened keeps beta, gamma and zeta: got " + s2 + " more " + m2.to_string())
+}
+
+test "expand-all from all collapsed keeps every header and shows each open group's share" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, true, [])
+  let _ = gp_window(core, 2, "", 14)
+  let (s1, m1) = gp_groups(core, 3, "")
+  gp_must(
+    s1 == "unclassified= project:alpha= project:beta= project:delta= project:gamma= project:zeta=" && m1 == 0,
+    "all collapsed: got " + s1 + " more " + m1.to_string(),
+  )
+  go_collapse(core, 4, false, [])
+  let (s2, m2) = gp_groups(core, 5, "")
+  gp_must(s2 == GO_OPEN.replace("project:zeta=", "project:zeta=z0,z1,z2,z3") && m2 == 0, "expand-all: got " + s2 + " more " + m2.to_string())
+  gp_must(go_window_rows(core) == 3 + 5 + 5 + 6 + 4, "the window grew to what the open groups show, no more: " + go_window_rows(core).to_string())
+}
+
+test "a smaller chats.window after an opening never shrinks it; reopening between makes adds nothing twice; collapse frees without shrinking" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, false, ["project:alpha", "project:zeta"])
+  let _ = gp_window(core, 2, "", 14)
+  let _ = gp_groups(core, 3, "")
+  go_collapse(core, 4, false, ["project:zeta"])
+  let (s1, _) = gp_groups(core, 5, "")
+  gp_must(s1 == GO_OPEN, "opened: got " + s1)
+  gp_must(go_window_rows(core) == 19, "window 14 + alpha's 5: " + go_window_rows(core).to_string())
+  // (a smaller window told from an older snapshot)
+  let _ = gp_window(core, 6, "", 10)
+  let (s2, _) = gp_groups(core, 7, "")
+  gp_must(s2 == GO_OPEN && go_window_rows(core) == 19, "a smaller chats.window never shrinks it: " + s2 + " " + go_window_rows(core).to_string())
+  // (collapsed and opened again with no list made between: the basis stands, nothing is added)
+  go_collapse(core, 8, false, ["project:alpha", "project:zeta"])
+  go_collapse(core, 9, false, ["project:zeta"])
+  let (s3, _) = gp_groups(core, 10, "")
+  gp_must(s3 == GO_OPEN && go_window_rows(core) == 19, "reopened between makes adds nothing: " + s3 + " " + go_window_rows(core).to_string())
+  // (collapsed and made: the window does not shrink; opened again and made, it stays: all the open groups show is shown)
+  go_collapse(core, 11, false, ["project:alpha", "project:zeta"])
+  let (s4, _) = gp_groups(core, 12, "")
+  gp_must(s4 == GO_CLOSED && go_window_rows(core) == 19, "collapse frees without shrinking: " + s4 + " " + go_window_rows(core).to_string())
+  go_collapse(core, 13, false, ["project:zeta"])
+  let (s5, _) = gp_groups(core, 14, "")
+  gp_must(s5 == GO_OPEN && go_window_rows(core) == 19, "opened again adds nothing (no ratchet past what the open groups show): " + s5 + " " + go_window_rows(core).to_string())
+  let (s6, _) = gp_groups(core, 15, "")
+  gp_must(s6 == GO_OPEN && go_window_rows(core) == 19, "and nothing more: " + s6 + " " + go_window_rows(core).to_string())
+}
+
+test "a collapsed group carries collapsed:true, an open group none" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, false, ["project:alpha"])
+  let _ = gp_window(core, 2, "", 30)
+  let v = gp_value(core, 3, "")
+  let seen : Array[String] = []
+  for g in present::cj_arr(v, "groups") {
+    let key = present::cj_string(g, "key").unwrap_or("?")
+    let c = base_codec::json_get(g, "collapsed")
+    if key == "project:alpha" {
+      gp_must(present::cj_bool(g, "collapsed") == Some(true), "alpha collapsed:true")
+    } else {
+      gp_must(c.is_none(), key + " carries no collapsed: " + base_codec::json_stringify(g))
+    }
+    seen.push(key)
+  }
+  gp_must(seen.length() == 6, "all six groups")
+}
+
+// A chat asked for here and not sent (`chat.create` + `chat.send`, in the unclassified group) is in the group's totals
+// only after the rows are made, so opening that group still counted its share: the group after it lost its rows.
+test "opening a group holding a pending unsent chat costs the next group none of its rows" {
+  let rt = effect::Runtime::new()
+  let b : Array[base_codec::Json] = [gp_chat("b0", 1, "beta", 1790000000000L - 1000L, running=true)]
+  let core = gp_core_with(rt, FileStation::new(), b)
+  let station = OPS_WS + "/st1"
+  let made = gp_call(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
+  let key = match base_codec::json_get(made, "ok") {
+    Some(ok) => match base_codec::json_get(ok, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+    None => ""
+  }
+  gp_must(key.starts_with("new:"), "pending key: " + base_codec::json_stringify(made))
+  let _ = gp_call(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"text\":\"hi\"}")
+  go_collapse(core, 3, false, ["unclassified"])
+  let _ = gp_window(core, 4, "", 1, group=("unclassified", 1))
+  let (s1, _) = gp_groups(core, 5, "")
+  gp_must(s1.contains("project:beta=b0"), "collapsed: beta shows b0: " + s1)
+  go_collapse(core, 6, false, [])
+  let (s2, _) = gp_groups(core, 7, "")
+  gp_must(s2.contains("project:beta=b0") && s2.contains("unclassified=new:"), "opened: beta keeps b0 and the pending shows: " + s1 + " | " + s2)
+}
+
+// The same chat with its first message failed: its row says `unsent` only after the group's totals were counted, so at
+// the default groupRows (0) opening the group added nothing and the next group lost its rows.
+test "opening a group holding a failed pending first send at the default groupRows keeps the next group's rows" {
+  let rt = effect::Runtime::new()
+  let b : Array[base_codec::Json] = [gp_chat("b0", 1, "beta", 1790000000000L - 1000L, running=true)]
+  let core = gp_core_with(rt, FileStation::new(), b)
+  let station = OPS_WS + "/st1"
+  let made = gp_call(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
+  let key = match base_codec::json_get(made, "ok") {
+    Some(ok) => match base_codec::json_get(ok, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+    None => ""
+  }
+  gp_must(key.starts_with("new:"), "pending key: " + base_codec::json_stringify(made))
+  let _ = gp_call(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"text\":\"hi\"}")
+  match core.local_outbox.pending_of(key) {
+    Some(op) => core.local_outbox.pending_failed(op, "boom", false)
+    None => panic("no pending op for " + key)
+  }
+  go_collapse(core, 3, false, ["unclassified"])
+  let _ = gp_window(core, 4, "", 1)
+  let (s1, _) = gp_groups(core, 5, "")
+  gp_must(s1.contains("project:beta=b0") && !s1.contains("new:"), "collapsed: beta shows b0, the pending none: " + s1)
+  go_collapse(core, 6, false, [])
+  let (s2, _) = gp_groups(core, 7, "")
+  gp_must(s2.contains("project:beta=b0") && s2.contains("unclassified=new:"), "opened: the failed pending and beta's b0 both show: " + s2)
+}
+
+// A chat made by its station but not listed yet (session and thread known, `is_pending` false) whose first send failed in
+// its thread's outbox: its row says `unsent` only after the group's totals were counted, so the list's cap (active 1)
+// and `first` (active 0) disagreed and opening the group evicted the next group's rows.
+test "opening a group holding a made, unlisted chat whose first send failed keeps the next group's rows" {
+  let rt = effect::Runtime::new()
+  let b : Array[base_codec::Json] = [gp_chat("b0", 1, "beta", 1790000000000L - 1000L, running=true)]
+  let core = gp_core_with(rt, FileStation::new(), b)
+  let station = OPS_WS + "/st1"
+  let made = gp_call(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
+  let key = match base_codec::json_get(made, "ok") {
+    Some(ok) => match base_codec::json_get(ok, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+    None => ""
+  }
+  gp_must(key.starts_with("new:"), "pending key: " + base_codec::json_stringify(made))
+  let _ = gp_call(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"text\":\"hi\"}")
+  match core.local_outbox.pending_of(key) {
+    Some(op) => {
+      // (the station made it: its session and thread kept beside the pending one, its queue moved to the thread's outbox)
+      core.local_outbox.empty_pending_queue(op)
+      core.local_outbox.pending_made(op, "sess-99", 99)
+      match core.local_outbox.keep_pending(op) { sql::SqlResult::Err(e) => panic("keep: " + e.to_string()); _ => () }
+    }
+    None => panic("no pending op for " + key)
+  }
+  let sent = core.local_outbox.send_message(rt, 99, "k-first", "me", "hi", 1790000000000L, station=Some(station))
+  match sent { sql::SqlResult::Err(e) => panic("send: " + e.to_string()); _ => () }
+  let msgs = core.local_outbox.thread_messages(station, 99)
+  gp_must(msgs.length() == 1, "one message in the thread outbox: " + msgs.length().to_string())
+  core.local_outbox.set_message_state(msgs[0], "failed")
+  go_collapse(core, 3, false, ["unclassified"])
+  let _ = gp_window(core, 4, "", 1)
+  let (s1, _) = gp_groups(core, 5, "")
+  gp_must(s1.contains("project:beta=b0") && !s1.contains("sess-99"), "collapsed: beta shows b0, the made chat none: " + s1)
+  go_collapse(core, 6, false, [])
+  let (s2, _) = gp_groups(core, 7, "")
+  gp_must(s2.contains("project:beta=b0") && s2.contains("unclassified=sess-99"), "opened: the failed made chat and beta's b0 both show: " + s2)
+}
+
+// A list subscribed live with no `chats.window` told before is held only after its first value is made, so its basis was
+// not kept and opening a collapsed group later added nothing to the window: the next group lost its rows.
+test "a live subscription with no earlier chats.window keeps the basis: opening a collapsed group costs the next none" {
+  let rt = effect::Runtime::new()
+  let cs : Array[base_codec::Json] = [gp_chat("a0", 1, "alpha", 1790000000000L - 1000L, running=true)]
+  for i in 0..<50 {
+    cs.push(gp_chat("b" + i.to_string(), 2 + i, "beta", 1790000000000L - (2 + i).to_int64() * 1000L, running=true))
+  }
+  let core = gp_core_with(rt, FileStation::new(), cs)
+  go_collapse(core, 1, false, ["project:alpha"])
+  let first = match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}") {
+    Some((txt, _)) => txt
+    None => panic("subscribe answered later")
+  }
+  gp_must(first.contains("\"b49\"") && !first.contains("\"a0\""), "collapsed alpha, all of beta: " + first)
+  go_collapse(core, 3, false, [])
+  let (s, _) = gp_groups(core, 4, "")
+  gp_must(s.contains("project:alpha=a0"), "alpha opened shows a0: " + s)
+  for i in 0..<50 { gp_must(s.contains("b" + i.to_string()), "beta keeps b" + i.to_string() + ": " + s) }
+  gp_must(go_window_rows(core) == 51, "the window grew to 51: " + go_window_rows(core).to_string())
+}
+
+// A grouped read before the first `chats.window` pins no window, and an unsubscribed read keeps nothing.
+test "a grouped read before chats.window still honors rows:14 and keeps nothing of an unsubscribed read" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  let _ = gp_groups(core, 1, "")
+  gp_must(core.chats_windows.rows.keys().length() == 0, "no window kept by a read: " + core.chats_windows.rows.keys().length().to_string())
+  // (the list was shown for a moment: its basis is kept as a list let go of is, and forgotten with it)
+  rt.advance(WINDOW_KEPT_MS + 1)
+  gp_must(core.chats_windows.bases.keys().length() == 0, "no basis kept past the list's time")
+  gp_must(core.chats_windows.scopes.keys().length() == 0, "no scope kept past the list's time")
+  let _ = gp_window(core, 2, "", 14)
+  gp_must(go_window_rows(core) == 14, "rows:14 honored: " + go_window_rows(core).to_string())
+}
+
+fn go_many(projects : Int, each : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let mut th = 1
+  for p in 0..<projects {
+    let name = "p" + (if p < 10 { "0" } else { "" }) + p.to_string()
+    for i in 0..<each {
+      out.push(gp_chat(name + "c" + i.to_string(), th, name, 1790000000000L - th.to_int64() * 1000L, running=true))
+      th += 1
+    }
+  }
+  out
+}
+
+test "collapse and reopen again and again never ratchets the rows" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, false, ["project:alpha", "project:zeta"])
+  let _ = gp_window(core, 2, "", 14)
+  let _ = gp_groups(core, 3, "")
+  go_collapse(core, 4, false, ["project:zeta"])
+  let _ = gp_groups(core, 5, "")
+  gp_must(go_window_rows(core) == 19, "19 first: " + go_window_rows(core).to_string())
+  for i in 0..<3 {
+    go_collapse(core, 10 + i * 3, false, ["project:alpha", "project:zeta"])
+    let _ = gp_groups(core, 11 + i * 3, "")
+    go_collapse(core, 12 + i * 3, false, ["project:zeta"])
+    let (s, _) = gp_groups(core, 30 + i, "")
+    gp_must(s == GO_OPEN && go_window_rows(core) == 19, "flat at 19: " + s + " " + go_window_rows(core).to_string())
+  }
+}
+
+test "opening a collapsed group past the frontier adds nothing" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, false, ["project:gamma", "project:zeta"])
+  let _ = gp_window(core, 2, "", 8)
+  let (s1, _) = gp_groups(core, 3, "")
+  // (unclassified 3 + alpha 5 fill the window: beta is stopped, gamma and zeta lie past it)
+  go_collapse(core, 4, false, ["project:zeta"])
+  let (s2, _) = gp_groups(core, 5, "")
+  gp_must(go_window_rows(core) == 8, "past the frontier adds nothing: " + go_window_rows(core).to_string() + " " + s1 + " | " + s2)
+}
+
+test "expand-all of many mine projects stays within window_limit + GROUP_OPEN_BONUS_MAX" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_many(30, 10))
+  go_collapse(core, 1, true, [])
+  let _ = gp_window(core, 2, ",\"mine\":true", 14)
+  let _ = gp_groups(core, 3, ",\"mine\":true")
+  go_collapse(core, 4, false, [])
+  let (s, _) = gp_groups(core, 5, ",\"mine\":true")
+  let mut n = 0
+  for part in s.split(" ") {
+    let kv = part.split("=")
+    if kv.length() == 2 && kv[1].length() > 0 { n += kv[1].split(",").length() }
+  }
+  gp_must(n <= 14 + 60, "bounded: " + n.to_string())
+}

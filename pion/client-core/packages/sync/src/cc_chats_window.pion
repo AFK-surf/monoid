@@ -30,18 +30,22 @@ struct ChatsWindows {
   /// told only of groups shown more of than `views::GROUP_PREVIEW_ROWS`, let go of with its window.
   groups : Map[String, Map[String, Int]]
   scopes : Map[String, String]
+  /// The collapsed state of a list grouped by project (`views::GroupPaging::collapsed_text`) its rows were last counted
+  /// under, as `rows` by the list: a group opened since adds its share to them (`chats_window_fold`).
+  bases : Map[String, String]
   turns : Map[String, Int]
   mut turn : Int
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
-  ChatsWindows::{ rows: Map::new(), groups: Map::new(), scopes: Map::new(), turns: Map::new(), turn: 0 }
+  ChatsWindows::{ rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), turns: Map::new(), turn: 0 }
 }
 
 fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.rows.clear()
   self.groups.clear()
   self.scopes.clear()
+  self.bases.clear()
   self.turns.clear()
 }
 
@@ -49,6 +53,7 @@ fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {
   self.rows.remove(key)
   self.groups.remove(key)
   self.scopes.remove(key)
+  self.bases.remove(key)
   self.turns.remove(key)
 }
 
@@ -167,7 +172,7 @@ pub fn ClientCore::chats_window_let_go(self : ClientCore, topic : protocol::Topi
     return
   }
   let key = chats_window_key(topic)
-  if self.chats_windows.rows.get(key).is_none() || self.chats_window_held(key) {
+  if (self.chats_windows.rows.get(key).is_none() && self.chats_windows.bases.get(key).is_none()) || self.chats_window_held(key) {
     return
   }
   self.chats_windows.turn += 1
@@ -195,7 +200,26 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
     sql::SqlResult::Err(_) => base_codec::Json::Null
   }
   let (collapsed, open) = chats_collapsed_of(prefs, ws)
-  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread))
+  let basis = self.chats_windows.bases.get(chats_window_key(topic))
+  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread, basis?=basis))
+}
+
+/// A grouped list made (`#chatsMade`): the rows it showed grow its window (`rows` only grows, as `set_chats_window`'s)
+/// and the collapsed state it was made under becomes its basis. Done as it is made, not as a window is told: a
+/// `chats.window` from an older snapshot would otherwise lose what opening a group added, and the group shown is
+/// the group counted.
+fn ClientCore::chats_window_fold(self : ClientCore, topic : protocol::Topic, ws_scope : String, paging : Option[views::GroupPaging], for_sub : Bool) -> Unit {
+  let pg = match paging { Some(pg) => pg; None => return }
+  let key = chats_window_key(topic)
+  // (only a list shown or already kept: a read nothing holds keeps no window, and one never told never pins the untold)
+  let kept = self.chats_windows.rows.contains(key) || self.chats_windows.bases.contains(key)
+  if !kept && !for_sub && !self.chats_window_held(key) { return }
+  if self.chats_windows.rows.contains(key) || pg.first_made > WINDOW_UNTOLD {
+    let was = self.chats_windows.rows.get(key).unwrap_or(WINDOW_UNTOLD)
+    self.chats_windows.rows.set(key, if pg.first_made > was { pg.first_made } else { was })
+  }
+  self.chats_windows.scopes.set(key, match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => ws_scope })
+  self.chats_windows.bases.set(key, pg.collapsed_text())
 }
 
 /// A workspace's `groupCollapsed` as written ("" none) and the chat open in it (`openChat`'s station and key).

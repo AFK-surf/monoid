@@ -160,6 +160,8 @@ pub struct TypedChatDay {
   pub alert_count : Int
   pub asking_count : Int
   pub unread_count : Int
+  /// A project group the list was made with collapsed (it carries no rows but the chat open in it); never a time day.
+  pub collapsed : Bool
   pub day_breaks : ImmArray[TypedDayBreak]
   pub items : ImmArray[TypedChatItem]
 }
@@ -764,6 +766,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
         alert_count: bnumber(gs, "alertCount").to_int(),
         asking_count: bnumber(gs, "askingCount").to_int(),
         unread_count: bnumber(gs, "unreadCount").to_int(),
+        collapsed: bflag(gs, "collapsed"),
         day_breaks: breaks.take_imm(),
         items,
       })
@@ -783,6 +786,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
         alert_count: 0,
         asking_count: 0,
         unread_count: 0,
+        collapsed: false,
         day_breaks: ImmArray::from_array([]),
         items,
       })
@@ -831,7 +835,7 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
     let y = b.days[i]
     if x.items.length() != y.items.length() || x.key != y.key || x.label != y.label || x.group_kind != y.group_kind ||
     x.group_project != y.group_project || x.chat_count != y.chat_count || x.running_count != y.running_count ||
-    x.alert_count != y.alert_count || x.asking_count != y.asking_count || x.unread_count != y.unread_count ||
+    x.alert_count != y.alert_count || x.asking_count != y.asking_count || x.unread_count != y.unread_count || x.collapsed != y.collapsed ||
     x.day_breaks.length() != y.day_breaks.length() {
       return false
     }

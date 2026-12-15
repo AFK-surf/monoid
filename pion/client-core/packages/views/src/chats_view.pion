@@ -891,6 +891,15 @@ pub fn project_chats(
       sql::SqlResult::Ok(_) => ()
     }
   }
+  // (opening a group costs the groups after it none of the window: its share is added, and said for `sync` to keep)
+  let first = match paging {
+    Some(pg) => {
+      let f = group_first_of(pg, totals, window_limit)
+      pg.first_made = f
+      f
+    }
+    None => window_limit
+  }
   match paging {
     // (each open group's first rows of its own index, by what SQLite counts of each, `first` in all: `#window`,
     // batched into one SQL statement per distinct cap bucket via `query_chat_window_groups`; cached in `list.window`
@@ -902,7 +911,7 @@ pub fn project_chats(
       }
       None => {
         let fetched : Array[(store::ChatWindowRow, Bool)] = []
-        match read_grouped_window_rows(db, wq, store_filter, totals, pg, window_limit, fetched) {
+        match read_grouped_window_rows(db, wq, store_filter, totals, pg, first, fetched) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
             let saved : Array[store::ChatWindowRow] = []
@@ -1300,7 +1309,9 @@ pub fn project_chats(
         sql::SqlResult::Ok(Some(_)) => continue
         sql::SqlResult::Ok(None) => ()
       }
-      let (row_id, is_pending, p_at, row) = pending_list_row(st_brief, multi_station, pr.key, pj, made, lang, now_ms)
+      let (row_id, is_pending, p_at, row0) = pending_list_row(st_brief, multi_station, pr.key, pj, made, lang, now_ms)
+      // (its first message that did not go is said before it is counted: an `unsent` row is a priority one)
+      let row = pending_row_unsent(row0, pj, is_pending, lang)
       // (none of the hidden or watched: a chat asked for here is neither, `#chatsMade`'s `make`)
       if hidden_mode == 1 || watching_only || !chat_row_matches(row, filter) {
         continue
@@ -1316,7 +1327,7 @@ pub fn project_chats(
         last_active: p_at,
         // (its first message that did not go, as the station's rows' are said after they are counted:
         // `chat_rows_failed_sends`)
-        row: pending_row_unsent(row, pj, is_pending, lang),
+        row: row,
         place: station_place(stations, st_brief.address),
         ord: 0.0,
       })
@@ -1432,7 +1443,19 @@ pub fn project_chats(
   let view_fields : Array[(String, base_codec::Json)] = [
     ("days", base_codec::json_arr(if filter.group_by_project { [] } else { days_json })),
   ]
-  match list.groups_made(day_rows, totals, lang, paging, filter.group_by_project, window_limit) {
+  // (a chat asked for here, unsent or changing, is in `totals` only now: a group opened holding one counts its share too)
+  let first = match paging {
+    Some(pg) => {
+      reconcile_group_totals_with_rows(totals, day_rows)
+      let f = group_first_of(pg, totals, window_limit)
+      if f > first {
+        pg.first_made = f
+        f
+      } else { first }
+    }
+    None => first
+  }
+  match list.groups_made(day_rows, totals, lang, paging, filter.group_by_project, first) {
     (Some(groups), rest) => {
       view_fields.push(("groups", base_codec::json_arr(groups)))
       match rest { Some(n) => more = n; None => () }
