@@ -1,5 +1,7 @@
 // Apple (macOS + iOS) crash, hang, MetricKit and preference reporting for pure-Pion `stillfail_host`
 // MetricKit and the watchdog keep reports locally. The app reads a summary at launch for Cloud Trace.
+// A Pion panic keeps its own (`pion-panic-<ms>.json` among them), written by the hook Pion's runtime calls before it
+// aborts (`sf_apple_pion_panic_hook`): MetricKit's report of the abort says nothing of why, and macOS keeps none.
 // Bare test executables do not start collectors or read the device's reporting preference.
 //
 // SF_REPORTS_PURE (`stillfail_reports_apple_test.m`) leaves only the pure Foundation formatting and state-machine
@@ -7,6 +9,8 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #include <string.h>
+
+#include "stillfail_panic.h"
 
 // `boot_ready` (`packages/stillfail`'s `run_app`, once the core answered `accounts` with no fatal) marks the app
 // ready for invar's macOS updater (`mb_host_update_mark_ready` in `invar/packages/host/native/mac_app.m`, what
@@ -527,6 +531,7 @@ __attribute__((unused)) static void sf_mem_runaway_finish_live_clear(
 /// out), frames left out whole where they do not fit.
 ///   crash:          exc=EXC_BAD_ACCESS(0x1) sig=SIGSEGV at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0
 ///                   exc=EXC_CRASH(0x0) sig=SIGABRT objc=NSInvalidArgumentException term=SIGNAL:0x6 at=... frames=...
+///                   sig=SIGABRT panic=sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3 app=... at=... frames=...
 ///   watchdog_hang:  hang_ms=5200 frames=stillfail+0x12ab0,CoreFoundation+0x1f00
 /// Each also says the app's version and build that crashed or hung (`app=0.1.163(163)`, `app=0.1.163`, `app=(163)`): a
 /// crash comes the next start, perhaps in a newer app, and its offsets are read against its own build's binary.
@@ -612,14 +617,29 @@ static NSString *sf_detail_with_frames(NSString *head, NSArray<NSDictionary *> *
   return out;
 }
 
-/// A kept MetricKit crash's detail (`{"kind": "crash", "diagnostic": …}`): its Mach exception and code, its signal, an
-/// uncaught Objective-C exception's name, its termination's namespace and code (the fields `sf_report_event` reads),
-/// where it crashed and the crashed thread's frames (`sf_frames`); nil when MetricKit said none of them.
+/// A kept Pion panic's words as the detail says them (`panic=<value>`, `stillfail_panic.h`), held to the value's bytes
+/// again (the file is the device's, anything on it could have changed it); nil for none.
+static NSString *sf_detail_panic(id v) {
+  NSString *s = sf_string(v);
+  const char *u = s.UTF8String;
+  char out[SF_PANIC_MAX + 1];
+  if (!u || sf_panic_clean(u, out, sizeof out) == 0) return nil;
+  return [@"panic=" stringByAppendingString:@(out)];
+}
+
+/// A kept crash's detail: MetricKit's (`{"kind": "crash", "diagnostic": …}`): its Mach exception and code, its signal,
+/// an uncaught Objective-C exception's name, its termination's namespace and code (the fields `sf_report_event` reads),
+/// where it crashed and the crashed thread's frames (`sf_frames`); or a Pion panic's (`{"kind": "crash", "pionPanic",
+/// "app_version", "app_build", "frames"}`, `sf_apple_panic_json`): its words, before the frames so the limit never
+/// takes them, the app and its frames (`sf_wd_frames`). nil when it said none of them.
 static NSString *sf_crash_trace_detail(NSDictionary *kept) {
   NSDictionary *d = sf_dict(kept[@"diagnostic"]);
-  if (!d) return nil;
+  NSString *panic = sf_detail_panic(kept[@"pionPanic"] ?: kept[@"panic"]);
+  if (!d && !panic) return nil;
   NSDictionary *meta = sf_dict(d[@"diagnosticMetaData"]) ?: @{};
   NSMutableArray<NSString *> *words = [NSMutableArray array];
+  // (a panic aborts: what MetricKit would say of it, said where it did not)
+  if (!d) [words addObject:@"sig=SIGABRT"];
   if ([meta[@"exceptionType"] isKindOfClass:NSNumber.class]) {
     NSString *mach = sf_detail_token(sf_mach_name([meta[@"exceptionType"] longValue]), YES, 40);
     if ([meta[@"exceptionCode"] isKindOfClass:NSNumber.class])
@@ -629,14 +649,15 @@ static NSString *sf_crash_trace_detail(NSDictionary *kept) {
   }
   if ([meta[@"signal"] isKindOfClass:NSNumber.class])
     [words addObject:[@"sig=" stringByAppendingString:sf_detail_token(sf_signal_name([meta[@"signal"] longValue]), YES, 16)]];
+  if (panic) [words addObject:panic];
   NSDictionary *objc = sf_dict(meta[@"objectiveCexceptionReason"]) ?: sf_dict(meta[@"exceptionReason"]);
   NSString *name = sf_detail_token(sf_string(objc[@"exceptionName"]) ?: sf_string(objc[@"className"]), NO, 40);
   if (name) [words addObject:[@"objc=" stringByAppendingString:name]];
   NSString *term = sf_detail_term(meta[@"terminationReason"]);
   if (term) [words addObject:[@"term=" stringByAppendingString:term]];
-  NSString *app = sf_detail_app(meta[@"appVersion"], meta[@"appBuildVersion"]);
+  NSString *app = sf_detail_app(meta[@"appVersion"] ?: kept[@"app_version"], meta[@"appBuildVersion"] ?: kept[@"app_build"]);
   if (app) [words addObject:app];
-  NSArray<NSDictionary *> *frames = sf_frames(sf_dict(d[@"callStackTree"]));
+  NSArray<NSDictionary *> *frames = d ? sf_frames(sf_dict(d[@"callStackTree"])) : sf_wd_frames(kept[@"frames"]);
   if (frames.count) [words addObject:[@"at=" stringByAppendingString:sf_detail_frame(frames.firstObject)]];
   if (!words.count) return nil;
   return sf_detail_with_frames([words componentsJoinedByString:@" "], frames);
@@ -668,6 +689,96 @@ static NSString *sf_watchdog_trace_detail(NSDictionary *kept) {
   NSString *app = sf_detail_app(kept[@"app_version"], kept[@"app_build"]);
   if (app) head = [head stringByAppendingFormat:@" %@", app];
   return sf_detail_with_frames(head, sf_wd_frames(kept[@"frames"]));
+}
+
+/// One frame of a Pion panic's report: its binary's base name (`[A-Za-z0-9._+-]`) and the offset into it.
+typedef struct {
+  char binary[64];
+  uint64_t offset;
+} sf_apple_panic_frame;
+
+static void sf_apple_put(char *buf, size_t cap, size_t *o, int *over, const char *s) {
+  for (; *s; s++) {
+    if (*o + 1 >= cap) {
+      *over = 1;
+      return;
+    }
+    buf[(*o)++] = *s;
+  }
+}
+
+static void sf_apple_put_u64(char *buf, size_t cap, size_t *o, int *over, uint64_t v) {
+  char d[24];
+  size_t n = 0;
+  do {
+    d[n++] = (char)('0' + v % 10);
+    v /= 10;
+  } while (v && n < sizeof d);
+  char s[24];
+  for (size_t i = 0; i < n; i++) s[i] = d[n - 1 - i];
+  s[n] = '\0';
+  sf_apple_put(buf, cap, o, over, s);
+}
+
+/// A word of `[A-Za-z0-9._+-]` alone, anything else `_` (nothing in it needs a JSON escape), into `out`.
+static void sf_apple_safe_word(const char *in, char *out, size_t cap, int with_plus) {
+  size_t o = 0;
+  if (cap == 0) return;
+  for (const char *p = in ? in : ""; *p && o + 1 < cap; p++) {
+    char c = *p;
+    int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+             c == '-' || (with_plus && c == '+');
+    out[o++] = ok ? c : '_';
+  }
+  out[o] = '\0';
+}
+
+/// A Pion panic's kept report (`{"kind":"crash","at":ms,"pionPanic":value,"app_version","app_build","frames":[…]}`,
+/// what `sf_crash_trace_detail` reads) into `buf` (`cap` bytes, NUL-ended): its length, 0 when it does not fit. No
+/// heap and no Objective-C: the hook writes it as the process is about to abort.
+static size_t sf_apple_panic_json(char *buf, size_t cap, const char *value, uint64_t at_ms, const char *version,
+                                  const char *build, const sf_apple_panic_frame *frames, size_t nframes) {
+  if (!buf || cap < 2) return 0;
+  size_t o = 0;
+  int over = 0;
+  char clean[SF_PANIC_MAX + 1], word[64];
+  sf_panic_clean(value, clean, sizeof clean);
+  sf_apple_put(buf, cap, &o, &over, "{\"kind\":\"crash\",\"at\":");
+  sf_apple_put_u64(buf, cap, &o, &over, at_ms);
+  sf_apple_put(buf, cap, &o, &over, ",\"pionPanic\":\"");
+  sf_apple_put(buf, cap, &o, &over, clean[0] ? clean : "_");
+  sf_apple_put(buf, cap, &o, &over, "\"");
+  if (version && *version) {
+    sf_apple_safe_word(version, word, 25, 0);
+    sf_apple_put(buf, cap, &o, &over, ",\"app_version\":\"");
+    sf_apple_put(buf, cap, &o, &over, word);
+    sf_apple_put(buf, cap, &o, &over, "\"");
+  }
+  if (build && *build) {
+    sf_apple_safe_word(build, word, 17, 0);
+    sf_apple_put(buf, cap, &o, &over, ",\"app_build\":\"");
+    sf_apple_put(buf, cap, &o, &over, word);
+    sf_apple_put(buf, cap, &o, &over, "\"");
+  }
+  if (frames && nframes) {
+    sf_apple_put(buf, cap, &o, &over, ",\"frames\":[");
+    for (size_t i = 0; i < nframes; i++) {
+      sf_apple_safe_word(frames[i].binary[0] ? frames[i].binary : "unknown", word, sizeof word, 1);
+      sf_apple_put(buf, cap, &o, &over, i ? ",{\"binary\":\"" : "{\"binary\":\"");
+      sf_apple_put(buf, cap, &o, &over, word);
+      sf_apple_put(buf, cap, &o, &over, "\",\"offset\":");
+      sf_apple_put_u64(buf, cap, &o, &over, frames[i].offset);
+      sf_apple_put(buf, cap, &o, &over, "}");
+    }
+    sf_apple_put(buf, cap, &o, &over, "]");
+  }
+  sf_apple_put(buf, cap, &o, &over, "}");
+  if (over) {
+    buf[0] = '\0';
+    return 0;
+  }
+  buf[o] = '\0';
+  return o;
 }
 
 /// `crash_pending`'s bit for a kept report's kind: 1 crash, 2 watchdog_hang, 4 memory_runaway, 8 hang (MetricKit's).
@@ -1891,12 +2002,119 @@ static void sf_mem_watch_start(void) {
 }
 #endif
 
+// ── a Pion panic, kept by the hook Pion's runtime calls before it aborts ──
+
+#include <execinfo.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+// Pion's runtime's panic hook (`AFK-surf/pion` `runtime/pion_rt.h`), the runtime's own where the toolchain the app is
+// built with has it (its definition wins over this weak one); else this one, which keeps nothing, so a build on an
+// older `pion/app/TOOLCHAIN` links (a weak reference to a symbol nothing defines does not, in ld64).
+__attribute__((weak)) void pion_set_panic_hook(sf_pion_panic_hook_fn hook) { (void)hook; }
+
+/// Frames a panic's report keeps (the hook's own left out).
+#define SF_PANIC_FRAMES 16
+
+// What the hook needs, made before any panic (`sf_panic_prepare`): it uses no Objective-C and no heap.
+static char sf_panic_dir[1024];  // the kept reports' directory, "" none
+static char sf_panic_version[32], sf_panic_build[24];
+static _Atomic int sf_panic_on = 0;  // reporting on (`set_reporting` keeps it)
+static char sf_panic_json_buf[4096];
+static char sf_panic_path[1100], sf_panic_tmp[1100];
+static sf_apple_panic_frame sf_panic_frames[SF_PANIC_FRAMES];
+
+static void sf_panic_cat(char *out, size_t cap, size_t *o, const char *s) {
+  for (; *s && *o + 1 < cap; s++) out[(*o)++] = *s;
+  out[*o] = '\0';
+}
+
+/// The hook Pion's runtime calls (`PionPanicHook`), once, as it is about to abort: its words made safe and its stack's
+/// binaries and offsets (no symbols), kept as `<kept>/pion-panic-<ms>.json` for the next start's `crash_pending`.
+static void sf_apple_pion_panic_hook(const char *msg, const char *file, int32_t line) {
+  if (!atomic_load(&sf_panic_on) || !sf_panic_dir[0]) return;
+  char value[SF_PANIC_MAX + 1];
+  if (sf_panic_format(msg, file, line, value, sizeof value) == 0) return;
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  uint64_t ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+  void *addrs[SF_PANIC_FRAMES + 1];
+  int got = backtrace(addrs, SF_PANIC_FRAMES + 1);
+  size_t nframes = 0;
+  for (int i = 1; i < got && nframes < SF_PANIC_FRAMES; i++) {
+    Dl_info info;
+    sf_apple_panic_frame *f = &sf_panic_frames[nframes];
+    f->binary[0] = '\0';
+    f->offset = 0;
+    if (dladdr(addrs[i], &info) && info.dli_fbase) {
+      const char *base = info.dli_fname ? info.dli_fname : "";
+      for (const char *p = base; *p; p++)
+        if (*p == '/') base = p + 1;
+      sf_apple_safe_word(base, f->binary, 49, 1);
+      f->offset = (uint64_t)((uintptr_t)addrs[i] - (uintptr_t)info.dli_fbase);
+    }
+    nframes++;
+  }
+  size_t len = sf_apple_panic_json(sf_panic_json_buf, sizeof sf_panic_json_buf, value, ms, sf_panic_version,
+                                   sf_panic_build, sf_panic_frames, nframes);
+  if (len == 0) return;
+  char stamp[24];
+  size_t sn = 0;
+  {
+    char d[24];
+    size_t n = 0;
+    uint64_t v = ms;
+    do {
+      d[n++] = (char)('0' + v % 10);
+      v /= 10;
+    } while (v && n < sizeof d);
+    while (n) stamp[sn++] = d[--n];
+    stamp[sn] = '\0';
+  }
+  size_t o = 0;
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, sf_panic_dir);
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, "/pion-panic-");
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, stamp);
+  sf_panic_cat(sf_panic_path, sizeof sf_panic_path, &o, ".json");
+  size_t t = 0;
+  sf_panic_cat(sf_panic_tmp, sizeof sf_panic_tmp, &t, sf_panic_path);
+  sf_panic_cat(sf_panic_tmp, sizeof sf_panic_tmp, &t, ".tmp");
+  int fd = open(sf_panic_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) return;
+  size_t put = 0;
+  while (put < len) {
+    ssize_t w = write(fd, sf_panic_json_buf + put, len - put);
+    if (w <= 0) break;
+    put += (size_t)w;
+  }
+  close(fd);
+  if (put == len) rename(sf_panic_tmp, sf_panic_path);
+  else unlink(sf_panic_tmp);
+}
+
+/// Makes what the hook needs and hands it to Pion's runtime (where it has one): in an app's bundle alone.
+static void sf_panic_prepare(void) {
+  NSString *dir = sf_kept_dir();
+  const char *d = dir.fileSystemRepresentation;
+  if (!d || strlen(d) + 40 >= sizeof sf_panic_dir) return;
+  [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  snprintf(sf_panic_dir, sizeof sf_panic_dir, "%s", d);
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  sf_apple_safe_word(sf_string(info[@"CFBundleShortVersionString"]).UTF8String, sf_panic_version, 25, 0);
+  sf_apple_safe_word(sf_string(info[@"CFBundleVersion"]).UTF8String, sf_panic_build, 17, 0);
+  atomic_store(&sf_panic_on, sf_reporting() ? 1 : 0);
+  pion_set_panic_hook(sf_apple_pion_panic_hook);
+}
+
 __attribute__((constructor)) static void reports_start(void) {
   reports_queue = dispatch_queue_create("stillfail-reports", DISPATCH_QUEUE_SERIAL);
   state_lock = [NSObject new];
   mem_tracker = [SFMemRunawayTracker new];
   // A bare Mach-O host test must leave no files and start no collectors.
   if (!sf_app_bundle()) return;
+  @autoreleasepool {
+    sf_panic_prepare();
+  }
   dispatch_async(dispatch_get_main_queue(), ^{
     if (@available(macOS 12.0, iOS 14.0, *)) {
       if ([MXMetricManager class]) {
@@ -2017,6 +2235,7 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
       state[@"reporting"] = @(n != 0);
       reporting_on = @(n != 0);
     });
+    atomic_store(&sf_panic_on, n != 0 ? 1 : 0);
     return 0;
   }
   // a long hang as the journal says it, for this device's own log (never sent)

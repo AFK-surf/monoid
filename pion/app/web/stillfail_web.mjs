@@ -33,9 +33,13 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
   }
   rt.bindExports(instance.exports);
   if (typeof beforeRun === "function") await beforeRun();
-  // (the files the page carries, once the app's handlers for them are there: as they arrive, between frames)
   const run = instance.exports.main ?? instance.exports._start;
-  run(0, 0n);
+  // (through the host bridge's fail-stop, as every call into the instance: a throw out of `main` ends the instance
+  // once, stopping its frames and telling the page `invar:fatal`, and still fails this boot for the page to show)
+  hostBridge.enter(run, 0, 0n);
+  const failed = hostBridge.dead();
+  if (failed !== null) throw failed;
+  // (the files the page carries, once the app's handlers for them are there: as they arrive, between frames)
   carryAssets();
   return { rt, instance, hostBridge };
 }

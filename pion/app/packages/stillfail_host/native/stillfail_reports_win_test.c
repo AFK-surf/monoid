@@ -513,6 +513,71 @@ static void test_watchdog_live_capture(void) {
 }
 #endif
 
+// A Pion panic: the runtime's hook keeps its words made safe, the abort's record carries them through its JSON, and
+// the detail says them before the frames, whatever the frames take of the limit.
+static void test_pion_panic(void) {
+  char out[SF_WIN_DETAIL_MAX + 1];
+  char got[256];
+  check("no panic kept before the hook", sf_win_take_last_panic(got, sizeof got) == 0 && got[0] == '\0');
+  sf_win_pion_panic_hook("index 7 out of bounds (len 3) reading C:\\Users\\alice\\notes.txt for bob@example.com",
+                         "C:\\Users\\alice\\.pion\\cas\\ab12\\sfbase\\src\\chat_view.pion", 120);
+  size_t n = sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: the panic's words made safe", got, "sfbase/src/chat_view.pion:120:index_7_out_of_bounds_len_3_reading_for");
+  check("hook: its length", n == strlen(got));
+  check("hook: taken once", sf_win_take_last_panic(got, sizeof got) == 0);
+  sf_win_pion_panic_hook("index 5 out of bounds (len 2)", "pion_rt.c", 0);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a runtime file, no line", got, "pion_rt.c:index_5_out_of_bounds_len_2");
+  sf_win_pion_panic_hook("https://a.example/x?token=1 /home/bob/.ssh/id", "/home/bob/proj/src/main.pion", -3);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: an address and a path from the root left out", got, "proj/src/main.pion");
+  check("hook: no space, = or , in it", strpbrk(got, " =,\n") == NULL);
+  sf_win_pion_panic_hook(NULL, NULL, 0);
+  check("hook: nothing said, nothing kept", sf_win_take_last_panic(got, sizeof got) == 0);
+
+  // the abort's record: JSON there and back
+  sf_win_crash_rec r, back;
+  sf_test_crash(&r, SF_WIN_CODE_SIGABRT, NULL, 0);
+  snprintf(r.panic, sizeof r.panic, "%s", "sfbase/src/chat_view.pion:120:unwrap_on_None");
+  for (int i = 0; i < 20; i++) sf_test_frame(&r, "a-very-long-module-name-for-the-budget.dll", 0x123456789aULL + (uint64_t)i);
+  char json[8192];
+  size_t jl = sf_win_write_crash_json_buf(&r, json, sizeof json);
+  check("panic json written", jl > 0 && strstr(json, "\"panic\":\"sfbase/src/chat_view.pion:120:unwrap_on_None\"") != NULL);
+  check("panic json read back", sf_win_parse_crash_json(json, &back) && strcmp(back.panic, r.panic) == 0);
+  // the detail: the panic before the frames, which give way to the limit
+  size_t dl = sf_win_format_trace_detail(&back, out, sizeof out);
+  check("panic detail within the limit", dl <= SF_WIN_DETAIL_MAX && dl == strlen(out));
+  const char *want_head = "exc=SIGABRT(0xe05f0001) panic=sfbase/src/chat_view.pion:120:unwrap_on_None frames=";
+  check("panic detail: panic= before frames=", strncmp(out, want_head, strlen(want_head)) == 0);
+  // a panic as long as one may be, with the frames: still said whole
+  char longest[SF_PANIC_MAX + 1];
+  memset(longest, 'p', SF_PANIC_MAX);
+  longest[SF_PANIC_MAX] = '\0';
+  snprintf(back.panic, sizeof back.panic, "%s", longest);
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  const char *said = strstr(out, longest), *frames = strstr(out, " frames=");
+  check("longest panic said whole before the frames", said != NULL && frames != NULL && frames > said);
+  // a kept file someone changed: held to the value's bytes again
+  snprintf(back.panic, sizeof back.panic, "%s", "a b=c,d\nmail@x");
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check("a changed panic held to its bytes", strstr(out, "panic=a_b_c_d_mail_x ") != NULL);
+  // no panic: nothing of it in the JSON or the detail
+  sf_test_crash(&r, SF_WIN_CODE_SIGABRT, NULL, 0);
+  jl = sf_win_write_crash_json_buf(&r, json, sizeof json);
+  check("no panic, no json key", jl > 0 && strstr(json, "panic") == NULL);
+  sf_win_parse_crash_json(json, &back);
+  sf_win_format_trace_detail(&back, out, sizeof out);
+  check_eq("no panic, no panic=", out, "exc=SIGABRT(0xe05f0001)");
+  // a watchdog hang never says one
+  sf_win_crash_rec h;
+  memset(&h, 0, sizeof h);
+  snprintf(h.kind, sizeof h.kind, "watchdog_hang");
+  h.hang_ms = 5200;
+  snprintf(h.panic, sizeof h.panic, "x");
+  sf_win_format_trace_detail(&h, out, sizeof out);
+  check_eq("a hang says no panic", out, "hang_ms=5200");
+}
+
 // What a `host_tell` of JSON goes up as: Android's Reports.java's names, an app carrying both cores' fallback too.
 int main(void) {
   test_utf8_slices();
@@ -521,6 +586,7 @@ int main(void) {
   test_exception_names_and_crash_json();
   test_watchdog_state();
   test_trace_detail();
+  test_pion_panic();
 #ifdef _WIN32
   test_watchdog_live_capture();
 #endif

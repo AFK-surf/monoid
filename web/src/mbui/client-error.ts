@@ -52,3 +52,51 @@ export function thrownText(thrown: unknown): string {
   }
   return thrown === undefined || thrown === null ? "" : String(thrown);
 }
+
+/// The source of the app's Wasm instance ending (`invar:fatal`, Invar's `web/pion_host_bridge.mjs`: a trap, a Pion
+/// panic or halt, the app's `main` throwing): nothing runs in it again.
+export const WEB_FATAL = "web_fatal";
+
+/// What an `invar:fatal` event says of what ended the instance (its `detail.error`), or null for the browser's noise
+/// or nothing said.
+export function fatalText(event: Event): string | null {
+  const text = thrownText((event as CustomEvent<{ error?: unknown } | null | undefined>).detail?.error);
+  return text === "" || isNoise(text) ? null : text;
+}
+
+/// Where a `client.error` goes: the core's worker running now, or null for none yet.
+export type ErrorPost = ((source: string, summary: string) => void) | null;
+
+/// The page's errors on their way to its core's `client.error`: each through the gate while a worker runs. An app
+/// ending before a worker runs (the first frame not drawn, or between two workers) is kept, the latest alone, and sent
+/// as soon as one runs (`flush`); any other error with no worker to hear it is let go of.
+export class ClientErrors {
+  readonly #gate: ErrorGate;
+  readonly #now: () => number;
+  #fatal: string | null = null;
+  constructor(gate = new ErrorGate(), now: () => number = Date.now) {
+    this.#gate = gate;
+    this.#now = now;
+  }
+
+  report(post: ErrorPost, source: string, message: string): void {
+    if (post === null) {
+      if (source === WEB_FATAL && message !== "") this.#fatal = message;
+      return;
+    }
+    const summary = this.#gate.pass(source, message, this.#now());
+    if (summary !== null) post(source, summary);
+  }
+
+  /// The fatal kept while no worker ran, sent now there is one.
+  flush(post: ErrorPost): void {
+    if (post === null || this.#fatal === null) return;
+    const message = this.#fatal;
+    this.#fatal = null;
+    this.report(post, WEB_FATAL, message);
+  }
+
+  get pending(): boolean {
+    return this.#fatal !== null;
+  }
+}

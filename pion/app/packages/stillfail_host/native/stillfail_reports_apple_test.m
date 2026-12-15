@@ -371,6 +371,72 @@ static void test_crash_detail(void) {
            "crash detail: unknown exception and signal");
 }
 
+// A Pion panic's kept report, as the hook writes it (`sf_apple_panic_json`), read back as the next start reads it:
+// its words before the frames whatever the limit takes, held to their bytes again, and found by `crash_pending` at
+// once.
+static NSDictionary *panic_kept(const char *value, const sf_apple_panic_frame *frames, size_t n) {
+  char json[4096];
+  size_t len = sf_apple_panic_json(json, sizeof json, value, 1797330000123ULL, "0.1.163", "163", frames, n);
+  check(len > 0 && len == strlen(json), "panic json written");
+  NSData *d = [NSData dataWithBytes:json length:len];
+  NSDictionary *k = sf_dict([NSJSONSerialization JSONObjectWithData:d options:0 error:nil]);
+  check(k != nil, "panic json parses");
+  return k;
+}
+
+static void test_pion_panic(void) {
+  char value[SF_PANIC_MAX + 1];
+  sf_panic_format("index 7 out of bounds (len 3) in /Users/lin/notes.txt for lin@example.com",
+                  "/Users/lin/.pion/cas/ab/sfbase/src/chat.pion", 120, value, sizeof value);
+  check_eq(@(value), @"sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in_for", "panic words made safe");
+  sf_apple_panic_frame frames[2] = {{"stillfail", 0x12ab0}, {"libsystem_c.dylib", 0x45f0}};
+  NSDictionary *k = panic_kept(value, frames, 2);
+  check_eq(k[@"kind"], @"crash", "panic kept as a crash");
+  check([k[@"at"] isEqual:@1797330000123ULL], "panic kept with its time");
+  check_eq(sf_crash_trace_detail(k),
+           @"sig=SIGABRT panic=sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in_for app=0.1.163(163) "
+           @"at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0",
+           "panic detail");
+  // no frames
+  check_eq(sf_crash_trace_detail(panic_kept("pion_rt.c:index_5_out_of_bounds_len_2", NULL, 0)),
+           @"sig=SIGABRT panic=pion_rt.c:index_5_out_of_bounds_len_2 app=0.1.163(163)", "panic detail without frames");
+  // the longest panic and frames past the limit: the panic whole, frames left out whole
+  char longest[SF_PANIC_MAX + 1];
+  memset(longest, 'p', SF_PANIC_MAX);
+  longest[SF_PANIC_MAX] = '\0';
+  sf_apple_panic_frame many[16];
+  for (int i = 0; i < 16; i++) {
+    snprintf(many[i].binary, sizeof many[i].binary, "a-module-with-a-rather-long-name-%02d.dylib", i);
+    many[i].offset = 0x123456789aULL + (uint64_t)i;
+  }
+  NSString *capped = sf_crash_trace_detail(panic_kept(longest, many, 16));
+  check(capped.length <= SF_DETAIL_MAX, "panic detail within the limit");
+  check_contains(capped, [@"panic=" stringByAppendingString:@(longest)], "longest panic said whole");
+  check([capped rangeOfString:@"panic="].location < [capped rangeOfString:@" frames="].location, "panic before frames");
+  check([capped rangeOfString:@" frames=a-module-with-a-rather-long-name-00.dylib+0x123456789a"].location != NSNotFound,
+        "frames still said as they fit");
+  // a kept file changed on the device: held to the value's bytes again
+  NSString *odd = sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @"a b=c,d\nmail@x"});
+  check_eq(odd, @"sig=SIGABRT panic=a_b_c_d_mail_x", "a changed panic held to its bytes");
+  check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @""}), nil, "an empty panic says nothing");
+  check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @[]}), nil, "an odd panic says nothing");
+  // MetricKit's report beside a panic's words: both said, the panic before the frames
+  NSMutableDictionary *mk = [crash_kept(@{@"signal" : @6}, @[ @[ @"stillfail", @0x20 ] ], 0) mutableCopy];
+  mk[@"pionPanic"] = @"x/src/y.pion:3:boom";
+  check_eq(sf_crash_trace_detail(mk), @"sig=SIGABRT panic=x/src/y.pion:3:boom at=stillfail+0x20 frames=stillfail+0x20",
+           "MetricKit's crash with a panic");
+  // too small a buffer: nothing written
+  char tiny[32];
+  check(sf_apple_panic_json(tiny, sizeof tiny, value, 1, "1", "1", frames, 2) == 0 && tiny[0] == '\0', "panic json that does not fit");
+  // the next start's scan finds it at once, told once
+  NSArray *files = @[ @{@"id" : @"pion-panic-1797330000123", @"kept" : k} ];
+  SFPendingScan *s1 = sf_pending_scan(files, nil);
+  check(s1->mask == 1, "pending scan: a panic is a crash");
+  check_eq(s1->crashDetail, sf_crash_trace_detail(k), "pending scan: the panic's detail");
+  check(s1->fresh.count == 1, "pending scan: told");
+  check(sf_pending_scan(files, s1->fresh)->mask == 0, "pending scan: not again once remembered");
+}
+
 static void test_watchdog_detail(void) {
   NSDictionary *k = @{
     @"kind" : @"watchdog_hang",
@@ -621,6 +687,7 @@ int main(void) {
     test_state_machine_live_and_deferred_clear();
     test_state_machine_late_signin_isolation();
     test_crash_detail();
+    test_pion_panic();
     test_watchdog_detail();
     test_pending_scan_once();
     test_mirrored_bounded();

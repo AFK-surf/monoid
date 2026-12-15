@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ErrorGate, errorSummary, isNoise, thrownText } from "../web/src/mbui/client-error.ts";
+import { ClientErrors, ErrorGate, errorSummary, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/mbui/client-error.ts";
 
 test("an error's summary leaves out addresses' queries, fragments and its stack", () => {
   assert.equal(
@@ -32,4 +32,60 @@ test("what was thrown is said as name and message, and the browser's noise is to
   assert.equal(isNoise("ResizeObserver loop completed with undelivered notifications."), true);
   assert.equal(isNoise("Script error."), true);
   assert.equal(isNoise("TypeError: bad"), false);
+});
+
+/** What `invar:fatal` hands the page: the error that ended the app's Wasm instance. */
+const fatal = (error: unknown) => new CustomEvent("invar:fatal", { detail: { error }, cancelable: true });
+
+test("the app's end (invar:fatal) is said as what was thrown, the browser's noise and nothing left out", () => {
+  assert.equal(fatalText(fatal(new Error("pion panic at sfbase/src/a.pion:9: unwrap on None"))), "Error: pion panic at sfbase/src/a.pion:9: unwrap on None");
+  assert.equal(fatalText(fatal(new WebAssembly.RuntimeError("unreachable"))), "RuntimeError: unreachable");
+  assert.equal(fatalText(fatal("halted")), "halted");
+  assert.equal(fatalText(fatal(undefined)), null);
+  assert.equal(fatalText(new CustomEvent("invar:fatal")), null);
+  assert.equal(fatalText(fatal(new Error("Script error."))), "Error: Script error.");
+  assert.equal(fatalText(fatal("Script error.")), null);
+});
+
+test("the app's end goes up as web_fatal: its first line, no address's query or fragment, 300 characters at most, once a minute", () => {
+  let now = 0;
+  const errors = new ClientErrors(new ErrorGate(), () => now);
+  const sent: [string, string][] = [];
+  const post = (source: string, summary: string) => { sent.push([source, summary]); };
+  const text = fatalText(fatal(new Error(`pion panic at https://app.example/o/1?token=secret#frag ${"x".repeat(400)}\n    at main (stillfail_web.wasm:1)`)))!;
+  errors.report(post, WEB_FATAL, text);
+  assert.equal(sent.length, 1);
+  const [source, summary] = sent[0]!;
+  assert.equal(source, "web_fatal");
+  assert.ok(summary.startsWith("Error: pion panic at https://app.example/o/1 xxx"));
+  assert.ok(!summary.includes("token") && !summary.includes("frag") && !summary.includes("stillfail_web.wasm"));
+  assert.equal([...summary].length, 300);
+  // (the same end again, as the boot that failed with it says it too: within the minute, not again)
+  now = 59_999;
+  errors.report(post, WEB_FATAL, text);
+  assert.equal(sent.length, 1);
+  now = 60_000;
+  errors.report(post, WEB_FATAL, text);
+  assert.equal(sent.length, 2);
+});
+
+test("an end before the core's worker runs is kept, the latest alone, and sent once one does", () => {
+  const errors = new ClientErrors(new ErrorGate(), () => 0);
+  const sent: [string, string][] = [];
+  const post = (source: string, summary: string) => { sent.push([source, summary]); };
+  errors.report(null, WEB_FATAL, "RuntimeError: unreachable");
+  errors.report(null, WEB_FATAL, "Error: pion panic at a.pion:1: boom");
+  // (any other error with no worker is let go of)
+  errors.report(null, "web_error", "TypeError: x");
+  assert.equal(errors.pending, true);
+  errors.flush(null);
+  assert.equal(errors.pending, true);
+  errors.flush(post);
+  assert.deepEqual(sent, [["web_fatal", "Error: pion panic at a.pion:1: boom"]]);
+  assert.equal(errors.pending, false);
+  errors.flush(post);
+  assert.equal(sent.length, 1);
+  // (the same end said again as the worker runs, by the failed boot: the gate's once a minute)
+  errors.report(post, WEB_FATAL, "Error: pion panic at a.pion:1: boom");
+  assert.equal(sent.length, 1);
 });

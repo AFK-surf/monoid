@@ -5,7 +5,9 @@
 // C compiler and a JDK's `jni.h`, e.g.
 // `cc -Wall -Wextra -Werror -std=c11 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/<os>"
 // pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread` (one line)
-// (CI: `pion-ui-check`).
+// (CI: `pion-ui-check`). A Pion panic's hook, its file and `crash_pending`'s count and detail of it run in a
+// temporary directory.
+#define _POSIX_C_SOURCE 200809L
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +45,7 @@ static struct {
   size_t said_len[3];
   jint said_n, said_m;
   int tells;
+  int reporting;  // what `tell("reporting")` answers: 0 as any other (`answer`), 1 on, 2 off
 } J;
 
 static fake_obj *fake_new(int kind, const void *p, size_t n) {
@@ -167,6 +170,7 @@ static jint JNICALL f_call_static_int(JNIEnv *env, jclass c, jmethodID m, ...) {
   J.said_m = va_arg(ap, jint);
   va_end(ap);
   J.tells++;
+  if (J.reporting && !strcmp(J.said[0], "reporting")) return J.reporting == 1 ? 1 : 0;
   if (J.throw_in_tell) {
     J.pending = 1;
     return 99;
@@ -209,6 +213,95 @@ JavaVM *mb_android_vm(void) { return J.have_vm ? (JavaVM *)&vm_ptr : NULL; }
 static int64_t tell(const char *what, int64_t wl, const char *a, int64_t al, const char *b, int64_t bl, int64_t n,
                     int64_t m) {
   return pion_sf_android_tell(what, wl, a, al, b, bl, n, m);
+}
+
+// the core's data directory, as `stillfail_host_android.c` gives it ("" none yet)
+static char test_data_dir[512];
+const char *stillfail_host_android_data_dir(void) { return test_data_dir[0] ? test_data_dir : NULL; }
+
+static size_t read_file(const char *path, char *out, size_t cap) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return (size_t)-1;
+  size_t n = fread(out, 1, cap - 1, f);
+  fclose(f);
+  out[n] = 0;
+  return n;
+}
+
+static int is_detail(const char *want) {
+  char *got = pion_sf_android_detail("native_crash", 12);
+  int same = (got == NULL && want == NULL) || (got && want && !strcmp(got, want));
+  if (!same) printf("  detail got: %s\n  want: %s\n", got ? got : "(null)", want ? want : "(null)");
+  free(got);
+  return same;
+}
+
+// A Pion panic: its hook kept as the app says hello, what it keeps made safe and found by the next start's
+// crash_pending once (a native crash past what Java said), said as its detail once; nothing kept with reporting off.
+static void test_pion_panic(void) {
+  char base[] = "/tmp/sf_reports_android_XXXXXX";
+  check("temporary directory", mkdtemp(base) != NULL);
+  snprintf(test_data_dir, sizeof test_data_dir, "%s/core", base);
+  mkdir(test_data_dir, 0700);
+  char kept[600], got[512];
+  snprintf(kept, sizeof kept, "%s/crashes/pion-panic.txt", base);
+
+  // before hello: the hook keeps nothing
+  sf_android_pion_panic_hook("early", "a.pion", 1);
+  check("no panic kept before hello", read_file(kept, got, sizeof got) == (size_t)-1);
+
+  J.answer = 1;
+  J.reporting = 1;
+  check("hello answered", tell("hello", 5, "", 0, "", 0, 0, 0) == 1);
+  check("hello: the panic's file made ready", atomic_load(&panic_ready) && atomic_load(&panic_on));
+  sf_android_pion_panic_hook("index 7 out of bounds (len 3) in /home/lin/notes for lin@example.com",
+                             "/home/lin/.pion/cas/ab/sfbase/src/a.pion", 9);
+  check("the hook keeps its words made safe",
+        read_file(kept, got, sizeof got) != (size_t)-1 && !strcmp(got, "sfbase/src/a.pion:9:index_7_out_of_bounds_len_3_in_for\n"));
+  check("no detail before crash_pending", is_detail(NULL));
+
+  // the next start: Java's ANR, and the panic counted as a native crash
+  J.answer = 2;
+  check("crash_pending: Java's bits and a native crash", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
+  check("crash_pending: the panic's file gone", read_file(kept, got, sizeof got) == (size_t)-1);
+  check("native_crash detail: the panic", is_detail("panic=sfbase/src/a.pion:9:index_7_out_of_bounds_len_3_in_for"));
+  check("native_crash detail: once", is_detail(NULL));
+  char *hang = pion_sf_android_detail("watchdog_hang", 13);
+  check("no watchdog_hang detail", hang == NULL);
+  free(hang);
+  check("crash_pending: once a process", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == 2);
+
+  // a kept file someone changed: held to the value's bytes again (read as a later process would)
+  FILE *f = fopen(kept, "wb");
+  fputs("a b=c,d mail@x\n", f);
+  fclose(f);
+  atomic_store(&panic_read, 0);
+  check("a changed panic still counted", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
+  check("a changed panic held to its bytes", is_detail("panic=a_b_c_d_mail_x"));
+
+  // reporting off: nothing kept, what was kept let go
+  f = fopen(kept, "wb");
+  fputs("x.pion:1:boom\n", f);
+  fclose(f);
+  J.answer = 0;
+  tell("set_reporting", 13, "", 0, "", 0, 0, 0);
+  check("reporting off: the kept panic let go", read_file(kept, got, sizeof got) == (size_t)-1);
+  sf_android_pion_panic_hook("boom", "x.pion", 1);
+  check("reporting off: the hook keeps nothing", read_file(kept, got, sizeof got) == (size_t)-1);
+  f = fopen(kept, "wb");
+  fputs("x.pion:1:boom\n", f);
+  fclose(f);
+  J.reporting = 2;
+  atomic_store(&panic_read, 0);
+  check("reporting off: crash_pending says no panic", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == 0);
+  check("reporting off: and lets it go", read_file(kept, got, sizeof got) == (size_t)-1 && is_detail(NULL));
+  J.reporting = 0;
+
+  char crashes[600];
+  snprintf(crashes, sizeof crashes, "%s/crashes", base);
+  rmdir(crashes);
+  rmdir(test_data_dir);
+  rmdir(base);
 }
 
 int main(void) {
@@ -293,6 +386,9 @@ int main(void) {
   check("exception in tell cleared", !J.pending && J.described == described + 1);
   check("no local reference left (exception)", J.live_locals == 0);
   J.throw_in_tell = 0;
+
+  test_pion_panic();
+  check("no local reference left (panic)", J.live_locals == 0);
 
   check("globals: String, \"UTF-8\", Reports", J.globals == 3 && J.live_globals == 3);
   if (!bad) printf("stillfail_reports_android_test: ok (%d tells)\n", J.tells);
