@@ -708,9 +708,7 @@ fn rrow_keys_box(o : view::View) -> Unit {
 /// to hold a key (its capsule's middle on the corner's), else (Comma's square rows) clear of the corner whole, never
 /// over the ground's edge.
 fn rkeys_end() -> Double {
-  let c = sf::look_corner(sf::row_corner)
-  let ci = paint::capsule_in(c, row_key_side)
-  if ci >= 0.0 { ci } else { c }
+  sf::look_capsule_in(sf::row_corner, row_key_side)
 }
 
 ///|

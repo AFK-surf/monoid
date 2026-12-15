@@ -365,11 +365,59 @@ pub fn room_of(x : Double) -> ui::Space {
 }
 
 ///|
+/// Non-negative room (`>= 0`, NaN clamped to 0) for computed padding or gap insets.
+pub fn inset_room(x : Double) -> ui::Space {
+  room(if x >= 0.0 { x } else { 0.0 })
+}
+
+///|
+/// Non-negative extra clearance past `corner` beyond `already` (plus optional `extra`), for trailing tags/chips.
+pub fn corner_clear(corner : Double, already : Double, extra? : Double) -> Double {
+  let extra = match extra { Some(v) => v, None => 0.0 }
+  let v = corner - already + extra
+  if v >= 0.0 { v } else { 0.0 }
+}
+
+///|
+/// Look-aware concentric inset for a `height`-tall capsule/key inside a surface whose default corner is `own_corner`.
+/// When the active look's corner (`look_corner(own_corner)`) is too tight to nest `height` concentrically
+/// (`capsule_in < 0`), falls back to `fallback` (defaulting to the active look's corner, clamped `>= 0`).
+pub fn look_capsule_in(own_corner : Double, height : Double, fallback? : Double) -> Double {
+  let c = look_corner(own_corner)
+  let ci = paint::capsule_in(c, height)
+  if ci >= 0.0 {
+    ci
+  } else {
+    let fb = match fallback { Some(v) => v, None => c }
+    if fb >= 0.0 { fb } else { 0.0 }
+  }
+}
+
+///|
+/// Drawn corner of a sidebar/tape navigation item in the active look: Comma's `rounded-xl` (`comma_float_corner`),
+/// or still.fail's `row_corner`. Shared by `nav_item_node` and sidebar quota rows so geometry never drifts.
+pub fn side_item_corner() -> Double {
+  if comma_look_set.untracked() { comma_float_corner } else { row_corner }
+}
+
+///|
+/// Bottom padding override for a sidebar/tape nav item showing `height`-tall foot capsules in a `meta_h` row.
+/// Returns `None` in Comma look (where chips are rounded rectangles inside a 12pt card, keeping the item's
+/// symmetric padding) and `Some(inset >= 0)` in still.fail look for concentric corner alignment.
+pub fn nav_foot_capsule_pb(height : Double, meta_h : Double) -> Option[Double] {
+  if comma_look_set.untracked() {
+    Option::None
+  } else {
+    Some(dmax(0.0, paint::capsule_in(row_corner, height) - (meta_h - height) / 2.0))
+  }
+}
+
+///|
 /// The same in a corner `corner` round, as a style's room `less` the room it has already.
 pub fn capsule_fit_room(corner : Double, height : Double, alone : Double, less? : Double) -> ui::Space {
   let less = match less { Some(v) => v, None => 0.0 }
 
-  room(capsule_fit(corner, height, alone) - less)
+  inset_room(capsule_fit(corner, height, alone) - less)
 }
 
 ///|
@@ -713,14 +761,14 @@ pub fn top_reach_corner(_height : Double) -> Double {
 pub fn capsule_room(corner : Double, height : Double, less? : Double) -> ui::Space {
   let less = match less { Some(v) => v, None => 0.0 }
 
-  room(paint::capsule_in(corner, height) - less)
+  inset_room(paint::capsule_in(corner, height) - less)
 }
 
 ///|
 /// How far in from a capsule's ends (`outer` high) one `height` high stands in it, concentric with them (a dot, a
 /// button in a capsule's end), as a style's room.
 pub fn capsule_end_room(outer : Double, height : Double) -> ui::Space {
-  room(paint::capsule_in(outer / 2.0, height, room=outer / 2.0))
+  inset_room(paint::capsule_in(outer / 2.0, height, room=outer / 2.0))
 }
 
 ///|

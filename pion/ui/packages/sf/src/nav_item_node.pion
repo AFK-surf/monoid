@@ -110,9 +110,10 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         let l = theme().chat_list
         // (a capsule on its last line kept as far in from its foot corner as one of its height is from a corner)
         let item = match (at, foot_capsule) {
-          (Side, Some(h)) | (ListAt::Tape, Some(h)) if foot_on() => {
-            let bottom = paint::capsule_in(look_corner(row_corner), h) - (l.meta_h - h) / 2.0
-            l.item.then(ui::style(pb=room(bottom)))
+          (Side, Some(h)) | (ListAt::Tape, Some(h)) if foot_on() =>
+          match nav_foot_capsule_pb(h, l.meta_h) {
+            Some(bottom) => l.item.then(ui::style(pb=inset_room(bottom)))
+            Option::None => l.item
           }
           _ =>
           if roomy() {
@@ -127,7 +128,7 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
           _ => false
         }
         if side_item {
-          item.then(list_row_in(at)).then(ui::style(radius=.Exact(comma_float_corner)))
+          item.then(list_row_in(at)).then(ui::style(radius=.Exact(side_item_corner())))
         } else {
           item.then(list_row_in(at))
         }
