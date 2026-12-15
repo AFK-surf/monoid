@@ -1,7 +1,6 @@
 // Plain-text single-line message preview (`plain_text_preview`), 1:1 with `client/core-ts/src/plain.ts` `plainText` and
 // `titles.ts` `cleanText`, and the string helpers `format_view` shares (`fv_index_of`, `fv_replace_literal`, `s_code`).
-// Powered by `AFK-surf/pion-packages` `regex-v0.1.0` (linear-time Unicode NFA/DFA); each pattern runs only where the
-// letter it cannot match without is in the text, and a plain text comes back as the string it was.
+// Scan Markdown in replacement order. The original patterns live in format_preview_fastpath_test.
 
 import "i18n"
 import "regex"
@@ -11,32 +10,6 @@ fn fv_compile_re(pat : String) -> regex::Regex {
     Ok(r) => r
     Err(_) => panic("invalid static regex: " + pat)
   }
-}
-
-fn fv_re_replace_cb(re : regex::Regex, text : String, f : (regex::Captures) -> String) -> String {
-  let caps = re.captures_iter(text)
-  if caps.length() == 0 {
-    return text
-  }
-  let sb = StringBuilder::new()
-  let mut last = 0
-  for i in 0..<caps.length() {
-    let c = caps[i]
-    match c.get(0) {
-      Some(m0) => {
-        if m0.start > last {
-          sb.write_substring(text, last, m0.start)
-        }
-        sb.write_string(f(c))
-        last = m0.end
-      }
-      None => ()
-    }
-  }
-  if last < text.length() {
-    sb.write_substring(text, last, text.length())
-  }
-  sb.to_string()
 }
 
 fn fv_is_digit(c : Int) -> Bool {
@@ -135,84 +108,6 @@ fn s_code(s : String, idx : Int) -> Int {
   s.code_unit_at(idx)
 }
 
-fn fv_strip_italic_delim(part : String, delim_re : regex::Regex) -> String {
-  // Apply `/(^|[^\w*])([*_])(?=[^\s*_])([^\n]*?[^\s*_])\2(?![\w*])/gm` safely with Unicode regex
-  let caps = delim_re.captures_iter(part)
-  if caps.length() == 0 {
-    return part
-  }
-  let n = part.length()
-  let sb = StringBuilder::new()
-  let mut last = 0
-  for i in 0..<caps.length() {
-    let c = caps[i]
-    match (c.get(0), c.get(1)) {
-      (Some(m0), Some(inner)) => {
-        let prev_ok = if m0.start == 0 {
-          true
-        } else {
-          let pc = s_code(part, m0.start - 1)
-          pc == 10 || (!fv_is_word_byte(pc) && pc != 42)
-        }
-        let after_ok = if m0.end >= n {
-          true
-        } else {
-          let ac = s_code(part, m0.end)
-          !fv_is_word_byte(ac) && ac != 42
-        }
-        if prev_ok && after_ok && m0.start >= last {
-          if m0.start > last {
-            sb.write_substring(part, last, m0.start)
-          }
-          sb.write_string(inner.as_str())
-          last = m0.end
-        }
-      }
-      _ => ()
-    }
-  }
-  if last < n {
-    sb.write_substring(part, last, n)
-  }
-  sb.to_string()
-}
-
-// Module-level compiled regular expressions (compiled once per process, zero per-call compilation).
-let g_re_img : regex::Regex = fv_compile_re("!\\[[^\\]\\n]*\\]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
-let g_re_link : regex::Regex = fv_compile_re("\\[([^\\]\\n]*)\\]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
-let g_re_slack_link_label : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+\\|([^>]+)>")
-let g_re_slack_link_bare : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+>")
-// A link, picture or Slack link the text ends in the middle of (a station cut the message short): no `(?m)`, so `$`
-// is the text's end alone, never a line's.
-let g_re_img_trunc : regex::Regex = fv_compile_re(
-  "(?i)!\\[[^\\]\\n]*\\]\\(\\s*<?((?:https?:|mailto:|www\\.)[^)\\s\\n>]*)[^)\\n]*$",
-)
-let g_re_link_trunc : regex::Regex = fv_compile_re(
-  "(?i)\\[([^\\]\\n]*)\\]\\(\\s*<?((?:https?:|mailto:|www\\.)[^)\\s\\n>]*)[^)\\n]*$",
-)
-let g_re_slack_link_label_trunc : regex::Regex = fv_compile_re("(?i)<(?:https?|mailto):[^>\\|\\s\\n]+\\|([^>\\n]+)$")
-let g_re_slack_link_bare_trunc : regex::Regex = fv_compile_re("(?i)<(?:https?|mailto):[^>\\|\\s\\n]+\\|?$")
-let g_re_slack_chan : regex::Regex = fv_compile_re("<#[A-Z0-9]+\\|([^>]+)>")
-let g_re_slack_user : regex::Regex = fv_compile_re("<@[A-Z0-9]+\\|([^>]+)>")
-let g_re_slack_special : regex::Regex = fv_compile_re("<!(here|channel|everyone)(?:\\|[^>]*)?>")
-let g_re_bare_url : regex::Regex = fv_compile_re("(?i)https?://[^\\s<>()\u{E000}-\u{F8FF}]+")
-let g_re_bold_star : regex::Regex = fv_compile_re("\\*\\*(\\S[^\\n]*?\\S|\\S)\\*\\*")
-let g_re_bold_under : regex::Regex = fv_compile_re("__(\\S[^\\n]*?\\S|\\S)__")
-let g_re_strike : regex::Regex = fv_compile_re("~~(\\S[^\\n]*?\\S|\\S)~~")
-let g_re_italic_star : regex::Regex = fv_compile_re("\\*([^\\s*_][^\\n]*?[^\\s*_]|[^\\s*_])\\*")
-let g_re_italic_under : regex::Regex = fv_compile_re("_([^\\s*_][^\\n]*?[^\\s*_]|[^\\s*_])_")
-let g_re_escape : regex::Regex = fv_compile_re("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~>])")
-let g_re_fence : regex::Regex = fv_compile_re("^ {0,3}(?:```|~~~)")
-let g_re_table_sep : regex::Regex = fv_compile_re("^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$")
-let g_re_heading_quote : regex::Regex = fv_compile_re("^ {0,3}(?:#{1,6}\\s+|>\\s?)+")
-let g_re_list : regex::Regex = fv_compile_re("^\\s*(?:[-*+•]|\\d+[.)])\\s+(?:\\[[ xX]\\]\\s+)?")
-let g_re_table_row : regex::Regex = fv_compile_re("^\\s*\\|(.*?)\\|?\\s*$")
-let g_re_hr : regex::Regex = fv_compile_re("^ {0,3}(?:[-*_]\\s*){3,}$")
-let g_re_mentions : regex::Regex = fv_compile_re("<@[A-Z0-9]+>")
-let g_re_ws : regex::Regex = fv_compile_re("\\s+")
-
-// Module-level compiled regexes for `markdown.ts` + `paths.ts` + `bareLinks.ts`
-
 fn fv_replace_literal(s : String, needle : String, repl : String) -> String {
   let nlen = needle.length()
   if nlen == 0 {
@@ -288,77 +183,46 @@ fn fv_strip_inline_marks(part : String, lang : String) -> String {
     let w_image = i18n::tr(lang, "core-views.plain.image")
     let w_file = i18n::tr(lang, "core-views.plain.file")
     if (bits & FV_HAS_BRACKET) != 0 {
-      s = fv_re_replace_cb(g_re_img, s, fn(c : regex::Captures) -> String {
-        let url = match c.get(1) { Some(m) => m.as_str(); None => "" }
-        if fv_starts_with_http_or_mailto(url) || fv_is_image_url(url) { w_image } else { w_file }
-      })
-      s = fv_re_replace_cb(g_re_link, s, fn(c : regex::Captures) -> String {
-        let label = match c.get(1) { Some(m) => m.as_str(); None => "" }
-        let url = match c.get(2) { Some(m) => m.as_str(); None => "" }
-        if label.trim().length() > 0 {
-          label
-        } else if fv_starts_with_scheme(url) {
-          w_link
-        } else if fv_is_image_url(url) {
-          w_image
-        } else {
-          w_file
-        }
-      })
-      // Only a `](` left after every whole link could begin one cut off at the end.
+      s = fv_markdown_links(s, true, false, w_link, w_image, w_file)
+      s = fv_markdown_links(s, false, false, w_link, w_image, w_file)
       if fv_index_of_from(s, "](", 0) >= 0 {
-        s = fv_re_replace_cb(g_re_img_trunc, s, fn(c : regex::Captures) -> String {
-          let url = match c.get(1) { Some(m) => m.as_str(); None => "" }
-          if fv_starts_with_http_or_mailto(url) || fv_is_image_url(url) { w_image } else { w_file }
-        })
-        s = fv_re_replace_cb(g_re_link_trunc, s, fn(c : regex::Captures) -> String {
-          let label = match c.get(1) { Some(m) => m.as_str(); None => "" }
-          let url = match c.get(2) { Some(m) => m.as_str(); None => "" }
-          if label.trim().length() > 0 {
-            label
-          } else if fv_starts_with_scheme(url) {
-            w_link
-          } else if fv_is_image_url(url) {
-            w_image
-          } else {
-            w_file
-          }
-        })
+        s = fv_markdown_links(s, true, true, w_link, w_image, w_file)
+        s = fv_markdown_links(s, false, true, w_link, w_image, w_file)
       }
     }
     bits = bits | fv_mark_bits(w_link) | fv_mark_bits(w_image) | fv_mark_bits(w_file)
     if (bits & FV_HAS_LT) != 0 {
-      s = g_re_slack_link_label.replace_all(s, "$1")
-      s = g_re_slack_link_bare.replace_all(s, w_link)
+      s = fv_slack(s, FvSlack::Label, w_link)
+      s = fv_slack(s, FvSlack::Bare, w_link)
       if (bits & FV_HAS_COLON) != 0 && fv_index_of_from(s, "<", 0) >= 0 {
-        s = g_re_slack_link_label_trunc.replace_all(s, "$1")
-        s = g_re_slack_link_bare_trunc.replace_all(s, w_link)
+        s = fv_slack(s, FvSlack::CutLabel, w_link)
+        s = fv_slack(s, FvSlack::CutBare, w_link)
       }
-      s = g_re_slack_chan.replace_all(s, "#$1")
-      s = g_re_slack_user.replace_all(s, "@$1")
-      s = g_re_slack_special.replace_all(s, "@$1")
+      s = fv_slack(s, FvSlack::Channel, w_link)
+      s = fv_slack(s, FvSlack::User, w_link)
+      s = fv_slack(s, FvSlack::Special, w_link)
     }
     if (bits & FV_HAS_COLON) != 0 {
-      s = g_re_bare_url.replace_all(s, w_link)
+      s = fv_bare_urls(s, w_link)
     }
   }
   if (bits & FV_HAS_STAR) != 0 {
-    s = g_re_bold_star.replace_all(s, "$1")
+    s = fv_emphasis(s, "**")
   }
   if (bits & FV_HAS_UNDER) != 0 {
-    s = g_re_bold_under.replace_all(s, "$1")
+    s = fv_emphasis(s, "__")
   }
   if (bits & FV_HAS_TILDE) != 0 {
-    s = g_re_strike.replace_all(s, "$1")
+    s = fv_emphasis(s, "~~")
   }
   if (bits & FV_HAS_STAR) != 0 {
-    s = fv_strip_italic_delim(s, g_re_italic_star)
+    s = fv_emphasis(s, "*")
   }
   if (bits & FV_HAS_UNDER) != 0 {
-    s = fv_strip_italic_delim(s, g_re_italic_under)
+    s = fv_emphasis(s, "_")
   }
   if (bits & FV_HAS_BACKSLASH) != 0 {
-    s = g_re_escape.replace_all(s, "$1")
+    s = fv_unescape(s)
   }
   if (bits & FV_HAS_AMP) != 0 {
     s = fv_replace_literal(s, "&lt;", "<")
@@ -442,112 +306,152 @@ fn fv_is_space_point(cp : Int) -> Bool {
   cp == 0x3000
 }
 
-/// The first letter of `s` past `\s*`, or -1 where there is none.
-fn fv_first_past_space(s : String) -> Int {
-  let n = s.length()
-  let mut i = 0
-  while i < n {
-    let (cp, next) = fv_decode_at(s, i, n)
-    if !fv_is_space_point(cp) {
-      return cp
-    }
-    i = next
-  }
-  -1
+fn fv_byte(s : String, i : Int) -> Int {
+  if i < s.length() { s.code_unit_at(i) } else { -1 }
 }
 
-/// The letter past ` {0,3}` (ASCII spaces alone), or -1 where four spaces or the line's end come first.
-fn fv_past_indent(s : String) -> Int {
-  let n = s.length()
+fn fv_spaces(s : String, from : Int) -> Int {
+  let mut i = from
+  while i < s.length() {
+    let w = fv_space_len_at(s, i, s.length())
+    if w == 0 { break }
+    i += w
+  }
+  i
+}
+
+fn fv_indent(s : String) -> Int {
   let mut i = 0
-  while i < n && i < 4 {
-    let c = s.code_unit_at(i)
-    if c != 32 {
-      return c
+  while i < 3 && fv_byte(s, i) == 32 { i += 1 }
+  i
+}
+
+// Use the same Unicode decimal ranges as the pattern, including mixed scripts.
+let fv_digits : Array[regex::CharRange] = regex::digit_ranges(true)
+
+fn fv_decimal(cp : Int) -> Bool {
+  if cp < 128 { return fv_is_digit(cp) }
+  let mut lo = 0
+  let mut hi = fv_digits.length()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let r = fv_digits[mid]
+    if cp < r.lo { hi = mid } else if cp > r.hi { lo = mid + 1 } else { return true }
+  }
+  false
+}
+
+fn fv_list_end(s : String, first : Int) -> Int {
+  if first == s.length() { return 0 }
+  let (cp, next) = fv_decode_at(s, first, s.length())
+  let mut i = next
+  if cp != 45 && cp != 42 && cp != 43 && cp != 0x2022 {
+    if !fv_decimal(cp) { return 0 }
+    while i < s.length() {
+      let (d, end) = fv_decode_at(s, i, s.length())
+      if !fv_decimal(d) { break }
+      i = end
     }
+    if fv_byte(s, i) != 46 && fv_byte(s, i) != 41 { return 0 }
     i += 1
   }
-  -1
-}
-
-/// Letters no `\d` (Unicode Nd) is among, in the scripts a preview mostly holds; any other non-ASCII letter is read
-/// by `g_re_list` itself.
-fn fv_never_digit(cp : Int) -> Bool {
-  (cp >= 0xA1 && cp <= 0x24F) ||
-  (cp >= 0x370 && cp <= 0x52F) ||
-  (cp >= 0x2010 && cp <= 0x2021) ||
-  (cp >= 0x2023 && cp <= 0x2027) ||
-  (cp >= 0x2030 && cp <= 0x205E) ||
-  (cp >= 0x2100 && cp <= 0x2BFF) ||
-  (cp >= 0x3001 && cp <= 0x303F) ||
-  (cp >= 0x3040 && cp <= 0x30FF) ||
-  (cp >= 0x3400 && cp <= 0x4DBF) ||
-  (cp >= 0x4E00 && cp <= 0x9FFF) ||
-  (cp >= 0xAC00 && cp <= 0xD7A3) ||
-  (cp >= 0xFF01 && cp <= 0xFF0F) ||
-  (cp >= 0xFF1A && cp <= 0xFF65) ||
-  (cp >= 0x1F300 && cp <= 0x1FAFF)
-}
-
-/// Whether `g_re_list` (`^\s*(?:[-*+•]|\d+[.)])\s+`) could match a line whose first letter past `\s*` is `cp`.
-fn fv_may_list(cp : Int) -> Bool {
-  if cp < 0 {
-    return false
-  }
-  if cp < 0x80 {
-    return cp == 45 || cp == 42 || cp == 43 || fv_is_digit(cp)
-  }
-  cp == 0x2022 || !fv_never_digit(cp)
-}
-
-fn fv_table_cells(c : regex::Captures) -> String {
-  let inner = match c.get(1) { Some(m) => m.as_str(); None => "" }
-  let csb = StringBuilder::new()
-  let mut cs = 0
-  let mut ci_idx = 0
-  for ci in 0..<(inner.length() + 1) {
-    if ci == inner.length() || s_code(inner, ci) == 124 {
-      if ci_idx > 0 {
-        csb.write_string(" ")
-      }
-      csb.write_string(inner.slice(cs, ci).trim())
-      ci_idx += 1
-      cs = ci + 1
+  let end = fv_spaces(s, i)
+  if end == i { return 0 }
+  if fv_byte(s, end) == 91 && fv_byte(s, end + 2) == 93 {
+    let mark = fv_byte(s, end + 1)
+    if mark == 32 || mark == 120 || mark == 88 {
+      let after = fv_spaces(s, end + 3)
+      if after > end + 3 { return after }
     }
   }
-  csb.to_string()
+  end
 }
 
-/// A line as `plain.ts` keeps it: `None` where it is dropped (a fence, a table's separator), else the line with its
-/// heading, quote, list and table marks taken off (empty for a rule). Each pattern runs only where the letter it
-/// starts with is there.
+fn fv_heading_end(s : String, indent : Int) -> Int {
+  let mut i = indent
+  let mut end = 0
+  while i < s.length() {
+    let c = s_code(s, i)
+    if c == 62 {
+      i += 1
+      if i < s.length() { i += fv_space_len_at(s, i, s.length()) }
+    } else if c == 35 {
+      let start = i
+      while i - start < 6 && fv_byte(s, i) == 35 { i += 1 }
+      let after = fv_spaces(s, i)
+      if after == i { break }
+      i = after
+    } else { break }
+    end = i
+  }
+  end
+}
+
+fn fv_separator(s : String) -> Bool {
+  let mut i = fv_spaces(s, 0)
+  if fv_byte(s, i) == 124 { i = fv_spaces(s, i + 1) }
+  while i < s.length() {
+    if s_code(s, i) == 58 { i += 1 }
+    let start = i
+    while fv_byte(s, i) == 45 { i += 1 }
+    if i - start < 3 { return false }
+    if fv_byte(s, i) == 58 { i += 1 }
+    i = fv_spaces(s, i)
+    if i == s.length() { return true }
+    if s_code(s, i) != 124 { return false }
+    i = fv_spaces(s, i + 1)
+    if i == s.length() { return true }
+  }
+  false
+}
+
+fn fv_rule(s : String) -> Bool {
+  let mut i = fv_indent(s)
+  let mut marks = 0
+  while i < s.length() {
+    let c = s_code(s, i)
+    if c != 45 && c != 42 && c != 95 { return false }
+    marks += 1
+    i = fv_spaces(s, i + 1)
+  }
+  marks >= 3
+}
+
+fn fv_table_row(s : String, from : Int) -> String {
+  // The lazy capture excludes trailing Unicode space and at most one final pipe.
+  let mut end = from
+  let mut i = from
+  while i < s.length() {
+    let w = fv_space_len_at(s, i, s.length())
+    if w == 0 { i += 1; end = i } else { i += w }
+  }
+  if end > from && s_code(s, end - 1) == 124 { end -= 1 }
+  let sb = StringBuilder::new()
+  let mut cell = from
+  for j in from..<(end + 1) {
+    if j == end || s_code(s, j) == 124 {
+      if cell > from { sb.write_string(" ") }
+      sb.write_string(s.slice(cell, j).trim())
+      cell = j + 1
+    }
+  }
+  sb.to_string()
+}
+
 fn fv_preview_line(line : String) -> Option[String] {
-  let head = fv_past_indent(line)
-  if (head == 96 || head == 126) && g_re_fence.is_match(line) {
-    return None
-  }
-  if fv_index_of_from(line, "---", 0) >= 0 && g_re_table_sep.is_match(line) {
-    return None
-  }
-  let mut stripped = line
-  if head == 35 || head == 62 {
-    stripped = g_re_heading_quote.replace(stripped, "")
-  }
-  let first = fv_first_past_space(stripped)
-  if fv_may_list(first) {
-    stripped = g_re_list.replace(stripped, "")
-    let after = fv_first_past_space(stripped)
-    if after == 124 {
-      stripped = fv_re_replace_cb(g_re_table_row, stripped, fv_table_cells)
-    }
-  } else if first == 124 {
-    stripped = fv_re_replace_cb(g_re_table_row, stripped, fv_table_cells)
-  }
-  let rule = fv_past_indent(stripped)
-  if (rule == 45 || rule == 42 || rule == 95) && g_re_hr.is_match(stripped) {
-    stripped = ""
-  }
-  Some(stripped)
+  let indent = fv_indent(line)
+  let head = fv_byte(line, indent)
+  if (head == 96 || head == 126) && fv_byte(line, indent + 1) == head && fv_byte(line, indent + 2) == head { return None }
+  if fv_index_of_from(line, "---", 0) >= 0 && fv_separator(line) { return None }
+  let start = fv_heading_end(line, indent)
+  let first = fv_spaces(line, start)
+  let list = fv_list_end(line, first)
+  let offset = if list > 0 { list } else { start }
+  let pipe = if list > 0 { list } else { first }
+  let stripped = if fv_byte(line, pipe) == 124 {
+    fv_table_row(line, pipe + 1)
+  } else if offset > 0 { line.slice(offset, line.length()) } else { line }
+  if fv_rule(stripped) { Some("") } else { Some(stripped) }
 }
 
 /// The text's lines as `plain.ts` keeps them, joined by `\n`; the text itself where no line changes.
@@ -759,15 +663,14 @@ fn fv_squeeze_space(s : String) -> String {
 }
 
 /// Convert raw message Markdown text into single-line plain preview text
-/// (1:1 port of `format.cleanText(format.plainText(text))` using cached `regex-v0.1.0`). Each pattern runs only
-/// where the letter it needs is in the text, so a plain line runs none of them and keeps its own string.
+/// (1:1 port of `format.cleanText(format.plainText(text))`).
 pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
   let joined = fv_preview_lines(text)
   let kept : Array[String] = []
   let part = if fv_may_hold_code(joined) { fv_hold_code(joined, kept) } else { joined }
   let stripped = fv_strip_inline_marks(part, lang)
   let restored = fv_restore_code(stripped, kept)
-  let no_mentions = if fv_index_of_from(restored, "<@", 0) >= 0 { g_re_mentions.replace_all(restored, "") } else { restored }
+  let no_mentions = if fv_index_of_from(restored, "<@", 0) >= 0 { fv_slack(restored, FvSlack::Mention, "") } else { restored }
   fv_squeeze_space(no_mentions)
 }
 
