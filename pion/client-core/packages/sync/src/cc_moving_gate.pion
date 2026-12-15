@@ -180,7 +180,7 @@ fn ClientCore::move_members(self : ClientCore, station : String, item : String) 
     }
   }
   let add = fn(s : String) -> Unit { if s != "" && !out.contains(s) { out.push(s) } }
-  match self.db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[base_codec::json_str(station), base_codec::json_int(th)]) {
+  match self.db.all(store::THREAD_MEMBERS, params=[base_codec::json_str(station), base_codec::json_int(th)]) {
     sql::SqlResult::Ok(rows) => { for row in rows { add(sql::col_text(row, 0)) } }
     _ => ()
   }
@@ -219,7 +219,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
       add(self.lookup_session_for_thread(station, th))
       if out.length() == 0 {
         // A thread can be open before the list arrives, or after its row has been archived.
-        match self.db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[base_codec::json_str(station), base_codec::json_int(th)]) {
+        match self.db.all(store::THREAD_MEMBERS, params=[base_codec::json_str(station), base_codec::json_int(th)]) {
           sql::SqlResult::Ok(rows) => { for row in rows { add(Some(sql::col_text(row, 0))) } }
           _ => ()
         }

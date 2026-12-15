@@ -922,6 +922,11 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) if rows.length() == 0 => db.indexes_later.set("chat_recent", true)
       _ => ()
     }
+    // (a thread's members read by `thread_member_thread` (`THREAD_MEMBERS`) go without it where a newer core's database lacks it)
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_member_thread'") {
+      sql::SqlResult::Ok(rows) if rows.length() > 0 => ()
+      _ => db.indexes_later.set("thread_member_thread", true)
+    }
     // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
       sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }

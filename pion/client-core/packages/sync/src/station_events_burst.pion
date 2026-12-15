@@ -868,9 +868,6 @@ fn finish_chat_change(
 /// The columns of a thread's row a put may set, in `sql_thread_put`'s order (`sessions-threads.ts` `THREAD_SET`).
 let THREAD_SET : Array[String] = ["listed", "last", "read", "unread", "sort_at", "created_at", "surface", "first_member", "json"]
 
-/// A thread's sessions as `thread_member` holds them (`sessions-threads.ts` `THREAD_MEMBERS`).
-let THREAD_MEMBERS : String = "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session"
-
 /// The columns a thread's row makes of what is not its numbers (`sort_at`, `created_at`, `surface`, `first_member`).
 fn thread_made_cols(view : base_codec::Json) -> (Int64, Int64, Option[String], Option[String]) {
   let sort_at = match base_codec::json_get(view, "lastMessage") {
@@ -1017,7 +1014,7 @@ fn put_thread_members(b : sql::Burst, station : String, id : Int, members : Arra
 fn put_thread_members_moved(b : sql::Burst, station : String, id : Int, members : Array[String]) -> sql::SqlResult[Unit] {
   let st = sql::SqlParam::Text(station)
   let th = sql::SqlParam::Int(id)
-  let rows = match store::rows_typed(b.db, THREAD_MEMBERS, [st, th], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+  let rows = match store::rows_typed(b.db, store::THREAD_MEMBERS, [st, th], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => rows
   }
