@@ -6,11 +6,12 @@ import "signals"
 import "ui"
 import "view"
 
-// A chat's agents' messages laid out ahead of their rows (ui::RichPrewarmer: their words shaped off the frames' thread
-// where the host can, then laid out between frames into rich_kept): as the list tells what it has in sight
-// (ListPlace::on_sight), the slices just over it (the history it is scrolled into, a long answer's own slices over the
-// one in sight first) and just under it not given yet, each slice's paragraphs as its row will draw them
-// (sf::md_piece_prewarm_specs of its piece: the column's width of an agent's words, a list's and a quote's narrower),
+// A chat's agents' and people's messages laid out ahead of their rows (ui::RichPrewarmer: their words shaped off the
+// frames' thread where the host can, then laid out between frames into rich_kept): as the list tells what it has in
+// sight (ListPlace::on_sight), the slices just over it (the history it is scrolled into, a long answer's own slices over
+// the one in sight first) and just under it not given yet, each slice's paragraphs as its row will draw them
+// (sf::md_piece_prewarm_specs of its piece: the column's width of an agent's words, a list's and a quote's narrower, a
+// table's cells on one line as its columns are measured by them; a person's words on one line: chat_slice_prewarm_specs),
 // so a row coming into view finds them laid out and shapes nothing. Each slice given once a layout (the list's width, the
 // size of words, the typography, the theme, the input); another layout drops what waits (cancel_pending) and gives them
 // anew. Nothing is given while the page shows not, nor where the host shapes nothing off its frames' thread (wasm32):
@@ -134,16 +135,33 @@ fn chat_agent_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, m : sf
     paths=m.by.agent != "",
     from=collections::opt_map_or(piece, 0, fn(p) { p.from }),
     upto=collections::opt_map_or(piece, 1 << 30, fn(p) { p.upto }),
-    rows=collections::opt_bind(piece, fn(p) { if p.table { Option::None } else { p.rows } }),
+    rows=collections::opt_bind(piece, fn(p) { p.rows }),
     code_drawn=fn(lang) { chat_code_block(src, here, lang) is Some(_) },
   )
 }
 
 ///|
+/// A person's message `m` (the viewer's own or another's) as person_words_node sets its words: their pieces
+/// (sfbase's person_runs), its look (the theme's words, at the prose's size and line) and how its pieces are set, on one
+/// line: what the host shapes of them the same at whatever width its bubble lays them out in. None where it has no words.
+fn chat_person_prewarm_specs(src : sfbase::Source, m : sfbase::Message, scale : Double) -> Array[ui::RichPrewarmSpec] {
+  guard (m.mine || m.author_kind == "person") && !m.system && m.text != "" else { return [] }
+  let runs = sfbase::person_runs(m.text, m.words, sf::theme().p.accent, chat_title=chat_title_of(m), chat_agents=linked_agents_of(m), service_inline=fn(to) { sfbase::service_inline_of(src, to) })
+  guard !runs.is_empty() else { return [] }
+  let base = ui::style_words(sf::theme().t.words)
+  let ps = sfbase::prose_text_scale()
+  let ls = sfbase::prose_line_scale()
+  let look = if ps == 1.0 && ls == 1.0 { base } else { view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls } }
+  [ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=view::RunsLook::{ ..view::runs_plain, words: true }, scale~)]
+}
+
+///|
 /// Row `r`'s slice `slice`'s paragraphs as its row draws them in a list `w` wide: of its piece (ChatBodyRow::piece, a
-/// list's items or a quote's blocks the piece is of), or of the whole message where it is not cut in pieces.
+/// list's items, a quote's blocks or a table's rows the piece is of), or of the whole message where it is not cut in
+/// pieces; a person's words (chat_person_prewarm_specs).
 fn chat_slice_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, r : ChatBodyRow, slice : Int, w : Double, scale : Double) -> Array[ui::RichPrewarmSpec] {
   match r.entry {
+    sfbase::Entry::Said(m) if m.mine || m.author_kind == "person" => chat_person_prewarm_specs(src, m, scale)
     sfbase::Entry::Said(m) => chat_agent_prewarm_specs(src, here, m, w, scale, piece=r.piece(slice))
     _ => []
   }
