@@ -72,6 +72,9 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
   }
   let rippled : signals::Ref[Option[PressLook]] = signals::ref_new(Option::None)
   let hand : signals::Ref[Option[TipHand]] = signals::ref_new(Option::None)
+  // (its side: a viewer's bar's tools' in its pill, in Comma's look a bar's key's)
+  let side = viewer_tool_side_of(parent)
+  let icon_in = (side - viewer_tool_icon) / 2.0
   let down : Option[(view::Drag) -> Unit] = if ripples {
     Some(fn(d) { if rippled.v is Some(r) { (r.down)(d) } })
   } else {
@@ -116,9 +119,9 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
       }
     }
     v
-    .width(.Is(Some(tool_side)), loc="src/controls/tool_node.pion@ui")
-    .height(.Is(Some(tool_side)), loc="src/controls/tool_node.pion@ui")
-    .padding(.Is((tool_icon_in, tool_icon_in, tool_icon_in, tool_icon_in)), loc="src/controls/tool_node.pion@ui")
+    .width(.Is(Some(side)), loc="src/controls/tool_node.pion@ui")
+    .height(.Is(Some(side)), loc="src/controls/tool_node.pion@ui")
+    .padding(.Is((icon_in, icon_in, icon_in, icon_in)), loc="src/controls/tool_node.pion@ui")
     .radius(corner, loc="src/controls/tool_node.pion@ui")
     .alpha(.By(fn() { if said().disabled { tool_faint } else { 1.0 } }), loc="src/controls/tool_node.pion@ui")
     .ground(.By(ground), loc="src/controls/tool_node.pion@ui")

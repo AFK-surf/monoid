@@ -1161,3 +1161,44 @@ test "in Comma's look the side panel's first tab stands as far in from the panel
   }
   if fails.length() > 0 { panic("comma panel tab: " + fails.join("; ")) }
 }
+
+///|
+test "in Comma's look a viewer's floating bar's keys are a bar's keys: 28, radius-sm, on the bars' keys' line" {
+  let fails : Array[String] = []
+  let windows = ["最小化", "最大化", "还原", "关闭窗口"]
+  for pf in [0, 3] {
+    for mode in ["terminal", "chat-preview-image"] {
+      new_run()
+      let kept : Array[sfbase::Source] = []
+      let made = fn() -> sfbase::Source {
+        if kept.length() == 0 { kept.push(fixture_app(mode)) }
+        kept[0]
+      }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1140@stillfail")
+      t.run_for(3000.0)
+      let at = "\{mode} pf \{pf}"
+      let line = sf::bar_keys_top() + sf::bar_key_side() / 2.0
+      let boxes = t.boxes_held()
+      // (the floating bar's: its glass groups, drawn last over the page's own bar)
+      let glass = collections::arr_filter(boxes, fn(b) { b.glass && b.y < sf::wide_bar_h() && b.h > 20.0 && b.h < 50.0 })
+      if glass.length() == 0 { fails.push("\{at}: no floating bar") }
+      for g in glass {
+        if g.h != sf::bar_group_h() || g.radius != sf::comma_control_corner { fails.push("\{at}: a group \{g.w}x\{g.h} round by \{g.radius}") }
+        if (g.y + g.h / 2.0 - line).abs() > 0.5 { fails.push("\{at}: a group's middle \{g.y + g.h / 2.0}, the keys' line \{line}") }
+      }
+      for s in t.semantics() {
+        if !s.hidden && s.role is view::Role::Button && s.rect.1 < sf::wide_bar_h() && s.rect.3 > 20.0 && !windows.contains(s.label) {
+          let (x, y, w, h) = s.rect
+          let inside = collections::arr_filter(glass, fn(g) { x >= g.x - 0.5 && x + w <= g.x + g.w + 0.5 && y >= g.y - 0.5 && y + h <= g.y + g.h + 0.5 })
+          if inside.length() > 0 {
+            // (a key, or the way back holding one: a key's ground radius-sm, bar_key_side across, on it)
+            let keys = collections::arr_filter(boxes, fn(b) { b.w == sf::bar_key_side() && b.h == sf::bar_key_side() && b.radius == sf::comma_icon_key_corner && b.x >= x - 0.5 && b.x + b.w <= x + w + 0.5 && b.y >= y - 0.5 && b.y + b.h <= y + h + 0.5 })
+            if keys.length() == 0 { fails.push("\{at}: \{s.label} \{w}x\{h} holds no 28 key round by 6") }
+          }
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+  if fails.length() > 0 { panic("comma viewer bar: " + fails.join("; ")) }
+}
