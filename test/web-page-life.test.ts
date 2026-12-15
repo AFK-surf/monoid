@@ -5,6 +5,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/mbui/client-error.ts";
 import { CoreWorker } from "../web/src/mbui/core-worker.ts";
+import { createHostBackendTracker } from "../web/src/mbui/host-backend.ts";
 import { pageLife } from "../web/src/mbui/page-life.ts";
 
 // Run the app's worker setup through its first start, before the host loads.
@@ -30,7 +31,8 @@ function page() {
   const app = runInNewContext(setup + "\nglobalThis.__mbcore", {
     BUILT_AT: 1, BETA: false, Error, URL, navigator: {}, document, Worker, CoreWorker, pageLife,
     addEventListener: window.addEventListener.bind(window), installWebReports() {}, handedOn: () => [],
-    ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL, DriveHeld: class { clear() { events.push("clear"); } },
+    ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL, createHostBackendTracker, bootFailed() {},
+    DriveHeld: class { clear() { events.push("clear"); } },
     ScreenPeripherals: class { stop() { events.push("stop"); } fromCore() {} },
     ReferralClaimer: class { reset() { events.push("reset"); } heard() { return false; } },
     workerPage(worker: Worker, receive: (data: unknown) => void) { worker.onmessage = receive; return worker; },
