@@ -2457,23 +2457,24 @@ fn md_inlines_image(xs : Array[MdInline]) -> Bool {
 /// as markdown_node draws them `max_w` wide (its column's width), to lay out ahead (ui::RichPrewarmer::submit): each
 /// paragraph's and heading's words (md_words_node's pieces, look and runs look) and each block of code's (code_block_node's,
 /// on its lines as written), the same paragraph View::words_runs lays out (ui::RichPrewarmSpec::of_words), so the row
-/// finds it in rich_kept. Of its blocks from `from` up to (not) `upto` (a piece of it: markdown_pieces'), at most
-/// `most`. `size`, `typography`, `paths`: markdown_node's; `scale`: the size of words its node is at
-/// (View::words_scale), `face` its words' face (View::words_face_said); a block of code whose language `code_drawn`
-/// says is drawn another way (markdown_node's `code`) left out. A list's, a quote's and a table's words (narrower than
-/// the column, by their bars and cells), math, images and lone links' cards are not given: laid out as they come, as
-/// ever. Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
-pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, from~ : Int = 0, upto~ : Int = 1 << 30, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most) -> Array[ui::RichPrewarmSpec] {
+/// finds it in rich_kept; a quote's and a list's blocks too, in the narrower width each is drawn in (md_prewarm_block).
+/// Of its blocks from `from` up to (not) `upto` (a piece of it: markdown_pieces'), of a list's items or a quote's
+/// blocks only `rows` where the piece is some of them (MdPiece's `rows`, not a table's), at most `most`. `size`,
+/// `typography`, `paths`: markdown_node's; `scale`: the size of words its node is at (View::words_scale), `face` its
+/// words' face (View::words_face_said); a block of code whose language `code_drawn` says is drawn another way
+/// (markdown_node's `code`) left out. A table's words (in its cells), math, images and lone links' cards are not given:
+/// laid out as they come, as ever. Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
+pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, from~ : Int = 0, upto~ : Int = 1 << 30, rows~ : Option[(Int, Int)] = Option::None, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most) -> Array[ui::RichPrewarmSpec] {
   let typography = typography.unwrap_or(md_typography_default)
   let code_drawn = code_drawn.unwrap_or(fn(_) { false })
   let out : Array[ui::RichPrewarmSpec] = []
   guard text != "" && tree is Some(_) && max_w > 0.0 && most > 0 else { return out }
   signals::untracked(fn() {
     let md = md_prewarm_node(size, typography, paths)
-    let s = (md.size)()
     let blocks = blocks_of(text, tree)
-    // (a paragraph's words in `xs`, `size` and `weight`, as md_words_node sets them)
-    let words = fn(xs : Array[MdInline], size : Double, weight : Int) {
+    // (a paragraph's words in `xs` as `md` reads them (a quote's in its muted ink), `size` and `weight`, `w` wide, as
+    // md_words_node sets them)
+    let words = fn(md : MdNode, xs : Array[MdInline], size : Double, weight : Int, w : Double) {
       let runs = md_inlines_runs(md, xs, weight)
       if runs.is_empty() {
         return
@@ -2488,11 +2489,11 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
       } else {
         view::RunsLook::{ ..rl, code_scale: rl.code_scale * cs, cjk: tc, code_cjk: cc }
       }
-      out.push(ui::RichPrewarmSpec::of_words(runs, max_w~, look~, set=rl, scale~, face~))
+      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=w, look~, set=rl, scale~, face~))
     }
     // (a block of code's, as code_block_node sets it on its lines as written: no width to wrap in)
-    let code = fn(source : String, colours : Option[String]) {
-      if source == "" {
+    let code = fn(lang : String, source : String, colours : Option[String]) {
+      if source == "" || code_drawn(lang) {
         return
       }
       let runs = match colours {
@@ -2517,18 +2518,73 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
       }
       out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, kept=true, face~))
     }
+    let full = fn() { out.length() >= most }
     let end = if upto < blocks.length() { upto } else { blocks.length() }
-    for let mut i = if from > 0 { from } else { 0 }; i < end && out.length() < most; i = i + 1 {
-      match blocks[i] {
-        .Paragraph(xs) => if md_prewarm_words_alone(xs) { words(xs, s, 0) }
-        MdBlock::Heading(level, xs) => {
-          let em = if level == 5 { 0.83 } else if level == 6 { 0.67 } else { 1.0 }
-          if md_prewarm_words_alone(xs) { words(xs, s * em, 700) }
-        }
-        .CodeBlock(lang, source, colours) => if !code_drawn(lang) { code(source, colours) }
-        _ => ()
-      }
+    for let mut i = if from > 0 { from } else { 0 }; i < end && !full(); i = i + 1 {
+      md_prewarm_block(md, blocks[i], max_w, rows, scale, full, words, code, fn(x) { out.push(x) })
     }
   })
   out
+}
+
+///|
+/// Block `b`'s words for md_piece_prewarm_specs, `w` wide, as md_block_node draws it with `md`: a paragraph's and a
+/// heading's words, a block of code's; a quote's blocks inside its bar and room (md_quote_bar, md_quote_in) in the web's
+/// muted ink; a list's items' blocks beside their marker (md_list_node's: md_marker_w, or a number as wide as its last
+/// one's and md_marker_gap at the node's size of words `scale`) and a task's box's room (task_room), a list in them a
+/// level deeper, an ordered list's numbers too (md_plain_look's). Of a quote's blocks or a list's items only `items` (from, up to, not) where it is a piece of them;
+/// nothing once `full`.
+fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double) -> Unit, code : (String, String, Option[String]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
+  guard w > 0.0 && !full() else { return }
+  let s = (md.size)()
+  let within = fn(i : Int) {
+    match items {
+      Some((from, upto)) => i >= from && i < upto
+      Option::None => true
+    }
+  }
+  match b {
+    .Paragraph(xs) => if md_prewarm_words_alone(xs) { words(md, xs, s, 0, w) }
+    MdBlock::Heading(level, xs) => {
+      let em = if level == 5 { 0.83 } else if level == 6 { 0.67 } else { 1.0 }
+      if md_prewarm_words_alone(xs) { words(md, xs, s * em, 700, w) }
+    }
+    .CodeBlock(lang, source, colours) => code(lang, source, colours)
+    MdBlock::Quote(bs) => {
+      let quoted = MdNode::{ ..md, ink: fn() { web().muted } }
+      let qw = w - md_quote_bar - md_quote_in
+      for i, x in bs {
+        if full() {
+          break
+        }
+        if within(i) {
+          md_prewarm_block(quoted, x, qw, Option::None, scale, full, words, code, put)
+        }
+      }
+    }
+    .List(l) => {
+      let marker_w = if l.ordered {
+        dmax(md_marker_w, ui::text_advance("\{l.start + l.items.length() - 1}.", size=ui::sp_at(scale, s)) + md_marker_gap)
+      } else {
+        md_marker_w
+      }
+      for i, it in l.items {
+        if full() {
+          break
+        }
+        if !within(i) {
+          continue
+        }
+        // (its number's words, on one line as md_list_node draws them)
+        if l.ordered {
+          put(ui::RichPrewarmSpec::of_words([text::plain("\{l.start + i}.")], max_w=marker_w, look=md_plain_look(s, md_line(md, s)), scale~))
+        }
+        let iw = w - marker_w - (if l.has_task && it.task is Some(_) { ui::sp_at(scale, task_room) } else { 0.0 })
+        for x in it.blocks {
+          md_prewarm_block(md, x, iw, Option::None, scale, full, words, code, put)
+        }
+      }
+    }
+    _ => ()
+  }
 }
