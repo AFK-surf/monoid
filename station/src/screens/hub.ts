@@ -7,6 +7,11 @@ import { type ChromePictures, picturesOf, toldOf } from "./sim-chrome.ts";
 import type { SimDebug } from "./sim-debug.ts";
 import { type ScreenAccess, type ScreenBrowser, type ScreenSource, type ScreenView, type Screens, type ViewOptions, makeScreens } from "./source.ts";
 
+/// What opens a sibling of an account's own Chrome's sign-in tab (browser/account-browsers.ts).
+export type AccountSiblings = { openLoginSiblingTab(fromScreen: string, url: string, workspace: string | null): Promise<string | null> };
+/// The prefix of an account's own Chrome's screens (browser/account-browsers.ts ACCOUNT_SCREEN_PREFIX).
+const ACCOUNT_SCREEN_PREFIX = "acct-";
+
 /// One view open now: whose, whether its input is taken, and how it is told its people changed. `device`: the member's
 /// device it came over (the credential's, so to be believed); `client`, `app`: the name and kind of app that device says
 /// it is (shown only; none from a client before them). `self`: the device's own main id as it says it, which its link's
@@ -87,6 +92,7 @@ export class ScreenHub implements Screens {
   readonly #refreshers = new Set<() => Promise<void>>();
   readonly #stopping = new Set<() => void>();
   #browser: ScreenBrowser | null = null;
+  #accounts: AccountSiblings | null = null;
 
   constructor(options: HubOptions = {}) {
     this.#o = options;
@@ -97,6 +103,11 @@ export class ScreenHub implements Screens {
     if (this.#browser === browser) return;
     this.#browser = browser;
     this.#changed();
+  }
+
+  /// The local accounts' own Chromes (browser/account-browsers.ts): a sibling of a sign-in tab of one is opened there.
+  setAccountBrowsers(accounts: AccountSiblings | null) {
+    this.#accounts = accounts;
   }
 
   add(source: ScreenSource): () => void {
@@ -333,6 +344,12 @@ export class ScreenHub implements Screens {
   /// or when `from` is given, a sibling tab in the same isolated login BrowserContext (fail-closed 404 if not an active
   /// login context of `from.workspace`).
   async openBrowser(url: string, id?: string, from?: { screen: string; workspace: string | null }): Promise<string> {
+    // (an account's own Chrome's tab: its sibling there, never in the station's browser)
+    if (from !== undefined && from.screen.startsWith(`browser:${ACCOUNT_SCREEN_PREFIX}`)) {
+      const opened = (await this.#accounts?.openLoginSiblingTab(from.screen, url, from.workspace)) ?? null;
+      if (opened === null) throw new ScreenRefused(404, "station.screen.notFound");
+      return opened;
+    }
     if (this.#browser === null || !this.#browser.available()) throw new ScreenRefused(503, "station.screen.noBrowser");
     if (from !== undefined) {
       if (!from.screen.startsWith("browser:") || this.#browser.openLoginSiblingTab === undefined) {

@@ -504,6 +504,12 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--account-profile" {
+    match test_account_profile_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: account_profile_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 && args[1] == "--login-sibling" {
     match test_login_sibling_e2e(w, base) {
       Ok(_) => { io_println(w, "PASS: login_sibling_e2e"); return 0 }
@@ -735,6 +741,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "wave11_signin_slack_external_http_e2e", test_wave11_signin_slack_external_http_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "login_sibling_e2e", test_login_sibling_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
   run_terminal_hub_tail(w, base)

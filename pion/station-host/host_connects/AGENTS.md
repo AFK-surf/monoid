@@ -42,10 +42,15 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
   which a handover between the engines takes up as it is.
 - The browser actor owns browser startup and CDP operations independently of the connects registry. On cancellation it refuses queued requests before joining its processes.
-- Profile sign-ins open a separate Chrome context. Only the opening workspace can list or view its page. The
-  page saves its cookies and passkeys to the profile home before its context is disposed. Pool sign-in contexts stay
-  off member screens and use a request guard from the first navigation until the context closes.
-- Chrome opens at most one station-owned process. On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
+- A local account's sign-in (a subscription or service with a home of its own: `LoginPageAsk.own`) opens in that account's own Chrome on `<home>/.stillfail-browser-profile`
+  (0700, never a link), in its default context, which is never disposed: one Chrome a home at a time, its screens
+  `browser:acct-<n>-<target>`, none it opened with. Its page is claimed (`claim_own`) before the browser is asked; a
+  Chrome started for it is ended on a thread of its own (its pool worker stopped and its passkeys written first, one
+  writer), told by `LoginPageLife::gone`; whoever moves or removes the home waits for that, never the actor. Machine
+  logins (no home) open a separate context of the station's Chrome, saving cookies and passkeys before it is disposed.
+  Only the opening workspace can list or view a sign-in's page. Pool sign-ins stay off member screens and use a
+  request guard from the first navigation until they close.
+- Chrome opens at most one station-owned process beside the accounts' own (`ACCOUNT_BROWSERS_MOST`). On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host
   gets `FV_STATE_DIR`, `FV_PROFILE_DIR`, `FV_TAB_ID` and a loopback bind; `host.json` must match the child before the

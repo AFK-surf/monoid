@@ -10,12 +10,13 @@ import { log } from "../ops/log.ts";
 import { ScreenRefused } from "../screens/hub.ts";
 import type { ScreenBrowser, Screens } from "../screens/source.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
-import { BrowserState, type ChromeHost, type Running } from "./chrome.ts";
+import { BrowserState, type ChromeHost, ChromeLeftRunning, type Running } from "./chrome.ts";
 import { Owners } from "./owners.ts";
 import { PoolBrowser } from "./pool-browser.ts";
 import { poolCallbackPort } from "./pool-navigation.ts";
 import type { PoolBrowserEnd } from "./pool-browser-wire.ts";
-import { Authenticators } from "./passkeys.ts";
+import { Authenticators, type Passkey } from "./passkeys.ts";
+import { groupAlive } from "../ops/group.ts";
 import { BEHIND } from "./gate.ts";
 import { allCookies, keptOf, stateOf } from "./signins.ts";
 import { type TabInfo, Tabs } from "./tabs.ts";
@@ -69,6 +70,22 @@ export type BrowserOptions = {
   beforePublish?: (up: { ws: string; cdp: Cdp; keys: Authenticators }) => Promise<void>;
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).
   helper?: HelperApp | null;
+  /// An account's own Chrome (account-browsers.ts) rather than the station's: not the screens' browser, never started
+  /// again when it dies, its sign-in tabs in its default (persistent) context.
+  account?: AccountMode;
+};
+
+/// What makes a browser an account's own (account-browsers.ts).
+export type AccountMode = {
+  /// Before each tab's target id in its screen's id.
+  screenPrefix: string;
+  /// Its tabs among the screens (a pool's sign-in: none).
+  publish: boolean;
+  /// Once it is up, before its first sign-in tab: makes it ready (a sign-in kept before, moved in) and gives the
+  /// passkeys to put in its context.
+  prepare(cdp: Cdp): Promise<Passkey[]>;
+  /// Its passkeys, as they are after one changed.
+  keep(passkeys: Passkey[]): Promise<void>;
 };
 
 export type OpenTabOptions = {
@@ -77,6 +94,11 @@ export type OpenTabOptions = {
   /// Workspace that owns this isolated login tab (null = home workspace, the default when `stateFile` is set).
   workspace?: string | null;
   pool?: true;
+  /// The sign-in this tab is of (its run): a tab of an earlier one is never taken for it (logins/pages.ts).
+  generation?: string;
+  /// The home of the local account this sign-in is of: its own Chrome, on its own profile (account-browsers.ts); null
+  /// or none: an isolated context of the station's browser, as `stateFile` says.
+  home?: () => string | null;
 };
 
 /// The pages on this machine's loopback: where a sign-in's page comes back to its command.
@@ -92,6 +114,8 @@ type LoginTab = {
   navigated?: string;
   saving: Promise<void>;
   pool?: PoolBrowser;
+  /// In an account's own Chrome (its default context, which is never disposed).
+  persistent?: true;
 };
 
 type Up = {
@@ -144,6 +168,9 @@ async function writeLoginState(resolvePath: () => string | null, content: string
   }
 }
 
+/// An account's own browser ended (its process gone) with its passkeys not kept: its end is refused all the same.
+export class PasskeysNotKept extends Error {}
+
 export class StationBrowser implements ScreenBrowser {
   readonly #o: BrowserOptions;
   readonly #fibers: Fibers;
@@ -173,6 +200,17 @@ export class StationBrowser implements ScreenBrowser {
   #installed: { at: number; is: boolean } | null = null;
   #helper: HelperApp | null;
   readonly #isolatedContexts = new Set<string>();
+  /// An account's own: the tabs there before its first sign-in tab (a new tab page, one restored), never screens; and
+  /// whether one was opened since.
+  readonly #startup = new Set<string>();
+  #claimed = false;
+  /// An account's own: the Chrome it last started or took up (its end confirmed against it by `quit`, again if asked
+  /// again), and the end of one that died by itself, under way.
+  #quitting: Running | null = null;
+  /// An account's own: why its passkeys' last keep failed (null: kept, or none tried).
+  #unkept: string | null = null;
+  #ending: Promise<void> = Promise.resolve();
+  #prepared: Promise<Passkey[]> | null = null;
 
   constructor(o: BrowserOptions) {
     this.#o = o;
@@ -191,7 +229,12 @@ export class StationBrowser implements ScreenBrowser {
       isIsolatedContext: (ctx) => Boolean(ctx && (o.contextOwner?.(ctx) !== undefined || this.#activeLoginContexts?.has(ctx))),
       createTarget: (url, claim, claimed) => this.#createDefaultTarget(url, claim, claimed),
     });
-    o.screens?.setBrowser?.(this);
+    if (o.account === undefined) o.screens?.setBrowser?.(this);
+  }
+
+  /// The screen of tab `targetId`.
+  screenOf(targetId: string): string {
+    return `browser:${this.#o.account?.screenPrefix ?? ""}${targetId}`;
   }
 
   /// Takes up the Chrome an earlier station process left running, if there is one (its tabs become screens again).
@@ -269,7 +312,7 @@ export class StationBrowser implements ScreenBrowser {
     if (targetId === "") throw new Error("Chrome opened no tab.");
     await up.tabs.arrived(targetId);
     this.#o.screens?.changed?.();
-    return `browser:${targetId}`;
+    return this.screenOf(targetId);
   }
 
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).
@@ -306,6 +349,7 @@ export class StationBrowser implements ScreenBrowser {
   /// saved back to that file (and disposed when the tab closes).
   async openTab(url: string, options?: OpenTabOptions): Promise<string> {
     this.used();
+    if (this.#o.account !== undefined) return this.#openAccountTab(url, options ?? {});
     if (!options?.stateFile) {
       const ws = options?.workspace ?? null;
       const { targetId, tabs } = await this.#createDefaultTarget(url, undefined, (id) => {
@@ -369,6 +413,64 @@ export class StationBrowser implements ScreenBrowser {
       up.keys.forget(browserContextId);
       throw e;
     }
+  }
+
+  /// A sign-in tab in an account's own Chrome: in its default context, which keeps what the sites keep (cookies, local
+  /// storage, IndexedDB, the cache) in the account's profile; its passkeys put in from what the account keeps. The tabs
+  /// Chrome opened with are closed once it is there, never among the screens.
+  async #openAccountTab(url: string, options: OpenTabOptions): Promise<string> {
+    const account = this.#o.account!;
+    const up = await this.#ensure();
+    const contexts = await up.cdp.send("Target.getBrowserContexts");
+    const ctx = typeof contexts?.defaultBrowserContextId === "string" ? contexts.defaultBrowserContextId : "";
+    if (ctx === "") throw new Error("Chrome said no default browser context.");
+    this.#prepared ??= account.prepare(up.cdp);
+    let passkeys: Passkey[];
+    try {
+      passkeys = await this.#prepared;
+    } catch (e) {
+      this.#prepared = null;
+      throw e;
+    }
+    if (this.#up !== up) throw new Error("the sign-in browser ended");
+    up.loginContexts.set(ctx, options.workspace ?? null);
+    if (options.pool) up.tabs.isolateContext(ctx);
+    if (passkeys.length > 0) await up.keys.put(ctx, passkeys);
+    this.#claimed = true;
+    let targetId = "";
+    const tab: LoginTab = { ctx, stateFile: options.stateFile ?? (() => null), ending: null, saving: Promise.resolve(), persistent: true };
+    try {
+      if (options.pool) {
+        const connect = () => this.#o.chrome.connect(up.running.ws);
+        const cdp = await connect();
+        tab.pool = new PoolBrowser({
+          cdp, connect, context: ctx, callbackPort: poolCallbackPort(url),
+          noteRequest: (asked) => { tab.asked = asked; },
+          noteNavigation: (url) => { tab.navigated = url; this.#o.screens?.changed?.(); },
+          now: () => this.#fibers.now(), used: () => this.used(),
+          dispose: () => {
+            if (targetId !== "" && tab.ending === null) void this.#trackFlush(this.#endLoginTab(up, targetId, false));
+          },
+        });
+        targetId = await tab.pool.start(url);
+      } else {
+        const created = await up.cdp.send("Target.createTarget", { url, ...BEHIND });
+        targetId = typeof created?.targetId === "string" ? created.targetId : "";
+      }
+      if (targetId === "") throw new Error("Chrome opened no tab.");
+      up.loginTabs.set(targetId, tab);
+      await up.tabs.arrived(targetId);
+      if (tab.pool === undefined) await this.#watchAsked(up, tab, targetId);
+    } catch (e) {
+      if (targetId !== "") up.loginTabs.delete(targetId);
+      tab.pool?.detach();
+      throw e;
+    }
+    for (const id of [...this.#startup]) {
+      this.#startup.delete(id);
+      if (id !== targetId) await up.cdp.send("Target.closeTarget", { targetId: id }).catch(() => {});
+    }
+    return targetId;
   }
 
   poolBrowser(targetId: string): PoolBrowser | null {
@@ -482,6 +584,34 @@ export class StationBrowser implements ScreenBrowser {
     if (this.#lastUse - this.#noted >= NOTE_MS) this.#note();
   }
 
+  /// An account's own: closes it, waits for its process to end and lets go of it for good; refused (the profile still
+  /// held) when its end cannot be confirmed: the process still there, or another holding its profile.
+  async quit(): Promise<void> {
+    const up = this.#up ?? (this.#starting ? await this.#starting.catch(() => null) : null);
+    if (up !== null) await this.#end(up, "its sign-in ended");
+    await this.close();
+    // (one that died by itself: its group's end, under way since, waited for as well)
+    await this.#ending;
+    // (asked again after an end not confirmed, or after it died by itself: the process it ran ended again)
+    const running = this.#quitting;
+    if (running === null) {
+      if (this.#unkept !== null) throw new PasskeysNotKept(`the sign-in's passkeys were not kept: ${this.#unkept}`);
+      return;
+    }
+    // (one of unknown standing is told by no pid: `kill` signals nothing of it (chrome.ts `stillThere`), only its record
+    // is let go of; whether anything holds its profile is what counts)
+    if (up === null) await this.#o.chrome.kill(running).catch(() => {});
+    const pid = running.pid;
+    if (pid !== null && groupAlive(pid)) throw new Error(`the sign-in browser (pid ${pid}) did not end`);
+    const holders = this.#o.chrome.holders === undefined ? undefined : await this.#o.chrome.holders().catch(() => null);
+    if (Array.isArray(holders) && holders.length > 0) throw new Error(`the sign-in browser's profile is still held (pid ${holders.join(", ")})`);
+    // (one whose process is not known, taken up from before: confirmed only where the machine says none holds its
+    // profile; a machine that cannot say confirms nothing)
+    if (pid === null && !(Array.isArray(holders) && holders.length === 0)) throw new Error("the sign-in browser's end could not be confirmed");
+    // (its process gone: its passkeys' last keep told apart, never taken for kept)
+    if (this.#unkept !== null) throw new PasskeysNotKept(`the sign-in's passkeys were not kept: ${this.#unkept}`);
+  }
+
   /// Closes it (its tabs with it); the profile and its logins stay.
   async stop(): Promise<void> {
     const up = this.#up ?? (this.#starting ? await this.#starting.catch(() => null) : null);
@@ -496,7 +626,7 @@ export class StationBrowser implements ScreenBrowser {
     this.#leaving = true;
     this.#idle();
     this.#restart();
-    this.#o.screens?.setBrowser?.(null);
+    if (this.#o.account === undefined) this.#o.screens?.setBrowser?.(null);
     const up = this.#up;
     this.#up = null;
     this.#activeLoginContexts = null;
@@ -544,7 +674,17 @@ export class StationBrowser implements ScreenBrowser {
       await Promise.all([this.#userTabs.ready(), this.#owners.ready(), this.#loaded]);
       // One left running by an earlier station process, else a new one.
       const found = await this.#o.chrome.find().catch(() => null);
-      return this.#take(found ?? (await this.#o.chrome.launch()));
+      let running: Running;
+      try {
+        running = found ?? (await this.#o.chrome.launch());
+      } catch (e) {
+        // (one whose start failed with its process not ended: an account's own ends it again before its home is let go of)
+        if (e instanceof ChromeLeftRunning && this.#o.account !== undefined) this.#quitting = e.running;
+        throw e;
+      }
+      // (an account's own: known from its start, so one whose connection then failed is ended all the same)
+      if (this.#o.account !== undefined) this.#quitting = running;
+      return this.#take(running);
     })();
     this.#starting = starting;
     void starting.then(
@@ -587,6 +727,7 @@ export class StationBrowser implements ScreenBrowser {
       },
       userTabs: this.#userTabs,
       helper: this.#helper,
+      ...(this.#o.account !== undefined ? { screenPrefix: this.#o.account.screenPrefix, publish: (targetId: string) => this.#publishes(targetId) } : {}),
     });
     this.#userTabs.attaching(tabs);
     const unlisten = cdp.on((e) => this.#heardLogin(current, e));
@@ -622,6 +763,16 @@ export class StationBrowser implements ScreenBrowser {
     return up;
   }
 
+  /// An account's own: whether a tab just come is among the screens: none it opened with (told before a sign-in tab
+  /// was asked for), none of a pool's.
+  #publishes(targetId: string): boolean {
+    if (!this.#claimed) {
+      this.#startup.add(targetId);
+      return false;
+    }
+    return this.#o.account?.publish === true && !this.#startup.has(targetId);
+  }
+
   /// Its connection ended: closed on purpose, or the browser is gone (it died, or someone quit it).
   #lost(up: Up) {
     if (this.#up !== up) return;
@@ -637,7 +788,9 @@ export class StationBrowser implements ScreenBrowser {
     log.warn("browser", "Chrome ended by itself", { pid: up.running.pid, inUse });
     // Its group (what it left) ended, and its record taken away, before another is started.
     const killed = this.#o.chrome.kill(up.running).catch(() => {});
-    if (!inUse) return;
+    if (this.#o.account !== undefined) this.#ending = killed;
+    // (an account's own is started again only by its sign-in: account-browsers.ts)
+    if (!inUse || this.#o.account !== undefined) return;
     // In use: started again, at once if it had run a while, else after a pause that grows.
     const ran = this.#fibers.now() - up.since;
     this.#pause = ran >= STEADY_MS ? 0 : Math.min(MAX_PAUSE_MS, Math.max(FIRST_PAUSE_MS, this.#pause * 2));
@@ -730,6 +883,24 @@ export class StationBrowser implements ScreenBrowser {
 
   #saveLoginTab(up: Up, tab: LoginTab): Promise<void> {
     const next = tab.saving.then(async () => {
+      if (tab.persistent) {
+        // (its cookies are its profile's, Chrome's own: only the passkeys, which live in this connection, are kept; the
+        // last try's failure is what its end says: `quit`)
+        // (read strictly: a read that failed, but for a tab gone, is no state to keep, never taken for none)
+        const passkeys = await up.keys.read(tab.ctx, undefined, true).catch(() => null);
+        if (passkeys === null) {
+          this.#unkept = "its passkeys could not be read from the browser";
+          throw new Error(this.#unkept);
+        }
+        try {
+          await this.#o.account?.keep(passkeys);
+          this.#unkept = null;
+        } catch (e) {
+          this.#unkept = (e as Error).message;
+          throw e;
+        }
+        return;
+      }
       const path = tab.stateFile();
       if (path === null) return;
       const got = await up.cdp.send("Storage.getCookies", { browserContextId: tab.ctx }).catch(() => null);
@@ -757,7 +928,8 @@ export class StationBrowser implements ScreenBrowser {
       await this.#saveLoginTab(up, tab);
       if (closeTarget && !tab.pool && up.tabs.has(targetId)) await up.tabs.closeTab(targetId).catch(() => {});
       try {
-        await up.cdp.send("Target.disposeBrowserContext", { browserContextId: tab.ctx }).catch(() => {});
+        // (an account's own default context is never disposed: Chrome refuses it, and its profile is the account's)
+        if (!tab.persistent) await up.cdp.send("Target.disposeBrowserContext", { browserContextId: tab.ctx }).catch(() => {});
       } finally {
         tab.pool?.detach();
         up.loginTabs.delete(targetId);
