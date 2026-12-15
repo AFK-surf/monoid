@@ -275,10 +275,11 @@ fn notice_foldable(s : Option[base_codec::Json]) -> Bool {
 
 /// Message `m` read as the app's list reads it, `raw` its crossing.
 pub fn typed_chat_msg(m : base_codec::Json) -> TypedChatMsg {
-  typed_chat_msg_of(m, from_base(m))
+  let (raw, bytes) = from_base_sized(m)
+  typed_chat_msg_of(m, raw, bytes)
 }
 
-fn typed_chat_msg_of(m : base_codec::Json, raw : BusJson) -> TypedChatMsg {
+fn typed_chat_msg_of(m : base_codec::Json, raw : BusJson, bytes : Int) -> TypedChatMsg {
   let s = Some(m)
   let seq = bnumber(s, "seq")
   let kind = btext(s, "authorKind")
@@ -339,7 +340,7 @@ fn typed_chat_msg_of(m : base_codec::Json, raw : BusJson) -> TypedChatMsg {
     opening_links_maybe: opening_may_link(s, kind),
     opening_login: if btext(card, "type") == "login" && login != "" { Some((btext(card, "station"), login)) } else { None },
     raw,
-    bytes: bus_json_len(raw),
+    bytes,
   }
 }
 
@@ -376,9 +377,116 @@ fn memo_key(m : base_codec::Json) -> String {
   seq + "\u{1}" + btext(s, "outgoing")
 }
 
+/// The most messages a `ChatEmitCache` holds, and the most bytes of their text (`TypedChatMsg.bytes`) together.
+let EMIT_CACHE_MSGS : Int = 128
+
+let EMIT_CACHE_BYTES : Int = 2097152
+
+/// The most fields of a chat's head a `ChatEmitCache` holds.
+let EMIT_CACHE_HEADS : Int = 64
+
+/// What a session's chats were read typed as lately, whichever chat (`typed_chat_from_base`'s `cache`): a message and
+/// a field of a chat's head by the very JSON they were read of (`physical_equal`, as the core's shared values keep what
+/// did not change), so a chat opened again, or gone back to, reads none of what it read before. Bounded: at most
+/// `EMIT_CACHE_MSGS` messages of `EMIT_CACHE_BYTES` together, the first read let go of first, and `EMIT_CACHE_HEADS`
+/// fields, all let go of past it. One session's (an account's) alone: let go of as its account or the bus changes.
+pub struct ChatEmitCache {
+  msgs : Map[String, (base_codec::Json, TypedChatMsg)]
+  mut msg_order : Array[String]
+  mut msg_head : Int
+  mut msg_bytes : Int
+  heads : Map[String, (base_codec::Json, BusJson)]
+}
+
+/// A cache of none read yet.
+pub fn ChatEmitCache::new() -> ChatEmitCache {
+  ChatEmitCache::{ msgs: Map::new(), msg_order: [], msg_head: 0, msg_bytes: 0, heads: Map::new() }
+}
+
+/// What it holds let go of.
+pub fn ChatEmitCache::clear(self : ChatEmitCache) -> Unit {
+  self.msgs.clear()
+  self.msg_order = []
+  self.msg_head = 0
+  self.msg_bytes = 0
+  self.heads.clear()
+}
+
+/// How many messages and head fields it holds, and the bytes of the messages.
+pub fn ChatEmitCache::sizes(self : ChatEmitCache) -> (Int, Int, Int) {
+  (self.msgs.length(), self.heads.length(), self.msg_bytes)
+}
+
+fn ChatEmitCache::msg(self : ChatEmitCache, key : String, m : base_codec::Json) -> Option[TypedChatMsg] {
+  match self.msgs.get(key) {
+    Some((was, made)) if physical_equal(was, m) => Some(made)
+    _ => None
+  }
+}
+
+fn ChatEmitCache::put_msg(self : ChatEmitCache, key : String, m : base_codec::Json, t : TypedChatMsg) -> Unit {
+  // (one larger than the whole budget is never kept)
+  if t.bytes > EMIT_CACHE_BYTES {
+    return
+  }
+  match self.msgs.get(key) {
+    Some((_, was)) => {
+      // (its place in the order kept: let go of as it first came)
+      self.msg_bytes = self.msg_bytes - was.bytes + t.bytes
+      self.msgs.set(key, (m, t))
+    }
+    None => {
+      self.msgs.set(key, (m, t))
+      self.msg_order.push(key)
+      self.msg_bytes = self.msg_bytes + t.bytes
+    }
+  }
+  while (self.msgs.length() > EMIT_CACHE_MSGS || self.msg_bytes > EMIT_CACHE_BYTES) && self.msg_head < self.msg_order.length() {
+    let k = self.msg_order[self.msg_head]
+    self.msg_head = self.msg_head + 1
+    match self.msgs.get(k) {
+      Some((_, was)) => {
+        self.msg_bytes = self.msg_bytes - was.bytes
+        self.msgs.remove(k)
+      }
+      None => ()
+    }
+  }
+  // (the order's taken front moved down once it is the larger part)
+  if self.msg_head >= EMIT_CACHE_MSGS && self.msg_head * 2 >= self.msg_order.length() {
+    let rest : Array[String] = []
+    for i in self.msg_head..<self.msg_order.length() {
+      rest.push(self.msg_order[i])
+    }
+    self.msg_order = rest
+    self.msg_head = 0
+  }
+}
+
+fn ChatEmitCache::head(self : ChatEmitCache, key : String, v : base_codec::Json) -> BusJson {
+  match self.heads.get(key) {
+    Some((was, made)) if physical_equal(was, v) => made
+    _ => {
+      let made = from_base(v)
+      if self.heads.length() >= EMIT_CACHE_HEADS && self.heads.get(key).is_none() {
+        self.heads.clear()
+      }
+      self.heads.set(key, (v, made))
+      made
+    }
+  }
+}
+
+/// The key a message is kept by in a `ChatEmitCache`: its `memo_key` and when it was said, so another chat's of the
+/// same seq seldom takes its place.
+fn emit_key(memo : String, m : base_codec::Json) -> String {
+  memo + "\u{1}" + btext(Some(m), "ts")
+}
+
 /// The `chat` value `j` read typed: each message read again only where it is not the JSON read last for its key
-/// (`chat_memo`, left holding the messages of `j` alone).
-pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo) -> TypedChatView {
+/// (`chat_memo`, left holding the messages of `j` alone), nor the JSON a session's chat read it of lately (`cache`,
+/// with what its head's fields were read as).
+pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo, cache : Option[ChatEmitCache] = None) -> TypedChatView {
   let next : Array[(String, base_codec::Json, TypedChatMsg)] = []
   let prev = chat_memo.order
   let order : Array[(base_codec::Json, TypedChatMsg)] = []
@@ -417,7 +525,21 @@ pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo) -> Typed
                     let key = memo_key(m)
                     let t = match chat_memo.by_key.get(key) {
                       Some((was, made)) if physical_equal(was, m) => made
-                      _ => typed_chat_msg(m)
+                      _ =>
+                      match cache {
+                        Some(c) => {
+                          let ek = emit_key(key, m)
+                          match c.msg(ek, m) {
+                            Some(made) => made
+                            None => {
+                              let made = typed_chat_msg(m)
+                              c.put_msg(ek, m, made)
+                              made
+                            }
+                          }
+                        }
+                        None => typed_chat_msg(m)
+                      }
                     }
                     next.push((key, m, t))
                     t
@@ -431,7 +553,7 @@ pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo) -> Typed
           }
           continue
         }
-        head.push((f.0, from_base(f.1)))
+        head.push((f.0, match cache { Some(c) => c.head(f.0, f.1); None => from_base(f.1) }))
       }
     }
     _ => ()

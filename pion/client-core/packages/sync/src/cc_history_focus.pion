@@ -333,6 +333,9 @@ fn ClientCore::history_idle_slice(self : ClientCore, st : String, link : History
 
 /// Threads batched per cooperative slice during history prepare (`history_entries_batch`).
 let HISTORY_SLICE_THREADS : Int = 64
+/// Threads a turn of `history-tally` reads the spans of (a `history_entries_batch` each): it gives way after every such
+/// batch while any is left, so one turn holds the core's thread a few ms however many threads are behind.
+let HISTORY_TALLY_SLICE_THREADS : Int = 24
 
 /// Both the tally and the history planner need the same entry spans and current thread positions.
 /// Publish new spans only after both reads succeed under the same entry generation.
@@ -478,8 +481,8 @@ fn ClientCore::history_tally_start(self : ClientCore, st : String, link : Histor
   })
 }
 
-/// A short unread page can finish in this turn if the combined IDs fit in two batches.
-/// Otherwise yield between batches, even when most threads are pinned.
+/// One batch of `HISTORY_TALLY_SLICE_THREADS` a turn: yield after it while any thread or unread page is left, even when
+/// most threads are pinned; a tally that fits one batch finishes in this turn.
 fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : HistoryLink, c : HistoryCatching, t : HistoryTally) -> Bool {
   match t.before {
     Some(before) if t.at == 0 => {
@@ -494,7 +497,7 @@ fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : History
   }
   while t.at < t.ids.length() {
     let slice : Array[Int] = []
-    while t.at < t.ids.length() && slice.length() < HISTORY_SLICE_THREADS {
+    while t.at < t.ids.length() && slice.length() < HISTORY_TALLY_SLICE_THREADS {
       slice.push(t.ids[t.at])
       t.at += 1
     }
@@ -502,7 +505,7 @@ fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : History
       self.history_tally_end(st, link, None)
       return false
     }
-    if (t.before.is_some() || t.ids.length() > 2 * HISTORY_SLICE_THREADS) && t.at < t.ids.length() { return true }
+    if t.at < t.ids.length() { return true }
   }
   if t.before.is_some() {
     t.at = 0

@@ -393,6 +393,8 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     core.rows_memo.reset_counters()
     if j_b(args,"start") {
       core.history_stream_resumed(st,restored=true)
+      // (the tally gives way after each batch of threads it reads: its turns run till it is told)
+      let _ = core.rt.run_ready_while(fn() -> Bool { core.history_catching(st) == Some(-1) })
     } else {
       let start = j_i(args,"from")
       core.history_caught_up(st,start,true)
