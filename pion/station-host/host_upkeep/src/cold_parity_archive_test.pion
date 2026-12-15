@@ -4,7 +4,7 @@ import "station_store"
 import "station_sys"
 
 fn cold_test_tmp(tag : String) -> String {
-  let base = "/tmp/sf-cold-parity-" + tag + "-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/sf-cold-parity-" + tag + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir_p " + base)
   real(base).unwrap_or(base)
 }

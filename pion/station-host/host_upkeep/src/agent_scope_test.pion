@@ -2,7 +2,7 @@
 // missing only where its directory is one and it is not in it.
 
 fn as_tmp(tag : String) -> String {
-  let dir = "/tmp/sf-agent-scope-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let dir = station_sys::tmpdir() + "/sf-agent-scope-" + tag + "-" + station_sys::proc_ppid().to_string()
   let _ = station_sys::mkdir_p(dir)
   dir
 }

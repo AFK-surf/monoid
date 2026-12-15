@@ -58,7 +58,7 @@ struct CbFixture {
 /// A conversation of one session and one thread let go to its archive: its first two entries and its turn gone, its
 /// transcript and its file sent gone, the archive's objects in `objects`.
 fn cb_fixture() -> CbFixture {
-  let root = "/tmp/host-upkeep-cloud-" + station_sys::random_hex(8).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/host-upkeep-cloud-" + station_sys::random_hex(8).unwrap_or("x")
   let workspace = root + "/sessions/thread/s1/workspace"
   if !station_sys::mkdir_p(workspace) { panic("workspace") }
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }

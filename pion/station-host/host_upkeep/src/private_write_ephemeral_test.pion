@@ -6,7 +6,7 @@ import "station_ops"
 import "station_sys"
 
 fn pwe_dir(name : String) -> String {
-  let dir = "/tmp/sf-pwe-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sf-pwe-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir " + dir)
   dir
 }

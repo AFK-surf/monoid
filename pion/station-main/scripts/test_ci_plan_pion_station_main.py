@@ -543,6 +543,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_fix["host_engines"])
         self.assertFalse(r_fix["host_portable_arm64"])
 
+    def test_ci_node_tmp_runs_host_unit_tests(self) -> None:
+        # The tmpfs TMPDIR station-host, station-host-sessions and station-host-upkeep run the host's unit tests in.
+        for pr in (False, True):
+            res = planner.plan_paths(["pion/client-core/test/ci-node-tmp.sh"], pr=pr)
+            self.assertTrue(res["host_unit"], pr)
+            self.assertTrue(res["host_upkeep"], pr)
+            for k in ("host_e2e", "host_portable_x64", "host_portable_arm64", "host_token", "host_engines",
+                      "host_rows_parity", "main_unit", "test_harness", "c_shims"):
+                self.assertFalse(res[k], (pr, k))
+
     def test_host_upkeep_tests(self) -> None:
         r_js = planner.plan_paths(["pion/station-host/host_upkeep/tests/integration.mjs"])
         self.assertTrue(r_js["host_upkeep"])

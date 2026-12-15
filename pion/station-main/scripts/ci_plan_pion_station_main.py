@@ -496,6 +496,10 @@ def _is_host_engines_pr_direct(path: str) -> bool:
     return path in HOST_ENGINES_TESTS_EXACT or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
 
 
+# The tmpfs TMPDIR the host's unit tests run in (station-host, station-host-sessions, station-host-upkeep).
+CI_NODE_TMP = "pion/client-core/test/ci-node-tmp.sh"
+
+
 def _is_host_upkeep_pr_direct(path: str) -> bool:
     return (
         path.startswith((
@@ -514,7 +518,7 @@ def _is_host_upkeep_pr_direct(path: str) -> bool:
             "pion/sched/",
             "pion/base/packages/wire/",
         ))
-        or path in ("pion/station-host/pion.toml", "pion/station-host/pion.lock")
+        or path in ("pion/station-host/pion.toml", "pion/station-host/pion.lock", CI_NODE_TMP)
     )
 
 
@@ -620,6 +624,11 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             if not is_test_source(p):
                 out["host_unit"] = True
                 out["host_upkeep"] = True
+            continue
+
+        if p == CI_NODE_TMP:
+            out["host_unit"] = True
+            out["host_upkeep"] = True
             continue
 
         if p == "scripts/acquire-pipeline-natives.sh":
