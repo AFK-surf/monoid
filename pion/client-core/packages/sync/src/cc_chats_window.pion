@@ -244,8 +244,8 @@ fn ClientCore::chats_window_fold(self : ClientCore, topic : protocol::Topic, ws_
 /// Each folder's chats in workspace `ws` in their manual order (`project.reorder`'s, kept in the account's database as
 /// the workspace's `choice:folderOrder`, read of its cache), "" none.
 fn ClientCore::chats_folder_order_of(self : ClientCore, ws : String) -> String {
-  match store::get_workspace_pref(self.db, ws, FOLDER_ORDER_PREF) {
-    sql::SqlResult::Ok(Some(raw)) => raw
+  match store::get_workspace_pref_pair(self.db, ws, FOLDER_ORDER_PREF, "choice:projectsInfo") {
+    sql::SqlResult::Ok((Some(raw), _)) => raw
     _ => ""
   }
 }

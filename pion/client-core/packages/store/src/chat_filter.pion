@@ -309,9 +309,9 @@ pub fn sql_chat_counts_tag_unread(stations : String = "IN (SELECT value FROM jso
 /// (excludes `archived = 1` and `led = 1`, `GROUP BY c.station, c.project` eliminates temp B-tree, wrapped in a
 /// single `json_group_array` row so SQLite host row count stays constant across workspace station scaling).
 pub fn sql_chat_group_summary(unread_only : Bool) -> String {
-  "SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active)) FROM (\n" +
+  "SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active, st_run)) FROM (\n" +
   "      SELECT c.station AS st, c.project AS proj,\n" +
-  "        count(*) AS cn,\n" +
+  "        sum(c.state IS 'run') AS st_run, count(*) AS cn,\n" +
   "        sum(" + chat_runs + ") AS run,\n" +
   "        sum(c.asks = 1) AS ask,\n" +
   // (a folded group's blue mark: unread of a chat the viewer takes part in, none at work, `chatDerive.tone`'s `done`)
@@ -1068,6 +1068,7 @@ fn count_params(q : ChatWindowQuery, f : ChatListFilter, with_project : Bool) ->
 /// One group of `chat_counts` (`CHAT_COUNTS_GROUPS`, `sql_chat_group_summary*`): its station and project (none and
 /// "" two groups), its counts, its latest activity.
 struct ChatBucketGroup {
+  station_running : Int
   station : String
   project : Option[String]
   mut cn : Int
@@ -1089,7 +1090,7 @@ fn unpack_chat_groups_text(text : String) -> Array[ChatBucketGroup] {
           base_codec::Json::Arr(r) => items.push(ChatBucketGroup::{
             station: sql::col_text(r, 0), project: sql::col_opt_text(r, 1), cn: sql::col_int(r, 2), run: sql::col_int(r, 3),
             ask: sql::col_int(r, 4), done: sql::col_int(r, 5), latest: sql::col_int64(r, 6), alert: sql::col_int(r, 7),
-            active: sql::col_int(r, 8),
+            active: sql::col_int(r, 8), station_running: if r.length() > 9 { sql::col_int(r, 9) } else { 0 },
           })
           _ => ()
         }
@@ -1358,6 +1359,7 @@ pub fn read_chat_group_sums_by_station(
   q : ChatWindowQuery,
   f : ChatListFilter,
   into : Map[String, Array[ChatGroupSum]],
+  station_counts~ : Option[Map[String, (Int, Int)]] = None,
 ) -> sql::SqlResult[Unit] {
   if q.stations.length() == 0 {
     return sql::SqlResult::Ok(())
@@ -1380,6 +1382,18 @@ pub fn read_chat_group_sums_by_station(
   match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(items) => {
+      if !counted && f.tag.is_none() && !f.unread && f.project_mode == 0 {
+        match station_counts {
+          Some(counts) => {
+            for st in q.stations { counts.set(st, (0, 0)) }
+            for row in items {
+              let prior = counts.get(row.station).unwrap_or((0, 0))
+              counts.set(row.station, (prior.0 + row.cn, prior.1 + row.station_running))
+            }
+          }
+          None => ()
+        }
+      }
       for st in q.stations {
         into.set(st, [])
       }

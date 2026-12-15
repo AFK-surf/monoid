@@ -1,0 +1,83 @@
+// Folder membership lookups and the bounded candidates for one-step organize.
+
+import "base_codec"
+import "sql"
+
+/// Unclassified chats occupy two distinct ranges of the project index.
+pub fn sql_chat_unsorted(empty~ : Bool = false) -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c INDEXED BY chat_project " +
+  "WHERE c.archived = 0 AND " + (if empty { "c.project = ''" } else { "c.project IS NULL" }) +
+  " AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL " +
+  "AND instr(?1, char(1) || c.station || char(1)) > 0 ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
+}
+
+/// Read each station along the recent index; the caller orders the bounded candidates together.
+pub fn sql_chat_unlocked() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c INDEXED BY chat_recent " +
+  "WHERE c.archived = 0 AND c.station = ?1 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 " +
+  "AND c.thread IS NOT NULL AND (coalesce(c.project, '') = '' OR json_type(c.json, '$.projectLocked') IS NOT 'true') " +
+  "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
+}
+
+/// `FOLDER_LISTED`: whether a listed chat of the stations of `?2` is in folder `?1`.
+pub fn sql_folder_listed() -> String {
+  "SELECT 1 FROM chat AS c INDEXED BY chat_project WHERE c.archived = 0 AND c.project = ?1 AND instr(?2, char(1) " +
+  "|| c.station || char(1)) > 0 LIMIT 1"
+}
+
+/// `FOLDER_ARCHIVED`: whether an archived chat of station `?1` is in folder `?2`.
+pub fn sql_folder_archived() -> String {
+  "SELECT 1 FROM chat AS c INDEXED BY chat_station_archive_project WHERE c.station = ?1 AND c.archived = 1 AND " +
+  "c.archived_mark = 1 AND coalesce(c.project, '') = ?2 LIMIT 1"
+}
+
+/// The chats a one-step tidy asks to sort (`sql_chat_unsorted`, with `include_classified` `sql_chat_unlocked`), each by
+/// its station and id.
+pub fn query_chat_organize(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int) -> sql::SqlResult[Array[(String, String)]] {
+  if stations.length() == 0 || limit <= 0 { return sql::SqlResult::Ok([]) }
+  let rows : Array[ChatWindowRow] = []
+  let place : Map[String, Int] = Map::new()
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    if place.contains(st) { continue }
+    place.set(st, i)
+    if include_classified {
+      match read_window(db, sql_chat_unlocked(), [sql::SqlParam::Text(st), sql::SqlParam::Int(limit)], rows) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+  }
+  if !include_classified {
+    let params = [sql::SqlParam::Text(in_order(stations)), sql::SqlParam::Int(limit)]
+    for stmt in [sql_chat_unsorted(), sql_chat_unsorted(empty=true)] {
+      match read_window(db, stmt, params, rows) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+  }
+  window_heap_sort(place, rows)
+  let out : Array[(String, String)] = []
+  for row in rows {
+    if out.length() == limit { break }
+    out.push((row.station, row.id))
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Whether a chat of these stations, listed or archived, is in folder `project` (db/chats.ts `folderUsed`).
+pub fn folder_used(db : sql::Sql, stations : Array[String], project : String) -> sql::SqlResult[Bool] {
+  if stations.length() == 0 || project == "" { return sql::SqlResult::Ok(false) }
+  match db.all(sql_folder_listed(), params=[base_codec::json_str(project), base_codec::json_str(in_order(stations))]) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  for st in stations {
+    match db.all(sql_folder_archived(), params=[base_codec::json_str(st), base_codec::json_str(project)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(false)
+}

@@ -58,69 +58,6 @@ pub fn sql_chat_window() -> String {
   "ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7"
 }
 
-/// What a one-step tidy asks to sort (client/core-ts db/chats.ts `ORGANIZE_UNSORTED`, the same text): the listed chats
-/// of the stations of `?1` (`in_order`) that are shown, none an agent leads, with a thread, in no folder, in the list's
-/// order, `?2` of them: the two stretches of `chat_project` (no project, project "") sought each and merged, so that a
-/// list all of whose chats are in folders is read nothing of.
-pub fn sql_chat_unsorted() -> String {
-  "SELECT u.station, u.id FROM (SELECT * FROM (SELECT c.station, c.id, c.pinned_at, c.last_active, c.ord FROM " +
-  "chat AS c INDEXED BY chat_project WHERE c.archived = 0 AND c.project IS NULL AND coalesce(c.hidden, 0) = 0 AND " +
-  "coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL AND instr(?1, char(1) || c.station || char(1)) > 0 ORDER BY " +
-  "c.pinned_at DESC, c.last_active DESC LIMIT ?2) UNION ALL SELECT * FROM (SELECT c.station, c.id, c.pinned_at, " +
-  "c.last_active, c.ord FROM chat AS c INDEXED BY chat_project WHERE c.archived = 0 AND c.project = '' AND " +
-  "coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL AND instr(?1, char(1) || " +
-  "c.station || char(1)) > 0 ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2)) AS u ORDER BY u.pinned_at " +
-  "DESC, u.last_active DESC, instr(?1, char(1) || u.station || char(1)), u.ord, u.id LIMIT ?2"
-}
-
-/// `ORGANIZE_UNLOCKED`: as `sql_chat_unsorted`, those in a folder no member put them in too, along `chat_recent`.
-pub fn sql_chat_unlocked() -> String {
-  "SELECT c.station, c.id FROM chat AS c INDEXED BY chat_recent WHERE c.archived = 0 AND coalesce(c.hidden, 0) = " +
-  "0 AND coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL AND instr(?1, char(1) || c.station || char(1)) > 0 AND " +
-  "(coalesce(c.project, '') = '' OR json_type(c.json, '$.projectLocked') IS NOT 'true') ORDER BY c.pinned_at " +
-  "DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?2"
-}
-
-/// `FOLDER_LISTED`: whether a listed chat of the stations of `?2` is in folder `?1`.
-pub fn sql_folder_listed() -> String {
-  "SELECT 1 FROM chat AS c INDEXED BY chat_project WHERE c.archived = 0 AND c.project = ?1 AND instr(?2, char(1) " +
-  "|| c.station || char(1)) > 0 LIMIT 1"
-}
-
-/// `FOLDER_ARCHIVED`: whether an archived chat of station `?1` is in folder `?2`.
-pub fn sql_folder_archived() -> String {
-  "SELECT 1 FROM chat AS c INDEXED BY chat_station_archive_project WHERE c.station = ?1 AND c.archived = 1 AND " +
-  "c.archived_mark = 1 AND coalesce(c.project, '') = ?2 LIMIT 1"
-}
-
-/// The chats a one-step tidy asks to sort (`sql_chat_unsorted`, with `include_classified` `sql_chat_unlocked`), each by
-/// its station and id.
-pub fn query_chat_organize(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int) -> sql::SqlResult[Array[(String, String)]] {
-  if stations.length() == 0 || limit <= 0 { return sql::SqlResult::Ok([]) }
-  let out : Array[(String, String)] = []
-  let params = [sql::SqlParam::Text(in_order(stations)), sql::SqlParam::Int(limit)]
-  match db.query_each(if include_classified { sql_chat_unlocked() } else { sql_chat_unsorted() }, params, fn(r : sql::SqlRow) -> Bool { out.push((r.col_text(0), r.col_text(1))); true }) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
-  }
-}
-
-/// Whether a chat of these stations, listed or archived, is in folder `project` (db/chats.ts `folderUsed`).
-pub fn folder_used(db : sql::Sql, stations : Array[String], project : String) -> sql::SqlResult[Bool] {
-  if stations.length() == 0 || project == "" { return sql::SqlResult::Ok(false) }
-  match db.all(sql_folder_listed(), params=[base_codec::json_str(project), base_codec::json_str(in_order(stations))]) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
-  for st in stations {
-    match db.all(sql_folder_archived(), params=[base_codec::json_str(st), base_codec::json_str(project)]) {
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-  }
-  sql::SqlResult::Ok(false)
-}
-
 pub fn sql_chat_unread_window() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord " +
   "FROM chat AS c INDEXED BY chat_unread " +
@@ -216,10 +153,9 @@ pub fn sql_changing_by_station() -> String {
 }
 
 /// One chat's rows of `changing` (`changing_thread`, schema.pion `sql_ensure_changing_thread`; docs.ts
-/// `changingOfThread`): read by its index, a row that is not JSON never read (`+id`: put in order after, so the index is
-/// what is taken).
+/// `changingOfThread`): read by its index, malformed JSON excluded, ids ordered by the caller.
 pub fn sql_changing_by_thread() -> String {
-  "SELECT station, id, json FROM changing WHERE station = ? AND json_valid(json) AND json_extract(json, '$.thread') = ? ORDER BY +id"
+  "SELECT station, id, json FROM changing WHERE station = ? AND json_valid(json) AND json_extract(json, '$.thread') = ?"
 }
 
 pub fn sql_changing_all() -> String {
@@ -595,7 +531,21 @@ pub fn list_changing_for_station(db : sql::Sql, station : String) -> sql::SqlRes
 }
 
 pub fn list_changing_for_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[ChangingRow]] {
-  rows_typed(db, sql_changing_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], changing_row_of)
+  match rows_typed(db, sql_changing_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], changing_row_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 1..<rows.length() {
+        let row = rows[i]
+        let mut j = i
+        while j > 0 && row.id < rows[j - 1].id {
+          rows[j] = rows[j - 1]
+          j -= 1
+        }
+        rows[j] = row
+      }
+      sql::SqlResult::Ok(rows)
+    }
+  }
 }
 
 pub fn list_changing_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[ChangingRow]] {
