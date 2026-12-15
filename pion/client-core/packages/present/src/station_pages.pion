@@ -190,10 +190,6 @@ pub fn connect_sessions(
   lang : String,
 ) -> Array[(String, base_codec::Json)] {
   let id = cj_string(connect, "id").unwrap_or("")
-  let page = fn(s : base_codec::Json) -> base_codec::Json {
-    let c = shown(s)
-    cj_with(c, "chat", match chat_of(cj_string(c, "key").unwrap_or("")) { Some(t) => base_codec::json_int(t); None => base_codec::Json::Null })
-  }
   let bound_to = fn(s : base_codec::Json) -> Bool { ch_has(ch_strings(cj_arr(s, "boundTo"), empty=true), id) }
   let own_all : Array[base_codec::Json] = []
   let mut running = 0
@@ -206,25 +202,40 @@ pub fn connect_sessions(
       running += 1
     }
   }
-  let own : Array[base_codec::Json] = []
-  for s in cp_latest_first(own_all) {
-    if own.length() < 12 {
-      own.push(page(s))
-    }
-  }
-  let current = cj_string(connect, "session")
-  let mut bound = base_codec::Json::Null
-  match current {
+  let mut bound : Option[base_codec::Json] = None
+  match cj_string(connect, "session") {
     Some(k) => {
       for s in sessions {
         if cj_string(s, "key").unwrap_or("") == k {
-          bound = page(s)
+          bound = Some(s)
           break
         }
       }
     }
     None => ()
   }
+  connect_session_page(connect, cp_latest_first(own_all), bound, running, shown, chat_of, lang)
+}
+
+pub fn connect_session_page(
+  connect : base_codec::Json,
+  latest : Array[base_codec::Json],
+  current : Option[base_codec::Json],
+  running : Int,
+  shown : (base_codec::Json) -> base_codec::Json,
+  chat_of : (String) -> Option[Int],
+  lang : String,
+) -> Array[(String, base_codec::Json)] {
+  let page = fn(s : base_codec::Json) -> base_codec::Json {
+    let c = shown(s)
+    cj_with(c, "chat", match chat_of(cj_string(c, "key").unwrap_or("")) { Some(t) => base_codec::json_int(t); None => base_codec::Json::Null })
+  }
+  let own : Array[base_codec::Json] = []
+  for s in latest {
+    if own.length() == 12 { break }
+    own.push(page(s))
+  }
+  let bound = match current { Some(s) => page(s); None => base_codec::Json::Null }
   [
     ("sessions", base_codec::json_arr(own)),
     ("bound", bound),

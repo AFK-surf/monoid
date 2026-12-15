@@ -9,8 +9,6 @@ export const KNOWN_RUN = {
   "chats grouped | chats | 9a60ec23cfb52af3 | stepsMax": 4027,
   "chats grouped | stations | 9a60ec23cfb52af3 | steps": 10164,
   "chats grouped | stations | 9a60ec23cfb52af3 | stepsMax": 10164,
-  "connect | chats | f8a1423f2dbf18c0 | steps": 1522,
-  "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
   "fleet | chats | 483854e5a678ceb7 | steps": 182,
   "fleet | chats | 483854e5a678ceb7 | stepsMax": 186,
   "fleet | stations | ecdcf16cd4c9ccef | calls": 15,
@@ -33,8 +31,6 @@ export const KNOWN_RUN = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN = {
-  "connect | chats | f8a1423f2dbf18c0 | steps": 5022,
-  "connect | chats | f8a1423f2dbf18c0 | stepsMax": 5022,
   "fleet | chats | 483854e5a678ceb7 | steps": 572,
   "fleet | chats | 483854e5a678ceb7 | stepsMax": 576,
   "fleet | stations | ecdcf16cd4c9ccef | calls": 50,
@@ -106,6 +102,4 @@ export const WHY = {
     "Which of the stations named are kept (station by kind, address IN json_each): a run's steps grow with the workspace's stations (27 → 117 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "c43da52527c35775":
     "Run once a station: the tags' counts of a station (chat_tag_station), read again for each of the workspace's stations, so its runs grow with them. Counted as read: a count or group over every chat of the station, by a covering index, so linear in that station's chats; to become a count kept as rows are written. Ten times (tags, chats): a run's steps (87 → 344) are the count over every chat of the station, under STEP_FREE at three times. Mender: the database performance line.",
-  "f8a1423f2dbf18c0":
-    "Its steps a run grow with the data (session). Mender: the database performance line, ordering it by what core.held shows in use.",
 };
