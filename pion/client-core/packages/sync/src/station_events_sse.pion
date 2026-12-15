@@ -899,9 +899,12 @@ fn StationEvents::write_overview(
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
   overview_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Int] {
-  // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`)
-  let (shortcut, whole_diff) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag) } else { (None, None) }
+  // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
+  // what it says as kept taken as the very values kept, so what is made of them is found where it is)
+  let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag) } else { (None, None, false, value) }
   match shortcut { Some(r) => return r; None => () }
+  // (what it moved of what is kept: its text, its columns, its account fields, its fit and the pages' baselines)
+  let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)
   // (written whole, it says its readings as they are now: none held over it after)
   self.readings_let_go()
   let (before, chats_before) = self.read_part_revisions(b)
@@ -910,7 +913,7 @@ fn StationEvents::write_overview(
   let spp_gen_before = store::station_part_row_gen_sync(b.db, self.station, true)
   let prior = if b.db.verified_tables.contains("profile_row") { self.profile_key_before(b, spp_gen_before) } else { "" }
   // The trigger also protects other writers. Only undo a mark created by this patch.
-  let pc_edit = match edited { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
+  let pc_edit = match moved_edits { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
   let clear_mark = if b.db.verified_tables.contains("pc_dirty") && !pc_edit {
     match b.begin() {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -931,8 +934,6 @@ fn StationEvents::write_overview(
   // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
   let direct = b.db.verified_tables.contains("station_part_made") && value is base_codec::Json::Obj(_)
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
-  // (its text made again only of the fields that moved; the projections' columns written of those alone)
-  let text_edits = match edited { Some(_) => edited; None => whole_diff }
   let (json_text, json_fields, json_index, json_profiles) = match value {
     base_codec::Json::Obj(fs) => serialize_overview_fields(fs, self.overview_json_kept(b.db), text_edits)
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
@@ -981,7 +982,7 @@ fn StationEvents::write_overview(
       let mut fit_changed = false
       if b.db.verified_tables.contains("station_fit") {
         let profiled_unchanged = before.get("profiled").is_some() && before.get("profiled") == after.get("profiled")
-        let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prior_fields, edited)
+        let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prior_fields, moved_edits)
         match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok((readable, fchg)) => {
@@ -1003,11 +1004,11 @@ fn StationEvents::write_overview(
         }
       }
       if b.db.verified_tables.contains("profile_row") { self.profile_key_after(b, prior, direct, spp_gen_before, rewrite) }
-      let check_model = match edited {
+      let check_model = match page_edits {
         Some(ed) => self.last_model_overview.is_none() || edits_touch_any(ed, MODEL_OVERVIEW_FIELDS)
         None => true
       }
-      let check_agent = match edited {
+      let check_agent = match page_edits {
         Some(ed) => self.last_agent_overview.is_none() || edits_touch_any(ed, AGENT_OVERVIEW_FIELDS)
         None => true
       }
@@ -1094,7 +1095,8 @@ fn StationEvents::write_overview(
         self.last_connects_overview = Some(next_connects)
         chg
       }
-      let (updates_changed, settings_page_changed, scheduling_enforced_changed) = self.page_changes(value, edited)
+      let (updates_changed, settings_page_changed, scheduling_enforced_changed) = self.page_changes(value, page_edits)
+      self.rd.baselines_of = baselines_after(b.db, self.station, page_edits.is_none() || baselines_held)
       let delta = OverviewDelta::{
         pc_changed: !clear_mark,
         updates_changed,
@@ -1215,6 +1217,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.last_settings_overview = Some(project_settings_overview(prev_obj))
     self.last_row_overview = Some(project_row_overview(prev_obj))
     self.last_connects_overview = Some(project_connects_overview(prev_obj))
+    self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
   }
   self.woke.overview_dirty_gen += 1
   // (written whole with the readings it says now: none held over it after)
