@@ -156,7 +156,7 @@ test "cold chat open stores a late summary and members at the newer confirmed re
     sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.read == Some(8) && row.unread == Some(0), "the cold summary uses the higher stored read")
     _ => panic("a late summary still creates the missing thread")
   }
-  match db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[
+  match db.all(store::THREAD_MEMBERS, params=[
     base_codec::json_str(st), base_codec::json_int(7),
   ]) {
     sql::SqlResult::Ok(rows) => b6c2a_cor_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "s-fresh", "a late summary retains its members")

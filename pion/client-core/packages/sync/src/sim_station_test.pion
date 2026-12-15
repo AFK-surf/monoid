@@ -3519,7 +3519,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == FILE_KEPT_OLDEST || stmt == FILE_KEPT_DROP {
     // (none let go of in these tests: never past FILES_KEPT)
     ()
-  } else if stmt == "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session" {
+  } else if stmt == store::THREAD_MEMBERS {
     match self.thread_members.get(p_str(p, 0) + " " + p_int64(p, 1).to_string()) {
       Some(ss) => {
         for x in ss {

@@ -180,6 +180,17 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if !names.contains("chat_recent") {
     db.indexes_later.set("chat_recent", true)
   }
+  // (a thread's members are read by `thread_member_thread` (`THREAD_MEMBERS`), which every schema made with its table: where a
+  // database lacks it, made now of an empty table, else those reads go without it, as they did before they named it)
+  if !names.contains("thread_member_thread") {
+    let made = table_is_empty(db, "SELECT 1 FROM thread_member WHERE station >= '' LIMIT 1") && match db.exec("CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread)") {
+      sql::SqlResult::Ok(_) => true
+      sql::SqlResult::Err(_) => false
+    }
+    if !made {
+      db.indexes_later.set("thread_member_thread", true)
+    }
+  }
   match ensure_chat_tag(db, later=true, chat_made_meta=station_triggers.get(CHAT_MADE_KEY)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
