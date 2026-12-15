@@ -4,6 +4,7 @@ import "i18n"
 import "present"
 import "sql"
 import "store"
+import "views"
 
 fn parse_lineage_json(text : String) -> base_codec::Json {
   match base_codec::json_parse(text) {
@@ -76,8 +77,7 @@ fn shown_opener(
   found : Option[store::ChatNamed],
   lang : String,
 ) -> base_codec::Json {
-  let from_row = match found { Some(rec) => rec.title.unwrap_or(""); None => "" }
-  let title = if from_row != "" { from_row } else { present::cj_text(source, "title").unwrap_or(i18n::tr(lang, "core-views.new_chat")) }
+  let title = views::chat_title_first([match found { Some(rec) => rec.title; None => None }, present::cj_text(source, "title")], lang)
   let fields : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(station)),
     ("session", base_codec::json_str(session)),

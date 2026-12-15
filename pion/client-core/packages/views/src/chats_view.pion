@@ -316,7 +316,7 @@ fn marks_fingerprint(
 /// Project one raw chat record JSON + overlays + viewer marks into a conformed `ListedChat`.
 /// Strips detail-only fields (such as `watch`, `swipeAsk`, `decision`, `slackUrl`, etc.).
 fn listed_chat_title(raw : base_codec::Json, lang : String) -> String {
-  j_opt_str(raw, "title").unwrap_or(i18n::tr(lang, "core-views.new_chat"))
+  chat_row_title(raw, lang)
 }
 
 fn listed_chat_preview(last_obj : base_codec::Json, lang : String) -> String {
@@ -367,10 +367,7 @@ fn build_listed_chat(
   }
   let thread = j_opt_int(raw, "thread")
   let client_key = j_opt_str(raw, "clientKey")
-  let title = match overlay.rename_title {
-    Some(t) => t
-    None => listed_chat_title(raw, lang)
-  }
+  let title = chat_row_title(raw, lang, rename=overlay.rename_title)
 
   // Pinned state: strictly aligned with `views.ts` (`typeof raw.pinned === "number"`).
   // If `raw` explicitly has `"pinned"`, obey it; only fall back to `db_pinned_at` (> 0) when `raw.pinned` is absent.

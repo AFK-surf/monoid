@@ -576,15 +576,9 @@ pub fn session_shown(raw : base_codec::Json, connect : Option[String], env : Cha
     None => "claude"
   }
   let m = ca_str(raw, "model")
-  let title = match ca_str(raw, "title") {
-    Some(t) if t.length() > 0 => t
-    _ => {
-      let first = match ca_str(raw, "firstText") {
-        Some(f) => clean_text(f)
-        None => ""
-      }
-      if first.length() > 0 { first } else { i18n::tr(lang, "core-views.new_chat") }
-    }
+  let title = match title_text(raw, "title") {
+    Some(t) => t
+    None => chat_title_or_new(match ca_str(raw, "firstText") { Some(f) => Some(clean_text(f)); None => None }, lang)
   }
   let mark = badge_of_status(shown_status(raw))
   let effort = ca_str(raw, "effort")
