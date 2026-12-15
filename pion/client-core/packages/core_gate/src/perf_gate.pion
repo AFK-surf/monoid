@@ -518,6 +518,7 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   // (`entry_span_fill`: only while `entry.span` fills an older database, `entry_span.pion`)
   gs.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
   gs.exec(store::TAG_FILL_TABLE)?
+  gs.exec(store::RUN_FILL_TABLE)?
   let asked : Array[StoreStatement] = []
   for s in whole {
     asked.push(s)

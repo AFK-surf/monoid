@@ -418,7 +418,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     let b = briefs[i]
     let st = b.address
     let st_ok = allowed.contains(st)
-    let running_ids = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { Map::new() }
+    let running = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { 0 }
     let mut had_today = false
     let archived_days : Array[(Int64, Int)] = []
     if st_ok {
@@ -458,7 +458,8 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       station: st,
       online: b.online,
       today: had_today,
-      running: running_ids,
+      running_count: running,
+      is_running: fn(cid : String) -> Bool { running > 0 && self.rows_memo.fleet_member(self.db, st, cid) },
       chat_of: fn(sess : String) -> Option[String] {
         match job_chats.of(st, sess) {
           Some((cid, _, _, _, _)) => Some(cid)

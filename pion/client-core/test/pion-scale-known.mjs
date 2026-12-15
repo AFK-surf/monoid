@@ -9,10 +9,8 @@ export const KNOWN_RUN = {
   "chats grouped | chats | 9a60ec23cfb52af3 | stepsMax": 4027,
   "chats grouped | stations | 9a60ec23cfb52af3 | steps": 10164,
   "chats grouped | stations | 9a60ec23cfb52af3 | stepsMax": 10164,
-  "fleet | chats | 483854e5a678ceb7 | steps": 182,
-  "fleet | chats | 483854e5a678ceb7 | stepsMax": 186,
   "fleet | stations | ecdcf16cd4c9ccef | calls": 15,
-  "fleet | stations | 483854e5a678ceb7 | calls": 12,
+  "fleet | stations | 9b5c994343b63ef7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
   "fleet | stations | 6249c7111fcf4c8b | steps": 603,
   "fleet | stations | 6249c7111fcf4c8b | stepsMax": 603,
@@ -22,10 +20,8 @@ export const KNOWN_RUN = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN = {
-  "fleet | chats | 483854e5a678ceb7 | steps": 572,
-  "fleet | chats | 483854e5a678ceb7 | stepsMax": 576,
   "fleet | stations | ecdcf16cd4c9ccef | calls": 50,
-  "fleet | stations | 483854e5a678ceb7 | calls": 40,
+  "fleet | stations | 9b5c994343b63ef7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
   "fleet | stations | 6249c7111fcf4c8b | steps": 1898,
   "fleet | stations | 6249c7111fcf4c8b | stepsMax": 1898,
@@ -70,8 +66,8 @@ export const WHY = {
     "One chat_row in the 3× grouped window cannot supply the payload. Fetching that chat by key costs 32 steps. Only the 26 visible rows can need a fallback. Mender: the Pion core line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
-  "483854e5a678ceb7":
-    "The chats of a station in a state (chat_listed, `state IS ?`), read again for each station: its range grows with the station's chats and its runs with the stations. Measured since the gate writes the chat list's rows before each way is first asked (as a restart whose events rewrite them does), which the fleet's kept states hid before. Mender: the database performance line.",
+  "9b5c994343b63ef7":
+    "Fleet reads one running count per online station by primary key. Mender: the database performance line.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9a60ec23cfb52af3":
