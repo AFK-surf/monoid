@@ -1076,6 +1076,8 @@ fn move_clamp01(x : Double) -> Double {
 #derive(Eq)
 pub struct ChatView {
   pub title : String
+  /// The thread belongs to a different station from the one the page opened on.
+  pub thread_moved : Bool
   pub thread : Option[Double]
   pub unread : Double
   pub people : Array[Person]
@@ -1236,6 +1238,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
   ChatView::{
     title: settings::text(s, "title"),
     thread: opt_number(thread, "id"),
+    thread_moved: settings::flag(s, "threadMoved"),
     unread: settings::number(thread, "unread"),
     people: chat_part(v, was, "people", fn(w) { w.people }, fn() { collections::arr_map(settings::items(s, "people"), person_of) }),
     agents: chat_part(v, was, "agents", fn(w) { w.agents }, fn() { collections::arr_map(settings::items(s, "agents"), agent_of) }),

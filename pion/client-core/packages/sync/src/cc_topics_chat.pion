@@ -608,6 +608,8 @@ fn ClientCore::answer_chat_view(
         ChatOlder::Failed(why) => j_set_field(j_set_field(final_view, "older", base_codec::json_str("failed")), "olderFailed", base_codec::json_str(why))
         ChatOlder::Ready(_) => final_view
       }
+      // The page still names the original station. Its thread is local to the destination.
+      let shown = if final_st != st { j_set_field(shown, "threadMoved", base_codec::json_bool(true)) } else { shown }
       if projection.for_sub && eff_th is Some(th) { projection.page = Some((page, final_st, th)) }
       return Some(protocol::CoreEvent::Value(id, shown, None))
     }

@@ -419,6 +419,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
     ["projects", opt("bool"), { doc: "True when this chat's host station advertises the `projects` feature." }],
     ["projectsWritable", opt("bool"), { doc: "True when this chat's host station is online, advertises `projects`, and the viewer is not a read-only member." }],
+    ["threadMoved", opt("bool"), { doc: "The chat has moved from the requested station. Use its session for message writes because the thread belongs to the destination." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),
   ThreadShown: struct([
     ["id", "i64", { client: "I54" }],
