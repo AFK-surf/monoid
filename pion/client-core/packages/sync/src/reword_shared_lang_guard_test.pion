@@ -94,7 +94,12 @@ test "reword shared language: a core made again in the language its rows are in 
   for i in 0..<5 { rsl_put(core, "c" + i.to_string(), 10 + i) }
   rsl_must(rsl_title(core.db, "c0") == rsl_named_title("en"), "worded in English as written")
   rsl_must(rsl_mark(core.db) == Some("en"), "rows written in the marked language keep the mark")
+  let warm = rsl_core(rt, core.db)
+  let _ = rsl_statements(s)
+  warm.set_row_language("en")
+  rsl_must(rsl_statements(s).length() == 0, "a fresh core on the warm handle reads both marks from cache")
   // (a run after: the core begins in Chinese and is told the person's English)
+  core.db.invalidate_caches()
   let again = rsl_core(rt, core.db)
   let _ = rsl_statements(s)
   again.set_row_language("en")

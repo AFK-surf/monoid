@@ -73,8 +73,23 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   // (the stations' one mesh on the relays and entries `/v1/me` names now, fewer or others too: `cloud.ts` `onRelays`)
   retune_station_mesh(sess)
   let wanted : Map[String, Bool] = Map::new()
-  for i in 0..<targets.length() {
-    wanted.set(targets[i].address, true)
+  let by_workspace : Map[String, Array[String]] = Map::new()
+  for t in targets {
+    wanted.set(t.address, true)
+    let keys = match by_workspace.get(t.workspace) {
+      Some(held) => held
+      None => {
+        let fresh = sync::workspace_start_keys()
+        by_workspace.set(t.workspace, fresh)
+        fresh
+      }
+    }
+    keys.push(store::heard_pref_key(t.address))
+    keys.push("memberships:" + t.address)
+  }
+  // Targets already carry canonical addresses. A failed batch leaves each read on its normal path.
+  for ws in by_workspace.keys() {
+    let _ = store::preload_workspace_prefs(sess.db, ws, by_workspace.get(ws).unwrap_or([]))
   }
   let mine = sess.autodialed.keys()
   for i in 0..<mine.length() {

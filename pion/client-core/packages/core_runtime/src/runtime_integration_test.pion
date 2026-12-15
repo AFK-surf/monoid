@@ -409,6 +409,18 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
+  } else if stmt == store::sql_pref_many() {
+    let prefix = param_text(p, 1) + "\u{1}"
+    match base_codec::json_parse(param_text(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+        for cell in keys {
+          if cell is base_codec::Json::Str(k) && self.prefs.get(prefix + k) is Some(j) {
+            rows.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(j)]))
+          }
+        }
+      }
+      _ => ()
+    }
   } else if stmt == store::sql_pref_prefix() {
     let ws_prefix = param_text(p, 0) + "\u{1}"
     let lo = param_text(p, 1)

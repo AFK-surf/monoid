@@ -395,54 +395,57 @@ pub fn project_chat_by_params(
   held_thread : Option[store::ThreadRead] = None,
   out_thread : Option[Array[store::ThreadRead]] = None,
   out_thread_chat : Option[Array[ThreadChatRead]] = None,
+  moved_resolved : Bool = false,
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
   let mut eff_thread = thread
   let mut here_thread : Option[Int] = None
   let mut resolved_session = session
 
-  match thread {
-    Some(th) => {
-      match store::resolve_chat_now_by_thread(db, station, th) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(loc)) => {
-          eff_station = loc.station
-          resolved_session = Some(loc.session)
-          match loc.thread {
-            Some(there_th) => {
-              here_thread = Some(th)
-              eff_thread = Some(there_th)
-            }
-            None => ()
-          }
-        }
-        sql::SqlResult::Ok(None) => ()
-      }
-    }
-    None => {
-      match session {
-        Some(sess) => {
-          if sess.length() > 0 && !sess.starts_with("new:") {
-            match store::resolve_chat_now(db, station, sess) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(Some(loc)) => {
-                match store::get_moved(db, station, sess) {
-                  sql::SqlResult::Ok(Some(orig_m)) => {
-                    here_thread = orig_m.thread
-                  }
-                  _ => ()
-                }
-                eff_station = loc.station
-                eff_thread = loc.thread
-                if loc.session.length() > 0 {
-                  resolved_session = Some(loc.session)
-                }
+  if !moved_resolved {
+    match thread {
+      Some(th) => {
+        match store::resolve_chat_now_by_thread(db, station, th) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(loc)) => {
+            eff_station = loc.station
+            resolved_session = Some(loc.session)
+            match loc.thread {
+              Some(there_th) => {
+                here_thread = Some(th)
+                eff_thread = Some(there_th)
               }
-              sql::SqlResult::Ok(None) => ()
+              None => ()
             }
           }
+          sql::SqlResult::Ok(None) => ()
         }
-        None => ()
+      }
+      None => {
+        match session {
+          Some(sess) => {
+            if sess.length() > 0 && !sess.starts_with("new:") {
+              match store::resolve_chat_now(db, station, sess) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(Some(loc)) => {
+                  match store::get_moved(db, station, sess) {
+                    sql::SqlResult::Ok(Some(orig_m)) => {
+                      here_thread = orig_m.thread
+                    }
+                    _ => ()
+                  }
+                  eff_station = loc.station
+                  eff_thread = loc.thread
+                  if loc.session.length() > 0 {
+                    resolved_session = Some(loc.session)
+                  }
+                }
+                sql::SqlResult::Ok(None) => ()
+              }
+            }
+          }
+          None => ()
+        }
       }
     }
   }

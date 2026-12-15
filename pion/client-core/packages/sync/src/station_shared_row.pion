@@ -973,7 +973,7 @@ fn StationEvents::unmark_shared_rows_lang_in_burst(self : StationEvents, b : sql
     sql::SqlResult::Ok(value) => value
   }
   if kept == "" || kept == self.shared_lang { return sql::SqlResult::Ok(()) }
-  match b.run_typed("DELETE FROM meta WHERE key = ?", params=[sql::SqlParam::Text(SHARED_ROWS_LANG_META_KEY)]) {
+  match store::delete_meta_in_burst(b, SHARED_ROWS_LANG_META_KEY) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       // (held at the generation the delete moved to: a rollback moves it again, so it is read again then)
@@ -1050,18 +1050,15 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String, marked_only 
 /// In the transaction of the rows it words: every shared row is in words of `lang`, those kept before a chat no one named
 /// was kept titled `""` worded again, and no `shared.reword` under way.
 fn shared_rows_worded_in_burst(b : sql::Burst, lang : String) -> sql::SqlResult[Unit] {
-  match b.run_typed(store::sql_meta_put(), params=[sql::SqlParam::Text(SHARED_ROWS_LANG_META_KEY), sql::SqlParam::Text(lang)]) {
+  match store::put_meta_in_burst(b, SHARED_ROWS_LANG_META_KEY, lang) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run_typed(store::sql_meta_put(), params=[sql::SqlParam::Text(store::SHARED_REWORD_V_KEY), sql::SqlParam::Text("1")]) {
+  match store::put_meta_in_burst(b, store::SHARED_REWORD_V_KEY, "1") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run_typed("DELETE FROM meta WHERE key = ?", params=[sql::SqlParam::Text(store::SHARED_REWORD_KEY)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-  }
+  store::delete_meta_in_burst(b, store::SHARED_REWORD_KEY)
 }
 
 /// One step of `shared.reword` (`maintenance.json`): the next `n` rows of `shared_sidecar` past its `meta` cursor, those
@@ -1155,12 +1152,12 @@ fn shared_reword_page(d : sql::Sql, n : Int, lang : String, updated : Map[String
   if rows.length() < n {
     // (the last page: every shared row in words of `lang`, those kept before worded again, the cursor let go of)
     for put in [(SHARED_ROWS_LANG_META_KEY, lang), (store::SHARED_REWORD_V_KEY, "1")] {
-      match d.run_typed(store::sql_meta_put(), params=[sql::SqlParam::Text(put.0), sql::SqlParam::Text(put.1)]) {
+      match store::put_meta(d, put.0, put.1) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
     }
-    return match d.run_typed("DELETE FROM meta WHERE key = ?", params=[sql::SqlParam::Text(store::SHARED_REWORD_KEY)]) {
+    return match store::delete_meta(d, store::SHARED_REWORD_KEY) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false)
     }
@@ -1168,12 +1165,12 @@ fn shared_reword_page(d : sql::Sql, n : Int, lang : String, updated : Map[String
   let (st, id, _, _, _, _) = rows[rows.length() - 1]
   // (rows before the cursor are in `lang` now, so no language is said of them all till the last page: one said before
   // would let a switch back to it skip the rows this page worded)
-  match d.run_typed("DELETE FROM meta WHERE key = ?", params=[sql::SqlParam::Text(SHARED_ROWS_LANG_META_KEY)]) {
+  match store::delete_meta(d, SHARED_ROWS_LANG_META_KEY) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
   let at = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(lang), base_codec::json_str(st), base_codec::json_str(id)]))
-  match d.run_typed(store::sql_meta_put(), params=[sql::SqlParam::Text(store::SHARED_REWORD_KEY), sql::SqlParam::Text(at)]) {
+  match store::put_meta(d, store::SHARED_REWORD_KEY, at) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
   }
