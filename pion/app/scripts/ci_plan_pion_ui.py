@@ -30,7 +30,7 @@ runs the full diff plan.
 
 On a push to main, first check recent completed same-repo `merge_group` runs (attempt 1) whose
 commit `tree.sha` matches `HEAD^{tree}`: groups proven passing on that exact tree are skipped.
-For any remaining groups, fall back to the main push baseline and up to 5 consecutive clean
+For any remaining groups, fall back to the main push baseline and up to 16 consecutive clean
 planned skips (checking each segment diff separately, fail-open on any failure or unmapped input).
 
 On `schedule` (`--schedule`), perform a per-group 5-day cache freshness check for cache-writing
@@ -224,7 +224,7 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
 
 
 def _is_fullstack_pr_direct(p: str) -> bool:
-    return p.startswith(FULLSTACK_PREFIXES)
+    return p.startswith("pion/fullstack/")
 
 
 _HOST_PR_DIRECT_EXACT = frozenset({
@@ -802,7 +802,7 @@ def _git(*args: str) -> bytes:
     return subprocess.run(["git", *args], check=True, capture_output=True, timeout=30).stdout
 
 
-MAX_SKIP_REUSE_DEPTH = 5
+MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
@@ -980,7 +980,16 @@ def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of,
         start, end = str(prev.get("head_sha") or ""), str(cur.get("head_sha") or "")
         if prev["id"] == cur["id"] or not re.fullmatch(r"[0-9a-f]{40}", start) or start in (end, head):
             break
-        _git("merge-base", "--is-ancestor", start, end)
+        try:
+            _git("merge-base", "--is-ancestor", start, end)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1:
+                raise
+            # GitHub Actions can assign a lower run_number to a newer main commit (end < start < head).
+            # Skip such an out-of-order entry on linear main history while keeping fail-open for forks.
+            _git("merge-base", "--is-ancestor", end, start)
+            _git("merge-base", "--is-ancestor", start, head)
+            continue
         # Replay each segment diff separately. HEAD may have restored an input to its original value.
         seg_changed = _input_changes(_changes(start, end), sparse)
         pending -= set(seg_changed)
@@ -1154,7 +1163,7 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     # commits back that is, never by a fixed window of commits)
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event=push"
-                  f"&exclude_pull_requests=true&per_page=20", token, deadline)
+                  f"&exclude_pull_requests=true&per_page=25", token, deadline)
     raw_runs = listing.get("workflow_runs") or []
     base, api_jobs, passed, _prior = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
     for x in passed:

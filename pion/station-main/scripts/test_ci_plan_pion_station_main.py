@@ -97,6 +97,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "cloud/pnpm-lock.yaml",
         ):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
+        # shared/shapes/ maps precisely to the 6 host jobs that import it (avoiding 16-job fail-open).
+        self.assertEqual(
+            set(planner._input_changes(["shared/shapes/connect.ts"])),
+            {"host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity"},
+        )
 
         # Unmapped non-doc paths (incl. unmapped cloud/ and station/test/ helpers) fail open to ALL_WORK_KEYS on push: main.
         for p in (
@@ -156,6 +161,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "scripts/release.sh",
                 "scripts/ci-time.ts",
                 "scripts/agents-paths.ts",
+                "pion/station/scripts/ci_plan_pion_station.py",
+                "pion/station/scripts/test_ci_plan_pion_station.py",
                 "test/native-missing-plan.test.ts",
                 "station/test/places-level-chunk-batch.test.ts",
                 "station/test/other-node-only.test.mjs",
@@ -1573,6 +1580,65 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertFalse(res["c_shims"], logs)
         self.assertFalse(res["host_rows_parity"], logs)
         self.assertTrue(any("refreshing main CAS cache groups only" in line for line in logs), logs)
+
+    def test_reuse_skips_tolerates_out_of_order_run_numbers_and_rejects_forks(self) -> None:
+        # Linear history: older -> base -> out_of_order_newer -> HEAD.
+        # GitHub Actions assigned a higher run_number (#51) to base than to newer commit (#50).
+        older = self.commit("docs/older.md")
+        base_sha = self.commit("docs/base.md")
+        newer_sha = self.commit("docs/newer.md")
+        head_sha = self.commit("docs/head.md")
+
+        r_older = self.base(older, id=47, run_number=47)
+        r_newer_ooo = self.base(newer_sha, id=50, run_number=50)
+        r_base = self.base(base_sha, id=51, run_number=51)
+
+        skipped_all = _station_api_jobs(*planner.ALL_BOOL_KEYS)
+        jobs = {
+            47: _station_api_jobs(),
+            50: skipped_all,
+            51: skipped_all,
+        }
+        got, logs = self.run_main(
+            [r_base, r_newer_ooo, r_older],
+            jobs=jobs,
+            sha=head_sha,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertTrue(any("passed in run 47, skipped as planned in run 51" in line for line in logs), logs)
+
+        # True fork (side commit branched off older) must still fail open rather than skip.
+        self.git("checkout", "-q", "--detach", older)
+        side_sha = self.commit("docs/side.md")
+        self.git("checkout", "-q", head_sha)
+        r_side = self.base(side_sha, id=50, run_number=50)
+        got_side, logs_side = self.run_main(
+            [r_base, r_side, r_older],
+            jobs=jobs,
+            sha=head_sha,
+        )
+        self.assertEqual(got_side, set(planner.ALL_BOOL_KEYS), logs_side)
+
+    def test_main_can_reuse_a_pass_across_up_to_sixteen_planned_skips(self) -> None:
+        self.assertEqual(planner.MAX_SKIP_REUSE_DEPTH, 16)
+        first_sha = self.commit("docs/pass-root.md")
+        r_pass = self.base(first_sha, id=10, run_number=10)
+        skipped_c_shims = _station_api_jobs("c_shims")
+        chain_runs = [r_pass]
+        chain_jobs = {10: _station_api_jobs()}
+
+        for step_idx in range(1, 18):
+            rid = 10 + step_idx
+            sha = self.commit(f"docs/skip-{step_idx}.md")
+            r = self.base(sha, id=rid, run_number=rid)
+            chain_runs.insert(0, r)
+            chain_jobs[rid] = skipped_c_shims
+            head_sha = self.commit(f"docs/head-{step_idx}.md")
+            got, logs = self.run_main(chain_runs, jobs=chain_jobs, sha=head_sha)
+            if step_idx <= 16:
+                self.assertEqual(got, set(), (step_idx, logs))
+            else:
+                self.assertEqual(got, {"c_shims"}, (step_idx, logs))
 
 
 if __name__ == "__main__":

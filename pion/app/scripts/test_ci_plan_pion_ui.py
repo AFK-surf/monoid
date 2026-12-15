@@ -489,14 +489,19 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertTrue(r["ui_suites"], msg=p)
             self.assertFalse(r["host_win"], msg=p)
 
-        # Direct fullstack inputs run fullstack on pull_request too.
+        # Direct pion/fullstack/ edits run fullstack on pull_request too; station packages defer to merge_group.
+        r_fs_pr = plan_paths(["pion/fullstack/packages/sffullstack/src/main.pion"], event="pull_request")
+        self.assertTrue(r_fs_pr["fullstack"])
+        r_fs_mg = plan_paths(["pion/fullstack/packages/sffullstack/src/main.pion"], event="merge_group")
+        self.assertTrue(r_fs_mg["fullstack"])
         for p in (
-            "pion/fullstack/packages/sffullstack/src/main.pion",
             "pion/station/packages/readops_views/src/entries.pion",
             "pion/station-main/packages/station_store/src/store.pion",
         ):
-            r = plan_paths([p], event="pull_request")
-            self.assertTrue(r["fullstack"], msg=p)
+            r_pr = plan_paths([p], event="pull_request")
+            self.assertFalse(r_pr["fullstack"], msg=f"station PR should defer fullstack: {p}")
+            r_mg = plan_paths([p], event="merge_group")
+            self.assertTrue(r_mg["fullstack"], msg=f"merge_group must run fullstack: {p}")
 
         # Cross-platform window* / win_text_polish* paths must never trigger host_win on pull_request,
         # while still triggering host_win on merge_group.
@@ -1480,7 +1485,7 @@ class MainPushTest(unittest.TestCase):
         self.commit("docs/c")
         return a, b
 
-    def test_main_can_reuse_a_pass_across_up_to_five_planned_skips(self) -> None:
+    def test_main_can_reuse_a_pass_across_up_to_sixteen_planned_skips(self) -> None:
         a, b = self.pair("pion/client-core/packages/sync/src/a.pion")
         self.commit("pion/station/packages/sessions_actors/src/actor.pion")
         skipped = _history_jobs("ui_suites")
@@ -1493,21 +1498,21 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(self.gets, ["listing", 50, 40])
         for group in ("ui_suites",):
             self.assertIn(f"{group}: skip (passed in run 40, skipped as planned in run 50", "\n".join(logs))
-        # Up to 5 consecutive clean planned skips still reuse run 40's pass; a 6th skip stops at depth 5 and runs.
+        # Up to 16 consecutive clean planned skips still reuse run 40's pass; a 17th skip stops at depth 16 and runs.
         chain_runs = [b, a]
         chain_jobs = dict(jobs)
-        for step_idx in range(1, 6):
+        for step_idx in range(1, 17):
             rid = 50 + step_idx
             r = self.base(self.git("rev-parse", "HEAD"), id=rid, run_number=rid)
             chain_runs.insert(0, r)
             chain_jobs[rid] = skipped
             self.commit(f"docs/d{step_idx}")
             got, logs = self.run_main(chain_runs, chain_jobs)
-            if step_idx <= 4:
-                # Total skipped runs in front of run 40: 1 (run 50) + step_idx <= 5 -> reused!
+            if step_idx <= 15:
+                # Total skipped runs in front of run 40: 1 (run 50) + step_idx <= 16 -> reused!
                 self.assertEqual(got, set(), (step_idx, logs))
             else:
-                # 6 skipped runs in front of run 40 -> exceeds 5-hop limit, must run ui_suites.
+                # 17 skipped runs in front of run 40 -> exceeds 16-hop limit, must run ui_suites.
                 self.assertEqual(got, {"ui_suites"}, (step_idx, logs))
 
     def test_main_reuses_merge_group_tree_evidence(self) -> None:
@@ -2109,6 +2114,36 @@ class MainPushTest(unittest.TestCase):
         with patch("ci_plan_pion_ui.MAIN_DEADLINE_S", 0):
             got, logs = self.run_main([b, a], jobs)
         self.assertEqual(got, {"host"}, logs)
+        self.assertEqual(self.gets, ["listing", 50])
+
+    def test_reuse_skips_tolerates_out_of_order_run_numbers_and_rejects_forks(self) -> None:
+        # Linear history: older -> base -> out_of_order_newer -> HEAD.
+        older = self.commit("docs/older.md")
+        base_sha = self.commit("docs/base.md")
+        newer_sha = self.commit("docs/newer.md")
+        head_sha = self.commit("docs/head.md")
+
+        r_older = self.base(older, id=40, run_number=40)
+        r_newer_ooo = self.base(newer_sha, id=49, run_number=49)
+        r_base = self.base(base_sha, id=50, run_number=50)
+
+        jobs = {
+            40: _history_jobs(),
+            49: _history_jobs("host"),
+            50: _history_jobs("host"),
+        }
+        got, logs = self.run_main([r_base, r_newer_ooo, r_older], jobs, sha=head_sha)
+        self.assertEqual(got, set(), logs)
+        self.assertEqual(self.gets, ["listing", 50, 40])
+        self.assertIn("host: skip (passed in run 40, skipped as planned in run 50", "\n".join(logs))
+
+        # True fork (side commit branched off older) must still fail open.
+        self.git("checkout", "-q", "--detach", older)
+        side_sha = self.commit("docs/side-ooo.md")
+        self.git("checkout", "-q", head_sha)
+        r_side = self.base(side_sha, id=49, run_number=49)
+        got_side, logs_side = self.run_main([r_base, r_side, r_older], jobs, sha=head_sha)
+        self.assertEqual(got_side, {"host"}, logs_side)
         self.assertEqual(self.gets, ["listing", 50])
 
     def test_missing_or_mixed_matrix_evidence_is_local_to_the_group(self) -> None:
