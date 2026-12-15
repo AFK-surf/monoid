@@ -25,10 +25,26 @@ struct Rig {
   asked : Array[String]
 }
 
+extern "C" fn rig_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn rig_strlen(text : Ptr) -> Int64 = "strlen"
+extern "C" fn rig_getpid() -> Int = "getpid"
+
+fn rig_tmpdir() -> String {
+  let p = rig_getenv(str_data_ptr("TMPDIR\u{0}"))
+  if ptr_is_null(p) { return "/tmp" }
+  let n = rig_strlen(p).to_int()
+  if n == 0 { return "/tmp" }
+  let mut dir = bytes_from_ptr(p, n).to_string()
+  while dir.ends_with("/") {
+    dir = dir.slice(0, dir.length() - 1)
+  }
+  dir
+}
+
 fn rig(under : String = "") -> Rig {
   install()
   let asked : Array[String] = []
-  let dir = "/tmp/sql-native-test-" + clock_monotonic_us().to_string() + under
+  let dir = rig_tmpdir() + "/sql-native-test-" + rig_getpid().to_string() + "-" + clock_monotonic_us().to_string() + under
   let sh = shell::Shell::with_hooks(
     effect::Runtime::new(),
     0L,

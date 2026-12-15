@@ -2438,8 +2438,8 @@ class MainPushTest(unittest.TestCase):
         now_epoch = 1800000000.0  # 2027-01-15T08:00:00Z
         ts_5m_ago = "2027-01-15T07:55:00Z"
         ts_10m_ago = "2027-01-15T07:50:00Z"
-        ts_20m_ago = "2027-01-15T07:40:00Z"
-        ts_stale = "2027-01-15T06:50:00Z"  # 70m ago (> 3600s)
+        ts_1799s_ago = "2027-01-15T07:30:01Z"
+        ts_stale = "2027-01-15T07:30:00Z"  # Exactly 1800s ago
 
         # (a) Hard invalidation (TOOLCHAIN / pion.lock) triggers immediate refresh even if main warmed 5m ago.
         for n, hard_path in enumerate(("pion/app/TOOLCHAIN", "pion/client-core/pion.lock", "pion/station/pion.lock")):
@@ -2477,7 +2477,7 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(got, set(), logs)
         self.assertIn("soft main cache drift after 'pion/client-core/packages/sync/src/foo.pion' throttled", "\n".join(logs))
 
-        # (b2) Soft drift where baseline was a planned skip 5m ago, but prior main run 20m ago actually warmed it: throttled.
+        # (b2) Soft drift where baseline was a planned skip 5m ago, but prior main run 1799s ago actually warmed it: throttled.
         prior_sha = base_sha
         skip_base_sha = self.git("rev-parse", "HEAD")
         self.commit("pion/client-core/packages/sync/src/bar.pion")
@@ -2487,7 +2487,7 @@ class MainPushTest(unittest.TestCase):
         got, logs = self.run_main(
             [
                 self.base(skip_base_sha, id=82, run_number=82, updated_at=ts_5m_ago),
-                self.base(prior_sha, id=81, run_number=81, updated_at=ts_20m_ago),
+                self.base(prior_sha, id=81, run_number=81, updated_at=ts_1799s_ago),
             ],
             jobs={82: _history_jobs("client_core_test"), 81: _history_jobs(), 121: _history_jobs()},
             mg_runs=[mg2],
@@ -2497,7 +2497,7 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(got, set(), logs)
         self.assertIn("warmed in main run 81", "\n".join(logs))
 
-        # (c) Soft drift fail-open: stale (> 3600s), only planned skips within 3600s, or missing timestamp all refresh.
+        # (c) Soft drift fail-open: stale (>= 1800s), only recent planned skips, or missing timestamp all refresh.
         for label, runs_list, jobs_map in (
             ("stale", [self.base(skip_base_sha, id=83, run_number=83, updated_at=ts_stale)], {83: _history_jobs(), 121: _history_jobs()}),
             (
