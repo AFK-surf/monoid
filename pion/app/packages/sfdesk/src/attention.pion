@@ -408,7 +408,7 @@ fn attention_key(i : codec::Json) -> String {
 
 ///|
 /// Whether a row of 待处理 is a chat read and kept in it (the core's `read`: `inbox.keep`, the inbox on), listed until
-/// taken out (移出收件箱, 清除已读) and counted nowhere: no number, colour or dot of the bell's, no 下一条 of a window's.
+/// taken out (移出收件箱, 清除已读) and counted nowhere: no number, colour or dot of the bell's, no 下一条 of a window's or stop in phone review.
 fn attention_read_kept(i : codec::Json) -> Bool {
   settings::flag(Some(i), "read")
 }
@@ -695,7 +695,7 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     sfbase::show_chosen()
   }
   // (on a phone, the workspace's others gone through after it, from where it is in them: sfbase's review.pion)
-  if ws == w.id && stops.length() > 1 {
+  if ws == w.id && stops.length() > 1 && !attention_read_kept(i) {
     // (the row pressed's own stop: its chat, and the card it waits at where it is one, two cards of a chat two stops)
     let seq = match settings::field(v, "seq") {
       Some(codec::Json::Number(n, _)) if settings::text(v, "kind") == "wait" => Some(n)
@@ -723,6 +723,8 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
         }
       }
     })
+  } else {
+    sfbase::review_reset()
   }
   signals::end_batch()
 }
@@ -742,12 +744,12 @@ fn attention_chat(i : codec::Json) -> sfbase::ChatRef {
 
 ///|
 /// The chats of workspace `ws`'s 待处理 as it lists them now (`items`), each at what waits in it (a card's post), to be
-/// gone through one after another on a phone (sfbase's review.pion).
+/// gone through one after another on a phone. Kept read rows stay in the inbox but take no review position.
 fn attention_stops(items : Array[codec::Json]) -> Array[sfbase::ReviewStop] {
   let out : Array[sfbase::ReviewStop] = []
   for i in items {
     let v = Some(i)
-    if settings::text(v, "station") == "" {
+    if settings::text(v, "station") == "" || attention_read_kept(i) {
       continue
     }
     let seq = match settings::field(v, "seq") {

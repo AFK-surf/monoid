@@ -477,3 +477,60 @@ test "attention_return: hover reads in place and retracts the check under a stat
     inbox_no_faults(t)
   }
 }
+
+/// A phone inbox with three kept chats before A and another between A and B.
+fn linear_review_phone(two : Bool) -> ui::Tester {
+  new_run()
+  let base = fixture_app("triage-linear")
+  let items : Array[codec::Json] = []
+  let s = fn(x : String) { codec::Json::String(x) }
+  let n = fn(x : Int) { codec::Json::Number(x.to_double(), None) }
+  let rows = ["已读一", "已读二", "已读三", "未读甲", "已读四", "未读乙", "已读五"]
+  for k, title in rows {
+    if !two && k >= 5 { break }
+    let session = if k == 3 { "s-c10" } else if k == 5 { "s-c4" } else { "kept-" + k.to_string() }
+    let fields = [
+      ("kind", s("done")), ("workspace", s("ws1")), ("station", s("ws1/st1")), ("stationName", s("Willow")),
+      ("session", s(session)), ("thread", n(30 + k)), ("seq", n(50 + k)), ("at", n(100 - k)),
+      ("title", s(title)), ("what", s(title + "的消息")),
+    ]
+    if k != 3 && k != 5 { fields.push(("read", codec::Json::True)) }
+    items.push(codec::Json::Object(collections::ordered_map_from_array(fields)))
+  }
+  let mark = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("unread", n(if two { 2 } else { 1 }))]))
+  let spaces = codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))
+  let marks = codec::Json::Object(collections::ordered_map_from_array([("workspaces", spaces)]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaceMarks" { return sfbase::Topic::{ value: Some(marks), error: None, version: 1 } }
+    (base.topic_read)(name, params)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "attention_review_phone: skip kept rows before and between the two unread chats" {
+  let t = linear_review_phone(true)
+  t.tap_text("未读甲的消息")
+  t.run_for(ui::move_most_ms)
+  if sfbase::review_shown_at() != Some((1, 2)) || t.find("1 / 2") is None { panic("A must be first of two") }
+  t.tap_text("下一条")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(r) && r.session == "s-c4" else { panic("expected B") }
+  if sfbase::review_shown_at() != Some((2, 2)) || t.find("2 / 2") is None { panic("B must be last") }
+  t.tap_text("完成")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("attention") || sfbase::review_shown_at() is Some(_) { panic("expected the inbox") }
+  t.tap_text("已读二的消息")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(c) && c.session == "kept-1" else { panic("expected the kept chat") }
+  if sfbase::review_shown_at() is Some(_) || sfbase::review_stay() is Some(_) { panic("a kept chat restarted review") }
+}
+
+test "attention_review_phone: the only unread chat opens without review" {
+  let t = linear_review_phone(false)
+  t.tap_text("未读甲的消息")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(r) && r.session == "s-c10" else { panic("expected A") }
+  if sfbase::review_shown_at() is Some(_) || sfbase::review_stay() is Some(_) { panic("review for one unread chat") }
+}
