@@ -1046,7 +1046,7 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
   }
   if topic.name == "pick" { self.pick_session_shown(st, topic) }
   if topic.name == "session" || topic.name == "history" || topic.name == "agentCard" {
-    if store::session_detail(self.db, st, key).is_none() {
+    if !store::session_detail_exists(self.db, st, key) {
       self.session_detail_read(st, key)
     }
   }
@@ -1059,11 +1059,11 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
     }
     if eff_sess.length() > 0 && !eff_sess.starts_with("new:") && !has_thread {
       if views::bound_thread_for_session(self.db, st, eff_sess).is_none() {
-        if store::session_detail(self.db, st, eff_sess).is_none() {
+        if !store::session_detail_exists(self.db, st, eff_sess) {
           self.session_detail_read(st, eff_sess)
         }
         let anchor = views::conversation_of_session(self.db, st, eff_sess)
-        if anchor != eff_sess && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() {
+        if anchor != eff_sess && store::session_summary(self.db, st, anchor).is_none() && !store::session_detail_exists(self.db, st, anchor) {
           self.session_detail_read(st, anchor)
         }
       }
@@ -1146,7 +1146,7 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
     }
     // (a detail or a list whose first read may have failed while it was away)
     if t.name == "pick" { self.pick_session_shown(st, t) }
-    if (t.name == "session" || t.name == "history" || t.name == "agentCard") && store::session_detail(self.db, st, key).is_none() {
+    if (t.name == "session" || t.name == "history" || t.name == "agentCard") && !store::session_detail_exists(self.db, st, key) {
       self.session_detail_read(st, key)
     }
     if (t.name == "sessions" || t.name == "agentCard" || t.name == "connect" || t.name == "connectCandidates") && !listed && self.transcripts.sessions_listed.get(st) != Some(true) {

@@ -254,10 +254,7 @@ fn ClientCore::notice_conversation_of(self : ClientCore, st : String, session : 
   let src = match store::session_summary(self.db, st, session) {
     Some(s) => s
     None =>
-    match store::session_detail(self.db, st, session) {
-      Some(d) => base_codec::json_get(d, "session").unwrap_or(base_codec::json_null())
-      None => base_codec::json_null()
-    }
+    store::session_detail_session(self.db, st, session).unwrap_or(base_codec::json_null())
   }
   match base_codec::json_get(src, "conv") {
     Some(base_codec::Json::Str(c)) => if c.length() > 0 { c } else { session }
