@@ -127,6 +127,8 @@ extern int64_t pion_sf_android_tell(
     int64_t b_len,
     int64_t n,
     int64_t m);
+/* (its last start's Pion panic, the native crash's detail for Cloud Trace: `host_detail`) */
+extern char *pion_sf_android_detail(const void *what, int64_t what_len);
 #endif
 
 #if defined(__APPLE__)
@@ -460,6 +462,7 @@ void pion_stillfail_host_attach(void) {
     stillfail_host_station_win_init();
 #elif defined(__ANDROID__)
     pion_stillfail_set_tell_fn(pion_sf_android_tell);
+    pion_stillfail_set_detail_fn(pion_sf_android_detail);
 #endif
 
 #if defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)

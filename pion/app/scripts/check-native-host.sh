@@ -166,7 +166,7 @@ case "$PLATFORM" in
       Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone Java_dev_mbui_CoreHost_running \
       Java_dev_mbui_AdbCore_send stillfail_host_android_core_start stillfail_host_android_core_stop \
       pion_stillfail_host_attach stillfail_host_android_init stillfail_host_android_data_dir \
-      pion_sf_android_tell pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
+      pion_sf_android_tell pion_sf_android_detail pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
       mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
       mb_post mb_host_run mb_host_web_auth mb_host_web_auth_take_pending mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       bsh_start bsh_random

@@ -123,7 +123,8 @@ final class Crashes {
                     f.delete();
                     continue;
                 }
-                // Older releases kept timestamped crash records.
+                // Older releases kept timestamped crash records. (`pion-panic.txt` is a Pion panic's words, which the
+                // native side keeps, counts and reads as its detail: stillfail_reports_android.c.)
                 if (!n.endsWith(".json")) continue;
                 try {
                     long at = Long.parseLong(n.substring(0, n.length() - 5));
