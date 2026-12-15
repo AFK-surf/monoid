@@ -511,6 +511,7 @@ test "transcript: a chat reading what its agent said in Slack brings a page as a
   let _ = rt.run_ready()
   // (a chat shown whose agent was in Slack: an agent at work for weeks, 277,000 items in its transcript)
   core.chat_reads_now(tr_st() + "\u{1}42\u{1}", [(tr_st(), "k1")])
+  rt.advance(0)
   let _ = rt.run_ready()
   tr_must(station.count(TR_LATEST) == 1, "its latest page asked: " + tr_asked(station))
   station.answer(TR_LATEST, 200, tr_page(276800, 200, 277000))
@@ -556,6 +557,7 @@ test "transcript: a chat reading what its agent said in Slack, opened again afte
   }
   core.transcript_put_db(tr_st(), "k1", old, None)
   core.chat_reads_now(tr_st() + "\u{1}42\u{1}", [(tr_st(), "k1")])
+  rt.advance(0)
   let _ = rt.run_ready()
   // what is held answered, the station saying how far it goes now
   // (what is held unbroken: the page before it, as the chat is first shown; its answer says how far it goes now)
@@ -599,6 +601,7 @@ test "transcript: a chat reading what its agent said in Slack reads a hole in it
   core.transcript_put_db(tr_st(), "k1", [item(276900)], None)
   core.transcript_raise(tr_st(), "k1", 276999)
   core.chat_reads_now(tr_st() + "\u{1}42\u{1}", [(tr_st(), "k1")])
+  rt.advance(0)
   let _ = rt.run_ready()
   let after = "/sessions/k1/timeline?after=276900&before=1000000000000000&limit=200&brief=1"
   tr_must(station.count(after) == 1, "what came after what is held in its latest page asked: " + tr_asked(station))

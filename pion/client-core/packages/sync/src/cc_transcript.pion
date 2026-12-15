@@ -430,7 +430,11 @@ pub fn ClientCore::transcript_next_step(self : ClientCore, st : String, key : St
   if !self.transcript_watched(st, key) {
     return TranscriptNextStep::Done(None)
   }
-  let (window, head) = match self.transcript_latest_window(st, key) {
+  self.transcript_step_from(st, key, self.transcript_latest_window(st, key))
+}
+
+fn ClientCore::transcript_step_from(self : ClientCore, st : String, key : String, latest : Option[(Array[Int], Int)]) -> TranscriptNextStep {
+  let (window, head) = match latest {
     Some(w) => w
     None => return TranscriptNextStep::Done(Some(TRead::Latest))
   }
@@ -569,11 +573,14 @@ pub fn transcript_last(answer : base_codec::Json) -> Option[Int] {
 /// raised as far as it says, what is known of it said (`#channelAnswered`). For someone who waits on it (`read`,
 /// `filter`: `history.older`, `history.detail`): only what was asked put, nothing said of the channel, and a read a
 /// rewrite overtook asked again (none while nothing shows it). `k` takes how many items came, or why it was not read.
-fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, read : TRead, filter : Bool, k : (Result[Int, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, read : TRead, filter : Bool, k : (Result[Int, protocol::CoreError]) -> Unit, known_nothing : Option[Bool] = None) -> Unit {
   let tkey = tk(st, key)
   let revision = match self.transcripts.skipped.get(tkey) { Some(n) => n; None => 0 }
   let fence = self.tr_fence(st)
-  let nothing = store::transcript_ends(self.db, st, key).is_none()
+  let nothing = match known_nothing {
+    Some(empty) => empty
+    None => store::transcript_ends(self.db, st, key).is_none()
+  }
   let sent = self.station_get_k(st, transcript_path(key, read), "transcript", fn(got : StationGot) -> Unit {
     if !self.tr_stands(st, fence) {
       k(Err(terr("auth_stale", "")))
@@ -658,9 +665,14 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     self.transcripts.again.set(tkey, was || whole)
     return
   }
+  if !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+    self.transcripts.probing.remove(tkey)
+    return
+  }
+  let latest = self.transcript_latest_window(st, key)
   self.transcripts.read_seq += 1L
   let token = self.transcripts.read_seq
-  let read = match self.transcript_next_step(st, key) {
+  let read = match self.transcript_step_from(st, key, latest) {
     TranscriptNextStep::Done(Some(r)) => r
     TranscriptNextStep::Error => { self.transcripts.probing.remove(tkey); return }
     TranscriptNextStep::Done(None) => { self.transcripts.probing.remove(tkey); return }
@@ -685,9 +697,6 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     }
   }
   self.transcripts.probing.remove(tkey)
-  if !self.station_read_open(st) || self.station_transport_of(st).is_none() {
-    return
-  }
   self.transcripts.running.set(tkey, token)
   // (`#page`: the read brought some where what is held grew, told by the puts it made, never counted again)
   let before = self.transcript_grown(st, key)
@@ -724,7 +733,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
         }
       }
     }
-  })
+  }, known_nothing=Some(latest.is_none()))
 }
 
 /// `channels.ts` `goesTo`: something else says a transcript goes at least to `n` (its session's summary): read where

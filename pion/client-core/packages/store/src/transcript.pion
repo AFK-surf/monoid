@@ -522,9 +522,44 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
     order.push(key)
     true
   })
-  if order.length() == 0 {
+  let key_ids : Array[(String, Array[Int])] = []
+  for key in order {
+    match made.get(key) {
+      Some((_, named)) => key_ids.push((key, named))
+      None => ()
+    }
+  }
+  let threads = detail_threads_batch(db, st, key_ids)
+  for key in order {
+    let (fields, _) = match made.get(key) { Some(m) => m; None => continue }
+    fields.push(("threads", base_codec::json_arr(threads.get(key).unwrap_or([]))))
+    out.set(key, base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// Only the threads of the details requested, in the same order and with the same marks as a full detail.
+pub fn session_detail_threads_many(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])]) -> Map[String, Array[base_codec::Json]] {
+  let out : Map[String, Array[base_codec::Json]] = Map::new()
+  if key_ids.length() == 0 { return out }
+  if !has_session_detail(db) {
+    for pair in key_ids {
+      match session_detail(db, st, pair.0) {
+        Some(detail) => match base_codec::json_get(detail, "threads") {
+          Some(base_codec::Json::Arr(xs)) => out.set(pair.0, xs)
+          _ => ()
+        }
+        None => ()
+      }
+    }
     return out
   }
+  detail_threads_batch(db, st, key_ids)
+}
+
+fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Array[Int])]) -> Map[String, Array[base_codec::Json]] {
+  let out : Map[String, Array[base_codec::Json]] = Map::new()
+  if key_ids.length() == 0 { return out }
   // (each session's threads, those it is a member of and those its detail named, each once)
   let threads_of : Map[String, Map[Int, Bool]] = Map::new()
   let all : Map[Int, Bool] = Map::new()
@@ -544,7 +579,7 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
     }
   }
   let made_keys : Array[base_codec::Json] = []
-  for key in order { made_keys.push(base_codec::json_str(key)) }
+  for pair in key_ids { made_keys.push(base_codec::json_str(pair.0)) }
   let _ = db.query_each(
     "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
     [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
@@ -553,11 +588,8 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
       true
     },
   )
-  for key in order {
-    match made.get(key) {
-      Some((_, named)) => { for t in named { take(key, t) } }
-      None => ()
-    }
+  for pair in key_ids {
+    for t in pair.1 { take(pair.0, t) }
   }
   // (the threads in the station's order, as `session_detail_threads` reads them: an order of them all, so each
   // session's are in it as its own read would put them; put in place here as they come, few as one page's agents
@@ -591,17 +623,15 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
       },
     )
   }
-  for key in order {
-    let (fields, _) = match made.get(key) { Some(m) => m; None => continue }
+  for pair in key_ids {
+    let key = pair.0
     let mine = threads_of.get(key)
     let list : Array[base_codec::Json] = []
     match mine {
       Some(m) => { for t in threads { if m.contains(t.0) { list.push(t.1) } } }
       None => ()
     }
-    let whole = fields.copy()
-    whole.push(("threads", base_codec::json_arr(list)))
-    out.set(key, base_codec::json_obj(whole))
+    out.set(key, list)
   }
   out
 }
