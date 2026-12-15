@@ -78,9 +78,9 @@ test "plugin_embed: station resolution matches exact <ws>/<stationId> only and r
   }
 }
 
-test "plugin_embed: plugin_find_service_job requires exact station, open=true, port>0, and running/exited status" {
+test "plugin_embed: plugin_find_service_job requires exact station, open=true, port>0, and running/exited state" {
   let jobs = pe_json(
-    "{\"groups\":[{\"jobs\":[{\"id\":\"j-stopped\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":true,\"status\":\"stopped\"},{\"id\":\"j-closed\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":false,\"status\":\"running\"},{\"id\":\"j-wrong-st\",\"station\":\"ws2/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":true,\"status\":\"running\"},{\"id\":\"j-live\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"status\":\"running\"},{\"id\":\"j-restarting\",\"station\":\"ws1/winbox\",\"name\":\"restart-svc\",\"port\":8081,\"open\":true,\"status\":\"exited\"}]}]}",
+    "{\"groups\":[{\"jobs\":[{\"id\":\"j-stopped\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":true,\"state\":\"stopped\"},{\"id\":\"j-closed\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":false,\"state\":\"running\"},{\"id\":\"j-wrong-st\",\"station\":\"ws2/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":true,\"state\":\"running\"},{\"id\":\"j-live\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"state\":\"running\"},{\"id\":\"j-restarting\",\"station\":\"ws1/winbox\",\"name\":\"restart-svc\",\"port\":8081,\"open\":true,\"state\":\"exited\"}]}]}",
   )
   match plugin_find_service_job(Some(jobs), "ws1/winbox", "daily") {
     Some(j) => pe_ck(settings::text(Some(j), "id") == "j-live", "picks running open job")
@@ -185,7 +185,7 @@ test "plugin_embed: service embed cleans up ServicePage on unmount and jid chang
   sf::set_words(sfbase::fill)
   let base = sffixture::fixture("chat-viz")
   let jobs_sig = signals::signal(
-    pe_json("{\"groups\":[{\"jobs\":[{\"id\":\"j-1\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"status\":\"running\"}]}]}"),
+    pe_json("{\"groups\":[{\"jobs\":[{\"id\":\"j-1\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"state\":\"running\"}]}]}"),
   )
   let st_val = sfbase::Topic::{ value: Some(pe_json(pe_stations_fixture)), error: Option::None, version: 1 }
   let src = sfbase::Source::{
@@ -214,7 +214,7 @@ test "plugin_embed: service embed cleans up ServicePage on unmount and jid chang
 
   // Restart under new job id j-2 cleans up j-1 and creates j-2
   jobs_sig.set(
-    pe_json("{\"groups\":[{\"jobs\":[{\"id\":\"j-2\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"status\":\"running\"}]}]}"),
+    pe_json("{\"groups\":[{\"jobs\":[{\"id\":\"j-2\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"state\":\"running\"}]}]}"),
   )
   t.frame()
   let k2 = sfbase::service_key("ws1/winbox", "j-2")
