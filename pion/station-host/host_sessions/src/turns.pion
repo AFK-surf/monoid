@@ -36,6 +36,9 @@ struct Running {
   // Bitmask of outstanding runner receipts for a direct station reminder (`active_progress_live`,
   // `poll_mid_turn_waits`, `handle_compacted`) pushed onto `input`: 0 = none, 1 = written, 2 = read, 3 = both.
   mut direct_ack : Int
+  // A compaction, not a turn: no `turns` row is kept for it, as the Node station keeps none (`begin_compacting_k`);
+  // `turn` is its id in memory alone, what its runner's `Ended` and a stop name it by.
+  compact : Bool
 }
 
 fn Running::direct_in_flight(self : Running) -> Bool {
@@ -520,7 +523,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   prior.push(profile_id)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
-  let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0}
+  let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
@@ -653,7 +656,6 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
 
 fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, auto~ : Bool = false) -> Result[Unit,CompactRefusal] {
   let (row, cmft_prep) = compact_chat_preflight(db, owner, key)?
-  let target = base_codec::json_str(key)
   let rsid = text_column(row,"runtime_session_id")
   if rsid == "" { return Err(Empty(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[]))) }
   let rt = text_column(row,"runtime")
@@ -662,11 +664,11 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // (its place not held, it is not kept: refused below as a login not at hand)
   if local_claude_reading(w,owner,text_column(row,"profile"),rt) && park_for_login(owner,text_column(row,"profile"),key,"",ParkedCompact(key,auto)) { return Ok(()) }
   if owner.borrow.waits(w,owner,text_column(row,"profile"),rt,text_column(row,"ws")) { return Err(Other("the account's login is being lent by its station; compact again in a moment")) }
+  // (no turn kept for it, as the Node station keeps none, `begin_compacting_k`: its id is its run's in memory alone, the
+  // session marked running by `start_runner` as it starts and idle again by `finish_compaction` as it ends)
   let id = new_id(w)
-  let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
-  match e.start_turn_for(owner.wall_ms(w),id,target,"compact",by) { Ok(_) => (); Err(err) => return Err(Other(err)) }
   match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true,cmft_prepared=cmft_prep) {
-    Err(err) => { match finish(w,e,db,key,id,Some(err),data=owner.data,opener=owner.opener,owner=Some(owner)) { Ok(_) => (); Err(f) => return Err(Other(f)) }; Err(Other(err)) }
+    Err(err) => { match finish_compaction(Some(w),e,db,key,Some(err),owner.wall_ms(w),owner=Some(owner),data=owner.data) { Ok(_) => (); Err(f) => return Err(Other(f)) }; Err(Other(err)) }
     Ok(_) => Ok(())
   }
 }
@@ -864,6 +866,23 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
     if bind_retry {
       let _ = t.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)])?
     }
+    wrote.push((tid, n))
+    Ok(())
+  })?
+  match (owner, wrote.length() > 0) {
+    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at)
+    _ => ()
+  }
+  Ok(())
+}
+
+// The station's words in the thread of `key` people spoke in last (`session_notice_thread`; actor.ts `postNotice`'s
+// `latestThread`), for what no turn says: a compaction's end.
+fn session_notice_at(db : sql_db::Db, key : String, text : String, at : Int64, notice : station_store::EntryNotice, owner~ : Option[TurnOwner] = None, w_opt~ : Option[World] = None, data~ : String = "") -> Result[Unit,sql_db::SqlError] {
+  let wrote : Array[(Int64, Int64)] = []
+  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let tid = match session_notice_thread(t,key)? { Some(id) => id; None => return Ok(()) }
+    let (n, _) = station_says_in_tx(t,key,tid,text,at,notice=Some(notice))?
     wrote.push((tid, n))
     Ok(())
   })?

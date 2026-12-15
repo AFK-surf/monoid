@@ -256,6 +256,7 @@ fn cas_turn(owner : TurnOwner, key : String, profile : String) -> Unit {
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: profile, prompt: "", steerable: false, input: match input { Ok(m) => m; Err(e) => panic(e) },
     unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 0L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 }
 

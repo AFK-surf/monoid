@@ -51,7 +51,8 @@ fn name_untitled_held(w : World, owner : TurnOwner, key : String, ws : String) -
   owner.rooms.held(key) || host_runtime::cancelled(owner.stop) || !session_member(w, owner.data, optional(ws))
 }
 
-// After turn `turn` of session `key` ended completed (no error, not a compaction, not stopped): its chat named, when it
+// After turn `turn` of session `key` ended completed (no error, not stopped; a compaction keeps no turn, and one a host
+// from before kept as a `compact` turn asks none): its chat named, when it
 // has no name, by a `title` turn, once a chat. True if the turn starts or waits for its account.
 fn name_untitled_after(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, thread_id : Int64, trigger_ts : String) -> Bool {
   // (nor while an afresh is owed: never asked in the old context, `ensure_pending_afresh`)

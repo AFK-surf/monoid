@@ -433,6 +433,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
     _ => return
   }
   if is_rate_limit_refill(row) {
+    // (a compaction kept as a turn by a host from before, taken up as handed over: never waits for a refill)
     if text_column(row, "kind") == "compact" { return }
     let eff_now = if now_wall_ms > 0L { now_wall_ms } else { match w_opt { Some(w) => owner.wall_ms(w); None => 0L } }
     if eff_now <= 0L { return }

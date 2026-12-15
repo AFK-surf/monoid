@@ -570,9 +570,12 @@ describe("warm runners handover", { concurrency: 2 }, () => {
         const compactId = seed(compact, "claude", "claude-opus-5-5", coldAt, 500_000);
         const compacted = await s.ask("POST", `/sessions/${encodeURIComponent(compact.key)}/compact`);
         assert.equal(compacted.status, 200, compacted.text);
+        // (a compaction keeps no turn, as the Node station keeps none: it is done once its chat is told and the session is idle)
+        const turnsBefore = db.prepare("SELECT id, outcome FROM turns WHERE session_key=? ORDER BY started_at, rowid").all(compact.key);
         await until("the compaction finished on the existing conversation", () => db.prepare(
-          "SELECT 1 FROM turns WHERE session_key=? AND kind='compact' AND outcome='completed' AND ended_at IS NOT NULL",
-        ).get(compact.key), s.tail);
+          "SELECT 1 FROM entries e JOIN sessions s ON s.key=? WHERE e.thread=? AND json_extract(e.notice,'$.key')='station.notice.compacted' AND s.running=0",
+        ).get(compact.key, compact.thread), s.tail);
+        assert.deepEqual(db.prepare("SELECT id, outcome FROM turns WHERE session_key=? ORDER BY started_at, rowid").all(compact.key), turnsBefore, "no turn kept for the compaction");
         assert.equal(runtimeId(compact), compactId);
         assert.equal(notices(compact), 0);
 

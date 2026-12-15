@@ -417,6 +417,7 @@ fn handle_open_failure_failover(
       trigger_ts: trigger_ts,
       opening: true,
       direct_ack: 0,
+      compact: false,
     }
     let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth)
     if !has_auth_recheck_waiter(owner, key) {

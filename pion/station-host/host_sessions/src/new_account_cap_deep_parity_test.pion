@@ -297,6 +297,7 @@ fn nac_fake_running(prof : String, key : String, tid : Int64) -> Running {
     stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: tid, trigger_ts: "",
     opening: false,
     direct_ack: 0,
+    compact: false,
   }
 }
 
