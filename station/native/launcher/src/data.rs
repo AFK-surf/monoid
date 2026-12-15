@@ -232,6 +232,14 @@ pub struct PionIdentity {
     pub stamp: Option<String>,
 }
 
+impl PionIdentity {
+    /// Whether `other` is the same binary as far as the breaker can tell: the same version and, where both have one,
+    /// the same stamp (as `EngineCircuitBreakerRecord::matches_pion`).
+    pub fn same_as(&self, other: &PionIdentity) -> bool {
+        self.version == other.version && !matches!((&self.stamp, &other.stamp), (Some(a), Some(b)) if a != b)
+    }
+}
+
 /// Three-state status of `stillfail-station-pion` for G6 circuit breaker reconciliation.
 /// Distinguishes an explicit non-Pion configuration from a transient config read or binary probe failure
 /// so transient errors never clear a persisted circuit breaker.
@@ -259,15 +267,36 @@ pub struct EngineCircuitBreakerRecord {
     pub tripped_at_ms: u64,
     pub reason: String,
     pub crashes: Vec<BreakerCrash>,
+    /// `FALLBACK_PION_PREV` (the Pion kept in `<run>/pion-last-good/`) or `FALLBACK_NODE`.
     pub fallback_engine: String,
     pub pion_version: String,
     pub pion_stamp: Option<String>,
+    /// The Pion fallen back to (`FALLBACK_PION_PREV`), or the one that crash-looped too before Node was.
+    pub fallback_pion_version: Option<String>,
+    pub fallback_pion_stamp: Option<String>,
 }
 
+/// `fallbackEngine` of a breaker that runs the last known good Pion (`<run>/pion-last-good/`).
+pub const FALLBACK_PION_PREV: &str = "pion-prev";
+/// `fallbackEngine` of a breaker that runs Node.
+pub const FALLBACK_NODE: &str = "node";
+
 impl EngineCircuitBreakerRecord {
+    /// Whether it runs the last known good Pion rather than Node.
+    pub fn falls_back_to_pion_prev(&self) -> bool {
+        self.fallback_engine == FALLBACK_PION_PREV
+    }
+
+    /// The Pion it falls back to, where it falls back to one.
+    pub fn fallback_pion(&self) -> Option<PionIdentity> {
+        self.falls_back_to_pion_prev()
+            .then(|| self.fallback_pion_version.clone().map(|version| PionIdentity { version, stamp: self.fallback_pion_stamp.clone() }))
+            .flatten()
+    }
+
     /// Whether this tripped record still applies to `current` (`stillfail-station-pion` has not upgraded).
     pub fn matches_pion(&self, current: &PionIdentity) -> bool {
-        if self.fallback_engine != "node" {
+        if self.fallback_engine != FALLBACK_NODE && self.fallback_engine != FALLBACK_PION_PREV {
             return false;
         }
         if self.pion_version != current.version {
@@ -294,8 +323,12 @@ impl EngineCircuitBreakerRecord {
             "fallbackEngine": self.fallback_engine,
             "pionVersion": self.pion_version,
         });
-        if let (Some(map), Some(stamp)) = (obj.as_object_mut(), &self.pion_stamp) {
-            map.insert("pionStamp".to_string(), Value::String(stamp.clone()));
+        if let Some(map) = obj.as_object_mut() {
+            for (key, value) in [("pionStamp", &self.pion_stamp), ("fallbackPionVersion", &self.fallback_pion_version), ("fallbackPionStamp", &self.fallback_pion_stamp)] {
+                if let Some(value) = value {
+                    map.insert(key.to_string(), Value::String(value.clone()));
+                }
+            }
         }
         obj
     }
@@ -307,6 +340,8 @@ impl EngineCircuitBreakerRecord {
         let fallback_engine = obj.get("fallbackEngine")?.as_str()?.to_string();
         let pion_version = obj.get("pionVersion")?.as_str()?.to_string();
         let pion_stamp = obj.get("pionStamp").and_then(Value::as_str).map(str::to_string);
+        let fallback_pion_version = obj.get("fallbackPionVersion").and_then(Value::as_str).map(str::to_string);
+        let fallback_pion_stamp = obj.get("fallbackPionStamp").and_then(Value::as_str).map(str::to_string);
         let crashes = obj
             .get("crashes")
             .and_then(Value::as_array)
@@ -329,6 +364,8 @@ impl EngineCircuitBreakerRecord {
             fallback_engine,
             pion_version,
             pion_stamp,
+            fallback_pion_version,
+            fallback_pion_stamp,
         })
     }
 }
@@ -347,6 +384,128 @@ pub fn write_engine_circuit_breaker(run: &Path, record: &EngineCircuitBreakerRec
 
 pub fn clear_engine_circuit_breaker(run: &Path) -> bool {
     std::fs::remove_file(run.join(ENGINE_BREAKER_FILE)).is_ok()
+}
+
+/// Where the last Pion that served `Times::stable` is kept (`<run>/pion-last-good/`): what G6 falls back to before Node,
+/// so a station does not need Node to come back from a release whose Pion crash-loops. The Pion station is one binary
+/// that needs nothing of the release but what it is told (`--app`), so the file alone runs it.
+pub const PION_LAST_GOOD_DIR: &str = "pion-last-good";
+const PION_LAST_GOOD_META: &str = "meta.json";
+#[cfg(not(windows))]
+pub const PION_LAST_GOOD_BINARY: &str = "stillfail-station-pion";
+#[cfg(windows)]
+pub const PION_LAST_GOOD_BINARY: &str = "stillfail-station-pion.exe";
+
+/// What `<run>/pion-last-good/meta.json` says of the binary beside it: the identity it had where it ran (its
+/// `--version` token and the stamp of the release's file), and when it was kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PionLastGoodRecord {
+    pub version: String,
+    pub stamp: Option<String>,
+    pub saved_at_ms: u64,
+}
+
+impl PionLastGoodRecord {
+    pub fn identity(&self) -> PionIdentity {
+        PionIdentity { version: self.version.clone(), stamp: self.stamp.clone() }
+    }
+}
+
+/// The kept binary's path (whether there or not).
+pub fn pion_last_good_binary(run: &Path) -> PathBuf {
+    run.join(PION_LAST_GOOD_DIR).join(PION_LAST_GOOD_BINARY)
+}
+
+/// The kept Pion: none where its meta.json does not read or its binary is not a file.
+pub fn read_pion_last_good(run: &Path) -> Option<PionLastGoodRecord> {
+    let dir = run.join(PION_LAST_GOOD_DIR);
+    let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(PION_LAST_GOOD_META)).ok()?).ok()?;
+    let version = value.get("version")?.as_str().filter(|v| !v.is_empty())?.to_string();
+    let stamp = value.get("stamp").and_then(Value::as_str).map(str::to_string);
+    let saved_at_ms = value.get("savedAtMs").and_then(Value::as_u64).unwrap_or(0);
+    std::fs::metadata(dir.join(PION_LAST_GOOD_BINARY)).ok().filter(|m| m.is_file())?;
+    Some(PionLastGoodRecord { version, stamp, saved_at_ms })
+}
+
+/// Takes what is kept out of use (its meta.json), where it turned out not to be what it was kept as.
+pub fn forget_pion_last_good(run: &Path) {
+    let _ = std::fs::remove_file(run.join(PION_LAST_GOOD_DIR).join(PION_LAST_GOOD_META));
+}
+
+/// How `save_pion_last_good` went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PionLastGoodSaved {
+    /// The same identity is kept already, or `src` is the kept file itself: nothing done.
+    Unchanged,
+    /// Kept as a hard link to `src` (no space taken, the signature kept).
+    Linked,
+    /// Kept as a copy (another file system, or links refused).
+    Copied,
+}
+
+/// Keeps `src` (the release's `stillfail-station-pion`, of identity `id`) as the last known good Pion. The binary goes
+/// in under a temporary name and is renamed into place, meta.json written after it (and removed before): a launcher
+/// ended half way leaves no meta.json, so nothing half kept is ever run. Errors are the caller's to log; nothing here
+/// touches a running station.
+pub fn save_pion_last_good(run: &Path, src: &Path, id: &PionIdentity) -> Result<PionLastGoodSaved> {
+    let dir = run.join(PION_LAST_GOOD_DIR);
+    let target = dir.join(PION_LAST_GOOD_BINARY);
+    if read_pion_last_good(run).is_some_and(|kept| kept.version == id.version && kept.stamp == id.stamp) {
+        return Ok(PionLastGoodSaved::Unchanged);
+    }
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(src), std::fs::canonicalize(&dir))
+        && a.starts_with(&b)
+    {
+        return Ok(PionLastGoodSaved::Unchanged);
+    }
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join(format!("{PION_LAST_GOOD_BINARY}.tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let how = match std::fs::hard_link(src, &tmp) {
+        Ok(()) => PionLastGoodSaved::Linked,
+        Err(_) => {
+            if let Err(error) = std::fs::copy(src, &tmp) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(error);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Err(error) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(error);
+                }
+            }
+            PionLastGoodSaved::Copied
+        }
+    };
+    let meta = dir.join(PION_LAST_GOOD_META);
+    match std::fs::remove_file(&meta) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+    }
+    let renamed = std::fs::rename(&tmp, &target);
+    // Windows' rename replaces a file but not one held open; it is not running (only a station fallen back runs it,
+    // and none is kept then), so taking it away first is safe.
+    #[cfg(windows)]
+    let renamed = renamed.or_else(|_| {
+        let _ = std::fs::remove_file(&target);
+        std::fs::rename(&tmp, &target)
+    });
+    if let Err(error) = renamed {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    let mut record = serde_json::json!({ "version": id.version, "savedAtMs": now_ms() });
+    if let (Some(map), Some(stamp)) = (record.as_object_mut(), &id.stamp) {
+        map.insert("stamp".to_string(), Value::String(stamp.clone()));
+    }
+    write_whole(&meta, &format!("{record}\n"))?;
+    Ok(how)
 }
 
 #[cfg(test)]
@@ -476,6 +635,8 @@ mod tests {
             fallback_engine: "node".into(),
             pion_version: "0.1.0".into(),
             pion_stamp: Some("100:1000.0:42".into()),
+            fallback_pion_version: None,
+            fallback_pion_stamp: None,
         };
         assert_eq!(read_engine_circuit_breaker(&dir), None);
         write_engine_circuit_breaker(&dir, &record).unwrap();
@@ -509,6 +670,98 @@ mod tests {
         let tmp = blocked.with_extension(format!("tmp-{}", std::process::id()));
         assert!(!tmp.exists(), "write_whole must clean up tmp file on failure");
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn a_pion_prev_breaker_round_trips_and_an_old_record_reads_as_before() {
+        let dir = temp("engine-breaker-prev");
+        let record = EngineCircuitBreakerRecord {
+            tripped_at_ms: 7,
+            reason: "r".into(),
+            crashes: vec![],
+            fallback_engine: FALLBACK_PION_PREV.into(),
+            pion_version: "0.2.0".into(),
+            pion_stamp: Some("s2".into()),
+            fallback_pion_version: Some("0.1.0".into()),
+            fallback_pion_stamp: Some("s1".into()),
+        };
+        write_engine_circuit_breaker(&dir, &record).unwrap();
+        let text = std::fs::read_to_string(dir.join(ENGINE_BREAKER_FILE)).unwrap();
+        assert!(text.contains("\"fallbackEngine\": \"pion-prev\"") && text.contains("\"fallbackPionVersion\": \"0.1.0\""), "{text}");
+        let loaded = read_engine_circuit_breaker(&dir).unwrap();
+        assert_eq!(loaded, record);
+        assert!(loaded.matches_pion(&PionIdentity { version: "0.2.0".into(), stamp: Some("s2".into()) }));
+        assert!(!loaded.matches_pion(&PionIdentity { version: "0.3.0".into(), stamp: Some("s3".into()) }));
+        assert_eq!(loaded.fallback_pion(), Some(PionIdentity { version: "0.1.0".into(), stamp: Some("s1".into()) }));
+
+        // A record written before pion-prev existed has neither field and still applies (and writes back the same).
+        std::fs::write(dir.join(ENGINE_BREAKER_FILE), r#"{"trippedAtMs":1,"reason":"r","crashes":[],"fallbackEngine":"node","pionVersion":"0.2.0"}"#).unwrap();
+        let old = read_engine_circuit_breaker(&dir).unwrap();
+        assert_eq!((old.fallback_pion_version.clone(), old.fallback_pion(), old.falls_back_to_pion_prev()), (None, None, false));
+        assert!(old.matches_pion(&PionIdentity { version: "0.2.0".into(), stamp: None }));
+        let back = old.to_json_value();
+        assert!(back.get("fallbackPionVersion").is_none() && back.get("fallbackPionStamp").is_none() && back.get("pionStamp").is_none());
+        // An engine it does not know never applies.
+        std::fs::write(dir.join(ENGINE_BREAKER_FILE), r#"{"trippedAtMs":1,"reason":"r","crashes":[],"fallbackEngine":"other","pionVersion":"0.2.0"}"#).unwrap();
+        assert!(!read_engine_circuit_breaker(&dir).unwrap().matches_pion(&PionIdentity { version: "0.2.0".into(), stamp: None }));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_good_pion_is_kept_by_link_once_per_identity_and_never_half() {
+        let dir = temp("pion-last-good");
+        let run = dir.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let src = dir.join("stillfail-station-pion");
+        std::fs::write(&src, b"v1").unwrap();
+        let v1 = PionIdentity { version: "0.1.0".into(), stamp: Some("s1".into()) };
+        assert_eq!(read_pion_last_good(&run), None);
+        assert_eq!(save_pion_last_good(&run, &src, &v1).unwrap(), PionLastGoodSaved::Linked);
+        let kept = read_pion_last_good(&run).unwrap();
+        assert_eq!(kept.identity(), v1);
+        assert!(kept.saved_at_ms > 0);
+        assert_eq!(std::fs::read(pion_last_good_binary(&run)).unwrap(), b"v1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&src).unwrap().ino(), std::fs::metadata(pion_last_good_binary(&run)).unwrap().ino(), "a hard link");
+        }
+        // The same identity again: nothing done.
+        assert_eq!(save_pion_last_good(&run, &src, &v1).unwrap(), PionLastGoodSaved::Unchanged);
+        // The kept file itself given as the source: nothing done.
+        let v9 = PionIdentity { version: "0.9.0".into(), stamp: None };
+        assert_eq!(save_pion_last_good(&run, &pion_last_good_binary(&run), &v9).unwrap(), PionLastGoodSaved::Unchanged);
+        assert_eq!(read_pion_last_good(&run).unwrap().identity(), v1);
+
+        // An update puts a new file in the release's place (rename): the kept one stays v1 until v2 is kept.
+        let new = dir.join("new");
+        std::fs::write(&new, b"v2").unwrap();
+        std::fs::rename(&new, &src).unwrap();
+        assert_eq!(std::fs::read(pion_last_good_binary(&run)).unwrap(), b"v1");
+        let v2 = PionIdentity { version: "0.2.0".into(), stamp: None };
+        save_pion_last_good(&run, &src, &v2).unwrap();
+        assert_eq!(read_pion_last_good(&run).unwrap().identity(), v2);
+        assert_eq!(std::fs::read(pion_last_good_binary(&run)).unwrap(), b"v2");
+        let leftovers: Vec<_> = std::fs::read_dir(run.join(PION_LAST_GOOD_DIR)).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(leftovers.len(), 2, "only the binary and meta.json: {leftovers:?}");
+
+        // A missing source fails and leaves what is kept.
+        assert!(save_pion_last_good(&run, &dir.join("gone"), &v1).is_err());
+        assert_eq!(read_pion_last_good(&run).unwrap().identity(), v2);
+
+        // No meta.json (a launcher ended half way), a meta.json that does not read, or no binary: nothing is kept.
+        std::fs::remove_file(run.join(PION_LAST_GOOD_DIR).join(PION_LAST_GOOD_META)).unwrap();
+        assert_eq!(read_pion_last_good(&run), None);
+        std::fs::write(run.join(PION_LAST_GOOD_DIR).join(PION_LAST_GOOD_META), "{no").unwrap();
+        assert_eq!(read_pion_last_good(&run), None);
+        std::fs::write(run.join(PION_LAST_GOOD_DIR).join(PION_LAST_GOOD_META), r#"{"version":"0.2.0"}"#).unwrap();
+        assert!(read_pion_last_good(&run).is_some());
+        std::fs::remove_file(pion_last_good_binary(&run)).unwrap();
+        assert_eq!(read_pion_last_good(&run), None);
+
+        assert!(v1.same_as(&PionIdentity { version: "0.1.0".into(), stamp: None }));
+        assert!(!v1.same_as(&PionIdentity { version: "0.1.0".into(), stamp: Some("s2".into()) }));
+        assert!(!v1.same_as(&v2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

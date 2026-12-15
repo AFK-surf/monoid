@@ -1502,3 +1502,89 @@ fn serverless_sleep_stops_the_child_and_exits_42() {
     assert!(station.said(child, "got stop"));
     assert!(station.said(child, "exit"));
 }
+
+/// The release's Pion station as a stand-in: `--version` says `version` (role `whole`); run, it appends
+/// "<version> <pid>" to `<data>/pion-engines` and either becomes the Node stand-in (the same pid: fixtures/main.js,
+/// speaking the control socket) or, `crashes`, exits 1 at once.
+fn install_pion_station(station: &Station, version: &str, crashes: bool) {
+    let engines = station.data.join("pion-engines");
+    let run = if crashes {
+        "exit 1\n".to_string()
+    } else {
+        format!("exec '{}' '{}' \"$@\"\n", node(), station.app.join("station/main.js").display())
+    };
+    write_exec_script(
+        &station.app.join("station/stillfail-station-pion"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion {version} roles:whole commands:'\n  exit 0\nfi\necho \"{version} $$\" >> '{}'\n{run}",
+            engines.display()
+        ),
+    );
+}
+
+fn pion_engines(station: &Station) -> Vec<(String, i32)> {
+    std::fs::read_to_string(station.data.join("pion-engines"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (version, pid) = l.split_once(' ')?;
+            Some((version.to_string(), pid.parse().ok()?))
+        })
+        .collect()
+}
+
+// G6 with a last known good Pion, through the real launcher and real processes: v1 serves `stable` and is kept in
+// `<data>/run/pion-last-good/`; the release updates to a v2 that crash-loops; the third crash within 5 minutes starts
+// v1 from there (the release's v2 left in place), no Node at all, and the breaker says so.
+#[test]
+fn a_release_whose_pion_crash_loops_falls_back_to_the_last_known_good_pion_without_node() {
+    let mut station = Station::new("g6-pion-prev");
+    write_config(&station, r#"{"http":{"port":0},"engine":"pion"}"#);
+    install_pion_station(&station, "0.1.0", false);
+    station.conf("version=0.1.0\n");
+    let times = "stable=200,backoff=10,backoff_max=20";
+    station.start(times);
+    station.up();
+    let v1 = pion_engines(&station);
+    assert_eq!(v1.len(), 1, "{v1:?}");
+    assert_eq!(station.started(), vec![v1[0].1], "the station is the Pion stand-in, not Node");
+    let meta = station.data.join("run/pion-last-good/meta.json");
+    let kept = until("v1 kept as the last known good", || std::fs::read_to_string(&meta).ok());
+    assert!(kept.contains("\"version\":\"0.1.0\""), "{kept}");
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+    let _ = std::fs::remove_file(station.data.join("run/station.json"));
+
+    // The update: a v2 that ends at once, each time.
+    install_pion_station(&station, "0.2.0", true);
+    station.start(times);
+    let record = until("the breaker tripped to pion-prev", || {
+        station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    });
+    station.up();
+    assert_eq!(record["fallbackEngine"], "pion-prev", "{record}");
+    assert_eq!(record["pionVersion"], "0.2.0");
+    assert_eq!(record["fallbackPionVersion"], "0.1.0");
+    assert_eq!(record["crashes"].as_array().map(Vec::len), Some(3));
+    let engines = pion_engines(&station);
+    let versions: Vec<&str> = engines.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(versions, ["0.1.0", "0.2.0", "0.2.0", "0.2.0", "0.1.0"], "{engines:?}\n{}", station.launcher_log());
+    let prev = engines[4].1;
+    // Every station started was a Pion stand-in (no Node), the last the kept v1, given the release as before.
+    assert_eq!(station.started(), vec![engines[0].1, prev], "{}", station.launcher_log());
+    // (the ports of this launcher's, not the first one's)
+    let mcp: u16 = until("the kept v1 serving", || {
+        station.log().into_iter().find(|(_, p, w)| *p == prev && w.starts_with("ports ")).and_then(|(_, _, w)| w.split(' ').nth(1)?.parse().ok())
+    });
+    assert_eq!(answered_by(mcp), prev);
+    assert!(station.said(prev, &format!("start run --app {}", station.app.display())));
+    assert!(station.launcher_log().contains("falling back to a cold start of the last known good Pion 0.1.0"), "{}", station.launcher_log());
+    let events = station.file("launcher-events.jsonl").unwrap_or_default();
+    assert!(events.lines().any(|l| l.contains("engine_circuit_breaker_tripped") && l.contains("pion-prev")), "{events}");
+    // The release's file is v2 still, and the one kept v1.
+    let probe = |path: PathBuf| String::from_utf8(output(Command::new(path).arg("--version")).stdout).unwrap();
+    assert!(probe(station.app.join("station/stillfail-station-pion")).contains(" 0.2.0 "));
+    assert!(probe(station.data.join("run/pion-last-good/stillfail-station-pion")).contains(" 0.1.0 "));
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
