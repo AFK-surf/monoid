@@ -69,7 +69,7 @@ pub fn Viewer::markable(self : Viewer) -> Bool {
 }
 
 ///|
-/// The image viewer in node `v` of the window's tree (laid out over the pages: narrow_shell, tape_shell), made as one opens and let
+/// The image viewer in node `v` of the window's tree (a layer of the window root's own over its pages, full_layers_node), made as one opens and let
 /// go as it has gone; another opened (a step to the one beside it) another node.
 /// `stage`: how big the room it is laid out in is (the window's, less what the shell keeps clear of the system's bars),
 /// what its picture is fitted to, as it changes.
@@ -402,7 +402,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   // what it shows of anything but a picture of its own, its bars and what steps it, its old views hosted here
   // (viewer_hosted)
   if vw.played() {
-    viewer_player(n, src, vw)
+    viewer_player(n, src, vw, sides)
   } else if !vw.markable() {
     viewer_hosted(n, src, vw, fn() { stage().0 })
   } else {
@@ -658,7 +658,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   // (and, not marking, its actions in their bars in place of its own bar: vf_native's), at the moment what it says
   // changes; kept as said while it is the one open (Viewer::up_still), handed over as each frame ends
   // (@sf.native_over_up)
-  n.reacts(fn() { native_said(vw, src, player_width(n.window_w())) }, fn(said) {
+  n.reacts(fn() { native_said(vw, src, player_width_in(n.window_w(), sides)) }, fn(said) {
     match said {
       // (a film's or a song's: its name and its actions there, close, 全屏 and download (vf_native_media), as wide as
       // its player is laid out; filling the window, none: the bars put away). Its name none: an attachment's says
@@ -2340,7 +2340,7 @@ pub fn film_letterboxed(a : Attachment) -> Bool {
 /// as an image's picture is: image_layer), out from under the chat's bar or composer first where they cover it. Whether
 /// its picture is the flight's now: on its way in (till its flight's end, told as it sets out: View::shared's `told`), or
 /// let go of; its thumbnail no such node shown as it opens, never.
-fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
+fn film_shared(n : view::View, src : Source, vw : Viewer, sides : () -> (Double, Double)) -> () -> Bool {
   guard signals::untracked(fn() { vw.in_tree && vw.chat_file() && vw.shown_kind() == Some(KVideo) }) else {
     return fn() { false }
   }
@@ -2375,7 +2375,7 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
         Some(r) if r.2 > 1.0 && r.3 > 1.0 => Some(r)
         _ => {
           let (w, h) = p.window()
-          vw.video_target(src, player_width(w), h, p.cause_at())
+          vw.video_target(src, player_width_in(w, sides), h, p.cause_at())
         }
       }
     }
@@ -2493,10 +2493,10 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
 /// the window's tree flown by the tree (film_shared); going, the page's presses theirs. Back is the player's first
 /// where it takes it (its 全屏 left, beside the system's bars; turned upright), then the viewer's (its layer's:
 /// image_layer).
-fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
+fn viewer_player(n : view::View, src : Source, vw : Viewer, sides : () -> (Double, Double)) -> Unit {
   // its thumbnail a node of the window's tree (a chat's page made as nodes): its picture flown by the tree from it and
   // back into it (film_shared)
-  let tree_flies = film_shared(n, src, vw)
+  let tree_flies = film_shared(n, src, vw, sides)
   // (the player over its flight, its bars coming as its ground is whole)
   n.box(fn(s) {
     s
@@ -2527,7 +2527,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
         }
         let stage = fn() {
           let (w, h) = s.window()
-          (player_width(w), h)
+          (player_width_in(w, sides), h)
         }
         // (where a film's picture is fitted in the viewer, what its flight goes to and back from: its vzoom told the
         // room the player leaves it and the picture's size (Viewer::video_natural) at the moment either changes)
@@ -2619,6 +2619,19 @@ fn Viewer::save_tree(self : Viewer) -> Unit {
 /// it out.
 fn player_width(w : Double) -> Double {
   sf::player_stage_w(w)
+}
+
+///|
+/// How wide the player is in a window `w` wide whose sides the system keeps (`sides`: left and right), laid out as the
+/// room it stands in is (image_layer's room): all of the window's between the sides where it fills the window beside the
+/// system's bars, else clear of the larger of the right side and their column (taken off once).
+fn player_width_in(w : Double, sides : () -> (Double, Double)) -> Double {
+  let (left, right) = sides()
+  if sf::player_fills_native(player_width(w)) {
+    sf::dmax(0.0, w - left - right)
+  } else {
+    sf::dmax(0.0, w - left - sf::dmax(right, sf::native_clear()))
+  }
 }
 
 ///|

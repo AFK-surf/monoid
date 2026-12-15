@@ -1136,7 +1136,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (its nodes drawn in still.fail's theme, the one its old views are built in, as light or dark is set: view's
   // with_theme)
   ui::set_tree_theme(sf::ui_theme_now)
-  // (the window's sides beside the system's bars kept, all of it between: sides.mbt)
+  // (the window's sides beside the system's bars kept, all of it between: sides.mbt; what root has directly as `over`
+  // (the layers over the whole window, full_layers_node) is not in that padding: each takes the sides itself)
   root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
   // (static by default across the whole app: structures, lists and reshapes settle at Δt 0 unless told inside
   // @view.transition for an explicit cause, libs/ui/src/view/transition.mbt)
@@ -1294,23 +1295,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   })
   // full-window overlays mounted directly under root so their claimed stack order interleaves cleanly with
   // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
-  sfpages::publish_layer_node(root, src)
-  sfbase::viz_full_layer_node(root, src)
-  sfbase::viewer_node(root, src, fn() {
-    let (w, h) = root.window()
-    if shell_is(src, w) is .Stacked {
-      let (left, right) = sides_room()
-      (sf::dmax(0.0, w - left - right), h)
-    } else {
-      (sf::dmax(0.0, w - sf::native_clear()), h)
-    }
-  }, sides=fn() {
-    if shell_is(src, root.window_w()) is .Stacked {
-      sides_room()
-    } else {
-      (0.0, 0.0)
-    }
-  })
+  // (each takes the window's sides itself, whichever shell is under them: sides.pion)
+  full_layers_node(root, src)
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
@@ -1791,9 +1777,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
     if sfbase::window_here_page(wid) is Some(.Chat(_)) {
-      sfpages::publish_layer_node(root, src)
-      sfbase::viz_full_layer_node(root, src)
-      wide_viewer(root, src)
+      full_layers_node(root, src)
     }
     sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)
