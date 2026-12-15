@@ -292,29 +292,62 @@ pub fn HubWrappedStation::note_events_established(self : HubWrappedStation) -> U
 }
 
 /// An `/events` stream opened on the P2P link while the Hub does not serve the station: ended (as a station ends one)
-/// once the Hub serves it again (`sync_on_demand`), its read on the link cut short and its stream given back.
+/// once the Hub serves it again (`sync_on_demand`) or its backoff runs out (`hub_return_due`), its read on the link cut
+/// short and its stream given back. One whose head has not come yet is not ended, which `StationEvents` would take as
+/// an open failed (`eof`) and wait its backoff out: it is asked of the Hub again at once (`events_again_k`), as
+/// `hub_race_k` asks a read, at most `HUB_REGAIN_MOST` times and never one sent past the Hub (`HUB_BYPASS_HEADER`);
+/// past those, its dial alone answers, and once its head comes it is handed back to the Hub as any opened stream.
 fn HubWrappedStation::fallback_events_k(
   self : HubWrappedStation,
   path : String,
   headers : Array[(String, String)],
+  sent : Array[(String, String)],
   on_headers : (Array[(String, String)]) -> Unit,
   on_piece : (Bytes) -> Unit,
+  on_live : () -> Unit,
+  regained : Int,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  // (handed back while the Hub still serves it after a backoff, but never where it said it cannot carry it, `rst:6`)
+  let returns = header_said(sent, HUB_FALLBACK_HEADER) != Some("unsupported")
   let back : effect::Deferred[Unit] = effect::Deferred::new()
+  // (the one of `fallen_back` this stream waits on now: another once its late head came, `events_back_k`)
+  let mine = [back]
   self.fallen_back.push(back)
-  // (fallen back while the Hub still serves it: handed back after a backoff, but never where it said it cannot carry
-  // the stream at all, `rst:6`)
-  if header_said(headers, HUB_FALLBACK_HEADER) != Some("unsupported") && self.active_hub_link().is_some() {
+  if returns && self.active_hub_link().is_some() {
     self.arm_hub_return()
   }
+  let headed : effect::Deferred[Unit] = effect::Deferred::new()
   effect::race_first_k(
-    fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { (self.mesh_events.open_k)(path, headers, on_headers, on_piece, rk) },
-    fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { back.wait_k(rk) },
-    fn(ex : effect::Exit[Unit]) -> Unit {
+    fn(rk : (effect::Exit[Option[Unit]]) -> Unit) -> Unit {
+      (self.mesh_events.open_k)(path, sent, fn(hs) {
+        let _ = headed.succeed(())
+        self.note_mesh_path(sent)
+        on_headers(hs)
+      }, on_piece, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(Some(())))
+          effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+        }
+      })
+    },
+    fn(rk : (effect::Exit[Option[Unit]]) -> Unit) -> Unit {
+      back.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          // (its head came: ended, opened anew over the Hub from its cursor)
+          effect::Exit::Succeeded(_) if headed.is_done() => rk(effect::Exit::Succeeded(Some(())))
+          effect::Exit::Succeeded(_) if self.events_regain(headers, regained) => rk(effect::Exit::Succeeded(None))
+          effect::Exit::Succeeded(_) => self.events_back_k(headed, mine, returns, rk)
+          effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+        }
+      })
+    },
+    fn(ex : effect::Exit[Option[Unit]]) -> Unit {
       let kept : Array[effect::Deferred[Unit]] = []
       for d in self.fallen_back {
-        if !physical_equal(d, back) {
+        if !physical_equal(d, mine[0]) {
           kept.push(d)
         }
       }
@@ -325,9 +358,63 @@ fn HubWrappedStation::fallback_events_k(
       if kept.length() == 0 {
         self.cancel_hub_return()
       }
-      k(ex)
+      match ex {
+        effect::Exit::Succeeded(Some(_)) => {
+          self.note_mesh_path(sent)
+          k(effect::Exit::Succeeded(()))
+        }
+        // (its dial let go of before its head: asked of the Hub again, `regained` counting it)
+        effect::Exit::Succeeded(None) => self.events_again_k(path, headers, on_headers, on_piece, on_live, regained + 1, k)
+        effect::Exit::Failed(e) => {
+          self.note_mesh_path(sent)
+          k(effect::Exit::Failed(e))
+        }
+        effect::Exit::Interrupted => {
+          self.note_mesh_path(sent)
+          k(effect::Exit::Interrupted)
+        }
+      }
     },
   )
+}
+
+/// Whether an `/events` stream fallen back whose head has not come is asked of the Hub again as it serves the station:
+/// not yet asked `HUB_REGAIN_MOST` times, not sent past the Hub (`HUB_BYPASS_HEADER`), and the Hub serving it now.
+fn HubWrappedStation::events_regain(self : HubWrappedStation, headers : Array[(String, String)], regained : Int) -> Bool {
+  regained < HUB_REGAIN_MOST && header_said(headers, HUB_BYPASS_HEADER).is_none() && self.active_hub_link().is_some()
+}
+
+/// An `/events` stream on the P2P link told to go back to the Hub before its head came, and not asked of it again: its
+/// dial alone answers; once its head comes it waits in `fallen_back` again (`mine`), handed back to the Hub as any
+/// opened stream is (an edge, or the backoff armed again where the Hub serves it).
+fn HubWrappedStation::events_back_k(
+  self : HubWrappedStation,
+  headed : effect::Deferred[Unit],
+  mine : Array[effect::Deferred[Unit]],
+  returns : Bool,
+  rk : (effect::Exit[Option[Unit]]) -> Unit,
+) -> Unit {
+  headed.wait_k(fn(hx : effect::Exit[Unit]) -> Unit {
+    match hx {
+      effect::Exit::Succeeded(_) => {
+        let again : effect::Deferred[Unit] = effect::Deferred::new()
+        mine[0] = again
+        self.fallen_back.push(again)
+        if returns && self.active_hub_link().is_some() {
+          self.arm_hub_return()
+        }
+        again.wait_k(fn(ax : effect::Exit[Unit]) -> Unit {
+          match ax {
+            effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(Some(())))
+            effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+          }
+        })
+      }
+      effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+    }
+  })
 }
 
 fn HubWrappedStation::active_hub_link(self : HubWrappedStation) -> Option[SharedHubLink] {
@@ -1254,26 +1341,33 @@ fn HubWrappedStation::events_k(
   })
 }
 
+/// An `/events` stream over the Hub, on the P2P link where the Hub cannot carry it (`fallback_events_k`). `regained`:
+/// how many times it was already asked of the Hub again as the Hub came back before its P2P head.
+fn HubWrappedStation::events_again_k(
+  self : HubWrappedStation,
+  path : String,
+  headers : Array[(String, String)],
+  on_headers : (Array[(String, String)]) -> Unit,
+  on_piece : (Bytes) -> Unit,
+  on_live : () -> Unit,
+  regained : Int,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  self.events_k(path, headers, on_headers, on_piece, fn(sent) {
+    self.note_mesh_path(sent)
+    self.fallback_events_k(path, headers, sent, on_headers, on_piece, on_live, regained, k)
+  }, on_live, k)
+}
+
 pub fn HubWrappedStation::event_stream(self : HubWrappedStation) -> StationEventStream {
-  let open = fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
-    on_piece : (Bytes) -> Unit, on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.events_k(path, headers, on_headers, on_piece,
-      fn(sent) {
-        self.note_mesh_path(sent)
-        self.fallback_events_k(path, sent, fn(hs) {
-          self.note_mesh_path(sent)
-          on_headers(hs)
-        }, on_piece, fn(ex) {
-          self.note_mesh_path(sent)
-          k(ex)
-        })
-      }, on_live, k)
-  }
   StationEventStream::{
     open_k: fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
       on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      open(path, headers, on_headers, on_piece, fn() -> Unit {}, k)
+      self.events_again_k(path, headers, on_headers, on_piece, fn() -> Unit {}, 0, k)
     },
-    open_live_k: Some(open),
+    open_live_k: Some(fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit, on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.events_again_k(path, headers, on_headers, on_piece, on_live, 0, k)
+    }),
   }
 }

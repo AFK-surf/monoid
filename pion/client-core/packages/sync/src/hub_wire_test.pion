@@ -1234,8 +1234,9 @@ test "hub wire: an /events stream fallen back to the P2P link while the Hub lost
     h.station.mesh_transport, h.station.mesh_streams,
     StationEventStream::{
       open_live_k: None,
-      // (the P2P link's stream: open until cut short)
-      open_k: fn(_path : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (the P2P link's stream: its head at once, then open until cut short)
+      open_k: fn(_path : String, _h : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        head([])
         effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
             effect::Exit::Interrupted => mesh_ended.push("interrupted")
