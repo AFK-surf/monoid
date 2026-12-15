@@ -1139,11 +1139,7 @@ fn answers_of(
   let out : Array[(base_codec::Json, base_codec::Json)] = []
   for i in 0..<cards.length() {
     let card = cards[i]
-    let next = match readops_core::one(
-      db,
-      "SELECT n, at FROM entries WHERE thread = ? AND author_kind = 'person' AND kind = 'message' AND n > ? ORDER BY n LIMIT 1",
-      [thread, card],
-    ) {
+    let next = match readops_core::one(db, readops_core::ANSWER_NEXT_PERSON_SQL, [thread, card]) {
       Ok(Some(r)) => r
       Ok(None) => continue
       Err(e) => return Err(e)
@@ -1163,9 +1159,25 @@ fn answers_of(
 /// CLOSED_CARDS_INDEXED_SQL of each thread of ?1 at once.
 pub let CLOSED_CARDS_ONCE_SQL : String = "SELECT c.thread AS thread, c.n AS n, c.viewer AS viewer, c.at AS at, c.rowid AS ordering FROM json_each(?1) j CROSS JOIN closed_cards c INDEXED BY closed_cards_thread_at ON c.thread = j.value AND c.at >= ?2"
 
-/// Each thread's first card posts (CARD_POST_SAMPLE_SQL, the sample's size `posts`) and the person who spoke next after
-/// each (`answers_of`'s next person), at once.
-pub let ANSWERS_ONCE_SQL : String = "SELECT j.value AS thread, (SELECT COUNT(*) FROM (SELECT 1 FROM card_posts WHERE thread = j.value LIMIT 65)) AS posts, c.n AS card, p.n AS next_n, p.at AS next_at FROM json_each(?1) j CROSS JOIN card_posts c ON c.thread = j.value AND c.n IN (SELECT n FROM card_posts WHERE thread = j.value ORDER BY n LIMIT 65) LEFT JOIN entries p ON p.rowid = (SELECT rowid FROM entries WHERE thread = j.value AND author_kind = 'person' AND kind = 'message' AND n > c.n ORDER BY n LIMIT 1) ORDER BY j.key, c.n"
+/// Each thread's card posts (`posts` counted once a thread up to the sample's 65) and the person who spoke next after each
+/// (`answers_of`'s next person), at once. A thread with none gives no row; one with as many as the sample gives one row
+/// with no card, its posts left unread for `answers_of`; the others give all their posts, in no promised order.
+pub let ANSWERS_ONCE_SQL : String = "WITH t AS MATERIALIZED (SELECT j.value AS thread, (SELECT COUNT(*) FROM (SELECT 1 FROM card_posts WHERE thread = j.value LIMIT 65)) AS posts FROM json_each(?1) j) SELECT t.thread AS thread, t.posts AS posts, c.n AS card, p.n AS next_n, p.at AS next_at FROM t LEFT JOIN card_posts c ON t.posts < 65 AND c.thread = t.thread LEFT JOIN entries p ON c.n IS NOT NULL AND p.rowid = (SELECT rowid FROM entries INDEXED BY entries_people_by_n WHERE thread = t.thread AND author_kind = 'person' AND kind = 'message' AND n > c.n ORDER BY n LIMIT 1) WHERE t.posts > 0"
+
+/// Sorts a thread's few card posts (fewer than the sample) by card, in place: SQLite gives them in the key's order, so
+/// this only looks.
+fn by_card(posts : Array[Map[String, base_codec::Json]]) -> Unit {
+  for i in 1..<posts.length() {
+    let row = posts[i]
+    let card = readops_core::num(readops_core::field(row, "card"))
+    let mut j = i
+    while j > 0 && readops_core::num(readops_core::field(posts[j - 1], "card")) > card {
+      posts[j] = posts[j - 1]
+      j = j - 1
+    }
+    posts[j] = row
+  }
+}
 
 /// `answers_of` of threads read natively (`has_recent_people` true of each), at once (by `js_text`): those with as many
 /// card posts as the sample are left out, for `answers_of` to read.
@@ -1200,6 +1212,7 @@ fn answers_of_once(
     if posts.length() > 0 && readops_core::num(readops_core::field(posts[0], "posts")) >= ANSWER_CARD_SAMPLE.to_double() {
       continue
     }
+    by_card(posts)
     let said : Array[(base_codec::Json, base_codec::Json)] = []
     for j in 0..<posts.length() {
       let next_n = readops_core::field(posts[j], "next_n")
