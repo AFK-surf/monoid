@@ -2536,6 +2536,64 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
 
+        # (e) High-fanout foundational source edits (e.g. store) refresh main's CAS immediately (< 30m).
+        store_base = self.git("rev-parse", "HEAD")
+        self.commit("pion/client-core/packages/store/src/chat_find.pion")
+        store_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_store_sha = "e4" * 20
+        mg_store = self.base(mg_store_sha, id=123, run_number=123, event="merge_group", head_branch="gh-readonly-queue/main/pr-store")
+        got, logs = self.run_main(
+            [self.base(store_base, id=87, run_number=87, updated_at=ts_5m_ago)],
+            jobs={87: _history_jobs(), 123: _history_jobs()},
+            mg_runs=[mg_store],
+            mg_trees={mg_store_sha: store_tree},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, {"client_core_test"}, logs)
+        self.assertIn(
+            "client_core_test: run (refresh main cache after 'pion/client-core/packages/store/src/chat_find.pion' changed; "
+            "merge_group does not save main caches)",
+            "\n".join(logs),
+        )
+
+        # (f) Test-only edits (*_test.pion) in high-fanout packages stay soft-throttled (< 30m).
+        views_test_base = self.git("rev-parse", "HEAD")
+        self.commit("pion/client-core/packages/views/src/foo_test.pion")
+        views_test_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_vt_sha = "e5" * 20
+        mg_vt = self.base(mg_vt_sha, id=124, run_number=124, event="merge_group", head_branch="gh-readonly-queue/main/pr-vt")
+        got, logs = self.run_main(
+            [self.base(views_test_base, id=88, run_number=88, updated_at=ts_10m_ago)],
+            jobs={88: _history_jobs(), 124: _history_jobs()},
+            mg_runs=[mg_vt],
+            mg_trees={mg_vt_sha: views_test_tree},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn(
+            "soft main cache drift after 'pion/client-core/packages/views/src/foo_test.pion' throttled",
+            "\n".join(logs),
+        )
+
+        # (g) Non-foundational package edits (e.g. sync) stay soft-throttled (< 30m).
+        sync_base = self.git("rev-parse", "HEAD")
+        self.commit("pion/client-core/packages/sync/src/baz.pion")
+        sync_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sync_sha = "e6" * 20
+        mg_sync = self.base(mg_sync_sha, id=125, run_number=125, event="merge_group", head_branch="gh-readonly-queue/main/pr-sync")
+        got, logs = self.run_main(
+            [self.base(sync_base, id=89, run_number=89, updated_at=ts_10m_ago)],
+            jobs={89: _history_jobs(), 125: _history_jobs()},
+            mg_runs=[mg_sync],
+            mg_trees={mg_sync_sha: sync_tree},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn(
+            "soft main cache drift after 'pion/client-core/packages/sync/src/baz.pion' throttled",
+            "\n".join(logs),
+        )
+
     def test_main_cache_refresh_reads_the_baseline_past_any_window(self) -> None:
         # A client-core change, then more doc-only commits than the ancestor window (none of them a finished push:
         # main), with a same-tree merge_group green for every group: main's CAS was last saved at the baseline,

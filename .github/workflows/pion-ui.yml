@@ -3660,26 +3660,27 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
+      # Sparse checkout includes:
+      # - pion/station/packages/sqlite_ffi (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
+      # - pion/app/packages (check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
+      # - scripts/with-timeout.sh (the deadline the test step runs under on main and dispatch)
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github
             .node-version
             pion/client-core
-            # (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
             pion/station/packages/sqlite_ffi
             pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
             pion/plugin_sdk/packages/plugin_proto
-            # (the app's packages: check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
             pion/app/packages
             pion/app/scripts
             client/i18n
             client/math
             shared
             pion/ui/packages/sf_assets_data
-            # (the deadline the test step runs under on main and dispatch)
             scripts/with-timeout.sh
 
       - uses: ./.github/actions/node
@@ -3921,10 +3922,15 @@ jobs:
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
             "$RUNNER_TEMP/core_secure_android_test"
             # The native gates and the unit suites share the same release dependency objects.
+            # On a CAS miss, delay core_gate's build so [lane core] populates shared release
+            # objects first instead of compiling store/protocol/views/sync twice in parallel.
+            if [ "${{ steps.cas-cache.outputs.cache-hit }}" != "true" ]; then
+              sleep 25
+            fi
             (
               cd "$test_root"
               TIMEFORMAT="core_gate release build: %3R s"
-              time "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
+              time nice -n 10 "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
             )
             # (what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only
             # falls; the wire budgets in their own process so they run in parallel. The live contract job runs the 3-scale
@@ -3935,12 +3941,12 @@ jobs:
             # GROWS only fall. Beside the allocation suite, its own log, waited for after them)
             (
               TIMEFORMAT="core_gate perf: %3R s"
-              time "$RUNNER_TEMP/core_gate" perf "$PWD"
+              time nice -n 10 "$RUNNER_TEMP/core_gate" perf "$PWD"
             ) > "$RUNNER_TEMP/core_gate_perf.log" 2>&1 &
             PID_PERF=$!
             (
               TIMEFORMAT="core_gate budgets: %3R s"
-              time "$RUNNER_TEMP/core_gate" budgets "$PWD"
+              time nice -n 10 "$RUNNER_TEMP/core_gate" budgets "$PWD"
             ) > "$RUNNER_TEMP/core_gate_budgets.log" 2>&1 &
             PID_BUDGETS=$!
             RC_NATIVE_SUITES=0
