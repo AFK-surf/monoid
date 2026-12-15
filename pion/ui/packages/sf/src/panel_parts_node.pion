@@ -341,15 +341,17 @@ pub fn panel_popover_note_node(parent : view::View, words : () -> String, loc~ :
 /// Read out a button named by its words and its note; `press` as it is pressed. `plain`: a menu's row (menu_item's,
 /// not its `panel` one: its icon 16 with no column, 8 from its words). `last`: whether it is the last of what its panel
 /// holds, at its foot (in a drawer, panel_row_last_node's: its ground's foot corners concentric with the drawer's).
+/// `note_cut`: its label kept whole and its note taking the room left, at the row's end, cut short on one line where
+/// it has not the room (a value of any length beside a fixed name).
 
-pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, loc~ : String = "") -> Unit {
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let end = match end { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let plain = match plain { Some(v) => v, None => false }
 
-  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last)
+  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut)
 }
 
 ///|
@@ -399,8 +401,9 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
 /// out to where it is concentric with the dialog's foot corners, its words on the dialog's line. `made`: given the row
 /// as it is made. `last`: the last of what its panel holds (panel_row_node's).
 
-fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, loc~ : String = "") -> Unit {
+fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, loc~ : String = "") -> Unit {
   let plain = match plain { Some(v) => v, None => false }
+  let note_cut = match note_cut { Some(v) => v, None => false }
   let last = match last { Some(v) => v, None => fn() { false } }
   let made = match made { Some(v) => v, None => fn(_) { } }
   let lit = match lit { Some(v) => v, None => fn() { false } }
@@ -557,10 +560,17 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     // out only)
     if titled {
       r.box(fn(w) {
+        if note_cut {
+          // (kept whole: the note beside it gives way)
+          w.shrink(.Is(0.0), loc="src/controls/panel_parts_node.pion@ui") |> ignore
+        } else {
+          w
+          .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
+          .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+          |> ignore
+        }
         w
-        .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
-        .basis(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
-        .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
         .words(.By(label), loc="src/controls/panel_parts_node.pion@ui")
         .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.pion@ui")
         .ink(.By(fn() { if danger { t().p.red } else { t().p.text } }), loc="src/controls/panel_parts_node.pion@ui")
@@ -569,13 +579,23 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       |> ignore
     }
     r.show(fn() { note() != "" }, fn(w) {
-      w
-      .words(.By(note), loc="src/controls/panel_parts_node.pion@ui")
-      .words_look(.By(fn() {
-        view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-      }), loc="src/controls/panel_parts_node.pion@ui")
-      .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
-      |> ignore
+      if note_cut {
+        // (the room the label leaves, its words at its end, cut short where they have not the room)
+        style_node(w, fn() { panel_row_note_room() }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
+        words_node(w, note, fn() { panel_row_note_cut }, loc="src/controls/panel_parts_node.pion@ui")
+        .shrink(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
+        .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
+        .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
+        |> ignore
+      } else {
+        w
+        .words(.By(note), loc="src/controls/panel_parts_node.pion@ui")
+        .words_look(.By(fn() {
+          view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        }), loc="src/controls/panel_parts_node.pion@ui")
+        .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
+        |> ignore
+      }
     }, loc="src/controls/panel_parts_node.pion@ui")
     if end != "" {
       icon_node(r, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.pion@ui") |> ignore

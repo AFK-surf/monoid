@@ -122,6 +122,9 @@ test "agent_card and session_shown project compaction metrics and handoff attent
   if att_amber.length() != 1 || br_str(att_amber[0], "level") != Some("amber") || br_str(att_amber[0], "kind") != Some("compaction") {
     panic("expected 1 amber compaction attention handoff item")
   }
+  if br_str(att_amber[0], "text") != Some("上下文已压缩 6 次（近 3 小时 3 次）") {
+    panic("expected the zh compaction attention to say its counts alone")
+  }
 
   // Red (12 compactions, 5 recent) in en
   let ag_red = cm_make_agent(Some(12), [now - 120.0 * min, now - 90.0 * min, now - 60.0 * min, now - 30.0 * min, now - 10.0 * min])
@@ -136,6 +139,9 @@ test "agent_card and session_shown project compaction metrics and handoff attent
   let att_red = br_arr(br_get(card_red, "attention"))
   if att_red.length() != 1 || br_str(att_red[0], "level") != Some("red") || br_str(att_red[0], "kind") != Some("compaction") {
     panic("expected 1 red compaction attention handoff item")
+  }
+  if br_str(att_red[0], "text") != Some("Context compacted 12 times (5 in last 3h)") {
+    panic("expected the en compaction attention to say its counts alone")
   }
 
   // session_shown exposes compactionLevel + compactionBadge only when tense

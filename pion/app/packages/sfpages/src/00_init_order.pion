@@ -4418,15 +4418,6 @@ let agent_card_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 // origin: hover.mbt:209:1:38:38
 let agent_card_now : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
-// origin: hover.mbt:213:1:41:41
-let agent_card_action : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full).then(sf::link)
-
-// origin: hover.mbt:217:1:38:38
-let agent_card_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
-
-// origin: hover.mbt:221:1:40:40
-let agent_card_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, w=ui::Len::Full)
-
 // origin: hover.mbt:227:1:40:40
 fn agent_card_tiles_row() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=AStretch")
@@ -4487,18 +4478,38 @@ fn agent_card_account_under() -> ui::Style {
 // origin: hover.mbt:292:1:43:43
 let agent_card_line_cut : ui::TextStyle = agent_card_line.then(ui::text_style(w=.Cut))
 
-// origin: hover.mbt:297:1:39:39
-fn agent_card_link_box() -> ui::Style {
-  css_kept("row w=Full align=ACenter")
-}
-
 // origin: hover.mbt:301:1:40:40
 let agent_card_quiet : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full)
 
 // origin: hover.mbt:305:1:36:36
 fn agent_card_notes() -> ui::Style {
-  css_kept("w=Full gap=S0_5")
+  css_kept("w=Full gap=S1_5")
 }
+
+/// What is wrong, a note on its tone's ground (agent_note_node's): round as the figures' tiles (agent_card_tile).
+fn agent_card_note() -> ui::Style {
+  css_kept("row w=Full px=S2_5 py=S2 gap=S1_5 radius=Lg align=AStart")
+}
+
+/// A note's icon's or chevron's box: as tall as its words' first line (its height set where it is made).
+fn agent_card_note_mark() -> ui::Style {
+  css_kept("row align=ACenter")
+}
+
+/// A note's words' column: the room its icon and chevron leave.
+fn agent_card_note_words() -> ui::Style {
+  css_kept("w=Grow(1.0) min_w=S0 gap=SPx")
+}
+
+let agent_card_note_icon : Double = 14.0
+
+let agent_card_note_chevron : Double = 13.0
+
+/// A note's words: what is wrong, in its tone (ink set where they are made), wrapped as long as they run.
+let agent_card_note_said : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, w=ui::Len::Full)
+
+/// What a note's press does, under its words.
+let agent_card_note_does : ui::TextStyle = ui::text_style(size=.Meta, w=ui::Len::Full)
 
 // origin: hover.mbt:310:1:39:39
 fn agent_card_stop_box() -> ui::Style {

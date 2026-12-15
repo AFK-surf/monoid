@@ -344,7 +344,7 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
         context.set("compactionLevel", codec::Json::String("amber"))
         context.set("compactionText", codec::Json::String("压缩 6 次"))
         context.set("compactionTip", codec::Json::String("累计压缩 6 次，近 3 小时 3 次，平均间隔 30 分钟"))
-        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("amber")), ("text", codec::Json::String("上下文已压缩 6 次（近 3 小时 3 次），建议交接新对话")), ("kind", codec::Json::String("compaction"))])))
+        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("amber")), ("text", codec::Json::String("上下文已压缩 6 次（近 3 小时 3 次）")), ("kind", codec::Json::String("compaction"))])))
       } else if f.mode == "chat-agent-compacted-red" {
         context.set("compacted", codec::Json::String("当前会话已压缩 12 次"))
         context.set("compactions", codec::Json::Number(12.0, Some("12")))
@@ -352,7 +352,7 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
         context.set("compactionLevel", codec::Json::String("red"))
         context.set("compactionText", codec::Json::String("压缩 12 次"))
         context.set("compactionTip", codec::Json::String("累计压缩 12 次，近 3 小时 6 次，平均间隔 22 分钟"))
-        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("red")), ("text", codec::Json::String("上下文已压缩 12 次（近 3 小时 6 次），建议交接新对话")), ("kind", codec::Json::String("compaction"))])))
+        attention.push(codec::Json::Object(collections::ordered_map_from_array([("level", codec::Json::String("red")), ("text", codec::Json::String("上下文已压缩 12 次（近 3 小时 6 次）")), ("kind", codec::Json::String("compaction"))])))
       }
       let card_fields : Array[(String, codec::Json)] = [("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(context)), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))]))])), ("attention", codec::Json::Array(attention))]
       if f.mode == "chat-bar-compacted-amber" {
