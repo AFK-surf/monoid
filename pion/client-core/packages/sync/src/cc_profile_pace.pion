@@ -353,9 +353,39 @@ fn ClientCore::pace_held(self : ClientCore, st : String) -> PaceHeld {
     None => {
       let held = pace_held_kept(self.read_kept_profile_pace(st), self.station_gen(st))
       self.profile_pace.set(st, held)
+      self.schedule_profile_pace_migrate(st, held)
       held
     }
   }
+}
+
+/// A pace held of its legacy row (`has_legacy`) written to `profile_pace` (and the row deleted) as a due write, in a
+/// later turn (`drain_profile_pace_writes`): never by the read that found it, so a page opened cold writes nothing,
+/// and never left as it is, which had every cold open read and parse the legacy row again.
+fn ClientCore::schedule_profile_pace_migrate(self : ClientCore, st : String, held : PaceHeld) -> Unit {
+  if !held.has_legacy || !pace_has_value(held) || held.write_due || self.db.is_read_only() {
+    return
+  }
+  held.dirty = true
+  held.write_due = true
+  held.write_turn += 1L
+  let turn = held.write_turn
+  let due = self.pace_write_due
+  // timer: hand a migrated profile_pace write to the next core turn, after the page's answer
+  self.rt.after(0, fn() {
+    due.push((st, turn))
+  })
+}
+
+/// Workspace `ws`'s legacy pace rows of stations already in `profile_pace` deleted once a run, in a later turn
+/// (`drain_profile_pace_writes`): an older core kept both, and nothing else ever deletes them.
+fn ClientCore::schedule_legacy_pace_sweep(self : ClientCore, ws : String) -> Unit {
+  if self.db.is_read_only() || self.pace_legacy_swept.contains(ws) {
+    return
+  }
+  self.pace_legacy_swept.set(ws, false)
+  // timer: wake the next core turn to sweep the legacy pace rows, after the page's answer
+  self.rt.after(0, fn() { () })
 }
 
 /// What is kept of the pace of `stations` (workspace `ws`'s) that none is held of yet, read in one statement (and one
@@ -379,6 +409,9 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => return
   }
+  if rows.length() > 0 {
+    self.schedule_legacy_pace_sweep(ws)
+  }
   let left : Array[String] = []
   for st in missing {
     match rows.get(st) {
@@ -392,7 +425,9 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
   if left.length() == 0 {
     return
   }
-  let legacy = match store::get_workspace_legacy_profile_paces(self.db, ws) {
+  // (the legacy rows of these stations alone, by key: never every station's of the workspace, which holds those moved
+  // to `profile_pace` and those gone too)
+  let legacy = match store::get_legacy_profile_paces_for(self.db, left) {
     sql::SqlResult::Ok(docs) => docs
     sql::SqlResult::Err(_) => return
   }
@@ -404,7 +439,9 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
       }
       None => base_codec::Json::Null
     }
-    self.profile_pace.set(st, pace_held_kept(pace_kept_of_legacy(doc), self.station_gen(st)))
+    let held = pace_held_kept(pace_kept_of_legacy(doc), self.station_gen(st))
+    self.profile_pace.set(st, held)
+    self.schedule_profile_pace_migrate(st, held)
   }
 }
 
@@ -514,6 +551,7 @@ fn ClientCore::keep_profile_pace(self : ClientCore, st : String, held : PaceHeld
 }
 
 fn ClientCore::drain_profile_pace_writes(self : ClientCore) -> Unit {
+  let swept = self.sweep_legacy_paces()
   if self.pace_write_due.length() == 0 {
     return
   }
@@ -522,7 +560,7 @@ fn ClientCore::drain_profile_pace_writes(self : ClientCore) -> Unit {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return
   }
-  let mut wrote = false
+  let mut wrote = swept
   let remaining : Array[(String, Int64)] = []
   for item in items {
     let (st, turn) = item
@@ -545,6 +583,31 @@ fn ClientCore::drain_profile_pace_writes(self : ClientCore) -> Unit {
     // timer: yield between due profile_pace writes so app messages run between them.
     self.rt.after(0, fn() { () })
   }
+}
+
+/// One workspace's legacy pace sweep due (`schedule_legacy_pace_sweep`) run: whether one ran (the turn's write).
+fn ClientCore::sweep_legacy_paces(self : ClientCore) -> Bool {
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || self.db.is_closed() {
+    return false
+  }
+  for ws in self.pace_legacy_swept.keys() {
+    match self.pace_legacy_swept.get(ws) {
+      Some(false) => {
+        self.pace_legacy_swept.set(ws, true)
+        let _ = store::delete_migrated_legacy_profile_paces(self.db, ws)
+        for other in self.pace_legacy_swept.keys() {
+          if self.pace_legacy_swept.get(other) == Some(false) {
+            // timer: yield between legacy pace sweeps so app messages run between them
+            self.rt.after(0, fn() { () })
+            break
+          }
+        }
+        return true
+      }
+      _ => ()
+    }
+  }
+  false
 }
 
 fn ClientCore::flush_profile_pace_writes(self : ClientCore) -> Unit {
