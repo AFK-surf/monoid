@@ -35,3 +35,39 @@ test "CommaBridge::call_rpc_cancel returns promptly on stop cancellation, closed
     _ => panic("expected enqueued rpc in rpc_in")
   }
 }
+
+test "comma_metadata_step suppresses empty capabilities on RPC error and sends real capabilities once recovered" {
+  let cfg = LiveConnectConfig::{
+    ..nh_test_cfg("comma-1"),
+    kind: "comma",
+    name: "Comma",
+    workspace: "ws1",
+    comma_server: "https://comma.example",
+    comma_token: "tok",
+  }
+  let host = CommaHostInfo::default()
+
+  // 1. Transient RPC failure (station busy / timeout) must NOT synthesize an empty `{}` metadata frame.
+  match comma_metadata_step(Err("station busy"), cfg, host, "") {
+    (false, None) => ()
+    _ => panic("Err must return (false, None) so caller retries without sending empty capabilities")
+  }
+  match comma_metadata_step(Err("sessions actor rpc timed out"), cfg, host, "{\"prev\":true}") {
+    (false, None) => ()
+    _ => panic("timeout must return (false, None)")
+  }
+
+  // 2. Real capabilities response produces a frame with task_models/stats_index, and deduplicates identical JSON.
+  let caps = "{\"task_models\":[{\"runtime\":\"claude\"}],\"stats_index\":1}"
+  let sent_json = match comma_metadata_step(Ok(caps), cfg, host, "") {
+    (true, Some((_frame, j))) => {
+      debug_assert(j.contains("task_models") && j.contains("stats_index"), "metadata frame must carry capabilities: " + j)
+      j
+    }
+    _ => panic("expected metadata frame on Ok capabilities")
+  }
+  match comma_metadata_step(Ok(caps), cfg, host, sent_json) {
+    (true, None) => ()
+    _ => panic("identical metadata JSON must deduplicate to (true, None)")
+  }
+}

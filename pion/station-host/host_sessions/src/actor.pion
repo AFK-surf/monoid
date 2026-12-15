@@ -160,7 +160,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let connect_pool = WaitPool::new(8,32)
     // Dedicated pool for inbound Comma RPC work (Capabilities, RouterTitle): must never share
     // `connect_pool`, whose workers block waiting on `comma_worker` (AB-BA deadlock).
-    let comma_rpc_pool = WaitPool::new(2,16)
+    let comma_rpc_pool = WaitPool::new(2,32)
     let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
     owner.tiers.pool = Some(waits)
     owner.failover.waits = Some(waits)
@@ -458,7 +458,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let active_ids : Map[String, Array[String]] = Map::new()
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
       let live = ActorLive::new()
-      let live_pools = [waits, grants, connect_pool, hooks_pool]
+      let live_pools = [waits, grants, connect_pool, comma_rpc_pool, hooks_pool]
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         live.tell(actor_sizes(remoting, owner, live_pools))

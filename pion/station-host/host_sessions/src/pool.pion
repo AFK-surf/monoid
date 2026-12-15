@@ -607,15 +607,6 @@ fn WaitPool::stop(self : WaitPool) -> Unit {
   host_runtime::cancel(self.stop_tok)
   self.put_fwd.close()
   self.queue.close()
-  while true {
-    match self.queue.try_recv() {
-      Ok(Some(job)) => {
-        refuse_wait_job(job)
-        let _ = self.held.fetch_add(-1)
-      }
-      _ => break
-    }
-  }
 }
 
 fn refuse_wait_job(job : Job) -> Unit {

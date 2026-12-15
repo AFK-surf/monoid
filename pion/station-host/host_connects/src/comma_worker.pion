@@ -233,6 +233,25 @@ fn build_file_req_params(task : String, session : String, seq : Int64, msg_id_op
   base_codec::json_obj(fields)
 }
 
+// Decides the metadata frame to send from a Capabilities RPC result.
+// Returns `(rpc_ok, frame_and_json_to_send)`: on `Err`, never synthesizes an empty `{}` capabilities frame
+// (which would drop `task_models` and `stats_index` on Comma); caller retries instead.
+fn comma_metadata_step(
+  caps_res : Result[String, String],
+  cfg : LiveConnectConfig,
+  host : CommaHostInfo,
+  last_meta : String,
+) -> (Bool, Option[(base_codec::Json, String)]) {
+  match caps_res {
+    Ok(caps) => {
+      let frame = build_metadata_frame(cfg, host, caps)
+      let meta_json = base_codec::json_stringify(frame)
+      if meta_json == last_meta { (true, None) } else { (true, Some((frame, meta_json))) }
+    }
+    Err(_) => (false, None)
+  }
+}
+
 // Returns `(next_req_id, close_ws, permanent_stop, next_last_meta)`.
 fn dispatch_outbound_item(
   stop : host_runtime::CancelToken,
@@ -257,12 +276,15 @@ fn dispatch_outbound_item(
     // (sent by the worker's loop itself: comma_notices.pion)
     Notify(_, _) => (next_req_id, false, false, last_meta)
     PushMetadata => {
-      let caps = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
-      let frame = build_metadata_frame(cfg, host, caps)
-      let meta_json = base_codec::json_stringify(frame)
-      if meta_json == last_meta { return (next_req_id, false, false, last_meta) }
-      if !ws_send_json(ws, frame) { return (next_req_id, true, false, last_meta) }
-      (next_req_id, false, false, meta_json)
+      let caps_res = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email))
+      if host_runtime::cancelled(stop) { return (next_req_id, true, false, last_meta) }
+      match comma_metadata_step(caps_res, cfg, host, last_meta) {
+        (true, Some((frame, meta_json))) => {
+          if !ws_send_json(ws, frame) { return (next_req_id, true, false, last_meta) }
+          (next_req_id, false, false, meta_json)
+        }
+        _ => (next_req_id, false, false, last_meta)
+      }
     }
     PostTask(_, task, session, text, key, declared, question_raw, files, reply) => {
       let rid = "st-" + next_req_id.to_string()
@@ -559,6 +581,7 @@ pub fn run_comma_worker(
     let mut last_cfg_check = clock_now_ms(w)
     let mut last_rx_ms = last_cfg_check
     let mut last_meta_json = ""
+    let mut next_meta_retry_ms = 0L
     let follows : Array[IndexFollow] = []
     while !host_runtime::cancelled(stop) {
       let now_ms = clock_now_ms(w)
@@ -572,15 +595,24 @@ pub fn run_comma_worker(
       drain_to_queue(now_ms, conn_gen, bridge, out_ch, queued)
       expire_queued(now_ms, queued)
       let cur_meta_ver = bridge.meta_ver.load()
-      if state is Connected && cur_meta_ver != seen_meta_ver {
-        seen_meta_ver = cur_meta_ver
-        let caps = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
+      if state is Connected && cur_meta_ver != seen_meta_ver && now_ms >= next_meta_retry_ms {
+        let caps_res = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email))
         if host_runtime::cancelled(stop) { break }
-        let frame = build_metadata_frame(cfg, host, caps)
-        let meta_json = base_codec::json_stringify(frame)
-        if meta_json != last_meta_json {
-          if !ws_send_json(ws, frame) { break }
-          last_meta_json = meta_json
+        match comma_metadata_step(caps_res, cfg, host, last_meta_json) {
+          (true, Some((frame, meta_json))) => {
+            seen_meta_ver = cur_meta_ver
+            next_meta_retry_ms = 0L
+            if !ws_send_json(ws, frame) { break }
+            last_meta_json = meta_json
+          }
+          (true, None) => {
+            seen_meta_ver = cur_meta_ver
+            next_meta_retry_ms = 0L
+          }
+          (false, _) => {
+            // Keep seen_meta_ver unadvanced so we retry after backoff instead of pushing empty capabilities.
+            next_meta_retry_ms = clock_now_ms(w) + 1000L
+          }
         }
       }
       if state is Connected && queued.length() > 0 {
@@ -677,12 +709,26 @@ pub fn run_comma_worker(
         attempt = 0
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened("stillfail:" + cfg.id))
         let _ = on_change.send(true)
-        seen_meta_ver = bridge.meta_ver.load()
-        let caps = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
+        let meta_ver_before = bridge.meta_ver.load()
+        let caps_res = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email))
         if host_runtime::cancelled(stop) { break }
-        let meta_frame = build_metadata_frame(cfg, host, caps)
-        last_meta_json = base_codec::json_stringify(meta_frame)
-        if !ws_send_json(ws, meta_frame) { break }
+        match comma_metadata_step(caps_res, cfg, host, "") {
+          (true, Some((meta_frame, meta_json))) => {
+            seen_meta_ver = meta_ver_before
+            next_meta_retry_ms = 0L
+            last_meta_json = meta_json
+            if !ws_send_json(ws, meta_frame) { break }
+          }
+          (true, None) => {
+            seen_meta_ver = meta_ver_before
+            next_meta_retry_ms = 0L
+          }
+          (false, _) => {
+            // Keep seen_meta_ver behind meta_ver so the main loop retries after backoff without sending empty `{}`.
+            seen_meta_ver = meta_ver_before - 1
+            next_meta_retry_ms = clock_now_ms(w) + 1000L
+          }
+        }
         let task_arr : Array[base_codec::Json] = []
         for rec in taking_tasks {
           task_arr.push(base_codec::json_obj([
@@ -721,7 +767,7 @@ pub fn run_comma_worker(
         let rid = j_str(msg, "id")
         let method = j_str(msg, "method")
         let params = base_codec::json_get(msg, "params").unwrap_or(base_codec::json_obj([]))
-        handle_comma_request(w, data, ws, cfg, eff_ws, conn_gen, bridge, posting, inflight_in, rid, method, params)
+        handle_comma_request(w, data, ws, cfg, eff_ws, conn_gen, bridge, posting, inflight_in, rid, method, params, stop=stop)
         if !drain_inflight_inbound(w, data, ws, cfg, conn_gen, inflight_in) { break }
       }
     }

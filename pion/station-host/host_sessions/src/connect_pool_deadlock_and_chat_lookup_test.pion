@@ -7,11 +7,11 @@ import "station_store"
 import "station_sys"
 
 // Regression tests for:
-// 1. connect_pool <-> comma_worker AB-BA deadlock (dedicated comma_rpc_pool, stop-cancellable comma_recv_reply, WaitPool::stop queue drain).
+// 1. connect_pool <-> comma_worker AB-BA deadlock (dedicated comma_rpc_pool and stop-cancellable comma_recv_reply).
 // 2. chat_read & chat_history lookup on external connect threads where threads.home IS NULL.
 // 3. remote_or_local_download_inbound_files routing Hub-hosted connects through connector_stream("download").
 
-test "comma_rpc_pool stays unblocked when connect_pool is saturated and WaitPool::stop drains queued jobs" {
+test "comma_rpc_pool stays unblocked when connect_pool is saturated and stop cancels comma_recv_reply" {
   let connect_pool = WaitPool::new(1, 2)
   let comma_rpc_pool = WaitPool::new(1, 4)
 
@@ -47,21 +47,49 @@ test "comma_rpc_pool stays unblocked when connect_pool is saturated and WaitPool
     reply_ch: isolated_reply,
   })), "comma_rpc_pool must accept Capabilities while connect_pool is saturated")
 
-  // Stopping connect_pool MUST immediately drain and refuse all queued jobs even with no worker popping them.
+  // Stopping connect_pool cancels its stop_tok without blocking the caller thread, rejects new work,
+  // and immediately unblocks in-flight comma_recv_reply calls waiting on connect_pool.stop_tok.
   connect_pool.stop()
-  debug_assert(connect_pool.held.load() == 0, "WaitPool::stop must release held count for drained jobs")
+  debug_assert(host_runtime::cancelled(connect_pool.stop_tok), "connect_pool.stop must cancel stop_tok")
+  debug_assert(!connect_pool.has_room(), "stopped pool must report no room")
+  let q3 : Channel[Result[String, String]] = Channel::new(1)
+  debug_assert(!connect_pool.submit(Job::CommaCapabilities(CommaCapabilitiesJob::{
+    data: "/tmp/unused",
+    cws: "w1",
+    index_kept: false,
+    owner_active_ms: None,
+    preloaded_statuses: None,
+    reply_ch: q3,
+  })), "stopped pool must reject new submissions")
+  let inflight_ch : Channel[Result[String, String]] = Channel::new(1)
+  match comma_recv_reply(inflight_ch, connect_pool.stop_tok, 10000L, "closed", "timeout") {
+    Err(e) => debug_assert(e == "station stopping", "stop_tok cancels comma_recv_reply: " + e)
+    Ok(_) => panic("expected station stopping when connect_pool.stop_tok is cancelled")
+  }
+  // Workers drain remaining queued jobs via refuse_wait_job once stopped != 0.
+  while true {
+    match connect_pool.queue.try_recv() {
+      Ok(Some(job)) => refuse_wait_job(job)
+      _ => break
+    }
+  }
   match q1.try_recv() {
     Ok(Some(Err(e))) => debug_assert(e == "station stopping", "q1 refused: " + e)
-    _ => panic("WaitPool::stop must immediately refuse queued job 1")
+    _ => panic("refuse_wait_job must refuse queued job 1")
   }
   match q2.try_recv() {
     Ok(Some(Err(e))) => debug_assert(e == "station stopping", "q2 refused: " + e)
-    _ => panic("WaitPool::stop must immediately refuse queued job 2")
+    _ => panic("refuse_wait_job must refuse queued job 2")
   }
   comma_rpc_pool.stop()
+  debug_assert(host_runtime::cancelled(comma_rpc_pool.stop_tok), "comma_rpc_pool.stop must cancel stop_tok")
+  match comma_rpc_pool.queue.try_recv() {
+    Ok(Some(job)) => refuse_wait_job(job)
+    _ => panic("expected queued Capabilities job in comma_rpc_pool")
+  }
   match isolated_reply.try_recv() {
     Ok(Some(Err(e))) => debug_assert(e == "station stopping", "isolated_reply refused on stop: " + e)
-    _ => panic("comma_rpc_pool.stop must drain queued Capabilities job")
+    _ => panic("refuse_wait_job must refuse queued Capabilities job")
   }
 
   // Verify comma_recv_reply handles Ok, Err, closed channel, stop cancellation, and deadline timeout cleanly.
