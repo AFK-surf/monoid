@@ -396,6 +396,22 @@ fn runtime_stage_account_db_k(
     }
     None => ()
   }
+  stage_account_db_k(sess, subject, fn(r : Result[StagedAccountDb, String]) -> Unit {
+    match r {
+      Ok(st) => k(Ok(Some(st)))
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+/// `subject`'s database staged whatever `sess` mounts (`runtime_stage_account_db_k` for its own, `open_account_slot_k`
+/// for a slot of its own beside it): the pool's handle held for this staging, and what the host keeps of its pending
+/// purges and person lock read beside it.
+fn stage_account_db_k(sess : RuntimeSession, subject : String, k : (Result[StagedAccountDb, String]) -> Unit) -> Unit {
+  if subject.length() == 0 {
+    k(Err("account_sub_mismatch: empty subject"))
+    return
+  }
   let (new_db, new_gen) = match pool_stage(sess, subject) {
     Ok(slot) => (slot.db, slot.gen)
     Err(e) => {
@@ -410,14 +426,14 @@ fn runtime_stage_account_db_k(
         sync::HostStorageRead::Found(pj) => Some(pj)
         _ => None
       }
-      k(Ok(Some(StagedAccountDb::{
+      k(Ok(StagedAccountDb::{
         sub: subject,
         gen: new_gen,
         new_db: new_db,
         host_purges_read: host_purges_read,
         host_purges_shared: is_shared,
         person_lock_opt: person_lock_opt,
-      })))
+      }))
     })
   }
   read_storage_json_state_k(sess.sh, sub_host_key, fn(rd : sync::HostStorageRead) -> Unit {
