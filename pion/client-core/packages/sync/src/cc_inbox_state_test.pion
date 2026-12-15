@@ -271,8 +271,8 @@ test "two devices with no id keep each its own actor, made once and kept, and th
   let two = bp_core(rt, CarryStation::new())
   // (the test shell draws the same bytes for both: the second as though its draw were another, kept in its record)
   match two.progress_who(OPS_WS) {
-    Some(sub) => match two.inbox_held_read(OPS_WS, sub) {
-      Ok(h) => { let _ = two.inbox_write(OPS_WS, sub, h, false, actor=Some("bbbbbbbbbbbbbbbb")) }
+    Some(sub) => match two.inbox_record(OPS_WS, sub) {
+      Ok(h) => { let _ = two.inbox_write(OPS_WS, sub, InboxHeld::{ state: h.state, owed: h.owed, met: h.met, actor: Some("bbbbbbbbbbbbbbbb") }, (h.state, h.owed, h.met), false) }
       Err(e) => panic(e)
     }
     None => panic("signed in")
