@@ -361,6 +361,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let deferred_rows : Array[(String, Option[base_codec::Json])] = []
   let before_entry = self.db.table_generation("entry")
   let replaced : Array[(Int, Int)] = []
+  let entry_writes = [0]
   let pending_events : Array[CoreEvent] = []
   let batch_updates : Array[base_codec::Json] = []
   let overview_told : Array[(String, base_codec::Json)] = []
@@ -494,7 +495,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         (self.on_searched)()
       }
       let first = replaced.length()
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
@@ -630,7 +631,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
             _ => ()
           }
         }
-        if numbers.length() > 0 || removed_peek_threads.length() > 0 { (self.on_entry_numbers)(before_entry, after_entry, numbers, removed_peek_threads) }
+        if numbers.length() > 0 || removed_peek_threads.length() > 0 { self.notify_entry_numbers(before_entry, after_entry, numbers, removed_peek_threads, entry_writes[0]) }
         if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
       }
       self.burst_committed()

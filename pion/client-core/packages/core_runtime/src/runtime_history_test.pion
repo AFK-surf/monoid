@@ -227,15 +227,18 @@ fn rh_db(h : Harness) -> RhDb {
     if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n" {
       return Some(ints(held(st, sql::col_int(p, 1))))
     }
-    if stmt == sync::sql_entry_put() {
-      let key = st + "\n" + sql::col_int(p, 1).to_string()
-      let ns = d.entries.get(key).unwrap_or([])
-      let n = sql::col_int(p, 2)
-      if !ns.contains(n) {
-        ns.push(n)
-        ns.sort()
+    if stmt == sync::sql_entry_put() || stmt.starts_with("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ") {
+      for row in 0..<(p.length() / 4) {
+        let at = row * 4
+        let key = sql::col_text(p, at) + "\n" + sql::col_int(p, at + 1).to_string()
+        let ns = d.entries.get(key).unwrap_or([])
+        let n = sql::col_int(p, at + 2)
+        if !ns.contains(n) {
+          ns.push(n)
+          ns.sort()
+        }
+        d.entries.set(key, ns)
       }
-      d.entries.set(key, ns)
       return Some([base_codec::Json::Null])
     }
     // (every thread and session paged by its key, as the rest is prepared: `history_listed_thread_page`, `history_listed_session_page`)

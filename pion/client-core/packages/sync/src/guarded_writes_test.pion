@@ -107,7 +107,7 @@ test "a letter said again as it is held changes nothing; one moved is put in its
     sql::SqlResult::Err(e) => panic("guarded writes: letters again: " + e.message)
   }
   gw_must(gw_changes(db) == before, "letters again change nothing")
-  // A batch putting one number twice (A, B, A) ends as its last, each statement seeing the one before.
+  // A batch putting one number twice (A, B, A) keeps only the last value.
   match store::log_put(db, "letter", GW_ST, 7, [(2, "{\"v\":\"B\"}"), (2, items[1].1)]) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("guarded writes: letters A B A: " + e.message)

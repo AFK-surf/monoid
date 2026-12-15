@@ -413,8 +413,8 @@ fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base
   if items.length() == 0 {
     return
   }
-  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
-    store::log_put(self.db, "letter", st, th, items)
+  match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::log_put_in_burst(b, "letter", st, th, items)
   }) {
     sql::SqlResult::Ok(_) => self.page_thread_changed(st, th)
     sql::SqlResult::Err(_) => ()

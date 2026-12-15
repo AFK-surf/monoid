@@ -261,17 +261,132 @@ pub fn sql_log_put(table : String) -> String {
   }
 }
 
-/// Puts a log's items (their own `n`), each as it came, one statement each in order; one already held written anew
-/// only where it differs (`sql_log_put`).
-pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Unit] {
-  let q = sql_log_put(table)
-  for it in items {
-    let (n, json) = it
-    match db.run_typed(q, params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(json)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
+fn log_chunks(prefix : String) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
+  for size in [64, 16, 8, 4, 2, 1] {
+    let values = [prefix]
+    for _ in 1..<size { values.push("(?, ?, ?, ?)") }
+    out.push((size, values.join(", ")))
   }
+  out
+}
+
+let ENTRY_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)")
+let LETTER_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)")
+
+pub fn sql_log_put_chunk(table : String, size : Int) -> String {
+  let chunks = if table == "letter" { LETTER_CHUNKS } else { ENTRY_CHUNKS }
+  for c in chunks { if c.0 == size { return c.1 } }
+  panic("unsupported log chunk size")
+}
+
+fn log_params(st : String, th : Int, n : Int, raw : String) -> Array[sql::SqlParam] {
+  [sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]
+}
+
+/// The caller has compared these rows under the write lock. Each statement advances the table generation once.
+pub fn log_put_rows_in_burst(b : sql::Burst, table : String, rows : Array[(String, Int, Int, String)]) -> sql::SqlResult[Int] {
+  let chunks = if table == "letter" { LETTER_CHUNKS } else { ENTRY_CHUNKS }
+  let mut at = 0
+  let mut stmts = 0
+  for c in chunks {
+    while rows.length() - at >= c.0 {
+      let params : Array[sql::SqlParam] = []
+      for i in at..<(at + c.0) {
+        let (st, th, n, raw) = rows[i]
+        params.push(sql::SqlParam::Text(st))
+        params.push(sql::SqlParam::Int(th))
+        params.push(sql::SqlParam::Int(n))
+        params.push(sql::SqlParam::Text(raw))
+      }
+      if b.run_typed(c.1, params=params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      at += c.0
+      stmts += 1
+    }
+    if at == rows.length() { break }
+  }
+  sql::SqlResult::Ok(stmts)
+}
+
+/// Read one bounded range for a page, or only the requested keys for a sparse batch.
+pub fn log_held(b : sql::Burst, table : String, st : String, th : Int, ns : Array[Int]) -> sql::SqlResult[Map[Int, String]] {
+  let held : Map[Int, String] = Map::new()
+  if ns.length() == 0 { return sql::SqlResult::Ok(held) }
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let mut lo = ns[0]
+  let mut hi = lo
+  for n in ns {
+    if n < lo { lo = n }
+    if n > hi { hi = n }
+  }
+  let result = if hi.to_int64() - lo.to_int64() <= ns.length().to_int64() * 4L {
+    log_range(b.db, table, st, th, lo, hi)
+  } else {
+    let q = if table == "letter" {
+      "SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    } else {
+      "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    }
+    let ids : Array[String] = []
+    for n in ns { ids.push(n.to_string()) }
+    held_pairs(b.db, q, [sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Text("[" + ids.join(",") + "]")])
+  }
+  match result {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => { for r in rows { held.set(r.0, r.1) } }
+  }
+  sql::SqlResult::Ok(held)
+}
+
+fn log_unique(items : Array[(Int, String)]) -> Array[(Int, String)] {
+  let mut sorted = true
+  for i in 1..<items.length() {
+    if items[i].0 <= items[i - 1].0 { sorted = false; break }
+  }
+  if sorted { return items }
+  let last : Map[Int, Int] = Map::new()
+  for i in 0..<items.length() { last.set(items[i].0, i) }
+  let out : Array[(Int, String)] = []
+  for i in 0..<items.length() { if last.get(items[i].0) == Some(i) { out.push(items[i]) } }
+  out
+}
+
+fn log_put_many(b : sql::Burst, table : String, station : String, thread : Int, unique : Array[(Int, String)]) -> sql::SqlResult[Int] {
+  let ns : Array[Int] = []
+  for it in unique { ns.push(it.0) }
+  let held = match log_held(b, table, station, thread, ns) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(h) => h
+  }
+  let pending : Array[(String, Int, Int, String)] = []
+  for it in unique {
+    if held.get(it.0) != Some(it.1) { pending.push((station, thread, it.0, it.1)) }
+  }
+  if pending.length() == 0 { return sql::SqlResult::Ok(0) }
+  log_put_rows_in_burst(b, table, pending)
+}
+
+pub fn log_put_in_burst(b : sql::Burst, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Int] {
+  if items.length() == 0 { return sql::SqlResult::Ok(0) }
+  let unique = log_unique(items)
+  if unique.length() == 1 {
+    let (n, raw) = unique[0]
+    if b.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    return sql::SqlResult::Ok(1)
+  }
+  log_put_many(b, table, station, thread, unique)
+}
+
+pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, items : Array[(Int, String)]) -> sql::SqlResult[Unit] {
+  if items.length() == 0 { return sql::SqlResult::Ok(()) }
+  let unique = log_unique(items)
+  let result = if unique.length() == 1 {
+    let (n, raw) = unique[0]
+    db.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw))
+  } else {
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { log_put_many(b, table, station, thread, unique) })
+  }
+  if result is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   sql::SqlResult::Ok(())
 }
 

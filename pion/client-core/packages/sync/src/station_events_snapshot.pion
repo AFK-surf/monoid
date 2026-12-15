@@ -454,7 +454,7 @@ pub fn StationEvents::apply_thread_entries_in_burst(
   payload : base_codec::Json,
   quiet : Bool = false,
   around_found : Bool = false,
-) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
+) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])], Int)] {
   if !is_valid_thread_entries_payload(payload, expected_thread) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_thread_entries" })
   }
@@ -463,9 +463,11 @@ pub fn StationEvents::apply_thread_entries_in_burst(
     _ => []
   }
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
+  if entries.length() == 0 { return sql::SqlResult::Ok((0, [], [], 0)) }
+  let pending : Array[(String, Int, Int, String, Option[String])] = []
   // Only around_reply's Found has strictly increasing keys in one span of at most 2 * CHAT_PAGE.
   // Take the write lock before comparing with the rows kept by this same transaction.
-  let held = if around_found && entries.length() > 0 {
+  let held = if around_found {
     match b.begin() {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -492,9 +494,10 @@ pub fn StationEvents::apply_thread_entries_in_burst(
       None => false
     }
     if !same {
-      match put_entry(b, self.station, expected_thread, n, raw, sources) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+      if !around_found && entries.length() == 1 {
+        if put_entry(b, self.station, expected_thread, n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      } else {
+        pending.push((self.station, expected_thread, n, raw, sources))
       }
       if around_found { written.push(item) }
     }
@@ -514,7 +517,11 @@ pub fn StationEvents::apply_thread_entries_in_burst(
       added_entries.push((expected_thread, store::Entry::of_json(n, item), ck))
     }
   }
-  sql::SqlResult::Ok((written.length(), written, added_entries))
+  let result = if around_found { put_entries_in_burst(b, pending) } else if entries.length() == 1 { sql::SqlResult::Ok(1) } else { put_page_rows(b, pending) }
+  match result {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(writes) => sql::SqlResult::Ok((written.length(), written, added_entries, writes))
+  }
 }
 
 /// Apply post-commit cache, index, and outbox notifications for one thread's entries written in a burst.
@@ -546,7 +553,7 @@ pub fn StationEvents::commit_thread_entries_side_effects(
 }
 
 /// Apply a validated `GET /threads/<expected_thread>/entries` `{last, entries}` response in a single
-/// `sql::Burst` transaction. Only a validated time lookup skips entries already held verbatim. When `quiet` is false,
+/// `sql::Burst` transaction. Only a validated time lookup omits identical entries from notifications. When `quiet` is false,
 /// emits `EntryAdded` into `outbox`; background history backfill passes `quiet=true` so cold sync
 /// does not flood `outbox` with thousands of unsubscribed entries.
 /// Never clears `dirty_threads` or mutates DB on malformed / cross-thread payloads.
@@ -567,7 +574,7 @@ pub fn StationEvents::apply_thread_entries(
     return sql::SqlResult::Ok(0)
   }
   let before_entry = self.db.table_generation("entry")
-  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])])] {
+  let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])], Int)] {
     self.apply_thread_entries_in_burst(b, expected_thread, payload, quiet=quiet, around_found=around_found)
   })
   match res {
@@ -575,12 +582,12 @@ pub fn StationEvents::apply_thread_entries(
       self.burst_rolled_back()
       sql::SqlResult::Err(e)
     }
-    sql::SqlResult::Ok((count, entries, added_entries)) => {
+    sql::SqlResult::Ok((count, entries, added_entries, writes)) => {
       self.burst_committed()
       if entries.length() > 0 {
         let numbers : Array[(Int, Int)] = []
         for e in entries { numbers.push((expected_thread, j_int(e, "n"))) }
-        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers, [])
+        self.notify_entry_numbers(before_entry, self.db.table_generation("entry"), numbers, [], writes)
         (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), [expected_thread])
       }
       self.commit_thread_entries_side_effects(expected_thread, entries, before, self.db.write_generation(), quiet, added_entries)
@@ -771,6 +778,7 @@ pub fn StationEvents::apply_snapshot(
 ) -> sql::SqlResult[Int] {
   let changed_chats : Array[String] = []
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
+  let entry_writes = [0]
   let before_entry = self.db.table_generation("entry")
   let snap_events : Array[CoreEvent] = []
   let (has_chats_arr, chats_arr) : (Bool, Array[base_codec::Json]) = match snapshot {
@@ -851,32 +859,40 @@ pub fn StationEvents::apply_snapshot(
     }
     match base_codec::json_get(snapshot, "entries") {
       Some(base_codec::Json::Arr(entries)) => {
+        let pending : Array[(String, Int, Int, String, Option[String])] = []
         for i in 0..<entries.length() {
           let original = entries[i]
           let th = j_int(original, "thread")
           let n = j_int(original, "n")
           let (item, sources) = split_entry(original, n)
           let raw = base_codec::json_stringify(item)
-          match put_entry(b, self.station, th, n, raw, sources) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => {
-              let ck = match j_opt_str(item, "clientKey") {
-                Some(k) => Some(k)
-                None => j_opt_str(item, "idem")
+          if entries.length() == 1 {
+            if put_entry(b, self.station, th, n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+            entry_writes[0] = 1
+          } else {
+            pending.push((self.station, th, n, raw, sources))
+          }
+          let ck = match j_opt_str(item, "clientKey") {
+            Some(k) => Some(k)
+            None => j_opt_str(item, "idem")
+          }
+          match ck {
+            Some(key) => {
+              let cb = self.on_entry_client_key
+              match cb(b, th, n, key) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
               }
-              match ck {
-                Some(key) => {
-                  let cb = self.on_entry_client_key
-                  match cb(b, th, n, key) {
-                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                    sql::SqlResult::Ok(_) => ()
-                  }
-                }
-                None => ()
-              }
-              added_entries.push((th, store::Entry::of_json(n, item), ck))
-              count += 1
             }
+            None => ()
+          }
+          added_entries.push((th, store::Entry::of_json(n, item), ck))
+          count += 1
+        }
+        if pending.length() > 0 {
+          match put_page_rows(b, pending) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(n) => entry_writes[0] = n
           }
         }
       }
@@ -984,7 +1000,7 @@ pub fn StationEvents::apply_snapshot(
           threads.push(e.0)
           numbers.push((e.0, e.1.n))
         }
-        (self.on_entry_numbers)(before_entry, self.db.table_generation("entry"), numbers, [])
+        self.notify_entry_numbers(before_entry, self.db.table_generation("entry"), numbers, [], entry_writes[0])
         (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), threads)
       }
       self.burst_committed()
