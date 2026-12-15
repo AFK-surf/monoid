@@ -150,7 +150,7 @@ let att_quick_detail_words : ui::TextStyle = ui::text_style(size=.Meta, color=.M
 
 // origin: attention_side_node.pion (its head: compact single-row header + the filters in effect as pills, 0px while none is)
 fn att_side_head() -> ui::Style {
-  style_kept("att_side_head", fn() { ui::style(w=.Full, pl=.S4, pr=.Exact(9.0), pt=.S3, pb=.S1, gap=.S1) })
+  style_kept("att_side_head", fn() { ui::style(w=.Full, pl=.S4, pr=.Exact(9.0), pt=.S2, pb=.S1, gap=.S1) })
 }
 
 // origin: attention_side_node.pion (its name and 通知设置 at its end, their middles on one line)

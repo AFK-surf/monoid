@@ -466,6 +466,12 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 }
               }
             }
+            if call_name == "decision.close" || call_name == "decision.dismiss" {
+              match proto_int(params, "thread") {
+                Some(th) => self.inbox_auto_keep_chat(st_target, th, seq=match proto_int(params, "seq") { Some(s) => Some(s.to_int64()); None => None })
+                None => ()
+              }
+            }
             return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id))
           }
           return Some(self.call_station_read(id, call_name, req, st_target))

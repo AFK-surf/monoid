@@ -1213,6 +1213,125 @@ fn ClientCore::inbox_bad_param(self : ClientCore, id : Int64, what : String) -> 
   Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", what)]) }))
 }
 
+/// Shared single-read/single-write mutation for `inboxState.kept` (used by `inbox.keep` RPC and Core auto-keep).
+fn ClientCore::inbox_keep_entry(
+  self : ClientCore,
+  ws : String,
+  sub : String,
+  key : String,
+  seq : Option[Int64],
+  remove : Bool,
+) -> Result[Unit, String] {
+  let prev = self.inbox_record(ws, sub)?
+  let cur = inbox_state_copy(prev.state)
+  let mut held = prev
+  if remove {
+    self.inbox_take_out(cur, [key])
+  } else {
+    // (a dot of this device's next: what it keeps, under what it has seen; any dot it held before is in the context)
+    let (actor, with_actor) = self.inbox_actor(prev)
+    held = with_actor
+    let counter = cur.kept_ctx.get(actor).unwrap_or(0L) + 1L
+    cur.kept_ctx.set(actor, counter)
+    cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at: self.choose_now(), seq }]))
+  }
+  self.inbox_take(ws, sub, cur, None, held=held)
+}
+
+/// Core-level auto-keep invariant when `experimental.inbox` is ON: reading an unread chat (including one currently in
+/// front) or answering/resolving a pending decision/alert keeps the chat in `inboxState.kept` as read/handled until
+/// explicitly deleted (`×`, `清除已读`, or archived). Zero cost when `inbox` is OFF or the chat is already kept.
+fn ClientCore::inbox_auto_keep_chat(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  seq~ : Option[Int64] = None,
+  only_if_marked~ : Bool = false,
+  from_attend~ : Bool = false,
+) -> Unit {
+  if !self.inbox_feature_enabled() || self.db.is_read_only() || self.db.is_closed() {
+    return
+  }
+  let ws = {
+    let from_addr = choose_scope_of(station)
+    if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(station, fallback_ws=self.workspace) }
+  }
+  if ws.length() == 0 {
+    return
+  }
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return
+  }
+  let rec = match store::get_chat_by_thread(self.db, station, thread) {
+    sql::SqlResult::Ok(Some(r)) => r
+    _ => return
+  }
+  let raw = match base_codec::json_parse(rec.json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return
+  }
+  if j_bool(raw, "archived") || j_bool(raw, "muted") || views::is_led_subchat(raw) {
+    return
+  }
+  let key = if rec.id.length() > 0 {
+    "chat:" + station + "/" + rec.id
+  } else {
+    "chat:" + station + "/thread:" + thread.to_string()
+  }
+  if key.length() > INBOX_KEY_MOST {
+    return
+  }
+  // Idempotent 0-write short-circuit: already present in `kept` (live `lastActiveAt`/`what` is read from `chat` row).
+  let shown = self.inbox_state_shown(ws)
+  if shown.kept.contains(key) {
+    return
+  }
+  if only_if_marked {
+    let unread = match rec.unread {
+      Some(v) => v != 0
+      None => j_bool(raw, "unread")
+    }
+    let has_wait = views::undecided_of_row(raw).length() > 0
+    let has_state = match store::row_state(present::cj_arr(raw, "agents")) {
+      Some("block") | Some("failed") => true
+      _ => false
+    }
+    // Live-focused chat race: `thread` SSE entry may trigger `attend_check_due_read` before the `chat` row's
+    // `unread=true` arrives; check whether the newly read entry is an agent message so actively viewed replies
+    // still enter Notification Center as read/handled without polluting it on the user's own sends.
+    let live_agent_entry = if !unread && !has_wait && !has_state && from_attend {
+      match seq {
+        Some(s) if s > 0L => match store::get_entry_json(self.db, station, thread, s.to_int()) {
+          sql::SqlResult::Ok(Some(ej_str)) => match base_codec::json_parse(ej_str) {
+            base_codec::JsonParseResult::Ok(ej) =>
+            present::cj_string(ej, "kind") == Some("message") && present::cj_string(ej, "authorKind") == Some("agent")
+            base_codec::JsonParseResult::Err(_) => false
+          }
+          _ => false
+        }
+        _ => false
+      }
+    } else {
+      false
+    }
+    if !unread && !has_wait && !has_state && !live_agent_entry {
+      return
+    }
+  }
+  let eff_seq : Option[Int64] = match seq {
+    Some(s) if s >= 0L => Some(s)
+    _ => match base_codec::json_get(raw, "last") {
+      Some(last) => match inbox_count(base_codec::json_get(last, "seq"), 0L) {
+        Some(s) => Some(s)
+        None => None
+      }
+      None => None
+    }
+  }
+  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false)
+}
+
 /// `inbox.keep { workspace, key, seq?, remove? }` (`inbox-state.ts` `keep`): a chat read in the inbox kept there read, or
 /// (`remove: true`) taken out of it.
 fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -1240,23 +1359,7 @@ fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_code
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let prev = match self.inbox_record(ws, sub) {
-    Ok(h) => h
-    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
-  }
-  let cur = inbox_state_copy(prev.state)
-  let mut held = prev
-  if remove {
-    self.inbox_take_out(cur, [key])
-  } else {
-    // (a dot of this device's next: what it keeps, under what it has seen; any dot it held before is in the context)
-    let (actor, with_actor) = self.inbox_actor(prev)
-    held = with_actor
-    let counter = cur.kept_ctx.get(actor).unwrap_or(0L) + 1L
-    cur.kept_ctx.set(actor, counter)
-    cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at: self.choose_now(), seq }]))
-  }
-  match self.inbox_take(ws, sub, cur, None, held=held) {
+  match self.inbox_keep_entry(ws, sub, key, seq, remove) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
