@@ -41,7 +41,7 @@ fn sap_rows(db : sql::Sql, address : String) -> Option[(String, String)] {
 fn sap_parts_match(db : sql::Sql, refdb : sql::Sql, step : String) -> Unit {
   for cold in [false, true] {
     let table = if cold { "station_part_profiles" } else { "station_part" }
-    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
+    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
     let fields : Array[String] = []
     for col in cols { fields.push(col + ", " + col + "_rev") }
     let q = "SELECT " + fields.join(", ") + " FROM " + table + " WHERE address = ?"

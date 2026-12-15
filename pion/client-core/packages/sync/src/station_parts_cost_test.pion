@@ -61,17 +61,18 @@ fn parts_cost(native : Bool) -> Array[Int64] {
     let (after, _) = store::station_part_revisions(sql::Burst::new(core.db), OR_ST)
     let changed = store::station_parts_changed(before, after)
     cw_say("parts-cost native=" + native.to_string() + " " + step + " sql=" + calls.to_string() + " vm=" + steps.to_string() + " station=" + upsert.to_string() + " hot=" + hot.to_string() + " cold=" + cold.to_string() + " changed=" + changed.join(","))
-    ch_must(upsert > 0L && before.keys().length() == 11 && after.keys().length() == 11, step + " wrote overview")
+    ch_must(upsert > 0L && before.keys().length() == 12 && after.keys().length() == 12, step + " wrote overview")
     let expected = match step {
-      "name" => ""
+      "name" => "brief"
       "profiles" => "profiles,profiled"
       _ => "part,row"
     }
     ch_must(changed.join(",") == expected, step + " revisions")
     for col in changed { ch_must(after.get(col) == Some(before.get(col).unwrap_or(-2L) + 1L), step + " " + col) }
     if native {
-      // (a name moves no part; profiles that keep their connects and alerts as they project ask station_part nothing)
-      ch_must(hot == (if step == "name" || step == "profiles" { 0 } else { 1 }), step + " hot statements")
+      // (a name moves the brief alone; profiles that keep their connects and alerts as they project ask station_part
+      // nothing)
+      ch_must(hot == (if step == "profiles" { 0 } else { 1 }), step + " hot statements")
       ch_must(cold == (if step == "profiles" { 1 } else { 0 }), step + " cold statements")
     }
     totals.push(steps)

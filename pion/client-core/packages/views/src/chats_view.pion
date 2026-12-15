@@ -1005,7 +1005,7 @@ pub fn project_chats(
   store::kept_for_language(db, lang)
   let mut need = read_rows
   if read_rows.length() > 0 && db.verified_tables.contains("chat_row") {
-    match kept_listed_payloads(db, read_rows) {
+    match kept_listed_payloads(db, read_rows, listed_prefixes) {
       sql::SqlResult::Err(_) => ()
       sql::SqlResult::Ok(rows) => {
         let by_owner : Map[String, KeptListedRow] = Map::new()

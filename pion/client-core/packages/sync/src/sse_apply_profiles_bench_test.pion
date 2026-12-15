@@ -130,7 +130,7 @@ fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
 fn sab_parts_text_same(db : sql::Sql, step : String) -> Unit {
   for cold in [false, true] {
     let table = if cold { "station_part_profiles" } else { "station_part" }
-    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
+    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
     let rows = match db.all("SELECT " + cols.join(", ") + " FROM " + table + " WHERE address IN ('ws/a', 'ws/ref') ORDER BY address") {
       sql::SqlResult::Ok(rs) => rs
       sql::SqlResult::Err(e) => panic(e.message)

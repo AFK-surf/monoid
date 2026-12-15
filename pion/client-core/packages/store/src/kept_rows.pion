@@ -27,6 +27,29 @@ fn kept_declarations() -> Array[KeptDecl] {
   ]
 }
 
+/// The covering index a kept table's language sweep (`kept_for_language`) reads its keys of, by its name: none for a
+/// table that sweep does not read by `key`.
+fn kept_key_index(table : String) -> Option[(String, String)] {
+  match table {
+    "chat_row" | "profile_row" => Some((table + "_key", "CREATE INDEX " + table + "_key ON " + table + " (key)"))
+    _ => None
+  }
+}
+
+/// The kept tables' key indexes an open left to after the first views (their table held rows): by name, with its
+/// statement, for `maint_log_indexes_left` and `maint_log_index` (`log.index:<name>`, never forced: the sweep reads
+/// the same rows without it).
+pub fn kept_key_indexes() -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for d in kept_declarations() {
+    match kept_key_index(d.table) {
+      Some((name, ddl)) => out.push((name, d.table, ddl))
+      None => ()
+    }
+  }
+  out
+}
+
 fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   let drop = fn(row : String) -> String {
     let id = if self.source == "chat" { " AND id = " + row + ".id" } else { "" }
@@ -74,8 +97,23 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
     }
     let key = "kept " + d.table
     let version = snapshot.get(key)
-    if !remake && (invalidated || version != Some(d.version)) {
+    let emptied = !remake && (invalidated || version != Some(d.version))
+    if emptied {
       statements.push("DELETE FROM " + d.table)
+    }
+    // (its key index made with the table, or where it is emptied now or holds no rows: else after the first views, a
+    // task of the register, never on a cold start; what is kept is never let go of for it)
+    match kept_key_index(d.table) {
+      Some((name, idx)) => {
+        let had = snapshot.get(name).unwrap_or("")
+        if remake {
+          statements.push(idx)
+        } else if spaced(had) != idx && (emptied || table_is_empty(db, "SELECT 1 FROM " + d.table + " LIMIT 1")) {
+          if had != "" { statements.push("DROP INDEX " + name) }
+          statements.push(idx)
+        }
+      }
+      None => ()
     }
     if statements.length() == 0 && version == Some(d.version) {
       db.verified_tables.set(d.table, true)
@@ -132,13 +170,19 @@ pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
   if db.verified_tables.contains(checked) { return }
   for table in ["chat_row", "profile_row", "station_fit"] {
     if !db.verified_tables.contains(table) { continue }
-    let clause = if table == "station_fit" { "shapes GLOB 'pion/*' AND shapes<>?" } else { "key GLOB 'pion/*' AND substr(key,1,length(?1))<>?1" }
     let current = match table {
       "chat_row" => LISTED_CHAT_KEY_PREFIX + lang + "/"
       "station_fit" => OVERVIEW_FIT_KEY
       _ => "pion/1/" + lang + "/"
     }
-    let params = [base_codec::json_str(current)]
+    // (a Pion key not of this language: `pion/` up to it, and from past it up to `pion0`, '0' the byte after '/', both
+    // ranges of `<table>_key` alone; `current` ends in '/', so `current_end` is the first key after every one it begins)
+    let (clause, params) = if table == "station_fit" {
+      ("shapes GLOB 'pion/*' AND shapes<>?", [base_codec::json_str(current)])
+    } else {
+      let current_end = current.slice(0, current.length() - 1) + "0"
+      ("(key >= 'pion/' AND key < ?1) OR (key >= ?2 AND key < 'pion0')", [base_codec::json_str(current), base_codec::json_str(current_end)])
+    }
     match db.all("SELECT 1 FROM " + table + " WHERE " + clause + " LIMIT 1", params=params) {
       sql::SqlResult::Ok(rs) if rs.length() > 0 => match db.run("DELETE FROM " + table + " WHERE " + clause,params=params) {
         sql::SqlResult::Err(_) => return
