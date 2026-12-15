@@ -1138,6 +1138,7 @@ pub fn ClientCore::resolve_made_pending_session(self : ClientCore, st : String, 
 
 /// The `chatRow` topic.
 fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  self.holders.rows.targets.remove(row_target_key(topic))
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
@@ -1176,7 +1177,10 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
   }
   match self.chat_whole_row_shown(st, sess, final_st, dest_ws, resolved~) {
     // (with a message sent here that did not go, as the list's row says it: `views.ts` `#wholeRow`'s `#unsentRow`)
-    sql::SqlResult::Ok(row) => Some(protocol::CoreEvent::Value(id, self.chat_row_unsent(final_st, row), None))
+    sql::SqlResult::Ok(row) => {
+      if resolved.is_some() { self.note_row_target(topic, final_st, row) }
+      Some(protocol::CoreEvent::Value(id, self.chat_row_unsent(final_st, row), None))
+    }
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

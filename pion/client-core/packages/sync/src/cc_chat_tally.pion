@@ -173,6 +173,8 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
 
 /// One thing to read again of a tally, as a driver tells it.
 pub enum ChatRefresh {
+  /// No selector. A completed pass covers every reader.
+  All(String)
   /// A topic's subscriptions, those `only` says.
   Topic(String, (protocol::Topic) -> Bool)
   /// A chat's page: those of the threads touched (none: every one), and of the subscriptions naming no thread yet,
@@ -243,7 +245,7 @@ pub fn ClientCore::chat_tally_refresh(
     out.push(ChatRefresh::Chats(if t.all_dirty || t.keys.length() == 0 { None } else { Some(t.keys) }))
     // (a chat's sub-chats are of its rows: `views.ts` `#chatSubchats`' sources; so are where a shared thing goes)
     if t.subchats_unscoped || t.all_dirty {
-      out.push(ChatRefresh::Topic("chatSubchats", fn(_topic : protocol::Topic) -> Bool { true }))
+      out.push(ChatRefresh::All("chatSubchats"))
     } else if t.scopes.length() > 0 {
       out.push(ChatRefresh::Topic("chatSubchats", fn(topic : protocol::Topic) -> Bool {
         for sc in t.scopes {
@@ -256,7 +258,7 @@ pub fn ClientCore::chat_tally_refresh(
     }
     // (what the chats are filed under and tagged with, counted from them)
     for name in ["shareIn", "projects", "project", "tags"] {
-      out.push(ChatRefresh::Topic(name, fn(_topic : protocol::Topic) -> Bool { true }))
+      out.push(ChatRefresh::All(name))
     }
     let search_only : (protocol::Topic) -> Bool = if t.all_dirty {
       fn(_topic : protocol::Topic) -> Bool { true }
@@ -357,12 +359,12 @@ pub fn ClientCore::chat_tally_refresh(
   // (an agent's card reads its chat's row: `views.ts` `agentCard`; the workspace's marks:
   // `marks.ts`. A new chat's page reads no chat: a chat made under its key is told it by `choose_used`)
   if t.chats {
-    out.push(ChatRefresh::Topic("agentCard", fn(_topic : protocol::Topic) -> Bool { true }))
+    out.push(ChatRefresh::All("agentCard"))
     // (an account's page names the chats its Colab machines' tasks are of by their rows: `views.ts` `#machinesChatsRows`)
-    out.push(ChatRefresh::Topic("profileDetail", fn(_topic : protocol::Topic) -> Bool { true }))
+    out.push(ChatRefresh::All("profileDetail"))
   }
   if t.marks {
-    out.push(ChatRefresh::Topic("workspaceMarks", fn(_topic : protocol::Topic) -> Bool { true }))
+    out.push(ChatRefresh::All("workspaceMarks"))
   }
   out
 }

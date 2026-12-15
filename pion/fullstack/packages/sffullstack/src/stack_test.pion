@@ -362,6 +362,7 @@ fn fs_drain(core : sync::ClientCore, online : Map[String, Bool]) -> Unit {
   }
   for told in core.station_tally_refresh(st, t, chat_subs) {
     match told {
+      sync::ChatRefresh::All(name) => tell(name, all)
       sync::ChatRefresh::Topic(name, only) => tell(name, only)
       sync::ChatRefresh::Chat(_, _) => tell("chat", all)
       sync::ChatRefresh::Chats(_) => tell("chats", all)

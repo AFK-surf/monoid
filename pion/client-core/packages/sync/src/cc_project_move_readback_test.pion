@@ -24,6 +24,7 @@ fn pj_move_frame(core : ClientCore) -> Int {
   }
   for told in core.station_tally_refresh(stations, chats, subs) {
     match told {
+      ChatRefresh::All(name) => core.refresh_topic_out(name)
       ChatRefresh::Topic(name, only) => core.refresh_topic_out(name, include=only)
       ChatRefresh::Made(sent) => {
         for pair in sent {

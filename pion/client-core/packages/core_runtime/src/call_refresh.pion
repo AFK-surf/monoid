@@ -1,0 +1,53 @@
+// The call's own frame identifies the destination the write used. Never infer it from a message id.
+import "protocol"
+import "sync"
+
+struct CallRefresh {
+  name : String
+  epoch : Int64
+  moved : Int64
+  writes : Int64
+  takes : Int
+  watch : Option[(Option[sync::CoreEvent]) -> Option[(String, Int)]]
+  mut empty : Bool
+  chat : Int64
+  agent : Int64
+  single : Bool
+  mut events : Int
+  mut target : Option[(String, Int)]
+}
+
+fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Option[CallRefresh] {
+  match req {
+    protocol::CoreRequest::Call(_, name, p, _) => {
+      match affected_topic_for_call(name) {
+        Some("chat") | Some("chats") => ()
+        _ => return None
+      }
+      let box = sess.core.outbox
+      Some(CallRefresh::{
+        name, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
+        writes: sess.db.write_generation(), takes: box.takes(), watch: sess.core.watch_chat_call(name, p),
+        empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+        single: box.waiting() == 0 && !sess.db.is_read_only() && !opt_str_param(p, "session").unwrap_or("").starts_with("new:"),
+        events: -1, target: None,
+      })
+    }
+    _ => None
+  }
+}
+
+fn CallRefresh::current(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  !sess.stopped && !sess.core.membership.is_session_invalidated() && !sess.core.membership.is_unauthenticated() &&
+  self.epoch == sess.core.account_epoch && self.moved == sess.db.table_generation("moved") &&
+  sess.core.outbox.takes() == self.takes + 1 && sess.core.outbox.waiting() == 0
+}
+
+// A pending reply can already have changed the view. Even an offline error can park a read or undo an overlay.
+fn CallRefresh::unchanged_refusal(self : CallRefresh, sess : RuntimeSession, reply : Option[protocol::CoreEvent]) -> Bool {
+  match reply {
+    Some(protocol::CoreEvent::Err(_, err)) if err.code == "bad_params" || err.code == "unknown_call" =>
+    self.writes == sess.db.write_generation() && self.empty && sess.refreshes.left() == 0 && self.name != "chat.delete"
+    _ => false
+  }
+}

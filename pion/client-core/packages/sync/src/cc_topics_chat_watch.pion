@@ -110,6 +110,7 @@ pub fn ClientCore::chat_watch_live_touched(self : ClientCore, topic : protocol::
 
 /// The `chatWatch` topic (`views.ts` `#chatWatch`).
 fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  self.holders.rows.targets.remove(row_target_key(topic))
   let raw_st = topic_text(topic, "station")
   let st = self.membership.canonicalize(if raw_st.length() > 0 { raw_st } else { self.station }, fallback_ws=self.workspace)
   let empty = fn(authorized : Bool, exists : Bool, preview : Bool) -> Option[protocol::CoreEvent] {
@@ -152,9 +153,11 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
       None => ()
     }
   }
+  let mut route_known = true
   let mut dest = st
   match store::resolve_chat_now(self.db, st, session) {
     sql::SqlResult::Ok(Some(loc)) => dest = loc.station
+    sql::SqlResult::Err(_) => route_known = false
     _ => ()
   }
   let dest_ws = self.membership.station_workspace(dest, fallback_ws=self.workspace)
@@ -198,6 +201,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     sql::SqlResult::Err(_) => return waiting()
   }
   let keys : Array[String] = []
+  if route_known { self.note_row_target(topic, dest, row) }
   let mut since = 0.0
   for agent in present::cj_arr(raw, "agents") {
     if store::badge_of_status(store::shown_status(agent)) != Some("run") { continue }

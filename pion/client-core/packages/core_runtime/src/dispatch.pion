@@ -284,7 +284,13 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     Some((slot_dev(sess).core.prefs_dht_on(), slot_dev(sess).core.prefs_mesh_dscp()))
     _ => None
   }
-  let call_ok = match sess.core.handle_request(req) {
+  let call = chat_call_refresh(sess, req)
+  let reply = sess.core.handle_request(req)
+  if call is Some(c) {
+    c.events = sess.core.outbox.waiting()
+    c.empty = c.empty && c.events == 0
+  }
+  let call_ok = match reply {
     Some(protocol::CoreEvent::Err(_, err)) if !reread_tried && err.code == "storage_error" && err.message == "device/prefs unreadable" && slot_dev(sess).prefs_unread[0] => {
       enqueue_prefs_reread_call(sess, req, quiet)
       return
@@ -319,6 +325,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   // A workspace change reconciles its stations after the drain. Refresh again against the new view.
   let epoch = sess.core.account_epoch
   let whole : Option[Array[String]] = match refresh_info {
+    Some(("chat", _)) | Some(("chats", _)) => Some([])
     Some(("prefs", _)) if call_ok && !reread_tried && !prefs_moves_view_after_drain(req) => Some([])
     _ => None
   }
@@ -334,7 +341,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       steps.own_mark = own
     }
     _ => {
-      let _ = drain_and_emit(sess, whole=whole)
+      let _ = drain_and_emit(sess, whole=whole, call=call)
     }
   }
   // (the workspaces followed or the one in view changed: their stations linked as they now say,
@@ -381,9 +388,22 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   match refresh_info {
     Some((tname, ck)) => {
       let lang_changed = sess.core.lang != previous_lang
-      let made = if epoch == sess.core.account_epoch { whole } else { None }
+      let current = call is Some(c) && c.current(sess)
+      if current && call is Some(c) && c.unchanged_refusal(sess, reply) { return }
+      let made = if epoch == sess.core.account_epoch && (call.is_none() || current) { whole } else { None }
+      let target = match (call, reply) {
+        (Some(c), Some(protocol::CoreEvent::Ok(_, _, _))) if current && c.chat == sess.db.table_generation("chat") && c.agent == sess.db.table_generation("chat_agent") => c.target
+        (Some(c), None) if current && tname == "chats" => c.target
+        _ => None
+      }
       if !(made is Some(names) && names.contains(tname)) {
-        emit_topic_refresh(sess, tname, changed_keys=ck)
+        if tname == "chat" && target is Some((station, thread)) {
+          let threads : Map[String, Bool] = Map::new()
+          threads.set(sync::chat_thread_key(station, thread), true)
+          emit_topic_refresh(sess, tname, touched_threads=Some(threads))
+        } else {
+          emit_topic_refresh(sess, tname, changed_keys=ck)
+        }
       }
       let followers = call_refresh_followers(tname)
       for i in 0..<followers.length() {
@@ -393,7 +413,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         if made is Some(names) && names.contains(followers[i]) {
           continue
         }
-        emit_topic_refresh(sess, followers[i])
+        if target is Some((station, thread)) && (followers[i] == "chatRow" || followers[i] == "chatWatch") {
+          emit_topic_refresh(sess, followers[i], only=fn(topic) { sess.core.row_may_read_thread(topic, station, thread) })
+        } else {
+          emit_topic_refresh(sess, followers[i])
+        }
       }
     }
     None => ()

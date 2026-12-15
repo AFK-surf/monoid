@@ -333,15 +333,15 @@ fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
   false
 }
 
-fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None) -> Option[Int64] {
+fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None) -> Option[Int64] {
   let steps = sess.telemetry.steps
   if steps.own_mark < 0L {
-    return drain_turn(sess, whole)
+    return drain_turn(sess, whole, call=call)
   }
   // (inside an app's message: its drain a step of its own too, `drain_in:<the message's step>`, so a message that
   // held the thread says whether its own work or its drain did)
   let from = pion_core_mono_us()
-  let due = drain_turn(sess, whole)
+  let due = drain_turn(sess, whole, call=call)
   steps.note_part("drain_in", steps.taking, from, pion_core_mono_us())
   // (a route its own tasks told is the message's, no step of a wake's)
   let _ = answering_of(slot_dev(sess))
@@ -353,7 +353,7 @@ fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None) -
 /// into one wake while `app_waits() == false`, so UI frames flush promptly and `core.held` stays bounded.
 let WAKE_SLICE_US : Int64 = 32000L
 
-fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[Int64] {
+fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], call : Option[CallRefresh] = None) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
   let slots = all_slots(dev)
@@ -377,7 +377,10 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]]) -> Option[In
   let mut drained = false
   let frame_from = pion_core_mono_us()
   for i in 0..<slots.length() {
-    if !slots[i].stopped && drain_slot_frame(slots[i], epochs[i], if physical_equal(slots[i], sess) { whole } else { None }, wake_from=wake_from) {
+    let caller = physical_equal(slots[i], sess)
+    if !slots[i].stopped && drain_slot_frame(
+      slots[i], epochs[i], if caller { whole } else { None }, wake_from=wake_from, call=if caller { call } else { None },
+    ) {
       drained = true
     }
   }
@@ -551,6 +554,7 @@ fn drain_slot_frame(
   captured_epoch : Int64,
   whole : Option[Array[String]],
   wake_from : Int64 = -1L,
+  call : Option[CallRefresh] = None,
 ) -> Bool {
   // (the pages the app left behind as it was hidden, shown again by a message other than `client.focus`, which says
   // them itself as it ends: each in its turn, or at once where no frame says anything, `refresh_unseen_later`)
@@ -570,6 +574,15 @@ fn drain_slot_frame(
   let mut stations : Option[sync::StationTally] = None
   if sess.live_sync_enabled {
     let evs = sess.core.drain_frame()
+    if call is Some(c) {
+      c.empty = c.empty && evs.length() == 0
+      if c.single && evs.length() == c.events && evs.length() <= 1 {
+        if evs.length() == 1 { c.target = sess.core.call_chat_target(c.name, evs[0]) }
+        if c.target.is_none() && c.watch is Some(watch) {
+          c.target = watch(if evs.length() == 1 { Some(evs[0]) } else { None })
+        }
+      }
+    }
     // (what its chats and their entries, and its stations, ask read again: `sync`'s `cc_chat_tally.pion`,
     // `cc_station_tally.pion`)
     let t = sync::ChatTally::new()
@@ -629,6 +642,7 @@ fn drain_slot_frame(
     }
     for told in sess.core.station_tally_refresh(st, t, chat_subs) {
       match told {
+        sync::ChatRefresh::All(name) => refresh_later(sess, name)
         sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=Some(only))
         sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
         sync::ChatRefresh::Chats(keys) => refresh_later(sess, "chats", changed_keys=keys)
@@ -751,6 +765,7 @@ fn drain_slot_frame(
     refresh_later(sess, "lock")
   }
   if sess.db.take_full_changed() { refresh_later(sess, "status") }
+  if call is Some(c) && sess.refreshes.left() > 0 { c.empty = false }
   let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from)
   true
 }
