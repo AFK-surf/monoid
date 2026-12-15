@@ -994,7 +994,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
       let mut found = base_codec::json_arr([])
       let mut said = base_codec::json_arr([])
       if messages > 0 {
-        let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages, ctx, only_station=station)
+        let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages, ctx, active, only_station=station)
         found = present::cj_at(local, "messages")
         said = present::cj_at(j, "words")
       }

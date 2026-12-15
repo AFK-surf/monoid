@@ -16,9 +16,6 @@ export const KNOWN_RUN = {
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
   "fleet | stations | 6249c7111fcf4c8b | steps": 603,
   "fleet | stations | 6249c7111fcf4c8b | stepsMax": 603,
-  "search | messages | 20b17f23098d5937 | calls": 8,
-  "search | stations | 20b17f23098d5937 | calls": 15,
-  "search | stations | bbab11d12e271074 | calls": 27,
   "settings | stations | 42302604cbbbd0eb | steps": 481,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 481,
   "tags | chats | c43da52527c35775 | stepsMax": 195,
@@ -41,9 +38,6 @@ export const KNOWN_TEN = {
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
-  "search | messages | 20b17f23098d5937 | calls": 8,
-  "search | stations | 20b17f23098d5937 | calls": 43,
-  "search | stations | bbab11d12e271074 | calls": 55,
   "settings | stations | 42302604cbbbd0eb | steps": 1531,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 1531,
   "stationMove chats most | stations | * | perOutCalls": 49,
@@ -80,8 +74,6 @@ export const WHY = {
     "Each named station's usage rollup (usage_rollup, address IN json_each): a run's steps grow with the workspace's stations (26 → 98 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "183936e5fd467a1b":
     "Whether a station's overview is readable as fitted (station_fit). otherPresets at fifty stations reads one station's fit again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
-  "20b17f23098d5937":
-    "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "ecdcf16cd4c9ccef":
     "Fleet checks the active time range once per authorized station on first read. Mender: the database performance line.",
   "41bdb986ac5e58ef":
@@ -96,8 +88,6 @@ export const WHY = {
     "Grouped chat list counts aggregated from chat_counts per (station, project) bucket across all stations in the workspace: scales with workspace stations (3440 -> 10164 at 3x stations) and sparse bucket fill (3440 -> 4027 at 3x chats), previously masked when chats grouped output grew above G_EDGE at 3x. Mender: the database performance line.",
   "6249c7111fcf4c8b":
     "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "bbab11d12e271074":
-    "Run once a station or a row more as the data grows (draft). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":
     "Which of the stations named are kept (station by kind, address IN json_each): a run's steps grow with the workspace's stations (27 → 117 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "c43da52527c35775":

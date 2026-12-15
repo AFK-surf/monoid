@@ -293,3 +293,75 @@ test "what a search read is let go of with its answer: a mark, draft or change w
   swx_must(core.search_ctx_has_draft(held, SWX_B, "c-29") == Some(false), "held ctx is its evaluation's")
   core.stop()
 }
+
+test "station messages read the first chat and its session draft together and fill missing clocks once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = swx_core(rt, s)
+  let briefs = core.confirmed_station_briefs(CF_WS)
+  let ctx = core.search_whole_ctx()
+  let remote : Map[String, (views::StationBrief, Array[base_codec::Json])] = Map::new()
+  let items : Array[base_codec::Json] = []
+  let keys = [(SWX_A, 2), (SWX_B, 1), (SWX_A, 4), (SWX_B, 3)]
+  // An absent draft, two ASCII characters, two astral characters, and a longer draft.
+  let sessions = ["c-2", "c-1", "agent", "session"]
+  let _ = core.db.exec("UPDATE chat SET json = json_remove(json, '$.session') WHERE id = 'c-2'; UPDATE chat SET json = json_set(json, '$.session', '') WHERE id = 'c-1'; UPDATE chat SET json = json_set(json, '$.session', 'agent') WHERE id = 'c-4'; UPDATE chat SET json = json_set(json, '$.session', 'session') WHERE id = 'c-3'")
+  let _ = store::put_draft(core.db, SWX_A, "agent", "\u{1F600}\u{1F600}")
+  let _ = store::put_draft(core.db, SWX_B, "session", "{\"text\":\"long\"}")
+  let expected : Array[String] = []
+  for k in keys {
+    let (st, th) = k
+    let row = match store::search_chat_thread(core.db, st, th) { Some(r) => r; None => panic("missing chat") }
+    let doc = views::with_search_thread(search_decode(row.json), th)
+    let whole = core.search_listed_whole(core.search_whole_ctx(), briefs, st, 0, row.id, doc, row.pinned_at, row.last_active, row.unread).unwrap_or(base_codec::json_null())
+    expected.push(swx_s(present::as_shaped("ChatItem", present::present_times(whole, core.station_clock()), tolerant=true)))
+    let hit = base_codec::json_obj([("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th)), ("seq", base_codec::json_int(1))])
+    for b in briefs {
+      if b.address == st { remote.set(search_message_key(st, th.to_double(), 1.0), (b, [hit])) }
+    }
+    items.push(hit)
+  }
+  let from = s.ran.length()
+  let active : Map[String, Int64] = Map::new()
+  core.search_station_messages(items, remote, briefs, ["plan"], ctx, active)
+  let mut reads = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q == store::sql_search_chat_threads() { reads += 1 }
+    swx_must(q != store::sql_draft_one() && q != store::sql_drafts_by_keys() && q != store::sql_search_chat_thread(), "redundant query: " + q)
+  }
+  swx_must(reads == 1, "one thread batch")
+  for i in 0..<keys.length() {
+    let chat = present::cj_at(items[i], "chat")
+    swx_must(swx_s(chat) == expected[i], "same chat: " + swx_s(chat))
+    swx_must(ctx.has_draft_of.get(keys[i].0 + "\u{1}" + sessions[i]) == Some(i >= 2), "draft: " + sessions[i])
+    swx_must(active.get(search_chat_key(chat)) == Some(1000L + keys[i].1.to_int64() * 10L), "message time")
+  }
+  items.push(items[0])
+  let value = base_codec::json_obj([("messages", base_codec::json_arr(items))])
+  let times : Map[String, Int64] = Map::new()
+  let mark = s.ran.length()
+  let _ = core.search_out(71L, value, times)
+  let mut batches = 0
+  for i in mark..<s.ran.length() {
+    if s.ran[i] == store::sql_search_chat_threads_last_active() { batches += 1 }
+    swx_must(s.ran[i] != store::sql_search_chat_thread(), "no single clock lookup")
+  }
+  swx_must(batches == 1, "one time batch")
+  for k in active.keys() { swx_must(times.get(k) == active.get(k), "same last activity") }
+  for stmt in [store::sql_search_chat_threads(), store::sql_search_chat_threads_last_active()] {
+    let plan = match core.db.all("EXPLAIN QUERY PLAN " + stmt, params=[base_codec::json_str("[[\"st\",2]]")]) {
+      sql::SqlResult::Ok(rows) => {
+        let parts : Array[String] = []
+        for r in rows { parts.push(sql::col_text(r, 3)) }
+        parts.join(" ; ")
+      }
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    swx_must(plan.contains("INDEX chat_thread (station=? AND thread=? AND archived=?)") && !plan.contains("TEMP B-TREE") && !plan.contains("SCAN c"), plan)
+    if stmt == store::sql_search_chat_threads() {
+      swx_must(plan.contains("SEARCH d USING INDEX sqlite_autoindex_draft_1 (station=? AND chat=?)"), plan)
+    }
+  }
+  core.stop()
+}

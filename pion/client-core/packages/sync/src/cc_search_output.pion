@@ -273,17 +273,34 @@ fn ClientCore::search_out(self : ClientCore, id : Int64, value : base_codec::Jso
     _ => ()
   }
   self.search_stamps.last.set(id, (now / 60000L, said, out))
-  // (a message's chat's last moment, where its row was not read for the page: its words go on with the minute too)
+  // Most messages carry their chat's time from the original read. Resolve only the remaining threads.
+  let missing : Array[(String, Int)] = []
+  let positions : Map[String, Int] = Map::new()
+  let targets : Array[(String, Int)] = []
   for m in present::cj_arr(out, "messages") {
     let chat = present::cj_at(m, "chat")
     let key = search_chat_key(chat)
-    if active.get(key).is_some() || present::cj_get(present::cj_at(chat, "time"), "lastActiveAt").is_none() { continue }
+    if active.contains(key) || present::cj_get(present::cj_at(chat, "time"), "lastActiveAt").is_none() { continue }
     match (present::cj_string(m, "station"), present::cj_num(m, "thread")) {
-      (Some(st), Some(th)) => match store::search_chat_thread(self.db, st, th.to_int()) {
-        Some(row) => if row.last_active > 0L { active.set(key, row.last_active) }
-        None => ()
+      (Some(st), Some(th)) => {
+        let thread = chat_thread_key(st, th.to_int())
+        let pos = positions.get(thread).unwrap_or(missing.length())
+        if pos == missing.length() {
+          positions.set(thread, pos)
+          missing.push((st, th.to_int()))
+        }
+        targets.push((key, pos))
       }
       _ => ()
+    }
+  }
+  if missing.length() > 0 {
+    let times = store::search_chat_threads_last_active(self.db, missing)
+    for target in targets {
+      match times.get(target.1) {
+        Some(at) if !active.contains(target.0) => active.set(target.0, at)
+        _ => ()
+      }
     }
   }
   self.search_track_times(id, out, active)
@@ -502,7 +519,7 @@ fn ClientCore::search_ctx_prepare(self : ClientCore, ctx : SearchWholeCtx, shown
     if h.1 != 0 || present::cj_true(h.4, "pending") { continue }
     if !stations.contains(h.0) { stations.push(h.0) }
     // (its draft as its row asks it: of its session, else its id)
-    drafts.push((h.0, present::cj_string(h.4, "session").unwrap_or(h.2)))
+    drafts.push((h.0, present::cj_text(h.4, "session").unwrap_or(h.2)))
     let key = store::chat_unread_key(h.0, h.1, h.2)
     if h.3.is_none() && ctx.unread_ready.get(key).is_none() && asked.get(key).is_none() {
       asked.set(key, true)

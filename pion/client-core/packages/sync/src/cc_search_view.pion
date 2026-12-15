@@ -258,14 +258,16 @@ fn ClientCore::merge_search(
   let chat_limit = if kind == Some("chat") { limit } else if kind.is_none() { 8 } else { 0 }
   let items = present::cj_arr(local, "items").copy()
   let seen_chats : Map[String, Int] = Map::new()
-  let local_chats : Map[String, Bool] = Map::new()
+  let local_chats : Map[String, Int64] = Map::new()
   let said : Map[String, String] = Map::new()
   for i in 0..<items.length() {
     let key = search_chat_key(items[i])
     seen_chats.set(key, i)
-    local_chats.set(key, true)
+    // A message may also name a station-only chat. Keep that chat ranked by the station's own time.
+    local_chats.set(key, active.get(key).unwrap_or(search_n(items[i], "lastActiveAt").to_int64()))
   }
   let messages = present::cj_arr(local, "messages").copy()
+  let remote : Map[String, (views::StationBrief, Array[base_codec::Json])] = Map::new()
   let seen_messages : Map[String, Int] = Map::new()
   for i in 0..<messages.length() {
     let msg = messages[i]
@@ -356,6 +358,10 @@ fn ClientCore::merge_search(
           if thread <= 0.0 || seq <= 0.0 {
             continue
           }
+          match remote.get(key) {
+            Some(pair) => { pair.1.push(hit); continue }
+            None => ()
+          }
           match seen_messages.get(key) {
             Some(i) => {
               let msg = messages[i]
@@ -366,40 +372,14 @@ fn ClientCore::merge_search(
               }
               continue
             }
-            None => seen_messages.set(key, messages.length())
+            None => ()
           }
-          // (its chat as the device lists it, whole (`src.whole(row)`); else drawn of what the station said of it; its
-          // agents as the list's row holds them, who said it named of them: `lastBy`)
-          let (chat, said_agents) = match store::search_chat_thread(self.db, brief.address, thread.to_int()) {
-            Some(row) => {
-              let doc = views::with_search_thread(search_decode(row.json), thread.to_int())
-              match self.search_listed_whole(ctx, briefs, brief.address, 0, row.id, doc, row.pinned_at, row.last_active, row.unread) {
-                Some(whole) => (present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true), doc)
-                None => {
-                  let shown = views::search_message_chat(
-                    brief, briefs.length() > 1, row.id, thread.to_int(), search_decode(row.json), row.last_active,
-                    self.viewer_marks, lang, pinned_at=row.pinned_at, unread=row.unread,
-                  )
-                  (shown, shown)
-                }
-              }
-            }
-            _ => {
-              let shown = present::as_shaped("ChatItem", present::present_times(search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang), clock), tolerant=true)
-              (shown, shown)
-            }
-          }
-          let fields = search_marked(search_text(hit, "text"), words)
-          fields.push(("station", base_codec::json_str(brief.address)))
-          fields.push(("thread", present::cj_at(hit, "thread")))
-          fields.push(("seq", present::cj_at(hit, "seq")))
-          fields.push(("chat", chat))
-          fields.push(("by", base_codec::json_str(self.search_message_author(hit, said_agents, brief.address, false))))
-          match present::cj_get(hit, "at") {
-            Some(base_codec::Json::Num(n, r)) => fields.push(("createdAt", base_codec::Json::Num(n, r)))
-            _ => ()
-          }
-          messages.push(present::present_times(base_codec::json_obj(fields), clock))
+          // Only the timestamp affects rank. Read and shape chats after taking the visible page.
+          remote.set(key, (brief, [hit]))
+          messages.push(base_codec::json_obj([
+            ("station", base_codec::json_str(brief.address)), ("thread", present::cj_at(hit, "thread")),
+            ("seq", present::cj_at(hit, "seq")), ("createdAt", present::cj_at(hit, "at")),
+          ]))
         } else if SEARCH_KINDS.contains(name) {
           let all = match groups.get(name) {
             Some(xs) => xs
@@ -456,11 +436,12 @@ fn ClientCore::merge_search(
         return if la { -1 } else { 1 }
       }
     }
-    let x = active.get(search_chat_key(a)).unwrap_or(search_n(a, "lastActiveAt").to_int64())
-    let y = active.get(search_chat_key(b)).unwrap_or(search_n(b, "lastActiveAt").to_int64())
+    let x = local_chats.get(search_chat_key(a)).unwrap_or(search_n(a, "lastActiveAt").to_int64())
+    let y = local_chats.get(search_chat_key(b)).unwrap_or(search_n(b, "lastActiveAt").to_int64())
     if x > y { -1 } else if x < y { 1 } else { 0 }
   })
-  let recent = views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") })
+  let recent = search_take(views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") }), limit)
+  if remote.length() > 0 { self.search_station_messages(recent, remote, briefs, words, ctx, active) }
   // (with `elsewhere`, the viewer's other workspaces' chats among this one's, as the `@` menu has them: `search.ts`
   // `outside`)
   let ranked = if search_wants(kind, "chat") && search_found_elsewhere(topic, words) {
@@ -493,7 +474,7 @@ fn ClientCore::merge_search(
     ("items", base_codec::json_arr(shown)),
     ("chatsMore", base_codec::json_bool(ranked.length() > chat_limit || present::cj_true(local, "chatsMore") || more.get("chat").is_some())),
     ("words", present::cj_at(local, "words")),
-    ("messages", base_codec::json_arr(search_take(recent, limit))),
+    ("messages", base_codec::json_arr(recent)),
     ("messagesMore", base_codec::json_bool(messages.length() > limit || present::cj_true(local, "messagesMore") || more.get("message").is_some())),
     ("groups", base_codec::json_arr(group_views)),
     ("wait", wait),
@@ -507,6 +488,95 @@ fn ClientCore::merge_search(
     fields.push(("note", base_codec::json_str(notes.join(" · "))))
   }
   base_codec::json_obj(fields)
+}
+
+fn ClientCore::search_station_messages(
+  self : ClientCore, messages : Array[base_codec::Json], remote : Map[String, (views::StationBrief, Array[base_codec::Json])],
+  briefs : Array[views::StationBrief], words : Array[String], ctx : SearchWholeCtx, active : Map[String, Int64],
+) -> Unit {
+  let keys : Array[(String, Int)] = []
+  let positions : Map[String, Int] = Map::new()
+  let visible : Array[(Int, Int, views::StationBrief, Array[base_codec::Json])] = []
+  for i in 0..<messages.length() {
+    let m = messages[i]
+    let st = search_text(m, "station")
+    let th = search_n(m, "thread")
+    match remote.get(search_message_key(st, th, search_n(m, "seq"))) {
+      Some((brief, hits)) => {
+        let key = chat_thread_key(st, th.to_int())
+        let pos = positions.get(key).unwrap_or(keys.length())
+        if pos == keys.length() {
+          positions.set(key, pos)
+          keys.push((st, th.to_int()))
+        }
+        visible.push((i, pos, brief, hits))
+      }
+      None => ()
+    }
+  }
+  if keys.length() == 0 { return }
+  let rows = store::search_chat_threads(self.db, keys)
+  let docs : Array[base_codec::Json] = []
+  let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
+  for i in 0..<keys.length() {
+    match rows.get(i) {
+      Some((row, draft)) => {
+        let doc = views::with_search_thread(search_decode(row.json), keys[i].1)
+        let session = present::cj_text(doc, "session").unwrap_or(row.id)
+        ctx.has_draft_of.set(row.station + "\u{1}" + session, draft)
+        docs.push(doc)
+        shown.push((row.station, 0, row.id, row.unread, doc))
+      }
+      None => docs.push(base_codec::json_null())
+    }
+  }
+  self.search_ctx_prepare(ctx, shown)
+  let clock = self.station_clock()
+  let lang = self.lang
+  for entry in visible {
+    let (i, pos, brief, hits) = entry
+    let hit = hits[0]
+    let thread = search_n(hit, "thread")
+    let (chat, said_agents) = match rows.get(pos) {
+      Some((row, _)) => {
+        let doc = docs[pos]
+        match self.search_listed_whole(ctx, briefs, brief.address, 0, row.id, doc, row.pinned_at, row.last_active, row.unread) {
+          Some(whole) => (present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true), doc)
+          None => {
+            let shown = views::search_message_chat(
+              brief, briefs.length() > 1, row.id, thread.to_int(), search_decode(row.json), row.last_active,
+              self.viewer_marks, lang, pinned_at=row.pinned_at, unread=row.unread,
+            )
+            (shown, shown)
+          }
+        }
+      }
+      _ => {
+        let shown = present::as_shaped("ChatItem", present::present_times(search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang), clock), tolerant=true)
+        (shown, shown)
+      }
+    }
+    match rows.get(pos) {
+      Some((row, _)) if row.last_active > 0L && !active.contains(search_chat_key(chat)) => active.set(search_chat_key(chat), row.last_active)
+      _ => ()
+    }
+    let fields = search_marked(search_text(hit, "text"), words)
+    fields.push(("station", base_codec::json_str(brief.address)))
+    fields.push(("thread", present::cj_at(hit, "thread")))
+    fields.push(("seq", present::cj_at(hit, "seq")))
+    fields.push(("chat", chat))
+    fields.push(("by", base_codec::json_str(self.search_message_author(hit, said_agents, brief.address, false))))
+    match present::cj_get(hit, "at") {
+      Some(base_codec::Json::Num(n, r)) => fields.push(("createdAt", base_codec::Json::Num(n, r)))
+      _ => ()
+    }
+    let mut msg = present::present_times(base_codec::json_obj(fields), clock)
+    for j in 1..<hits.length() {
+      if search_text(msg, "by").length() > 0 { break }
+      msg = present::cj_with(msg, "by", base_codec::json_str(self.search_message_author(hits[j], chat, brief.address, false)))
+    }
+    messages[i] = msg
+  }
 }
 
 fn search_latest(a : base_codec::Json, b : base_codec::Json, key : String) -> Int {
@@ -630,7 +700,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
         ])
       } else {
         let local = if search_wants(kind, "message") {
-          self.with_local_search_messages(j, topic, ws, briefs, words, local_limit, ctx)
+          self.with_local_search_messages(j, topic, ws, briefs, words, local_limit, ctx, active)
         } else {
           j
         }

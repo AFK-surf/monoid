@@ -8,6 +8,7 @@ import "base_codec"
 import "present"
 import "protocol"
 import "shell"
+import "store"
 
 fn b6m_ws(d : B6aDb, view : String) -> Unit {
   d.put_workspace("ws", b6a_q(view))
@@ -729,7 +730,7 @@ test "subscribed search messages and groups refresh their times without SQLite r
   let at = now - 120000
   b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st','name':'Studio'}]}")
   d.put_chat("chat", b6a_q("{'title':'Stored chat','session':'chat','thread':1}"))
-  let _ = d.raw.run("UPDATE chat SET thread=1 WHERE station=? AND id='chat'", params=[b6a_s(station)])
+  let _ = d.raw.run("UPDATE chat SET thread=1, last_active=? WHERE station=? AND id='chat'", params=[b6a_i(at), b6a_s(station)])
   let _ = d.raw.run("INSERT INTO said(station,thread,seq,n,at,text) VALUES (?,1,1,1,?,'a needle')", params=[b6a_s(station), b6a_i(at)])
   let c = B6aCore::new(d, "ws", station, start=Some(now.to_int64()))
   c.station_replies(station, "ws", [
@@ -755,6 +756,7 @@ test "subscribed search messages and groups refresh their times without SQLite r
       }
     }
   }
+  let start = d.ran.length()
   take([c.sub(10, topic("message")), c.sub(11, topic("job"))])
   take(c.advance(150))
   let message_time = fn(v : base_codec::Json) -> base_codec::Json { b6m_obj(b6m_obj(b6a_ix(b6a_at(v, "messages"), 0), "time"), "createdAt") }
@@ -762,6 +764,13 @@ test "subscribed search messages and groups refresh their times without SQLite r
     b6m_obj(b6m_obj(b6a_ix(b6a_at(b6a_ix(b6a_at(v, "groups"), 0), "items"), 0), "time"), "createdAt")
   }
   let held = fn(id : Int) -> base_codec::Json { current.get(id).unwrap_or(base_codec::json_null()) }
+  for read in d.reads_since(start) {
+    b6a_must(read.sql != store::sql_search_chat_thread() && read.sql != store::sql_search_chat_threads_last_active() && read.sql != store::sql_search_chat_threads(), "local messages already have their chat time")
+  }
+  let chat_time = fn(v : base_codec::Json) -> base_codec::Json {
+    b6m_obj(b6m_obj(b6m_obj(b6a_ix(b6a_at(v, "messages"), 0), "chat"), "time"), "lastActiveAt")
+  }
+  let first_chat = chat_time(held(10))
   let first_message = message_time(held(10))
   let first_group = group_time(held(11))
   let mark = d.ran.length()
@@ -774,6 +783,8 @@ test "subscribed search messages and groups refresh their times without SQLite r
   b6a_must(!b6a_eq(b6m_str(group_time(held(11)), "ago"), b6m_str(first_group, "ago")), "the held group item ages: " + b6a_json(first_group))
   let message = c.value(20, topic("message"))
   let group = c.value(21, topic("job"))
+  b6a_must(!b6a_eq(first_chat, chat_time(held(10))), "the message chat ages")
+  b6a_must(b6a_json(chat_time(held(10))) == b6a_json(chat_time(message)), "the held chat time as asked anew")
   b6a_must(b6a_eq(message_time(held(10)), message_time(message)), "the held message as asked anew")
   b6a_must(b6a_eq(group_time(held(11)), group_time(group)), "the held group as asked anew")
   c.stop()

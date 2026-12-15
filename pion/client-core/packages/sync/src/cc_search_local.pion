@@ -516,7 +516,7 @@ fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json
 
 fn ClientCore::with_local_search_messages(
   self : ClientCore, doc : base_codec::Json, topic : protocol::Topic, ws : String,
-  briefs : Array[views::StationBrief], words : Array[String], limit : Int, ctx : SearchWholeCtx, only_station : String = "",
+  briefs : Array[views::StationBrief], words : Array[String], limit : Int, ctx : SearchWholeCtx, active : Map[String, Int64], only_station : String = "",
 ) -> base_codec::Json {
   if words.length() == 0 || briefs.length() == 0 || limit <= 0 {
     return doc
@@ -605,6 +605,7 @@ fn ClientCore::with_local_search_messages(
         self.viewer_marks, self.lang, pinned_at=hit.pinned_at, unread=hit.unread,
       )
     }
+    if hit.last_active > 0L && !active.contains(search_chat_key(chat)) { active.set(search_chat_key(chat), hit.last_active) }
     let fields = search_marked(hit.text, words)
     fields.push(("station", base_codec::json_str(hit.station)))
     fields.push(("thread", base_codec::json_int(hit.thread)))
