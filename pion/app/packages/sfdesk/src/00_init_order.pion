@@ -138,7 +138,7 @@ fn att_quick_detail() -> ui::Style {
 // origin: attention.pion (a card's answer's detail to a finger: wraps on narrow phones rather than clipping)
 let att_quick_detail_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, wrap=true)
 
-// origin: attention_side_node.pion (its head: compact single-row header + underline tabs + optional space filter pill)
+// origin: attention_side_node.pion (its head: compact single-row header + the filters in effect as pills, 0px while none is)
 fn att_side_head() -> ui::Style {
   css_kept("w=Full px=S4 pt=S3 pb=S1 gap=S1")
 }
@@ -161,12 +161,7 @@ fn att_side_key_on() -> ui::Style {
   style_kept("att_side_key_on", fn() { att_side_key().then(ui::css("bg=Hover radius=Full")) })
 }
 
-// origin: attention_side_node.pion (its tabs, as wide as the head)
-fn att_side_tabs() -> ui::Style {
-  css_kept("w=Full")
-}
-
-// origin: attention_side_node.pion (its space's pill, at its start)
+// origin: attention_side_node.pion (the filters in effect, as pills from its start, wrapping where narrow)
 fn att_side_space() -> ui::Style {
   css_kept("row w=Full align=ACenter")
 }
@@ -176,7 +171,7 @@ fn att_side_foot() -> ui::Style {
   css_kept("row w=Full px=S4 pt=S1_5 pb=S2_5")
 }
 
-// origin: attention.pion (a phone's 待处理: its tabs and space over its rows, as far in as the rows' words)
+// origin: attention.pion (a phone's 收件箱: the filters in effect over its rows, as far in as the rows' words)
 fn att_page_filter() -> ui::Style {
   css_kept("w=Full px=S4 pt=S1 pb=S2 gap=S2")
 }
@@ -1739,7 +1734,7 @@ let rail_col : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 let attention_from : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
 
 // origin: attention_inbox.pion (attention_beside)
-let attention_beside : signals::Ref[Option[(String, String, String, Int)]] = signals::ref_new(Option::None)
+let attention_beside : signals::Ref[Option[(String, String, String, Int, Int)]] = signals::ref_new(Option::None)
 
 // origin: rail_node.mbt:779:1:45:64
 let rail_transfers_key : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

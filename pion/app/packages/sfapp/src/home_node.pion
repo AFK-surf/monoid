@@ -246,7 +246,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       // 待处理, first on the bar: as a system's bar has it (no rail here to hold its bell)
       pill.box(fn(k) {
         k.laid_nowhere(.By(fn() { !bell() }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
-        sf::round_key_node(k, "bell", fn() { sfbase::tr("web-main.attention.entry") }, fn() {
+        sf::round_key_node(k, "bell", fn() { sfbase::tr(if sfbase::inbox_on(src) { "web-main.attention.inboxTitle" } else { "web-main.attention.entry" }) }, fn() {
           guard signals::untracked(workspace) is Some(w) else { return }
           if sfbase::inbox_on(src) {
             sfbase::open_page(.Place("attention"))

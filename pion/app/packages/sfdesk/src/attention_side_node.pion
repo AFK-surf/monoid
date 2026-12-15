@@ -7,51 +7,94 @@ import "signals"
 import "ui"
 import "view"
 
-// 待处理 as a Linear-style wide workbench sidebar (side_node's on 中屏 and 大屏, side_place "attention"):
-// compact single-row header (title + filter/read-all/settings icons), lightweight Underline tabs,
-// on-demand workspace clear pill, urgency-grouped high-density rows, and no bottom footer bar.
+// 收件箱 (待处理 with the inbox on) as a Linear-style wide workbench sidebar (side_node's on 中屏 and 大屏, side_place
+// "attention"): one stream under a compact single-row header (title + filter/read-all/settings icons), the filters in
+// effect as pills under it only while any is (0px otherwise), high-density rows newest first, and no footer bar.
 
 ///|
 /// What kind of line a key in 待处理's sidebar is (place_list_node's `shape`):
 ///   0 — a row (a wanting/unread chat or unified system item)
-///   1 — an urgency section heading (`需要处理` / `已完成`)
-///   2 — collapsible snoozed footer header (`已延后 · N`)
-///   3 — a snoozed row (inside expanded `已延后`)
-///   4 — a history timeline row (`记录` tab)
-///   5 — empty state (nothing waiting in this tab and space)
+///   1 — collapsible snoozed footer header (`已延后 · N`)
+///   2 — a snoozed row (inside expanded `已延后`)
+///   3 — a history timeline row (filter `最近通知记录`)
+///   4 — empty state (nothing waiting in this filter and space)
 fn attention_line_shape(k : String) -> Int {
   if k.starts_with("i/") {
     0
-  } else if k.starts_with("s/") {
-    1
   } else if k == "sn/head" {
-    2
+    1
   } else if k.starts_with("sn/i/") {
-    3
+    2
   } else if k.starts_with("h/") {
-    4
+    3
   } else {
-    5
+    4
   }
 }
 
 ///|
-/// Workspace filter menu items for the filter icon button (desktop header & mobile top bar).
+/// The space part of the filter menu (shown only where more than one workspace is heard of): 全部空间, 当前空间, then
+/// every other space (已静音 where it is turned off).
 fn attention_space_menu_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[Option[sf::MenuItem]] {
   let ws = wide.attention_ws.get()
   let out : Array[Option[sf::MenuItem]] = [
     Some(sf::menu_item_of(sf::t("web-main.attention.space.all"), chosen=ws == "", fn() { wide.attention_ws.set("") })),
     Some(sf::menu_item_of(sf::t("web-main.attention.space.current"), chosen=ws == w.id, fn() { wide.attention_ws.set(w.id) })),
-    None,
   ]
+  let mut ruled = false
   for s in attention_spaces(src, w) {
     if s.0 == w.id {
       continue
+    }
+    if !ruled {
+      ruled = true
+      out.push(Option::None)
     }
     let (id, name, muted) = s
     out.push(Some(sf::menu_item_of(if muted { sf::t("web-main.attention.space.muted", args=[("name", name)]) } else { name }, chosen=ws == id, fn() { wide.attention_ws.set(id) })))
   }
   out
+}
+
+///|
+/// The inbox's one filter menu (desktop header & mobile top bar): its state (全部, 仅未读, 仅需处理, one chosen), its
+/// spaces where more than one is heard of, then 最近通知记录 (pressed again: back to 全部). Each part apart by one rule,
+/// none at its ends.
+fn attention_filter_menu_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[Option[sf::MenuItem]] {
+  let tab = wide.attention_tab.get()
+  let out : Array[Option[sf::MenuItem]] = [
+    Some(sf::menu_item_of(sf::t("web-main.attention.filter.all"), chosen=tab == "all", fn() { wide.attention_tab.set("all") })),
+    Some(sf::menu_item_of(sf::t("web-main.attention.filter.unread"), chosen=tab == "unread", fn() { wide.attention_tab.set("unread") })),
+    Some(sf::menu_item_of(sf::t("web-main.attention.filter.action"), chosen=tab == "action", fn() { wide.attention_tab.set("action") })),
+  ]
+  if attention_spaces(src, w).length() > 1 {
+    out.push(Option::None)
+    for item in attention_space_menu_items(src, w) {
+      out.push(item)
+    }
+  }
+  out.push(Option::None)
+  out.push(Some(sf::menu_item_of(sf::t("web-main.attention.filter.history"), chosen=tab == "history", fn() {
+    wide.attention_tab.set(if wide.attention_tab.untracked() == "history" { "all" } else { "history" })
+  })))
+  out
+}
+
+///|
+/// What the filter in effect is called (its pill's words), "" for 全部.
+fn attention_tab_words(tab : String) -> String {
+  match tab {
+    "unread" => sf::t("web-main.attention.filter.unread")
+    "action" => sf::t("web-main.attention.filter.action")
+    "history" => sf::t("web-main.attention.filter.history")
+    _ => ""
+  }
+}
+
+///|
+/// Whether the inbox is filtered at all (a state other than 全部, or one space).
+fn attention_filtered() -> Bool {
+  wide.attention_tab.get() != "all" || wide.attention_ws.get() != ""
 }
 
 ///|
@@ -69,21 +112,38 @@ fn attention_unread_in(flat : Array[(String, String, codec::Json)]) -> Array[cod
 }
 
 ///|
-/// Compact workspace filter icon button + anchored menu (used in desktop header & mobile top bar).
-fn attention_space_filter_key_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, tips? : sf::TipLayer, size~ : Double = 28.0, icon_size~ : Double = 15.0) -> Unit {
-  parent.show(at_once=true, fn() { attention_spaces(src, w).length() > 1 }, fn(slot) {
-    let open = signals::signal(false, same=fn(a, b) { a == b })
-    let btn = sf::icon_button_node(slot, "filter", fn() { sf::t("web-main.attention.filterSpace") }, fn() { open.set(!open.untracked()) }, tips?=tips, size=size, icon_size=icon_size, on=fn() { wide.attention_ws.get() != "" }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-    let holder = slot.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_side_node.pion@stillfail").lives_with(btn)
-    sf::menu_node(holder, fn() { open.get() }, fn(_) { btn }, fn() { attention_space_menu_items(src, w) }, "", .End, 6.0, false, false, fn(item) {
-      (item.select)()
-      open.set(false)
-    }, fn() { open.set(false) })
+/// The inbox's filter icon button + its anchored menu (attention_filter_menu_items; desktop header & mobile top bar),
+/// always there, lit while the inbox is filtered.
+fn attention_filter_key_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, tips? : sf::TipLayer, size~ : Double = 28.0, icon_size~ : Double = 15.0) -> Unit {
+  let open = signals::signal(false, same=fn(a, b) { a == b })
+  let btn = sf::icon_button_node(parent, "filter", fn() { sf::t("web-main.attention.filter") }, fn() { open.set(!open.untracked()) }, tips?=tips, size=size, icon_size=icon_size, on=attention_filtered, loc="src/sfdesk/attention_side_node.pion@stillfail")
+  let holder = parent.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_side_node.pion@stillfail").lives_with(btn)
+  sf::menu_node(holder, fn() { open.get() }, fn(_) { btn }, fn() { attention_filter_menu_items(src, w) }, "", .End, 6.0, false, false, fn(item) {
+    (item.select)()
+    open.set(false)
+  }, fn() { open.set(false) })
+}
+
+///|
+/// The filters in effect as pills in `parent` (a state other than 全部, a space), each pressed or cleared back to all;
+/// nothing, 0px, while the inbox is unfiltered.
+fn attention_active_filters_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Unit {
+  parent.show(at_once=true, attention_filtered, fn(p) {
+    sf::style_node(p, fn() { att_side_space() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    p.gap(.Is(ui::Space::S1_5.px()), loc="src/sfdesk/attention_side_node.pion@stillfail").wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+    p.show(at_once=true, fn() { wide.attention_tab.get() != "all" }, fn(a) {
+      sf::filter_pill_node(a, fn() { attention_tab_words(wide.attention_tab.get()) }, fn(_) { wide.attention_tab.set("all") }, picked=fn() { true }, chevron=false, clear=fn() { wide.attention_tab.set("all") }, clear_label=fn() { sf::t("web-main.attention.filter.all") }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    p.show(at_once=true, fn() { wide.attention_ws.get() != "" }, fn(b) {
+      sf::filter_pill_node(b, fn() { attention_space_words(src, w) }, fn(_) { wide.attention_ws.set("") }, picked=fn() { true }, chevron=false, clear=fn() { wide.attention_ws.set("") }, clear_label=fn() { sf::t("web-main.attention.space.all") }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
   }, loc="src/sfdesk/attention_side_node.pion@stillfail")
 }
 
 ///|
-/// 待处理's sidebar in `s` (side_node's, for place "attention"): compact header + Underline tabs + urgency-grouped list.
+/// 收件箱's sidebar in `s` (side_node's, for place "attention"): compact header + filters in effect + one stream, newest first.
 fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   let list_at = side_list_at(signals::untracked(at))
@@ -128,7 +188,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     let unread = fn() { attention_unread_in(flat_c.get().0) }
     let read = fn() { attention_read_in(flat_c.get().0) }
     attention_head_node(q, src, w, tips, unread, read)
-    // the list: urgency-grouped, straight to the bottom with 12pt breathing room
+    // the list: one stream, newest first, straight to the bottom with 12pt breathing room
     let lines = fn() -> Array[PlaceLine] {
       let out : Array[PlaceLine] = []
       let tab = wide.attention_tab.get()
@@ -145,34 +205,15 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
         }
         return out
       }
+      // (one stream, newest first, no headings: attention_flat_items)
       let (flat, _) = flat_c.get()
-      let mut has_action = false
-      let mut has_done = false
-      for x in flat {
-        if settings::text(Some(x.2), "kind") == "done" {
-          has_done = true
-        } else {
-          has_action = true
-        }
-      }
-      let show_sections = tab == "all" && has_action && has_done
-      let mut emitted_action = false
-      let mut emitted_done = false
       for x in flat {
         let (ws_id, ws_name, it) = x
-        let is_done = settings::text(Some(it), "kind") == "done"
-        if show_sections && !is_done && !emitted_action {
-          emitted_action = true
-          out.push(PlaceLine::{ key: "s/action", data: Some(codec::Json::String(sf::t("web-main.attention.section.action"))) })
-        }
-        if show_sections && is_done && !emitted_done {
-          emitted_done = true
-          out.push(PlaceLine::{ key: "s/done", data: Some(codec::Json::String(sf::t("web-main.attention.section.done"))) })
-        }
         let payload = codec::Json::Array([codec::Json::String(ws_id), codec::Json::String(ws_name), it])
         out.push(PlaceLine::{ key: "i/" + ws_id + "\u{1}" + attention_key(it), data: Some(payload) })
       }
-      let snoozed = attention_snoozed_items(src, w)
+      // (已延后 under 全部 alone: a filter lists what it says, nothing put off besides)
+      let snoozed = if tab == "all" { attention_snoozed_items(src, w) } else { [] }
       if snoozed.length() > 0 {
         out.push(PlaceLine::{ key: "sn/head", data: Some(codec::Json::Number(snoozed.length().to_double(), Option::None)) })
         if wide.attention_snoozed_open.get() {
@@ -193,7 +234,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
       from.box(fn(l) {
         sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S2, pb=.S3)) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
         l.grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-        place_list_node(l, list_at, lines, attention_line_shape, fn(k) { k.starts_with("s/") }, est=58.0, fn(b, key, line, _more) {
+        place_list_node(l, list_at, lines, attention_line_shape, fn(_) { false }, est=58.0, fn(b, key, line, _more) {
           match attention_line_shape(signals::untracked(key)) {
             0 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
@@ -238,21 +279,6 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
               })
             }
             1 => {
-              let last_name : signals::Ref[String] = signals::ref_new("")
-              let is_second = signals::untracked(key) == "s/done"
-              b.box(fn(sec) {
-                sec.padding(.Is((10.0, if is_second { 16.0 } else { 6.0 }, 10.0, 4.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-                sf::words_node(sec, fn() {
-                  match collections::opt_bind(line(), fn(pl) { pl.data }) {
-                    Some(codec::Json::String(n)) => last_name.v = n
-                    _ => ()
-                  }
-                  last_name.v
-                }, fn() { att_sec_words }, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-              }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-              |> ignore
-            }
-            2 => {
               let sn_count = fn() {
                 match collections::opt_bind(line(), fn(pl) { pl.data }) {
                   Some(codec::Json::Number(n, _)) => n.to_int().to_string()
@@ -272,7 +298,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
               }, loc="src/sfdesk/attention_side_node.pion@stillfail")
               |> ignore
             }
-            3 => {
+            2 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
               let last_ws : signals::Ref[String] = signals::ref_new("")
               let last_it : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Object(collections::ordered_map_new()))
@@ -295,7 +321,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 attention_snooze_item(src, ws_id, it, 0.0)
               })
             }
-            4 => {
+            3 => {
               let last_n : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Object(collections::ordered_map_new()))
               let notice_now = fn() {
                 match collections::opt_bind(line(), fn(pl) { pl.data }) {
@@ -335,12 +361,13 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     // where the chat open beside it is in the list, as each changes; its card answered there (its wait row gone from
     // raw unfiltered workspaceMarks, never from switching tab/space or a transient empty frame), on to the next, never
     // while the person writes in a field
-    q.reacts(fn() { (items_c.get(), sfbase::app.nav.top(), src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value) }, fn(now) {
-      let (items, _, _) = now
+    // (the card picked too: another card of the chat open is another place, its chat the same)
+    q.reacts(fn() { (items_c.get(), sfbase::app.nav.top(), src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value, wide.attention_pick.get()) }, fn(now) {
+      let (items, _, _, _) = now
       let was = attention_beside.v
       attention_beside_seen(items)
       match (was, attention_open_chat()) {
-        (Some((st, se, "wait", _)), Some(r)) if st == r.station && se == r.session && !ui::field_has_focus() => {
+        (Some((st, se, "wait", _, _)), Some(r)) if st == r.station && se == r.session && !ui::field_has_focus() => {
           if signals::untracked(fn() { attention_has_raw_wait(src, r) }) == Some(false) {
             attention_beside.v = was
             attention_advance(src, w, r)
@@ -365,34 +392,33 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
 }
 
 ///|
-/// What 待处理 says where its view lists nothing: of its tab.
+/// What 收件箱 says where its view lists nothing: of its filter.
 fn attention_empty_words() -> String {
   match wide.attention_tab.get() {
+    "unread" => sf::t("web-main.attention.emptyUnread")
     "action" => sf::t("web-main.attention.emptyAction")
-    "done" => sf::t("web-main.attention.emptyDone")
     "history" => sf::t("web-main.attention.emptyHistory")
     _ => sf::t("web-main.attention.empty")
   }
 }
 
 ///|
-/// Compact single-row desktop header: `待处理` title + right icons (filter, read-all, settings) + Underline tabs +
-/// on-demand workspace clear pill (0px when showing all workspaces).
+/// Compact single-row desktop header: `收件箱` title + right icons (filter, read-all, clear-read, settings), the filters
+/// in effect as pills under it (0px while unfiltered).
 fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, unread : () -> Array[codec::Json], read : () -> Array[codec::Json]) -> Unit {
-  let counts = signals::computed(fn(_) { attention_tab_counts(src, w) }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention_side_node.pion@stillfail")
   q.box(fn(head) {
     sf::style_node(head, fn() { att_side_head() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     head.margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
     head.box(fn(top) {
       sf::style_node(top, fn() { att_side_top() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-      sf::words_node(top, fn() { sf::t("web-main.attention.entry") }, fn() { att_side_title }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      sf::words_node(top, fn() { sf::t("web-main.attention.inboxTitle") }, fn() { att_side_title }, loc="src/sfdesk/attention_side_node.pion@stillfail")
       .grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
       |> ignore
       top.box(fn(keys) {
         keys.row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/attention_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-        attention_space_filter_key_node(keys, src, w, tips=tips, size=28.0, icon_size=15.0)
+        attention_filter_key_node(keys, src, w, tips=tips, size=28.0, icon_size=15.0)
         attention_rest_key_node(keys, src, tips=tips, size=28.0, icon_size=15.0)
         keys.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
@@ -421,102 +447,19 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
       |> ignore
     }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     |> ignore
-    attention_filter_node(head, src, w, counts)
+    attention_active_filters_node(head, src, w)
   }, loc="src/sfdesk/attention_side_node.pion@stillfail")
   |> ignore
-}
-
-///|
-/// Lightweight Linear-style Underline tabs (`全部 N` / `待处理 N` / `已完成 N`) + on-demand active workspace
-/// clear pill (occupies 0px when showing all workspaces). Fits cleanly down to 208pt Medium sidebars and 320pt phones.
-fn attention_filter_node(head : view::View, src : sfbase::Source, w : sfbase::Workspace, counts : signals::Computed[(Int, Int, Int)]) -> Unit {
-  let tab_specs : Array[(String, () -> String, () -> String)] = [
-    ("all", fn() { sf::t("web-main.attention.tab.all") }, fn() { counts.get().0.to_string() }),
-    ("action", fn() { sf::t("web-main.attention.tab.action") }, fn() { counts.get().1.to_string() }),
-    ("done", fn() { sf::t("web-main.attention.tab.done") }, fn() { counts.get().2.to_string() }),
-    ("history", fn() { sf::t("web-main.attention.tab.history") }, fn() { "" }),
-  ]
-  head.box(fn(wrap) {
-    sf::style_node(wrap, fn() { att_side_tabs() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-    wrap.box(fn(slot) {
-      slot
-      .row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .gap(.Is(12.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .lines_up(.Is(Some(.End)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .says(.By(fn() { Some(view::said(.TabList, label=sf::t("web-main.attention.entry"))) }), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      |> ignore
-      for spec in tab_specs {
-        let (tab_key, name_fn, num_fn) = spec
-        let full_label = fn() {
-          let n = num_fn()
-          if n == "" { name_fn() } else { name_fn() + " " + n }
-        }
-        let active = fn() { wide.attention_tab.get() == tab_key }
-        sf::action_box_node(slot, full_label, fn(_) { wide.attention_tab.set(tab_key) }, fn(t) {
-          t
-          .shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-          .gap(.Is(5.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-          .padding(.Is((0.0, 5.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-          .says(.By(fn() { Some(view::said(.Tab, label=full_label(), selected=active())) }), loc="src/sfdesk/attention_side_node.pion@stillfail")
-          |> ignore
-          t.box(fn(pair) {
-            pair
-            .row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
-            .gap(.Is(4.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-            |> ignore
-            sf::words_node(pair, name_fn, fn() {
-              if active() || sf::lit_node(t) {
-                ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L4_75, wrap=false, w=.Cut)
-              } else {
-                ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, wrap=false, w=.Cut)
-              }
-            }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-            |> ignore
-            sf::words_node(pair, num_fn, fn() {
-              ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false, tabular=true)
-            }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-          |> ignore
-          t.box(fn(bar) {
-            bar
-            .height(.Is(Some(2.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-            .radius(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-            .ground(.By(fn() { if active() { sf::theme().p.text } else { 0L } }), loc="src/sfdesk/attention_side_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-        |> ignore
-      }
-    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-    |> ignore
-    wrap.box(fn(rule) {
-      rule
-      .height(.Is(Some(1.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      .ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O10)) }), loc="src/sfdesk/attention_side_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-    |> ignore
-  }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-  |> ignore
-  head.show(at_once=true, fn() { wide.attention_ws.get() != "" }, fn(p) {
-    sf::style_node(p, fn() { att_side_space() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-    p.padding(.Is((0.0, 6.0, 0.0, 2.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-    sf::filter_pill_node(p, fn() { attention_space_words(src, w) }, fn(_) { wide.attention_ws.set("") }, picked=fn() { true }, chevron=false, clear=fn() { wide.attention_ws.set("") }, clear_label=fn() { sf::t("web-main.attention.space.all") }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-    |> ignore
-  }, loc="src/sfdesk/attention_side_node.pion@stillfail")
 }
 
 ///|
 /// 待处理 in the pane beside its list (大屏, 中屏) where no chat of it is open: when rows remain on the left (e.g.
-/// unread done items not auto-landed), prompts to select one; when empty, shows all caught up (全部处理完毕).
+/// unread done items not auto-landed, or notices under 最近通知记录), prompts to select one; when empty, shows all
+/// caught up (全部处理完毕).
 fn attention_main_node(v : view::View, src : sfbase::Source) -> Unit {
   let has_items = fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) => attention_view(src, w).length() > 0
+      Some(w) => if wide.attention_tab.get() == "history" { attention_history_items(src, w).length() > 0 } else { attention_view(src, w).length() > 0 }
       Option::None => false
     }
   }

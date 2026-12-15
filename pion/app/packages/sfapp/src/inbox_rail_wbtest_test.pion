@@ -34,9 +34,9 @@ fn ir_inbox_src(mode : String, on : Bool) -> sfbase::Source {
 }
 
 ///|
-/// The rail's 待处理 keys (left of the list, drawn).
+/// The rail's 待处理 keys (left of the list, drawn): 收件箱 while the inbox is on.
 fn ir_bells(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
-  collections::arr_map(collections::arr_filter(t.all(.Button, label="待处理"), fn(b) { b.rect.0 < 80.0 && b.rect.2 > 0.0 }), fn(b) { b.rect })
+  collections::arr_map(collections::arr_filter(t.semantics(), fn(b) { b.role == .Button && (b.label == "待处理" || b.label == "收件箱") && b.rect.0 < 80.0 && b.rect.2 > 0.0 }), fn(b) { b.rect })
 }
 
 ///|

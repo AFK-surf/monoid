@@ -134,6 +134,10 @@ fn rail_label(src : sfbase::Source, place : String) -> String {
   if place == "board" {
     return sf::t("web-main.board.board")
   }
+  // (待处理 with the inbox on is 收件箱)
+  if place == "attention" && sfbase::inbox_on(src) {
+    return sf::t("web-main.attention.inboxTitle")
+  }
   // (a plugin's sidebar applet: the plugin's name)
   if place.starts_with("plugin:") {
     let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })

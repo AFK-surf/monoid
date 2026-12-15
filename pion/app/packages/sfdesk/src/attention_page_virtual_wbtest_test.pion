@@ -332,19 +332,21 @@ fn apv_line_between(t : ui::Tester, a : String, b : String) -> Bool {
 }
 
 ///|
-test "待处理 of 120 rows on a phone opens, scrolls and takes a change as 10 do: its frames, nodes, overlays and bindings" {
-  let a = apv_run(10)
+test "待处理 of 120 rows on a phone opens, scrolls and takes a change as a screenful does: its frames, nodes, overlays and bindings" {
+  // (20: more than the screen holds, so both open as many rows as it shows)
+  let a = apv_run(20)
   let b = apv_run(120)
-  let both = apv_run_line(10, a) + " / " + apv_run_line(120, b)
+  let both = apv_run_line(20, a) + " / " + apv_run_line(120, b)
   // (opened: the screen's rows alone, no menu over the window for any of them)
   if !(b.open.made <= a.open.made + 60 && b.open.bindings <= a.open.bindings + 60) { panic("opening grew with the rows: " + both) }
-  if !(b.held.1 == a.held.1 && b.held.1 <= 2) { panic("overlays at the root grew with the rows: " + both) }
+  // (the bar's own: 筛选's menu, 免打扰's menu, the page's; none of a row's)
+  if !(b.held.1 == a.held.1 && b.held.1 <= 3) { panic("overlays at the root grew with the rows: " + both) }
   if !(b.held.2 <= a.held.2 + 60) { panic("bindings held grew with the rows: " + both) }
   if !(b.rows_open <= 16) { panic("rows held as it opens: " + both) }
   // (scrolled: a row's block taken again for the next, never a row's whole made each frame)
   if !(b.scroll.made_most <= 60 && b.scroll.made <= 400) { panic("scrolling made rows anew: " + both) }
   if !(b.rows_most <= 18) { panic("rows held at once scrolling: " + both) }
-  // (one row changed: that row woken, as many bindings at 120 as at 10)
+  // (one row changed: that row woken, as many bindings at 120 as at 20)
   if !(b.one.bindings == a.one.bindings && b.one.made == 0) { panic("one row changed woke more at 120: " + both) }
   apv_done()
 }
@@ -353,18 +355,15 @@ test "待处理 of 120 rows on a phone opens, scrolls and takes a change as 10 d
 test "待处理 of 120: a row reached far down through blocks given to others opens its own chat, its line under it its own" {
   let s = apv_source(apv_items(120))
   let t = apv_open(s)
-  // (a card far down (对话 089), the cards' last (对话 118) over the unread's first (对话 003), the list's last (对话
-  // 120)); each section's last row with no line under it, the others with one
-  for case in [(88, "对话 089"), (117, "对话 118"), (2, "对话 003"), (119, "对话 120")] {
+  // (one stream, newest first: a card far down (对话 089), an unread under a card (对话 003 under 对话 002), the list's
+  // last (对话 120)); every row with a line under it but the list's last
+  for case in [(88, "对话 089"), (2, "对话 003"), (119, "对话 120")] {
     let (i, title) = case
     apv_to(t, title)
     match i {
-      117 => {
-        if apv_line_between(t, "对话 118", "对话 003") { panic("a line under the cards' last row") }
-        if !apv_line_between(t, "对话 114", "对话 118") { panic("no line between two cards") }
-      }
+      2 => if !apv_line_between(t, "对话 002", "对话 003") { panic("no line between a card and the unread under it") }
       119 => {
-        if !apv_line_between(t, "对话 119", "对话 120") { panic("no line between two unread") }
+        if !apv_line_between(t, "对话 119", "对话 120") { panic("no line between two rows") }
         let (_, y_last, _, h_last) = collections::opt_unwrap(apv_at(t, "对话 120"))
         if collections::arr_iter(apv_lines(t)).find_first(fn(y) { y > y_last + h_last }) is Some(_) { panic("a line under the list's last row") }
       }
@@ -385,25 +384,35 @@ test "待处理 of 120: a row reached far down through blocks given to others op
 }
 
 ///|
-test "待处理's plan: each row says whether a row comes next in its section, worked out once" {
+test "待处理's plan: each row says whether a row comes next, worked out once; one stream, no headings" {
   let flat = collections::arr_map(apv_items(6), fn(i) { ("ws1", "家", i) })
-  // (sorted as attention_flat_items sorts: the cards first)
-  let sorted = [flat[0], flat[4], flat[1], flat[5], flat[2], flat[3]]
-  let p = attention_page_plan("all", sorted, [], [], false, false)
+  // (sorted as attention_flat_items sorts: newest first, the cards and the unread mixed)
+  let sorted = flat
+  // (unfiltered: no block of filters at all, the stream straight from the top)
+  let p = attention_page_plan("all", sorted, [], [], false, false, false)
   let nexts = collections::arr_map(p.rows, fn(r) { r.has_next })
-  if !(nexts == [true, true, true, false, true, false]) { panic("its lines: " + collections::arr_map(nexts, fn(b) { if b { "1" } else { "0" } }).join("")) }
-  if !(p.keys[0] == "filter" && p.keys[1] == "sec/action" && p.keys[6] == "sec/done" && p.keys[p.keys.length() - 1] == "spacer") { panic("its blocks: " + p.keys.join(",")) }
+  if !(nexts == [true, true, true, true, true, false]) { panic("its lines: " + collections::arr_map(nexts, fn(b) { if b { "1" } else { "0" } }).join("")) }
+  if !(p.keys[0].starts_with("item/") && p.keys[p.keys.length() - 1] == "spacer" && !p.keys.contains("filter")) { panic("its blocks: " + p.keys.join(",")) }
+  if collections::arr_iter(p.keys).any(fn(k) { k.starts_with("sec/") }) { panic("a heading in the stream: " + p.keys.join(",")) }
+  // (仅未读: its filters first, then the stream as it is)
+  let u = attention_page_plan("unread", sorted, [], [], false, false, true)
+  if !(u.keys[0] == "filter" && u.keys[1].starts_with("item/") && u.keys.length() == 8) { panic("仅未读's blocks: " + u.keys.join(",")) }
   let snoozed = [("ws1", "家", apv_item(7, "等等")), ("ws1", "家", apv_item(8, "再等等"))]
-  let q = attention_page_plan("action", [sorted[0]], [], snoozed, true, true)
+  let q = attention_page_plan("all", [sorted[0]], [], snoozed, true, true, true)
   if !(collections::arr_map(q.rows, fn(r) { r.has_next }) == [false, true, false]) { panic("snoozed rows' lines") }
   if !(q.keys.contains("sn/head") && q.keys.contains("jobs") && q.snoozed == "2") { panic("its snoozed and jobs: " + q.keys.join(",")) }
-  let none = attention_page_plan("history", [], [], [], false, false)
-  if !(none.keys == ["filter", "empty", "spacer"]) { panic("an empty 记录: " + none.keys.join(",")) }
+  let none = attention_page_plan("history", [], [], [], false, false, true)
+  if !(none.keys == ["filter", "empty", "spacer"]) { panic("an empty 最近通知记录: " + none.keys.join(",")) }
+  let bare = attention_page_plan("all", [], [], [], false, false, false)
+  if !(bare.keys == ["empty", "spacer"]) { panic("an empty inbox: " + bare.keys.join(",")) }
+  // (snoozed alone is something listed: no 暂无 over 已延后)
+  let only_snoozed = attention_page_plan("all", [], [], snoozed, false, false, false)
+  if !(only_snoozed.keys == ["sn/head", "spacer"]) { panic("snoozed alone: " + only_snoozed.keys.join(",")) }
   apv_done()
 }
 
 ///|
-test "待处理 on a phone: its tabs, 记录 and 已延后 opened and closed, each listing its own" {
+test "收件箱 on a phone: its filters, 最近通知记录 and 已延后 opened and closed, each listing its own" {
   let s = apv_source(apv_items(40))
   let snoozed = [apv_item(41, "延后的一个"), apv_item(42, "延后的两个")]
   s.marks.set(apv_marks(apv_items(40), snoozed=snoozed))
@@ -413,10 +422,12 @@ test "待处理 on a phone: its tabs, 记录 and 已延后 opened and closed, ea
   let t = apv_open(s)
   wide.attention_tab.set("action")
   t.run_for(ui::move_most_ms)
-  if apv_at(t, "对话 001") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("待处理's tab lists the unread or not its cards") }
-  wide.attention_tab.set("done")
+  if apv_at(t, "对话 001") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("仅需处理 lists the unread or not its cards") }
+  wide.attention_tab.set("unread")
   t.run_for(ui::move_most_ms)
-  if apv_at(t, "对话 003") is Option::None || apv_at(t, "对话 001") is Some(_) { panic("已完成's tab lists the cards or not its unread") }
+  if apv_at(t, "对话 001") is Option::None { panic("仅未读 lists not its cards") }
+  apv_to(t, "对话 003")
+  if apv_at(t, "对话 003") is Option::None { panic("仅未读 lists not its unread") }
   wide.attention_tab.set("history")
   t.run_for(ui::move_most_ms)
   if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("记录 lists the inbox or not its notices") }

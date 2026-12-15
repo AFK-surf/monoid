@@ -70,7 +70,7 @@ pub struct WideFrame {
   pub mut rail_drag : signals::Signal[Option[(String, Double, Double)]]
   pub mut editing : signals::Signal[Bool]
   pub mut attention_open : signals::Signal[Bool]
-  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its tab (all | action | done) and
+  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its filter (all | unread | action | history) and
   /// the workspace it lists ("" every one heard of, else that one alone, heard of or not).
   pub mut attention_tab : signals::Signal[String]
   pub mut attention_ws : signals::Signal[String]

@@ -1385,9 +1385,16 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   if now != "" {
     trouble_keep(src, w, "seen", codec::Json::String(now))
   }
-  if sfbase::long_jobs_lit(src, w) {
-    sfbase::long_jobs_seen(src, w)
+  // (长时间运行 shows only under 全部 of this workspace or every one: seen, no more lighting the bell, only as it shows)
+  let jobs_shown = fn() {
+    let ws = wide.attention_ws.get()
+    wide.attention_tab.get() == "all" && (ws == "" || ws == w.id)
   }
+  v.reacts(fn() { jobs_shown() && sfbase::long_jobs_lit(src, w) }, fn(lit) {
+    if lit {
+      signals::untracked(fn() { sfbase::long_jobs_seen(src, w) })
+    }
+  })
   trouble_forget(src, w)
   attention_panel_opened()
   v.owns(fn() {
@@ -1396,17 +1403,16 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   }) |> ignore
   attention_let_go_settled(v, src)
   let minute = sf::countdown_now_node(v, src.now, fn() { 1.0e18 })
-  let counts = signals::computed(fn(_) { attention_tab_counts(src, w) }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
   let flat_c = signals::computed(fn(_) { attention_flat_items(src, w) }, loc="src/sfdesk/attention.pion@stillfail")
   let unread = fn() { attention_unread_in(flat_c.get().0) }
   let read = fn() { attention_read_in(flat_c.get().0) }
   match bar_actions {
     Some(set_acts) =>
     set_acts(fn(k) {
-      // (临时免打扰's key is there whatever else is: a workspace alone and nothing unread keep it)
-      k.show(at_once=true, fn() { sfbase::inbox_on(src) && (!src.read_only || attention_spaces(src, w).length() > 1 || unread().length() > 0 || read().length() > 0) }, fn(slot) {
+      // (筛选's key is there whatever else is, so the group always is)
+      k.show(at_once=true, fn() { sfbase::inbox_on(src) }, fn(slot) {
         sf::bar_pill_group_node(slot, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
-          attention_space_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
+          attention_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
           attention_rest_key_node(pill, src, tips?=tips, size=34.0, icon_size=18.0)
           pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
             sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
@@ -1433,10 +1439,14 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   let plan = signals::computed(fn(_) {
     let (flat, _) = flat_c.get()
     let tab = wide.attention_tab.get()
+    let has_filter = tab != "all" || wide.attention_ws.get() != ""
     if tab == "history" {
-      attention_page_plan(tab, [], attention_history_items(src, w), [], false, false)
+      attention_page_plan(tab, [], attention_history_items(src, w), [], false, false, has_filter)
+    } else if tab == "all" {
+      // (长时间运行 is this workspace's: not over another space picked)
+      attention_page_plan(tab, flat, [], attention_snoozed_items(src, w), wide.attention_snoozed_open.get(), jobs_shown() && open_jobs_any(src, w), has_filter)
     } else {
-      attention_page_plan(tab, flat, [], attention_snoozed_items(src, w), wide.attention_snoozed_open.get(), open_jobs_any(src, w))
+      attention_page_plan(tab, flat, [], [], false, false, has_filter)
     }
   }, loc="src/sfdesk/attention.pion@stillfail")
   let keys_c = signals::computed(fn(_) { plan.get().keys }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
@@ -1445,12 +1455,12 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   let row_block = fn(b : view::View, kind : Int, key : () -> String) {
     attention_page_row_node(b, src, w, rows_by, kind, key, minute)
   }
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.attention") }, fn() { keys_c.get() }, reused=attention_page_row_kind, make_reused=row_block, actions?=match bar_actions {
+  sf::page_node(v, fn() { sf::t("web-main.attention.inboxTitle") }, fn() { keys_c.get() }, reused=attention_page_row_kind, make_reused=row_block, actions?=match bar_actions {
     Some(_) => Option::None
     Option::None =>
     Some(fn(a) {
       sf::bar_pill_group_node(a, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
-        attention_space_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
+        attention_filter_key_node(pill, src, w, tips?=tips, size=34.0, icon_size=18.0)
         attention_rest_key_node(pill, src, tips?=tips, size=34.0, icon_size=18.0)
         pill.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
@@ -1491,7 +1501,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       "filter" =>
       b.box(fn(head) {
         sf::style_node(head, fn() { att_page_filter() }, loc="src/sfdesk/attention.pion@stillfail")
-        attention_filter_node(head, src, w, counts)
+        attention_active_filters_node(head, src, w)
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
       "empty" => sf::page_said_node(b, fn() { attention_empty_words() }, loc="src/sfdesk/attention.pion@stillfail")
@@ -1499,12 +1509,6 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       // Generous bottom clearance above the floating liquid-glass bottom tab bar on 390x844 / 320x568.
       b.box(fn(sp) {
         sp.height(.By(fn() { Some(sf::bars_foot() + 88.0) }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-      }, loc="src/sfdesk/attention.pion@stillfail")
-      |> ignore
-      "sec/action" | "sec/done" =>
-      b.box(fn(sec) {
-        sec.padding(.Is((18.0, if key == "sec/done" { 16.0 } else { 6.0 }, 18.0, 4.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-        sf::words_node(sec, fn() { sf::t(if key == "sec/done" { "web-main.attention.section.done" } else { "web-main.attention.section.action" }) }, fn() { att_sec_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
       k =>
@@ -1560,48 +1564,31 @@ fn attention_page_row_kind(k : String) -> Option[Int] {
 }
 
 ///|
-/// 待处理's page as blocks in tab `tab`: its filter first; in 记录, each of `history` (or that none is) and the room at
-/// its foot; else `flat` (in 全部, under 需要处理 and 已完成 where it has both), then 已延后 where any of `snoozed` is,
-/// them under it where `snoozed_open`, 长时间运行 where `jobs`, that none is where nothing is, and the room at its
-/// foot. Each row with whether a row comes next (its line under it), worked out once for all of them.
-fn attention_page_plan(tab : String, flat : Array[(String, String, codec::Json)], history : Array[codec::Json], snoozed : Array[(String, String, codec::Json)], snoozed_open : Bool, jobs : Bool) -> AttentionPagePlan {
-  let keys : Array[String] = ["filter"]
+/// 收件箱's page as blocks in filter `tab`: the filters in effect first, only where `has_filter`; in 最近通知记录, each of
+/// `history`; else `flat` (one stream, newest first, no headings), then 已延后 where any of `snoozed` is, them
+/// under it where `snoozed_open`, 长时间运行 where `jobs`; that none is where it lists nothing, and the room at its foot.
+/// Each row with whether a row comes next (its line under it), worked out once for all of them.
+fn attention_page_plan(tab : String, flat : Array[(String, String, codec::Json)], history : Array[codec::Json], snoozed : Array[(String, String, codec::Json)], snoozed_open : Bool, jobs : Bool, has_filter : Bool) -> AttentionPagePlan {
+  let keys : Array[String] = if has_filter { ["filter"] } else { [] }
   let made : Array[(String, String, String, codec::Json)] = []
+  let mut has_content = false
   if tab == "history" {
     for n in history {
       let k = "hist/" + settings::text(Some(n), "id")
       keys.push(k)
       made.push((k, settings::text(Some(n), "workspace"), "", n))
+      has_content = true
     }
   } else {
-    let mut has_action = false
-    let mut has_done = false
-    for x in flat {
-      if settings::text(Some(x.2), "kind") == "done" {
-        has_done = true
-      } else {
-        has_action = true
-      }
-    }
-    let show_sections = tab == "all" && has_action && has_done
-    let mut emitted_action = false
-    let mut emitted_done = false
     for x in flat {
       let (ws_id, ws_name, it) = x
-      let is_done = settings::text(Some(it), "kind") == "done"
-      if show_sections && !is_done && !emitted_action {
-        emitted_action = true
-        keys.push("sec/action")
-      }
-      if show_sections && is_done && !emitted_done {
-        emitted_done = true
-        keys.push("sec/done")
-      }
       let k = "item/" + ws_id + "\u{1}" + attention_key(it)
       keys.push(k)
       made.push((k, ws_id, ws_name, it))
+      has_content = true
     }
     if snoozed.length() > 0 {
+      has_content = true
       keys.push("sn/head")
       if snoozed_open {
         for sx in snoozed {
@@ -1613,10 +1600,11 @@ fn attention_page_plan(tab : String, flat : Array[(String, String, codec::Json)]
       }
     }
     if jobs {
+      has_content = true
       keys.push("jobs")
     }
   }
-  if keys.length() == 1 {
+  if !has_content {
     keys.push("empty")
   }
   keys.push("spacer")
@@ -1691,10 +1679,10 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
           attention_open_system(src, w, ws_id, it)
           return
         }
-        let tab = wide.attention_tab.untracked()
-        let tab_items = collections::arr_filter(signals::untracked(fn() { attention_items_of(src, w, ws_id) }), fn(x) {
-          attention_in_tab(tab, settings::text(Some(x), "kind"))
-        })
+        // (gone through as the page lists them: its filter's, newest first, the workspace's chats alone)
+        let tab_items = collections::arr_map(collections::arr_filter(signals::untracked(fn() { attention_flat_items(src, w).0 }), fn(x) {
+          x.0 == ws_id && !attention_is_system(x.2)
+        }), fn(x) { x.2 })
         // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)
         if sfbase::inbox_on(src) && settings::text(Some(it), "kind") == "done" && !attention_read_kept(it) {
           attention_keep(src, it, false)
