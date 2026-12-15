@@ -1175,7 +1175,6 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
     }
   }), loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
-  // (dragged on past either end, its line drawn aside as a string, sprung back as it is let go; folded, none)
   let visible_side_w = fn() -> Double {
     match sfbase::workspace_in_view(src).0 {
       Some(w) if sized() => {
@@ -1192,7 +1191,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
     }
   }
   let press_saved_w : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
-  let pull = sf::EdgePull::new()
+  // (dragged on past either end, its line stays straight, the sidebar held at that end: no pull)
   let e = sf::edge_node(n, words, visible_side_w, fn() { if sized() { side_min } else { wide.side_w.get() } }, fn() { if sized() { side_max } else { wide.side_w.get() } }, .Right, fn(said, _) {
     match said {
       .Dragging(x) => {
@@ -1250,7 +1249,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
         Option::None => ()
       }
     }
-  }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
+  }, tips=tips, side=.Right, loc="src/sfdesk/pane_view.pion@stillfail")
   // (a list's thumb of the sidebar's shown under its strip: the thumb's there)
   ui::yield_thumbs(e)
   // (a button's as the web's is: its pointer the resizing one while open; read out as what a press does; Enter, Space
@@ -1264,7 +1263,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
   |> ignore
   e.box(fn(g) {
     g.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").padding(.Is((ui::Space::px(sf::edge_in), 0.0, 0.0, 0.0)), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
-    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !side_folds() }, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
+    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !side_folds() }, loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
