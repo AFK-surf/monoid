@@ -278,6 +278,29 @@ int64_t host_pid_rss(int pid) {
 
 int64_t host_rss_bytes(void) { return host_pid_rss(getpid()); }
 
+// What this process costs the machine where RSS says less: macOS's physical footprint (compressed and swapped dirty
+// pages too, what Activity Monitor shows); 0 on Linux, whose trend reads RssAnon from /proc/self/status.
+int64_t host_phys_footprint_bytes(void) {
+#ifdef __APPLE__
+  struct rusage_info_v4 ru;
+  memset(&ru, 0, sizeof(ru));
+  return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ru) == 0 ? (int64_t)ru.ri_phys_footprint : 0;
+#else
+  return 0;
+#endif
+}
+
+// This process's threads on macOS; 0 on Linux, whose trend reads Threads from /proc/self/status.
+int32_t host_thread_count(void) {
+#ifdef __APPLE__
+  struct proc_taskinfo ti;
+  return proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti) ? (int32_t)ti.pti_threadnum
+                                                                                                : 0;
+#else
+  return 0;
+#endif
+}
+
 // Register before inspecting hub.json or heap.answer so a rename cannot be lost.
 int host_watch_dir(const char *path) {
 #ifdef __APPLE__
@@ -444,6 +467,7 @@ int host_proc_exe_basename(int pid, char *buf, int cap) {
 #include <windows.h>
 #include <io.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -698,6 +722,31 @@ int64_t host_pid_rss(int pid) {
 }
 
 int64_t host_rss_bytes(void) { return host_pid_rss((int)GetCurrentProcessId()); }
+
+// What this process has committed of its own (private bytes, what Windows charges against the commit limit).
+int64_t host_phys_footprint_bytes(void) {
+  PROCESS_MEMORY_COUNTERS_EX pmc;
+  memset(&pmc, 0, sizeof pmc);
+  pmc.cb = sizeof pmc;
+  return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof pmc) ? (int64_t)pmc.PrivateUsage
+                                                                                                   : 0;
+}
+
+// This process's threads, as the process snapshot counts them; 0 where it cannot be taken.
+int32_t host_thread_count(void) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  DWORD self = GetCurrentProcessId();
+  PROCESSENTRY32W pe;
+  memset(&pe, 0, sizeof pe);
+  pe.dwSize = sizeof pe;
+  int32_t n = 0;
+  for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+    if (pe.th32ProcessID == self) { n = (int32_t)pe.cntThreads; break; }
+  }
+  CloseHandle(snap);
+  return n;
+}
 
 // Register before inspecting hub.json or heap.answer so a rename cannot be lost: a name made, renamed or removed in
 // the directory, or a file of it written.

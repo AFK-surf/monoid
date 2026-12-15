@@ -9,6 +9,10 @@ import "os"
 import "station_sys"
 
 extern "C" fn host_pid_rss(pid : Int) -> Int64
+// macOS' physical footprint and Windows' private bytes; 0 on Linux (lifecycle.c).
+extern "C" fn host_phys_footprint_bytes() -> Int64
+// This process's threads on macOS and Windows; 0 on Linux, where /proc/self/status says them (lifecycle.c).
+extern "C" fn host_thread_count() -> Int
 extern "C" fn sth_malloc_trim() -> Unit
 extern "C" fn pion_rt_trim() -> Unit
 
@@ -136,11 +140,12 @@ fn sample_self_memory_once(
 /// One trend line of what the station holds now (memory_trend.pion), after the cadence's trim.
 fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version : String, commit : String, pressure : String) -> Unit {
   let status = if station_sys::os_name() == "linux" { fs_read(w, "/proc/self/status").unwrap_or("") } else { "" }
-  let (vm_data, rss_anon, threads) = parse_proc_status_memory(status)
+  let (vm_data, rss_anon, status_threads) = parse_proc_status_memory(status)
+  let threads = if status_threads > 0 { status_threads } else { host_thread_count() }
   let sq = sqlite_memory_now()
   let sample = TrendSample::{
-    ts_ms: clock_now_ms(w), pid: getpid(), boot_ms, version, commit, rss: host_rss_bytes(), vm_data, rss_anon, threads,
-    open_fds: host_open_fds(), alloc: os::allocator_stats(w), pressure, sqlite_used: sq.used,
+    ts_ms: clock_now_ms(w), pid: getpid(), boot_ms, version, commit, rss: host_rss_bytes(), vm_data, rss_anon,
+    phys_footprint: host_phys_footprint_bytes(), threads, open_fds: host_open_fds(), alloc: os::allocator_stats(w), pressure, sqlite_used: sq.used,
     sqlite_highwater: sq.highwater, sqlite_conns: sq.conns, c_heap: host_shim::malloc_stats(),
   }
   match log.append(trend_line(sample), fn(path : String, text : String) -> Bool { fs_append(w, path, text).is_ok() }) {
