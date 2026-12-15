@@ -408,24 +408,24 @@ fn attention_key(i : codec::Json) -> String {
 
 ///|
 /// Whether a row of 待处理 is a chat read and kept in it (the core's `read`: `inbox.keep`, the inbox on), listed until
-/// taken out (×, 清除已读) and counted nowhere: no number, colour or dot of the bell's, no 下一条 of a window's.
+/// taken out (移出收件箱, 清除已读) and counted nowhere: no number, colour or dot of the bell's, no 下一条 of a window's.
 fn attention_read_kept(i : codec::Json) -> Bool {
   settings::flag(Some(i), "read")
 }
 
 ///|
 /// A row of 待处理 (an unread chat's, `remove` false: read here, kept in the inbox read where it is; `remove`: taken out
-/// of the inbox) said to the core (`inbox.keep`, by its `dismissKey`): `ok`/`failed` as its answer comes.
+/// of the inbox) said to the core (`inbox.keep`, by chat or system item key): `ok`/`failed` as its answer comes.
 fn attention_keep(src : sfbase::Source, i : codec::Json, remove : Bool, ok? : () -> Unit, failed? : () -> Unit) -> Unit {
   let v = Some(i)
   let pairs : Array[(String, codec::Json)] = [
     ("workspace", codec::Json::String(settings::text(v, "workspace"))),
-    ("key", codec::Json::String(attention_dismiss_key(i))),
+    ("key", codec::Json::String(if attention_is_system(i) { attention_dismiss_key(i) } else { attention_chat_keep_key(i) })),
   ]
   if remove {
     pairs.push(("remove", codec::Json::True))
   } else {
-    match settings::field(v, "seq") {
+    match attention_read_seq(i) {
       Some(codec::Json::Number(seq, _)) => pairs.push(("seq", codec::Json::Number(seq, Option::None)))
       _ => ()
     }
@@ -453,7 +453,7 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
     // so the core never shows it neither unread nor kept)
     if kept && !attention_is_system(i) {
       attention_keep(src, i, false)
-      sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])))
+      attention_read_chat(src, i, false)
       continue
     }
     let key = attention_key(i)
@@ -801,7 +801,7 @@ fn attention_acts(src : sfbase::Source, i : codec::Json) -> Array[(String, Strin
 /// wrong, blue ring unread (chat_mark_node's), said as an image of its kind), its title (500), where `now` is given its
 /// time at its end (attention_ago's), and its line under it; at its end in the time's place while the hand is on the row
 /// (always to a finger, which hovers over nothing) what it offers (attention_acts: shown only while it can be pressed,
-/// never a clear one under the hand), each done then `done`; `lit`: the one open beside the list. A plain card's answers
+/// never a clear one under the hand), `done` only when a row leaves; `lit`: the one open beside the list. A plain card's answers
 /// under its line where `quick`: each's detail its tip (a finger's: under them). Pressed, `go`.
 fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : Bool, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
@@ -895,29 +895,20 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
         snooze_open.set(!snooze_open.untracked())
       }))
     }
-    if kind == "done" {
-      // (the inbox on: read or not, taken out of it (×) rather than read; marking one read is its menu's)
-      match attention_remove(src, it) {
-        Some(f) => out.push((sf::t("web-main.attention.remove"), "close", sf::t("web-main.attention.remove"), f))
-        Option::None =>
-        match attention_read_one(src, it) {
-          Some(f) => out.push((sf::t("web-main.attention.read"), "check", sf::t("web-main.attention.read"), f))
-          Option::None => ()
-        }
-      }
-      match attention_archive(src, it) {
-        Some(f) => out.push((sf::t("web-main.attention.archive"), "archive", sf::t("web-main.attention.archive"), f))
-        Option::None => ()
-      }
-    } else if kind == "alert" {
+    if kind == "alert" && !sfbase::inbox_on(src) {
       match attention_dismiss(src, it) {
         Some(f) => out.push((sf::t("web-main.attention.dismiss"), "close", sf::t("web-main.attention.dismissAlert"), f))
         Option::None => ()
       }
-      match attention_archive(src, it) {
-        Some(f) => out.push((sf::t("web-main.attention.archive"), "archive", sf::t("web-main.attention.archive"), f))
+    } else {
+      match attention_read_one(src, it) {
+        Some(f) => out.push((sf::t("web-main.attention.read"), "check", sf::t("web-main.attention.read"), f))
         Option::None => ()
       }
+    }
+    match attention_archive(src, it) {
+      Some(f) => out.push((sf::t("web-main.attention.archive"), "archive", sf::t("web-main.attention.archive"), f))
+      Option::None => ()
     }
     out
   }
@@ -1044,18 +1035,21 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
           }
         }, loc="src/sfdesk/attention.pion@stillfail")
         if !mobile {
-          head.show(at_once=true, offering, fn(bar) {
+          // Rebuild even while hovered when the available actions change. Never dispatch by a stale index.
+          head.each(fn() {
+            if offering() { [collections::arr_map(hover_acts(i()), fn(a) { a.1 }).join("/")] } else { [] }
+          }, fn(key) { key }, at_once=true, fn(bar, _) {
             sf::style_node(bar, fn() { att_hover_bar() }, loc="src/sfdesk/attention.pion@stillfail")
             bar.shrink(.Is(0.0), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-            for k, a in signals::untracked(fn() { hover_acts(i()) }) {
+            for a in signals::untracked(fn() { hover_acts(i()) }) {
               let (label, icon, tip, _) = a
               sf::action_box_node(bar, fn() { label }, fn(_) {
                 let it = signals::untracked(i)
-                match collections::arr_get(hover_acts(it), k) {
+                match collections::arr_iter(hover_acts(it)).find_first(fn(act) { act.1 == icon }) {
                   Some((_, _, _, f)) =>
                   view::transition(within=bar.transitions_root(), fn() {
                     f()
-                    done(it)
+                    if icon != "wait" && (icon != "check" || !sfbase::inbox_on(src)) { done(it) }
                   })
                   Option::None => ()
                 }
@@ -1190,7 +1184,10 @@ fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::S
       }
       out.push(None)
     }
-    if kind == "done" {
+    if kind == "wait" && sfbase::inbox_on(src) {
+      out.push(Some(sf::menu_item_of(sf::t("web-main.attention.openChat"), fn() { go() })))
+    }
+    if kind == "done" || (sfbase::inbox_on(src) && !attention_is_system(it)) {
       // (marking it read keeps it where it is: nothing to go on from)
       match attention_read_one(src, it) {
         Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.attention.read"), icon="check", fn() { f(); if !sfbase::inbox_on(src) { done(it) } })))
@@ -1213,7 +1210,7 @@ fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::S
         Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.attention.archive"), icon="archive", fn() { f(); done(it) })))
         Option::None => ()
       }
-    } else {
+    } else if !sfbase::inbox_on(src) || kind != "wait" {
       out.push(Some(sf::menu_item_of(sf::t("web-main.attention.openChat"), fn() { go() })))
       match attention_dismiss(src, it) {
         Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.attention.dismissCard"), icon="close", danger=true, fn() { f(); done(it) })))

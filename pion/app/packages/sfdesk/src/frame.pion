@@ -73,6 +73,7 @@ pub struct WideFrame {
   /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its filter (all | unread | action | history) and
   /// the workspace it lists ("" every one heard of, else that one alone, heard of or not).
   pub mut attention_tab : signals::Signal[String]
+  pub mut settings_origin : Option[(String, Array[sfbase::Page])]
   pub mut attention_ws : signals::Signal[String]
   pub mut attention_snoozed_open : signals::Signal[Bool]
   pub mut attention_pick : signals::Signal[String]
@@ -138,6 +139,7 @@ pub struct ArchiveSide {
 
 ///|
 fn wide_reset() -> Unit {
+  wide.settings_origin = None
   archive_side.q.set("")
   archive_side.limit.set(archive_side_page)
   archive_side.project.set(Option::None)
