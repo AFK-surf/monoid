@@ -58,6 +58,7 @@ import { authFile as cursorAuthFile } from "../accounts/cursor.ts";
 import { KIMI_FILE, KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
 import { devinAccountFile, grokAuthFile } from "../accounts/profiles.ts";
 import { accountEmailSoon } from "../accounts/index.ts";
+import { codexIdentityIn } from "../accounts/machine.ts";
 import { DEFAULT_SERVICES, defaultServiceShareRefusal, defaultServiceShareRefusalCode, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
 import { claudeTokenLoginIn, LEND_BOUND_MS } from "../accounts/oauth.ts";
@@ -330,6 +331,12 @@ const sameStations = (a: string[] | null, b: string[] | null) =>
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const hashOf = (v: unknown) => createHash("sha256").update(typeof v === "string" ? v : JSON.stringify(v)).digest("hex");
 const newId = () => `sh-${randomBytes(10).toString("hex")}`;
+/// An object's fields by their names, so that one said in another order is the same (none: none).
+const sortedObject = (v: unknown): Json => (isObject(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : {});
+/// What a hand-over of an account (`takeOwn`) is known by: its access, runtime and variables, and the sign-in files that
+/// came with it, as the Pion station says it (share_take.pion `handed_print`).
+const handedPrint = (given: Json, credentials: unknown): string =>
+  createHash("sha256").update(JSON.stringify([given.access ?? null, given.runtime ?? null, sortedObject(given.env), sortedObject(credentials)])).digest("hex").slice(0, 16);
 /// The files a profile's login is in, under its home, by its runtime and how it signs in: what is handed over with it as
 /// it moves to another station. Login and identity files alone, never the home's caches, sessions or transcripts. A key
 /// profile has none (its key is in the profile).
@@ -3779,6 +3786,66 @@ export class Sharing {
     for (const [asked, id] of Object.entries(state.taken ?? {})) if (!ids.has(id)) delete state.taken![asked];
   }
 
+  /// A hand-over asked again whose profile here (`prev`) it made before, its answer lost: answered taken only where that
+  /// profile is still this station's own as that account, with the sign-in files as they came (any missing or empty
+  /// written again). One signed in again, renewed or made another account here since is refused, nothing written over,
+  /// so the station it came from keeps its login (Pion share_take.pion `take`).
+  private async takenAgain(prev: Json, given: Json, credentials: unknown) {
+    const same = prev.machine !== true && !(isObject(prev.share) && prev.share.borrowed === true) && prev.runtime === given.runtime && JSON.stringify(sortedObject(prev.access)) === JSON.stringify(sortedObject(given.access)) && JSON.stringify(sortedObject(prev.env)) === JSON.stringify(sortedObject(portable(given, true).env));
+    if (!same) throw new Error("this station has another account under the id it took this one as: not taken again");
+    const home = this.home(prev);
+    const allowed = new Set(signInFiles(given, this.services));
+    let missing = false;
+    for (const [name, data] of Object.entries(isObject(credentials) ? credentials : {})) {
+      if (!allowed.has(name) || typeof data !== "string") continue;
+      const path = join(home, name);
+      let here: Buffer;
+      try {
+        if ((await lstat(path)).isSymbolicLink()) throw new Error(`this station's copy of the account's sign-in ${name} changed since it took it: not taken again, nothing here written over`);
+        here = await readFile(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          missing = true;
+          continue;
+        }
+        if ((error as NodeJS.ErrnoException).code === undefined) throw error;
+        throw new Error(`this station's copy of the account's sign-in ${name} cannot be read (${(error as Error).message}): not taken again, nothing here written over`);
+      }
+      if (here.length === 0) missing = true;
+      else if (!here.equals(Buffer.from(data, "base64"))) throw new Error(`this station's copy of the account's sign-in ${name} changed since it took it: not taken again, nothing here written over`);
+    }
+    if (missing) {
+      await mkdir(home, { recursive: true });
+      await this.writeSignIns(home, given, credentials);
+    }
+  }
+
+  /// A profile of this station's of the account a hand-over (`takeOwn`) brings, which the other station then lets go of.
+  /// A Codex login only where both say the same ChatGPT workspace and user (`codexIdentityIn`): one address signs in to
+  /// several workspaces (a personal plan, a team), and one taken as another's would lose its login there. Others by
+  /// their address, as their sign-ins say no more.
+  private async sameAccountHere(given: Json, request: Json): Promise<Json | undefined> {
+    const like = (x: Json) => x.machine !== true && !(isObject(x.share) && x.share.borrowed === true) && x.runtime === given.runtime && x.access?.kind === given.access?.kind && serviceOf(x) === serviceOf(given);
+    if (given.runtime === "codex") {
+      if (given.access?.kind !== "subscription") return undefined;
+      const auth = isObject(request.credentials) ? request.credentials["auth.json"] : undefined;
+      const came = typeof auth === "string" ? codexIdentityIn(Buffer.from(auth, "base64").toString("utf8")) : null;
+      if (came === null) return undefined;
+      for (const x of this.profiles()) {
+        if (!like(x)) continue;
+        // (read as it is now, never through a link)
+        const path = join(this.home(x), "auth.json");
+        const here = await lstat(path).then((st) => (st.isSymbolicLink() ? null : readFile(path, "utf8")), () => null).catch(() => null);
+        if (here !== null && codexIdentityIn(here) === came) return x;
+      }
+      return undefined;
+    }
+    const email = typeof request.email === "string" && request.email !== "" ? request.email : null;
+    if (email === null) return undefined;
+    for (const x of this.profiles()) if (like(x) && (await this.emailOf(x)) === email) return x;
+    return undefined;
+  }
+
   /// A profile not shared handed over by another station of a workspace both are in: this station's own from now on,
   /// under the id it had there where that is free. One of the same account here already (or taken before, its answer
   /// lost) is the one taken.
@@ -3787,17 +3854,16 @@ export class Sharing {
     if (!given || typeof given.runtime !== "string" && given.runtime !== undefined) throw new Error("nothing handed over");
     if (given.runtime === "acp" || given.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
     const state = this.readState();
-    const asked = `${peer}/${String(request.profileId ?? "")}`;
+    // (by what was handed over too, so that another account the other station hands over later under the same id is
+    // never answered as the one taken before: Pion share_take.pion `handed_print`)
+    const asked = `${peer}/${String(request.profileId ?? "")}#${handedPrint(given, request.credentials)}`;
     const before = state.taken?.[asked];
-    if (before !== undefined && this.profiles().some((x) => x.id === before)) return { taken: true, id: before };
-    const email = typeof request.email === "string" && request.email !== "" ? request.email : null;
-    let same: Json | undefined;
-    for (const x of email === null ? [] : this.profiles()) {
-      if (x.machine !== true && !(isObject(x.share) && x.share.borrowed === true) && x.runtime === given.runtime && x.access?.kind === given.access?.kind && serviceOf(x) === serviceOf(given) && (await this.emailOf(x)) === email) {
-        same = x;
-        break;
-      }
+    const prev = before === undefined ? undefined : this.profiles().find((x) => x.id === before);
+    if (prev !== undefined) {
+      await this.takenAgain(prev, given, request.credentials);
+      return { taken: true, id: before };
     }
+    const same = await this.sameAccountHere(given, request);
     if (same !== undefined) return { taken: true, id: same.id, had: true };
     const withheld = this.withheldFor(request.served, request.lang);
     const localId = this.idFor(request.profileId, `moved-${randomBytes(4).toString("hex")}`);
