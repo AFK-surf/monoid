@@ -248,8 +248,8 @@ function load(src: string): Promise<void> {
 /// (handover.ts), once the accounts are handed (below).
 const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 hearErrors();
-(globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = appWasmHash("stillfail_web.wasm") ?? undefined;
 startWorker();
+(globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = appWasmHash("stillfail_web.wasm") ?? undefined;
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
 /// signed in: the app waits for that (`handOver`, below).
