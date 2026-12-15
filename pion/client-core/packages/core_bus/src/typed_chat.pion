@@ -132,59 +132,9 @@ fn bus_num_len(d : Double) -> Int {
 // ---------------------------------------------------------------------------------------------------------------------
 // A message.
 
-/// The pieces sf's `core_pieces` cuts tree `nodes` into, counted (`md_pieces_put`'s of each block).
-fn md_pieces_count(nodes : Array[base_codec::Json]) -> Int {
-  let mut n = 0
-  for j in nodes {
-    let (name, kids) = md_name_kids(j)
-    match name {
-      "p" | "h" | "pre" | "hr" => n = n + 1
-      "quote" => n = n + pieces_of(md_block_count(kids), MD_QUOTE_PIECE_BLOCKS)
-      "list" => n = n + pieces_of(kids.length(), MD_LIST_PIECE_ITEMS)
-      "table" => n = n + pieces_of(if kids.length() > 0 { kids.length() } else { 1 }, MD_TABLE_PIECE_ROWS)
-      _ => if kids.length() > 0 { n = n + md_pieces_count(kids) }
-    }
-  }
-  n
-}
-
 /// sf's `md_pieces_put`: one piece where its `all` rows are `most` or fewer, else `most` of them a piece.
 fn pieces_of(all : Int, most : Int) -> Int {
   if all > most { (all + most - 1) / most } else { 1 }
-}
-
-/// sf's `core_block_count`.
-fn md_block_count(nodes : Array[base_codec::Json]) -> Int {
-  let mut n = 0
-  for j in nodes {
-    let (name, kids) = md_name_kids(j)
-    match name {
-      "p" | "h" | "pre" | "quote" | "list" | "table" | "hr" => n = n + 1
-      _ => if kids.length() > 0 { n = n + md_block_count(kids) }
-    }
-  }
-  n
-}
-
-/// sf's `md_parts` of a tree node: its name and its children.
-fn md_name_kids(j : base_codec::Json) -> (String, Array[base_codec::Json]) {
-  match j {
-    base_codec::Json::Arr(a) if a.length() >= 1 => {
-      let name = match a[0] {
-        base_codec::Json::Str(s) => s
-        _ => ""
-      }
-      if a.length() > 1 {
-        match a[1] {
-          base_codec::Json::Arr(children) => (name, children)
-          _ => (name, [])
-        }
-      } else {
-        (name, [])
-      }
-    }
-    _ => ("", [])
-  }
 }
 
 /// Whether `to` (a link's) may name a station (sf's `link_to_of` reads its `station` as words or a run of them).
@@ -196,151 +146,307 @@ fn to_names_station(to : Option[base_codec::Json]) -> Bool {
   }
 }
 
-/// Whether tree `j` holds a link whose `to` may name a station (sf's `md_links_to` reads none other).
-fn md_may_link_station(j : base_codec::Json) -> Bool {
+// Only a node's second element can contribute children to its slice count.
+// Links can occur anywhere, including in attributes and unknown nodes.
+struct MdScan {
+  mut looking : Bool
+  mut bytes : Int
+  mut pieces : Int
+}
+
+// Convert a subtree outside the block count. Keep the running size here so
+// inline nodes need no result tuple each.
+fn MdScan::value(self : MdScan, j : base_codec::Json) -> BusJson {
   match j {
-    base_codec::Json::Arr(items) => {
-      for x in items {
-        if md_may_link_station(x) {
-          return true
-        }
-      }
-      false
+    base_codec::Json::Str(s) => {
+      self.bytes += s.length() + 2
+      if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }
     }
-    base_codec::Json::Obj(fields) => {
+    base_codec::Json::Arr(items) if self.looking && items.length() > 0 => {
+      let out : Array[BusJson] = Array::with_capacity(items.length())
+      self.bytes += items.length() + 1
+      for x in items { out.push(self.value(x)) }
+      BusJson::Arr(out.take_imm())
+    }
+    base_codec::Json::Obj(fields) if self.looking && fields.length() > 0 => {
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      self.bytes += fields.length() + 1
       for f in fields {
-        if f.0 == "to" && f.1 is base_codec::Json::Obj(_) && to_names_station(Some(f.1)) {
-          return true
+        if self.looking && f.0 == "to" && f.1 is base_codec::Json::Obj(_) && to_names_station(Some(f.1)) {
+          self.looking = false
         }
-        if md_may_link_station(f.1) {
-          return true
-        }
+        self.bytes += f.0.length() + 3
+        out.push((f.0, self.value(f.1)))
       }
-      false
+      BusJson::Obj(out.take_imm())
     }
-    _ => false
+    _ => {
+      let (v, n) = from_base_sized(j)
+      self.bytes += n
+      v
+    }
   }
 }
 
-/// Whether message `s`'s words may hold a link to a station's card as a chat opens (sfbase `post_opening`'s
-/// `links_to_of(…, told=true)`), its `kind` its `authorKind`: a superset, the app reading the message whole to say.
-fn opening_may_link(s : Option[base_codec::Json], kind : String) -> Bool {
-  if bfield(s, "notice") is Some(_) || kind == "station" || kind == "ember" || kind == "stillfail" {
-    return false
+// Inside a quote count whole blocks. Elsewhere count the pieces the app draws.
+fn MdScan::nodes(self : MdScan, nodes : Array[base_codec::Json], blocks : Bool) -> BusJson {
+  if nodes.length() == 0 {
+    self.bytes += 2
+    return BUS_EMPTY_ARR
   }
-  match bfield(s, "words") {
-    Some(base_codec::Json::Arr(runs)) => {
+  let out : Array[BusJson] = Array::with_capacity(nodes.length())
+  self.bytes += nodes.length() + 1
+  for j in nodes {
+    match j {
+      base_codec::Json::Arr(a) if a.length() > 0 => {
+        let kids = if a.length() > 1 { match a[1] { base_codec::Json::Arr(k) => k.length(); _ => 0 } } else { 0 }
+        let mut descend = false
+        let mut quote = false
+        match msg_text(a[0]) {
+          "p" | "h" | "pre" | "hr" => self.pieces += 1
+          "quote" | "list" | "table" if blocks => self.pieces += 1
+          "quote" => { quote = true; descend = true }
+          "list" => self.pieces += pieces_of(kids, MD_LIST_PIECE_ITEMS)
+          "table" => self.pieces += pieces_of(kids, MD_TABLE_PIECE_ROWS)
+          _ => descend = true
+        }
+        if descend {
+          let node : Array[BusJson] = Array::with_capacity(a.length())
+          self.bytes += a.length() + 1
+          let before = self.pieces
+          for i, x in a {
+            match x {
+              base_codec::Json::Arr(children) if i == 1 => node.push(self.nodes(children, blocks || quote))
+              _ => node.push(self.value(x))
+            }
+          }
+          if quote { self.pieces = before + pieces_of(self.pieces - before, MD_QUOTE_PIECE_BLOCKS) }
+          out.push(BusJson::Arr(node.take_imm()))
+        } else {
+          out.push(self.value(j))
+        }
+      }
+      _ => out.push(self.value(j))
+    }
+  }
+  BusJson::Arr(out.take_imm())
+}
+
+fn msg_text(j : base_codec::Json) -> String {
+  match j { base_codec::Json::Str(t) => t; _ => "" }
+}
+
+fn runs_link(words : base_codec::Json) -> Bool {
+  match words {
+    base_codec::Json::Arr(runs) => {
       for r in runs {
-        let rs = Some(r)
-        if btext(rs, "link") != "" && to_names_station(bfield(rs, "to")) {
-          return true
+        if btext(Some(r), "link") != "" && to_names_station(bfield(Some(r), "to")) { return true }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+fn msg_notice(j : base_codec::Json, seq : Double, profile : String) -> (Bool, Int, Double, Bool) {
+  let mut opened = false
+  let mut software = false
+  let mut retry = ""
+  let mut again = ""
+  let mut cont = ""
+  let mut reassign = ""
+  let mut action = ""
+  let mut count = None
+  let mut last = None
+  let mut failed = false
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "openedChat" => opened = f.1 is base_codec::Json::Bool(true)
+        "software" => software = btext(Some(f.1), "action") != ""
+        "retrySession" => retry = msg_text(f.1)
+        "againSession" => again = msg_text(f.1)
+        "continueSession" => cont = msg_text(f.1)
+        "reassignSession" => reassign = msg_text(f.1)
+        "profileAction" => action = msg_text(f.1)
+        "count" => count = bnum_of(Some(f.1))
+        "lastSeq" => last = bnum_of(Some(f.1))
+        "failed" => failed = f.1 is base_codec::Json::Bool(true)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  let fold = !opened && !software && retry == "" && again == "" && cont == "" && reassign == "" && (profile == "" || action == "")
+  (fold, match count { Some(c) if c >= 2.0 => c.to_int(); _ => 1 }, last.unwrap_or(seq), failed)
+}
+
+fn msg_card(j : base_codec::Json) -> (Bool, Bool, Option[(String, String)]) {
+  let mut vault = false
+  let mut phone = false
+  let mut signin = false
+  let mut rig = false
+  let mut password = false
+  let mut plugin = false
+  let mut tag = ""
+  let mut login = ""
+  let mut station = ""
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "vaultAsk" => vault = f.1 is base_codec::Json::Obj(_)
+        "phoneAsk" => phone = f.1 is base_codec::Json::Obj(_)
+        "signinAsk" => signin = f.1 is base_codec::Json::Obj(_)
+        "rigAsk" => rig = f.1 is base_codec::Json::Obj(_)
+        "passwordAsk" => password = f.1 is base_codec::Json::Obj(_)
+        "pluginAsk" => plugin = f.1 is base_codec::Json::Obj(_)
+        "type" => tag = msg_text(f.1)
+        "login" => login = msg_text(f.1)
+        "station" => station = msg_text(f.1)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  (vault || phone || signin || rig || password, plugin, if tag == "login" && login != "" { Some((station, login)) } else { None })
+}
+
+fn msg_by(j : base_codec::Json) -> (String, String) {
+  let mut agent = ""
+  let mut picture = ""
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "agent" => agent = msg_text(f.1)
+        "picture" => picture = msg_text(f.1)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  (agent, picture)
+}
+
+struct MsgKey {
+  mut seq : base_codec::Json
+  mut outgoing : String
+  mut ts : String
+}
+
+fn MsgKey::new() -> MsgKey {
+  MsgKey::{ seq: base_codec::Json::Null, outgoing: "", ts: "" }
+}
+
+pub fn typed_chat_msg(m : base_codec::Json) -> TypedChatMsg {
+  read_msg(m, None)
+}
+
+fn read_msg(m : base_codec::Json, known : Option[MsgKey]) -> TypedChatMsg {
+  let key = match known { Some(k) => k; None => MsgKey::new() }
+  let mut notice = base_codec::Json::Null
+  let mut has_notice = false
+  let mut md_at = -1
+  let mut md = base_codec::Json::Null
+  let mut md_slices = 1
+  let mut md_link = false
+  let mut mine = false
+  let mut system = false
+  let mut said = false
+  let mut kind = ""
+  let mut by = base_codec::Json::Null
+  let mut ending = ""
+  let mut card = base_codec::Json::Null
+  let mut elsewhere = base_codec::Json::Null
+  let mut install = false
+  let mut profile = ""
+  let mut text = ""
+  let mut words = base_codec::Json::Null
+  let mut asked = false
+  let (raw, bytes) = match m {
+    base_codec::Json::Obj(fields) if fields.length() > 0 => {
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      let mut size = fields.length() + 1
+      for i, f in fields {
+        size = size + f.0.length() + 3
+        match f.0 {
+          "seq" => if known.is_none() { key.seq = f.1 }
+          "ts" => if known.is_none() { key.ts = msg_text(f.1) }
+          "outgoing" => if known.is_none() { key.outgoing = msg_text(f.1) }
+          "notice" => { has_notice = true; notice = f.1 }
+          "md" => {
+            // Keep every occurrence in raw. Only the last determines the list fields.
+            if md_at >= 0 {
+              let (v, n) = from_base_sized(md)
+              out[md_at] = ("md", v)
+              size += n
+            }
+            md_at = i
+            md = f.1
+            out.push(("md", BUS_NULL))
+            continue
+          }
+          "mine" => mine = f.1 is base_codec::Json::Bool(true)
+          "system" => system = f.1 is base_codec::Json::Bool(true)
+          "said" => said = f.1 is base_codec::Json::Bool(true)
+          "authorKind" => kind = msg_text(f.1)
+          "by" => by = f.1
+          "ending" => ending = msg_text(f.1)
+          "card" => card = f.1
+          "elsewhere" => elsewhere = f.1
+          "install" => install = btext(Some(f.1), "action") != ""
+          "profile" => profile = msg_text(f.1)
+          "text" => text = msg_text(f.1)
+          "words" => words = f.1
+          "asked" => asked = f.1 is base_codec::Json::Bool(true)
+          _ => ()
+        }
+        let (v, n) = from_base_sized(f.1)
+        out.push((f.0, v))
+        size += n
+      }
+      if md_at >= 0 {
+        let slices = !mine && !system && kind != "person" && text != ""
+        let link = !has_notice && kind != "station" && kind != "ember" && kind != "stillfail" && !(words is base_codec::Json::Arr(_)) && kind != "person" && !mine
+        match md {
+          base_codec::Json::Arr(nodes) if slices || link => {
+            let scan = MdScan::{ looking: link, bytes: 0, pieces: 0 }
+            let v = if slices { scan.nodes(nodes, false) } else { scan.value(md) }
+            out[md_at] = ("md", v)
+            size += scan.bytes
+            if scan.pieces > 1 { md_slices = scan.pieces }
+            md_link = link && !scan.looking
+          }
+          _ => {
+            let (v, n) = from_base_sized(md)
+            out[md_at] = ("md", v)
+            size += n
+            if slices { md_slices = -1 }
+          }
         }
       }
-      false
+      (BusJson::Obj(out.take_imm()), size)
     }
-    _ =>
-    if kind == "person" || bflag(s, "mine") {
-      false
-    } else {
-      match bfield(s, "md") {
-        Some(md) => md is base_codec::Json::Arr(_) && md_may_link_station(md)
-        None => false
-      }
-    }
+    _ => from_base_sized(m)
   }
-}
-
-/// sfbase `notice_group_foldable_raw`.
-fn notice_foldable(s : Option[base_codec::Json]) -> Bool {
-  if !bflag(s, "system") || bflag(s, "asked") {
-    return false
-  }
-  let n = bfield(s, "notice")
-  if bflag(n, "openedChat") {
-    return false
-  }
-  let install = bfield(s, "install")
-  if bis_obj(install) && btext(install, "action") != "" {
-    return false
-  }
-  let software = bfield(n, "software")
-  if bis_obj(software) && btext(software, "action") != "" {
-    return false
-  }
-  if btext(n, "retrySession") != "" || btext(n, "againSession") != "" || btext(n, "continueSession") != "" || btext(n, "reassignSession") != "" {
-    return false
-  }
-  !(btext(s, "profile") != "" && btext(n, "profileAction") != "")
-}
-
-/// Message `m` read as the app's list reads it, `raw` its crossing.
-pub fn typed_chat_msg(m : base_codec::Json) -> TypedChatMsg {
-  let (raw, bytes) = from_base_sized(m)
-  typed_chat_msg_of(m, raw, bytes)
-}
-
-fn typed_chat_msg_of(m : base_codec::Json, raw : BusJson, bytes : Int) -> TypedChatMsg {
-  let s = Some(m)
-  let seq = bnumber(s, "seq")
-  let kind = btext(s, "authorKind")
-  let mine = bflag(s, "mine")
-  let system = bflag(s, "system")
-  let notice = bfield(s, "notice")
-  let card = bfield(s, "card")
-  let card_obj = bis_obj(card)
-  let in_place_card = card_obj &&
-  (bis_obj(bfield(card, "vaultAsk")) || bis_obj(bfield(card, "phoneAsk")) || bis_obj(bfield(card, "signinAsk")) ||
-    bis_obj(bfield(card, "rigAsk")) || bis_obj(bfield(card, "passwordAsk")))
-  let has_plugin_ask = card_obj && bis_obj(bfield(card, "pluginAsk"))
-  let text = btext(s, "text")
-  let md_slices = if mine || system || kind == "person" || text == "" {
-    1
-  } else {
-    match bfield(s, "md") {
-      None => 1
-      Some(base_codec::Json::Arr(nodes)) => {
-        let n = md_pieces_count(nodes)
-        if n > 1 { n } else { 1 }
-      }
-      Some(_) => -1
-    }
-  }
+  let seq = bnum_of(Some(key.seq)).unwrap_or(0.0)
+  let (fold, count, last, failed) = msg_notice(notice, seq, profile)
+  let (in_place_card, has_plugin_ask, opening_login) = msg_card(card)
+  let (by_agent, picture) = msg_by(by)
   let keys : Array[String] = []
-  for e in bitems(s, "elsewhere") {
-    keys.push(btext(Some(e), "key"))
+  match elsewhere {
+    base_codec::Json::Arr(items) => { for e in items { keys.push(btext(Some(e), "key")) } }
+    _ => ()
   }
-  let login = btext(card, "login")
+  let service = kind == "station" || kind == "ember" || kind == "stillfail"
   TypedChatMsg::{
-    seq,
-    ts: btext(s, "ts"),
-    outgoing: btext(s, "outgoing"),
-    mine,
-    system,
-    said: bflag(s, "said"),
-    author_kind: kind,
-    by_agent: btext(bfield(s, "by"), "agent"),
-    ending: btext(s, "ending"),
-    has_card: card_obj,
-    elsewhere_keys: keys.take_imm(),
-    notice_foldable: notice_foldable(s),
-    notice_count: match bnum_of(bfield(notice, "count")) {
-      Some(c) if c >= 2.0 => c.to_int()
-      _ => 1
-    },
-    notice_last_seq: bnum_of(bfield(notice, "lastSeq")).unwrap_or(seq),
-    notice_failed: bflag(notice, "failed"),
-    in_place_card,
-    has_plugin_ask,
-    md_slices,
-    opening_face: if kind == "agent" || kind == "station" || kind == "ember" || kind == "stillfail" {
-      None
-    } else {
-      Some(btext(bfield(s, "by"), "picture"))
-    },
-    opening_links_maybe: opening_may_link(s, kind),
-    opening_login: if btext(card, "type") == "login" && login != "" { Some((btext(card, "station"), login)) } else { None },
-    raw,
-    bytes,
+    seq, ts: key.ts, outgoing: key.outgoing, mine, system, said, author_kind: kind, by_agent, ending,
+    has_card: card is base_codec::Json::Obj(_), elsewhere_keys: keys.take_imm(),
+    notice_foldable: system && !asked && !install && fold,
+    notice_count: count, notice_last_seq: last, notice_failed: failed,
+    in_place_card, has_plugin_ask, md_slices,
+    opening_face: if kind == "agent" || service { None } else { Some(picture) },
+    opening_links_maybe: md_link || (!has_notice && !service && runs_link(words)),
+    opening_login, raw, bytes,
   }
 }
 
@@ -369,12 +475,15 @@ pub fn ChatMemo::clear(self : ChatMemo) -> Unit {
 
 /// The key a message is kept by in `chat_memo`: its `seq` (as written) and what it was sent as.
 fn memo_key(m : base_codec::Json) -> String {
-  let s = Some(m)
-  let seq = match bfield(s, "seq") {
+  key_text(bfield(Some(m), "seq"), btext(Some(m), "outgoing"))
+}
+
+fn key_text(value : Option[base_codec::Json], outgoing : String) -> String {
+  let seq = match value {
     Some(base_codec::Json::Num(d, repr)) => if repr.length() > 0 { repr } else { base_codec::json_num_repr(d, "") }
     _ => ""
   }
-  seq + "\u{1}" + btext(s, "outgoing")
+  seq + "\u{1}" + outgoing
 }
 
 /// The most messages a `ChatEmitCache` holds, and the most bytes of their text (`TypedChatMsg.bytes`) together.
@@ -477,10 +586,20 @@ fn ChatEmitCache::head(self : ChatEmitCache, key : String, v : base_codec::Json)
   }
 }
 
-/// The key a message is kept by in a `ChatEmitCache`: its `memo_key` and when it was said, so another chat's of the
-/// same seq seldom takes its place.
-fn emit_key(memo : String, m : base_codec::Json) -> String {
-  memo + "\u{1}" + btext(Some(m), "ts")
+fn message_key(m : base_codec::Json) -> MsgKey {
+  let k = MsgKey::new()
+  match m {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "seq" => k.seq = f.1
+        "ts" => k.ts = msg_text(f.1)
+        "outgoing" => k.outgoing = msg_text(f.1)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  k
 }
 
 /// The `chat` value `j` read typed: each message read again only where it is not the JSON read last for its key
@@ -522,23 +641,24 @@ pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo, cache : 
                     next.push(("", m, prev[at].1))
                     prev[at].1
                   } else {
-                    let key = memo_key(m)
+                    let k = message_key(m)
+                    let key = key_text(Some(k.seq), k.outgoing)
                     let t = match chat_memo.by_key.get(key) {
                       Some((was, made)) if physical_equal(was, m) => made
                       _ =>
                       match cache {
                         Some(c) => {
-                          let ek = emit_key(key, m)
+                          let ek = key + "\u{1}" + k.ts
                           match c.msg(ek, m) {
                             Some(made) => made
                             None => {
-                              let made = typed_chat_msg(m)
+                              let made = read_msg(m, Some(k))
                               c.put_msg(ek, m, made)
                               made
                             }
                           }
                         }
-                        None => typed_chat_msg(m)
+                        None => read_msg(m, Some(k))
                       }
                     }
                     next.push((key, m, t))

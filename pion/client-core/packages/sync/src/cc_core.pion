@@ -531,6 +531,8 @@ pub struct ClientCore {
   drawn_named_seq : NamedSeq
   /// Where each moved chat asked is now, held by chat while `moved` stands as read (`cc_moved_cached.pion`).
   moved_cache : MovedStationsCache
+  station_now_cache : StationNowCache
+  linked_agents_cache : LinkedAgentsCache
   /// The opened lists' and links' targets read of `chat` that `chat_opened_named` did not keep, written after the view.
   opened_meta : store::OpenedMetaPending
   /// The chats jobs named, kept while `chat` and `chat_agent` stand as read (`cc_job_chats.pion`).
@@ -947,6 +949,8 @@ pub fn ClientCore::new(
     opened_kept: OpenedKeptState::new(),
     drawn_named_seq: NamedSeq::new(),
     moved_cache: MovedStationsCache::new(),
+    station_now_cache: StationNowCache::new(),
+    linked_agents_cache: LinkedAgentsCache::new(),
     opened_meta: store::OpenedMetaPending::new(),
     job_chats_memo: JobChatsMemo::new(),
     spent_us: Map::new(),
