@@ -54,6 +54,7 @@ fn app_waits() -> Bool {
 
 /// A topic a frame says again (`emit_topic_refresh`'s arguments), waiting its turn.
 struct FrameRefresh {
+  lists : Option[OverlayLists]
   name : String
   only : Option[(protocol::Topic) -> Bool]
   changed_keys : Option[Array[(String, String)]]
@@ -120,6 +121,7 @@ fn refresh_later(
   focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
   deferred_only : Bool = false,
   dirty_pages : Bool = false,
+  lists : Option[OverlayLists] = None,
 ) -> Unit {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch {
@@ -135,6 +137,7 @@ fn refresh_later(
     }
   }
   q.waiting.push(FrameRefresh::{
+    lists,
     name,
     only,
     changed_keys,
@@ -175,7 +178,7 @@ fn run_frame_refresh(
     touched_threads=r.touched_threads,
     focus_targets=r.focus_targets,
     unresolved_chat_ids=r.unresolved_chat_ids,
-    only=r.only.unwrap_or(fn(_topic) { true }),
+    only=match r.lists { Some(l) => l.filter(sess); None => r.only.unwrap_or(fn(_topic) { true }) },
     deferred_only=r.deferred_only,
     dirty_pages=r.dirty_pages,
     only_sub_ids=r.only_sub_ids,
@@ -189,7 +192,8 @@ fn run_frame_refresh(
     RefreshLeft::DirtyPages => Some(r)
     RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids) })
   }
-  if whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
+  if r.lists is Some(l) && rest.is_none() { l.complete = true }
+  if r.lists.is_none() && whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
   r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
   r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages &&
   r.only_sub_ids.is_none() && !r.skip_core_deltas {
@@ -645,7 +649,12 @@ fn drain_slot_frame(
         sync::ChatRefresh::All(name) => refresh_later(sess, name)
         sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=Some(only))
         sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
-        sync::ChatRefresh::Chats(keys) => refresh_later(sess, "chats", changed_keys=keys)
+        sync::ChatRefresh::Chats(keys) => {
+          let lists = if keys.is_none() && !t.chat_all && evs.length() == 1 && t.overlay_workspace is Some(ws) {
+            overlay_lists(sess, ws, evs[0], call)
+          } else { None }
+          refresh_later(sess, "chats", changed_keys=keys, lists=lists)
+        }
         sync::ChatRefresh::ChatsHead => refresh_later(sess, "chats", changed_keys=Some([]), header_only=true)
         sync::ChatRefresh::Made(sent) => {
           for one in sent {

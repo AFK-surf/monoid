@@ -335,6 +335,14 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
   }
 }
 
+/// An opener may be named by a list outside the workspace of the row it reads.
+pub fn RowsMemo::lists_have_openers(self : RowsMemo) -> Bool {
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) && list.opener_keys.length() > 0 { return true }
+  }
+  false
+}
+
 /// Drop cached list bodies that display resolved opener titles (e.g. when an archived opener row changes).
 pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
   self.break_row_span()

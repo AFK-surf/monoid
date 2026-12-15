@@ -527,7 +527,7 @@ pub fn LocalOutbox::upload_changed(self : LocalOutbox, upload : String, patch : 
       sql::SqlResult::Ok(_) => (self.on_thread_outbox)(st, th)
       sql::SqlResult::Err(_) => ()
     }
-    self.outbox.tell(CoreEvent::OverlayApplied(st, "outbox", "upload"))
+    self.tell_target(CoreEvent::OverlayApplied(st, "outbox", "upload"), Some(th))
   }
 }
 

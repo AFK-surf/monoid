@@ -396,7 +396,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         (Some(c), None) if current && tname == "chats" => c.target
         _ => None
       }
-      if !(made is Some(names) && names.contains(tname)) {
+      let covered = current && tname == "chats" && call is Some(c) && c.finish_overlay_lists(sess)
+      if !covered && !(made is Some(names) && names.contains(tname)) {
         if tname == "chat" && target is Some((station, thread)) {
           let threads : Map[String, Bool] = Map::new()
           threads.set(sync::chat_thread_key(station, thread), true)

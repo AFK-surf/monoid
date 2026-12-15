@@ -803,7 +803,7 @@ pub fn LocalOutbox::apply_op(
     }
     sql::SqlResult::Ok(_) => ()
   }
-  self.outbox.tell(CoreEvent::OverlayApplied(st, chat_id, op_kind))
+  self.tell_change(ov)
   (self.on_overlay_changed)(st)
   // (archived while its station is not reached: held for it, asked as its link comes up: local_outbox_held.pion)
   if overlay_archives(ov) && (!self.online || (self.station_down)(st)) {
@@ -825,6 +825,7 @@ fn LocalOutbox::rollback_overlay(
   refused : Bool = false,
   err : Option[protocol::CoreError] = None,
 ) -> Unit {
+  let thread = ov.change_thread()
   let _ = self.remove_queued_overlay(ov.station, ov.op_id)
   // (one held for its station, refused as it was reached: why told as a failed call is, `#archiveAgain`'s doing)
   if ov.held {
@@ -834,13 +835,13 @@ fn LocalOutbox::rollback_overlay(
   let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
     w.write(ov.station, ov.op_id, None)
   })
-  self.outbox.tell(CoreEvent::OverlayRolledBack(
+  self.tell_target(CoreEvent::OverlayRolledBack(
     ov.station,
     ov.chat_id,
     ov.op_kind,
     code,
     recovery,
-  ))
+  ), thread)
   (self.on_overlay_changed)(ov.station)
   let done_err = match err {
     Some(e) => e
@@ -908,7 +909,7 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
       let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
         w.write(ov.station, ov.op_id, None)
       })
-      self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, ov.op_kind))
+      self.tell_change(ov)
       (self.on_overlay_changed)(ov.station)
     }
     if ov.op_kind.starts_with("move.") {

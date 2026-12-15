@@ -201,6 +201,7 @@ fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic, open
 }
 
 fn ClientCore::archive_changed(self : ClientCore, st : String) -> Unit {
+  if self.outbox.waiting() > 0 { self.frame_touched.archive_changed = true }
   self.archive_waiting.remove(st)
   self.archive_slot_token.remove(st)
   self.archive_slots.forget(st)
