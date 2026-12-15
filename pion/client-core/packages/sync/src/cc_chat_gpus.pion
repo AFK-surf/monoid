@@ -307,7 +307,7 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
   }
   // Station resolution walks one hop. The destination can itself have moved.
   let now_of : Map[String, String] = Map::new()
-  let target_station = match views::read_station_now(self.db, fst) {
+  let target_station = match self.station_now_cached(fst) {
     sql::SqlResult::Ok(target) => {
       now_of.set(fst, target)
       target
@@ -342,7 +342,7 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
     match now_of.get(a) {
       Some(n) => n
       None =>
-      match views::read_station_now(self.db, a) {
+      match self.station_now_cached(a) {
         sql::SqlResult::Ok(n) => {
           now_of.set(a, n)
           n
