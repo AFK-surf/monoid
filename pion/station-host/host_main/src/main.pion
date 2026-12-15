@@ -675,6 +675,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
       read_indexes_bg = Some(bg)
       spawn(owners, fn() -> Unit { tracker.enter("remote_runs_backfill"); host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token); tracker.leave(w, "remote_runs_backfill") })
+      spawn(owners, fn() -> Unit { tracker.enter("wal_checkpoint"); host_sessions::run_wal_checkpoint_worker(w, data + "/stillfail.db", token); tracker.leave(w, "wal_checkpoint") })
       // The second worker can take a fresh deletion while the first waits for S3.
       for n in 0..<2 {
         let name = "cloud_deletes:" + n.to_string()
