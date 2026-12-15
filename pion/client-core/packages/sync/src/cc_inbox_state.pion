@@ -677,15 +677,30 @@ fn inbox_merge(a : InboxState, b : InboxState, now_ms : Int64) -> InboxState {
   inbox_trim(InboxState::{ dismissed, snoozed, kept, kept_ctx }, now_ms)
 }
 
-fn ClientCore::inbox_held_read(self : ClientCore, ws : String, sub : String) -> Result[(Option[InboxState], Array[String], Array[String]), String] {
+/// What the record of `inboxState` keeps for a person (`inbox-state.ts` `Held`), read and parsed once a call: its
+/// state, the stations owed it and those met, and the actor kept with it. A write is made of the one it read
+/// (`inbox_write`), never of a second read of the same record.
+struct InboxHeld {
+  state : Option[InboxState]
+  owed : Array[String]
+  met : Array[String]
+  actor : Option[String]
+}
+
+fn inbox_held_none() -> InboxHeld {
+  InboxHeld::{ state: None, owed: [], met: [], actor: None }
+}
+
+/// The record of `ws` for `sub`, read once.
+fn ClientCore::inbox_record(self : ClientCore, ws : String, sub : String) -> Result[InboxHeld, String] {
   match store::get_workspace_pref(self.db, ws, "inboxState") {
-    sql::SqlResult::Ok(raw) => inbox_held_of(raw, sub)
+    sql::SqlResult::Ok(raw) => inbox_record_of(raw, sub)
     sql::SqlResult::Err(e) => Err(e.to_string())
   }
 }
 
-/// What a kept `inboxState` record `raw` holds for `sub` (none where it is another person's or none is kept).
-fn inbox_held_of(raw_text : Option[String], sub : String) -> Result[(Option[InboxState], Array[String], Array[String]), String] {
+/// What a kept `inboxState` record `raw_text` holds for `sub` (none where it is another person's or none is kept).
+fn inbox_record_of(raw_text : Option[String], sub : String) -> Result[InboxHeld, String] {
   let raw = match raw_text {
     Some(s) => match base_codec::json_parse(s) {
       base_codec::JsonParseResult::Ok(j) => j
@@ -694,21 +709,62 @@ fn inbox_held_of(raw_text : Option[String], sub : String) -> Result[(Option[Inbo
     None => base_codec::json_null()
   }
   match base_codec::json_get(raw, "sub") {
-    Some(base_codec::Json::Str(s)) => if s != sub { return Ok((None, [], [])) }
-    _ => return Ok((None, [], []))
+    Some(base_codec::Json::Str(s)) => if s != sub { return Ok(inbox_held_none()) }
+    _ => return Ok(inbox_held_none())
   }
-  Ok((
-    inbox_state_said(base_codec::json_get(raw, "state")),
-    present::ch_strings(present::cj_arr(raw, "owed")),
-    present::ch_strings(present::cj_arr(raw, "met")),
-  ))
+  let actor = match base_codec::json_get(raw, "actor") {
+    Some(base_codec::Json::Str(a)) if a.length() > 0 && a.length() <= INBOX_ACTOR_MOST => Some(a)
+    _ => None
+  }
+  Ok(InboxHeld::{
+    state: inbox_state_said(base_codec::json_get(raw, "state")),
+    owed: present::ch_strings(present::cj_arr(raw, "owed")),
+    met: present::ch_strings(present::cj_arr(raw, "met")),
+    actor,
+  })
 }
 
-fn ClientCore::inbox_held(self : ClientCore, ws : String, sub : String) -> (Option[InboxState], Array[String], Array[String]) {
-  match self.inbox_held_read(ws, sub) {
-    Ok(h) => h
-    Err(_) => (None, [], [])
+/// The state `inbox_record_of` reads of `raw_text` for `sub`.
+fn inbox_held_of(raw_text : Option[String], sub : String) -> Result[Option[InboxState], String] {
+  match inbox_record_of(raw_text, sub) {
+    Ok(h) => Ok(h.state)
+    Err(e) => Err(e)
   }
+}
+
+/// A state of its own made of `st`'s entries, so what a call changes of it is never the record it read.
+fn inbox_state_copy(st : Option[InboxState]) -> InboxState {
+  let out = inbox_empty()
+  match st {
+    Some(s) => {
+      for k in s.dismissed.keys() {
+        match s.dismissed.get(k) {
+          Some(e) => out.dismissed.set(k, e)
+          None => ()
+        }
+      }
+      for k in s.snoozed.keys() {
+        match s.snoozed.get(k) {
+          Some(e) => out.snoozed.set(k, e)
+          None => ()
+        }
+      }
+      for k in s.kept.keys() {
+        match s.kept.get(k) {
+          Some(e) => out.kept.set(k, e)
+          None => ()
+        }
+      }
+      for k in s.kept_ctx.keys() {
+        match s.kept_ctx.get(k) {
+          Some(e) => out.kept_ctx.set(k, e)
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
 }
 
 /// Current merged inbox state for workspace `ws` (folds legacy `prefs.failsGone[ws]` read-only), held in memory as
@@ -744,16 +800,14 @@ fn inbox_state_made(held : Option[InboxState], gone : Option[base_codec::Json]) 
   base
 }
 
-fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, held : (Option[InboxState], Array[String], Array[String]), notify : Bool, actor? : Option[String]) -> Result[Unit, String] {
-  let (st, owed, met) = held
-  // (the actor kept with it, `Held.actor`: as it was where none is given)
-  let actor = match actor {
-    Some(a) => a
-    None => self.inbox_held_actor(ws, sub)
-  }
+/// The record of `ws` for `sub` written as `next` says over `prev`, what this turn read of it: the actor kept with it
+/// as `prev` holds it.
+fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : InboxHeld, next : (Option[InboxState], Array[String], Array[String]), notify : Bool) -> Result[Unit, String] {
+  let (st, owed, met) = next
+  let actor = prev.actor
   // (`inbox-state.ts` `#write`: chats newly put aside, here or on another device, have their notifications taken off)
   let aside = match st {
-    Some(now) => inbox_newly_aside_keys(self.inbox_held(ws, sub).0, now, self.choose_now())
+    Some(now) => inbox_newly_aside_keys(prev.state, now, self.choose_now())
     None => []
   }
   let rec = base_codec::json_obj([
@@ -787,11 +841,11 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, held : 
 }
 
 fn ClientCore::inbox_mark(self : ClientCore, ws : String, sub : String, owed_list : Bool, id : String, on : Bool) -> Unit {
-  let (st, owed, met) = match self.inbox_held_read(ws, sub) {
+  let prev = match self.inbox_record(ws, sub) {
     Ok(h) => h
     Err(_) => return
   }
-  let list = if owed_list { owed } else { met }
+  let list = if owed_list { prev.owed } else { prev.met }
   if list.contains(id) == on {
     return
   }
@@ -804,31 +858,44 @@ fn ClientCore::inbox_mark(self : ClientCore, ws : String, sub : String, owed_lis
   if on {
     next.push(id)
   }
-  let _ = self.inbox_write(ws, sub, if owed_list { (st, next, met) } else { (st, owed, next) }, false)
+  let _ = self.inbox_write(ws, sub, prev, if owed_list { (prev.state, next, prev.met) } else { (prev.state, prev.owed, next) }, false)
 }
 
-fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String]) -> Result[Unit, String] {
-  let (was, owed, met) = self.inbox_held_read(ws, sub)?
+/// `given` merged into what is kept of `ws` for `sub` (`held`: the record as this turn read it, else read here) and,
+/// where that moved it, written once: the stations not reached now owed it in the same write, whatever their number,
+/// then carried to those reached.
+fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String], held? : InboxHeld) -> Result[Unit, String] {
+  let prev = match held {
+    Some(h) => h
+    None => self.inbox_record(ws, sub)?
+  }
   let now_ms = self.choose_now()
-  let merged = match was {
+  let merged = match prev.state {
     Some(w) => inbox_merge(w, given, now_ms)
     None => inbox_merge(given, given, now_ms)
   }
-  match was {
+  match prev.state {
     Some(w) => if inbox_canonical(merged) == inbox_canonical(w) { return Ok(()) }
     None => ()
   }
-  self.inbox_write(ws, sub, (Some(merged), owed, met), true)?
+  let owed = prev.owed.copy()
+  let reached : Array[String] = []
   for s in self.stars_stations(ws) {
     let (address, id) = s
     if besides == Some(address) {
       continue
     }
     if !self.stars_reached(address) {
-      self.inbox_mark(ws, sub, true, id, true)
+      if !owed.contains(id) {
+        owed.push(id)
+      }
     } else {
-      self.inbox_carry(address)
+      reached.push(address)
     }
+  }
+  self.inbox_write(ws, sub, prev, (Some(merged), owed, prev.met), true)?
+  for address in reached {
+    self.inbox_carry(address)
   }
   Ok(())
 }
@@ -838,24 +905,21 @@ fn ClientCore::inbox_arm_wake(self : ClientCore) -> Unit {
   let now = self.choose_now()
   let mut earliest : Option[Int64] = None
   for ws in self.progress_workspaces() {
-    match self.progress_who(ws) {
-      Some(sub) => match self.inbox_held(ws, sub).0 {
-        Some(st) => {
-          for k in st.snoozed.keys() {
-            match st.snoozed.get(k) {
-              Some(e) if e.until > now => {
-                earliest = match earliest {
-                  Some(cur) => if e.until < cur { Some(e.until) } else { Some(cur) }
-                  None => Some(e.until)
-                }
-              }
-              _ => ()
-            }
+    // (as `inbox_state_shown` holds it: no record read or parsed again where no write moved it)
+    if self.progress_who(ws) is None {
+      continue
+    }
+    let st = self.inbox_shown_held(ws)
+    for k in st.snoozed.keys() {
+      match st.snoozed.get(k) {
+        Some(e) if e.until > now => {
+          earliest = match earliest {
+            Some(cur) => if e.until < cur { Some(e.until) } else { Some(cur) }
+            None => Some(e.until)
           }
         }
-        None => ()
+        _ => ()
       }
-      None => ()
     }
   }
   if earliest == self.inbox_wake_at {
@@ -890,19 +954,15 @@ pub fn ClientCore::inbox_check_moments(self : ClientCore) -> Unit {
   let now = self.choose_now()
   let mut expired = false
   for ws in self.progress_workspaces() {
-    match self.progress_who(ws) {
-      Some(sub) => match self.inbox_held(ws, sub).0 {
-        Some(st) => {
-          for k in st.snoozed.keys() {
-            match st.snoozed.get(k) {
-              Some(e) if e.until > 0L && e.until <= now => expired = true
-              _ => ()
-            }
-          }
-        }
-        None => ()
+    if self.progress_who(ws) is None {
+      continue
+    }
+    let st = self.inbox_shown_held(ws)
+    for k in st.snoozed.keys() {
+      match st.snoozed.get(k) {
+        Some(e) if e.until > 0L && e.until <= now => expired = true
+        _ => ()
       }
-      None => ()
     }
   }
   if expired {
@@ -916,9 +976,12 @@ fn ClientCore::inbox_owed_to(self : ClientCore, address : String) -> Bool {
   let ws = choose_scope_of(address)
   match self.progress_who(ws) {
     Some(sub) => {
-      let (_, owed, met) = self.inbox_held(ws, sub)
+      let h = match self.inbox_record(ws, sub) {
+        Ok(h) => h
+        Err(_) => inbox_held_none()
+      }
       let id = present::choose_station_id(address)
-      owed.contains(id) || !met.contains(id)
+      h.owed.contains(id) || !h.met.contains(id)
     }
     None => false
   }
@@ -953,8 +1016,8 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
           }
           None => ()
         }
-        let kept = match self.inbox_held_read(ws, sub) {
-          Ok(h) => h.0
+        let kept = match self.inbox_record(ws, sub) {
+          Ok(h) => h.state
           Err(_) => return
         }
         let now_ms = self.choose_now()
@@ -1012,16 +1075,17 @@ fn ClientCore::call_inbox_dismiss(self : ClientCore, id : Int64, params : base_c
     _ => false
   }
   let now_at = self.choose_now()
-  let cur = match self.inbox_held_read(ws, sub) {
-    Ok(h) => h.0.unwrap_or(inbox_empty())
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
+  let cur = inbox_state_copy(prev.state)
   let at = match cur.dismissed.get(key) {
     Some(prev) if prev.at >= now_at => prev.at + 1L
     _ => now_at
   }
   cur.dismissed.set(key, InboxDismissed::{ at, deleted: undo })
-  match self.inbox_take(ws, sub, cur, None) {
+  match self.inbox_take(ws, sub, cur, None, held=prev) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
@@ -1071,17 +1135,18 @@ fn ClientCore::call_inbox_snooze(self : ClientCore, id : Int64, params : base_co
     }
   }
   let now_at = self.choose_now()
-  let cur = match self.inbox_held_read(ws, sub) {
-    Ok(h) => h.0.unwrap_or(inbox_empty())
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
+  let cur = inbox_state_copy(prev.state)
   let at = match cur.snoozed.get(key) {
     Some(prev) if prev.at >= now_at => prev.at + 1L
     _ => now_at
   }
   let entry = if until > 0L { InboxSnoozed::{ until, at, wake_seq } } else { InboxSnoozed::{ until: 0L, at, wake_seq: None } }
   cur.snoozed.set(key, entry)
-  match self.inbox_take(ws, sub, cur, None) {
+  match self.inbox_take(ws, sub, cur, None, held=prev) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
@@ -1090,35 +1155,20 @@ fn ClientCore::call_inbox_snooze(self : ClientCore, id : Int64, params : base_co
 
 /// This device as an actor of the chats kept (`inbox-state.ts` `#actor`): its id's first 16, or where it has none, one
 /// made at random once and kept in its record of the workspace.
-fn ClientCore::inbox_actor(self : ClientCore, ws : String, sub : String) -> String {
+/// This device as an actor of the chats kept (`inbox-state.ts` `#actor`): its id's first 16, or where it has none, the
+/// one `prev` (its record of the workspace) keeps, or one made at random, kept with the record as it is written next:
+/// the actor and `prev` with it.
+fn ClientCore::inbox_actor(self : ClientCore, prev : InboxHeld) -> (String, InboxHeld) {
   let id = self.device_id
   if id.length() > 0 {
-    return if id.length() > 16 { id.slice(0, 16) } else { id }
+    return (if id.length() > 16 { id.slice(0, 16) } else { id }, prev)
   }
-  match self.inbox_held_actor(ws, sub) {
-    Some(a) => return a
+  match prev.actor {
+    Some(a) => return (a, prev)
     None => ()
   }
   let actor = base_codec::hex_encode(self.db.shell.random(8))
-  match self.inbox_held_read(ws, sub) {
-    Ok(h) => { let _ = self.inbox_write(ws, sub, h, false, actor=Some(actor)) }
-    Err(_) => ()
-  }
-  actor
-}
-
-/// The actor kept in the record of `ws` for `sub` (`Held.actor`), if any.
-fn ClientCore::inbox_held_actor(self : ClientCore, ws : String, sub : String) -> Option[String] {
-  match store::get_workspace_pref(self.db, ws, "inboxState") {
-    sql::SqlResult::Ok(Some(text)) => match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(raw) => match (base_codec::json_get(raw, "sub"), base_codec::json_get(raw, "actor")) {
-        (Some(base_codec::Json::Str(s)), Some(base_codec::Json::Str(a))) if s == sub && a.length() > 0 && a.length() <= INBOX_ACTOR_MOST => Some(a)
-        _ => None
-      }
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    _ => None
-  }
+  (actor, InboxHeld::{ state: prev.state, owed: prev.owed, met: prev.met, actor: Some(actor) })
 }
 
 /// The chat `key` names as 待处理 lists it (`inbox-state.ts` `#chatOf`, `views::marks_kept_chat_of`).
@@ -1171,20 +1221,23 @@ fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_code
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let cur = match self.inbox_held_read(ws, sub) {
-    Ok(h) => h.0.unwrap_or(inbox_empty())
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
+  let cur = inbox_state_copy(prev.state)
+  let mut held = prev
   if remove {
     self.inbox_take_out(cur, [key])
   } else {
     // (a dot of this device's next: what it keeps, under what it has seen; any dot it held before is in the context)
-    let actor = self.inbox_actor(ws, sub)
+    let (actor, with_actor) = self.inbox_actor(prev)
+    held = with_actor
     let counter = cur.kept_ctx.get(actor).unwrap_or(0L) + 1L
     cur.kept_ctx.set(actor, counter)
     cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at: self.choose_now(), seq }]))
   }
-  match self.inbox_take(ws, sub, cur, None) {
+  match self.inbox_take(ws, sub, cur, None, held=held) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
@@ -1223,12 +1276,13 @@ fn ClientCore::call_inbox_clear_read(self : ClientCore, id : Int64, params : bas
   if keys.length() > INBOX_ENTRIES_MOST {
     return self.inbox_bad_param(id, "invalid keys")
   }
-  let cur = match self.inbox_held_read(ws, sub) {
-    Ok(h) => h.0.unwrap_or(inbox_empty())
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
+  let cur = inbox_state_copy(prev.state)
   self.inbox_take_out(cur, keys)
-  match self.inbox_take(ws, sub, cur, None) {
+  match self.inbox_take(ws, sub, cur, None, held=prev) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }

@@ -160,9 +160,22 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
       None
     }
   }
+  // (a write of another record, or of another workspace's, moves the table's generation alone: the text read again is
+  // the one held, so nothing is parsed again)
+  if keep && prefs_read && raw_read {
+    match held {
+      Some(h) if h.db_id == db.id && h.sub == who && h.raw == raw && inbox_opt_json_eq(h.gone, gone) => {
+        h.wp_gen = wp_gen
+        h.doc_gen = doc_gen
+        h.over = over
+        return h.state
+      }
+      _ => ()
+    }
+  }
   let kept = match who {
     Some(sub) if raw_read => match inbox_held_of(raw, sub) {
-      Ok(h) => h.0
+      Ok(st) => st
       Err(_) => None
     }
     _ => None
@@ -171,15 +184,6 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     // (what could not be read is shown as none, as ever, and held by nothing: read again the next time)
     self.inbox_memo.shown.remove(ws)
     return inbox_state_made(kept, gone)
-  }
-  match held {
-    Some(h) if h.db_id == db.id && h.sub == who && h.raw == raw && inbox_opt_json_eq(h.gone, gone) => {
-      h.wp_gen = wp_gen
-      h.doc_gen = doc_gen
-      h.over = over
-      return h.state
-    }
-    _ => ()
   }
   let state = inbox_state_made(kept, gone)
   self.inbox_memo.shown.set(ws, InboxShownHeld::{ db_id: db.id, sub: who, wp_gen, doc_gen, over, raw, gone, state })
