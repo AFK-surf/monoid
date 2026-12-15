@@ -1194,6 +1194,42 @@ class MainPlanTest(unittest.TestCase):
             {"ui_check", "ui_suites", "host", "client_core_test", "client_core_contract"},
         )
 
+    def test_plan_main_github_actions_ignored_and_fail_open_anti_drift(self) -> None:
+        import ci_plan_pion_ui as m
+        ok = {k: None for k in ALL_KEYS}
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        used_actions = sorted(set(re.findall(r"uses:\s*\./\.github/actions/([A-Za-z0-9_.-]+)", wf_text)))
+        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "node"])
+        ignored_prefixes = set(m._MAIN_IGNORED_ACTION_PREFIXES)
+        for name in used_actions:
+            prefix = f".github/actions/{name}/"
+            self.assertNotIn(prefix, ignored_prefixes, f"used action {name} must not be ignored")
+            out, _ = plan_main([f"{prefix}action.yml"], self.sparse, ok)
+            self.assertTrue(any(out.values()), f"used action {name} must trigger >=1 group on main")
+
+        actions_dir = os.path.join(REPO_ROOT, ".github", "actions")
+        existing_actions = sorted(
+            name for name in os.listdir(actions_dir) if os.path.isdir(os.path.join(actions_dir, name))
+        )
+        self.assertGreaterEqual(len(existing_actions), len(used_actions))
+        for name in existing_actions:
+            prefix = f".github/actions/{name}/"
+            action_file = f"{prefix}action.yml"
+            out, _ = plan_main([action_file], self.sparse, ok)
+            if name in used_actions:
+                self.assertTrue(any(out.values()), f"used action {name} must map to >=1 group")
+            else:
+                self.assertIn(prefix, ignored_prefixes, f"unused action {name} must be listed in _MAIN_IGNORED_ACTION_PREFIXES")
+                self.assertEqual(out, {k: False for k in ALL_KEYS}, f"unused action {name} must be ignored on main")
+
+        self.assertEqual(
+            plan_main([".github/actions/natives/action.yml"], self.sparse, ok)[0],
+            {k: False for k in ALL_KEYS},
+        )
+        unknown_out, _ = plan_main([".github/actions/unknown-future-action/action.yml"], self.sparse, ok)
+        self.assertTrue(any(unknown_out.values()), f"unknown future action must still fail open: {unknown_out}")
+
     def test_choose_baseline_passes_over_only_runs_cancelled_before_any_job_began(self) -> None:
         def run(i, n, **kw):
             r = {"id": i, "run_number": n, "event": "push", "head_branch": "main", "status": "completed",

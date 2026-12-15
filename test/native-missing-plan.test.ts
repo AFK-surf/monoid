@@ -2021,15 +2021,16 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.ok(smokeBranch.linux_host_matrix!.includes("screen-linux:linux-x64"), smokeBranch.linux_host_matrix);
   assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
 
-  // 6. check-base runs G3 (station-pion) whatever `station` says: a change to its test or the pipeline alone plans
-  //    station-pion:linux-x64 for natives-readers-linux, once; without check-base it is not planned.
+  // 6. check-base runs G3 (station-pion) only when check_base_g3=true: a G3 change plans station-pion:linux-x64 for
+  //    natives-readers-linux once; non-G3 check-base or check_base=false plans no station-pion.
   const quiet = { station: "false", station_windows_test: "false", release_smoke: "false", mac_build_macos: "false", check_mac: "false", station_host_macos: "false" };
   const stationPionPlanned = (out: Record<string, string>) =>
     (JSON.parse(out.linux_host_readers_matrix!).include as Array<{ parts: string }>).flatMap((e) => e.parts.split(/\s+/)).filter((p) => p === "station-pion:linux-x64").length;
   for (const [ref, event] of [["refs/pull/42/merge", "pull_request"], ["refs/heads/gh-readonly-queue/main/pr-42", "merge_group"]] as const) {
-    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "true" }, event)), 1, `${event}: check_base plans station-pion`);
-    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "false" }, event)), 0, `${event}: no check_base, no station-pion`);
-    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, station: "true", check_base: "true" }, event)), 1, `${event}: station and check_base plan it once`);
+    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "true", check_base_g3: "true" }, event)), 1, `${event}: check_base_g3 plans station-pion`);
+    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "true", check_base_g3: "false" }, event)), 0, `${event}: non-G3 check_base plans no station-pion`);
+    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, check_base: "false", check_base_g3: "false" }, event)), 0, `${event}: no check_base, no station-pion`);
+    assert.equal(stationPionPlanned(runNativesPlan(ref, { ...quiet, station: "true", check_base: "true", check_base_g3: "true" }, event)), 1, `${event}: station and check_base_g3 plan it once`);
   }
 });
 
@@ -2485,16 +2486,64 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     );
   }
 
-  // check_base=true and station=true still request full BRANCH_NATIVES.
-  for (const flag of ["check_base", "station"]) {
-    for (const ev of ["pull_request", "merge_group"]) {
-      const r = runNatives(ev, { [flag]: "true" });
-      assert.equal(r.missingCalls.length, 1);
-      const asked = new Set(r.missingCalls[0]!.trim().split(/\s+/));
-      for (const part of BRANCH.BRANCH_NATIVES!) {
-        assert.ok(asked.has(part), `${ev} ${flag}=true must include ${part}`);
-      }
+  // station=true still requests full BRANCH_NATIVES.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { station: "true" });
+    assert.equal(r.missingCalls.length, 1);
+    const asked = new Set(r.missingCalls[0]!.trim().split(/\s+/));
+    for (const part of BRANCH.BRANCH_NATIVES!) {
+      assert.ok(asked.has(part), `${ev} station=true must include ${part}`);
     }
+  }
+
+  // Non-G3 check_base=true (check_base_g3=false) skips native.ts missing completely.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { check_base: "true", check_base_g3: "false" });
+    assert.deepEqual(r.missingCalls, [], `${ev} non-G3 check_base must not call native.ts missing`);
+    assert.equal(r.out.linux_host_matrix, '{"include":[]}');
+    assert.equal(r.out.linux_host_readers_matrix, '{"include":[]}');
+  }
+
+  // check_base=true + check_base_g3=true requests only G3's exact Linux natives (no archive-rs, iroh-wasm, or cli).
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { check_base: "true", check_base_g3: "true" });
+    assert.equal(r.missingCalls.length, 1);
+    const parts = r.missingCalls[0]!.trim().split(/\s+/);
+    assert.equal(parts.length, new Set(parts).size, `${ev} check_base_g3 has no duplicates: ${parts}`);
+    assert.deepEqual(
+      parts.sort(),
+      ["mesh:linux-x64", "pion-reader:linux-x64", "runner:linux-x64", "shell-station:linux-x64", "station-pion:linux-x64"],
+      `${ev} check_base_g3 exact natives`,
+    );
+  }
+
+  // check_linux=true requests only iroh-wasm:wasm32 and cli:linux-x64 (and deduplicates with bundle=true).
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { check_linux: "true" });
+    assert.equal(r.missingCalls.length, 1);
+    assert.deepEqual(
+      r.missingCalls[0]!.trim().split(/\s+/).sort(),
+      ["cli:linux-x64", "iroh-wasm:wasm32"],
+      `${ev} check_linux exact natives`,
+    );
+    const rDedup = runNatives(ev, { bundle: "true", check_linux: "true" });
+    assert.equal(rDedup.missingCalls.length, 1);
+    const parts = rDedup.missingCalls[0]!.trim().split(/\s+/);
+    assert.equal(parts.length, new Set(parts).size, `${ev} bundle+check_linux deduplicated`);
+    assert.deepEqual(parts.sort(), ["cli:linux-x64", "iroh-wasm:wasm32"]);
+  }
+
+  // station_tests=true + check_base_g3=true includes BRANCH_NATIVES and station-pion:linux-x64 with no duplicates.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const r = runNatives(ev, { station_tests: "true", check_base: "true", check_base_g3: "true" });
+    assert.equal(r.missingCalls.length, 1);
+    const parts = r.missingCalls[0]!.trim().split(/\s+/);
+    assert.equal(parts.length, new Set(parts).size, `${ev} station_tests+check_base_g3 has no duplicates`);
+    assert.deepEqual(
+      parts.sort(),
+      [...new Set([...BRANCH.BRANCH_NATIVES!, "station-pion:linux-x64"])].sort(),
+      `${ev} station_tests+check_base_g3 natives`,
+    );
   }
 
   // merge_group macOS station-host shard split: unit/build alone needs shell-apple-station only; sessions adds cli.

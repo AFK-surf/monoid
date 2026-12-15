@@ -742,6 +742,19 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
 })
 
 
+_MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
+    ".github/actions/apptools/",
+    ".github/actions/disk-mark/",
+    ".github/actions/msvc/",
+    ".github/actions/natives/",
+    ".github/actions/pion-cas/",
+    ".github/actions/pion-ui/",
+    ".github/actions/setup-mac/",
+    ".github/actions/setup-native-linux/",
+    ".github/actions/setup/",
+)
+
+
 def _is_main_ignored(path: str) -> bool:
     """Paths visible in cone-mode sparse checkouts (because jobs check out `.github` or `scripts`) that no pion-ui.yml job reads."""
     return (
@@ -749,6 +762,7 @@ def _is_main_ignored(path: str) -> bool:
         or bool(_MAIN_IGNORED_WORKFLOW_RE.match(path))
         or path in _MAIN_IGNORED_GITHUB_FILES
         or path in _MAIN_IGNORED_SCRIPT_FILES
+        or path.startswith(_MAIN_IGNORED_ACTION_PREFIXES)
     )
 
 

@@ -910,6 +910,13 @@ def choose_baseline(runs: list[dict], jobs_of, repo: str, run_id: int,
 # Intentionally excludes `cloud/` and `client/i18n/` as whole roots so `cloud/src/`, `client/i18n/brand.ts`, and
 # unknown top-level files are never silently ignored.
 MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
+    ".github/actions/apptools/",
+    ".github/actions/disk-mark/",
+    ".github/actions/msvc/",
+    ".github/actions/natives/",
+    ".github/actions/pion-ui/",
+    ".github/actions/setup-mac/",
+    ".github/actions/setup-native-linux/",
     "pion/ui/",
     "pion/app/",
     "pion/updater/",

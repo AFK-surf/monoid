@@ -235,6 +235,39 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             set(planner.ALL_WORK_KEYS),
         )
 
+    def test_github_actions_main_ignored_and_fail_open_anti_drift(self) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        used_actions = sorted(set(re.findall(r"uses:\s*\./\.github/actions/([A-Za-z0-9_.-]+)", wf_text)))
+        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "node", "pion-cas", "setup"])
+        ignored_prefixes = set(planner.MAIN_IGNORED_PREFIXES)
+        for name in used_actions:
+            prefix = f".github/actions/{name}/"
+            self.assertNotIn(prefix, ignored_prefixes, f"used action {name} must not be ignored")
+            self.assertEqual(
+                set(planner._input_changes([f"{prefix}action.yml"])),
+                set(planner.ALL_WORK_KEYS),
+                f"used action {name} must trigger all work keys on main",
+            )
+
+        actions_dir = REPO_ROOT / ".github/actions"
+        existing_actions = sorted(p.name for p in actions_dir.iterdir() if p.is_dir())
+        self.assertGreaterEqual(len(existing_actions), len(used_actions))
+        for name in existing_actions:
+            prefix = f".github/actions/{name}/"
+            action_file = f"{prefix}action.yml"
+            changed = planner._input_changes([action_file])
+            if name in used_actions:
+                self.assertTrue(changed, f"used action {name} must map to >=1 group")
+            else:
+                self.assertIn(prefix, ignored_prefixes, f"unused action {name} must be listed in MAIN_IGNORED_PREFIXES")
+                self.assertEqual(changed, {}, f"unused action {name} must be ignored on main")
+
+        self.assertEqual(planner._input_changes([".github/actions/natives/action.yml"]), {})
+        self.assertEqual(
+            set(planner._input_changes([".github/actions/unknown-future-action/action.yml"])),
+            set(planner.ALL_WORK_KEYS),
+        )
+
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
         res = planner.plan_paths(["pion/station-host/host_vault/src/vault_test.pion"])
         self.assertTrue(res["host_unit"])
