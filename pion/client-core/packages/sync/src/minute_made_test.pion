@@ -40,6 +40,7 @@ test "a value made a moment past the minute makes what said the minute before ag
     down_at: Some(rt.now()),
     let_go: false,
     net_only: false,
+    opening: false,
   })
   core.keep_time()
   let first = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}}")
@@ -80,6 +81,7 @@ fn mm_shown(rt : effect::Runtime) -> ClientCore {
     down_at: Some(rt.now()),
     let_go: false,
     net_only: false,
+    opening: false,
   })
   core.keep_time()
   let first = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}}")

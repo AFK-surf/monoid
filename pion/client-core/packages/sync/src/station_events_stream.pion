@@ -803,6 +803,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   if self.reopening {
     self.reopening = false
   } else if !self.handing_over {
+    // (a link that said nothing yet says it is being opened: a page reads it so, never the host's "no stream open")
+    self.link.begun()
     self.set_state(ConnectionState::Connecting)
   }
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]

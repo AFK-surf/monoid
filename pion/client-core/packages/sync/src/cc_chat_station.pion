@@ -191,7 +191,10 @@ fn ClientCore::with_chat_station(
   let ws = choose_scope_of(station)
   // (its link as its stream said it last, `views.ts` `link`: its state, why in words, coming back or tried again, why
   // it is down; as the chat says it where no link of it is kept)
-  let link = match self.station_link_json(station) {
+  // (one being opened said as such, `connecting`: never up nor down before its stream says, `station_link_shown`)
+  let host_up = host_link_up(host, station)
+  let opening = self.station_link_told(station).is_none() && self.station_link_shown(station, host_up).state == "connecting"
+  let link = match self.station_link_json(station, untold=opening) {
     Some(l) => l
     None => {
       // (as the chat says it, with why it is down as its stream's state said: `link`'s `cause`)
@@ -234,7 +237,9 @@ fn ClientCore::with_chat_station(
   out = present::cj_with(out, "outbox", base_codec::json_arr(views::outbox_waits(views::outbox_shown(outbox, kept), update, kept, lang)))
   // (the screens of the machine it runs on, a press away from its bar, as the `screens` topic has them: its own
   // display first, each marked while an agent drives it)
+  // (shown down or not, `offline`; what is done over it only where it is reached, `station_link_usable`)
   let offline = present::cj_true(out, "offline")
+  let usable = !offline && self.station_link_usable(station, host_up)
   let screens_held = match self.evaluate_station_memory_topic(0L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(station))] }) {
     Some(protocol::CoreEvent::Value(_, j, _)) => j
     _ => base_codec::Json::Null
@@ -253,18 +258,18 @@ fn ClientCore::with_chat_station(
   if screens.length() > 0 {
     out = present::cj_with(out, "screens", base_codec::json_arr(screens))
   }
-  if !offline && present::cj_true(screens_held, "browser") && present::cj_true(screens_held, "control") {
+  if usable && present::cj_true(screens_held, "browser") && present::cj_true(screens_held, "control") {
     out = present::cj_with(out, "canBrowser", base_codec::json_bool(true))
   }
   let terminal = store::station_has_capability(overview, "terminal")
   let projects = store::station_has_capability(overview, "projects")
-  if !offline && terminal && role != "viewer" {
+  if usable && terminal && role != "viewer" {
     out = present::cj_with(out, "canTerminal", base_codec::json_bool(true))
   }
   if projects {
     out = present::cj_with(out, "projects", base_codec::json_bool(true))
   }
-  if !offline && projects && role != "viewer" {
+  if usable && projects && role != "viewer" {
     out = present::cj_with(out, "projectsWritable", base_codec::json_bool(true))
   }
   match base_codec::json_get(out, "thread") {
@@ -800,9 +805,11 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
   self.prefetch_list_marks("chats", brief_addresses(briefs))
   for i in 0..<briefs.length() {
     let b = briefs[i]
-    // (its link as its stream said it, else as the host's link has it: up, or being opened)
+    // (its link as its stream said it, else as the host's link has it: up, or being opened; shown as `station_link_shown`
+    // says it, what is done over it as `station_link_usable` does, the brief's `online`)
     let told = self.station_link_json(b.address)
     let read = self.chats_listed(b.address)
+    let seen = self.station_link_shown(b.address, b.online)
     // An attached stream with no result is still opening its first list.
     let opening = told.is_none() && !read && self.station_events(b.address).is_some() && !self.station_down(b.address)
     let link = told.unwrap_or(base_codec::json_obj([("state", base_codec::json_str(if b.online { "online" } else { "connecting" }))]))
@@ -810,16 +817,16 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
       Some((named, _, _)) => !rigs.contains(b.id) && !present::ch_has(named, b.id)
       None => false
     }
-    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening, link, read, unprotected }
+    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening || !seen.down, link, read, unprotected }
     ins.push(shown)
     let state = shown.list_state()
-    if opening && i < states.length() {
+    if (opening || !seen.down) && i < states.length() {
       states[i] = present::cj_without(states[i], "offline")
     }
     let part = parts.get(b.address).unwrap_or(base_codec::Json::Null)
     if !rigs.contains(b.id) && store::station_has_capability(part, "projects") {
       projects = true
-      writable = writable || (state == "online" && role != "viewer")
+      writable = writable || (state == "online" && b.online && role != "viewer")
     }
     let restart = present::cj_at(part, "interrupted")
     let count = present::pt_u64(base_codec::json_get(restart, "count")).unwrap_or(0.0)

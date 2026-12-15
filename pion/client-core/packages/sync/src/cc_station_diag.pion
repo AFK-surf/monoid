@@ -33,15 +33,18 @@ pub struct StationLinkSeen {
   /// Down only as its stream was let go of while it was not (a workspace switched from, a station no more followed):
   /// opened again, it is being opened as a link never opened is (`link.ts` `close`), not taken for down meanwhile.
   let_go : Bool
-  /// Down only as the device was off the network (`cause` `network` as it went down, and every moment since): what
-  /// alone may be given its grace anew as the device is on it again (`recause_station_links`). One found down for
-  /// anything else first is never made up for by the network coming back.
+  /// Failing only while the device was off the network: every miss since it was last up (within its grace or past it,
+  /// down for `network`), never down for anything else. What alone is given its grace anew as the device is on it
+  /// again (`recause_station_links`), whatever it missed; one found down for anything else is never made up for.
   net_only : Bool
+  /// Its stream's first begun and nothing said yet (`StreamLink::opening`): being opened, which a page takes as not
+  /// down (`chat_online`), though nothing is done over it on that word (`link_online`).
+  opening : Bool
 }
 
 /// A link of `state` with nothing more said of it.
 fn link_seen(state : String, last : Option[String], cause : Option[String], misses : Int, retry_at : Option[Int64], down_at : Option[Int64]) -> StationLinkSeen {
-  StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at, let_go: false, net_only: false }
+  StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at, let_go: false, net_only: false, opening: false }
 }
 
 /// Whether still.fail cloud lists `st` as `online: false` (`link.ts` `#cloudSaysOffline`): a station listed without
@@ -119,29 +122,36 @@ fn ClientCore::any_station_link_up(self : ClientCore, except~ : String = "") -> 
 /// opened, not down, till its next tries say.
 pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
   let now = self.choose_now()
-  // (a down station's own stream is not open: whether any is, asked once)
+  // (a down station's own stream is not open: whether any is, asked once; and so whether the device is off the network)
   let any_up = self.cloud_down() && self.any_station_link_up()
+  let off_net = self.cloud_down() && !any_up
   let ks = self.station_links.keys()
   for i in 0..<ks.length() {
     let st = ks[i]
     match self.station_links.get(st) {
       Some(seen) => {
-        if seen.state != "offline" && !(seen.state == "connecting" && seen.last == Some("offline")) {
-          continue
-        }
-        if seen.cause == Some("lock") {
-          continue
-        }
-        let next_cause = Some(self.station_down_cause_with(st, seen.down_at, now, any_up))
-        if seen.cause == next_cause {
-          continue
-        }
-        // (down only as the device was off the network, on it again with no other word of why, its stream taking it:
-        // its grace anew, not down meanwhile)
-        let anew = seen.net_only && next_cause == Some("unreached") && (match self.station_events(st) {
+        // (failing only while the device was off the network, however many times, on it again with no other word of
+        // why, its stream taking it: its grace anew, not down meanwhile)
+        let anew = seen.net_only && !off_net && seen.cause != Some("lock") &&
+        self.station_down_cause_with(st, seen.down_at, now, any_up) == "unreached" &&
+        (match self.station_events(st) {
           Some(ev) => ev.note_network_back()
           None => false
         })
+        if !anew && seen.net_only && !off_net {
+          self.station_links.set(st, StationLinkSeen::{ ..seen, net_only: false })
+        }
+        let seen = if !anew && seen.net_only && !off_net { StationLinkSeen::{ ..seen, net_only: false } } else { seen }
+        if !anew && seen.state != "offline" && !(seen.state == "connecting" && seen.last == Some("offline")) {
+          continue
+        }
+        if !anew && seen.cause == Some("lock") {
+          continue
+        }
+        let next_cause = Some(self.station_down_cause_with(st, seen.down_at, now, any_up))
+        if !anew && seen.cause == next_cause {
+          continue
+        }
         if anew {
           self.station_links.set(st, StationLinkSeen::{ ..link_seen("connecting", None, None, 0, None, None), told: seen.told })
           self.pc_link_moved(st)
@@ -167,6 +177,7 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
           down_at: seen.down_at,
           let_go: seen.let_go,
           net_only: seen.net_only && next_cause == Some("network"),
+          opening: seen.opening,
         }
         self.station_links.set(st, updated)
         self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -305,6 +316,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
         down_at: since,
         let_go: false,
         net_only: false,
+        opening: false,
       }
     }
     None =>
@@ -320,7 +332,9 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
         } else {
           None
         }
-        link_seen("connecting", last_down, c, misses, None, at)
+        // (its stream's first begun, never found down: being opened)
+        let opening = last_down.is_none() && (match ev_opt { Some(ev) => ev.link.opening; None => false })
+        StationLinkSeen::{ ..link_seen("connecting", last_down, c, misses, None, at), opening }
       }
       ConnectionState::Reconnecting(_) => link_seen("offline", None, Some(self.station_down_cause(st, down_since, now)), missed, retry_at, down_since)
       // (let go of while it was not down (a workspace switched from, a station no more followed): down while not
@@ -335,10 +349,12 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
       ConnectionState::Disconnected(_) => link_seen("offline", None, Some(self.station_down_cause(st, down_since, now)), misses, None, down_since)
     }
   }
-  // (down only for the network: gone down so, or staying down so where that is all it went down for)
+  // (failing only while the device is off the network: every miss since it was last up, and never down for anything
+  // else; one not up that missed nothing yet, or only let go of, begins anew)
   let now_down = views::link_down(seen.state, seen.last, seen.cause)
-  let net_only = now_down && seen.cause == Some("network") && (match was {
-    Some(w) if views::link_down(w.state, w.last, w.cause) && !w.let_go => w.net_only
+  let off_net = self.cloud_down() && !self.any_station_link_up(except=st)
+  let net_only = seen.state != "online" && off_net && !(now_down && seen.cause != Some("network")) && (match was {
+    Some(w) if w.state != "online" && !w.let_go && (w.misses > 0 || views::link_down(w.state, w.last, w.cause)) => w.net_only
     _ => true
   })
   let seen = StationLinkSeen::{ ..seen, net_only }
@@ -451,19 +467,49 @@ pub fn ClientCore::station_link_told(self : ClientCore, st : String) -> Option[S
   }
 }
 
-/// Whether a station's link is up as `views.ts` `stationOnline` takes it of its `link`: up while not `down` (one coming
-/// back, `reconnecting`, or still being opened, `connecting`, is up), as its stream said it or, before it said
-/// anything, as its states made it (`link.ts`'s own state before its stream says it); where this core keeps none of
-/// it, as the host's links say (`is_station_online`), none known: up. The host's word is only whether a stream is open
-/// now, so one being opened is never taken for down by it.
-pub fn ClientCore::link_online(self : ClientCore, st : String) -> Bool {
+/// What a page shows of a station's link (`views.ts` `stationOnline` of its `link`): whether it is down, and its state
+/// as said. The one word on it every page reads: a chat's `offline`, its link and its handoff card, a row's offline
+/// words, the chats' list's states and trouble.
+pub struct StationShown {
+  pub down : Bool
+  pub state : String
+}
+
+/// `station_link_shown`: as its stream said it, down as `views::link_down` takes it (a first dial missing within its grace,
+/// `connecting`, and one coming back, `reconnecting`, are not); where it said nothing yet, up where the host's link is
+/// (`host_up`), else being opened (`StationLinkSeen::opening`, never found down: `connecting`, not down), else down.
+pub fn ClientCore::station_link_shown(self : ClientCore, st : String, host_up : Bool) -> StationShown {
   match self.station_links.get(st) {
-    Some(seen) => !views::link_down(seen.state, seen.last, seen.cause)
-    None => match self.choose.online {
-      Some(f) => f(st)
-      None => true
-    }
+    Some(seen) if seen.told => StationShown::{ down: views::link_down(seen.state, seen.last, seen.cause), state: seen.state }
+    Some(seen) if !host_up && seen.opening => StationShown::{ down: false, state: "connecting" }
+    _ => if host_up { StationShown::{ down: false, state: "online" } } else { StationShown::{ down: true, state: "offline" } }
   }
+}
+
+/// Whether what is done over a station's link may be done now: read of it, opened, synced, written to (a project, the
+/// vault), its interrupted chats offered. As its stream said it, where it said it: reached (`online`, or `reconnecting`
+/// after it was), never on a first dial's grace (`connecting`, never reached) nor down; where it said nothing yet, as
+/// the host's link says (`host_up`). The one word every read and write goes by, beside `station_link_shown`.
+pub fn ClientCore::station_link_usable(self : ClientCore, st : String, host_up : Bool) -> Bool {
+  match self.station_link_told(st) {
+    Some(seen) => link_usable(seen)
+    None => host_up
+  }
+}
+
+/// A link its stream said up for what is done over it (`station_link_usable`): not down, and not still being opened.
+fn link_usable(seen : StationLinkSeen) -> Bool {
+  !views::link_down(seen.state, seen.last, seen.cause) && !(seen.state == "connecting" && seen.last.is_none())
+}
+
+/// Whether a station's link is up for what is done over it (`station_link_usable`), the host's links (`choose.online`)
+/// saying it where its stream said nothing yet, none known: up.
+pub fn ClientCore::link_online(self : ClientCore, st : String) -> Bool {
+  let host_up = match self.choose.online {
+    Some(f) => f(st)
+    None => true
+  }
+  self.station_link_usable(st, host_up)
 }
 
 /// `link_online` as the host's predicate, where the host knows its links (`choose.online`); none where it does not.
@@ -474,11 +520,13 @@ pub fn ClientCore::link_online_of(self : ClientCore) -> Option[(String) -> Bool]
   }
 }
 
-/// Whether the station is taken for down now (`link.ts` `down`): found offline, being opened again after it was, or
-/// not up while it went down updating itself. One this core keeps no link of is not.
+/// Whether the station is taken for down for what is done over it where no host's link is asked (`station_link_usable`):
+/// as its stream said it, not usable (down, or still being opened after a miss within its grace); where it said
+/// nothing yet, as its states made it (`link.ts` `down`: found offline, being opened again after it was, or not up
+/// while it went down updating itself). One this core keeps no link of is not.
 pub fn ClientCore::station_down(self : ClientCore, st : String) -> Bool {
   match self.station_links.get(st) {
-    Some(seen) => views::link_down(seen.state, seen.last, seen.cause)
+    Some(seen) => if seen.told { !link_usable(seen) } else { views::link_down(seen.state, seen.last, seen.cause) }
     None => false
   }
 }

@@ -39,10 +39,12 @@ pub struct StreamLink {
   /// Whether a stream opened on this link, ever (`reached`), and the tries since that did not (`misses`).
   mut reached : Bool
   mut misses : Int
+  /// Its first stream begun and nothing said yet (`begun`): being opened.
+  pub mut opening : Bool
 }
 
 pub fn StreamLink::new() -> StreamLink {
-  StreamLink::{ said: false, state: "connecting", why: LinkWhy::Nothing, lock: false, retrying: false, last: None, old: None, reached: false, misses: 0 }
+  StreamLink::{ said: false, state: "connecting", why: LinkWhy::Nothing, lock: false, retrying: false, last: None, old: None, reached: false, misses: 0, opening: false }
 }
 
 /// Everything said let go of (a stop, a reset): the link is as a new one is.
@@ -56,16 +58,27 @@ pub fn StreamLink::forget(self : StreamLink) -> Unit {
   self.old = None
   self.reached = false
   self.misses = 0
+  self.opening = false
 }
 
 fn StreamLink::put(self : StreamLink, state : String, why : LinkWhy, lock : Bool, old : Option[String] = None) -> Unit {
   self.said = true
+  self.opening = false
   self.state = state
   self.why = why
   self.lock = lock
   self.retrying = false
   self.last = None
   self.old = old
+}
+
+/// Its first stream begun, the link never said anything yet (new, or let go of): being opened (`opening`, as
+/// `link.ts`'s link begins `connecting`), which a page takes as not down, though nothing is said of it yet. One said
+/// before stays as its last end left it.
+pub fn StreamLink::begun(self : StreamLink) -> Unit {
+  if !self.said {
+    self.opening = true
+  }
 }
 
 /// The stream opened (`setLink(online)`).
