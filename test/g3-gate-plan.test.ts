@@ -545,6 +545,61 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     rmSync(rootPkgHome, { recursive: true, force: true });
   }
 
+  // A revision list past what two pipe buffers hold (6000 x 41 B = 246 KB > 2 x 64 KiB): a `printf | grep -q`
+  // lookup under pipefail fails with SIGPIPE (141) whenever grep matches early and exits, so a live entry named
+  // near the top was deleted. Every named entry must stay, wherever it sorts; near-misses must still go.
+  const manyRepo = mkdtempSync(join(tmpdir(), "pion-cas-many-repo-"));
+  const manyHome = mkdtempSync(join(tmpdir(), "pion-cas-many-home-"));
+  try {
+    const manyRevs = Array.from({ length: 6000 }, (_, i) => (i + 1).toString(16).padStart(40, "0"));
+    mkdirSync(join(manyRepo, "pion/station-host"), { recursive: true });
+    writeFileSync(
+      join(manyRepo, "pion/station-host/pion.lock"),
+      manyRevs.map((rev, i) => `[[package]]\nname = "p${i}"\nrev = "${rev}"\n`).join("\n"),
+    );
+    for (const args of [["init", "-q"], ["add", "pion/station-host/pion.lock"]]) {
+      const g = spawnSync("git", args, { cwd: manyRepo, encoding: "utf8", env: cleanGitEnv() });
+      assert.equal(g.status, 0, g.stderr);
+    }
+    const gitRoot = join(manyHome, ".cache/pion/git");
+    const checkouts = join(gitRoot, "checkouts");
+    const sparse = join(gitRoot, "sparse");
+    for (const rev of manyRevs) {
+      mkdirSync(join(checkouts, rev), { recursive: true });
+      writeFileSync(join(checkouts, rev, "pion.toml"), 'name = "pkg"\n');
+    }
+    const [first, middle, last] = [manyRevs[0]!, manyRevs[3000]!, manyRevs[5999]!];
+    const kept: string[] = [];
+    for (const rev of [first, middle, last]) {
+      writeFileSync(join(checkouts, `${rev}.ro`), "1\n");
+      mkdirSync(join(sparse, rev), { recursive: true });
+      writeFileSync(join(sparse, `${rev}.ro`), "sub:\n");
+      writeFileSync(join(sparse, `${rev}.used`), "1\n");
+      kept.push(join(checkouts, `${rev}.ro`), join(sparse, rev), join(sparse, `${rev}.ro`), join(sparse, `${rev}.used`));
+    }
+    // Names close to a live revision that no lockfile names: truncated, extended, wrong suffixes, a marker as a dir.
+    const dropped = [
+      join(checkouts, first.slice(0, 39)), join(sparse, first.slice(0, 39)), join(sparse, `${first}0`),
+      join(sparse, `${first.slice(1)}.used`), join(sparse, `${last}0.ro`), join(sparse, `${last}.ro.bak`),
+      join(sparse, `${middle}.used.ro`), join(sparse, `${middle}.flock`), join(sparse, `${first}.used.d`),
+      join(sparse, "not-a-rev"),
+    ];
+    for (const p of dropped) {
+      if (p.endsWith(".d") || !/\.(ro|used|flock|bak)$/.test(p)) mkdirSync(p, { recursive: true });
+      else writeFileSync(p, "1\n");
+    }
+    const hit = runGitBudget(manyHome, "host", manyRepo);
+    assert.equal(hit.out, "ok=true");
+    assert.match(hit.stdout, /\(6000 revs\)/);
+    const lost = manyRevs.filter((rev) => !existsSync(join(checkouts, rev, "pion.toml")));
+    assert.deepEqual(lost, [], "every named checkout kept");
+    for (const p of kept) assert.ok(existsSync(p), `kept ${p}`);
+    for (const p of dropped) assert.ok(!existsSync(p), `dropped ${p}`);
+  } finally {
+    rmSync(manyRepo, { recursive: true, force: true });
+    rmSync(manyHome, { recursive: true, force: true });
+  }
+
   // The reader, station and test harness share one cache. Omit exactly one manifest across all their locks.
   const lockGlobs = ["station", "station-main", "station-test-harness"].flatMap(dir => [
     `pion/${dir}/pion.lock`, `pion/${dir}/**/pion.lock`,
