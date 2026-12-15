@@ -111,6 +111,21 @@ def _pion_blank(m: re.Match[str]) -> str:
     return t if t[0] in ('"', "#") else " " * len(t)
 
 
+_BLOCK_COMMENT_NL = re.compile(r"[^\n]")
+_REGEX_CTX_WORD = re.compile(r"([A-Za-z_]+)$")
+_MC_PION = {
+    "{": re.compile(r'[{}]|"(?:\\.|[^"\\])*(?:"|\\?$)', re.S),
+    "(": re.compile(r'[()]|"(?:\\.|[^"\\])*(?:"|\\?$)', re.S),
+    "[": re.compile(r'[\[\]]|"(?:\\.|[^"\\])*(?:"|\\?$)', re.S),
+}
+_MC_TS = {
+    "{": re.compile(r'''[{}]|/|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|`(?:\\.|[^`\\])*(?:`|\\?$)''', re.S),
+    "(": re.compile(r'''[()]|/|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|`(?:\\.|[^`\\])*(?:`|\\?$)''', re.S),
+    "[": re.compile(r'''[\[\]]|/|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|`(?:\\.|[^`\\])*(?:`|\\?$)''', re.S),
+}
+_MC_PAIRS = {"{": "}", "(": ")", "[": "]"}
+
+
 def blank_comments(text: str, ts: bool) -> str:
     """`text` with every comment's characters (not its newlines) replaced by spaces, strings and regex literals kept, so
     offsets and line numbers stay the same while a `//` inside a string or `\\/*` inside a regex is not a comment."""
@@ -122,6 +137,9 @@ def blank_comments(text: str, ts: bool) -> str:
         out = _PION_TOKENS.sub(_pion_blank, text) if "//" in text else text
         _BLANK_CACHE[key] = out
         return out
+    if "//" not in text and "/*" not in text:
+        _BLANK_CACHE[key] = text
+        return text
     tok = _TS_TOKENS
     parts: list[str] = []
     pos = 0
@@ -133,7 +151,7 @@ def blank_comments(text: str, ts: bool) -> str:
         t = m.group(0)
         if t.startswith("//") or t.startswith("/*"):
             parts.append(text[pos:m.start()])
-            parts.append(" " * len(t) if t[1] == "/" else re.sub(r"[^\n]", " ", t))
+            parts.append(" " * len(t) if t[1] == "/" else _BLOCK_COMMENT_NL.sub(" ", t))
             pos = m.end()
             continue
         if t == "/":
@@ -162,7 +180,7 @@ def _regex_context(text: str, at: int) -> bool:
         return True
     if text[k] in "(,=:[!&|?{};+-*%<>~^":
         return True
-    word = re.search(r"([A-Za-z_]+)$", text[max(0, k - 8):k + 1])
+    word = _REGEX_CTX_WORD.search(text[max(0, k - 8):k + 1])
     return bool(word and word.group(1) in ("return", "typeof", "case", "of", "in", "void"))
 
 
@@ -190,36 +208,44 @@ def _regex_end(text: str, at: int) -> int:
 def match_close(text: str, open_at: int, ts: bool = False) -> int:
     """Index just past the bracket closing the one at `open_at` (`{`, `(` or `[`), skipping strings; len(text) when the
     text ends first. Comments must already be blanked."""
-    pairs = {"{": "}", "(": ")", "[": "]"}
     opener = text[open_at]
-    closer = pairs[opener]
+    closer = _MC_PAIRS[opener]
     depth = 0
-    i, n = open_at, len(text)
-    quotes = "\"'`" if ts else "\""
-    while i < n:
-        c = text[i]
-        if c in quotes:
-            q = c
-            i += 1
-            while i < n and text[i] != q:
-                if text[i] == "\\":
-                    i += 1
-                i += 1
-            i += 1
-            continue
-        if ts and c == "/" and i > open_at and _regex_context(text, i):
-            j = _regex_end(text, i)
-            if j > 0:
-                i = j
-                continue
+    if not ts:
+        for m in _MC_PION[opener].finditer(text, open_at):
+            c = text[m.start()]
+            if c == opener:
+                depth += 1
+            elif c == closer:
+                depth -= 1
+                if depth == 0:
+                    return m.end()
+        return len(text)
+    pat = _MC_TS[opener]
+    pos = open_at
+    while True:
+        m = pat.search(text, pos)
+        if m is None:
+            return len(text)
+        s = m.start()
+        c = text[s]
         if c == opener:
             depth += 1
+            pos = m.end()
         elif c == closer:
             depth -= 1
             if depth == 0:
-                return i + 1
-        i += 1
-    return n
+                return m.end()
+            pos = m.end()
+        elif c == "/":
+            if s > open_at and _regex_context(text, s):
+                j = _regex_end(text, s)
+                if j > 0:
+                    pos = j
+                    continue
+            pos = m.end()
+        else:
+            pos = m.end()
 
 
 def line_of(text: str, offset: int) -> int:
