@@ -240,7 +240,9 @@ test "a chat's history laid out ahead: scrolling into it shapes on the frames' t
   if warm.held > cold.held { panic("no binding held for it: \{warm.held} vs \{cold.held}") }
   if warm.open.3 > cold.open.3 || ws.3 > cs.3 { panic("no binding run for it: open \{warm.open.3} vs \{cold.open.3}, scroll \{ws.3} vs \{cs.3}") }
   if ws.0 > cs.0 { panic("no node made for it: \{ws.0} vs \{cs.0}") }
-  if warm.held > 150 || warm.open.3 > 174 || peak > 88 { panic("chat_history_scroll_cost's bars: held \{warm.held}, open \{warm.open.3}, peak \{peak}") }
+  // (peak 89 once the viewer's own words are laid out ahead too (chat_person_prewarm_specs): a row of them found laid
+  // out runs in the frame it comes what it ran in the one after, none more in all (`ws.3 <= cs.3` above); 88 before)
+  if warm.held > 150 || warm.open.3 > 174 || peak > 89 { panic("chat_history_scroll_cost's bars: held \{warm.held}, open \{warm.open.3}, peak \{peak}") }
 }
 
 ///|
@@ -323,4 +325,66 @@ test "a long report's slices laid out ahead hold and run no binding more than wi
   if warm.held > cold.held { panic("no binding held for it: \{warm.held} vs \{cold.held}") }
   if warm.open.3 > cold.open.3 || ws.3 > cs.3 { panic("no binding run for it: open \{warm.open.3} vs \{cold.open.3}, scroll \{ws.3} vs \{cs.3}") }
   if ws.0 > cs.0 { panic("no node made for it: \{ws.0} vs \{cs.0}") }
+}
+
+///|
+/// A chat of `n` messages by turns: an agent's table of 9 rows (`i` its words' own), another person's words, the
+/// viewer's own (each their own words, no two the same).
+fn crp_tables_people_chat(n : Int) -> codec::Json {
+  let s = hs_s
+  let msgs = collections::arr_makei(n, fn(k) {
+    let seq = k + 1
+    let base = [("seq", codec::Json::Number(seq.to_double(), Option::None)), ("ts", s("t" + seq.to_string())), ("mine", if seq % 3 == 0 { codec::Json::True } else { codec::Json::False })]
+    match seq % 3 {
+      1 => {
+        let tr = fn(cells : Array[String], th : Bool) {
+          codec::Json::Array([s("tr"), codec::Json::Array(collections::arr_map(cells, fn(c) { codec::Json::Array([s(if th { "th" } else { "td" }), codec::Json::Array([s(c)])]) }))])
+        }
+        let rows = [tr(["指标 \{seq}", "之前", "之后"], true)]
+        for r in 1..=9 {
+          rows.push(tr(["第 \{seq} 表第 \{r} 行", "\{40 + r}.\{seq}%", "改动 \{seq}-\{r} 后零重建"], false))
+        }
+        let table = codec::Json::Array([s("table"), codec::Json::Array(rows), hs_obj([("md", s("")), ("csv", s(""))])])
+        base.push(("authorKind", s("agent")))
+        base.push(("author", s("Claude")))
+        base.push(("text", s("table \{seq}")))
+        base.push(("md", codec::Json::Array([table])))
+        base.push(("by", hs_obj([("name", s("Claude"))])))
+      }
+      2 => {
+        base.push(("authorKind", s("person")))
+        base.push(("author", s("lin@example.com")))
+        base.push(("text", s("林的第 \{seq} 条：我这边也复现了，表 \{seq - 1} 的数字和真机一致。")))
+        base.push(("by", hs_obj([("name", s("林"))])))
+      }
+      _ => {
+        base.push(("authorKind", s("person")))
+        base.push(("author", s("me@x.com")))
+        base.push(("text", s("我的第 \{seq} 条：按表 \{seq - 2} 的结论继续。")))
+        base.push(("by", hs_obj([("name", s("我"))])))
+      }
+    }
+    hs_obj(base)
+  })
+  hs_obj([
+    ("title", s("表格和人")),
+    ("me", hs_obj([("email", s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number(9.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs)),
+  ])
+}
+
+///|
+test "a chat's tables' cells and people's words laid out ahead: scrolled into, the frames' thread shapes a fifth or less of what it does without, nothing more made" {
+  let cold = crp_run_of(crp_tables_people_chat(45), 40, -90.0, false)
+  let warm = crp_run_of(crp_tables_people_chat(45), 40, -90.0, true)
+  let cs = crp_sum(cold.frames)
+  let ws = crp_sum(warm.frames)
+  let st = warm.p.stats()
+  if cold.scroll_shapes <= 0 { panic("scrolled up through it cold, the frames' thread shapes its tables' cells and people's words: \{cold.scroll_shapes}") }
+  if st.dropped != 0 || st.unable != 0 { panic("none dropped or refused: dropped \{st.dropped}, unable \{st.unable}") }
+  if warm.scroll_shapes * 5 > cold.scroll_shapes { panic("laid out ahead, shaped on the frames' thread: \{warm.scroll_shapes} vs \{cold.scroll_shapes} cold (given \{st.submitted}, laid \{st.laid})") }
+  if ws.0 > cs.0 || warm.held > cold.held { panic("no node made nor binding held for it: made \{ws.0} vs \{cs.0}, held \{warm.held} vs \{cold.held}") }
 }

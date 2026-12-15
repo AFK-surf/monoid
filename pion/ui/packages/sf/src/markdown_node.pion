@@ -2457,13 +2457,14 @@ fn md_inlines_image(xs : Array[MdInline]) -> Bool {
 /// as markdown_node draws them `max_w` wide (its column's width), to lay out ahead (ui::RichPrewarmer::submit): each
 /// paragraph's and heading's words (md_words_node's pieces, look and runs look) and each block of code's (code_block_node's,
 /// on its lines as written), the same paragraph View::words_runs lays out (ui::RichPrewarmSpec::of_words), so the row
-/// finds it in rich_kept; a quote's and a list's blocks too, in the narrower width each is drawn in (md_prewarm_block).
-/// Of its blocks from `from` up to (not) `upto` (a piece of it: markdown_pieces'), of a list's items or a quote's
-/// blocks only `rows` where the piece is some of them (MdPiece's `rows`, not a table's), at most `most`. `size`,
+/// finds it in rich_kept; a quote's and a list's blocks too, in the narrower width each is drawn in (md_prewarm_block);
+/// a table's cells on one line, as its columns are measured by them (their widths worked out only as it is laid out).
+/// Of its blocks from `from` up to (not) `upto` (a piece of it: markdown_pieces'), of a list's items, a quote's
+/// blocks or a table's rows only `rows` where the piece is some of them (MdPiece's `rows`), at most `most`. `size`,
 /// `typography`, `paths`: markdown_node's; `scale`: the size of words its node is at (View::words_scale), `face` its
 /// words' face (View::words_face_said); a block of code whose language `code_drawn` says is drawn another way
-/// (markdown_node's `code`) left out. A table's words (in its cells), math, images and lone links' cards are not given:
-/// laid out as they come, as ever. Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
+/// (markdown_node's `code`) left out. Math, images and lone links' cards are not given: laid out as they come, as ever.
+/// Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
 pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, from~ : Int = 0, upto~ : Int = 1 << 30, rows~ : Option[(Int, Int)] = Option::None, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most) -> Array[ui::RichPrewarmSpec] {
   let typography = typography.unwrap_or(md_typography_default)
   let code_drawn = code_drawn.unwrap_or(fn(_) { false })
@@ -2519,9 +2520,37 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
       out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, kept=true, face~))
     }
     let full = fn() { out.length() >= most }
+    // (a table's cells, each as table_frame_node sets it, its head's row (0) and its body's: on one line, as
+    // md_table_body_node's tracks measure them, the cells' widths worked out of those measures as it is laid out; what
+    // the host shapes of them the same at whatever width they are then laid out in. Only `rows` where the piece is some
+    // of them (the head's 0), each of a table's pieces giving its own)
+    let table = fn(md : MdNode, t : MdTable, rows : Option[(Int, Int)]) {
+      let rl = table_runs_look(code_scale=typography.code_scale, cjk=typography.text_cjk, code_cjk=typography.code_cjk)
+      let all = [t.head]
+      all.extend(t.rows)
+      for r, row in all {
+        let within = match rows {
+          Some((from, upto)) => r >= from && r < upto
+          Option::None => true
+        }
+        guard within else { continue }
+        let head = r == 0
+        let look = table_words_look_line(head, typography.prose_scale, (md.line)(), line_scale=typography.line_scale)
+        for cell in row {
+          if full() {
+            return
+          }
+          guard !md_inlines_image(cell) else { continue }
+          let runs = md_inlines_runs(md, cell, 0, block_ink=Some(if head { web().muted } else { theme().p.text }))
+          if !runs.is_empty() {
+            out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, face~))
+          }
+        }
+      }
+    }
     let end = if upto < blocks.length() { upto } else { blocks.length() }
     for let mut i = if from > 0 { from } else { 0 }; i < end && !full(); i = i + 1 {
-      md_prewarm_block(md, blocks[i], max_w, rows, scale, full, words, code, fn(x) { out.push(x) })
+      md_prewarm_block(md, blocks[i], max_w, rows, scale, full, words, code, table, fn(x) { out.push(x) })
     }
   })
   out
@@ -2532,9 +2561,9 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
 /// heading's words, a block of code's; a quote's blocks inside its bar and room (md_quote_bar, md_quote_in) in the web's
 /// muted ink; a list's items' blocks beside their marker (md_list_node's: md_marker_w, or a number as wide as its last
 /// one's and md_marker_gap at the node's size of words `scale`) and a task's box's room (task_room), a list in them a
-/// level deeper, an ordered list's numbers too (md_plain_look's). Of a quote's blocks or a list's items only `items` (from, up to, not) where it is a piece of them;
-/// nothing once `full`.
-fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double) -> Unit, code : (String, String, Option[String]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
+/// level deeper, an ordered list's numbers too (md_plain_look's); a table's cells (`table`). Of a quote's blocks, a list's
+/// items or a table's rows only `items` (from, up to, not) where it is a piece of them; nothing once `full`.
+fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double) -> Unit, code : (String, String, Option[String]) -> Unit, table : (MdNode, MdTable, Option[(Int, Int)]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
   guard w > 0.0 && !full() else { return }
   let s = (md.size)()
   let within = fn(i : Int) {
@@ -2550,6 +2579,7 @@ fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, I
       if md_prewarm_words_alone(xs) { words(md, xs, s * em, 700, w) }
     }
     .CodeBlock(lang, source, colours) => code(lang, source, colours)
+    MdBlock::Table(t) => table(md, t, items)
     MdBlock::Quote(bs) => {
       let quoted = MdNode::{ ..md, ink: fn() { web().muted } }
       let qw = w - md_quote_bar - md_quote_in
@@ -2558,7 +2588,7 @@ fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, I
           break
         }
         if within(i) {
-          md_prewarm_block(quoted, x, qw, Option::None, scale, full, words, code, put)
+          md_prewarm_block(quoted, x, qw, Option::None, scale, full, words, code, table, put)
         }
       }
     }
@@ -2581,7 +2611,7 @@ fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, I
         }
         let iw = w - marker_w - (if l.has_task && it.task is Some(_) { ui::sp_at(scale, task_room) } else { 0.0 })
         for x in it.blocks {
-          md_prewarm_block(md, x, iw, Option::None, scale, full, words, code, put)
+          md_prewarm_block(md, x, iw, Option::None, scale, full, words, code, table, put)
         }
       }
     }
