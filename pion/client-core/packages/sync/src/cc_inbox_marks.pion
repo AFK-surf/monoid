@@ -793,19 +793,35 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let moved_gen = db.table_generation("moved")
   let changing_gen = db.table_generation("changing")
   let st_names = self.workspace_marks.kept_station_names_ref(ws)
-  if keep {
+  // (held of the same reads: the items of keys whose entry is as it was are taken again, only the rest read)
+  let base : Option[InboxKeptHeld] = if keep {
     match self.inbox_memo.kept.get(ws) {
-      Some(h) if h.db_id == db.id && physical_equal(h.state, state) && h.lang == self.lang && h.chat_gen == chat_gen &&
-      h.moved_gen == moved_gen && h.changing_gen == changing_gen && inbox_opt_map_same(h.station_names, st_names) => return h.items
-      _ => ()
+      Some(h) if h.db_id == db.id && h.lang == self.lang && h.chat_gen == chat_gen && h.moved_gen == moved_gen &&
+      h.changing_gen == changing_gen && inbox_opt_map_same(h.station_names, st_names) => Some(h)
+      _ => None
     }
+  } else {
+    None
+  }
+  match base {
+    Some(h) if physical_equal(h.state, state) => return h.items
+    _ => ()
   }
   let keys = state.kept.keys()
   keys.sort()
   let entries : Array[(String, Int64, Option[Int64])] = []
   for key in keys {
     match state.kept.get(key) {
-      Some(e) => entries.push((key, e.at, e.seq))
+      Some(e) => {
+        let had = match base {
+          Some(h) => match h.per_key.get(key) {
+            Some(one) => one.at == e.at && one.seq == e.seq
+            None => false
+          }
+          None => false
+        }
+        if !had { entries.push((key, e.at, e.seq)) }
+      }
       None => ()
     }
   }
@@ -817,16 +833,37 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       return self.inbox_kept_items_each(ws, state, keys)
     }
   }
+  let read : Map[String, base_codec::Json] = Map::new()
+  for r in resolved { read.set(r.0, r.1) }
+  let per_key : Map[String, InboxKeptOne] = Map::new()
+  for e in entries { per_key.set(e.0, InboxKeptOne::{ at: e.1, seq: e.2, item: read.get(e.0) }) }
   let found : Array[(String, InboxKept, base_codec::Json)] = []
-  for r in resolved {
-    match state.kept.get(r.0) {
-      Some(e) => found.push((r.0, e, r.1))
+  for key in keys {
+    match state.kept.get(key) {
+      Some(e) => {
+        let one = match per_key.get(key) {
+          Some(o) => o
+          None => {
+            // (as it was read before: `entries` left it out only where it is held)
+            let o = match base {
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ at: e.at, seq: e.seq, item: None })
+              None => InboxKeptOne::{ at: e.at, seq: e.seq, item: None }
+            }
+            per_key.set(key, o)
+            o
+          }
+        }
+        match one.item {
+          Some(item) => found.push((key, e, item))
+          None => ()
+        }
+      }
       None => ()
     }
   }
   let out = inbox_kept_won(found)
   if keep {
-    self.inbox_memo.kept.set(ws, InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out })
+    self.inbox_memo.kept.set(ws, InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key })
   } else {
     self.inbox_memo.kept.remove(ws)
   }

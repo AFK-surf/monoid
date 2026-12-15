@@ -12,7 +12,8 @@
 // - each workspace's chats kept read as listed (`inbox_kept_items`), held by its `inbox_state_shown` (by reference),
 //   the account's handle, the language, the generations of `chat`, `moved` and `changing` (all it reads) and its
 //   stations' names as its marks were last made: the same array handed back, no statement asked, while none of them
-//   moved; a read-only handle holds none.
+//   moved; a read-only handle holds none. Where only the state moved, the keys whose entry is as it was take the item
+//   read before and only the rest are read, the chats one apiece made again of them all (`inbox_kept_won`).
 // - the whole overlaid view, handed back as it went while each workspace's mark, the badge and the rest of it are
 //   as they were, so a page's change walk (`delta.pion`) stops at its root.
 
@@ -51,6 +52,13 @@ struct InboxMarkHeld {
   keyed_out : Array[base_codec::Json]
 }
 
+/// A chat kept read as it was listed by its key (`item`, none where it lists nothing), for the entry it was read for.
+struct InboxKeptOne {
+  at : Int64
+  seq : Option[Int64]
+  item : Option[base_codec::Json]
+}
+
 struct InboxKeptHeld {
   db_id : Int
   state : InboxState
@@ -60,6 +68,8 @@ struct InboxKeptHeld {
   changing_gen : Int64
   station_names : Option[Map[String, String]]
   items : Array[base_codec::Json]
+  /// Each key's item as read, so a state that keeps or lets go of a few chats reads only those again.
+  per_key : Map[String, InboxKeptOne]
 }
 
 struct InboxRootHeld {

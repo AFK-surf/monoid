@@ -159,7 +159,9 @@ export const entryThingTriggers = [
   ["entry_thing_set", `CREATE TRIGGER entry_thing_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN ${del("old")}; ${del("new")}; ${put}; END`],
   ["entry_thing_drop", `CREATE TRIGGER entry_thing_drop AFTER DELETE ON entry BEGIN ${del("old")}; END`],
 ];
-export const ENTRY_THING_ROWS = `SELECT e.n, e.json FROM entry_thing AS t CROSS JOIN entry AS e ON e.station = t.station AND e.thread = t.thread AND e.n = t.n WHERE t.station = ? AND t.thread = ? AND t.n BETWEEN ? AND ? AND (${pred("e.json")}) ORDER BY t.n`;
+// The rows the triggers keep are those the predicate holds of: read as they are, never parsed again (a reader filters
+// what it draws once merged: `store::entry_things_rows`).
+export const ENTRY_THING_ROWS = `SELECT e.n, e.json FROM entry_thing AS t CROSS JOIN entry AS e ON e.station = t.station AND e.thread = t.thread AND e.n = t.n WHERE t.station = ? AND t.thread = ? AND t.n BETWEEN ? AND ? ORDER BY t.n`;
 
 // ── the Markdown cache's layout (the old table kept live until the last batch and the switch have committed) ──
 

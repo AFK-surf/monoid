@@ -215,7 +215,7 @@ test "busy reads never certify an empty page, a complete log, or a missing hole"
   let summary = base_codec::json_obj([])
   fail[0] = "n <= ? ORDER BY n DESC LIMIT ?"
   hrs_must(core.page_entries_ask(TCC_ST, 7).is_none(), "entry probe error")
-  for marker in ["json_array_length", "CAST(value AS INTEGER)"] {
+  for marker in ["FROM entry_thing AS t", "CAST(value AS INTEGER)"] {
     fail[0] = marker
     hrs_must(core.page_things_merged(TCC_ST, 7, summary, TCC_N).is_none(), "busy " + marker)
     hrs_must(core.chat_page_reads.things_kept.length() == 0, "no partial things cached")

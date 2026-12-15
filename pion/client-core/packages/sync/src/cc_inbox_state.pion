@@ -841,13 +841,31 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : 
 }
 
 fn ClientCore::inbox_mark(self : ClientCore, ws : String, sub : String, owed_list : Bool, id : String, on : Bool) -> Unit {
+  if owed_list {
+    self.inbox_mark_flags(ws, sub, id, owed=on)
+  } else {
+    self.inbox_mark_flags(ws, sub, id, met=on)
+  }
+}
+
+/// Station `id` put in or taken out of `owed` and `met` as given (none: as it is), in one write where either moved.
+fn ClientCore::inbox_mark_flags(self : ClientCore, ws : String, sub : String, id : String, owed? : Bool, met? : Bool) -> Unit {
   let prev = match self.inbox_record(ws, sub) {
     Ok(h) => h
     Err(_) => return
   }
-  let list = if owed_list { prev.owed } else { prev.met }
-  if list.contains(id) == on {
+  let next_owed = match owed { Some(on) => inbox_listed(prev.owed, id, on); None => None }
+  let next_met = match met { Some(on) => inbox_listed(prev.met, id, on); None => None }
+  if next_owed is None && next_met is None {
     return
+  }
+  let _ = self.inbox_write(ws, sub, prev, (prev.state, next_owed.unwrap_or(prev.owed), next_met.unwrap_or(prev.met)), false)
+}
+
+/// `list` with `id` put at its end (`on`) or taken out; none where it is already so.
+fn inbox_listed(list : Array[String], id : String, on : Bool) -> Option[Array[String]] {
+  if list.contains(id) == on {
+    return None
   }
   let next : Array[String] = []
   for x in list {
@@ -858,7 +876,7 @@ fn ClientCore::inbox_mark(self : ClientCore, ws : String, sub : String, owed_lis
   if on {
     next.push(id)
   }
-  let _ = self.inbox_write(ws, sub, prev, if owed_list { (prev.state, next, prev.met) } else { (prev.state, prev.owed, next) }, false)
+  Some(next)
 }
 
 /// `given` merged into what is kept of `ws` for `sub` (`held`: the record as this turn read it, else read here) and,
@@ -1004,9 +1022,10 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
       if status < 200 || status >= 300 {
         let none = stars_from_before(status, said) || status == 403
         if none {
-          self.inbox_mark(ws, sub, false, id, true)
+          self.inbox_mark_flags(ws, sub, id, owed=false, met=true)
+        } else {
+          self.inbox_mark(ws, sub, true, id, true)
         }
-        self.inbox_mark(ws, sub, true, id, !none)
       } else {
         self.inbox_mark(ws, sub, false, id, true)
         let there = inbox_state_said(base_codec::json_get(said, "state"))
