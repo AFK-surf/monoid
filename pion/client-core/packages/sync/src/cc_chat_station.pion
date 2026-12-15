@@ -1093,3 +1093,31 @@ fn ClientCore::thread_has_outbox(self : ClientCore, st : String, th : Int) -> Bo
     _ => false
   }
 }
+
+/// Whether a chat shows its station up (`station_link_shown`, the host's link as `host` says it).
+fn ClientCore::chat_online(self : ClientCore, host : TopicHost, station : String) -> Bool {
+  !self.station_link_shown(station, host_link_up(host, station)).down
+}
+
+/// Whether the host's link to `station` is up, as `host` says it (up where it knows no links).
+fn host_link_up(host : TopicHost, station : String) -> Bool {
+  match host.is_online {
+    Some(f) => f(station)
+    None => true
+  }
+}
+
+/// The name a station readable here goes by in its workspace (its address where none is listed).
+fn ClientCore::station_name_of(self : ClientCore, station : String, host : TopicHost) -> String {
+  let ws = match station.index_of("/") {
+    idx if idx > 0 => station.slice(0, idx)
+    _ => self.workspace
+  }
+  let briefs = self.confirmed_station_briefs(ws, is_online=host.is_online, lang=Some(host.lang))
+  for i in 0..<briefs.length() {
+    if briefs[i].address == station {
+      return briefs[i].name
+    }
+  }
+  station
+}
