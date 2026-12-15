@@ -95,6 +95,33 @@ test "mention_draft: serialized flag skips legacy expansion on chat.send and use
     }
     None => md_must(false, "outsideRefs failed")
   }
+
+  // 4) chat.outsideRefs with serialized:true also takes bare chat links (a copied link pasted and sent before it was
+  //    read into a mention), deduplicated with mentions by (station, id); a bare ?service=, one in code, one escaped,
+  //    and one of this workspace are not
+  let link_a = "https://app.monoid.build/o/" + OPS_WS + "/st1/chat-a1"
+  let txt4 = "[Real](" + link_b + ") " + link_b + " https://app.monoid.build/o/" + XS_B + "/sb1/chat-b3 " + svc_b +
+  " `https://app.monoid.build/o/" + XS_B + "/sb1/chat-b4` \\https://app.monoid.build/o/" + XS_B + "/sb1/chat-b5 " + link_a
+  let r4 = ok_value(xs_call(core, 4, "chat.outsideRefs", base_codec::json_stringify(base_codec::json_obj([
+    ("station", base_codec::json_str(st_a)),
+    ("text", base_codec::json_str(txt4)),
+    ("serialized", base_codec::json_bool(true)),
+  ]))))
+  match r4 {
+    Some(v) => match base_codec::json_get(v, "chats") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let ids : Array[String] = []
+        for x in xs {
+          ids.push(md_str(x, "id"))
+        }
+        md_must(xs.length() == 2, "expected chat-b1 and bare chat-b3, got " + ids.join(","))
+        md_must(md_str(xs[0], "station") == st_b && md_str(xs[0], "id") == "chat-b1", "first is the mention's chat-b1")
+        md_must(md_str(xs[1], "station") == st_b && md_str(xs[1], "id") == "chat-b3", "second is the bare chat-b3")
+      }
+      _ => md_must(false, "missing chats array (bare)")
+    }
+    None => md_must(false, "outsideRefs failed (bare)")
+  }
 }
 
 test "mention_draft: contentRev, composer.take and chat.outsideShare atomic revision checks" {

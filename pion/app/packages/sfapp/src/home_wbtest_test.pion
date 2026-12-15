@@ -687,7 +687,8 @@ test "a row's menu: 复制会话链接 copies its link, 固定 pins it (chat.pin
   hold_row(t, "夜里的构建又失败了")
   open_share(t)
   t.tap_text("复制链接")
-  if !(t.clipboard().starts_with("[夜里的构建又失败了](")) { panic("assertion failed at home_wbtest.mbt:670: expected true") }
+  if !(t.clipboard().starts_with("http") && !t.clipboard().contains("[")) { panic("assertion failed at home_wbtest.mbt:670: the bare link: " + t.clipboard()) }
+  if !(t.clipboard_html() == "<a href=\"" + t.clipboard() + "\">夜里的构建又失败了</a>") { panic("assertion failed at home_wbtest.mbt:670: the title as a link: " + t.clipboard_html()) }
   hold_row(t, "夜里的构建又失败了")
   match t.find("固定") {
     Some(_) => {

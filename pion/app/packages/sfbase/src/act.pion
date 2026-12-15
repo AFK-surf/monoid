@@ -48,6 +48,25 @@ pub fn copy_then(text : String, done : () -> Unit) -> Unit {
 }
 
 ///|
+/// `text` and its `html` put on the system's clipboard in one write (ui::clipboard_set_html_then: a rich editor pastes
+/// the HTML, a plain field the words; a host with no HTML on its clipboard puts the words alone), `done` run once the
+/// system took them, as copy_then has it: a refusal says it could not be, an answer to a shell closed since is
+/// nobody's. No `html` ("") is copy_then's plain copy.
+pub fn copy_html_then(text : String, html : String, done : () -> Unit) -> Unit {
+  if html == "" {
+    copy_then(text, done)
+    return
+  }
+  ui::clipboard_set_html_then(text, html, shell_answer(fn(ok : Bool) {
+    if ok {
+      done()
+    } else {
+      copy_failed_said()
+    }
+  }))
+}
+
+///|
 /// A secret `text` put on the system's clipboard with expiry `clear_ms` (`ui::clipboard_secret_then`), `done` run once
 /// the system confirms it took the secret (as the next frame of the asking window begins). Where the system refused
 /// (clipboard locked or browser denied), nothing says it was copied and the toast says `common.copyFailed`.
@@ -73,6 +92,19 @@ pub fn copy_failed_said() -> Unit {
 /// outside a build, as Ctx::copy_text has it there.
 pub fn copy_out(text : String, said? : String) -> Unit {
   copy_then(text, fn() {
+    ui::haptic(.KeyboardTap)
+    match said {
+      Some(words) => toast_later(words)
+      Option::None => ()
+    }
+  })
+}
+
+///|
+/// `text` with its `html` put on the system's clipboard (copy_html_then) and, once the system took them, felt and
+/// `said` as copy_out has it.
+pub fn copy_html_out(text : String, html : String, said? : String) -> Unit {
+  copy_html_then(text, html, fn() {
     ui::haptic(.KeyboardTap)
     match said {
       Some(words) => toast_later(words)
