@@ -235,3 +235,50 @@ test "plugin_embed: service embed cleans up ServicePage on unmount and jid chang
   t.frame()
   pe_ck(collections::ordered_map_get_mapkey(sfbase::service_pages, k2) is Option::None, "j-2 cleaned up on unmount when unheld")
 }
+
+test "plugin_embed: plugin_view_node propagates bounded viewport height down to embedded service/file stage" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sfbase::plugins_feature.set(true)
+  let src = pe_source(pe_stations_fixture, "{}", fn(name, _params, done) {
+    if name == "drive.read" {
+      done(Ok((pe_json("{\"total\":24}"), utf16::encode_utf8("<h1>PR Dashboard</h1>"))))
+    }
+  })
+  let v = sfbase::plugin_view_of("ws1", "ws1/winbox", "demo.board", "board")
+  v.state.set(sfbase::PluginViewState::Live)
+  v.embed.set(sfbase::PluginViewEmbed::File("winbox", "docs", "pr-dashboard.html"))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(pane) {
+      pane.grow(.Is(1.0), loc="test@stillfail").min_height(.Is(Some(0.0)), loc="test@stillfail") |> ignore
+      sfbase::plugin_view_node(pane, src, fn() { "ws1" }, "demo.board", "board", of="ws1/winbox", embed=fn(eb, emb) {
+        plugin_embed_node(eb, src, "ws1", emb)
+      })
+    }, loc="test@stillfail")
+    |> ignore
+  }, w=800.0, h=600.0, platform=1, loc="test@stillfail")
+  t.frame()
+  t.frame()
+  let natives = t.native_nodes()
+  pe_ck(natives.length() == 1, "expected one native WebView node, got " + natives.length().to_string())
+  let views = t.views()
+  let mut placed_h = 0.0
+  for line in views {
+    if line.starts_with("place ") {
+      // format: "place <id> <x> <y> <w> <h> in ..."
+      let parts = line.split(" ")
+      if parts.length() >= 6 {
+        match codec::parse_json(parts[5]) {
+          Ok(codec::Json::Number(h, _)) => placed_h = h
+          _ => ()
+        }
+      }
+    }
+  }
+  pe_ck(placed_h > 400.0, "embedded WebView placed with bounded height (got " + placed_h.to_string() + ", views=" + views.join(" | ") + ")")
+}
