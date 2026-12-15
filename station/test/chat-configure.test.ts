@@ -537,6 +537,13 @@ test("chat_configure renames a chat it leads, here and on another station, never
     assert.equal(near.store.autoTitle(childThread.id).changes, 0, "not counted against what its own agent may change");
     // (its row in what the leader opened reads the chat's title as it is)
     assert.equal(near.store.openerOf(child)!.title, null);
+    // A person naming it after it was looked at still wins: the store checks again as it writes.
+    const opener = near.store.openerOf(child)!;
+    near.store.setThreadTitle(childThread.id, "Named meanwhile");
+    assert.throws(() => near.store.nameLedChat(child, childThread.id, "Late", opener, false), /people named this chat/);
+    assert.equal(near.store.getThread(childThread.id)!.autoTitle, "[-2] Build Android");
+    near.store.setThreadTitle(childThread.id, null);
+    assert.throws(() => near.store.nameLedChat(child, childThread.id, "Late", { parentStation: "", parent: other }, false), /only the chat that leads it/);
 
     // Nobody else, not over a name people gave it, not with other changes, not its own chat.
     assert.match(await near.refused(other, "chat_configure", { chat: child, title: "Mine" }), /only the chat that leads it/);
@@ -563,6 +570,10 @@ test("chat_configure renames a chat it leads, here and on another station, never
     // only by its leader there too
     await assert.rejects(configureForPeer(far.hub, { session: other, chat: farLink, title: "Mine" }, "w", "near"), /only the chat that leads it/);
     await assert.rejects(configureForPeer(far.hub, { session: leader, chat: farLink, title: "Mine" }, "w", "elsewhere"), /only the chat that leads it/);
+    await assert.rejects(configureForPeer(far.hub, { session: leader, chat: farLink, title: "Mine" }), /caller station is required/);
+    await assert.rejects(configureForPeer(far.hub, { session: leader, chat: farLink, title: null }, "w", "near"), /title must be a string/);
+    await assert.rejects(configureForPeer(far.hub, { session: leader, chat: farLink, title: "Mine", change: { model: "claude-opus-4-6" } }, "w", "near"), /cannot be combined/);
+    assert.equal(far.store.getThread(remoteThread.id)!.autoTitle, "Far work");
 
     // An answer come after another chat took it up names nothing here.
     near.store.setOpenedLed("far", remote, false);

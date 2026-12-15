@@ -34,10 +34,12 @@ fn Remoting::retitle_remote(self : Remoting, owner : TurnOwner, workspace : Opti
     // (a station from before reads no title and answers what the chat runs)
     let target = field(a.json(),"target").trim()
     if !(prop(a.json(),"retitled") is Bool(true)) || target == "" { return answer(rid,Err("station " + station + " is not updated yet: its chats cannot be renamed from here"),done) }
+    let said = match text_from_peer(a) { Ok(t) => t; Err(e) => return answer(rid,Err(e),done) }
     let named = match prop(a.json(),"title") { Str(t) if t != "" => t; _ => title }
-    // (only while this chat leads it still, so an answer come late never names one another took up: store.ts `setOpenedTitle`)
-    match db.run("UPDATE opened_chats SET title=?1 WHERE child_station=?2 AND child=?3 AND parent_station='' AND parent=?4 AND led=1 AND title IS NOT ?1",[base_codec::json_str(named),base_codec::json_str(station),base_codec::json_str(target),base_codec::json_str(caller)]) {
-      Ok(n) => { if n > 0 { told_session(owner,caller) } answer(rid,text_from_peer(a),done) }
+    // (only while this chat leads it still, so an answer come late never names one another took up; one opened here and
+    // handed over since keeps its row as opened here: store.ts `setOpenedTitle`)
+    match db.run("UPDATE opened_chats SET title=?1 WHERE (child_station=?2 OR (child_station='' AND EXISTS (SELECT 1 FROM handed_over WHERE session=opened_chats.child AND station=?2))) AND child=?3 AND parent_station='' AND parent=?4 AND led=1 AND title IS NOT ?1",[base_codec::json_str(named),base_codec::json_str(station),base_codec::json_str(target),base_codec::json_str(caller)]) {
+      Ok(n) => { if n > 0 { told_session(owner,caller) } answer(rid,Ok(said),done) }
       Err(e) => answer(rid,Err(e.message),done)
     }
   })

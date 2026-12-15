@@ -164,12 +164,14 @@ fn name_led_chat(db : sql_db::Db, child : String, parent_station : String, paren
     None => false
   }
   if !led { return Err(reject("only the chat that leads it (for: \"me\") can rename it; rename your own chat with chat_post's title")) }
-  let row = match db.first("SELECT id,title FROM threads WHERE home=?1 ORDER BY id LIMIT 1", [k])? {
-    Some(r) => r
+  // (titles.ts: `sessionHomeThread ?? latestThread`)
+  let found = match station_store::session_home_thread(db, child)? { Some(p) => Some(p); None => station_store::latest_thread(db, child)? }
+  let row = match found {
+    Some((r, _)) => r
     None => return Err(reject("session " + child + " has no conversation yet"))
   }
-  if text_column(row, "title").trim() != "" { return Err(reject("people named this chat; only they can rename it")) }
-  let thread = int_column(row, "id")
+  if row.title.unwrap_or("").trim() != "" { return Err(reject("people named this chat; only they can rename it")) }
+  let thread = row.id
   let had = station_store::auto_title(db, thread)?
   if had.title != Some(title) { station_store::set_auto_title(db, thread, title, false)? }
   let _ = db.run("UPDATE sessions SET title=?1 WHERE key=?2", [base_codec::json_str(title), k])?
@@ -178,10 +180,14 @@ fn name_led_chat(db : sql_db::Db, child : String, parent_station : String, paren
   Ok(("Titled the chat \"" + title + "\".", thread))
 }
 
-// What `name_led_chat` changed, told once it is kept: the chat, its session and, here, its leader's list of what it opened.
+// What `name_led_chat` changed, told once it is kept as an agent's own name is (`name_chat`) and as store.ts
+// `nameLedChat` tells it: the chat's thread (copies too), its session and marks and, here, its leader's.
 fn told_led_chat(owner : TurnOwner, child : String, parent_station : String, parent : String, thread : Int64) -> Unit {
+  thread_told(Some(owner.box), thread, [])
+  match owner.copies { Some(c) => c.told(base_codec::json_stringify(base_codec::json_arr([shared_thread_event(thread)]))); None => () }
+  let mark = fn(key : String) -> base_codec::Json { base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", base_codec::json_str(key))]) }
   match owner.told {
-    Some(f) => f([shared_thread_event(thread)])
+    Some(f) => f(if parent_station == "" { [mark(child), mark(parent)] } else { [mark(child)] })
     None => ()
   }
   told_session(owner, child)

@@ -340,8 +340,10 @@ fn peer_configure_at(
   if key == "" { return Err(reject("that conversation has no chat to configure")) }
   let key_j = base_codec::json_str(key)
   // (chat-configure.ts `configureForPeer`'s `title`: a leader on another station renames the chat it leads)
-  match prop(ask,"title") {
-    Str(given) => {
+  match base_codec::json_get(ask,"title") {
+    None => ()
+    Some(Str(given)) => {
+      if base_codec::json_get(ask,"change").is_some() || base_codec::json_get(ask,"lead").is_some() { return Err(reject("title cannot be combined with other changes; call chat_configure separately")) }
       if peer == "" { return Err(reject("caller station is required to rename a chat")) }
       let parent = field(ask,"session")
       let (text,named) = db_conn.tx(fn(db : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] { name_led_chat(db,key,peer,parent,given) })?
@@ -350,7 +352,7 @@ fn peer_configure_at(
         ("text",base_codec::json_str(text)),("target",key_j),("title",base_codec::json_str(led_title(given)?)),("retitled",base_codec::json_bool(true)),
       ]))
     }
-    _ => ()
+    Some(_) => return Err(reject("title must be a string"))
   }
   let change = prop(ask,"change")
   let lead = prop(ask,"lead")

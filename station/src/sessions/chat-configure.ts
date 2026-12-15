@@ -564,8 +564,10 @@ export async function configureForPeer(hub: Hub, request: Json, ws: string | nul
   const chat = typeof request?.chat === "string" ? request.chat.trim() : "";
   if (chat === "") throw new Error("chat is required");
   const targetKey = resolveHere(hub, chat, ws, null);
-  if (typeof request?.title === "string") {
-    if (peer === "" && ws !== null) throw new Error("caller station is required to rename a chat");
+  if (request?.title !== undefined) {
+    if (typeof request.title !== "string") throw new Error("title must be a string");
+    if (request.change !== undefined || request.lead !== undefined) throw new Error("title cannot be combined with other changes; call chat_configure separately");
+    if (peer === "") throw new Error("caller station is required to rename a chat");
     const parent = typeof request.session === "string" ? request.session : "";
     const text = nameLedChat(hub, targetKey, peer, parent, request.title);
     return { text, target: targetKey, title: ledTitle(request.title), retitled: true };

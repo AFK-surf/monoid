@@ -2901,6 +2901,11 @@ export class Store {
   nameLedChat(child: string, thread: number, title: string, opener: { parentStation: string; parent: string }, mirror: boolean): void {
     this.#with((changes) => {
       this.#tx(() => {
+        // (checked again where nothing else writes: a person may have named it, or another taken it up, since it was read)
+        if (this.#one("SELECT 1 AS x FROM opened_chats WHERE child_station = '' AND child = ? AND parent_station = ? AND parent = ? AND led = 1", child, opener.parentStation, opener.parent) === undefined) {
+          throw new Error("only the chat that leads it (for: \"me\") can rename it; rename your own chat with chat_post's title");
+        }
+        if (this.#one("SELECT 1 AS x FROM threads WHERE id = ? AND TRIM(COALESCE(title, '')) = ''", thread) === undefined) throw new Error("people named this chat; only they can rename it");
         this.#run("UPDATE sessions SET title = ? WHERE key = ?", title, child);
         this.#run("UPDATE threads SET auto_title = ?, auto_title_n = ? WHERE id = ? AND auto_title IS NOT ?", title, this.lastEntry(thread), thread, title);
         if (mirror) this.#run("UPDATE opened_chats SET title = ? WHERE child_station = '' AND child = ?", title, child);
@@ -2914,7 +2919,8 @@ export class Store {
   /// (chat_configure `title`): only while it still leads it, so an answer come late never names one another took up.
   setOpenedTitle(childStation: string, child: string, parent: string, title: string): void {
     this.#with((changes) => {
-      const n = this.#run("UPDATE opened_chats SET title = ? WHERE child_station = ? AND child = ? AND parent_station = '' AND parent = ? AND led = 1 AND title IS NOT ?", title, childStation, child, parent, title);
+      // (a chat opened here and handed over since keeps its row as opened here: `handed_over` says where it went)
+      const n = this.#run("UPDATE opened_chats SET title = ? WHERE (child_station = ? OR (child_station = '' AND EXISTS (SELECT 1 FROM handed_over WHERE session = opened_chats.child AND station = ?))) AND child = ? AND parent_station = '' AND parent = ? AND led = 1 AND title IS NOT ?", title, childStation, childStation, child, parent, title);
       if (n > 0) changes.push({ type: "chatMark", thread: null, session: parent }, { type: "session", key: parent });
     });
   }
