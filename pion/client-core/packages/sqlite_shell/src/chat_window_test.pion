@@ -265,3 +265,51 @@ test "visible windows read the whole selection only when exact counts fit" {
   db.close()
   s.dispose()
 }
+
+test "window growth: per-station cursors preserve the full order across pins, ties, skew and empty stations" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = window_ok(store::open_account_db(s.sh, "visible-growth")).db
+  let f = store::chat_list_filter_none()
+  for kind in ["mixed", "ties", "skew", "one"] {
+    let station = match kind {
+      "skew" => "CASE WHEN i < 280 THEN 'a' ELSE 'b' END"
+      "one" => "'a'"
+      _ => "CASE i%3 WHEN 0 THEN 'b' WHEN 1 THEN 'a' ELSE 'c' END"
+    }
+    window_ok(db.exec("DELETE FROM chat; WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<360) " +
+      "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) SELECT " + station +
+      ",printf('%05d',i),0,(i%7)/3.0,CASE WHEN i<=14 THEN 100 END," +
+      (if kind == "ties" { "42" } else { "500-i" }) + ",i%3,'{}' FROM seq"))
+    for mine in [true, false] {
+      let stations = if kind == "one" { ["a"] } else { ["c", "a", "b", "empty"] }
+      let q = store::ChatWindowQuery::{ stations, mine, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 3 }
+      let counts : Map[String, (Int, Int)] = Map::new()
+      window_ok(store::read_chat_counts(db, q, f, counts))
+      let mut prefix = window_ok(store::query_chat_window_filtered(db, q, f, counts=Some(counts)))
+      let mut sought = false
+      for n in [25, 50, 100, 150, 200, 400] {
+        let next = store::ChatWindowQuery::{ ..q, limit: n }
+        let from = s.ran.length()
+        let grown = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts), prefix=Some(prefix)))
+        for i in from..<s.ran.length() {
+          if s.ran[i].contains("last_active <= ?2") {
+            sought = true
+            must(!s.ran[i].contains("OFFSET"), "seek by key")
+          }
+        }
+        let full = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts)))
+        must(grown.length() == full.length(), kind + " length")
+        for i in 0..<full.length() {
+          let a = grown[i]
+          let b = full[i]
+          must(a.station == b.station && a.id == b.id && a.archived == b.archived && a.pinned_at == b.pinned_at &&
+            a.last_active == b.last_active && a.ord == b.ord, kind + " row " + i.to_string())
+        }
+        prefix = grown
+      }
+      must(sought, kind + " reached the cursor")
+    }
+  }
+  db.close()
+  s.dispose()
+}
