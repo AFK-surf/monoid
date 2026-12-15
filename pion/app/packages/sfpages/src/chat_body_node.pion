@@ -1848,8 +1848,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // (the rows over and under what it has in sight laid out ahead, off the frames' thread: chat_rich_prewarm.pion)
   let prewarm = ChatPrewarm::new(v, prewarmer)
   place.on_sight(fn(s) {
-    let (shows_now, w, scale) = signals::untracked(fn() { (shows(), width(), v.words_scale()) })
-    prewarm.sight(src, here, list, s.first, s.slice, s.last, s.last_slice, shows_now, w, scale)
+    let (shows_now, w, scale, list_x) = signals::untracked(fn() {
+      let list_x = if v.was_placed() { Some(v.placed_window_base_now().0) } else { Option::None }
+      (shows(), width(), v.words_scale(), list_x)
+    })
+    prewarm.sight(src, here, list, s.first, s.slice, s.last, s.last_slice, shows_now, w, scale, list_x?=list_x)
   })
   // (holds the current display keys array and its cached key->index map together with resolved range indices;
   // compared by physical_equal on the keys array + range integers so pixel scrolling with unchanged ends never wakes rows;
