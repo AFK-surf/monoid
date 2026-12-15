@@ -17,6 +17,11 @@ pub let ATTACH_TIMEOUT_MS : Int = 2500
 /// The first `GET /events` runs on an already open, authenticated link and is answered from memory, so it is bounded
 /// well below `ATTACH_TIMEOUT_MS`: a dial can wait out one or two stalled successors and still get the next one's config and POST.
 pub let FOLLOW_INIT_TIMEOUT_MS : Int = 800
+/// How long one ingress's attach POST is waited for before it is taken for stalled: aborted at once where another link
+/// waits to take over, so a dial's budget holds a handover and the successor's first config and POST. Well above an
+/// in-memory POST's round trip, and half of `ATTACH_TIMEOUT_MS`, so a POST cut short by the time a dial spent on the
+/// lock and the endpoint's configure still reaches it.
+pub let POST_FAILOVER_TIMEOUT_MS : Int = 1250
 pub let MAX_FOLLOW_INIT_FAILURES : Int = 2
 /// How long a failed policy stream waits before it is opened again on the same link (`Schedule.spaced("2 seconds")`).
 pub let LEAF_RETRY_MS : Int = 2000
