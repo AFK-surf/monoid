@@ -52,7 +52,17 @@ let att_empty_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, l
 
 // origin: attention.mbt:712:1:28:28
 fn att_item() -> ui::Style {
-  style_kept("att_item", fn() { ui::style(row=true, w=.Full, px=.Exact(10.0), py=.S2, gap=.S2_5, align=.AStart, radius=.Exact(10.0)) })
+  style_kept("att_item", fn() { ui::style(w=.Full, px=.Exact(12.0), py=.S2, gap=.Exact(2.0), radius=.Exact(10.0)) })
+}
+
+///|
+fn att_item_mobile() -> ui::Style {
+  style_kept("att_item_mobile", fn() { ui::style(w=.Full, px=.Exact(16.0), py=.S2, gap=.Exact(2.0), radius=.Exact(0.0)) })
+}
+
+///|
+fn att_item_mobile_on() -> ui::Style {
+  style_kept("att_item_mobile_on", fn() { att_item_mobile().then(ui::css("bg=Hover")) })
 }
 
 // origin: attention.mbt:718:1:28:28
@@ -140,7 +150,7 @@ let att_quick_detail_words : ui::TextStyle = ui::text_style(size=.Meta, color=.M
 
 // origin: attention_side_node.pion (its head: compact single-row header + the filters in effect as pills, 0px while none is)
 fn att_side_head() -> ui::Style {
-  css_kept("w=Full px=S4 pt=S3 pb=S1 gap=S1")
+  style_kept("att_side_head", fn() { ui::style(w=.Full, pl=.S4, pr=.Exact(9.0), pt=.S3, pb=.S1, gap=.S1) })
 }
 
 // origin: attention_side_node.pion (its name and 通知设置 at its end, their middles on one line)
@@ -173,7 +183,7 @@ fn att_side_foot() -> ui::Style {
 
 // origin: attention.pion (a phone's 收件箱: the filters in effect over its rows, as far in as the rows' words)
 fn att_page_filter() -> ui::Style {
-  css_kept("w=Full px=S4 pt=S1 pb=S2 gap=S2")
+  style_kept("att_page_filter", fn() { ui::style(w=.Full, px=.Exact(4.0), pt=.S1, pb=.S2, gap=.S2) })
 }
 
 // origin: attention.pion (a card's answers in its row, under its line, from where its title starts)

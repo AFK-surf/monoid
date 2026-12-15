@@ -916,7 +916,10 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
   }
   let card = sf::action_box_node(row, title, fn(_) { go() }, fn(r) {
     sf::style_node(r, fn() {
-      let base = if sf::lit_in_node(r) || lit() { att_item_on() } else { att_item() }
+      let on = sf::lit_in_node(r) || lit()
+      let base = if mobile {
+        if on { att_item_mobile_on() } else { att_item_mobile() }
+      } else if on { att_item_on() } else { att_item() }
       match top_gap() {
         Some(sp) => base.then(ui::style(mt=sp))
         Option::None => base
@@ -930,65 +933,59 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       }
     })
     |> ignore
-    // Left pure geometric status dot (7.5pt, zero colored background circle, strictly aligned to Line 1 center).
-    r.box(fn(slot) {
-      slot
-      .width(.Is(Some(16.0)), loc="src/sfdesk/attention.pion@stillfail")
-      .height(.By(fn() {
-        let th = ui::tree_theme()
-        let (_, t_ln) = th.text_size(.Ui)
-        Some(sf::node_sp(slot, th.leading(.L6).unwrap_or(t_ln)))
-      }), loc="src/sfdesk/attention.pion@stillfail")
-      .shrink(.Is(0.0), loc="src/sfdesk/attention.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail")
-      .lies_along(.Is(.Middle), loc="src/sfdesk/attention.pion@stillfail")
-      |> ignore
-      slot.box(fn(dot) {
-        dot
-        .width(.Is(Some(7.5)), loc="src/sfdesk/attention.pion@stillfail")
-        .height(.Is(Some(7.5)), loc="src/sfdesk/attention.pion@stillfail")
-        .radius(.Is(999.0), loc="src/sfdesk/attention.pion@stillfail")
-        .ground(.By(fn() {
+    r.box(fn(first) {
+      first.row(.Is(true), loc="src/sfdesk/attention.pion@stillfail").gap(.Is(10.0), loc="src/sfdesk/attention.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+      let icon = fn() {
+        if is_snoozed { return "clock" }
+        match settings::text(v(), "kind") {
+          "alert" => "exclamation-triangle"
+          "done" => "check-circle"
+          _ => match settings::text(v(), "source") {
+            "lock_pair" => "devices"
+            "lock_pending" => "shield-check"
+            "vault_ask" => "key-2"
+            _ => if attention_is_system(i()) { "bell" } else { "bubble-alert" }
+          }
+        }
+      }
+      // The paths fill different parts of their 24 pt grid. Rebuild the icon at its
+      // own size when the list reuses the row, keeping its center in the same column.
+      first.pick(at_once=true, icon, fn(slot, name) {
+        attention_icon_slot(slot)
+        // Center each path's ink within the slot. The key is drawn around (12.5, 11.5)
+        // and the triangle around (12, 11) on the 24-unit grid.
+        let (size, dx, dy) = match name {
+          "bubble-alert" => (20.0, 0.0, -0.25)
+          "shield-check" => (20.0, 0.0, 0.0)
+          "devices" => (16.5, 0.0, 0.0)
+          "key-2" => (19.0, -0.5, 0.5)
+          "exclamation-triangle" => (18.0, 0.0, 0.75)
+          _ => (18.0, 0.0, 0.0)
+        }
+        sf::icon_node(slot, name, size, .By(fn() {
+          let th = ui::tree_theme()
+          if is_snoozed { return sf::alpha(th.color(.Fg), 0.38) }
           match settings::text(v(), "kind") {
-            "alert" => ui::tree_theme().color(sf::mark_red)
-            "done" => 0L
-            _ => ui::tree_theme().color(.Warn)
+            "alert" => th.color(sf::mark_red)
+            "done" => if is_history || attention_read_kept(i()) { sf::alpha(th.color(.Fg), 0.38) } else { th.color(sf::mark_blue) }
+            _ => th.color(.Warn)
           }
         }), loc="src/sfdesk/attention.pion@stillfail")
-        // (read and kept: its place kept clear, so the title stays where it was)
-        .edge(.By(fn() {
-          if settings::text(v(), "kind") == "done" && !attention_read_kept(i()) {
-            (1.5, ui::tree_theme().color(sf::mark_blue))
-          } else {
-            (0.0, 0L)
+        .shrink(.Is(0.0), loc="src/sfdesk/attention.pion@stillfail")
+        .offset(.Is((dx, dy + (if mobile { 0.75 } else { 0.0 }))), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+        slot.says(.By(fn() {
+          let key = match settings::text(v(), "kind") {
+            "alert" => "web-main.attention.alertOne"
+            "done" => if is_history { "web-main.status.done" } else if attention_read_kept(i()) { "web-main.attention.readMark" } else { "web-main.chatMark.done" }
+            _ => "web-main.attention.waitOne"
           }
+          Some(view::said(.Image, label=sf::t(key)))
         }), loc="src/sfdesk/attention.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
-      |> ignore
-      slot.says(.By(fn() {
-        let key = match settings::text(v(), "kind") {
-          "alert" => "web-main.attention.alertOne"
-          "done" => if attention_read_kept(i()) { "web-main.attention.readMark" } else { "web-main.chatMark.done" }
-          _ => "web-main.attention.waitOne"
-        }
-        Some(view::said(.Image, label=sf::t(key)))
-      }), loc="src/sfdesk/attention.pion@stillfail")
-      |> ignore
-    }, loc="src/sfdesk/attention.pion@stillfail")
-    |> ignore
-    // Right content column: razor-clean 2-line editorial layout (Line 1: Title + cross-ws/time; Line 2: 2-line summary).
-    r.box(fn(col) {
-      col
-      .grow(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail")
-      .shrink(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail")
-      .basis(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail")
-      .gap(.Is(2.0), loc="src/sfdesk/attention.pion@stillfail")
-      |> ignore
-      // Line 1: Title + right-aligned cross-workspace label (plain subtle text, no box) & relative time.
-      col.box(fn(head) {
+      first.box(fn(head) {
         sf::style_node(head, fn() { att_head() }, loc="src/sfdesk/attention.pion@stillfail")
+        head.grow(.Is(1.0), loc="src/sfdesk/attention.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
         // (read and kept: its title in the regular weight, muted but where it is open beside the list)
         sf::words_node(head, title, fn() {
           if !attention_read_kept(i()) { att_title } else if sf::lit_in_node(r) || lit() { att_title_read_on } else { att_title_read }
@@ -1077,14 +1074,33 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
         }
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
-      // Line 2: 2-line wrapped summary, left-aligned with title.
-      col.show(at_once=true, fn() { attention_line(v(), now()) != "" }, fn(u) {
-        sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
-      }, loc="src/sfdesk/attention.pion@stillfail")
     }, loc="src/sfdesk/attention.pion@stillfail")
     |> ignore
+    r.show(at_once=true, fn() { attention_line(v(), now()) != "" }, fn(u) {
+      u.padding(.Is((28.0, 0.0, 0.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+      sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/attention.pion@stillfail")
   }, loc="src/sfdesk/attention.pion@stillfail")
   card_at.v = Some(card)
+}
+
+///|
+fn attention_icon_slot(slot : view::View) -> Unit {
+  slot.width(.Is(Some(18.0)), loc="src/sfdesk/attention.pion@stillfail").height(.Is(Some(18.0)), loc="src/sfdesk/attention.pion@stillfail")
+  .shrink(.Is(0.0), loc="src/sfdesk/attention.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+}
+
+///|
+fn attention_snoozed_header(b : view::View, label : () -> String, inset : Double) -> Unit {
+  sf::action_box_node(b, label, fn(_) { wide.attention_snoozed_open.set(!wide.attention_snoozed_open.untracked()) }, fn(hdr) {
+    hdr.row(.Is(true), loc="src/sfdesk/attention.pion@stillfail").gap(.Is(10.0), loc="src/sfdesk/attention.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail")
+    .padding(.Is((inset, 12.0, inset, 6.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    hdr.box(fn(slot) {
+      attention_icon_slot(slot)
+      sf::icon_node(slot, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if wide.attention_snoozed_open.get() { "chevron-down" } else { "chevron-right" } }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    sf::words_node(hdr, label, fn() { att_sec_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
 }
 
 ///|
@@ -1485,17 +1501,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
     match key {
       "sn/head" => {
         let label = fn() { sf::t("web-main.attention.snoozedHeader", args=[("n", snoozed_c.get())]) }
-        sf::action_box_node(b, label, fn(_) { wide.attention_snoozed_open.set(!wide.attention_snoozed_open.untracked()) }, fn(hdr) {
-          hdr
-          .row(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
-          .gap(.Is(6.0), loc="src/sfdesk/attention.pion@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail")
-          .padding(.Is((18.0, 12.0, 18.0, 6.0)), loc="src/sfdesk/attention.pion@stillfail")
-          |> ignore
-          sf::icon_node(hdr, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if wide.attention_snoozed_open.get() { "chevron-down" } else { "chevron-right" } }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
-          sf::words_node(hdr, label, fn() { att_sec_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
-        }, loc="src/sfdesk/attention.pion@stillfail")
-        |> ignore
+        attention_snoozed_header(b, label, 4.0)
       }
       "jobs" => open_jobs_node(b, src, w, fn() { })
       "filter" =>
@@ -1649,7 +1655,8 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
     if ws_id != w.id { name } else { "" }
   }
   b.box(fn(wrap) {
-    wrap.padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    // Extend the press target across the 12 pt inset on each side of page_block.
+    wrap.margin(.Is((-12.0, 0.0, -12.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
     match kind {
       2 => {
         let mapped = fn() {
@@ -1693,7 +1700,7 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
     wrap.show(at_once=true, fn() { has_next_c.get() }, fn(sep) {
       sep
       .height(.Is(Some(0.5)), loc="src/sfdesk/attention.pion@stillfail")
-      .margin(.Is((36.0, 0.0, 10.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail")
+      .margin(.Is((44.0, 0.0, 16.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail")
       .ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O10)) }), loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/attention.pion@stillfail")
