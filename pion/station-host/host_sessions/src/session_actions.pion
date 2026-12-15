@@ -569,6 +569,7 @@ fn clear_ended_jobs_async(
       return None
     }
   }
+  if gone.length() > 0 { station_store::note_jobs_deleted() }
   let ids : Array[String] = []
   let out_json : Array[base_codec::Json] = []
   let told : Array[base_codec::Json] = []
@@ -605,6 +606,7 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
     Ok(out)
   })
   let gone = match gone { Ok(g) => g; Err(e) => return Err((500,e.message)) }
+  if gone.length() > 0 { station_store::note_jobs_deleted() }
   let ids : Array[String] = []
   let told : Array[base_codec::Json] = []
   for p in clear_ended_unlink_paths(jobs, gone) { let _ = station_sys::unlink(p) }
