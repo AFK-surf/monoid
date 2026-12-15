@@ -914,9 +914,15 @@ class JobInputsTest(unittest.TestCase):
         )
         res = plan_paths(["pion/client-core/packages/sync/src/cc_calls.pion"], main=True)
         self.assertFalse(res["ui_suites"])
-        # (an app source runs the contract on main: sfreplay-audit counts the topics it subscribes to; other files not)
+        # (an app source runs the contract on main: sfreplay-audit counts the topics it subscribes to; tests, skipped packages, and other files do not)
         self.assertTrue(plan_paths(["pion/app/packages/sfapp/src/home.pion"], main=True)["client_core_contract"])
+        self.assertTrue(plan_paths(["pion/app/packages/sfdesk/src/attention.pion"], main=True)["client_core_contract"])
+        self.assertTrue(plan_paths(["pion/app/packages/sfreplay_flows/src/flow.pion"], main=True)["client_core_contract"])
+        self.assertTrue(plan_paths(["pion/app/packages/sfkept/src/kept.json"], main=True)["client_core_contract"])
         self.assertFalse(plan_paths(["pion/app/packages/sfapp/assets/icon.png"], main=True)["client_core_contract"])
+        self.assertFalse(plan_paths(["pion/app/packages/sfapp/src/comma_controls_wbtest_test.pion"], main=True)["client_core_contract"])
+        self.assertFalse(plan_paths(["pion/app/packages/core/src/pion_client_core_e2e_test.pion"], main=True)["client_core_contract"])
+        self.assertFalse(plan_paths(["pion/app/packages/sfrealsize/src/foo.pion"], main=True)["client_core_contract"])
 
     def test_main_inputs_of_node_and_windows(self) -> None:
         for p in (".node-version", ".github/actions/node/action.yml", "scripts/native.ts"):
@@ -1249,13 +1255,19 @@ class ClientCoreCasSeedTest(unittest.TestCase):
         for args in steps:
             globs = re.findall(r"'([^']+)'", args)
             self.assertTrue(globs, args)
-            for g in globs:
+            pos = [g for g in globs if not g.startswith("!")]
+            neg = [g for g in globs if g.startswith("!")]
+            self.assertTrue(pos, args)
+            for g in pos:
                 self.assertTrue(g.endswith("/**"), g)
                 self.assertIn(g[:-2], seeds, f"{g} keys the client-core CAS but does not seed main's")
+            self.assertEqual(neg, [f"!{g}/*.md" for g in pos], f"negative markdown globs must match positive dirs: {args}")
         self.assertIn("pion/app/TOOLCHAIN", seeds)
         self.assertIn("pion/app/TOOLCHAIN_SEED", seeds)
         self.assertIn("pion/client-core", m._ALL_CACHE_SEED_PATHS)
         self.assertTrue(m._cache_seed_matches("pion/base/packages/sql/src/a.pion", "pion/base/"))
+        self.assertTrue(m._cache_seed_matches("pion/client-core/packages/store/src/chat_find.pion", "pion/client-core/"))
+        self.assertFalse(m._cache_seed_matches("pion/client-core/packages/store/AGENTS.md", "pion/client-core/"))
         self.assertFalse(m._cache_seed_matches("pion/baseline/a.pion", "pion/base/"))
         self.assertFalse(m._cache_seed_matches("pion/app/TOOLCHAIN_SEED", "pion/app/TOOLCHAIN"))
 

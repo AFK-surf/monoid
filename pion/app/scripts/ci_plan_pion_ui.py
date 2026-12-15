@@ -305,6 +305,38 @@ def _is_contract_pr_direct(p: str) -> bool:
     )
 
 
+_COVERAGE_LEDGER_SKIP_APP_PACKAGES = frozenset({
+    "sffixture",
+    "sfrealsize",
+    "sfreplay",
+    "sfreplay_flows",
+    "sfstorybook",
+    "sfstories",
+    "sfapptest",
+    "sfapp_realsize",
+    "sfapp_pages_test",
+    "sf_smoke",
+    "sfkept",
+    "sfscreens",
+    "sffilm",
+})
+
+
+def _is_coverage_ledger_app_input(p: str) -> bool:
+    """Match `pion/client-core/scripts/coverage-ledger.mjs` (`scanUiSubscribedTopics` + `scanSfreplayRecordings`)."""
+    if p.startswith("pion/app/packages/sfreplay_flows/src/"):
+        return p.endswith(".pion")
+    if p.startswith("pion/app/packages/sfkept/src/"):
+        return p.endswith((".pion", ".json"))
+    if not p.startswith("pion/app/packages/") or not p.endswith(".pion"):
+        return False
+    parts = p[len("pion/app/packages/"):].split("/")
+    if len(parts) < 2 or any(d in _COVERAGE_LEDGER_SKIP_APP_PACKAGES for d in parts[:-1]):
+        return False
+    base = parts[-1]
+    return "_test" not in base and "_wbtest" not in base and "fixture" not in base
+
+
 def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, event: str | None = None) -> dict[str, bool]:
     if force_all:
         return {k: True for k in ALL_KEYS}
@@ -320,8 +352,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 if any(p.startswith(i) if i.endswith("/") else p == i for i in inputs):
                     for k in groups:
                         out[k] = True
-            if p.startswith("pion/app/packages/") and p.endswith(".pion"):
-                # (the app's sources: `sfreplay-audit` counts the topics they subscribe to, coverage-ledger.mjs)
+            if _is_coverage_ledger_app_input(p):
+                # (the app's sources and replay/kept inputs read by coverage-ledger.mjs in `sfreplay-audit`)
                 out["client_core_contract"] = True
 
         if p in ALL_TRIGGER_EXACT:
@@ -841,7 +873,9 @@ _ALL_CACHE_SEED_PATHS = tuple(sorted({p.rstrip("/") for ps in MAIN_CACHE_SEED_IN
 
 
 def _cache_seed_matches(path: str, seed: str) -> bool:
-    return path.startswith(seed) if seed.endswith("/") else path == seed
+    if seed.endswith("/"):
+        return path.startswith(seed) and not path.endswith(".md")
+    return path == seed
 
 SCHEDULE_WARM_GROUPS = (
     "ui_check",
