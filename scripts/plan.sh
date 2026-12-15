@@ -196,6 +196,13 @@ decide() {
       fi
     fi
   fi
+  # Keep G3 native binary planning scoped to changes that actually run check.sh's G3 step.
+  local g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
+  local g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-host/scripts/parity_audit_lib/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
+  check_base_g3=false
+  if [ "$check_base" = true ] && { [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || has_but "$g3_paths" "$g3_paths_but"; }; then
+    check_base_g3=true
+  fi
   side_core=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(station/src/(mesh/(lock-.*|person-chains|device-keys)\.ts$|cloud/(log-keep|presence|person-sync|vault-lock)\.ts$)|pion/station-main/packages/station_cloud/src/(presence|person_sync|vault_lock)\.pion$|client/(client-auth|delta-apply)\.ts$|e2e/|pion/client-core/(packages/core_runtime/native/(core_runtime_stdio|core_secure_e2e)\.c|scripts/build-e2e-stdio\.sh)$|station/test/move-db-fixture\.ts$|scripts/side\.sh$|scripts/e2e-local\.sh$)'; then side_core=true; fi
   # Keep mac-build on macOS when macOS-specific station startup or bundle layout inputs change.
@@ -293,6 +300,7 @@ print() {
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
     echo "check_base=$check_base"
+    echo "check_base_g3=$check_base_g3"
     echo "check_linux=$check_linux"
     echo "check_rust=$check_rust"
     echo "check_rust_matrix=$check_rust_matrix"

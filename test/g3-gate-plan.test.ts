@@ -81,6 +81,61 @@ test("G3 runs for every change to what it runs, and plan builds the binaries a c
   }
 });
 
+test("plan.sh check_base_g3 matches scripts/check.sh g3_paths/g3_paths_but verbatim and scopes non-G3 check_base", () => {
+  const planSh = readFileSync(join(root, "scripts/plan.sh"), "utf8");
+  const planQuoted = (name: string) => {
+    const m = new RegExp(`^ *local ${name}='(.*)'$`, "m").exec(planSh);
+    assert.ok(m, `scripts/plan.sh says local ${name}`);
+    return m[1]!;
+  };
+  assert.equal(planQuoted("g3_paths"), g3Paths, "plan.sh g3_paths matches check.sh verbatim");
+  assert.equal(planQuoted("g3_paths_but"), g3But, "plan.sh g3_paths_but matches check.sh verbatim");
+
+  const runPlanWith = (path: string, extraEnv: Record<string, string> = {}) => {
+    const run = spawnSync("bash", [join(root, "scripts/plan.sh")], {
+      input: `${path}\n`,
+      encoding: "utf8",
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "pull_request", ...extraEnv },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
+  };
+
+  for (const path of [
+    "shared/shapes/lock.ts",
+    "cloud/src/index.ts",
+    "client/i18n/catalog/en/core-misc.json",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlanWith(path, { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "true", `${ev} check_base true for ${path}`);
+      assert.equal(out.check_base_g3, "false", `${ev} check_base_g3 false for non-G3 ${path}`);
+    }
+  }
+
+  for (const path of [
+    "pion/station-host/host_sessions/src/actor.pion",
+    "station/side/pion-station-sessions-host-e2e.test.ts",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlanWith(path, { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "true", `${ev} check_base true for ${path}`);
+      assert.equal(out.check_base_g3, "true", `${ev} check_base_g3 true for G3 ${path}`);
+    }
+  }
+
+  assert.equal(
+    runPlanWith("shared/shapes/lock.ts", { range: "all" }).check_base_g3,
+    "true",
+    "range=all enables check_base_g3",
+  );
+  assert.equal(
+    runPlanWith("shared/shapes/lock.ts", { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }).check_base_g3,
+    "true",
+    "push to main enables check_base_g3",
+  );
+});
+
 test("G3 runs for a change to any file the binaries it runs are built from (scripts/native.ts's inputs)", () => {
   // (in one grep: every input file of station-pion, pion-reader, the shell they link, mesh and runner g3_paths leaves
   // out, or g3_paths_but takes back)

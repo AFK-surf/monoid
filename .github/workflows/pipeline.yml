@@ -188,6 +188,14 @@ jobs:
           non_apple() { printf '%s\n' $all | grep -vE ':(darwin|ios)-' | grep . || true; }
           # A list with the shells pion-station-main's wait-shell waits on for this tree (plan's pion_station_need_*),
           # each once: they are built here, or wait-shell fails the run on natives skipped.
+          add_parts() {
+            local l="$1" part
+            shift
+            for part in "$@"; do
+              case " $l " in *" $part "*) ;; *) l="$l $part" ;; esac
+            done
+            printf '%s' "$l"
+          }
           with_ps() {
             local l="$1" flag part
             for flag in x64:shell-station:linux-x64 arm64:shell-station:linux-arm64 e2e:mesh:linux-x64; do
@@ -202,19 +210,21 @@ jobs:
             all=$(node scripts/native.ts missing --linux --mac)
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # pion-station-main still needs the ARM64 shell for its portable host tests.
-            if grep -qE '^(check_base|check_linux|station_tests|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
+            if grep -qE '^(station_tests|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
               want="$BRANCH_NATIVES"
             else
               want=""
-              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then want="$want iroh-wasm:wasm32"; fi
-              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then want="$want shell-station:linux-x64 runner:linux-x64 cli:linux-x64"; fi
+              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" iroh-wasm:wasm32); fi
+              if grep -qE '^check_linux=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" iroh-wasm:wasm32 cli:linux-x64); fi
+              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" shell-station:linux-x64 runner:linux-x64 cli:linux-x64); fi
+              if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" shell-station:linux-x64 pion-reader:linux-x64 mesh:linux-x64 runner:linux-x64 station-pion:linux-x64); fi
             fi
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
               want="$want screen-linux:linux-x64 pion-reader:linux-x64 station-pion:linux-x64 shell-station:linux-arm64"
             fi
             # check-base's G3 (station/side/pion-station-sessions-host-e2e.test.ts) runs station-pion: one main has not
             # published yet is built here with its caches, never cold inside check-base's 5 minutes.
-            if grep -qE '^check_base=true$' "$RUNNER_TEMP/plan"; then
+            if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then
               case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
             fi
             want=$(with_ps "$want")
@@ -225,12 +235,14 @@ jobs:
               all=""
             fi
           else
-            if grep -qE '^(check_base|check_linux|station_tests|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
+            if grep -qE '^(station_tests|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
               base_linux_want="$BRANCH_NATIVES"
             else
               base_linux_want=""
-              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then base_linux_want="$base_linux_want iroh-wasm:wasm32"; fi
-              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then base_linux_want="$base_linux_want shell-station:linux-x64 runner:linux-x64 cli:linux-x64"; fi
+              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" iroh-wasm:wasm32); fi
+              if grep -qE '^check_linux=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" iroh-wasm:wasm32 cli:linux-x64); fi
+              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" shell-station:linux-x64 runner:linux-x64 cli:linux-x64); fi
+              if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" shell-station:linux-x64 pion-reader:linux-x64 mesh:linux-x64 runner:linux-x64 station-pion:linux-x64); fi
             fi
             want="$base_linux_want"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
@@ -247,7 +259,7 @@ jobs:
             if grep -qE '^station_host_macos_sessions=true$' "$RUNNER_TEMP/plan"; then
               want="$want cli:darwin-arm64"
             fi
-            if grep -qE '^check_base=true$' "$RUNNER_TEMP/plan"; then
+            if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then
               case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
             fi
             want=$(with_ps "$want")
@@ -298,7 +310,7 @@ jobs:
             if [ -z "$missing_mac_shell_station" ] && grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
             fi
-            if grep -qE '^check_base=true$' "$RUNNER_TEMP/plan"; then
+            if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then
               case " $missing_want " in *" station-pion:linux-x64 "*) ;; *) missing_want="$missing_want station-pion:linux-x64" ;; esac
             fi
             missing_want=$(with_ps "$missing_want")
