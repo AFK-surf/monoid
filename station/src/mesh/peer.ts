@@ -601,18 +601,44 @@ export function peerCall(
     // waited for answerMs once they all went.
     const body = bytesOf(request);
     // Requests are bounded and retriable by their task key: a timeout is never "not run" (ask again by the key).
+    const reuseOnly = request?.[REUSE_ONLY] === true;
+    // A connection kept from before, closed (its front let it go a moment before this station heard `conn.closed`):
+    // no stream on it, nothing written, so it is let go and the request dialed anew, once, as peer-http.ts does.
+    // Not where its other end said it stopped (`PeerStopped` says that), nor anything open says of a connection there.
+    const closedBeforeWrite = (c: Connection, error: unknown): boolean => {
+      if (wrote || cancelled || error instanceof LocalStreamHandoffError || error instanceof NotLan) return false;
+      const message = (error as Error)?.message;
+      if (message === late || closedStopping(c)) return false;
+      return c.isClosed() || message === "the connection is closed" || (typeof message === "string" && /^no handle \d+$/.test(message));
+    };
     const call = async () => {
-      const dialed = connected(target, ws, request?.[REUSE_ONLY] === true);
-      dial = dialed.dial;
-      leave = dialed.leave;
-      conn = body === null ? await dialed.made : await within(answerMs, dialed.made, late);
-      leave();
-      // (its dial came up after the request was given up as not connected, another request keeping the dial: nothing
-      // goes, as its caller was told none went)
-      if (dialTimedOut) throw new NoLink(NOT_CONNECTED);
+      let stream: Stream;
+      for (let attempt = 0; ; attempt++) {
+        const dialed = connected(target, ws, reuseOnly);
+        const reused = dialed.dial === null;
+        dial = dialed.dial;
+        leave = dialed.leave;
+        conn = body === null ? await dialed.made : await within(answerMs, dialed.made, late);
+        leave();
+        // (its dial came up after the request was given up as not connected, another request keeping the dial: nothing
+        // goes, as its caller was told none went)
+        if (dialTimedOut) throw new NoLink(NOT_CONNECTED);
+        if (!conn.alpn().equals(PEER_BYTES_ALPN) && body !== null) throw new NoBytes("that station takes files only in chunks (it is not updated yet)");
+        try {
+          stream = await open(conn);
+          break;
+        } catch (error) {
+          if (attempt > 0 || !reused || reuseOnly || !closedBeforeWrite(conn, error)) throw error;
+          if (connections.get(target) === conn) connections.delete(target);
+          if (!conn.isClosed()) conn.close(0, "closed");
+          // (a stream it gave before it was found closed: let go with it, never reset again for the next round)
+          const stale = opened as Stream | null;
+          opened = null;
+          if (stale !== null) void stale.reset(STOPPED).catch(() => {});
+          log.info("mesh", "a station's kept connection was closed before a request went on it: dialed anew", { peer: target.slice(0, 12) });
+        }
+      }
       if (!conn.alpn().equals(PEER_BYTES_ALPN)) {
-        if (body !== null) throw new NoBytes("that station takes files only in chunks (it is not updated yet)");
-        const stream = await open(conn);
         const before = received(conn);
         const bytes = Buffer.from(JSON.stringify({ workspace: ws, request }));
         if (bytes.length > MAX_MESSAGE) throw new Error("peer request too large");
@@ -628,7 +654,6 @@ export function peerCall(
         }
         return answer?.result ?? null;
       }
-      const stream = await open(conn);
       // (what was heard before the request went: anything after it says its other end is there)
       const before = received(conn);
       const head = Buffer.from(JSON.stringify({ workspace: ws, request, ...(body === null ? {} : { bytes: true }) }) + "\n");

@@ -305,7 +305,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
       let why = if q.stage is Open { "the other station could not open stream before write: " + d.error } else { d.error }
-      self.pool_handle_stream_error(q, why, now, pre_write)
+      self.pool_handle_stream_error(q, why, now, pre_write, secs=secs)
       return true
     }
     if q.pooled && q.stage is Open && q.connection >= 0L {
