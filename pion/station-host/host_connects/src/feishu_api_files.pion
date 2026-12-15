@@ -272,7 +272,7 @@ fn feishu_ext_for_mime(ct_raw : String) -> String {
   }
 }
 
-fn feishu_sanitize_download_name(disposition : String, content_type : String) -> String {
+pub fn feishu_sanitize_download_name(disposition : String, content_type : String) -> String {
   let raw = feishu_extract_disposition_filename(disposition)
   let sb = StringBuilder()
   let pts = js_json::points(raw)

@@ -6,6 +6,7 @@ import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_connects"
+import "station_mesh"
 import "station_store"
 import "station_sys"
 
@@ -611,10 +612,12 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
     text_result("station stopping", true)
   } else {
     let pjson = match base_codec::json_parse(job.params_raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-    let res = match job.hub {
-      Some(plane) => hub_connect_api(job,plane,pjson)
-      None if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
-      None => host_connects::feishu_api_call_or_save(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson)
+    let res = match job.plane {
+      Some(plane) if job.remote_station == station_mesh::HUB_PEER => hub_connect_api(job,plane,pjson)
+      Some(plane) if job.remote_station != "" => peer_connect_api(job,plane,pjson)
+      _ if job.remote_station != "" => Err("station mesh unavailable")
+      _ if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
+      _ => host_connects::feishu_api_call_or_save(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson)
     }
     match res {
       Ok(resp) => {
@@ -667,10 +670,11 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
     _ => ()
   }
   if resolved_surf == "" {
-    resolved_surf = match host_connects::slack_auth_team_id(w, job.data, job.connect_id, job.want_ws, job.home_ws) {
+    let team = remote_slack_team(job.data, job.connect_id)
+    resolved_surf = if team != "" { "slack:" + team } else { match host_connects::slack_auth_team_id(w, job.data, job.connect_id, job.want_ws, job.home_ws) {
       Some(tid) => "slack:" + tid
       None => "slack:" + job.connect_id
-    }
+    } }
   }
   let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
   let now = clock_now_ms(w)

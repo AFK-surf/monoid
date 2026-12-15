@@ -315,7 +315,10 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
 
 struct ConnectApiJob {
   stop : host_runtime::CancelToken
-  hub : Option[host_mesh::PlaneInbox]
+  // The mesh, for a connect the Hub or another station serves (peer_connect_api.pion).
+  plane : Option[host_mesh::PlaneInbox]
+  // The station serving the connect: "" this one, `station_mesh::HUB_PEER` the Hub, else a peer's id.
+  remote_station : String
   data : String
   session : String
   workspace_dir : String
