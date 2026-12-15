@@ -274,9 +274,10 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           rename_node(n, src, item, at)
           return
         }
-        sf::styled_words(n, fn() {
+        let said = fn() {
           if item().hidden == Some(true) { item().title + " · " + sf::t("web-main.filter.hidden") } else { item().title }
-        }, fn() {
+        }
+        let words = sf::styled_words(n, said, fn() {
           let look = t().chat_list
           let title = if item().unread { look.title_unread } else { look.title }
           if offline() || item().settled {
@@ -285,7 +286,13 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             title
           }
         })
-        |> ignore
+        // (a mouse's pointer resting on it while it shows cut short: all of it in a tip, gone as the row is pressed;
+        // none for a finger's row, which has no pointer to rest. Pointed at for its tip, it shows the pointer the row's
+        // shape, as what it presses is the row's: one only pointed at shows the arrow, Tree::cursor_of)
+        if !finger {
+          sf::tip_node(tips, words, said, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+          words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        }
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
       // All marks after the title share one list slot. Only marks that show have
       // nodes. Each key denotes a fixed drawing, with its label and ink bound live.
