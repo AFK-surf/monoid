@@ -649,22 +649,24 @@ fn StationEvents::write_thread_one(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      match store::clear_thread_chat_unread(b, self.station, thread, kept) {
+      match store::clear_thread_chat_unread_split(b, self.station, thread, kept) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(count) if count > 0 => {
-          match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
-            base_codec::json_str(self.station), base_codec::json_int(thread),
-          ]) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(rows) => {
-              for row in rows {
-                let key = sql::col_text(row, 0)
-                if !affected.contains(key) { affected.push(key) }
+        sql::SqlResult::Ok(c) => {
+          self.note_unread_cleared(c)
+          if c.changed + c.legacy > 0 {
+            match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
+              base_codec::json_str(self.station), base_codec::json_int(thread),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(rows) => {
+                for row in rows {
+                  let key = sql::col_text(row, 0)
+                  if !affected.contains(key) { affected.push(key) }
+                }
               }
             }
           }
         }
-        _ => ()
       }
       return sql::SqlResult::Ok(Some(kept))
     }

@@ -46,16 +46,36 @@ pub fn sql_chat_row_unread_again() -> String {
   "UPDATE chat SET unread = 1, tone = CASE WHEN tone IS NULL THEN ?1 ELSE tone END WHERE station = ?2 AND archived = 0 AND id = ?3 AND unread = 0 AND json_type(json, '$.unread') IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') > ?4)"
 }
 
+/// What clearing a thread's rows' unread wrote of `chat`: the rows whose columns alone changed (`unread`, `tone`), those
+/// whose record changed too (`legacy`: an older record's own `unread` taken out), the statements run (`writes`, each
+/// moving `chat`'s generation once) and its generation before and after them.
+pub struct ChatUnreadCleared {
+  pub changed : Int
+  pub legacy : Int
+  pub writes : Int64
+  pub gen_before : Int64
+  pub gen_after : Int64
+}
+
 /// Clear projected unread on the live rows the confirmed cursor covers.
 pub fn clear_thread_chat_unread(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
+  match clear_thread_chat_unread_split(b, station, thread, n) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(c) => sql::SqlResult::Ok(c.changed + c.legacy)
+  }
+}
+
+/// `clear_thread_chat_unread`, saying what it wrote of `chat` (`ChatUnreadCleared`).
+pub fn clear_thread_chat_unread_split(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[ChatUnreadCleared] {
   let params = [base_codec::json_int(n), base_codec::json_str(station), base_codec::json_int(thread)]
+  let gen_before = b.db.table_generation("chat")
   let changed = match b.run(sql_chat_set_unread(), params=params) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
   match b.run(sql_chat_set_unread_legacy_json(), params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(n) => sql::SqlResult::Ok(changed + n)
+    sql::SqlResult::Ok(legacy) => sql::SqlResult::Ok(ChatUnreadCleared::{ changed, legacy, writes: 2L, gen_before, gen_after: b.db.table_generation("chat") })
   }
 }
 
@@ -203,8 +223,22 @@ pub fn update_thread_read(
   read_seq : Int,
   unread_count : Int,
 ) -> sql::SqlResult[(Int, Int, Bool)] {
+  match update_thread_read_detailed(db, station, thread, read_seq, unread_count) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((out, _)) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// `update_thread_read`, saying too what it wrote of `chat` (`ChatUnreadCleared`, its last writes in the transaction).
+pub fn update_thread_read_detailed(
+  db : sql::Sql,
+  station : String,
+  thread : Int,
+  read_seq : Int,
+  unread_count : Int,
+) -> sql::SqlResult[((Int, Int, Bool), ChatUnreadCleared)] {
   let burst = sql::Burst::new(db)
-  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Int, Bool)] {
+  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[((Int, Int, Bool), ChatUnreadCleared)] {
     let db_row = match b.all(sql_thread_one(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
@@ -278,9 +312,9 @@ pub fn update_thread_read(
         }
       }
     }
-    match clear_thread_chat_unread(b, station, thread, mark_val) {
+    match clear_thread_chat_unread_split(b, station, thread, mark_val) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((mark_val, next_thread_unread, needs_summary))
+      sql::SqlResult::Ok(c) => sql::SqlResult::Ok(((mark_val, next_thread_unread, needs_summary), c))
     }
   })
 }
@@ -394,6 +428,16 @@ pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
   logical_pref_gen(db, "choice_usual_pref_gen")
 }
 
+// A write outside a burst commits the open deferred batch as it goes (`Sql::run_typed`), writing first the positions
+// held for it (`heard_flush_pending`): written here instead, in that batch, so the write alone moves the table's
+// generation from its `before_gen` and the row cache and logical generations are kept across both, in the one commit.
+// One that fails is left held for the commit, as it would be (what it wrote of the table lets the caches lapse).
+fn pref_settle_soon(db : sql::Sql) -> Unit {
+  if db.has_soon_open() && !db.in_savepoint() {
+    let _ = heard_flush_pending(sql::Burst::in_step(db))
+  }
+}
+
 /// Persist one workspace preference key in `workspace_pref`.
 /// A row kept as it is to be written, as the row cache knows it (nothing has written the table since it was read or
 /// written, and no position held for the batch says otherwise), is not written again: no statement, no commit, the
@@ -406,6 +450,7 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
       _ => ()
     }
   }
+  pref_settle_soon(db)
   let before_gen = db.table_generation("workspace_pref")
   match db.run_typed(sql_pref_put(), [
     sql::SqlParam::Text(workspace),
@@ -414,13 +459,7 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      if !is_vault_or_lock_pref_key(key) {
-        logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
-      }
-      if !is_choice_usual_pref_key(key) {
-        logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
-      }
-      row_cache_on_workspace_pref_write(db, before_gen, workspace, key, Some(json))
+      pref_written_keep(db, before_gen, workspace, key, Some(json))
       sql::SqlResult::Ok(())
     }
   }
@@ -429,6 +468,7 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
 /// Delete one workspace preference key from `workspace_pref`.
 pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Unit] {
   let _ = heard_pending_forget(db, workspace, key)
+  pref_settle_soon(db)
   let before_gen = db.table_generation("workspace_pref")
   match db.run_typed(sql_pref_delete(), [
     sql::SqlParam::Text(workspace),
@@ -436,13 +476,7 @@ pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) ->
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      if !is_vault_or_lock_pref_key(key) {
-        logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
-      }
-      if !is_choice_usual_pref_key(key) {
-        logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
-      }
-      row_cache_on_workspace_pref_write(db, before_gen, workspace, key, None)
+      pref_written_keep(db, before_gen, workspace, key, None)
       sql::SqlResult::Ok(())
     }
   }
@@ -633,4 +667,42 @@ pub fn load_and_bump_conn_seq(db : sql::Sql, now_ms : Int64 = 0L) -> Int64 {
   let next = next_monotonic_conn_seq(prev, now_ms=now_ms)
   let _ = put_account_doc(db, "conn_seq", next.to_string())
   next
+}
+
+/// `put_workspace_pref` in a burst's transaction (a lock's state written with what goes with it): the preference row
+/// cache and logical generations kept across it as `put_workspace_pref` keeps them. Its rollback, whole or to its
+/// savepoint, moves every table's generation (`Sql::note_write`), so nothing kept of it outlives one.
+pub fn put_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : String, json : String) -> sql::SqlResult[Unit] {
+  let _ = heard_pending_forget(b.db, workspace, key)
+  let before_gen = b.db.table_generation("workspace_pref")
+  match b.run_typed(sql_pref_put(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key), sql::SqlParam::Text(json)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      pref_written_keep(b.db, before_gen, workspace, key, Some(json))
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// `delete_workspace_pref` in a burst's transaction, as `put_workspace_pref_in_burst`.
+pub fn delete_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : String) -> sql::SqlResult[Unit] {
+  let _ = heard_pending_forget(b.db, workspace, key)
+  let before_gen = b.db.table_generation("workspace_pref")
+  match b.run_typed(sql_pref_delete(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      pref_written_keep(b.db, before_gen, workspace, key, None)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+fn pref_written_keep(db : sql::Sql, before_gen : Int64, workspace : String, key : String, json : Option[String]) -> Unit {
+  if !is_vault_or_lock_pref_key(key) {
+    logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
+  }
+  if !is_choice_usual_pref_key(key) {
+    logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
+  }
+  row_cache_on_workspace_pref_write(db, before_gen, workspace, key, json)
 }

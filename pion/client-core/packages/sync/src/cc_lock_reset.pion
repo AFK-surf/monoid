@@ -442,23 +442,23 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
   }
   let serves = if base_codec::json_stringify(next) != base_codec::json_stringify(was) { Some(next) } else { None }
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lock"), base_codec::json_str("{\"head\":null,\"entries\":[]}")]) {
+    match store::put_workspace_pref_in_burst(b, ws, "lock", "{\"head\":null,\"entries\":[]}") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws), base_codec::json_str("lockPending")]) {
+    match store::delete_workspace_pref_in_burst(b, ws, "lockPending") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
     match serves {
       Some(j) =>
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockServes"), base_codec::json_str(base_codec::json_stringify(j))]) {
+      match store::put_workspace_pref_in_burst(b, ws, "lockServes", base_codec::json_stringify(j)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
       None => ()
     }
-    match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws), base_codec::json_str("lockSafe")]) {
+    match store::delete_workspace_pref_in_burst(b, ws, "lockSafe") {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       _ => sql::SqlResult::Ok(())
     }

@@ -94,7 +94,7 @@ fn StationEvents::apply_whole_marks_in_burst(
     }
     if change.kind == "read" {
       match base_codec::parse_int64_str(change.value.unwrap_or("")) {
-        Some(n) => match set_read_in_burst(burst, self.station, th, n.to_int()) {
+        Some(n) => match self.set_read_in_burst(burst, self.station, th, n.to_int()) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }

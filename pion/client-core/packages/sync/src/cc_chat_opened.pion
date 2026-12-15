@@ -246,20 +246,8 @@ fn opened_touched_target_keys(
   hits
 }
 
-/// Advance `opened_kept` entries and `page.draw.opened_chat_gen` across a tracked, unarchived `StationEvents`
-/// chat-row commit: unaffected entries stay a 0-SQL hit, and entries whose sub-chats were updated mark only the
-/// touched target keys dirty so the next read patches only those M sub-chats instead of rebuilding all N.
-fn ClientCore::opened_chats_committed(
-  self : ClientCore,
-  station : String,
-  rows : Array[RowTold],
-  gen_before : Int64,
-  gen_after : Int64,
-  archived_touched : Bool,
-) -> Unit {
-  if archived_touched {
-    return
-  }
+/// What told rows name of a station's chats: each row's id and its session before and after.
+fn opened_touched_keys(rows : Array[RowTold]) -> Map[String, Bool] {
   let touched_keys : Map[String, Bool] = Map::new()
   for row in rows {
     if row.id.length() > 0 {
@@ -280,6 +268,44 @@ fn ClientCore::opened_chats_committed(
       None => ()
     }
   }
+  touched_keys
+}
+
+/// `chat_opened_named`'s fills held carried over a thread's rows' unread cleared or put back (`c`), as committed: all
+/// of them where only the rows' columns changed (`unread`, `tone`: nothing a target names), else all but station
+/// `st`'s. None where `chat` was written meanwhile by more than these statements.
+fn ClientCore::opened_meta_over_unread(self : ClientCore, st : String, c : store::ChatUnreadCleared) -> Unit {
+  if c.gen_after - c.gen_before != c.writes {
+    return
+  }
+  if c.legacy > 0 {
+    self.opened_meta.advance_over_chat_writes(self.db, st, Map::new(), c.gen_before, c.gen_after, drop_station_all=true)
+  } else {
+    self.opened_meta.advance_over_chat_writes(self.db, "", Map::new(), c.gen_before, c.gen_after)
+  }
+}
+
+/// Advance `opened_kept` entries and `page.draw.opened_chat_gen` across a tracked, unarchived `StationEvents`
+/// chat-row commit: unaffected entries stay a 0-SQL hit, and entries whose sub-chats were updated mark only the
+/// touched target keys dirty so the next read patches only those M sub-chats instead of rebuilding all N; the fills
+/// `opened_meta` holds to be written carried over it as these rows leave them standing.
+fn ClientCore::opened_chats_committed(
+  self : ClientCore,
+  station : String,
+  rows : Array[RowTold],
+  gen_before : Int64,
+  gen_after : Int64,
+  archived_touched : Bool,
+  span : (Int64, Int64),
+) -> Unit {
+  if archived_touched {
+    // (an archived row's write is not told: none held of this station is carried over it)
+    self.opened_meta.advance_over_chat_writes(self.db, station, Map::new(), span.0, span.1, drop_station_all=true)
+    return
+  }
+  let touched_keys = opened_touched_keys(rows)
+  // (`chat_opened_named`'s fills held of `chat` as `span` began: carried where these rows name none of them)
+  self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1)
   let prefix = station + "\u{1}"
   for okey in self.opened_kept.entries.keys() {
     let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }

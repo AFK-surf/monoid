@@ -128,7 +128,7 @@ pub fn StationEvents::apply_marks_to_db(
                 }
                 match base_codec::parse_int64_str(th_s) {
                   Some(th_i64) => {
-                    match set_read_in_burst(b, self.station, th_i64.to_int(), rn) {
+                    match self.set_read_in_burst(b, self.station, th_i64.to_int(), rn) {
                       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                       sql::SqlResult::Ok(_) => ()
                     }

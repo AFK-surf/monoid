@@ -135,7 +135,7 @@ fn StationEvents::put_thread_slice(
           }
         }
         match writes.absent.get(id) {
-          Some(n) => match set_read_in_burst(b, st, id, n) {
+          Some(n) => match self.set_read_in_burst(b, st, id, n) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(pos) => if pos.is_some() { change.changed = true }
           }

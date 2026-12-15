@@ -351,7 +351,7 @@ test "read bounds: a session removed deletes its chats each by its key, every st
   let cell = core.station_searches.chat_table_gen
   let untracked : Array[String] = []
   core.events.chat_gen_of = Some(fn() -> Int64 { cell.gen })
-  core.events.on_rows_untracked = fn(st : String, _span : Option[(Int64, Int64)]) -> Unit { untracked.push(st) }
+  core.events.on_rows_untracked = fn(st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]]) -> Unit { untracked.push(st) }
   for case in [("none", 0), ("c7", 1), ("dup", 2), ("two", 2)] {
     let (key, n) = case
     let before = cell.gen
