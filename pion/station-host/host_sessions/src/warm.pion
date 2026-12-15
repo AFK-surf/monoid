@@ -604,18 +604,26 @@ fn runner_key_part_of(id : String) -> Option[String] {
 // preserving `ORDER BY s.last_active_at DESC, s.rowid ASC` (including 64-bit rowids) and colliding `key_part` names.
 // Returns `Ok(None)` when the index is absent, disabled, not yet phase 2, dirty > 64, keys > 8192, or any key has NUL.
 fn runner_takeup_sessions(db : sql_db::Db, parts : Array[String]) -> Result[Option[Array[Map[String, base_codec::Json]]], sql_db::SqlError] {
-  db.deferred_tx_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Option[Array[Map[String, base_codec::Json]]], sql_db::SqlError] {
+  Ok(runner_takeup_lookup(db, parts)?.0)
+}
+
+// `runner_takeup_sessions` with whether runners asked for the name lookup's builder (sandbox-name-builder.ts
+// `takeUp`): not ready yet, or ready with keys still to save. None asked (no `parts`) never wants it.
+fn runner_takeup_lookup(db : sql_db::Db, parts : Array[String]) -> Result[(Option[Array[Map[String, base_codec::Json]]], Bool), sql_db::SqlError] {
+  db.deferred_tx_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[(Option[Array[Map[String, base_codec::Json]]], Bool), sql_db::SqlError] {
     let keys : Array[String] = []
     let seen : Map[String, Bool] = Map::new()
+    let mut dirty_any = false
     if parts.length() > 0 {
-      if !(db.has_schema("table", "sandbox_name_meta")?) { return Ok(None) }
+      if !(db.has_schema("table", "sandbox_name_meta")?) { return Ok((None, true)) }
       let prepared = db.first(
         "SELECT 1 FROM sandbox_name_meta WHERE id = 1 AND version = 1 AND enabled = 1 AND phase = 2",
         [],
       )?
-      if prepared.is_none() { return Ok(None) }
+      if prepared.is_none() { return Ok((None, true)) }
       let dirty = db.all(RUNNER_TAKEUP_DIRTY_SQL, [base_codec::json_int(RUNNER_TAKEUP_DIRTY_LIMIT + 1)])?
-      if dirty.length() > RUNNER_TAKEUP_DIRTY_LIMIT { return Ok(None) }
+      if dirty.length() > RUNNER_TAKEUP_DIRTY_LIMIT { return Ok((None, true)) }
+      dirty_any = dirty.length() > 0
       let wanted : Map[String, Bool] = Map::new()
       for p in parts { wanted.set(p, true) }
       for p in wanted.keys() {
@@ -636,14 +644,15 @@ fn runner_takeup_sessions(db : sql_db::Db, parts : Array[String]) -> Result[Opti
         }
       }
     }
-    if keys.length() > RUNNER_TAKEUP_KEY_LIMIT { return Ok(None) }
+    let wants = parts.length() > 0
+    if keys.length() > RUNNER_TAKEUP_KEY_LIMIT { return Ok((None, wants)) }
     let key_json : Array[base_codec::Json] = []
     for k in keys {
-      if k.contains("\u{0000}") { return Ok(None) }
+      if k.contains("\u{0000}") { return Ok((None, wants)) }
       key_json.push(base_codec::json_str(k))
     }
     let rows = db.all(RUNNER_TAKEUP_SESSIONS_SQL, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(key_json)))])?
-    Ok(Some(rows))
+    Ok((Some(rows), dirty_any))
   })
 }
 
@@ -659,10 +668,16 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
     match runner_key_part_of(id) { Some(p) => parts.push(p); None => () }
   }
   let held : Map[String,String] = Map::new()
-  let rows_res = match runner_takeup_sessions(db, parts) {
-    Ok(Some(rows)) => Ok(rows)
-    Ok(None) => db.all("SELECT key,runtime,archived_at FROM sessions WHERE (runtime != 'codex' OR running=1) AND archived_at IS NULL",[])
-    Err(e) => Err(e)
+  // (a lookup not ready, or behind, is asked of the builder: take-up never waits for it, sandbox-name-builder.ts `takeUp`)
+  let rows_res = match runner_takeup_lookup(db, parts) {
+    Ok((got, needs_backfill)) => {
+      if needs_backfill { enqueue_sandbox_names() }
+      match got {
+        Some(rows) => Ok(rows)
+        None => db.all("SELECT key,runtime,archived_at FROM sessions WHERE (runtime != 'codex' OR running=1) AND archived_at IS NULL",[])
+      }
+    }
+    Err(e) => { if parts.length() > 0 { enqueue_sandbox_names() }; Err(e) }
   }
   match rows_res {
     Ok(rows) => {

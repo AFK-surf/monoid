@@ -557,6 +557,7 @@ spawn	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	read_optional
 spawn	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	watch_rig_changes	resident	1
 spawn	host_main/src/shutdown_watch.pion	watched_scope	run_shutdown_watch	resident	1
 spawn	host_main/src/state.pion	wire_process_watch_backfills	resources.next_need_process_jobs,host_sessions::enqueue_process_jobs	resident	1
+spawn	host_main/src/state.pion	wire_process_watch_backfills	resources.next_need_sandbox_names,host_sessions::enqueue_sandbox_names	resident	1
 spawn	host_main/src/state.pion	wire_process_watch_backfills	resources.next_need_session_dir,host_sessions::enqueue_session_directory	resident	1
 spawn	host_main/src/updates_downloads.pion	fetch_npm_builds	host_runtime::cancelled,host_runtime::cancelled	short	1
 spawn	host_main/src/updates_run.pion	Updates::check	scope,spawn	short	1
