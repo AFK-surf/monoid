@@ -8,10 +8,13 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui +
                        core app tests + sf motion, wasm32 of pion/ui and the app's core)
   ui_smoke             pion-app-sfapp-smoke (stillfail + sfstorybook + sfapp smoke/craftsmanship)
-  ui_suites            8 heavy pure-UI/app Linux test/build runs (no pion/client-core, base or rules; the plugins'
+  ui_suites            7 heavy pure-UI/app Linux test runs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
+  web_build            pion-app-web-build (`build-stillfail.sh web`: stillfail_web.wasm over pion/ui and pion/app, core.wasm
+                       over the client core's production sources, then test-stillfail-web.mjs; merge_group packs it for
+                       pipeline.yml's mbui-web, `ci_mq_artifact.py`'s `web`)
   client_core_test     pion-client-core-test (pion/client-core, its budgets, perf and math-font checks)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; view-work, pc-scale and replay audit;
@@ -24,7 +27,7 @@ the workflow file or shared Pion toolchain bootstrap scripts also sets all
 outputs to `true`.
 
 On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke`,
-`client_core_test`, `rules_sched`) stays enabled while heavy `host`, `host_win`, `ui_suites`,
+`client_core_test`, `rules_sched`) stays enabled while heavy `host`, `host_win`, `web_build`, `ui_suites`,
 `client_core_contract`, and `fullstack` only run when their direct inputs change; `merge_group`
 runs the full diff plan.
 
@@ -65,6 +68,7 @@ ALL_KEYS = (
     "rules_sched",
     "client_core_contract",
     "fullstack",
+    "web_build",
 )
 
 ALL_TRIGGER_EXACT = frozenset({
@@ -167,20 +171,23 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
     (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock"),
-     ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
+     ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "client_core_contract", "fullstack",
+      "web_build")),
     (("pion/plugin_sdk/pion.toml", "pion/plugin_sdk/pion.lock"),
-     ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "rules_sched", "client_core_contract", "fullstack")),
+     ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "rules_sched", "client_core_contract", "fullstack",
+      "web_build")),
     # (the full-stack journeys: run by the sharded runner, over the UI's workspace)
     (("pion/app/scripts/ci_run_sharded_tests.py", "pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
-    # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`)
+    # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`, the web's
+    # core.wasm through `sqlite_shell`)
     (("pion/station/pion.toml", "pion/station/pion.lock"),
-     ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
+     ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack", "web_build")),
     (("pion/station-main/pion.toml", "pion/station-main/pion.lock"), ("fullstack",)),
     # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
     # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
     # (neither Windows host job sets Node up: check-native-host.sh windows calls neither Node nor native.ts)
     ((".node-version", ".github/actions/node/", "scripts/native.ts"),
-     ("ui_suites", "host", "client_core_test", "client_core_contract")),
+     ("web_build", "host", "client_core_test", "client_core_contract")),
     # (pion-ui-check's test of this planner reads native.ts's shell)
     (("scripts/native.ts",), ("ui_check",)),
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
@@ -224,6 +231,23 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
         )
         or p.startswith("pion/app/e2e/")
     )
+
+
+# What a pull request runs the web build for: the web host's own sources and the scripts that build, test and pack it
+# (the client core and the UI's shared packages wait for merge_group, as they do for host and ui_suites).
+_WEB_BUILD_PR_DIRECT_EXACT = frozenset({
+    "pion/app/scripts/build-stillfail.sh",
+    "pion/app/scripts/ci_mq_artifact.py",
+    "pion/app/scripts/test-stillfail-web.mjs",
+})
+
+
+def _is_web_build_pr_direct(p: str) -> bool:
+    return p in _WEB_BUILD_PR_DIRECT_EXACT or p.startswith((
+        "pion/app/packages/stillfail_web/",
+        "pion/app/web/",
+        "pion/ui/packages/sf_assets_web/",
+    ))
 
 
 def _is_fullstack_pr_direct(p: str) -> bool:
@@ -284,6 +308,15 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
 
 
 CORE_TEST_INPUTS = ("pion/client-core/test/", "pion/client-core/packages/core_gate/", "pion/client-core/packages/gate_frame/")
+
+# Packages of the core the web's core.wasm (core_runtime over sqlite_shell) never links: the native hosts' SQLite driver
+# and the engine that links it, and test drivers (test_ci_plan_pion_ui.py holds them out of core_runtime's closure).
+WEB_BUILD_CORE_EXCLUDED = (
+    "pion/client-core/packages/sql_native/",
+    "pion/client-core/packages/core_runtime_direct/",
+    "pion/client-core/packages/live_shell_smoke/",
+    "pion/client-core/packages/alloc_gate/",
+)
 
 
 def _is_contract_pr_direct(p: str) -> bool:
@@ -370,7 +403,7 @@ _APP_LEAF_PACKAGE_GROUPS: dict[str, tuple[str, ...]] = {
     "sfapptest": ("ui_check", "ui_suites"),
     "sfreplay_flows": ("ui_suites",),
     "sfstorybook": ("ui_smoke",),
-    "stillfail_web": ("ui_suites", "fullstack"),
+    "stillfail_web": ("web_build", "fullstack"),
     "sffilm": ("host",),
     "stillfail_host": ("ui_check", "host", "host_win"),
 }
@@ -383,7 +416,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/bench-android.sh": ("ui_check",),
     "pion/app/scripts/bench.sh": ("ui_check",),
     "pion/app/scripts/beta.sh": ("ui_check",),
-    "pion/app/scripts/build-stillfail.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/build-stillfail.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/check-android-java.py": ("ui_check", "host"),
     "pion/app/scripts/check-hygiene.sh": ("ui_check",),
     "pion/app/scripts/check-invar-pin.sh": ("ui_check",),
@@ -394,15 +427,15 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/check-zero-hermes-test.sh": ("ui_check",),
     "pion/app/scripts/check-zero-hermes.sh": ("ui_check", "host"),
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
-    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "ui_suites", "host", "host_win"),
-    "pion/app/scripts/core-init-sym.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
+    "pion/app/scripts/core-init-sym.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/core.sh": ("ui_check",),
-    "pion/app/scripts/env.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/film.sh": ("ui_check",),
     "pion/app/scripts/ios-bundle.sh": ("ui_check",),
     "pion/app/scripts/ios-product-test.sh": ("ui_check",),
     "pion/app/scripts/ios.sh": ("ui_check",),
-    "pion/app/scripts/link-stillfail.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/link-stillfail.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/linux.sh": ("ui_check", "host"),
     "pion/app/scripts/mac-app.sh": ("ui_check",),
     "pion/app/scripts/mac-dmg-test.sh": ("ui_check",),
@@ -413,7 +446,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/rerecord.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/sfstorybook_known_upstream_red.json": ("ui_smoke",),
-    "pion/app/scripts/test-stillfail-web.mjs": ("ui_suites",),
+    "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
     "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
     "pion/app/scripts/test_ci_mq_artifact.py": ("ui_check",),
@@ -543,6 +576,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["ui_suites"] = True
             out["host"] = True
             out["host_win"] = True
+            out["web_build"] = True
             out["client_core_test"] = True
         elif p.startswith("pion/app/android/"):
             out["host"] = True
@@ -554,6 +588,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["ui_suites"] = True
             out["host"] = True
             out["host_win"] = True
+            out["web_build"] = True
             if p.startswith(APP_RECORDINGS):
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
@@ -570,16 +605,20 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
             # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate, parity_cli and
-            # sqlite_shell in client_core_test/client_core_contract, and by pion/fullstack)
+            # sqlite_shell in client_core_test/client_core_contract and the web's core.wasm, and by pion/fullstack)
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True
+            out["web_build"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
         elif p.startswith(CLIENT_CORE_PREFIXES):
+            # (the web's core.wasm is core_runtime built to wasm32: every production source of the core and what it
+            # links; its tests, gates and drivers are taken above)
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True
+            out["web_build"] = not p.startswith(WEB_BUILD_CORE_EXCLUDED)
             out["client_core_test"] = True
             out["client_core_contract"] = True
             if p.startswith(RULES_SCHED_SHARED_PREFIXES):
@@ -635,6 +674,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = False
         if out["ui_suites"] and not any(_is_ui_suites_pr_direct(p) for p in paths if p):
             out["ui_suites"] = False
+        if out["web_build"] and not any(_is_web_build_pr_direct(p) for p in paths if p):
+            out["web_build"] = False
         if out["client_core_contract"] and not any(_is_contract_pr_direct(p) for p in paths if p):
             out["client_core_contract"] = False
         if out["fullstack"] and not any(_is_fullstack_pr_direct(p) for p in paths if p):
@@ -659,7 +700,6 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_smoke": {"pion-app-sfapp-smoke": ()},
     "ui_suites": {
         "pion-app-sfpages": (),
-        "pion-app-web-build": (),
         "pion-app-pages-test": (),
         "pion-app-ui-motion (1/2)": (),
         "pion-app-ui-motion (2/2)": (),
@@ -673,6 +713,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "rules_sched": {"pion-rules-sched": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
     "fullstack": {"pion-app-fullstack": ()},
+    "web_build": {"pion-app-web-build": ()},
 }
 
 
@@ -1117,6 +1158,7 @@ SCHEDULE_WARM_GROUPS = (
     "client_core_test",
     "rules_sched",
     "fullstack",
+    "web_build",
 )
 
 # Cache-writing jobs per group for `schedule` freshness checks (excludes the 2 non-caching motion jobs
@@ -1126,7 +1168,6 @@ SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_smoke": GROUP_RUNS["ui_smoke"],
     "ui_suites": {
         "pion-app-sfpages": (),
-        "pion-app-web-build": (),
         "pion-app-pages-test": (),
         "pion-app-realsize": (),
         "pion-app-replay-flows": (),
@@ -1136,6 +1177,7 @@ SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "client_core_test": GROUP_RUNS["client_core_test"],
     "rules_sched": GROUP_RUNS["rules_sched"],
     "fullstack": GROUP_RUNS["fullstack"],
+    "web_build": GROUP_RUNS["web_build"],
 }
 
 
@@ -1729,7 +1771,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes non-caching motion/contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
-                    help="GitHub event for tiering (pull_request defers heavy host/host_win/ui_suites/client_core_contract/fullstack unless directly touched)")
+                    help="GitHub event for tiering (pull_request defers heavy host/host_win/web_build/ui_suites/client_core_contract/fullstack unless directly touched)")
     ap.add_argument("--workflow", default=WORKFLOW)
     args = ap.parse_args(argv)
 

@@ -109,6 +109,7 @@ jobs:
       rules_sched: ${{ steps.plan.outputs.rules_sched }}
       client_core_contract: ${{ steps.plan.outputs.client_core_contract }}
       fullstack: ${{ steps.plan.outputs.fullstack }}
+      web_build: ${{ steps.plan.outputs.web_build }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -131,17 +132,18 @@ jobs:
         run: |
           set -euo pipefail
           emit_all() {
-            for k in ui_check ui_smoke ui_suites host host_win client_core_test rules_sched client_core_contract fullstack; do
+            for k in ui_check ui_smoke ui_suites host host_win client_core_test rules_sched client_core_contract fullstack web_build; do
               echo "$k=true"
             done
           }
           validate_plan() {
             local out="$1"
-            local n9 n8 uniq
+            local n10 n9 n8 uniq
+            n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
             uniq="$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l)"
-            { [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } || { [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
+            { [ "$n10" = 10 ] && [ "$uniq" = 10 ]; } || { [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } || { [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
           }
           if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
             plan_out=""
@@ -195,7 +197,7 @@ jobs:
               echo "::warning::main plan failed; failing open to full pion-ui run"
               plan_out=""
             fi
-            # (exactly the nine outputs — or eight from a legacy planner — each true or false, or all run)
+            # (exactly the ten outputs — or nine or eight from a legacy planner — each true or false, or all run)
             if ! validate_plan "$plan_out"; then
               plan_out="$(emit_all)"
             fi
@@ -848,7 +850,7 @@ jobs:
 
   pion-app-web-build:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.web_build == 'true' || (needs.plan.outputs.web_build == '' && needs.plan.outputs.ui_suites == 'true')))) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:

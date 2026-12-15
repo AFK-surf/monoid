@@ -10,7 +10,7 @@ Security and correctness invariants:
     (never `pull_request` runs).
   - Every fetched artifact must match:
       1. `HEAD^{tree}` or a first-parent ancestor `C_i^{tree}` whose diff to `HEAD`
-         has zero changes to the target group (`host`, `host_win`, or `ui_suites`)
+         has zero changes to the target group (`host`, `host_win`, or `web_build`)
          and zero unmapped paths per `ci_plan_pion_ui._input_changes`.
       2. Current `pion/app/TOOLCHAIN` (`pion_sha`).
       3. `schema_version`, `kind`, `arch`, and exact per-file SHA-256 digests in
@@ -81,7 +81,8 @@ KIND_SPEC: dict[str, dict[str, object]] = {
     },
     "web": {
         "arch": "wasm32",
-        "groups": ("ui_suites", "client_core_test", "client_core_contract"),
+        # (pion-app-web-build's own group: what build-stillfail.sh web reads, the client core's production sources too)
+        "groups": ("web_build",),
         "required": (
             "stillfail_web.wasm",
             "core.wasm",
@@ -418,7 +419,7 @@ def eligible_ancestors(
     """Return `(commit_sha, tree_sha)` candidates from `HEAD` back along first-parent history.
 
     Stops immediately upon hitting any ancestor whose diff to `HEAD` touches the target
-    group (`host`, `host_win`, or `ui_suites`) or any unmapped file visible in that group's
+    group (`host`, `host_win`, or `web_build`) or any unmapped file visible in that group's
     sparse checkout per `ci_plan_pion_ui._input_changes`.
     """
     if kind not in KIND_SPEC:
