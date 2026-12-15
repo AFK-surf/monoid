@@ -23,6 +23,7 @@ extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
 extern "C" fn host_disable_sqlite_memstatus() -> Int
 extern "C" fn host_local_mode() -> Int
 extern "C" fn host_tune_allocator(arena_max : Int) -> Int
+extern "C" fn host_pin_malloc_thresholds(mmap_threshold : Int, trim_threshold : Int) -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
@@ -207,6 +208,8 @@ pub fn main(w : World) -> Int {
   match find_main_subcommand(cli_args) {
     Some("run") => {
       let _ = host_tune_allocator(2)
+      // 128 KiB, glibc's own default, kept: never raised to a freed block's size (see lifecycle.c).
+      let _ = host_pin_malloc_thresholds(131072, 131072)
       // Configure SQLite before it initializes and before the host starts threads.
       // If SQLite has already initialized, keep its settings and continue.
       let _ = host_disable_sqlite_memstatus()
