@@ -9,6 +9,7 @@
 //   retired usage tables, backfills historical 15-minute quarters, and notifies readers.
 
 import "builders_core"
+import "builders_usage"
 import "host_runtime"
 import "sql_db"
 import "station_store"
@@ -73,11 +74,14 @@ fn usage_maint_install_all(db : sql_db::Db, now_ms : Int64) -> Result[Bool, sql_
   db.has_schema("table", "usage_files_session_meta")? &&
   db.has_schema("table", "agent_writers_letters_meta")? &&
   station_store::has_compact_usage(db)? &&
+  builders_usage::has_usage_cache(db)? &&
+  builders_usage::has_usage_cache_dirty_meta(db)? &&
   !has_retired_triggers
   if had_all {
     return Ok(false)
   }
   station_store::install_usage_15m(db, now_ms)?
+  station_store::install_usage_cache(db, now_ms)?
   station_store::install_usage_files_session(db)?
   station_store::install_agent_writers(db)?
   station_store::install_card_outcomes(db)?
