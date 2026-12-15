@@ -64,6 +64,12 @@ pub struct CloudEvictPlan {
   pub evicted_threads : Array[Int64]
   pub evicted_sessions : Array[String]
   pub max_touched_at : Int64
+  /// The runtime transcripts (`runtime`, `id`) going with it alone as it was checked: one a session of another
+  /// conversation took up since stays, and so does the conversation (store/cloud-archive.ts `transcripts`).
+  pub transcripts : Array[(String, String)]
+  /// The receipt it verified (`target_id`, `archive_id`, `manifest_sha256`): another sealed on the same target since holds
+  /// an archive not verified (none: not checked).
+  pub receipt : Option[(String, String, String)]
 }
 
 pub struct CloudCursor {
@@ -577,6 +583,22 @@ fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldo
     return Ok(false)
   }
   if cloud_max_touched_at(db, plan.anchor)? != plan.max_touched_at { return Ok(false) }
+  for t in plan.transcripts {
+    if transcript_referenced_outside(db, t.0, t.1, plan.members)? { return Ok(false) }
+  }
+  match plan.receipt {
+    // (the receipt it verified, still the same archive and still whole: marked stale since, it holds no longer)
+    Some((target_id, archive_id, manifest_sha256)) => {
+      let mut held = false
+      for r in cloud_receipts(db, plan.anchor)? {
+        if r.target_id == target_id && r.archive_id == archive_id && r.manifest_sha256 == manifest_sha256 && receipt_fresh(r, conv) {
+          held = true
+        }
+      }
+      if !held { return Ok(false) }
+    }
+    None => ()
+  }
   for tid in conv.threads {
     let tk = tid.to_string()
     let a = conv.max_n.get(tk).unwrap_or((0L, 0L))

@@ -341,20 +341,30 @@ fn CaRig::cloud(
   on_evicted : (Array[Int64], Array[String]) -> Unit = fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
   pace : () -> Option[station_replica::S3Pace] = fn() -> Option[station_replica::S3Pace] { None },
   config_held : (() -> Result[Bool, String]) -> Result[Bool, String] = fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
+  restoring : (String) -> Bool = fn(_ : String) -> Bool { false },
+  /// The target's prefix as it is read each time (the test points it elsewhere), `prefix` while empty.
+  prefix_now : Array[String] = [],
+  /// Told of each lookup of transcripts, as `exclusive_files` makes it (after it found them its conversation's alone).
+  on_locate : (Array[locate::Source]) -> Unit = fn(_ : Array[locate::Source]) -> Unit {},
 ) -> CloudArchive {
   CloudArchive::new(CloudArchiveConfig::{
     data: self.root,
     origin: origin,
     home: fn() -> Option[String] { Some("ws") },
     formerly: fn() -> Array[String] { formerly },
-    backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(s3_on, include_transcripts, days, bucket_name, prefix=prefix) },
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      ca_backup_cfg(s3_on, include_transcripts, days, bucket_name, prefix=if prefix_now.length() > 0 { prefix_now[0] } else { prefix })
+    },
     now: fn() -> Int64 { self.now_ref[0] },
     send: self.bucket.send(bucket_name),
     pace: pace,
     config_held: config_held,
-    restoring: fn(_ : String) -> Bool { false },
+    restoring: restoring,
     profiles: fn() -> Array[(String, String)] { [("cc", self.home_dir)] },
-    locate_fn: ca_test_locate(self.home_dir),
+    locate_fn: fn(sources : Array[locate::Source], places : Array[String]) -> Result[Array[(String, String)], String] {
+      on_locate(sources)
+      (ca_test_locate(self.home_dir))(sources, places)
+    },
     is_stopping: is_stopping,
     yield_asks: yield_asks,
     on_evicted: on_evicted,

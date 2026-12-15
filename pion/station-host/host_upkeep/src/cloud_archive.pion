@@ -387,7 +387,9 @@ fn ca_session_places(db : sql_db::Db, key : String) -> Array[String] {
 
 /// Exclusive transcript files of `conv` across all runtimes (Claude, Codex, Agy, Gemini, OpenCode, etc.)
 /// using the station's unified `locate_fn`, confined to `real_data` and skipping shared transcripts.
-fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : station_store::CloudConversation) -> Result[(String, Array[(String, String)]), String] {
+/// Also the runtime transcripts (`runtime`, `id`) it found going with it alone, each once (what letting it go checks again
+/// in its transaction), read in the same walk as its files.
+fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : station_store::CloudConversation) -> Result[(String, Array[(String, String)], Array[(String, String)]), String] {
   let real_data = match station_sys::realpath(self.cfg.data) {
     Some(r) => r
     None => return Err("the station's data directory is not there")
@@ -397,6 +399,8 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
   let homes = (self.cfg.profiles)()
   let seen : Map[String, Bool] = Map::new()
   let out : Array[(String, String)] = []
+  let sources : Array[(String, String)] = []
+  let source_seen : Map[String, Bool] = Map::new()
   let add = fn(session : String, path : String) -> Result[Unit, String] {
     match ca_lstat_kind(path)? {
       Some("file") => {
@@ -424,7 +428,13 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
         Ok(v) => v
         Err(e) => return Err(e.message)
       }
-      if !shared { exclusive_sources.push(src) }
+      if !shared {
+        exclusive_sources.push(src)
+        if !source_seen.contains(src.runtime + "\n" + src.id) {
+          source_seen.set(src.runtime + "\n" + src.id, true)
+          sources.push((src.runtime, src.id))
+        }
+      }
     }
     if exclusive_sources.length() > 0 {
       let located = (self.cfg.locate_fn)(exclusive_sources, ca_session_places(db, m.key))?
@@ -483,7 +493,7 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
       }
     }
   }
-  Ok((real_data, out))
+  Ok((real_data, out, sources))
 }
 
 /// Drops Antigravity derived caches for archived idle conversation `anchor` when unreferenced outside it
@@ -760,7 +770,7 @@ fn CloudArchive::stage_archive(self : CloudArchive, writer : ArchiveWriter, conv
   let ws = cat.ws
   let archive_id = station_sys::random_hex(16)?
   let manifest_key = "a:"+archive_id
-  let (real_data,files) = self.exclusive_files(db,conv)?
+  let (real_data,files,_) = self.exclusive_files(db,conv)?
   let transcripts : Array[station_replica::CloudTranscript] = []
   let attachments : Array[station_replica::CloudAttachment] = []
   let mut bytes_transcripts = 0L

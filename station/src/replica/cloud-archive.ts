@@ -8,6 +8,7 @@ import { deleteChain, markArchives } from "./archive-gc.ts";
 import { ArchiveRead, archiveBase, checkLegacyPaths } from "./archive-read.ts";
 import { type FileMeta, STATION } from "./format.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -24,7 +25,7 @@ import { marFiles } from "../read/mar-files.ts";
 import { transcriptPathsSoon } from "../read/transcript-soon.ts";
 import { packed } from "../sessions/archive.ts";
 import { sessionUploadsDir } from "../sessions/uploads-dir.ts";
-import type { CloudConversation, CloudDeleteItem, CloudReceipt, CloudRow } from "../store/cloud-archive.ts";
+import type { CloudConversation, CloudDeleteItem, CloudEvictPlan, CloudReceipt, CloudRow } from "../store/cloud-archive.ts";
 import { catalogUpkeep, saveCatalogUpkeep, CLOUD_ROWS_PAGE, cmftBlocksEviction, receiptFresh, RESTORED_TABLES } from "../store/cloud-archive.ts";
 import type { Store } from "../store/store.ts";
 import type { NormalizedBackupConfig, NormalizedS3Target } from "./backup-config.ts";
@@ -147,6 +148,21 @@ function previewAttachment({ bytes, kind, version }: Preview, check: () => void)
 /// One file of a session that goes with its conversation: where it is (logical: as runtimes name it; `real`: the file
 /// there now, the logical one or its packed `.zst`).
 type Exclusive = { session: string; real: string };
+/// A file going with a conversation as it was hashed (`lstat`'s device, file, size and time in nanoseconds): one changed
+/// or replaced since stays.
+export type KeptFile = { path: string; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
+/// A conversation checked to go (`#prepareEvict`), not yet let go: what `#commitEvict` checks again and writes.
+type PreparedEvict = {
+  anchor: string;
+  plan: CloudEvictPlan;
+  going: KeptFile[];
+  uploads: KeptFile[];
+  realData: string;
+  target: Target;
+  scope: string;
+  encryptionKey: string;
+  read: ArchiveRead;
+};
 
 export class CloudArchive {
   readonly #d: CloudArchiveDeps;
@@ -210,6 +226,21 @@ export class CloudArchive {
   /// bucket or prefix under the same id holds none of what the old one did).
   #scope(target: Target): string {
     return `${target.t.id}:${sha256(`${target.t.endpoint}\n${target.t.bucket}\n${target.t.prefix}`).slice(0, 16)}`;
+  }
+
+  /// Holds conversation `anchor` (all other work on it waits, `#locked`, `cancelConversation`) until the returned
+  /// release: taken synchronously, as a round lets it go, so nothing comes between that and its files going.
+  #holdUntilGone(anchor: string): () => void {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      // (once: a second release is nothing)
+      release = () => {
+        resolve();
+        if (this.#locks.get(anchor) === hold) this.#locks.delete(anchor);
+      };
+    });
+    this.#locks.set(anchor, hold);
+    return release;
   }
 
   /// Work on conversation `anchor`, after whatever else is under way on it.
@@ -348,26 +379,71 @@ export class CloudArchive {
     if (this.#stopping) return done;
     if (toSeal) done.sealed = await this.#sealGroups(anchors);
     if (evictHeld) return done;
+    // Letting go is in two steps. First what is slow, read only (each archive opened and verified, each local file
+    // hashed: a second or so a conversation), the store untouched. Then every conversation still as it was checked is let
+    // go in one synchronous run, no `await` between two: the copies, told of each eviction, fold their generation once
+    // for the round rather than once as the first goes and again for all that went while that fold ran.
+    const prepared: { prep: PreparedEvict; mine: Promise<unknown> | undefined }[] = [];
     for (const anchor of anchors) {
       if (days <= 0 || this.#stopping) break;
       // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
-      if (done.evicted >= evictMost) { this.#cursor = before.get(anchor) ?? null; break; }
+      if (prepared.length >= evictMost) { this.#cursor = before.get(anchor) ?? null; break; }
       try {
-        if (await this.#locked(anchor, () => this.#evictIfDue(anchor, now, days))) done.evicted++;
+        const pending = this.#locked(anchor, () => this.#prepareIfDue(anchor, now, days));
+        // (this round's own work on it, which is no other work under way on it as it is let go)
+        const mine = this.#locks.get(anchor);
+        const prep = await pending;
+        if (prep !== null) prepared.push({ prep, mine });
       } catch (error) {
         log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
       }
     }
+    // (a stop while archives were checked: none let go, no round's time kept)
+    if (this.#stopping) return done;
+    // Each is held from as it is let go until its files are gone (`#holdUntilGone`): a bringing back, a deletion or an
+    // `evictNow` waits for its files to go first, never finds them there and then loses them to the round.
+    const committed: { prep: PreparedEvict; release: () => void }[] = [];
+    for (const { prep, mine } of prepared) {
+      const { anchor } = prep;
+      // (other work on it since, a bringing back, a seal or a deletion, goes first: it is checked again next round)
+      const held = this.#locks.get(anchor);
+      if ((held !== undefined && held !== mine) || this.#deleting.has(anchor)) continue;
+      const release = this.#holdUntilGone(anchor);
+      try {
+        if (this.#stillDue(prep, now, days) && this.#commitEvict(prep, now)) {
+          committed.push({ prep, release });
+          continue;
+        }
+      } catch (error) {
+        log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
+      }
+      release();
+    }
+    // (each let go counts and keeps the round's time, its files removed or not; every hold let go, whatever throws)
+    done.evicted = committed.length;
+    if (committed.length > 0) this.#lastEvictAt = now;
+    try {
+      for (const { prep, release } of committed) {
+        try {
+          await this.#letGo(prep);
+        } catch (error) {
+          log.warn("copies", "the files of a conversation let go to its cloud archive were not all removed", { conversation: prep.anchor, error: (error as Error).message });
+        } finally {
+          release();
+        }
+      }
+    } finally {
+      for (const { release } of committed) release();
+    }
     // (a round letting none go keeps the next free to)
-    // (the store kept it with each eviction: `#evictIfDue`)
-    if (done.evicted > 0) this.#lastEvictAt = now;
+    // (the store kept it with each eviction: `#commitEvict`)
     return done;
   }
 
   /// What a round does with a conversation, read once (its row and receipts, the round's `targets`): `seal` it into some
   /// target (or, let go and gone on with since, bring it back whole to be), `check` whether it is due to go, or pass it
   /// over, `settled`: its archive done and not due to go (eviction off, archived under `days`, or brought back to be
-  /// read within `BACK_KEEP_MS`), let go wholly already, or held (`blocked`), as `#evictIfDue` would find it.
+  /// read within `BACK_KEEP_MS`), let go wholly already, or held (`blocked`), as `#prepareIfDue` would find it.
   #scanStatus(anchor: string, targets: readonly Target[], now: number, days: number): "seal" | "check" | "settled" {
     const conv = this.#d.store.cloudConversation(anchor);
     if (conv.blocked !== null) return "settled";
@@ -554,11 +630,14 @@ export class CloudArchive {
 
   /// The transcripts and files that go with conversation `conv` alone: under the data directory, of its sessions, and
   /// gone on with by no session of another conversation (store `transcriptReferencedOutside`). Unreadable: throws.
-  async #exclusive(conv: CloudConversation): Promise<{ realData: string; files: Exclusive[] }> {
+  /// `sources`: the runtime transcripts (`runtime`, `id`) it found going with it alone, each once (what letting it go
+  /// checks again in its transaction), read in the same walk as its files.
+  async #exclusive(conv: CloudConversation): Promise<{ realData: string; files: Exclusive[]; sources: { runtime: string; id: string }[] }> {
     const { dataDir, profiles } = this.#d.config();
     const realData = await realpath(dataDir);
     const keys = new Set(conv.members.map((m) => m.key));
     const out = new Map<string, Exclusive>();
+    const sources = new Map<string, { runtime: string; id: string }>();
     const add = async (session: string, path: string) => {
       const st = await lstat(path).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
       if (st === null || !st.isFile()) return;
@@ -573,6 +652,7 @@ export class CloudArchive {
       if (copy !== undefined) await add(m.key, copy);
       for (const source of this.#d.store.runtimeSessionSources(m.key, row)) {
         if (this.#d.store.transcriptReferencedOutside(source.runtime, source.id, keys)) continue;
+        sources.set(`${source.runtime}\n${source.id}`, { runtime: source.runtime, id: source.id });
         const runtime = runtimeNamed(source.runtime);
         if (!runtime) continue;
         const homes = homesFirst(profiles, source.profile);
@@ -598,7 +678,7 @@ export class CloudArchive {
         }
       }
     }
-    return { realData, files: [...out.values()] };
+    return { realData, files: [...out.values()], sources: [...sources.values()] };
   }
 
   /// What Antigravity makes again itself of an archived conversation's runs (agents/agy-kept.ts `AGY_REMADE`), let go
@@ -647,16 +727,34 @@ export class CloudArchive {
     return null;
   }
 
-  async #evictIfDue(anchor: string, now: number, days: number): Promise<boolean> {
-    const conv = this.#d.store.cloudConversation(anchor);
-    if (conv.blocked !== null || conv.wholly) return false;
-    if (now - conv.maxArchivedAt < days * DAY_MS) return false;
-    if (conv.members.some((m) => this.#d.restoring?.(m.key) === true)) return false;
+  /// Whether conversation `anchor` is due to go (as a round reads it: `days` after it was archived, not brought back to be
+  /// read within `BACK_KEEP_MS`, none of its sessions being restored), its receipt usable now.
+  #dueReceipt(anchor: string, conv: CloudConversation, now: number, days: number): { receipt: CloudReceipt; target: Target } | null {
+    if (conv.blocked !== null || conv.wholly) return null;
+    if (now - conv.maxArchivedAt < days * DAY_MS) return null;
+    if (conv.members.some((m) => this.#d.restoring?.(m.key) === true)) return null;
     const usable = this.#usableReceipt(anchor, conv);
-    if (usable === null) return false;
+    if (usable === null) return null;
     // Brought back to be read lately: it stays a while.
-    if (usable.receipt.touchedAt !== null && now - usable.receipt.touchedAt < BACK_KEEP_MS) return false;
-    return await this.#evict(anchor, conv, usable, now);
+    if (usable.receipt.touchedAt !== null && now - usable.receipt.touchedAt < BACK_KEEP_MS) return null;
+    return usable;
+  }
+
+  async #prepareIfDue(anchor: string, now: number, days: number): Promise<PreparedEvict | null> {
+    const conv = this.#d.store.cloudConversation(anchor);
+    const usable = this.#dueReceipt(anchor, conv, now, days);
+    return usable === null ? null : await this.#prepareEvict(anchor, conv, usable);
+  }
+
+  /// A round's conversation checked to go (`#prepareIfDue`) still due as it is let go: read again from the store, the
+  /// same receipt usable on the same target (a bringing back or a read since keeps it).
+  #stillDue(prep: PreparedEvict, now: number, days: number): boolean {
+    const conv = this.#d.store.cloudConversation(prep.anchor);
+    const usable = this.#dueReceipt(prep.anchor, conv, now, days);
+    // (the receipt it verified: another sealed on the same target since holds an archive not verified)
+    const r = usable?.receipt;
+    return r !== undefined && r.targetId === prep.plan.receipt!.targetId && r.archiveId === prep.plan.receipt!.archiveId &&
+      r.manifestSha256 === prep.plan.receipt!.manifestSha256 && usable!.target.t.id === prep.target.t.id;
   }
 
   /// Lets conversation `anchor` go from the disk now, whatever its age, if its archive checks out (tests, and an
@@ -666,13 +764,24 @@ export class CloudArchive {
       const conv = this.#d.store.cloudConversation(anchor);
       if (conv.blocked !== null || conv.wholly) return false;
       const usable = this.#usableReceipt(anchor, conv);
-      return usable === null ? false : await this.#evict(anchor, conv, usable);
+      if (usable === null) return false;
+      const prep = await this.#prepareEvict(anchor, conv, usable);
+      if (prep === null || !this.#commitEvict(prep)) return false;
+      await this.#letGo(prep);
+      return true;
     });
   }
 
-  /// `cooldownAt`: the round of upkeep letting it go (its time kept with the eviction); none for `evictNow`.
-  async #evict(anchor: string, conv: CloudConversation, { receipt, target }: { receipt: CloudReceipt; target: Target }, cooldownAt?: number): Promise<boolean> {
-    if (this.#deleting.has(anchor) || cmftBlocksEviction(this.#d.store.db, anchor)) return false;
+  /// What is slow of letting conversation `anchor` go, read only: its archive opened and verified, its files found and
+  /// each hashed against it (as it was found then: `size`, `mtimeMs`). Null: it may not go (an archive not found marks
+  /// the receipt stale; a file it does not hold as it is, too, to be sealed again).
+  async #prepareEvict(anchor: string, conv: CloudConversation, { receipt, target }: { receipt: CloudReceipt; target: Target }): Promise<PreparedEvict | null> {
+    if (this.#deleting.has(anchor) || cmftBlocksEviction(this.#d.store.db, anchor)) return null;
+    // (what the store says of it before the archive is read: the transaction letting it go finds it the same)
+    const store = this.#d.store;
+    const evictedThreads = store.cloudEvictedThreads(conv.threads);
+    const evictedSessions = conv.members.filter((m) => m.evictedAt !== null).map((m) => m.key);
+    const maxTouchedAt = store.cloudMaxTouchedAt(anchor);
     let manifest: Manifest;
     let read: ArchiveRead;
     try {
@@ -682,49 +791,86 @@ export class CloudArchive {
     } catch (error) {
       if (error instanceof S3HttpError && error.status === 404) this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
       log.warn("copies", "the archive is incomplete or unreachable", { anchor, error: (error as Error).message });
-      return false;
+      return null;
     }
     // What goes is what the archive holds byte for byte, of this conversation alone (found again now).
-    const { realData, files } = await this.#exclusive(conv);
+    const { realData, files, sources } = await this.#exclusive(conv);
     const held = new Map(manifest.transcripts.map((t) => [t.path, t]));
-    const going: string[] = [];
+    const going: KeptFile[] = [];
     for (const f of files) {
       const t = held.get(posix(relative(realData, f.real)));
-      if (t === undefined || (await fileSha256(f.real)) !== t.sha256) {
+      // (gone or replaced as it was looked at: it stays, checked again next round)
+      const seen = t === undefined ? null : await keptFile(f.real);
+      if (t !== undefined && seen === null) return null;
+      if (t === undefined || seen === null || (await fileSha256(f.real)) !== t.sha256) {
         log.warn("copies", "a transcript is not in the conversation's cloud archive as it is: it stays on the disk, sealed again", { conversation: anchor, path: f.real });
         this.#d.store.cloudReceiptStale(anchor, receipt.targetId, true);
-        return false;
+        return null;
       }
-      going.push(f.real);
+      going.push(seen);
     }
-    const uploads: string[] = [];
+    const uploads: KeptFile[] = [];
     const sent = new Set(manifest.attachments.map((a) => `${a.session}\n${a.name}\n${a.sha256}`));
     const dataDir = this.#d.config().dataDir;
     for (const m of conv.members) {
       for (const file of await uploadsOf(dataDir, m.key, m.workspace, realData)) {
+        const seen = await keptFile(file);
+        if (seen === null) return null;
         if (!sent.has(`${m.key}\n${basename(file)}\n${await fileSha256(file)}`)) {
           log.warn("copies", "a file sent in a conversation is not in its cloud archive: it stays on the disk, sealed again", { conversation: anchor, file });
           this.#d.store.cloudReceiptStale(anchor, receipt.targetId, true);
-          return false;
+          return null;
         }
-        uploads.push(file);
+        uploads.push(seen);
       }
     }
     const targets = this.#d.store.cloudReceipts(anchor).filter((r) => r.targetId === receipt.targetId || receiptFresh(r, conv)).map((r) => r.targetId);
-    const plan = { anchor, members: conv.members.map((m) => m.key), threads: conv.threads, maxArchivedAt: conv.maxArchivedAt, maxN: conv.maxN, targets };
-    // (its target as it was checked: one pointed elsewhere meanwhile holds none of it)
+    const plan: CloudEvictPlan = {
+      anchor, members: conv.members.map((m) => m.key), threads: conv.threads, maxArchivedAt: conv.maxArchivedAt, maxN: conv.maxN, targets,
+      evictedThreads, evictedSessions, maxTouchedAt, transcripts: sources,
+      receipt: { targetId: receipt.targetId, archiveId: receipt.archiveId, manifestSha256: receipt.manifestSha256 },
+    };
+    return { anchor, plan, going, uploads, realData, target, scope: this.#scope(target), encryptionKey: target.t.encryptionKey, read };
+  }
+
+  /// Lets a prepared conversation go in the store, synchronously (never an `await`: a round's evictions go in one run).
+  /// False, nothing written: it is being deleted, its target was removed or pointed elsewhere, its archive's read no longer
+  /// holds, one of its files changed since it was hashed, or the store finds it changed. `cooldownAt`: the round of upkeep
+  /// letting it go (its time kept with the eviction); none for `evictNow`.
+  #commitEvict(prep: PreparedEvict, cooldownAt?: number): boolean {
+    const { anchor, target } = prep;
+    // (what its connect keeps for a while, `cmftBlocksEviction`, the store's transaction checks again)
     if (this.#deleting.has(anchor)) return false;
+    // (its target as it was checked: one pointed elsewhere meanwhile holds none of it)
     const now = this.#targets(true).find((t) => t.t.id === target.t.id);
-    if (now === undefined || this.#scope(now) !== this.#scope(target) || now.t.encryptionKey !== target.t.encryptionKey) return false;
-    read.check();
-    if (!this.#d.store.cloudEvict(plan, cooldownAt)) return false;
-    for (const path of [...going, ...uploads]) {
+    if (now === undefined || this.#scope(now) !== prep.scope || now.t.encryptionKey !== prep.encryptionKey) return false;
+    prep.read.check();
+    for (const f of [...prep.going, ...prep.uploads]) {
+      if (!sameFile(f)) {
+        log.info("copies", "a file of an archived conversation changed as it was let go: it stays, checked again next round", { conversation: anchor, path: f.path });
+        return false;
+      }
+    }
+    return this.#d.store.cloudEvict(prep.plan, cooldownAt);
+  }
+
+  /// A conversation let go in the store (`#commitEvict`): its files go from the disk.
+  async #letGo({ anchor, going, uploads, realData, target }: PreparedEvict): Promise<void> {
+    for (const f of [...going, ...uploads]) {
+      const { path } = f;
+      // (the file itself, never one a link now put in its place, and under the data directory)
       const real = await realpath(path).catch(() => null);
-      if (real === null || !within(real, realData)) continue;
-      await rm(path, { force: true }).catch((error) => log.warn("copies", "a file let go to the cloud archive was not removed", { path, error: (error as Error).message }));
+      if (real === null || real !== path || !within(real, realData)) continue;
+      // Written again or replaced since it was let go: not what the archive holds, so it stays. Checked with nothing
+      // awaited before it is removed; the conversation is held meanwhile, so none of the station's own work on it comes
+      // between (no removal by descriptor: what another process does in the instant between stays the system's).
+      if (!sameFile(f)) {
+        log.info("copies", "a file of a conversation let go changed before it was removed: it stays", { conversation: anchor, path });
+        continue;
+      }
+      await rm(real, { force: true }).catch((error) => log.warn("copies", "a file let go to the cloud archive was not removed", { path, error: (error as Error).message }));
     }
     log.info("copies", "an archived conversation let go to its cloud archive", { conversation: anchor, target: target.t.id, transcripts: going.length, uploads: uploads.length });
-    return true;
   }
 
   // ── Bringing back ──
@@ -1519,6 +1665,33 @@ function sameState(a: CloudConversation, b: CloudConversation): boolean {
 export { AGY_DERIVED };
 
 const there = (path: string) => lstat(path).then(() => true, () => false);
+
+/// A regular file as it is now (null: gone, not a regular file, or one the system names no file of: `ino` 0, as some
+/// Windows volumes, which could never be told from another put in its place).
+async function keptFile(path: string): Promise<KeptFile | null> {
+  const st = await lstat(path, { bigint: true }).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
+  return st === null ? null : keptOf(path, st);
+}
+
+export function keptOf(path: string, st: { isFile(): boolean; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint }): KeptFile | null {
+  return st.isFile() && st.ino !== 0n ? { path, dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs } : null;
+}
+
+/// Whether `now` is still the file `was` (one whose file the system does not name is never the same).
+export function sameKept(was: KeptFile, now: KeptFile | null): boolean {
+  return now !== null && was.ino !== 0n && now.dev === was.dev && now.ino === was.ino && now.size === was.size && now.mtimeNs === was.mtimeNs;
+}
+
+/// Whether `f` is still the regular file it was, as a round's evictions are written in one synchronous run.
+/// One that cannot be looked at (`EACCES`) is not: it stays, never thrown.
+function sameFile(f: KeptFile): boolean {
+  try {
+    const st = lstatSync(f.path, { bigint: true, throwIfNoEntry: false }); // sync: one step with the evictions of a round, never split by an await
+    return st !== undefined && sameKept(f, keptOf(f.path, st));
+  } catch {
+    return false;
+  }
+}
 
 async function fileSha256(path: string): Promise<string> {
   const h = createHash("sha256");

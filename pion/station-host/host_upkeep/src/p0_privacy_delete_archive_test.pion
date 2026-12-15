@@ -378,7 +378,7 @@ test "CMFT retention skips remote eviction checks and protects chats that qualif
     let result = live_ok(archive.upkeep(db, rig.now_ref[0]))
     debug_assert(result.sealed == 0 && result.evicted == 0 && rig.bucket.ranges == ranges, "upkeep skips bundle verification")
     let before = requests
-    debug_assert(!live_ok(archive.evict_if_due(db, "worker", rig.now_ref[0], (cfg.backup)().evict_archived_after_days)), "keep the evidence after 15 days")
+    debug_assert(!live_ok(archive.prepare_evict_if_due(db, "worker", rig.now_ref[0], (cfg.backup)().evict_archived_after_days)).is_some(), "keep the evidence after 15 days")
     debug_assert(!live_ok(archive.evict_now(db, "worker")), "manual eviction keeps the evidence")
     debug_assert(requests == before, "neither eviction path contacts the bucket")
   }

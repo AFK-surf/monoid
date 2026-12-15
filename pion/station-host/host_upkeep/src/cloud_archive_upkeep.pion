@@ -1,5 +1,6 @@
-// Cloud archive eviction, restored-station receipt recovery, bounded upkeep cursor, and direct attachment reads
-// (station/src/replica/cloud-archive.ts). Sealing & exclusive file discovery live in `cloud_archive.pion`.
+// Restored-station receipt recovery, bounded upkeep cursor, and direct attachment reads
+// (station/src/replica/cloud-archive.ts). Sealing & exclusive file discovery live in `cloud_archive.pion`, eviction in
+// `cloud_archive_evict.pion`.
 
 import "base_codec"
 import "crypto"
@@ -8,176 +9,6 @@ import "station_common"
 import "station_replica"
 import "station_store"
 import "station_sys"
-
-fn CloudArchive::usable_receipt(
-  self : CloudArchive,
-  db : sql_db::Db,
-  anchor : String,
-  conv : station_store::CloudConversation,
-) -> Result[Option[(station_store::CloudReceipt, station_replica::NormalizedS3Target)], String] {
-  let targets = self.targets(true)
-  let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }
-  for r in receipts {
-    for t in targets {
-      if archive_matches(t,r.target_id,receipt_target_scope(db,r)?) && station_store::receipt_fresh(r, conv) {
-        return Ok(Some((r, t)))
-      }
-    }
-  }
-  Ok(None)
-}
-
-fn CloudArchive::evict_checked(
-  self : CloudArchive,
-  db : sql_db::Db,
-  anchor : String,
-  conv : station_store::CloudConversation,
-  receipt : station_store::CloudReceipt,
-  target : station_replica::NormalizedS3Target,
-  cooldown_at : Option[Int64] = None,
-) -> Result[Bool, String] {
-  if cloud_is_deleting(anchor) { return Ok(false) }
-  if catalog_sql(station_store::cmft_needs_local_evidence(db, anchor))? { return Ok(false) }
-  self.active_anchor = anchor
-  let res = self.evict_checked_inner(db, anchor, conv, receipt, target, cooldown_at)
-  self.active_anchor = ""
-  res
-}
-
-fn CloudArchive::evict_checked_inner(
-  self : CloudArchive,
-  db : sql_db::Db,
-  anchor : String,
-  conv : station_store::CloudConversation,
-  receipt : station_store::CloudReceipt,
-  target : station_replica::NormalizedS3Target,
-  cooldown_at : Option[Int64],
-) -> Result[Bool, String] {
-  let snap_evicted_threads = match station_store::cloud_evicted_threads(db, conv.threads) { Ok(ts) => ts; Err(e) => return Err(e.message) }
-  let snap_evicted_sessions : Array[String] = []
-  for m in conv.members { if m.evicted_at.is_some() { snap_evicted_sessions.push(m.key) } }
-  let snap_max_touched = match station_store::cloud_max_touched_at(db, anchor) { Ok(t) => t; Err(e) => return Err(e.message) }
-  let result = fn() -> Result[CloudSource,String] {
-    let src = self.read_source(db,target,receipt,eviction=true)?
-    src.verify(self.cfg.yield_asks)?
-    Ok(src)
-  }()
-  let source = match result {
-    Ok(m) => m
-    Err(e) => {
-      if e == s3_error_text(station_replica::S3ErrorKind::NotFound) {
-        let _ = station_store::cloud_receipt_stale(db,anchor,receipt.target_id)
-      }
-      (self.cfg.log_warn)("Archive verification failed: "+e)
-      return Ok(false)
-    }
-  }
-  let manifest = source.manifest
-  let (real_data, files) = self.exclusive_files(db, conv)?
-  let held : Map[String, String] = Map::new()
-  for tr in manifest.transcripts { held.set(tr.path, tr.sha256) }
-  let going : Array[String] = []
-  for f in files {
-    let rel = match ca_relative_under(f.1, real_data) { Some(r) => r; None => continue }
-    let (sha, _) = ca_file_sha256(f.1)?
-    match held.get(rel) {
-      Some(want) if want == sha => going.push(f.1)
-      _ => {
-        (self.cfg.log_warn)("cloud-archive: transcript mismatch for " + anchor + " (" + rel + "); marking receipt stale")
-        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
-        return Ok(false)
-      }
-    }
-  }
-  let sent : Map[String, Bool] = Map::new()
-  for a in manifest.attachments { sent.set(a.session + "\n" + a.name + "\n" + a.sha256, true) }
-  let uploads : Array[String] = []
-  for m in conv.members {
-    for file in ca_uploads_of(self.cfg.data, m.key, m.workspace, real_data)? {
-      let (sha, _) = ca_file_sha256(file)?
-      if !sent.contains(m.key + "\n" + ca_basename(file) + "\n" + sha) {
-        (self.cfg.log_warn)("cloud-archive: upload mismatch for " + anchor + " (" + file + "); marking receipt stale")
-        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
-        return Ok(false)
-      }
-      uploads.push(file)
-    }
-  }
-  let fresh_targets : Array[String] = []
-  for r in (match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }) {
-    if r.target_id == receipt.target_id || station_store::receipt_fresh(r, conv) { fresh_targets.push(r.target_id) }
-  }
-  let member_keys : Array[String] = []
-  for m in conv.members { member_keys.push(m.key) }
-  let plan = station_store::CloudEvictPlan::{
-    anchor: anchor,
-    members: member_keys,
-    threads: conv.threads,
-    max_archived_at: conv.max_archived_at,
-    max_n: conv.max_n,
-    targets: fresh_targets,
-    evicted_threads: snap_evicted_threads,
-    evicted_sessions: snap_evicted_sessions,
-    max_touched_at: snap_max_touched,
-  }
-  // Its target as it was checked, read under the lock `PUT /copies/settings` writes `config.json` under, with the
-  // eviction's transaction (config lock, then the store): a target removed or pointed elsewhere meanwhile holds none of
-  // it, and none is removed or given another key between this check and the eviction past its 409.
-  let want_scope = station_replica::cloud_target_scope(target)
-  let evicted = (self.cfg.config_held)(fn() -> Result[Bool, String] {
-    let mut still_same = false
-    for t in self.targets(true) {
-      if t.id == target.id && station_replica::cloud_target_scope(t) == want_scope && t.encryption_key == target.encryption_key {
-        still_same = true
-      }
-    }
-    if !still_same || cloud_is_deleting(anchor) { return Ok(false) }
-    source.check_read()?
-    match station_store::cloud_evict(db, plan, (self.cfg.now)(), cooldown_at=cooldown_at) {
-      Ok(v) => Ok(v)
-      Err(e) => Err(e.message)
-    }
-  })?
-  if !evicted { return Ok(false) }
-  for p in going {
-    match station_sys::realpath(p) {
-      Some(r) if within(r, real_data) => if !station_sys::unlink(p) { (self.cfg.log_warn)("cloud-archive: failed to unlink evicted transcript " + p) }
-      _ => ()
-    }
-  }
-  for p in uploads {
-    match station_sys::realpath(p) {
-      Some(r) if within(r, real_data) => if !station_sys::unlink(p) { (self.cfg.log_warn)("cloud-archive: failed to unlink evicted upload " + p) }
-      _ => ()
-    }
-  }
-  (self.cfg.on_evicted)(conv.threads, member_keys)
-  (self.cfg.log_info)("cloud-archive: evicted " + anchor + " (transcripts=" + going.length().to_string() + ", uploads=" + uploads.length().to_string() + ")")
-  Ok(true)
-}
-
-fn CloudArchive::evict_now(self : CloudArchive, db : sql_db::Db, anchor : String) -> Result[Bool, String] {
-  let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
-  if conv.blocked.is_some() || conv.wholly { return Ok(false) }
-  match self.usable_receipt(db, anchor, conv)? {
-    Some((r, t)) => self.evict_checked(db, anchor, conv, r, t)
-    None => Ok(false)
-  }
-}
-
-fn CloudArchive::evict_if_due(self : CloudArchive, db : sql_db::Db, anchor : String, now : Int64, days : Int) -> Result[Bool, String] {
-  let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
-  if conv.blocked.is_some() || conv.wholly { return Ok(false) }
-  if now - conv.max_archived_at < days.to_int64() * CLOUD_DAY_MS { return Ok(false) }
-  for m in conv.members { if (self.cfg.restoring)(m.key) { return Ok(false) } }
-  let (r, t) = match self.usable_receipt(db, anchor, conv)? { Some(p) => p; None => return Ok(false) }
-  match r.touched_at {
-    Some(at) if now - at < CLOUD_BACK_KEEP_MS => return Ok(false)
-    _ => ()
-  }
-  // (the round's time kept with the eviction: `upkeep` `last_evict_at`)
-  self.evict_checked(db, anchor, conv, r, t, cooldown_at=Some(now))
-}
 
 /// Restored station receipt discovery across `[origin, ...formerly]` with 10-minute cooldown per `(target, ws, origin)`.
 /// Single-flight guarded by `self.recovering` so yielded asks never re-enter or prematurely hit the cooldown.
@@ -557,7 +388,7 @@ enum CloudScan {
   /// Look at whether it is due to go.
   Check
   /// Pass it over uncounted: its archive done and not due to go (eviction off, archived under `days`, or brought back
-  /// to be read within CLOUD_BACK_KEEP_MS), let go wholly already, or held, as `evict_if_due` would find it.
+  /// to be read within CLOUD_BACK_KEEP_MS), let go wholly already, or held, as `prepare_evict_if_due` would find it.
   Settled
 }
 
@@ -738,21 +569,28 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   }
   if to_seal > 0 { done.sealed = self.seal_groups(db,anchors)? }
   if evict_held { return Ok(done) }
+  // Letting go is in two steps (cloud-archive.ts `upkeep`): first what is slow, read only (each archive opened and
+  // verified, each local file hashed), then all still as they were checked let go in one run (`evict_prepared`), the
+  // copies told once: they fold their generation once for the round, not once as the first goes and again for the rest.
+  let prepared : Array[PreparedEvict] = []
   for anchor in anchors {
     if self.is_stopping() || days <= 0 { break }
     // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
-    if done.evicted>=self.cfg.evict_most {
+    if prepared.length()>=self.cfg.evict_most {
       self.cursor = match before.get(anchor) { Some(c) => c; None => None }
       break
     }
-    match self.evict_if_due(db,anchor,now,days) {
-      Ok(true) => done.evicted += 1
-      Ok(false) => ()
+    match self.prepare_evict_if_due(db,anchor,now,days) {
+      Ok(Some(p)) => prepared.push(p)
+      Ok(None) => ()
       Err(e) => (self.cfg.log_warn)("Archive eviction deferred: "+e)
     }
   }
+  // (a stop while archives were checked: none let go, no round's time kept)
+  if self.is_stopping() { return Ok(done) }
+  done.evicted = self.evict_prepared(db, prepared, now, days)
   // (a round letting none go keeps the next free to)
-  // (the store kept it with each eviction: `evict_if_due`)
+  // (the store kept it with each eviction: `commit_evict`)
   if done.evicted > 0 { self.last_evict_at = Some(now) }
   Ok(done)
 }
