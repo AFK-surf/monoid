@@ -645,13 +645,14 @@ test("existing chat updates hit targeted UPDATE (0 INSERT INTO chat) with intact
     lastActiveAt: NOW + 1000,
     mine: false,
     unread: false,
-    agents: [],
+    agents: [{ key: "ag-gate", process: "idle" }],
     tags: ["red"],
     last: { text: "v0" },
     ...overrides,
   });
   await pion.call(sql, "budget.open", { workspace: WS, station, sub: "s-tg", email: "alice@example.com", openAccount: true });
-  // Seed initial row so `made = 5` and all derived columns + chat_counts are initialized.
+  // Seed initial row so `made = 6` and all derived columns + chat_counts are initialized (its agent's key there: one
+  // newly named moves `agents_json`, which the row put whole writes).
   await pion.call(sql, "budget.snapshot", { chats: [baseChat()] });
 
   let insertChat = 0;
@@ -667,7 +668,7 @@ test("existing chat updates hit targeted UPDATE (0 INSERT INTO chat) with intact
     await pion.call(sql, "budget.snapshot", { chats: [baseChat({ last: { text: "v1-json-only" } })] });
     // 2) json + last_active update
     await pion.call(sql, "budget.snapshot", { chats: [baseChat({ lastActiveAt: NOW + 2000, last: { text: "v2-active" } })] });
-    // 3) json + state/running/waiting/tone/asks update
+    // 3) json + state/running/waiting/tone/asks update (the same agent, running)
     const runAgents = [{ key: "ag-gate", process: "running" }];
     await pion.call(sql, "budget.snapshot", { chats: [baseChat({ lastActiveAt: NOW + 2000, agents: runAgents, last: { text: "v3-running" } })] });
     // 4) json + unread update (keeping agents=runAgents so only unread changes)
@@ -679,7 +680,7 @@ test("existing chat updates hit targeted UPDATE (0 INSERT INTO chat) with intact
   assert.equal(targetedUpdate, 4, `expected 4 targeted UPDATE chat statements, got ${targetedUpdate}`);
   assert.deepEqual(
     sql.all("SELECT last_active, state, running, unread, made FROM chat WHERE station = ? AND archived = 0 AND id = 'targeted-gate-1'", [station]),
-    [[NOW + 2000, "run", 1, 1, 5]],
+    [[NOW + 2000, "run", 1, 1, 6]],
   );
   const counts = sql.all(
     "SELECT sum(n), sum(run) FROM chat_counts WHERE station = ? AND project = 'Alpha' AND unread = 1 AND mine = 0",

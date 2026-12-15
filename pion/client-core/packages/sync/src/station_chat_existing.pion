@@ -33,11 +33,13 @@ struct ChatTargetCols {
   archived_at : Option[Option[Double]]
   project : Option[Option[String]]
   origin_thread : Option[Option[Double]]
+  tags_json : Option[Option[String]]
+  agents_json : Option[Option[String]]
 }
 
 /// A held `chat` row: `ord, unread, mine, pinned_at, running, tone, asks, desk, json` as `sql::col_*` read them, its
 /// kept key where it was read, its old count columns where they were read (`count_shape`: the width and tags read,
-/// -1 none) and its target columns where all 15 were read.
+/// -1 none) and its target columns where all 17 were read.
 struct ChatExistingRow {
   ord : Double
   unread : Option[Int64]
@@ -106,7 +108,7 @@ fn old_count_typed(r : sql::SqlRow, id : String, read : views::CountRead, lead :
     views::CountRead::TagWindow => (5, true)
   }
   let expected = 10 + width + (if tags { 1 } else { 0 })
-  if n != expected && n != expected + 15 { return None }
+  if n != expected && n != expected + 17 { return None }
   let flags = match r.col_opt_int64(at) { Some(v) => v.to_int(); None => return None }
   let latest = if width == 1 { 0L } else { match r.col_opt_int64(at + 1) { Some(v) => v; None => return None } }
   let run = (flags & 1) != 0
@@ -138,14 +140,14 @@ fn old_count_typed(r : sql::SqlRow, id : String, read : views::CountRead, lead :
 }
 
 /// A held row as `r` reads it: `ord .. desk` from `lead`, `json` at `json_at`, the kept key at `key_at`, the old count
-/// columns of `counted` from `at` (where the JSON row of it has them at 10, the columns between left out), the 15
+/// columns of `counted` from `at` (where the JSON row of it has them at 10, the columns between left out), the 17
 /// target columns last.
 fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRead, lead : Int, json_at : Int, key_at : Int, at : Int) -> ChatExistingRow {
   let width = r.col_count()
   let n = width - (at - 10)
   let count_old = old_count_typed(r, id, counted, lead, at, n)
-  let target = if n >= 25 {
-    let base = width - 15
+  let target = if n >= 27 {
+    let base = width - 17
     Some(ChatTargetCols::{
       ord: row_strict_double(r, lead),
       unread: row_strict_int64(r, lead + 1),
@@ -170,6 +172,8 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
       archived_at: row_strict_double(r, base + 12),
       project: row_strict_str(r, base + 13),
       origin_thread: row_strict_double(r, base + 14),
+      tags_json: row_strict_str(r, base + 15),
+      agents_json: row_strict_str(r, base + 16),
     })
   } else {
     None
@@ -237,6 +241,35 @@ struct ChatMadeCols {
   archived_at : Option[Double]
   project : Option[String]
   origin_thread : Option[Double]
+  tags_json : Option[String]
+  agents_json : Option[String]
+}
+
+/// `chat_columns`' `tags_json` / `agents_json`: the texts kept (the tags not empty, the agents' keys), in their order,
+/// as one JSON array, none where none. Where SQLite's text of them differs from this, a targeted write is only
+/// passed over: both are JSON of the same strings or of different ones.
+fn chat_made_texts(arr : Option[base_codec::Json], key : Option[String]) -> Option[String] {
+  let xs = match arr {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    match key {
+      None => match x {
+        base_codec::Json::Str(s) if s != "" => out.push(x)
+        _ => ()
+      }
+      Some(k) => match x {
+        base_codec::Json::Obj(_) => match base_codec::json_get(x, k) {
+          Some(base_codec::Json::Str(v)) => out.push(base_codec::json_str(v))
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+  }
+  if out.length() == 0 { None } else { Some(base_codec::json_stringify(base_codec::json_arr(out))) }
 }
 
 fn chat_made_cols(merged : base_codec::Json) -> ChatMadeCols {
@@ -283,5 +316,7 @@ fn chat_made_cols(merged : base_codec::Json) -> ChatMadeCols {
       }
       None => None
     },
+    tags_json: chat_made_texts(base_codec::json_get(merged, "tags"), None),
+    agents_json: chat_made_texts(base_codec::json_get(merged, "agents"), Some("key")),
   }
 }

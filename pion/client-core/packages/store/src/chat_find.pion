@@ -23,7 +23,8 @@ pub fn sql_chat_find_index() -> String {
   "CREATE INDEX chat_find_recent ON chat_find (key, last_active DESC, station, id)"
 }
 
-/// Compact inverted 1-gram and 2-gram table (`kind = 0`: `title`; `kind = 1`: `title` ∪ `rest`), keyed by
+/// Compact inverted 1-gram and 2-gram table (`kind = 0`: `title`'s; `kind = 1`: `rest`'s not of `title`, so no gram of a
+/// row is kept twice and `title` ∪ `rest` is read as `kind IN (0, 1)`), keyed by
 /// `(kind, gram, cid)` where `cid` is `chat_find.rowid`. Omitting `last_active` eliminates gram write amplification
 /// when only `last_active` changes (new messages with unchanged title/rest) and shrinks on-disk size; scarce grams
 /// (`<= CHAT_FIND_GRAM_CAP`) sort at most `CHAT_FIND_GRAM_CAP` joined rows by `(f.last_active DESC, f.station, f.id)`.
@@ -52,7 +53,7 @@ pub fn chat_find_triggers() -> Array[(String, String)] {
 pub let CHAT_FIND_FILL : String = "chat_find fill"
 
 /// Its version (`meta` `kept chat_find`): another drops what was kept and marks every record again.
-pub let CHAT_FIND_MAKING : String = "2"
+pub let CHAT_FIND_MAKING : String = "3"
 
 /// The names `ensure_chat_find` checks (schema_open's snapshot reads their statements).
 pub fn chat_find_names() -> Array[String] {
@@ -277,6 +278,17 @@ pub fn chat_find_query_grams(word : String) -> Array[String] {
   out
 }
 
+/// The grams of `rest` not among `title`'s (`chat_find_gram` `kind = 1`).
+pub fn chat_find_rest_grams(rest : String, title : Map[String, Bool]) -> Map[String, Bool] {
+  let all : Map[String, Bool] = Map::new()
+  chat_find_grams_into(rest, all)
+  let out : Map[String, Bool] = Map::new()
+  for g in all.keys() {
+    if !title.contains(g) { out.set(g, true) }
+  }
+  out
+}
+
 fn chat_find_grams_diff(a : Map[String, Bool], b : Map[String, Bool]) -> Array[String] {
   let out : Array[String] = []
   for g in a.keys() {
@@ -392,9 +404,7 @@ fn chat_find_put_by(
     }
     let new_k0 : Map[String, Bool] = Map::new()
     chat_find_grams_into(m.title, new_k0)
-    let new_k1 : Map[String, Bool] = Map::new()
-    for g in new_k0.keys() { new_k1.set(g, true) }
-    chat_find_grams_into(m.rest, new_k1)
+    let new_k1 = chat_find_rest_grams(m.rest, new_k0)
     if old_gram_made {
       let old_k0 : Map[String, Bool] = Map::new()
       if old_title != m.title {
@@ -407,12 +417,8 @@ fn chat_find_put_by(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
-      } else {
-        for g in new_k0.keys() { old_k0.set(g, true) }
       }
-      let old_k1 : Map[String, Bool] = Map::new()
-      for g in old_k0.keys() { old_k1.set(g, true) }
-      chat_find_grams_into(old_rest, old_k1)
+      let old_k1 = if old_title != m.title { chat_find_rest_grams(old_rest, old_k0) } else if old_rest != m.rest { chat_find_rest_grams(old_rest, new_k0) } else { new_k1 }
       match chat_find_gram_delete(run, 1, cid, chat_find_grams_diff(old_k1, new_k1)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -445,8 +451,7 @@ fn chat_find_put_by(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      chat_find_grams_into(p.rest, old_k0)
-      match chat_find_gram_delete(run, 1, p.cid, old_k0.keys()) {
+      match chat_find_gram_delete(run, 1, p.cid, chat_find_rest_grams(p.rest, old_k0).keys()) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -600,6 +605,12 @@ pub enum ChatFindDrive {
   Gram(Int, String)
 }
 
+/// The `chat_find_gram` rows of a walk's `kind` (`ChatFindDrive::Gram`): `title`'s for 0, `title` ∪ `rest` for 1 (no
+/// row's gram is under both, so each `cid` comes once), on its primary key either way.
+fn chat_find_kinds(kind : Int) -> String {
+  if kind == 1 { "kind IN (0, 1)" } else { "kind = 0" }
+}
+
 /// Pick the driving gram (or O(1) empty short-circuit / `chat_find_recent` fallback) for a walk,
 /// 1:1 with `client/core-ts/src/db/chat-find.ts` `chatFindDrive`.
 pub fn chat_find_drive(
@@ -644,8 +655,8 @@ pub fn chat_find_drive(
   let mut best_count = 1000000
   for g in required {
     match row_typed(
-      db, "SELECT count(*) FROM (SELECT 1 FROM chat_find_gram WHERE kind = ?1 AND gram = ?2 LIMIT 41)",
-      [sql::SqlParam::Int(gram_kind), sql::SqlParam::Text(g)], fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+      db, "SELECT count(*) FROM (SELECT 1 FROM chat_find_gram WHERE " + chat_find_kinds(gram_kind) + " AND gram = ?1 LIMIT 41)",
+      [sql::SqlParam::Text(g)], fn(r : sql::SqlRow) -> Int { r.col_int(0) },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(r) => {
@@ -766,8 +777,8 @@ pub fn sql_chat_find_walk(
   let k_param = p(sql::SqlParam::Text(key))
   match drive {
     ChatFindDrive::Gram(kind, gram) => {
-      sb.write_string("SELECT " + CHAT_FOUND_COLUMNS + " FROM chat_find_gram AS g CROSS JOIN chat_find AS f ON f.rowid = g.cid WHERE g.kind = ")
-      sb.write_string(p(sql::SqlParam::Int(kind)) + " AND g.gram = " + p(sql::SqlParam::Text(gram)))
+      sb.write_string("SELECT " + CHAT_FOUND_COLUMNS + " FROM chat_find_gram AS g CROSS JOIN chat_find AS f ON f.rowid = g.cid WHERE g.")
+      sb.write_string(chat_find_kinds(kind) + " AND g.gram = " + p(sql::SqlParam::Text(gram)))
       sb.write_string(" AND f.key = " + k_param)
       sb.write_string(" AND +f.station IN " + in_list(stations))
     }

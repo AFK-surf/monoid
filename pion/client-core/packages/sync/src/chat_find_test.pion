@@ -336,10 +336,10 @@ test "a chat changed in place by this core stays derived: hidden, pinned, a card
   }
   cf_must(made().0.is_none(), "an older core's write in place leaves it to derive again")
   cf_put(core, st, 30, 3)
-  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.card', json('{\"seq\":3,\"type\":\"options\"}')), made = CASE made WHEN 5 THEN -5 ELSE 5 END WHERE id = 'c-30'")
+  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.card', json('{\"seq\":3,\"type\":\"options\"}')), made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE id = 'c-30'")
   let derived = fn(what : String) -> Unit {
     let m = made().0
-    cf_must(m == Some(5L) || m == Some(-5L), what + ": still derived, made=" + (match m { Some(x) => x.to_string(); None => "null" }))
+    cf_must(m == Some(6L) || m == Some(-6L), what + ": still derived, made=" + (match m { Some(x) => x.to_string(); None => "null" }))
   }
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":30,\"hidden\":true}" }])
   derived("hidden")

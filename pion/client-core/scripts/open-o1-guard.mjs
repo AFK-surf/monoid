@@ -27,6 +27,14 @@ const PUBLISHED_CHAT_COLUMNS = [
   ],
   ["project", "(CASE json_type(j, '$.project') WHEN 'text' THEN json_extract(j, '$.project') END)"],
   ["origin_thread", "(CASE WHEN json_type(j, '$.origin.thread') IN ('integer', 'real') THEN json_extract(j, '$.origin.thread') END)"],
+  [
+    "tags_json",
+    "(CASE json_type(j, '$.tags') WHEN 'array' THEN (SELECT CASE WHEN count(*) > 0 THEN json_group_array(jt.value) END FROM json_each(j, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value <> '') END)",
+  ],
+  [
+    "agents_json",
+    "(CASE json_type(j, '$.agents') WHEN 'array' THEN (SELECT CASE WHEN count(*) > 0 THEN json_group_array(json_extract(ja.value, '$.key')) END FROM json_each(j, '$.agents') AS ja WHERE ja.type = 'object' AND json_type(ja.value, '$.key') = 'text') END)",
+  ],
 ];
 
 const norm = (s) => s.replace(/\s+/g, " ").trim();

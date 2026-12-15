@@ -264,13 +264,13 @@ fn chat_row_written(
   if count_reads_tags(counted) || kept_key.is_none() {
     return None
   }
-  // (`CASE made WHEN 5 THEN -5 ELSE 5 END`; a row put anew is made 5)
+  // (`CASE made WHEN 6 THEN -6 ELSE 6 END`; a row put anew is made 6: `store::CHAT_MADE`)
   let made : Int64 = match existing {
-    None => 5L
+    None => 6L
     Some(r) => match r.target {
       Some(t) => match t.made {
-        Some(Some(m)) => if m == 5L { -5L } else { 5L }
-        Some(None) => 5L
+        Some(Some(m)) => if m == 6L { -6L } else { 6L }
+        Some(None) => 6L
         None => return None
       }
       None => return None
@@ -312,6 +312,8 @@ fn chat_row_written(
       archived_at: Some(d.archived_at),
       project: Some(d.project),
       origin_thread: Some(d.origin_thread),
+      tags_json: Some(d.tags_json),
+      agents_json: Some(d.agents_json),
     }),
     // (`raw` as it was made: what `prev_json` would parse of it)
     parsed: Some(clean),

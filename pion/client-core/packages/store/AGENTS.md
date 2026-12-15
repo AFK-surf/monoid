@@ -24,6 +24,8 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
     meaning is a new column, the old kept for the compat window, chosen by readiness.
   - Every new derived column reads `NULL` as the feature absent (`coalesce(col, <default>)`), so rows not derived yet
     answer as before.
+  - The JSON a column is made of is named qualified (`new.json`, `chat.json`, `?1`): inside `json_each` a bare `json`
+    is its own hidden column, and the column comes out `NULL`.
 - What finds each chat (`chat_find`) is marked by its triggers, never dropped by them: whatever writes, archives or
   deletes a record leaves its row keyed '' so the core finds what to make or drop by index, never by comparing tables.
 

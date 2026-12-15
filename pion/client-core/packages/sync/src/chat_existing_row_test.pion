@@ -50,7 +50,7 @@ fn cer_old_count(r : Array[base_codec::Json], id : String, read : views::CountRe
     views::CountRead::TagWindow => (5, true)
   }
   let expected = at + width + (if tags { 1 } else { 0 })
-  if r.length() != expected && r.length() != expected + 15 { return None }
+  if r.length() != expected && r.length() != expected + 17 { return None }
   let flags = match sql::col_opt_int64(r, at) { Some(n) => n.to_int(); None => return None }
   let latest = if width == 1 { 0L } else { match sql::col_opt_int64(r, at + 1) { Some(n) => n; None => return None } }
   let run = (flags & 1) != 0
@@ -104,7 +104,7 @@ test "chat existing row: read where it stands, each column answers as its JSON r
   for read in reads {
     for target in [false, true] {
       for seed in 0..<40 {
-        // (its first ten columns, its count columns of `read`, its 15 target columns where read)
+        // (its first ten columns, its count columns of `read`, its 17 target columns where read)
         let width = match read {
           views::CountRead::Skip => 0
           views::CountRead::Flags(t) => 1 + (if t { 1 } else { 0 })
@@ -112,7 +112,7 @@ test "chat existing row: read where it stands, each column answers as its JSON r
           views::CountRead::Window(t) => 5 + (if t { 1 } else { 0 })
           views::CountRead::TagWindow => 6
         }
-        let n = 10 + width + (if target { 15 } else { 0 })
+        let n = 10 + width + (if target { 17 } else { 0 })
         let row : Array[base_codec::Json] = []
         for i in 0..<n { row.push(vals[(seed * 7 + i * 3 + i * i) % vals.length()]) }
         if seed % 3 == 0 { row[8] = base_codec::json_str("{\"id\":\"x\",\"hidden\":true}") }
@@ -127,16 +127,17 @@ test "chat existing row: read where it stands, each column answers as its JSON r
           cer_must(cer_same_count(got.old_count(other), cer_old_count(row, "x", other)), "old count of another read")
         }
         match got.target {
-          None => cer_must(n < 25, "target where 25 are read")
+          None => cer_must(n < 27, "target where 27 are read")
           Some(t) => {
-            cer_must(n >= 25, "no target short")
-            let base = n - 15
+            cer_must(n >= 27, "no target short")
+            let base = n - 17
             cer_must(t.ord == cer_double(row, 0) && t.unread == cer_int64(row, 1) && t.mine == cer_int64(row, 2) && t.pinned_at == cer_int64(row, 3), "strict lead")
             cer_must(t.running == cer_int64(row, 4) && t.tone == cer_str(row, 5) && t.asks == cer_int64(row, 6) && t.desk == cer_int64(row, 7), "strict status")
             cer_must(t.made == cer_int64(row, base) && t.thread == cer_int64(row, base + 1) && t.session == cer_str(row, base + 2) && t.client_key == cer_str(row, base + 3), "strict ids")
             cer_must(t.last_active == cer_int64(row, base + 4) && t.state == cer_str(row, base + 5) && t.watched == cer_int64(row, base + 6) && t.waiting == cer_int64(row, base + 7), "strict state")
             cer_must(t.hidden == cer_int64(row, base + 8) && t.led == cer_int64(row, base + 9) && t.title == cer_str(row, base + 10) && t.archived_mark == cer_int64(row, base + 11), "strict marks")
             cer_must(t.archived_at == cer_double(row, base + 12) && t.project == cer_str(row, base + 13) && t.origin_thread == cer_double(row, base + 14), "strict tail")
+            cer_must(t.tags_json == cer_str(row, base + 15) && t.agents_json == cer_str(row, base + 16), "strict tags and agents")
           }
         }
         // (its JSON parsed once, as `chat_row_held` would)
