@@ -323,7 +323,8 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     let (w, h) = stage()
     // (a film's or a song's picture sized by its player alone, Viewer::video_natural: nothing of a picture's asked
     // for it here, its thumbnail none)
-    ((w, h + n.keyboard_inset()), if vw.played() { (0.0, 0.0) } else { vw.natural_size(src) }, vw.bar_over(w), marks_foot_over())
+    let ime = n.keyboard_inset()
+    ((w, h + ime), if vw.played() { (0.0, 0.0) } else { vw.natural_size(src) }, vw.bar_over(w), sf::dmax(marks_foot_over(), vw.foot_over(w, ime)))
   }, fn(told) {
     let (a, q, bar, foot) = told; let (bw, bh) = a; let (nw, nh) = q
     let at = n.cause_at()
@@ -555,11 +556,14 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
               return None
             }
             let (before, after) = vw.near(src)
+            // (the stage as the main picture's is told it: the keyboard's room added, the same foot band)
+            let ime = canvas.keyboard_inset()
             match (if side < 0.0 { before } else { after }) {
               Some(n) => {
                 let (w0, h0) = n.natural_size(src)
-                let (bw, bh) = stage()
-                match (fitted_rect(w0, h0, bw, bh, bar=vw.bar_over(bw)), n.picture_shown(src)) {
+                let (bw, bh0) = stage()
+                let bh = bh0 + ime
+                match (fitted_rect(w0, h0, bw, bh, bar=vw.bar_over(bw), foot=vw.foot_over(bw, ime)), n.picture_shown(src)) {
                   (Some((x, y, w, h)), Some(shown)) => Some((x + sx + side * (bw + slide_gap), y, w, h, shown))
                   _ => None
                 }
@@ -1585,10 +1589,32 @@ pub fn bar_as_nodes(v : Viewer, w : Double) -> Bool {
 }
 
 ///|
-/// How much of the window's top its own bar takes: full-bleed image stage floats the top bar as an overlay without
-/// shrinking fitted image height (zuozijian, 2026-11-25).
+/// How much of the window's top a fitted picture keeps clear of: the system's own band over the window (a phone's status
+/// bar, `ui::system_bars().top`; a phone's browser or installed web page has one too), never the viewer's own bar, which
+/// floats over the full-bleed stage without shrinking the picture (zuozijian, 2026-11-25). None where the host's bars
+/// are laid out by the host (iPhone Duo, `native_on`) or the system has none (a desktop window).
 fn Viewer::bar_over(_self : Viewer, _w : Double) -> Double {
-  0.0
+  if sf::native_on() { 0.0 } else { sf::dmax(0.0, ui::system_bars().top) }
+}
+
+///|
+/// How much of the window's foot a fitted picture keeps clear of: the system's own band under the window (a phone's
+/// home indicator, `ui::system_bars().bottom`) as it is, never what the keyboard leaves of it (`nav_foot`,
+/// `bars_foot`): the keyboard changes neither the picture's fit nor where it rests. A phone's browser says no band at
+/// all while its keyboard is up (`ime` > 0), so the last one said before it is kept till it goes. None where the host
+/// lays its bars out itself (`native_on`) or the system has none.
+fn Viewer::foot_over(self : Viewer, _w : Double, ime : Double) -> Double {
+  if sf::native_on() {
+    self.foot_held = 0.0
+    return 0.0
+  }
+  let raw = sf::dmax(0.0, ui::system_bars().bottom)
+  if ime <= 0.0 {
+    self.foot_held = raw
+    raw
+  } else {
+    sf::dmax(raw, self.foot_held)
+  }
 }
 
 ///|

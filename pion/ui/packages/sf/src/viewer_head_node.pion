@@ -13,7 +13,7 @@ import "view"
 
 ///|
 /// The floating bar in `parent` (a layer over the viewer's, all of its room): page glass (`glass`, as the theme says),
-/// round, 44 high, the room's top (`top`) or 8 down (16 over 640: `width`, the window's), 16 in from the window's sides
+/// round, 44 high, 6 below the room's top (`top`) and at least 8 down (16 over 640: `width`, the window's), 16 in from the window's sides
 /// at most (32 over 640) and 1080 wide at most; `name` first (`meta` after it over 640), cut short before the tools give
 /// way, then what `tools` makes in the row of tools it is given (`holds`: which they are, as that changes), then ×
 /// (`close` as it is pressed). Saying neither (a picture's, a film's): split to the two sides as the player's bar is, a
@@ -53,7 +53,7 @@ pub fn viewer_head_node(parent : view::View, name : () -> String, meta : () -> S
     }), loc="src/controls/viewer_head_node.mbt:57:5-60:8@ui")
     |> ignore
     room.box(fn(down) {
-      down.height(.By(fn() { Some(dmax(top(), if small() { vfr_head_top_small } else { vfr_head_top })) }), loc="src/controls/viewer_head_node.mbt:63:7-63:107@ui") |> ignore
+      down.height(.By(fn() { Some(viewer_head_top(top(), width())) }), loc="src/controls/viewer_head_node.mbt:63:7-63:107@ui") |> ignore
     }, loc="src/controls/viewer_head_node.mbt:62:5-64:7@ui")
     |> ignore
     // (saying neither name nor meta, none of them: its tools from its start, as round in its corner as at its end)
