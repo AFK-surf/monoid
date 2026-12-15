@@ -248,3 +248,38 @@ test("ModelCatalog reprices kept session_usage rows that had unpriced calls once
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("catalog refresh skips malformed usage and reads only the unpriced index after upgrade", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "catalog-index-"));
+  const path = join(dir, "stillfail.db");
+  const fresh = Store.open(path);
+  fresh.db.exec("DROP INDEX session_usage_unpriced; INSERT INTO session_usage VALUES ('bad', 'nope')");
+  fresh.close();
+
+  const store = Store.open(path);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const db = store.db;
+  const prepare = t.mock.method(db, "prepare");
+  assert.deepEqual(store.unpricedUsageSessions(), []);
+  const sql = prepare.mock.calls.find(({ arguments: [query] }) => query.startsWith("SELECT session FROM session_usage"))?.arguments[0];
+  prepare.mock.restore();
+  assert.ok(sql);
+  const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all().map((row) => row.detail);
+  assert.deepEqual(plan, ["SCAN session_usage USING INDEX session_usage_unpriced"]);
+
+  db.exec("DELETE FROM session_usage WHERE session='bad'; INSERT INTO session_usage VALUES ('bad', 'nope')");
+  let first = 1;
+  for (const last of [1000, 3000, 10000]) {
+    db.prepare(`WITH RECURSIVE seq(n) AS (VALUES(?) UNION ALL SELECT n+1 FROM seq WHERE n<?)
+      INSERT INTO session_usage SELECT 'paid-'||n, json_object('unpricedCalls',0) FROM seq`).run(first, last);
+    assert.deepEqual(store.unpricedUsageSessions(), []);
+    db.exec("INSERT INTO session_usage VALUES ('target', json_object('unpricedCalls',2))");
+    assert.deepEqual(store.unpricedUsageSessions(), ["target"]);
+    db.exec("UPDATE session_usage SET usage=json_object('unpricedCalls',0) WHERE session='target'");
+    assert.deepEqual(store.unpricedUsageSessions(), []);
+    db.exec("UPDATE session_usage SET usage='nope' WHERE session='target'");
+    assert.deepEqual(store.unpricedUsageSessions(), []);
+    db.exec("DELETE FROM session_usage WHERE session='target'");
+    first = last + 1;
+  }
+});

@@ -2457,7 +2457,7 @@ export class Store {
 
   /// Keys of sessions whose kept usage summary still has calls of an unpriced model, so a catalog update can price them.
   unpricedUsageSessions(): string[] {
-    return this.#all("SELECT session FROM session_usage WHERE json_extract(usage, '$.unpricedCalls') > 0").map((r) => r.session as string);
+    return this.#all("SELECT session FROM session_usage WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0").map((r) => r.session as string);
   }
 
   /// Every session's key.

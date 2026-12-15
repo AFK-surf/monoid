@@ -1683,6 +1683,8 @@ export function addTellIndexes(db: DatabaseSync): void {
   addAgentIndex(db);
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at)");
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
+  // Catalog refresh reads only sessions with unpriced calls. Skip malformed usage on upgrade and on writes.
+  db.exec("CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0");
   db.exec("CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision')");
   // The archive's, a page at a time by
   // when each was archived (ARCHIVED_PAGE): its whole list was made at once, 60 s on a station (2026-11-03).

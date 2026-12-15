@@ -1239,6 +1239,16 @@
           "pion_refs": [
             "pion/station-host/host_sessions/src/model_catalog_parity_test.pion::parity(model-catalog): learn_catalog prices, facts, tiered Antigravity fallback, and price_table"
           ]
+        },
+        {
+          "assertion": "Store.unpricedUsageSessions() scans only session_usage_unpriced and skips malformed usage rows across upgrades and writes",
+          "why": "EXPLAIN QUERY PLAN and direct malformed-row table writes inspect the SQLite query plan in-process rather than over HTTP; Pion parity is verified in domain_usage_comma_models_catalog_test.pion",
+          "node_tests": [
+            "catalog refresh skips malformed usage and reads only the unpriced index after upgrade"
+          ],
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/domain_usage_comma_models_catalog_test.pion::model-catalog: repricing skips malformed usage and costs the same as priced sessions grow"
+          ]
         }
       ]
     },
