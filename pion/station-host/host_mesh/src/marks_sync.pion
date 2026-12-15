@@ -57,6 +57,20 @@ fn MarksSyncState::new() -> MarksSyncState {
   }
 }
 
+/// Whether a step looks at the roster: something changed, or a backoff ran out for a peer not asked already (one asked
+/// is woken by its answer, never its backoff).
+fn MarksSyncState::wakes(self : MarksSyncState, now : Int64) -> Bool {
+  if self.dirty { return true }
+  for k in self.retries.keys() {
+    if self.inflight.contains(k) { continue }
+    match self.retries.get(k) {
+      Some((_, due)) if due <= now => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 fn marks_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
 
 fn marks_unknown_method(why : String) -> Bool {
@@ -257,15 +271,11 @@ fn Plane::marks_sync_step_with(
     st.was_peers_current = true
     st.dirty = true
   }
-  let mut has_due_retry = false
-  for k in st.retries.keys() {
-    match st.retries.get(k) {
-      Some((_, due)) if due <= now => { has_due_retry = true; break }
-      _ => ()
-    }
-  }
-  if !st.dirty && !has_due_retry { return }
+  if !st.wakes(now) { return }
   st.dirty = false
+  // Every peer looked at: a backoff of one not looked at (gone from the roster, its workspace now the hub's) is let
+  // go of, else it would wake every step and the fingerprint be made again for nothing.
+  let looked : Map[String, Bool] = Map::new()
   let listed = store.memberships(secs.to_double())
   for m in listed {
     if m.rig.is_some() { continue }
@@ -277,11 +287,13 @@ fn Plane::marks_sync_step_with(
         Some(s) if s != "" && s != self.client.key.id && eligible(store, ws, s, secs).is_some() => s
         _ => continue
       }
+      let k = marks_sync_key(ws, pid)
+      looked.set(k, true)
+      // (the rest not looked at: their backoffs are kept for the next step)
       if st.inflight.length() >= MARKS_SYNC_MAX_INFLIGHT {
         st.dirty = true
         return
       }
-      let k = marks_sync_key(ws, pid)
       if st.inflight.contains(k) { continue }
       match st.retries.get(k) {
         Some((_, due)) if due > now => continue
@@ -289,7 +301,10 @@ fn Plane::marks_sync_step_with(
       }
       let need_pull = !st.pulled.contains(k)
       let need_resync = st.resync.contains(k)
-      if !need_pull && !need_resync && st.level.get(k) == Some(fp) { continue }
+      if !need_pull && !need_resync && st.level.get(k) == Some(fp) {
+        let _ = st.retries.remove(k)
+        continue
+      }
       let _ = st.resync.remove(k)
       let empty_ats : Array[(String, Int64)] = []
       let (phase, req, sent_ats) = if need_pull {
@@ -324,6 +339,9 @@ fn Plane::marks_sync_step_with(
       }
     }
   }
+  let gone : Array[String] = []
+  for k in st.retries.keys() { if !looked.contains(k) && !st.inflight.contains(k) { gone.push(k) } }
+  for k in gone { let _ = st.retries.remove(k) }
 }
 
 fn Plane::drain_marks_sync_replies(self : Plane, now : Int64, secs : Int64) -> Unit {
