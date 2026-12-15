@@ -472,8 +472,12 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
   // (in Comma's look its tooltip: rounded-md, a surface's half-point line, shadow-xs; read as it is made, as Comma's
   // other looks are)
   let comma = comma_look_set.untracked()
-  glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=if comma { comma_shadow_xs } else { glass_overlay_shadow }, solid_edge=if comma { fn() { (comma_surface_edge_w, library_theme().p.line) } } else { glass::liquid_overlay_solid_edge }, panel=true)
-  .radius(.By(fn() { if comma { comma_control_corner } else { tip_r() } }), loc="src/controls/tip_node.mbt:513:3-521:21@ui")
+  let surface = if comma {
+    comma_surface_decorate(t, comma_control_corner, light=comma_tokens::shadow_xs, dark=comma_tokens::shadow_dark_xs)
+  } else {
+    glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true).radius(.By(tip_r))
+  }
+  surface
   // (its ground in first, its words after, as kit's tip_in and pop_out have them (ground_first): the ground the first
   // half of the way in, the words the second; going, the other way round)
   .alpha(.By(fn() {

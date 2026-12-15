@@ -862,7 +862,7 @@ pub fn row_tile_side_node(parent : view::View, t : view::View) -> () -> Option[D
 /// picker's): Comma's `radius-sm` (comma_menu_row_corner, concentric with 12 pt menu container + 6 pt `panel_pad`),
 /// or `small_panel_inner(r_menu)` in the default look. Read as it is made, as look_corner.
 pub fn menu_item_corner() -> Double {
-  if comma_look_set.untracked() { comma_menu_row_corner } else { small_panel_inner(r_menu) }
+  menu_corner_for(fn() { small_panel_inner(r_menu) })
 }
 
 ///|
@@ -3125,7 +3125,7 @@ pub fn page_card_corner() -> Double {
 /// A control's corner where it is a capsule in still.fail's look (a button of words, a chip, a key to record a
 /// shortcut): in Comma's look its controls' (Button's rounded-md: comma_control_corner). Read as it is made.
 pub fn capsule_control_corner() -> Double {
-  if comma_look_set.untracked() { comma_control_corner } else { 1.0e6 }
+  control_corner_for(fn() { 1.0e6 })
 }
 
 ///|
@@ -3184,3 +3184,50 @@ pub fn settings_rows_rule_node(card : view::View, side : Double) -> Unit {
 /// What a card that draws the lines between its rows itself (settings_rows_rule_node) lends what is made on it: a row
 /// rule a page puts in by hand there (card_rule_node) draws none, so no line is drawn twice.
 let rows_ruled_lent : view::Lent[Bool] = view::Lent::new()
+
+///|
+/// The style radius for a capsule control. Keep Full for the native style resolver.
+pub fn capsule_control_radius() -> ui::Radius {
+  if comma_look_set.untracked() { .Exact(comma_control_corner) } else { .Full }
+}
+
+///|
+pub fn surface_edge_w() -> Double {
+  if comma_look_set.untracked() { comma_surface_edge_w } else { 1.0 }
+}
+
+///|
+pub fn icon_key_corner(fallback : Double) -> Double {
+  if comma_look_set.untracked() { comma_icon_key_corner } else { fallback }
+}
+
+///|
+pub fn control_corner_for(fallback : () -> Double) -> Double {
+  if comma_look_set.untracked() { comma_control_corner } else { fallback() }
+}
+
+///|
+pub fn menu_corner_for(fallback : () -> Double) -> Double {
+  if comma_look_set.untracked() { comma_menu_row_corner } else { fallback() }
+}
+
+///|
+pub fn float_corner_for(fallback : () -> Double) -> Double {
+  if comma_look_set.untracked() { comma_float_corner } else { fallback() }
+}
+
+///|
+/// For mounted controls that follow changes to the active look.
+pub fn control_corner_live(fallback : () -> Double) -> Double {
+  if comma_look() { comma_control_corner } else { fallback() }
+}
+
+///|
+pub fn surface_outline(width~ : Double = comma_surface_edge_w) -> (Double, Int64) {
+  if comma_look() { (width, theme().p.line) } else { (0.0, 0L) }
+}
+
+///|
+pub fn control_shadow() -> (Double, Double, Int64) {
+  if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) }
+}

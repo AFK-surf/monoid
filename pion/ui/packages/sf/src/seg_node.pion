@@ -187,7 +187,7 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
           .laid_nowhere(.By(fn() { !menu() }), loc="src/controls/seg_node.pion@ui")
           .padding(.Is((seg_pad, seg_pad, seg_pad, seg_pad)), loc="src/controls/seg_node.pion@ui")
           .height(.By(fn() { Some(opt_h() + 2.0 * seg_pad) }), loc="src/controls/seg_node.pion@ui")
-          .radius(.By(fn() { if comma_look() { comma_control_corner } else { opt_h() / 2.0 + seg_pad } }), loc="src/controls/seg_node.pion@ui")
+          .radius(.By(fn() { control_corner_live(fn() { opt_h() / 2.0 + seg_pad }) }), loc="src/controls/seg_node.pion@ui")
           .ground(.By(glass::ctrl_seg_embedded_track_ink), loc="src/controls/seg_node.pion@ui")
           |> ignore
           let words = fn() { collections::arr_get(labels(), chosen()).unwrap_or("") }
@@ -402,7 +402,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
       .laid_nowhere(.By(fn() { !menu() }), loc="src/controls/seg_node.pion@ui")
       .height(.By(fn() { Some(track_h()) }), loc="src/controls/seg_node.pion@ui")
       // (a capsule; in Comma's look a control's corner, rounded-md, as its select is)
-      .radius(.By(fn() { if comma_look() { comma_control_corner } else { track_h() / 2.0 } }), loc="src/controls/seg_node.pion@ui")
+      .radius(.By(fn() { control_corner_live(fn() { track_h() / 2.0 }) }), loc="src/controls/seg_node.pion@ui")
       .ground(.By(glass::ctrl_seg_embedded_track_ink), loc="src/controls/seg_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/seg_node.pion@ui")
       .padding(.Is((seg_inset + seg_menu_in, seg_inset, seg_inset + seg_menu_in, seg_inset)), loc="src/controls/seg_node.pion@ui")

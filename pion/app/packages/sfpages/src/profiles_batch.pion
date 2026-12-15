@@ -389,7 +389,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
     .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_batch.pion@stillfail")
     .padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/profiles_batch.pion@stillfail")
-    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .radius(.By(fn() { sf::float_corner_for(fn() { ui::tree_theme().corner(.Xl3) }) }), loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::panel_surface_decorate(dock, solid=sf::panel_ground, clips=false) |> ignore
     sf::floating_host_lend(dock)

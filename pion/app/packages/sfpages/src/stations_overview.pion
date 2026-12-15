@@ -1795,7 +1795,7 @@ fn so_card_box_node(parent : view::View, body : (view::View) -> Unit, pad : Doub
     if comma_made {
       card
       // (as group_node's card in Comma's look: a surface's half-point line, no shadow)
-      .edge(.By(fn() { if sf::comma_look() { (sf::comma_surface_edge_w, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/stations_overview.pion@stillfail")
+      .edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/stations_overview.pion@stillfail")
       |> ignore
     }
     sf::corner_card_node(card, so_card_corner, inset=fn() { pad })
@@ -2065,7 +2065,7 @@ fn so_piece_skin_node(card : view::View, top : () -> Bool, foot : () -> Bool, co
       |> ignore
       if comma_made {
         // (as group_node's card in Comma's look: a surface's half-point line, no shadow)
-        skin.edge(.By(fn() { if sf::comma_look() { (sf::comma_surface_edge_w, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        skin.edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
       }
     }, loc="src/sfpages/stations_overview.pion@stillfail")
     |> ignore

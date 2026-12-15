@@ -1574,7 +1574,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .min_height(.Is(Some(36.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .padding(.Is((14.0, 6.0, 14.0, 6.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
-          .radius(.By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(ui::Radius::Full) } }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .radius(.By(fn() { sf::control_corner_for(fn() { ui::tree_theme().corner(ui::Radius::Full) }) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore

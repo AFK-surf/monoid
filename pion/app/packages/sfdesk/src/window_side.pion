@@ -219,11 +219,7 @@ fn drawer_r() -> Double {
 ///|
 /// The corner of the drawer's close standing in its corner: round in the default look, Comma's control corner in its.
 fn drawer_key_r() -> Double {
-  if sf::comma_look_now() {
-    sf::comma_control_corner
-  } else {
-    sf::bar_key_side() / 2.0
-  }
+  sf::control_corner_for(fn() { sf::bar_key_side() / 2.0 })
 }
 
 ///|

@@ -147,7 +147,7 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
         .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
         .height(.Is(Some(1.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
         .points(.Is(false))
-        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.line } else { 0L } }), loc="src/sfdesk/panel_bar_node.pion@stillfail")
+        .ground(.By(fn() { sf::surface_outline().1 }), loc="src/sfdesk/panel_bar_node.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore

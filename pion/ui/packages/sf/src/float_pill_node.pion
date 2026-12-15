@@ -52,7 +52,7 @@ pub fn float_pill_item_node(parent : view::View, icon : String, label : () -> St
     b
     .width(.Is(Some(float_button_side)), loc="src/controls/float_pill_node.pion@ui")
     .height(.Is(Some(float_button_side)), loc="src/controls/float_pill_node.pion@ui")
-    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { float_button_side / 2.0 }), loc="src/controls/float_pill_node.pion@ui")
+    .radius(.Is(control_corner_for(fn() { float_button_side / 2.0 })), loc="src/controls/float_pill_node.pion@ui")
     .margin(.Is((0.0, float_pill_gap / 2.0, 0.0, float_pill_gap / 2.0)), loc="src/controls/float_pill_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/float_pill_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/float_pill_node.pion@ui")

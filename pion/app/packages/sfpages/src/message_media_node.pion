@@ -221,7 +221,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
               // (its edge on the picture's own cut node: the picture drawn within the edge's inner rim, never under it)
               iv
               .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/message_media_node.pion@stillfail")
-              .edge(.By(fn() { if sf::comma_look() { (sf::comma_surface_edge_w, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/message_media_node.pion@stillfail")
+              .edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/message_media_node.pion@stillfail")
               |> ignore
             }
           }

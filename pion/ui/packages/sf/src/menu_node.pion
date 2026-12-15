@@ -1578,7 +1578,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
             .min_height(.Is(Some(h)), loc="src/controls/menu_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
             .lies_along(.Is(.Middle), loc="src/controls/menu_node.pion@ui")
-            .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { h / 2.0 }), loc="src/controls/menu_node.pion@ui")
+            .radius(.Is(control_corner_for(fn() { h / 2.0 })), loc="src/controls/menu_node.pion@ui")
             .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="src/controls/menu_node.pion@ui")
             .ground(.By(fn() {
               if !solid {
