@@ -19,6 +19,12 @@ struct ShownMessage {
   value : base_codec::Json
 }
 
+/// The same message with its tree drawn (`project_chat`'s `md_later`).
+fn ShownMessage::drawn(self : ShownMessage, md_provisional : Bool, value : base_codec::Json) -> ShownMessage {
+  ShownMessage::{ source: self.source, text: self.text, legacy_sender: self.legacy_sender, lang: self.lang, offset: self.offset, ago: self.ago,
+    mine: self.mine, waiting: self.waiting, outgoing: self.outgoing, agent: self.agent, md_provisional, value }
+}
+
 struct EditedMessage {
   source : base_codec::Json
   edits : Array[base_codec::Json]

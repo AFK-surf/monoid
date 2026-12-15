@@ -551,6 +551,33 @@ pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms
   (parsed_md, false)
 }
 
+/// The `md_kept` rows of `texts`' trees read in one statement before each is drawn by `md_of_kept`: those not read this
+/// run alone, keyed once (`remember_key`, taken by `md_of_kept`), and older readings asked only where a stale tree is
+/// taken (`on_stale`), so words an opening's preload never saw (`sent`, mentions, notices) read no row one at a time.
+pub fn md_preload_texts(md_store : store::MdStore, texts : Array[String]) -> Unit {
+  if texts.length() == 0 { return }
+  let trees = md_store.trees()
+  let keyed : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  for text in texts {
+    if keyed.get(text).is_some() || trees.has(text) { continue }
+    keyed.set(text, true)
+    let k = md_store.take_key_for(text)
+    md_store.remember_key(text, k)
+    keys.push(k)
+  }
+  if keys.length() > 0 { md_store.preload(keys, older=md_store.on_stale.is_some()) }
+}
+
+/// An agent's message whose tree is drawn after the page's words are all known (`md_preload_texts`), in its place.
+struct MdLater {
+  at : Int
+  fields : Array[(String, base_codec::Json)]
+  slot : Int
+  seq : Int
+  text : String
+}
+
 /// Project a chat's detail view (`ChatView`) from SQLite with **zero SQL writes** on cold open.
 pub fn project_chat(
   db : sql::Sql,
@@ -886,6 +913,8 @@ pub fn project_chat(
     waiting_count -= 1
   }
   let kept : Map[Int, ShownMessage] = Map::new()
+  // (agents' messages whose trees are drawn once every message's words are known, their rows read in one statement)
+  let md_later : Array[MdLater] = []
   let times_kept : Map[Int, MessageMade] = Map::new()
   // A station offer is tied to the merged message, before blocked_under can remove rows. Never send its code.
   let cap_choices : Array[Int64] = []
@@ -1106,7 +1135,8 @@ pub fn project_chat(
     ]
     // The edit timestamp stays with the core entry. The page receives its current text.
     // (whether its tree is of an older reading: `ShownMessage.md_provisional`)
-    let mut md_provisional = false
+    let md_provisional = false
+    let mut md_slot = -1
     if author_kind == "agent" && text.length() > 0 {
       let old = match message_memo { Some(m) => m.items.get(n); None => None }
       // Rewording a timestamp or applying a reaction makes a new message. Its tree read as the words are read now is
@@ -1117,14 +1147,13 @@ pub fn project_chat(
         Some(was) if was.text == text && !was.md_provisional => base_codec::json_get(was.value, "md")
         _ => None
       }
-      mf.push(("md", match tree {
-        Some(j) => j
+      match tree {
+        Some(j) => mf.push(("md", j))
         None => {
-          let (j, provisional) = md_of_kept(md_store, text, thread, now_ms)
-          md_provisional = provisional
-          md_for_origin(j, notice_ctx.origin)
+          md_slot = mf.length()
+          mf.push(("md", base_codec::json_null()))
         }
-      }))
+      }
     } else if author_kind == "person" {
       // (a person's words drawn as they wrote them: `views.ts` `drawn`, `refLinks.ts` `personWords`)
       mf.push(("words", drawn_words(words_units(text), false, origin=notice_ctx.origin)))
@@ -1184,6 +1213,9 @@ pub fn project_chat(
       }
     }
     let value = base_codec::json_obj(mf)
+    if md_slot >= 0 {
+      md_later.push(MdLater::{ at: messages.length(), fields: mf, slot: md_slot, seq: n, text })
+    }
     messages.push(value)
     match message_memo {
       Some(m) => {
@@ -1194,6 +1226,21 @@ pub fn project_chat(
         }
       }
       None => ()
+    }
+  }
+  if md_later.length() > 0 {
+    let texts : Array[String] = []
+    for l in md_later { texts.push(l.text) }
+    md_preload_texts(md_store, texts)
+    for l in md_later {
+      let (j, provisional) = md_of_kept(md_store, l.text, thread, now_ms)
+      l.fields[l.slot] = ("md", md_for_origin(j, notice_ctx.origin))
+      let value = base_codec::json_obj(l.fields)
+      messages[l.at] = value
+      match kept.get(l.seq) {
+        Some(was) => kept.set(l.seq, was.drawn(provisional, value))
+        None => ()
+      }
     }
   }
   match message_memo { Some(m) => { m.items = kept; m.edits = merged; m.times = times_kept }; None => () }
