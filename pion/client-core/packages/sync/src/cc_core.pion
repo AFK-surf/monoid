@@ -527,7 +527,7 @@ pub struct ClientCore {
   overview_readings : OverviewReadings
   /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
   opened_kept : OpenedKeptState
-  /// Where each moved chat is now, of `moved` read whole while it stands as read (`cc_moved_cached.pion`).
+  /// Where each moved chat asked is now, held by chat while `moved` stands as read (`cc_moved_cached.pion`).
   moved_cache : MovedStationsCache
   /// The opened lists' and links' targets read of `chat` that `chat_opened_named` did not keep, written after the view.
   opened_meta : store::OpenedMetaPending

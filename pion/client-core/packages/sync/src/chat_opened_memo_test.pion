@@ -210,10 +210,10 @@ test "chat_opened_memoized_across_parent_streaming_and_row_updates" {
   }
   com_must(first_opened.length() == 60, "expected 60 opened chats, got " + first_opened.length().to_string())
   let init_named = com_count_sql(sim, store::sql_chat_named_many())
-  let init_moved = com_count_sql(sim, store::sql_moved_all_bounded())
+  let init_moved = com_count_sql(sim, "WITH RECURSIVE opened_path(")
   com_must(init_named >= 1, "initial open runs chat_named_many")
-  com_must(init_moved == 1, "initial open reads moved once: " + init_moved.to_string())
-  com_must(com_count_sql(sim, "WITH RECURSIVE opened_path(") == 0, "no recursive walk of moved")
+  com_must(init_moved == 1, "initial open walks moved once: " + init_moved.to_string())
+  com_must(com_count_sql(sim, store::sql_moved_all_bounded()) == 0, "moved never read whole")
 
   // 1) Parent chat streams 10 new messages AND updates parent row (`last`/`lastActiveAt`)
   //    with structurally identical `opened`: `#opened` must do 0 SQLite work (`chat_named_many`,
@@ -242,7 +242,7 @@ test "chat_opened_memoized_across_parent_streaming_and_row_updates" {
     com_must(physical_equal(streamed_opened_j, first_opened_j), "unchanged opened list preserves exact array reference at step " + k.to_string())
   }
   let after_named = com_count_sql(sim, store::sql_chat_named_many())
-  let after_moved = com_count_sql(sim, store::sql_moved_all_bounded())
+  let after_moved = com_count_sql(sim, "WITH RECURSIVE opened_path(")
   let spent_after = core.spent_part_ms("chat.opened")
   com_must(after_named == init_named, "streaming parent messages and parent row metadata must not re-run chat_named_many: init=" + init_named.to_string() + " after=" + after_named.to_string())
   com_must(after_moved == init_moved, "streaming parent messages and parent row metadata must not re-run moved_stations_for: init=" + init_moved.to_string() + " after=" + after_moved.to_string())
@@ -276,7 +276,7 @@ test "chat_opened_memoized_across_parent_streaming_and_row_updates" {
     _ => panic("missing opened after move")
   }
   com_must(com_count_sql(sim, store::sql_chat_named_many()) == init_named + 2, "sub-chat move must recompute #opened once")
-  com_must(com_count_sql(sim, store::sql_moved_all_bounded()) == init_moved + 1, "a move reads moved once again")
+  com_must(com_count_sql(sim, "WITH RECURSIVE opened_path(") == init_moved + 1, "a move walks moved once again")
   match com_opened_find(move_opened, "sub-1") {
     Some(item) => com_must(j_str(item, "station") == st2, "sub-1 moved to ws/b: " + j_str(item, "station"))
     None => panic("sub-1 missing after move")
