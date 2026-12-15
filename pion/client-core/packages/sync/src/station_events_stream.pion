@@ -242,15 +242,15 @@ pub fn StationEvents::apply_marks_to_db(
     match ready {
       Some(snapshot) => {
         let rows = self.retold_shared_rows(snapshot.rows)
-        match self.apply_retold_shared_removals(b, staged_ids) {
+        match self.reconcile_listing_in_burst(b, rows, staged_ids) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        match self.drop_unlisted_shared_in_burst(b, rows, staged_ids) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer)) {
+        let skip = if is_whole && !changed && !self.shared_refetch &&
+        was_hidden_known == viewer.hidden_known && was_muted_known == viewer.muted_known {
+          Some(self.listing_skip(viewer, targets))
+        } else { None }
+        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }

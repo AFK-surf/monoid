@@ -589,6 +589,100 @@ pub fn StationEvents::apply_thread_entries(
   }
 }
 
+fn StationEvents::reconcile_listing_in_burst(self : StationEvents, b : sql::Burst, rows : Array[base_codec::Json], ids : Array[String]) -> sql::SqlResult[Unit] {
+  match self.apply_retold_shared_removals(b, ids) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => self.drop_unlisted_shared_in_burst(b, rows, ids)
+  }
+}
+
+struct SharedListingSkip {
+  viewer : SharedViewer
+  dirty_sessions : Map[String, Bool]
+  dirty_threads : Map[Int, Bool]
+  dirty_ids : Map[String, Bool]
+}
+
+fn StationEvents::listing_skip(self : StationEvents, viewer : SharedViewer, targets : MarkTargets) -> SharedListingSkip {
+  let skip = SharedListingSkip::{ viewer, dirty_sessions: Map::new(), dirty_threads: Map::new(), dirty_ids: Map::new() }
+  for key in targets.sessions { skip.dirty_sessions.set(key, true) }
+  for th in targets.threads { skip.dirty_threads.set(th, true) }
+  for th in self.woke.reads_confirmed.keys() { skip.dirty_threads.set(th, true) }
+  for th in self.woke.reads_asked.keys() { skip.dirty_threads.set(th, true) }
+  for id in self.shared_events.keys() { skip.dirty_ids.set(id, true) }
+  skip
+}
+
+struct SharedListingRow {
+  digest : String
+  ord : Double
+  thread : Option[Int64]
+  session : Option[String]
+}
+
+let listing_meta_sql : String = "SELECT s.id, s.digest, c.ord, c.made, c.thread, c.session FROM shared_sidecar s CROSS JOIN chat c ON c.station = s.station AND c.archived = 0 AND c.id = s.id WHERE s.station = ?"
+let listing_moved_sql : String = "SELECT session FROM moved WHERE station = ?"
+
+fn SharedListingSkip::unchanged(self : SharedListingSkip, row : base_codec::Json, id : String, old : SharedListingRow) -> Bool {
+  // Pins use the row id. Hidden may use the origin thread of a row without a thread.
+  if id == "" || self.dirty_ids.contains(id) || self.dirty_sessions.contains(id) ||
+  old.digest == "" || j_opt_str(row, "digest") != Some(old.digest) || peek_row_archived(row) ||
+  shared_row_place(row) != Some(old.ord) || j_opt_str(row, "clientKey").unwrap_or("") != "" { return false }
+  // A match also rules out changes to the local row's mark keys since its sidecar was written.
+  if j_opt_str(row, "session") != old.session || j_opt_int64(row, "thread") != old.thread { return false }
+  if old.session is Some(key) && self.dirty_sessions.contains(key) { return false }
+  let thread = match old.thread {
+    Some(th) => Some(th)
+    None => j_opt_int64(shared_field(row, "origin"), "thread")
+  }
+  match thread {
+    Some(th) => !self.dirty_threads.contains(th.to_int())
+    None => true
+  }
+}
+
+fn StationEvents::dirty_listing(self : StationEvents, b : sql::Burst, chats : Array[base_codec::Json], skip : SharedListingSkip, skipped : Array[Bool]) -> sql::SqlResult[Array[base_codec::Json]] {
+  let params = [sql::SqlParam::Text(self.station)]
+  match store::row_typed(b.db, "SELECT lang FROM shared_meta WHERE station = ?", params, fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(lang) if lang != Some(Some(self.shared_lang)) => return sql::SqlResult::Ok(chats)
+    _ => ()
+  }
+  match shared_rows_lang_read(self.rd, b.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(lang) if lang != "" && lang != self.shared_lang => return sql::SqlResult::Ok(chats)
+    _ => ()
+  }
+  let held : Map[String, SharedListingRow] = Map::new()
+  match b.query_each(listing_meta_sql, params, fn(r : sql::SqlRow) -> Bool {
+    let made = r.col_int64(3)
+    if made == 6L || made == -6L {
+      held.set(r.col_text(0), SharedListingRow::{ digest: r.col_text(1), ord: r.col_double(2), thread: r.col_opt_int64(4), session: r.col_opt_text(5) })
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  match b.query_each(listing_moved_sql, params, fn(r : sql::SqlRow) -> Bool {
+    skip.dirty_sessions.set(r.col_text(0), true)
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  let dirty : Array[base_codec::Json] = []
+  for item in chats {
+    let id = j_str(item, "id")
+    let old = held.get(id)
+    held.remove(id) // A second occurrence must observe the first write.
+    let same = match old { Some(row) => skip.unchanged(item, id, row); None => false }
+    skipped.push(same)
+    if !same { dirty.push(item) }
+  }
+  sql::SqlResult::Ok(dirty)
+}
+
 /// Ingest an initial or refreshed snapshot (`GET /chats` top-level JSON array `[...]` matching
 /// `station/mb/src/readops/viewerrows.mbt:249`, OR `{chats, threads, entries, sessions, jobs}`
 /// object wrapper) in a single `sql::Burst` transaction and emit coalesced `CoreEvent` notifications.
@@ -599,40 +693,59 @@ fn StationEvents::write_chat_listing_in_burst(
   changed_chats : Array[String],
   first : Array[Bool],
   viewer : Option[SharedViewer] = None,
+  skip_unchanged : Option[SharedListingSkip] = None,
 ) -> sql::SqlResult[Int] {
   match chats_listed_in_burst(b, self.station) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(l) => first[0] = !l
   }
-  let held_marks = HeldMarksCache::for_rows(chats)
+  let skipped : Array[Bool] = []
+  let dirty = match skip_unchanged {
+    Some(skip) => match self.dirty_listing(b, chats, skip, skipped) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => rows
+    }
+    None => chats
+  }
+  let viewer = match skip_unchanged { Some(skip) => Some(skip.viewer); None => viewer }
+  let held_marks = HeldMarksCache::for_rows(dirty)
   // (the rows they will be written over, read once for all of them)
-  let known = match self.chat_rows_known_in_burst(b, chats) {
+  let known = match self.chat_rows_known_in_burst(b, dirty) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(k) => k
   }
-  for item in chats {
-    let put_res = if is_shared_chat_row(item) {
-      match held_marks.get(b, self.station, item) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(marks) => self.upsert_chat_shared_in_burst(b, item, held_marks=marks, viewer=viewer, known=Some(known))
-      }
+  // Even a row without a clientKey can confirm a pending chat by id. Keep
+  // callbacks in wire order and stop skipping if one moves other chat rows.
+  for i in 0..<chats.length() {
+    let item = chats[i]
+    let id = if skipped.length() > 0 && skipped[i] {
+      j_str(item, "id")
     } else {
-      upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known), need_counts=self.old_columns())
-    }
-    match put_res {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(put) => {
-        self.note_chat_put(put)
-        if put.changed { changed_chats.push(put.id) }
-        let cb = self.on_chat_client_key
-        let chat_gen = b.db.table_generation("chat")
-        match cb(b, put.id, j_opt_str(item, "clientKey").unwrap_or("")) {
+      let put_res = if is_shared_chat_row(item) {
+        match held_marks.get(b, self.station, item) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(marks) => self.upsert_chat_shared_in_burst(b, item, held_marks=marks, viewer=viewer, known=Some(known))
         }
-        // (a chat asked for here and made: rows it moved read again as they now are)
-        if b.db.table_generation("chat") != chat_gen { known.forget() }
+      } else {
+        upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known), need_counts=self.old_columns())
       }
+      match put_res {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(put) => {
+          self.note_chat_put(put)
+          if put.changed { changed_chats.push(put.id) }
+          put.id
+        }
+      }
+    }
+    let chat_gen = b.db.table_generation("chat")
+    match (self.on_chat_client_key)(b, id, j_opt_str(item, "clientKey").unwrap_or("")) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if b.db.table_generation("chat") != chat_gen {
+      known.forget()
+      skipped.clear()
     }
   }
   let changed = if self.rows_told.length() > 0 { 1 } else { 0 }
@@ -691,16 +804,23 @@ pub fn StationEvents::apply_snapshot(
     let mut count = 0
     if has_chats_arr && (!waiting || rows.length() > 0) {
       if reconcile {
-        match self.apply_retold_shared_removals(b, changed_chats) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        match self.drop_unlisted_shared_in_burst(b, rows, changed_chats) {
+        match self.reconcile_listing_in_burst(b, rows, changed_chats) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
       }
-      match self.write_chat_listing_in_burst(b, rows, changed_chats, first) {
+      let skip = match self.shared_viewer {
+        Some(v) if reconcile && !self.shared_refetch => {
+          match self.shared_identity_changed(b, v) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(false) if self.shared_visibility_in_burst(b) == (v.hidden_known, v.muted_known) =>
+            Some(self.listing_skip(v, MarkTargets::{ sessions: [], threads: [] }))
+            _ => None
+          }
+        }
+        _ => None
+      }
+      match self.write_chat_listing_in_burst(b, rows, changed_chats, first, skip_unchanged=skip) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => count += n
       }
