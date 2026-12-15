@@ -185,6 +185,7 @@ fn tg_attempt(
   has_keyboard : Bool,
   numbered : Bool,
 ) -> Result[(String, String, String), TgPostError] {
+  if tg_stop_gate(stop) is Err(e) { return Err(tg_post_said(e)) }
   let cancel_fd = host_runtime::subscribe(stop)
   let call = fn() -> Result[base_codec::Json, TgApiError] { tg_api(token, "sendMessage", base_codec::json_obj(params), cancel_fd=cancel_fd) }
   let sent_res = tg_sending(w, stop, words, call, false)
@@ -414,6 +415,7 @@ pub fn telegram_post_typed(
       Err(e) => return Err(tg_post_said(e))
     }
     let kind = if station_connects::tg_is_photo(f.name, sizes[k]) { "photo" } else { "document" }
+    if tg_stop_gate(stop) is Err(e) { return Err(tg_post_said(e)) }
     let cancel_fd = host_runtime::subscribe(stop)
     let call = fn() -> Result[base_codec::Json, TgApiError] { tg_send_file(token, kind, chat, topic, f.name, bytes, cancel_fd=cancel_fd) }
     let file_res = tg_sending(w, stop, words, call, false)
@@ -527,6 +529,8 @@ pub fn telegram_card_ended(
     Some(a) => a
     None => return
   }
+  // (a stopped connect leaves its card as it is: the answered set is process-wide and would say it was ended)
+  if host_runtime::cancelled(stop) { return }
   if telegram_was_answered(connect, chat, ts) { return }
   telegram_answered(connect, chat, ts)
   // How its message was sent, which only the station knows (Telegram gives no message's text)
@@ -592,6 +596,7 @@ pub fn telegram_session_link(url : String, label : String) -> String {
 
 /// A file a person sent, by its `tg-file:<file_id>` url (the connect's download limit). A stop ends it, as it ends a send.
 pub fn telegram_download(w : World, words : host_upkeep::Words, token : String, name : String, url : String, stop : host_runtime::CancelToken) -> Result[Bytes, String] {
+  if host_runtime::cancelled(stop) { return Err(tg_stopped_error()) }
   let cancel_fd = host_runtime::subscribe(stop)
   let res = telegram_download_with(words, token, name, url, stop, cancel_fd)
   if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }

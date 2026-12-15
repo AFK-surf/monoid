@@ -7,6 +7,7 @@ import "drive_io_proto"
 import "group_proto"
 import "host_connects"
 import "host_runtime"
+import "host_sessions"
 import "host_upkeep"
 import "net"
 import "screens_proto"
@@ -439,6 +440,16 @@ pub fn main(w : World) -> Int {
 }
 
 fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
+  if args.length() >= 2 && args[1] == "--telegram-call-stop" {
+    if let Err(e) = run_e2e_step(w, "telegram_call_stop_e2e", test_telegram_call_stop_e2e(w, base)) { return fail(w, e) }
+    return 0
+  }
+  if args.length() >= 2 && args[1] == "--telegram-stop" {
+    if let Err(e) = run_e2e_step(w, "telegram_download_stop_e2e", test_telegram_download_stop_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_send_stop_e2e", test_telegram_send_stop_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_connect_stop_e2e", test_telegram_connect_stop_e2e(w, base)) { return fail(w, e) }
+    return 0
+  }
   if args.length() >= 2 && args[1] == "--platform-places-perms" {
     if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
     io_println(w, "PASS: platform_places_perms_e2e")
@@ -707,6 +718,14 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   }
   match test_telegram_send_stop_e2e(w) {
     Ok(_) => io_println(w, "PASS: telegram_send_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_connect_stop_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_connect_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_call_stop_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_call_stop_e2e")
     Err(e) => return fail(w, e)
   }
   let without_comma_ws = args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws"

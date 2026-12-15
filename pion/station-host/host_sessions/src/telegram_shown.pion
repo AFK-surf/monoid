@@ -24,7 +24,8 @@ struct TelegramShowJob {
   by : String
 }
 
-fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop0 : host_runtime::CancelToken) -> Unit {
+  let stop = telegram_call_stop(self.data, self.connect_id, stop0)
   let cfg = match telegram_config_of(self.data, self.connect_id) { Some(c) => c; None => return }
   if self.ended == "" {
     host_connects::telegram_working(w, stop, cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
