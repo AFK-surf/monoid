@@ -1752,7 +1752,8 @@ test("dual-exporter A -> B -> A --compact-heads handover refreshes manifest_cach
     const expB = new ExportClient(binB, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
     expB.now = NOW + 10_000;
     await expB.ask({ type: "places", places: PLACES });
-    let pB = await expB.ask({ type: "pass", told: nothingTold() });
+    // (within 30 minutes of A's whole sweep: the changed session told, as the station tells it)
+    let pB = await expB.ask({ type: "pass", told: { ...nothingTold(), transcriptSessions: ["chat:a"] } });
     while (pB.more) pB = await expB.ask({ type: "pass", told: nothingTold() });
     const headB = pB.heads[HOME] as Record<string, any>;
     const rootB = String(headB.transcriptManifest);
@@ -2096,7 +2097,8 @@ test("dual-exporter same-gen paginated transcript sweep handover restores all 4/
     const expB = new ExportClient(binB, made.db, rep, made.data, flags);
     expB.now = NOW + 15_000;
     await expB.ask({ type: "places", places: PLACES });
-    const pB1 = await expB.ask({ type: "pass", told: nothingTold() });
+    // (within 30 minutes of A's whole sweep: a whole sweep told, as the station tells one due)
+    const pB1 = await expB.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
     assert.equal(pB1.more, true, `${labelB}: same-gen page 1 must have more=true`);
     assert.equal(String(pB1.heads[HOME].gen), gen, `${labelB}: must stay on same gen`);
     await expB.close();
