@@ -56,11 +56,11 @@ pub fn job_scope_nul_workspaces_sql() -> String {
 }
 
 pub fn search_job_batch_first_sql() -> String {
-  "SELECT rowid AS seq, id, name, command, cwd, port, state, started_at FROM jobs WHERE session_key = ? AND rowid <= ? ORDER BY rowid LIMIT ?"
+  job_scan([], true).sql
 }
 
 pub fn search_job_batch_next_sql() -> String {
-  "SELECT rowid AS seq, id, name, command, cwd, port, state, started_at FROM jobs WHERE session_key = ? AND rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?"
+  job_scan([], false).sql
 }
 
 pub fn search_job_session_first_sql(end_expr : String) -> String {
@@ -225,8 +225,11 @@ pub fn small_job_scope_of(
 
 /// Last entry of each thread in `marks` (an `IN` list): one seek of the `entries` primary key a thread (SQLite's
 /// `MAX` on an index), never a walk of its entries as `GROUP BY` would make; null for a thread with none.
-pub fn thread_ends_sql(marks : String) -> String {
-  "SELECT t.id AS _tid, (SELECT MAX(e.n) FROM entries e WHERE e.thread = t.id) AS n FROM threads t WHERE t.id IN (" +
+pub fn thread_ends_sql(marks : String, batch : Bool = false) -> String {
+  let extra = if batch {
+    ", (SELECT MIN(e.n) FROM entries e WHERE e.thread = t.id), EXISTS(SELECT 1 FROM entries INDEXED BY entries_edits WHERE thread = t.id AND target IS NOT NULL)"
+  } else { "" }
+  "SELECT t.id AS _tid, (SELECT MAX(e.n) FROM entries e WHERE e.thread = t.id) AS n" + extra + " FROM threads t WHERE t.id IN (" +
   marks +
   ")"
 }
@@ -263,4 +266,59 @@ pub fn jobs_window_chats_sql(marks : String) -> String {
   "SELECT ts.session AS _sk, t.id FROM thread_sessions ts INDEXED BY thread_sessions_session CROSS JOIN threads t ON t.id = ts.thread WHERE ts.session IN (" +
   marks +
   ") AND t.surface = 'chat' ORDER BY ts.session, ts.joined_at DESC, ts.rowid DESC"
+}
+
+/// A necessary condition for has(). Each term fits in one field because terms split on whitespace.
+/// LIKE stops at NUL. JSON escapes can hide any part of an attachment name.
+struct SearchFilter {
+  sql : String
+  args : Array[base_codec::Json]
+}
+
+fn search_filter(words : Array[String], jobs : Bool, offset : Int) -> SearchFilter {
+  let cols = if jobs { ["name", "command", "cwd", "(':' || port)"] } else { ["text", "attachments"] }
+  let clauses : Array[String] = []
+  let args : Array[base_codec::Json] = []
+  for w in words {
+    // Escaping can double the pattern size. Leave room below SQLite's 50,000-byte LIKE limit.
+    let exact = is_caseless_exact_word(w)
+    if w == "" || w.contains("\u{0}") || (!exact && (!is_pure_ascii_bytes(w.to_bytes()) || w.to_bytes().length() > 24999)) {
+      continue
+    }
+    let pat = if exact { w } else { "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" }
+    args.push(base_codec::json_str(pat))
+    let mark = "?" + (offset + args.length()).to_string()
+    let any : Array[String] = []
+    for col in cols {
+      if exact {
+        any.push("instr(" + col + "," + mark + ") > 0")
+      } else {
+        any.push(col + " LIKE " + mark + " ESCAPE '\\'")
+        any.push("instr(" + col + ",char(0)) > 0")
+        if w.contains("k") { any.push("instr(" + col + ",'K') > 0") }
+        if w.contains("i") { any.push("instr(" + col + ",'İ') > 0") }
+      }
+      if col == "attachments" { any.push("instr(attachments,'\\') > 0") }
+    }
+    clauses.push("(" + host_shim::join_strings(any, " OR ") + ")")
+  }
+  SearchFilter::{sql: host_shim::join_strings(clauses, " AND "), args: args}
+}
+
+/// Keep the limit on source rows. Even a page with no hits must yield and recheck visibility at P4.
+fn job_scan(words : Array[String], first : Bool) -> SearchFilter {
+  let filter = search_filter(words, true, if first { 3 } else { 4 })
+  // SQLite can format a non-integer port differently from job_doc.
+  let candidate = if filter.sql == "" { "1" } else {
+    "CASE WHEN typeof(port) NOT IN ('null','integer') OR abs(CAST(port AS REAL)) > 9007199254740991 OR (" + filter.sql + ") THEN 1 ELSE 0 END"
+  }
+  let bounds = if first { "rowid <= ?2 ORDER BY rowid LIMIT ?3" } else { "rowid > ?2 AND rowid <= ?3 ORDER BY rowid LIMIT ?4" }
+  SearchFilter::{sql: "SELECT rowid AS seq, id, name, command, cwd, port, state, started_at, (" + candidate + ") FROM jobs WHERE session_key = ?1 AND " + bounds, args: filter.args}
+}
+
+fn message_scan(words : Array[String], marks : String, size : Int, edited : Bool) -> SearchFilter {
+  let filter = search_filter(words, false, size + 1)
+  let source = if edited { "created_at, thread FROM merged WHERE " } else { "at, thread FROM entries WHERE kind = 'message' AND " }
+  SearchFilter::{sql: "SELECT n, author_kind, author, text, attachments, agent_identity, " + source +
+    "thread IN (" + marks + ") AND n <= ? AND " + filter.sql + " ORDER BY thread, n LIMIT " + (SEARCH_BATCH + 1).to_string(), args: filter.args}
 }

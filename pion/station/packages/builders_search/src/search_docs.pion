@@ -31,7 +31,8 @@ struct ThreadMsgState {
   archived : Bool
   surface : String
   title : String
-  wants_messages : Bool
+  mut wants_messages : Bool
+  mut prefetched : Option[Array[MatchedMessage]]
   wants_chat : Bool
   body : String
   chat : base_codec::Json
@@ -89,6 +90,10 @@ pub struct ReadingStepper {
   archived : Bool
   words : Array[String]
   pub pages : Pages
+  first_jobs : SearchFilter
+  next_jobs : SearchFilter
+  mut window_revision : Option[(Int64, Int64)]
+  mut batch_messages : Bool
   mut legacy : Bool
   mut has_runtime_sessions_ordered : Option[Bool]
   mut phase : ReadingPhase
@@ -129,6 +134,10 @@ pub fn ReadingStepper::new(
     words: words,
     pages: Pages::new(words, asker, limit, offset),
     legacy: false,
+    first_jobs: job_scan(words, true),
+    next_jobs: job_scan(words, false),
+    window_revision: None,
+    batch_messages: false,
     has_runtime_sessions_ordered: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
@@ -376,104 +385,53 @@ struct MatchedMessage {
   body : String
 }
 
-/// Process ONE message batch of a thread; returns `Ok(true)` if paused at P1, `Ok(false)` if thread finished.
-fn ReadingStepper::step_thread_batch(
-  self : ReadingStepper,
-  db : sql_db::Db,
-  st : ThreadMsgState,
-) -> Result[Bool, String] {
-  if json_is_null(st.end) {
-    self.finish_thread(st)
-    return Ok(false)
+fn match_message(c : sql_db::RowCursor, words : Array[String], matched : Array[MatchedMessage]) -> Unit {
+  let text = match c.opt_str(3) {
+    Some(s) => s
+    None => ""
   }
-  let first_sql = if st.wants_messages {
-    messages_sql("n <= ?2", "?3", self.legacy)
-  } else {
-    message_times_sql("n <= ?2", "?3", self.legacy)
-  }
-  let next_sql = if st.wants_messages {
-    messages_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
-  } else {
-    message_times_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
-  }
-  // Stream the batch: every row is counted and timed, only one whose text matches is kept, made a doc once the cursor
-  // is done (no statement runs while it steps).
-  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
-  let wants_messages = st.wants_messages
-  let wants_chat = st.wants_chat
-  let words = self.words
-  let on_row = fn(c : sql_db::RowCursor) -> Unit {
-    scan.count = scan.count + 1
-    scan.last_n = c.json(0)
-    if !wants_messages || wants_chat {
-      // As `json_num_of` of the cell read whole: a non-finite float reads as null there, so 0 here.
-      let d = c.double(if wants_messages { 6 } else { 1 })
-      let at = if d != d || d - d != 0.0 { 0.0 } else { d }
-      st.last_at = Some(match st.last_at {
-        Some(l) => if at > l { at } else { l }
-        None => at
-      })
-    }
-    if !wants_messages {
-      return
-    }
-    let text = match c.opt_str(3) {
-      Some(s) => s
-      None => ""
-    }
-    let files : Array[String] = []
-    match c.opt_str(4) {
-      Some(att_s) => {
-        if att_s != "" && att_s != "[]" {
-          match js_json::jval_try_parse(att_s) {
-            Some(js_json::JValue::Arr(xs)) => {
-              for j in 0..<xs.length() {
-                match jv_string_of(xs[j].get("name")) {
-                  Some(n) => if n != "" { files.push(n) }
-                  None => ()
-                }
+  let files : Array[String] = []
+  match c.opt_str(4) {
+    Some(att_s) => {
+      if att_s != "" && att_s != "[]" {
+        match js_json::jval_try_parse(att_s) {
+          Some(js_json::JValue::Arr(xs)) => {
+            for j in 0..<xs.length() {
+              match jv_string_of(xs[j].get("name")) {
+                Some(n) => if n != "" { files.push(n) }
+                None => ()
               }
             }
-            _ => ()
           }
+          _ => ()
         }
       }
-      None => ()
     }
-    if is_blank_js(text) && files.length() == 0 {
-      return
-    }
-    let doc_body = if files.length() > 0 { text + "\n" + host_shim::join_strings(files, "\n") } else { text }
-    // Skip non-matching messages before reading their author, identity or time.
-    if !has(doc_body, words) {
-      return
-    }
-    scan.matched.push(
-      MatchedMessage::{
-        n: scan.last_n,
-        author_kind: c.json(1),
-        author: c.json(2),
-        identity: c.json(5),
-        created: c.json(6),
-        body: doc_body,
-      },
-    )
+    None => ()
   }
-  let read = if json_is_null(st.after) {
-    db.each_row(first_sql, [st.id, st.end, base_codec::json_int(SEARCH_BATCH)], on_row)
-  } else {
-    db.each_row(next_sql, [st.id, st.after, st.end, base_codec::json_int(SEARCH_BATCH)], on_row)
+  if is_blank_js(text) && files.length() == 0 {
+    return
   }
-  match read {
-    Ok(_) => ()
-    Err(e) => return Err(e.message)
+  let doc_body = if files.length() > 0 { text + "\n" + host_shim::join_strings(files, "\n") } else { text }
+  // Skip non-matching messages before reading their author, identity or time.
+  if !has(doc_body, words) {
+    return
   }
-  if scan.count == 0 {
-    self.finish_thread(st)
-    return Ok(false)
-  }
-  for i in 0..<scan.matched.length() {
-    let m = scan.matched[i]
+  matched.push(
+    MatchedMessage::{
+      n: c.json(0),
+      author_kind: c.json(1),
+      author: c.json(2),
+      identity: c.json(5),
+      created: c.json(6),
+      body: doc_body,
+    },
+  )
+}
+
+fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, matched : Array[MatchedMessage]) -> Result[Unit, String] {
+  for i in 0..<matched.length() {
+    let m = matched[i]
     let author_kind = m.author_kind
     let author = m.author
     let identity = parsed_jval(m.identity)
@@ -569,6 +527,80 @@ fn ReadingStepper::step_thread_batch(
       },
     )
   }
+  Ok(())
+}
+
+/// Process ONE message batch of a thread; returns `Ok(true)` if paused at P1, `Ok(false)` if thread finished.
+fn ReadingStepper::step_thread_batch(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  st : ThreadMsgState,
+) -> Result[Bool, String] {
+  match st.prefetched {
+    Some(ms) => {
+      st.prefetched = None
+      match self.window_revision {
+        Some(_) => {
+          self.add_messages(db, st, ms)?
+          if !st.wants_chat { return Ok(false) }
+          st.wants_messages = false
+        }
+        None => () // The store changed at P1. Read merged again up to the original end.
+      }
+    }
+    None => ()
+  }
+  if json_is_null(st.end) {
+    self.finish_thread(st)
+    return Ok(false)
+  }
+  let first_sql = if st.wants_messages {
+    messages_sql("n <= ?2", "?3", self.legacy)
+  } else {
+    message_times_sql("n <= ?2", "?3", self.legacy)
+  }
+  let next_sql = if st.wants_messages {
+    messages_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
+  } else {
+    message_times_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
+  }
+  // Stream the batch: every row is counted and timed, only one whose text matches is kept, made a doc once the cursor
+  // is done (no statement runs while it steps).
+  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
+  let wants_messages = st.wants_messages
+  let wants_chat = st.wants_chat
+  let words = self.words
+  let on_row = fn(c : sql_db::RowCursor) -> Unit {
+    scan.count = scan.count + 1
+    scan.last_n = c.json(0)
+    if !wants_messages || wants_chat {
+      // As `json_num_of` of the cell read whole: a non-finite float reads as null there, so 0 here.
+      let d = c.double(if wants_messages { 6 } else { 1 })
+      let at = if d != d || d - d != 0.0 { 0.0 } else { d }
+      st.last_at = Some(match st.last_at {
+        Some(l) => if at > l { at } else { l }
+        None => at
+      })
+    }
+    if !wants_messages {
+      return
+    }
+    match_message(c, words, scan.matched)
+  }
+  let read = if json_is_null(st.after) {
+    db.each_row(first_sql, [st.id, st.end, base_codec::json_int(SEARCH_BATCH)], on_row)
+  } else {
+    db.each_row(next_sql, [st.id, st.after, st.end, base_codec::json_int(SEARCH_BATCH)], on_row)
+  }
+  match read {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if scan.count == 0 {
+    self.finish_thread(st)
+    return Ok(false)
+  }
+  self.add_messages(db, st, scan.matched)?
   st.after = scan.last_n
   st.last_rows_len = scan.count
   Ok(true) // Yield at P1!
@@ -600,31 +632,30 @@ fn ReadingStepper::step_session_jobs_batch(
   db : sql_db::Db,
   st : SessionJobsState,
 ) -> Result[Bool, String] {
-  let rows = if json_is_null(st.after) {
-    match db.all(
-      search_job_batch_first_sql(),
-      [st.key, st.end, base_codec::json_int(SEARCH_BATCH)],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(e.message)
+  let first = json_is_null(st.after)
+  let scan = if first { self.first_jobs } else { self.next_jobs }
+  let params = [st.key]
+  if !first { params.push(st.after) }
+  params.push(st.end)
+  params.push(base_codec::json_int(SEARCH_BATCH))
+  for arg in scan.args { params.push(arg) }
+  let cols = ["id", "name", "command", "cwd", "port", "state", "started_at"]
+  st.last_rows_len = 0
+  let mut last = 0L
+  match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    st.last_rows_len = st.last_rows_len + 1
+    last = c.raw_i64(0)
+    if c.is_one(8) {
+      let row : Map[String, base_codec::Json] = Map::new()
+      for i in 0..<cols.length() { row.set(cols[i], c.json(i + 1)) }
+      self.pages.add(job_doc(row, st.key, st.current, st.thread))
     }
-  } else {
-    match db.all(
-      search_job_batch_next_sql(),
-      [st.key, st.after, st.end, base_codec::json_int(SEARCH_BATCH)],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(e.message)
-    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
   }
-  if rows.length() == 0 {
-    return Ok(false)
-  }
-  for i in 0..<rows.length() {
-    self.pages.add(job_doc(rows[i], st.key, st.current, st.thread))
-  }
-  st.after = row_field(rows[rows.length() - 1], "seq")
-  st.last_rows_len = rows.length()
+  if st.last_rows_len == 0 { return Ok(false) }
+  st.after = sql_db::int64_to_json(last)
   Ok(true) // Yield at P4!
 }
 
@@ -641,6 +672,12 @@ pub fn ReadingStepper::step(
         match has_legacy_said(db) {
           Ok(leg) => self.legacy = leg
           Err(e) => return ReadStepResult::Failed(e)
+        }
+        if self.wants("message") && !self.legacy && search_filter(self.words, false, 0).sql != "" {
+          self.batch_messages = match db.has_schema("index", "entries_edits") {
+            Ok(v) => v
+            Err(e) => return ReadStepResult::Failed(e.message)
+          }
         }
         if self.wants("chat") || self.wants("message") {
           let end = match db_one(db, "SELECT MAX(id) AS id FROM threads", []) {
@@ -753,7 +790,14 @@ pub fn ReadingStepper::step(
         }
       }
       ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st) => {
-        // Resumed after P1
+        // Later threads can see edits made during P1, even if the edit is past their original end.
+        match self.window_revision {
+          Some((version, changes)) => match db.data_version() {
+            Ok(v) if v == version && db.total_changes() == changes => ()
+            _ => self.window_revision = None
+          }
+          None => ()
+        }
         if st.last_rows_len < SEARCH_BATCH {
           self.finish_thread(st)
           let next_idx = idx + 1
