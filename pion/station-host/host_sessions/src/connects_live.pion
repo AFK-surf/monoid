@@ -1079,7 +1079,7 @@ fn try_post_connect_async(
   }
   // (a card goes with the words that ask it: conversations.ts)
   if text.trim() == "" { return Some(Some(text_result(if prop(args, "card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" }, true))) }
-  let turn_id = match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [sender]) {
+  let turn_id = match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [sender]) {
     Ok(Some(r)) => text_column(r, "id")
     _ => ""
   }
