@@ -1690,3 +1690,40 @@ test "text's CJK size follows the interface's as it is chosen, before the core h
   older(Err(codec::Json::String("no")))
   if !(settings::text(now(), "lineHeight") == "compact") { panic("an older choice refused took the newer away") }
 }
+
+///|
+test "winTextPolish loads cached Noto in the first batch without fonts.file" {
+  for cached in [false, true] {
+    sfapp::new_run()
+    let base = sffixture::fixture("home")
+    let flags = codec::Json::Object(collections::ordered_map_from_array([("winTextPolish", codec::Json::True)]))
+    (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", flags)])), fn(_) { })
+    let prefs = base.topic("prefs", collections::ordered_map_new()).get().value
+    if cached {
+      guard settings::field(prefs, "faces") is Some(codec::Json::Object(faces)) else { panic("missing faces") }
+      faces.set("cjkPaths", codec::Json::Object(collections::ordered_map_from_array([(sffixture::fixture_face_sha, codec::Json::String("/fonts/noto.ttf"))])))
+    }
+    let pending : Array[() -> Unit] = []
+    let src : sfbase::Source = sfbase::Source::{ ..base, read_bytes: fn(name, params, done) {
+      if name == "fonts.file" {
+        pending.push(fn() {
+          done(Ok((codec::Json::Object(collections::ordered_map_from_array([("zipped", codec::Json::False), ("verified", codec::Json::True)])), "verified-noto".to_bytes())))
+        })
+      } else {
+        (base.read_bytes)(name, params, done)
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=3, loc="fonts_test.pion")
+    t.draw()
+    if pending.length() != (if cached { 0 } else { 1 }) { panic("unexpected fonts.file count: " + pending.length().to_string()) }
+    if ui::face_given(hostapi::face_ui_cjk) != cached { panic("unexpected first-frame CJK face") }
+    let before = ui::words_forgotten_count()
+    for reply in pending {
+      reply()
+    }
+    sfbase::faces(src, false)
+    if !ui::face_given(hostapi::face_ui_cjk) { panic("Noto missing after sync") }
+    let extra = ui::words_forgotten_count() - before
+    if extra != (if cached { 0 } else { 1 }) { panic("unexpected extra resets: " + extra.to_string()) }
+  }
+}
