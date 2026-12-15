@@ -1288,14 +1288,10 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
     }
     self.kept_there = true
   }
-  for i in 0..<touches.length() {
-    let (tk, tat) = touches[i]
-    if put_keys.get(tk).is_none() {
-      match b.run_typed(sql_md_touch(), params=[sql::SqlParam::Int64(tat), station, sql::SqlParam::Text(tk)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-    }
+  let batch_ok = (touches.length() > 1 || puts.length() > 1) && b.db.verified_tables.get("md_kept") == Some(true)
+  match flush_md_touches_in_burst(b, station, touches, put_keys, batch_ok) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
   }
   if puts.length() == 0 && !do_evict {
     return sql::SqlResult::Ok(true)
@@ -1339,37 +1335,9 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
-  for i in 0..<puts.length() {
-    let p = puts[i]
-    let was = sizes.get(p.key).unwrap_or(0)
-    match p.replaces {
-      Some(r) => {
-        if r != p.key {
-          let old = sizes.get(r).unwrap_or(0)
-          match b.run_typed(sql_md_drop(), params=[station, sql::SqlParam::Text(r)]) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => ()
-          }
-          sizes.remove(r)
-          size -= old
-        }
-      }
-      None => ()
-    }
-    let psize = p.json.length()
-    match b.run_typed(sql_md_put(), params=[
-      station,
-      sql::SqlParam::Text(p.key),
-      sql::SqlParam::Text(p.of_),
-      sql::SqlParam::Int(psize),
-      sql::SqlParam::Int64(p.at),
-      sql::SqlParam::Text(p.json),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    sizes.set(p.key, psize)
-    size += psize - was
+  match flush_md_puts_in_burst(b, station, puts, sizes, size, batch_ok) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(total) => size = total
   }
   if size > md_kept_most() {
     self.budget.evicting = true

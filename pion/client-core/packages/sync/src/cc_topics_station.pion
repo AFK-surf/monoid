@@ -52,6 +52,8 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
   let out : Array[present::StationInfo] = []
   let systems = self.kept_os(ws)
   let listed = present::cj_arr(self.station_marks_view(ws, view), "stations")
+  let offline : Array[String] = []
+  let stations : Array[(base_codec::Json, String, String, Bool)] = []
   for i in 0..<listed.length() {
     let s = listed[i]
     let id = match cj_string(s, "id") {
@@ -64,6 +66,12 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
       Some(f) => f(address)
       None => !present::link_down(state, last, cause)
     }
+    if !online { offline.push(address) }
+    stations.push((s, id, address, online))
+  }
+  if offline.length() > 1 { self.preload_station_last_seen(ws, offline) }
+  for row in stations {
+    let (s, id, address, online) = row
     let emoji = present::cj_text(s, "emoji")
     let own = present::cj_text(s, "icon")
     // (none given it: its system's, where that is known, `station-os.ts`)
