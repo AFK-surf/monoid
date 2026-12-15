@@ -189,6 +189,13 @@ pub fn entry_things_rows(db : sql::Sql, station : String, thread : Int, to : Int
   held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(low), sql::SqlParam::Int(to)])
 }
 
+/// Pass 1 of a chat's pictures read cold (`imageNear`): of entries `low..to`, its messages with attachments and every
+/// edit, of `entry_media` once whole; till then `entry_things_rows`, a superset (what is drawn is filtered again).
+pub fn entry_media_rows(db : sql::Sql, station : String, thread : Int, to : Int, low : Int = 1) -> sql::SqlResult[Array[(Int, String)]] {
+  if !db.verified_tables.contains(ENTRY_MEDIA_READY) { return entry_things_rows(db, station, thread, to, low=low) }
+  held_pairs(db, ENTRY_MEDIA_ROWS, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(low), sql::SqlParam::Int(to)])
+}
+
 /// Pass 2 of a chat's things read cold (`logAt`): the entries numbered `ns` held (the messages edits of pass 1 change
 /// that pass 1 did not bring), in order, by the table's key.
 pub fn entry_rows_at(db : sql::Sql, station : String, thread : Int, ns : Array[Int]) -> sql::SqlResult[Array[(Int, String)]] {

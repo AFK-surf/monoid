@@ -39,6 +39,10 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   triggers cost one key a row, so a bound deleted is let go of (`NULL`, unknown) and looked up by the log's key when
   read, never guessed from what is inserted after. Whatever writes `entry` with them dropped empties both
   (`cache.clearAll`).
+- A chat's pictures (`imageNear`) are read of `entry_media` once whole (`ENTRY_MEDIA_READY`: messages with attachments
+  and every edit), never of `entry_thing`, whose rows are mostly messages with a link alone; an edit's target is read
+  too only where the edit gives attachments. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
+  core made them.
 
 ## What is made of a record is kept beside it
 

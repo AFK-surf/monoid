@@ -247,6 +247,12 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         return shell::AskResult::Ok(base_codec::json_null())
       }
     }
+    for def in entry_media_defs() {
+      if stmt == def.1 {
+        self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
     for def in entry_span_fill_defs() {
       if stmt == def.1 {
         self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
