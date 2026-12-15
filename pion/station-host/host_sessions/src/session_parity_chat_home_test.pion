@@ -8,6 +8,7 @@ import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "station_sys"
 
 fn sch_open_store() -> station_store::Store {
   let st = match station_store::Store::open(":memory:") {
@@ -492,4 +493,58 @@ test "production wiring: AutoArchiveTimer wakes via ReadIndexBuilder bindings_re
   debug_assert(station_store::session_bindings_ready(db) is Ok(false), "bindings stayed unready after cancel")
   b.stop()
   db.close()
+}
+
+fn sch_notice_steps(db : sql_db::Db, key : String, expected : Option[Int64]) -> Int {
+  let mut steps = 0
+  let mut lookup = ""
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.starts_with("SELECT thread FROM turns") {
+      lookup = sql
+      steps += vm
+    }
+  }))
+  let thread = match session_notice_thread(db, key) { Ok(t) => t; Err(e) => panic(e.message) }
+  db.set_query_observer(None)
+  debug_assert(thread == expected, "notice destination for " + key)
+  debug_assert(steps > 0, "missing turn lookup for " + key)
+  let plan = sch_plan(db, lookup, [base_codec::json_str(key)])
+  debug_assert(plan.contains("SEARCH turns USING INDEX turns_by_session_thread (session_key=?)"), plan)
+  debug_assert(!plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), plan)
+  steps
+}
+
+fn sch_null_turns(db : sql_db::Db, first : Int, last : Int) -> Unit {
+  let sql = "WITH RECURSIVE seq(n) AS (VALUES(" + first.to_string() +
+  ") UNION ALL SELECT n+1 FROM seq WHERE n<" + last.to_string() + ") " +
+  "INSERT INTO turns(id,session_key,kind,started_at) " +
+  "SELECT 'hit-'||n,'hit','run',n FROM seq UNION ALL SELECT 'miss-'||n,'miss','run',n FROM seq"
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+test "session notice skips turns without threads after upgrade and breaks ties by rowid" {
+  let path = station_sys::tmpdir() + "/notice-" + clock_monotonic_us().to_string() + ".db"
+  let fresh = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(fresh.db.exec("DROP INDEX turns_by_session_thread").is_ok(), "new store has the index")
+  debug_assert(fresh.db.exec("INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('first','hit','run',0,42)").is_ok(), "first turn")
+  sch_null_turns(fresh.db, 1, 1000)
+  fresh.close()
+
+  let store = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let hit = sch_notice_steps(db, "hit", Some(42L))
+  let miss = sch_notice_steps(db, "miss", None)
+  let mut first = 1001
+  for last in [3000, 10000] {
+    sch_null_turns(db, first, last)
+    debug_assert(sch_notice_steps(db, "hit", Some(42L)) == hit, "hit cost at " + last.to_string())
+    debug_assert(sch_notice_steps(db, "miss", None) == miss, "miss cost at " + last.to_string())
+    first = last + 1
+  }
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('tie','hit','run',0,7)").is_ok(), "tie")
+  let _ = sch_notice_steps(db, "hit", Some(7L))
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(8,'still','CHAT','1.0',1,'miss')").is_ok(), "home")
+  let _ = sch_notice_steps(db, "miss", Some(8L))
+  store.close()
+  let _ = station_sys::unlink(path)
 }
