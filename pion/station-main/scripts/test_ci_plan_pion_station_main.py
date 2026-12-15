@@ -97,19 +97,47 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "cloud/pnpm-lock.yaml",
         ):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
-        # shared/shapes/ maps precisely to the 6 host jobs that import it (avoiding 16-job fail-open).
+        # Mapped non-PR inputs on push: main map to their exact consumer groups instead of failing open.
+        for p in (
+            "shared/shapes/connect.ts",
+            "shared/delta.ts",
+            "pion/rules/js/index.mjs",
+            "client/i18n/notice-code.ts",
+            "client/i18n/notice-edit-vectors.json",
+            "station/test/setup-env.mjs",
+            "station/test/fixtures/reader-serve/golden.json",
+            "station/test/reference.ts",
+            "station/test/reference/helper.ts",
+        ):
+            self.assertEqual(set(planner._input_changes([p])), set(planner.NODE_HOST_KEYS), p)
+        self.assertEqual(set(planner._input_changes(["station/test/notice-bodies.json"])), {"main_unit"})
+        for p in ("station/test/front-wire-golden.json", "station/test/replica-patch-golden.json"):
+            self.assertEqual(set(planner._input_changes([p])), {"host_upkeep"}, p)
         self.assertEqual(
-            set(planner._input_changes(["shared/shapes/connect.ts"])),
-            {"host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity"},
+            set(planner._input_changes(["pion/sched/vectors/plugin_conformance.json"])),
+            {"host_unit", "host_e2e"},
+        )
+        self.assertEqual(set(planner._input_changes(["station/test/fixtures/thumbs/photo-small.jpg"])), {"host_e2e"})
+        self.assertEqual(
+            set(planner._input_changes(["station/assets/screens/scrcpy-server"])),
+            {"host_unit", "host_upkeep", "host_e2e", "host_portable_x64"},
+        )
+        for p in ("bin/stillfail", "bin/stillfail.cmd", "bin/stillfail.ps1"):
+            self.assertEqual(set(planner._input_changes([p])), {"host_upkeep", "host_e2e"}, p)
+        self.assertEqual(
+            set(planner._input_changes(["bin/admin-cli.ts"])),
+            {"host_upkeep", "host_unit", "host_portable_x64"},
         )
 
-        # Unmapped non-doc paths (incl. unmapped cloud/ and station/test/ helpers) fail open to ALL_WORK_KEYS on push: main.
+        # Unmapped non-doc paths (incl. unknown future files and unmapped station/test/ helpers) fail open to ALL_WORK_KEYS on push: main.
         for p in (
+            "UNKNOWN_ROOT.txt",
+            ".github/unknown-script.sh",
+            "cloud/unknown.json",
             "scripts/unknown-helper.mjs",
-            "cloud/wrangler.jsonc",
-            "station/test/setup-env.mjs",
+            "shared/unknown/foo.json",
             "station/test/fake-control-plane.ts",
-            "station/test/fixtures/other.json",
+            "station/test/fixtures/unknown.json",
         ):
             unmapped = planner._input_changes([p])
             self.assertEqual(set(unmapped), set(planner.ALL_WORK_KEYS), (p, unmapped))
@@ -167,6 +195,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "station/test/places-level-chunk-batch.test.ts",
                 "station/test/other-node-only.test.mjs",
                 "station/test/legacy-unit.test.js",
+                "pion/cli/packages/job_cli/src/job_cli_test.pion",
+                "cloud/wrangler.jsonc",
+                "shared/ops.ts",
+                "shared/fixtures/fresh-cases.json",
+                "client/i18n/notice-codes.json",
             ]),
             {},
         )
@@ -315,6 +348,70 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             set(planner._input_changes(["scripts/unknown-future-script.ts"])),
             set(planner.ALL_WORK_KEYS),
         )
+
+    def test_ignored_shared_client_and_github_files_anti_drift(self) -> None:
+        # Ignored client-only shared/*.ts and client/*.ts files must have zero references in station or pion/station-*.
+        station_specs = (
+            "station/src/",
+            "pion/station-host/",
+            "pion/station-main/",
+            "pion/station-test-harness/",
+            ":(exclude)pion/station-main/scripts/ci_plan_pion_station_main.py",
+            ":(exclude)pion/station-main/scripts/test_ci_plan_pion_station_main.py",
+        )
+        ignored_ts = sorted(planner.MAIN_IGNORED_SHARED_FILES | planner.MAIN_IGNORED_CLIENT_FILES)
+        grep_args = ["git", "grep", "-n", "-F"]
+        for p in ignored_ts:
+            self.assertEqual(planner._input_changes([p]), {}, f"ignored file {p} must map to zero groups")
+            grep_args.extend(["-e", p[:-3] if p.endswith(".ts") else p])
+        grep_args.extend(["--", *station_specs])
+        res = subprocess.run(grep_args, cwd=REPO_ROOT, capture_output=True, text=True)
+        self.assertEqual(
+            res.stdout.strip(),
+            "",
+            f"ignored shared/client file is now referenced by station/pion-station; map it instead of ignoring:\n{res.stdout}",
+        )
+
+        # Ignored top-level .github/* files must have zero references in pion-station-main.yml.
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        for p in sorted(planner.MAIN_IGNORED_GITHUB_FILES):
+            self.assertEqual(planner._input_changes([p]), {}, f"ignored github file {p} must map to zero groups")
+            self.assertNotIn(p, wf_text, f"ignored {p} is referenced in pion-station-main.yml")
+
+        # Every exact ignored path and representative path under each ignored prefix returns {}.
+        for p in sorted(planner.MAIN_IGNORED_EXACT):
+            self.assertEqual(planner._input_changes([p]), {}, f"MAIN_IGNORED_EXACT entry {p} must return {{}}")
+        for p in (
+            ".agents/skills/ste-writing/SKILL.md",
+            ".githooks/pre-commit",
+            "station/native/helper/main.c",
+            "station/native/screen/main.swift",
+            "station/native/screen-linux/main.c",
+            "station/side/pion-scale-gate.test.ts",
+            "station/docker/Dockerfile",
+            "station/l4es/setup.sh",
+            "station/tools/inspect.ts",
+            "station/integration/smoke.ts",
+            "station/test/golden-corpus/claude.jsonl",
+            "pion/rules/proofs/lock.lean",
+            "pion/rules/protocol/lock.spthy",
+            "pion/rules/scripts/check.sh",
+            "pion/rules/test/smoke.ts",
+            "pion/tools/apptools/src/main.pion",
+            "pion/sched/packages/sched_cli/src/main.pion",
+            "pion/sched/scripts/check.sh",
+            "pion/station/docs/notes.md",
+            "cloud/l4es/deploy.sh",
+            "cloud/selfhost/compose.yml",
+            "cloud/dht-node/main.rs",
+            "cloud/side/probe.ts",
+            "cloud/migrations/001.sql",
+            "cloud/status/index.ts",
+            "client/iroh-wasm/src/lib.rs",
+            "client/math/src/lib.rs",
+            "client/fixtures/sample.json",
+        ):
+            self.assertEqual(planner._input_changes([p]), {}, f"ignored prefix sample {p} must return {{}}")
 
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
         res = planner.plan_paths(["pion/station-host/host_vault/src/vault_test.pion"])

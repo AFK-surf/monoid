@@ -76,6 +76,15 @@ HOST_RUNTIME_KEYS = (
     "host_rows_parity",
 )
 
+NODE_HOST_KEYS: tuple[str, ...] = (
+    "host_unit",
+    "host_portable_x64",
+    "host_e2e",
+    "host_token",
+    "host_engines",
+    "host_rows_parity",
+)
+
 C_SHIM_PREFIXES = (
     "pion/station/packages/host_shim/native/",
     "pion/station-main/packages/station_sys/native/",
@@ -323,7 +332,25 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("pnpm-lock.yaml", "cloud/package.json", "cloud/pnpm-lock.yaml"),
      ("host_portable_x64", "host_token")),
     (("shared/shapes/",),
-     ("host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
+     NODE_HOST_KEYS),
+    (("pion/rules/js/", "client/i18n/notice-code.ts", "client/i18n/notice-edit-vectors.json",
+      "station/test/setup-env.mjs", "station/test/fixtures/reader-serve/golden.json",
+      "station/test/reference.ts", "station/test/reference/"),
+     NODE_HOST_KEYS),
+    (("station/test/notice-bodies.json",),
+     ("main_unit",)),
+    (("station/test/front-wire-golden.json", "station/test/replica-patch-golden.json"),
+     ("host_upkeep",)),
+    (("pion/sched/vectors/plugin_conformance.json",),
+     ("host_unit", "host_e2e")),
+    (("station/test/fixtures/thumbs/",),
+     ("host_e2e",)),
+    (("station/assets/",),
+     ("host_unit", "host_upkeep", "host_e2e", "host_portable_x64")),
+    (("bin/stillfail", "bin/stillfail.cmd", "bin/stillfail.ps1"),
+     ("host_upkeep", "host_e2e")),
+    (("bin/admin-cli.ts",),
+     ("host_upkeep", "host_unit", "host_portable_x64")),
 )
 
 
@@ -917,6 +944,8 @@ def choose_baseline(runs: list[dict], jobs_of, repo: str, run_id: int,
 # Intentionally excludes `cloud/` and `client/i18n/` as whole roots so `cloud/src/`, `client/i18n/brand.ts`, and
 # unknown top-level files are never silently ignored.
 MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
+    ".agents/",
+    ".githooks/",
     ".github/actions/apptools/",
     ".github/actions/disk-mark/",
     ".github/actions/msvc/",
@@ -933,12 +962,39 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "pion/client-core/scripts/",
     "pion/plugin_sdk/",
     "pion/plugin_registry/",
+    "pion/rules/proofs/",
+    "pion/rules/protocol/",
+    "pion/rules/scripts/",
+    "pion/rules/test/",
+    "pion/tools/apptools/",
+    "pion/sched/packages/sched_cli/",
+    "pion/sched/scripts/",
+    "pion/station/docs/",
     # (the end-to-end runs of scripts/side.sh: their driver, e2e/pion-core-driver.ts, is mapped above)
     "e2e/",
     "pion/fullstack/",
     "client/i18n/catalog/",
+    "client/iroh-wasm/",
+    "client/math/",
+    "client/fixtures/",
     "cloud/test/",
+    "cloud/l4es/",
+    "cloud/selfhost/",
+    "cloud/dht-node/",
+    "cloud/side/",
+    "cloud/migrations/",
+    "cloud/status/",
     "client/web/",
+    "station/native/helper/",
+    "station/native/screen/",
+    "station/native/screen-linux/",
+    "station/side/",
+    "station/docker/",
+    "station/l4es/",
+    "station/tools/",
+    "station/integration/",
+    # (only host_sessions unit tests read golden-corpus, which run in pipeline.yml's station-host-sessions)
+    "station/test/golden-corpus/",
     "apps/",
     "web/",
     "website/",
@@ -1032,19 +1088,114 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/with-timeout-test.sh",
 })
 
-# Other unrelated planner scripts outside root `scripts/` ignored on `push: main` only after MAIN_INPUTS and
-# plan_paths() miss.
-MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
-    "pion/station/scripts/ci_plan_pion_station.py",
-    "pion/station/scripts/test_ci_plan_pion_station.py",
+# Client-only `shared/*.ts` files with zero references in station/pion-station (guarded by anti-drift test).
+MAIN_IGNORED_SHARED_FILES: frozenset[str] = frozenset({
+    "shared/bareLinks.ts",
+    "shared/drive-browse.ts",
+    "shared/ops.ts",
+    "shared/picture-relay.ts",
+    "shared/plain.ts",
+    "shared/sse.ts",
+    "shared/topics.ts",
 })
+
+# Client-only `client/*.ts` helpers with zero references in station/pion-station (guarded by anti-drift test).
+MAIN_IGNORED_CLIENT_FILES: frozenset[str] = frozenset({
+    "client/base64.ts",
+    "client/calendar.ts",
+    "client/collate.ts",
+    "client/device-topics.ts",
+    "client/format.ts",
+    "client/host-sql.ts",
+    "client/json.ts",
+    "client/limits.ts",
+    "client/whitespace.ts",
+})
+
+# Existing top-level `.github/*` files not referenced by `pion-station-main.yml` (guarded by anti-drift test).
+MAIN_IGNORED_GITHUB_FILES: frozenset[str] = frozenset({
+    ".github/action-archives.sh",
+    ".github/actionlint.yaml",
+    ".github/dependabot.yml",
+    ".github/deploy.sh",
+    ".github/ensure-win-unzip.sh",
+    ".github/mac_signing.py",
+    ".github/rcodesign.sh",
+    ".github/release-desktop-both.sh",
+    ".github/release-desktop.sh",
+    ".github/release.sh",
+    ".github/sign-station.sh",
+    ".github/sign_rcodesign.py",
+    ".github/stable-plan.py",
+    ".github/station_sign_parity.py",
+    ".github/test_ensure_win_unzip.sh",
+    ".github/test_mac_signing.py",
+    ".github/test_setup_mac_disk_floor.sh",
+    ".github/test_setup_mac_upkeep.sh",
+    ".github/test_stable_plan.py",
+    ".github/test_win_warm.py",
+    ".github/win-warm.py",
+})
+
+# Other unrelated existing files ignored on `push: main` only after MAIN_INPUTS and plan_paths() miss
+# (enumerated explicitly so unknown new files continue to fail open).
+MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
+    ".gitattributes",
+    ".gitignore",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "README.zh-CN.md",
+    "SECURITY.md",
+    "THIRD_PARTY_NOTICES.md",
+    "tsconfig.json",
+    "client/i18n/notice-codes.json",
+    "cloud/.gitignore",
+    "cloud/Dockerfile",
+    "cloud/build-static.ts",
+    "cloud/deploy.py",
+    "cloud/deploy_test.py",
+    "cloud/dht-node-update.sh",
+    "cloud/pack-web.ts",
+    "cloud/relay-enroll.sh",
+    "cloud/relay-entrypoint.sh",
+    "cloud/relay-load.sh",
+    "cloud/relay-update.sh",
+    "cloud/tsconfig.json",
+    "cloud/wrangler.admin.jsonc",
+    "cloud/wrangler.jsonc",
+    "cloud/wrangler.preview.jsonc",
+    "cloud/wrangler.relay.jsonc",
+    "cloud/wrangler.site-beta.jsonc",
+    "cloud/wrangler.site.jsonc",
+    "cloud/wrangler.status.jsonc",
+    "cloud/wrangler.web-beta.jsonc",
+    "cloud/wrangler.web.jsonc",
+    "pion/rules/build.sh",
+    "pion/sched/vectors/conformance.json",
+    "pion/sched/vectors/projection.json",
+    "pion/station/scripts/build.sh",
+    "pion/station/scripts/ci_plan_pion_station.py",
+    "pion/station/scripts/smoke-stdio.mjs",
+    "pion/station/scripts/smoke-stdio-test.mjs",
+    "pion/station/scripts/test_ci_plan_pion_station.py",
+    "shared/fixtures/fresh-cases.json",
+    "station/.gitignore",
+    "station/e2e-display.ts",
+    "station/pnpm-workspace.yaml",
+    "station/tsconfig.json",
+    # (only host_sessions unit tests read these fixtures, which run in pipeline.yml's station-host-sessions)
+    "station/test/fixtures/agy-kept.json",
+    "station/test/fixtures/notice-reader-page.json",
+}) | MAIN_IGNORED_SHARED_FILES | MAIN_IGNORED_CLIENT_FILES | MAIN_IGNORED_GITHUB_FILES
 
 
 def _is_known_main_noop(path: str) -> bool:
-    """Test sources under CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES) or HOST_ONLY_SHARED_PREFIXES,
-    and unreferenced station/test/*.test.{ts,mjs,js} unit tests are intentionally mapped to zero jobs by
-    plan_paths() and must not fail open on push: main."""
+    """Test sources under pion/cli/, CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES), or
+    HOST_ONLY_SHARED_PREFIXES, and unreferenced station/test/*.test.{ts,mjs,js} unit tests are
+    intentionally mapped to zero jobs by plan_paths() and must not fail open on push: main."""
     if path.startswith("station/test/") and path.endswith((".test.ts", ".test.mjs", ".test.js")):
+        return True
+    if path.startswith("pion/cli/") and is_test_source(path):
         return True
     if not is_test_source(path) or path.startswith(SHARED_STATION_PREFIXES):
         return False
@@ -1075,6 +1226,10 @@ def _input_changes(paths: list[str]) -> dict[str, str]:
         for k, v in mapped.items():
             if v:
                 matched = True
+                why.setdefault(k, f"changed {ascii(p)}")
+        if not matched and p.startswith("shared/") and "/" not in p[len("shared/"):] and p.endswith(".ts") and p not in MAIN_IGNORED_SHARED_FILES:
+            matched = True
+            for k in NODE_HOST_KEYS:
                 why.setdefault(k, f"changed {ascii(p)}")
         if not matched:
             if (
