@@ -1156,8 +1156,8 @@ jobs:
             git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
-          p_pnpm="" p_shell="" p_other=""
-          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} 2>/dev/null || true' EXIT
+          p_pnpm="" p_shell="" p_other="" p_workspaces="" p_core=""
+          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_workspaces:-} ${p_core:-} 2>/dev/null || true' EXIT
           ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # The host links shell-station alone: runner, mesh, launcher, the client shell and the relay are the checks'
@@ -1205,6 +1205,17 @@ jobs:
           node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/rows-compare.tap" 2>&1 || { cat "$RUNNER_TEMP/rows-compare.tap"; echo "rows_parity's comparer failed: the PR that turned it red mends it (pion/station-host/tests/e2e/AGENTS.md)"; exit 1; }
           verify_suite token:rows-compare "$RUNNER_TEMP/rows-compare.tap"
           at "rows_parity's comparer ended"
+          # (each member's overview of their own workspace alone, through the real core's shape: the same host;
+          # independent of core_runtime_e2e_stdio so it overlaps the stdio driver build and the core/token suites)
+          runner_bin="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
+          mesh_node="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
+          iroh_dir="$(node scripts/native.ts path iroh-relay linux-x64)"
+          load_suite token:workspaces
+          STILLFAIL_MB_STATION_BIN="$host_bin" \
+            STILLFAIL_PION_READER="$reader_bin" \
+            STILLFAIL_RUNNER="$runner_bin" \
+            STILLFAIL_MESH_NATIVE="$mesh_node" \
+            nice -n 5 node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_workspaces=$!
           # (the core the token check drives (e2e/pion-core-driver.ts): its stdio driver built once with the host's
           # compiler, its runtime and the core's shell, before the harness below builds the same core from what this put
           # in pionc's CAS)
@@ -1218,27 +1229,23 @@ jobs:
           # `core-station-harness.ts` `buildCore`, with the host's compiler, its runtime and the core's shell)
           load_suite token:core-station
           PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-            STILLFAIL_IROH_RELAY_DIR="$(node scripts/native.ts path iroh-relay linux-x64)" \
+            STILLFAIL_IROH_RELAY_DIR="$iroh_dir" \
             STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_PION_READER="$reader_bin" \
-            STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
-            STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
+            STILLFAIL_RUNNER="$runner_bin" \
+            STILLFAIL_MESH_NATIVE="$mesh_node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/core-station.tap" 2>&1 & p_core=$!
           # (a short WORK: a runner's socket path is at most 108 bytes)
           load_suite token:claude-token
           STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK=/tmp/ct node "${suite_args[@]}" > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
           at "checks ended"
           verify_suite token:claude-token "$RUNNER_TEMP/token.log"
-          # (each member's overview of their own workspace alone, through the real core's shape: the same host)
-          load_suite token:workspaces
-          STILLFAIL_MB_STATION_BIN="$host_bin" \
-            STILLFAIL_PION_READER="$reader_bin" \
-            STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
-            STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+          wait "$p_workspaces" || { p_workspaces=""; cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+          p_workspaces=""
           at "workspaces ended"
           verify_suite token:workspaces "$RUNNER_TEMP/workspaces.tap"
-          wait "$p_core" || { cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
+          wait "$p_core" || { p_core=""; cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
+          p_core=""
           at "core and station ended"
           # (each case ran: a core it could not build, a relay or a host not found skips them, never a green)
           verify_suite token:core-station "$RUNNER_TEMP/core-station.tap"

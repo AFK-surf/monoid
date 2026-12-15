@@ -97,18 +97,27 @@ trap 'rm -rf "$BUILD_DIR"' EXIT
 HOST_INC="-I$ROOT/pion/client-core/packages/core_abi/native -I$ROOT/pion/app/native"
 STRICT="-Wall -Wextra -Werror"
 
+cc_pids=""
 # shellcheck disable=SC2086
-cc -O2 -I"$PION_RT_DIR" -c "$PION_RT_FILE" -o "$BUILD_DIR/pion_rt.o"
+cc -O2 -I"$PION_RT_DIR" -c "$PION_RT_FILE" -o "$BUILD_DIR/pion_rt.o" & cc_pids="$cc_pids $!"
 # shellcheck disable=SC2086
-cc -O2 $STRICT -c "$ROOT/pion/base/packages/shell/native/shell_pion.c" -o "$BUILD_DIR/shell_pion.o"
+cc -O2 $STRICT -c "$ROOT/pion/base/packages/shell/native/shell_pion.c" -o "$BUILD_DIR/shell_pion.o" & cc_pids="$cc_pids $!"
 # shellcheck disable=SC2086
-cc -O2 $STRICT $HOST_INC -I"$PION_RT_DIR" -c "$ROOT/pion/client-core/packages/core_abi/native/core_pion.c" -o "$BUILD_DIR/core_pion.o"
+cc -O2 $STRICT $HOST_INC -I"$PION_RT_DIR" -c "$ROOT/pion/client-core/packages/core_abi/native/core_pion.c" -o "$BUILD_DIR/core_pion.o" & cc_pids="$cc_pids $!"
 # shellcheck disable=SC2086
-cc -O2 $STRICT -DPION_CORE_E2E_HOOKS $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" -o "$BUILD_DIR/core_runtime_bridge.o"
+cc -O2 $STRICT -DPION_CORE_E2E_HOOKS $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" -o "$BUILD_DIR/core_runtime_bridge.o" & cc_pids="$cc_pids $!"
 # shellcheck disable=SC2086
-cc -O2 $STRICT $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_e2e.c" -o "$BUILD_DIR/core_secure_e2e.o"
+cc -O2 $STRICT $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_e2e.c" -o "$BUILD_DIR/core_secure_e2e.o" & cc_pids="$cc_pids $!"
 # shellcheck disable=SC2086
-cc -O2 $STRICT $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_stdio.c" -o "$BUILD_DIR/core_runtime_stdio.o"
+cc -O2 $STRICT $HOST_INC -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_stdio.c" -o "$BUILD_DIR/core_runtime_stdio.o" & cc_pids="$cc_pids $!"
+
+cc_rc=0
+for pid in $cc_pids; do
+  wait "$pid" || cc_rc=1
+done
+if [ "$cc_rc" -ne 0 ]; then
+  exit 1
+fi
 
 mkdir -p "$(dirname -- "$OUT_BIN")"
 TMP_OUT="$OUT_BIN.tmp.$$"

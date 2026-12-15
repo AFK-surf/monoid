@@ -563,7 +563,7 @@ test("beta-station: station-update and planned-out-station gates", () => {
 });
 
 // --- pipeline-after ----------------------------------------------------------------------------------------------------
-type Event = { branch?: string; repo?: string; event?: string; conclusion?: string; released?: "true" | "false" | "error" };
+type Event = { branch?: string; repo?: string; event?: string; conclusion?: string; released?: "true" | "false" | "error"; timingError?: boolean };
 
 assert.match(after, /^on:\n  workflow_run:\n    workflows: \[pipeline, beta-station\]\n    types: \[completed\]\n    branches: \[main\]\n/m,
   "the trigger itself is limited to main (branch filters match exactly; expressions ignore case)");
@@ -581,19 +581,24 @@ function pipelineAfter(e: Event) {
   };
   const lookup = (outs: Record<string, string>) => (path: string) => {
     if (path in payload) return payload[path];
-    if (path === "needs.released.outputs.released") return outs.released ?? "";
+    if (path === "needs.timing.outputs.released") return outs.released ?? "";
     throw new Error(`unmodelled ${path}`);
   };
+  const timingBlock = jobBlock(after, "timing");
+  assert.doesNotMatch(timingBlock, /environment:/, "timing and its released read stay outside production");
+  assert.doesNotMatch(after, /^  released:\s*$/m, "released read is merged into timing instead of spawning a second runner");
   // This workflow's own run is never cancelled by a later one (cancel-in-progress: false).
-  const timing = runs(jobIf(jobBlock(after, "timing")), { cancelled: false, needs: [], lookup: lookup({}) });
-  const released = runs(jobIf(jobBlock(after, "released")), { cancelled: false, needs: [], lookup: lookup({}) });
+  const timing = runs(jobIf(timingBlock), { cancelled: false, needs: [], lookup: lookup({}) });
+  const readIf = timingBlock.match(/- id: read\n\s+if:\s*(.+)/)?.[1]?.trim();
+  assert.ok(readIf, "timing has a gated id: read step");
+  const released = timing && runs(readIf, { cancelled: false, needs: [], lookup: lookup({}) });
   const prune = jobBlock(after, "release-prune");
-  assert.match(prune, /^    needs: released\n/m);
+  assert.match(prune, /^    needs: timing\n/m);
   assert.match(prune, /^    environment: production\n/m);
-  assert.doesNotMatch(jobBlock(after, "released"), /environment:/, "the released read is outside production");
-  // released's result as release-prune's needs see it: skipped when it did not run, failure when the read failed.
-  const result = !released ? "skipped" : e.released === "error" ? "failure" : "success";
-  const outs = result === "success" ? { released: e.released ?? "true" } : {};
+  // timing's result and outputs as release-prune's needs see them: skipped when timing did not run, failure when
+  // either the read or timing summary failed; outputs.released is set whenever the read step itself succeeded.
+  const result = !timing ? "skipped" : (released && e.released === "error") || e.timingError ? "failure" : "success";
+  const outs = released && e.released !== "error" ? { released: e.released ?? "true" } : {};
   const production = runs(jobIf(prune), { cancelled: false, needs: [result], lookup: lookup(outs) });
   return { started: true, timing, released, production };
 }
@@ -607,13 +612,18 @@ test("pipeline-after: another job failed but put succeeded: still pruned", () =>
   assert.equal(pipelineAfter({ conclusion: "failure" }).production, true);
 });
 
+test("pipeline-after: timing summary failed after released=true: still pruned", () => {
+  assert.deepEqual(pipelineAfter({ released: "true", timingError: true }), { started: true, timing: true, released: true, production: true });
+  assert.deepEqual(pipelineAfter({ released: "false", timingError: true }), { started: true, timing: true, released: true, production: false });
+});
+
 test("pipeline-after: nothing released: production is never entered", () => {
   assert.deepEqual(pipelineAfter({ released: "false" }), { started: true, timing: true, released: true, production: false });
 });
 
 test("pipeline-after: reading the jobs failed: red, never a green skip into or past production", () => {
   assert.equal(pipelineAfter({ released: "error" }).production, false);
-  assert.match(jobBlock(after, "released"), /released=\$\(node scripts\/ci-time\.ts "\$RUN_ID" "\$RUN_ATTEMPT" --released\)\n\s+case "\$released" in true\|false\) ;; \*\) .*exit 1 ;; esac/,
+  assert.match(jobBlock(after, "timing"), /released=\$\(node scripts\/ci-time\.ts "\$RUN_ID" "\$RUN_ATTEMPT" --released\)\n\s+case "\$released" in true\|false\) ;; \*\) .*exit 1 ;; esac/,
     "the read's failure or a stray answer fails the job before any output is written");
 });
 

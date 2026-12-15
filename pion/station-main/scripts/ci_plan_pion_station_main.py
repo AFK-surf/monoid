@@ -231,6 +231,15 @@ CORE_E2E_PREFIXES = (
     "pion/base/packages/",
 )
 
+# Standalone test/benchmark/CLI leaf packages under pion/client-core/packages/ outside core_runtime's
+# transitive dependency closure (guarded by anti-drift test against pion.toml manifests).
+CORE_E2E_NON_RUNTIME_PACKAGES = (
+    "pion/client-core/packages/alloc_gate/",
+    "pion/client-core/packages/live_shell_smoke/",
+    "pion/client-core/packages/parity_cli/",
+    "pion/client-core/packages/sqlite_shell/",
+)
+
 HOST_E2E_ONLY_EXACT = frozenset({
     "station/test/mb-fault-lock-and-mesh.test.ts",
     "station/test/mb-fault-net-and-backpressure.test.ts",
@@ -540,7 +549,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             continue
 
         if p.startswith(CORE_E2E_PREFIXES) and not p.startswith(SHARED_STATION_PREFIXES):
-            if not is_test_source(p):
+            if not is_test_source(p) and not p.startswith(CORE_E2E_NON_RUNTIME_PACKAGES):
                 out["host_token"] = True
                 if p.startswith(HOST_ONLY_SHARED_PREFIXES):
                     for k in HOST_RUNTIME_KEYS:
@@ -1242,11 +1251,14 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
 
 def _is_known_main_noop(path: str) -> bool:
     """Test sources under pion/cli/, CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES), or
-    HOST_ONLY_SHARED_PREFIXES, and unreferenced station/test/*.test.{ts,mjs,js} unit tests are
-    intentionally mapped to zero jobs by plan_paths() and must not fail open on push: main."""
+    HOST_ONLY_SHARED_PREFIXES, non-runtime leaf packages under CORE_E2E_NON_RUNTIME_PACKAGES,
+    and unreferenced station/test/*.test.{ts,mjs,js} unit tests are intentionally mapped to zero
+    jobs by plan_paths() and must not fail open on push: main."""
     if path.startswith("station/test/") and path.endswith((".test.ts", ".test.mjs", ".test.js")):
         return True
     if path.startswith("pion/cli/") and is_test_source(path):
+        return True
+    if path.startswith(CORE_E2E_NON_RUNTIME_PACKAGES):
         return True
     if not is_test_source(path) or path.startswith(SHARED_STATION_PREFIXES):
         return False
