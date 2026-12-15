@@ -512,6 +512,7 @@ async function tryWasmDelta(event, cache, url, key) {
     if (typeof DecompressionStream !== "function") return null;
     const baseName = url.pathname === "/mbui/core.wasm" ? "core" : "stillfail_web";
     const channelName = baseName === "core" ? "core" : "app";
+    const progressMeta = { channel: channelName, url: key, build: url.searchParams.get("b") || "", delta: true };
     const deltaUrl = `${url.origin}/releases/web-deltas/${baseName}-${fromSha.slice(0, 16)}-to-${toSha.slice(0, 16)}.delta`;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     let stallTimer = 0;
@@ -539,7 +540,6 @@ async function tryWasmDelta(event, cache, url, key) {
         void deltaRes?.body?.cancel?.().catch(() => {});
         return null;
       }
-      const progressMeta = { channel: channelName, url: key, build: url.searchParams.get("b") || "" };
       deltaBytes = await readDeltaBytesWithStall(deltaRes, progressMeta, arm, disarm, controller?.signal);
     } finally {
       disarm();
@@ -552,6 +552,15 @@ async function tryWasmDelta(event, cache, url, key) {
     const store = cache.put(key, copy).catch(() => {});
     if (typeof event.waitUntil === "function") event.waitUntil(store);
     else void store;
+    try {
+      const bc = new BroadcastChannel(PROGRESS_CHANNEL);
+      try {
+        const size = reconstructed.byteLength;
+        bc.postMessage({ ...progressMeta, loaded: size, total: size, deltaReady: true });
+      } finally {
+        bc.close();
+      }
+    } catch {}
     return wasmRes;
   } catch {
     return null;

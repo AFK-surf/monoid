@@ -271,6 +271,7 @@ function follow(id: string): void {
     relay.postMessage({ from: tab, to: id, up: { join: true } } satisfies Relayed);
     return;
   }
+  toPage({ coreReady: true });
   const waiting = queued;
   queued = [];
   for (const message of waiting) relay.postMessage({ from: tab, to: id, up: message } satisfies Relayed);
@@ -547,6 +548,7 @@ async function lead(): Promise<void> {
     toPage({ rejoin: true });
     local({ join: true });
   } else {
+    toPage({ coreReady: true });
     const waiting = queued;
     queued = [];
     for (const message of waiting) local(message);

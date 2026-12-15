@@ -18,7 +18,7 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, appWasmHash, bootFailed, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
 import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
@@ -165,11 +165,16 @@ function startWorker(): void {
       worker,
       (data) => toApp(data, started),
       (loaded, total) => bootProgress(loaded, total, "core"),
+      () => {
+        bootChannelDone("core");
+        cores.markReady(started);
+      },
     );
     worker.onerror = (event) => {
       if (cores.current !== started) return;
+      const reason = event.message || "the core's worker failed";
       cores.ended(started);
-      host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
+      host()?.post("core", JSON.stringify({ fatal: reason }));
     };
     return started;
   });
@@ -299,9 +304,10 @@ async function prepareMain(): Promise<void> {
     void starting.then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
   }
   await cores.handOver;
+  await cores.ready;
   referral.want();
   await bootMarkOut();
-  bootWaits();
+  bootWaits({ showProgress: false });
 }
 let ready: Promise<void> | undefined;
 const beforeRun = () => (ready ??= prepareMain());

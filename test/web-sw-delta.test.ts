@@ -251,8 +251,10 @@ test("sw.js fails open to full fetch on delta 404, corrupt delta, SHA-256 mismat
       [`https://app.example/mbui/stillfail_web.wasm?b=v1&h=${oldSha}`, makeBasicResponse(oldBytes, { headers: { "content-type": "application/wasm" } })],
     ]);
     const fetched: string[] = [];
+    const broadcasts: { delta?: boolean; deltaReady?: boolean }[] = [];
     const sw = makeSwEnv({
       initialCache,
+      broadcasts,
       fetchImpl: async (input) => {
         const url = new URL(typeof input === "string" ? input : input.url);
         fetched.push(url.pathname + url.search);
@@ -272,6 +274,8 @@ test("sw.js fails open to full fetch on delta 404, corrupt delta, SHA-256 mismat
     const res = await sw.dispatchFetch(new Request(reqUrl));
     assert.equal(res.intercepted, true, mode);
     assert.deepEqual(new Uint8Array(await res.response!.arrayBuffer()), newBytes, mode);
+    assert.ok(broadcasts.every((message) => message.delta === true && message.deltaReady === undefined), mode);
+    assert.equal(broadcasts.length > 0, mode === "corrupt" || mode === "sha-mismatch", mode);
     if (mode === "retry") {
       assert.equal(fetched.length, 1, "retry bypasses delta completely");
       assert.ok(fetched[0]!.startsWith("/mbui/stillfail_web.wasm"), mode);
@@ -349,13 +353,23 @@ test("sw.js broadcasts delta progress, aborts on 15s body stall to fail open, an
   const reqUrl = `https://app.example/mbui/stillfail_web.wasm?b=v2&h=${newSha}`;
   const okRes = await swProg.dispatchFetch(new Request(reqUrl));
   assert.deepEqual(new Uint8Array(await okRes.response!.arrayBuffer()), newBytes);
-  assert.ok(broadcasts.length >= 1, "must broadcast delta download progress");
-  assert.deepEqual(JSON.parse(JSON.stringify(broadcasts.at(-1))), {
+  assert.ok(broadcasts.length >= 2, "must broadcast delta progress and verified readiness");
+  assert.deepEqual(structuredClone(broadcasts.at(-2)), {
     channel: "app",
     url: reqUrl,
     build: "v2",
+    delta: true,
     loaded: deltaBytes.byteLength,
     total: deltaBytes.byteLength,
+  });
+  assert.deepEqual(structuredClone(broadcasts.at(-1)), {
+    channel: "app",
+    url: reqUrl,
+    build: "v2",
+    delta: true,
+    deltaReady: true,
+    loaded: newBytes.byteLength,
+    total: newBytes.byteLength,
   });
 
   // 2) Delta body stall triggers 15s abort and seamlessly falls back to full WASM fetch
