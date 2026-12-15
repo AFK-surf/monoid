@@ -62,6 +62,19 @@ fn ClientCore::cache_step_in_soon_tx[T](self : ClientCore, f : (sql::Burst) -> s
   sql::Burst::new(self.db).in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline)
 }
 
+/// Cache and UI preferences only. Lock, vault and outgoing obligations must commit immediately.
+fn ClientCore::put_workspace_pref_soon(self : ClientCore, ws : String, key : String, raw : String) -> sql::SqlResult[Unit] {
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::put_workspace_pref_in_burst(b, ws, key, raw)
+  })
+}
+
+fn ClientCore::delete_workspace_pref_soon(self : ClientCore, ws : String, key : String) -> sql::SqlResult[Unit] {
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::delete_workspace_pref_in_burst(b, ws, key)
+  })
+}
+
 /// Run a history entries write inside the account's deferred transaction, flushing immediately
 /// if any entry reconciled a user-authored local outbox item.
 fn ClientCore::history_in_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {

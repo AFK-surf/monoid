@@ -149,7 +149,7 @@ fn ClientCore::progress_write(self : ClientCore, ws : String, sub : String, held
     ("owed", present::ch_str_arr(owed)),
     ("met", present::ch_str_arr(met)),
   ])
-  match store::put_workspace_pref(self.db, ws, "progressPrefs", base_codec::json_stringify(rec)) {
+  match self.put_workspace_pref_soon(ws, "progressPrefs", base_codec::json_stringify(rec)) {
     sql::SqlResult::Ok(_) => {
       self.progress_seen_moved()
       Ok(())

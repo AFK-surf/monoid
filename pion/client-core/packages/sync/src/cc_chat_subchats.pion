@@ -474,7 +474,7 @@ fn ClientCore::call_feedback_dismiss(self : ClientCore, id : Int64, params : bas
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   match present::feedback_dismissed_after(self.feedback_record(ws, present::FEEDBACK_DISMISSED), report, reply) {
-    Some(next) => match store::put_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED, base_codec::json_stringify(next)) {
+    Some(next) => match self.put_workspace_pref_soon(ws, present::FEEDBACK_DISMISSED, base_codec::json_stringify(next)) {
       sql::SqlResult::Ok(_) => self.feedback_touched = true
       sql::SqlResult::Err(_) => ()
     }
@@ -532,7 +532,7 @@ fn ClientCore::feedback_needs_fetch(self : ClientCore, ws : String, allow_clear 
         }
       }
       if cached.is_some() {
-        match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, "{\"feedback\":[]}") {
+        match self.put_workspace_pref_soon(ws, present::FEEDBACK_RECORD, "{\"feedback\":[]}") {
           sql::SqlResult::Ok(_) => self.feedback_touched = true
           sql::SqlResult::Err(_) => ()
         }
@@ -598,7 +598,7 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
           self.limited_done("feedback/" + ws)
           self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
           let kept = if present::cj_is_obj(reply.body) { reply.body } else { base_codec::json_obj([("feedback", base_codec::json_arr([]))]) }
-          match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
+          match self.put_workspace_pref_soon(ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
             sql::SqlResult::Ok(_) => self.feedback_touched = true
             sql::SqlResult::Err(_) => ()
           }
@@ -606,8 +606,12 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
           self.feedback_dirty.remove(ws)
           self.limited_done("feedback/" + ws)
           self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
-          let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_RECORD)
-          let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED)
+          let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            match store::delete_workspace_pref_in_burst(b, ws, present::FEEDBACK_RECORD) {
+              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+              _ => store::delete_workspace_pref_in_burst(b, ws, present::FEEDBACK_DISMISSED)
+            }
+          })
           self.feedback_touched = true
         } else if reply.status == 429 {
           self.feedback_synced.remove(ws)

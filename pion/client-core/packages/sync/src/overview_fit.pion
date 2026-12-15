@@ -1394,16 +1394,27 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => return false
   }
-  let mut all_ok = true
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let fits : Array[(String, Bool)] = []
   for r in rows {
     match base_codec::json_parse(r.1) {
-      base_codec::JsonParseResult::Ok(v) => {
-        if keep_overview_fit(self.db, r.0, v) is sql::SqlResult::Err(_) {
-          all_ok = false
-        }
-      }
+      base_codec::JsonParseResult::Ok(v) => fits.push((r.0, present::overview_fits(v, clock, r.0)))
       _ => ()
     }
   }
-  all_ok
+  if fits.length() == 0 { return true }
+  match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let mut all_ok = true
+    for pair in fits {
+      let (st, fit) = pair
+      if b.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+        [sql::SqlParam::Text(st), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int(if fit { 1 } else { 0 })]) is sql::SqlResult::Err(_) {
+        all_ok = false
+      }
+    }
+    sql::SqlResult::Ok(all_ok)
+  }) {
+    sql::SqlResult::Ok(ok) => ok
+    sql::SqlResult::Err(_) => false
+  }
 }
