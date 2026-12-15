@@ -646,7 +646,7 @@ fn ClientCore::call_outline_rows(self : ClientCore, id : Int64, params : base_co
       let entry = match ext_by_key.get(k) { Some(e) => e; None => continue }
       let s = entry.said
       let source = source_of(entry.agent_key)
-      let sender_name = present::elsewhere_sender_name(s, people.bots, people.members)
+      let sender_name = source.sender_name(s, people.bots, people.members)
       let (raw_words, files) = present::heard_files(s.text)
       let text = present::js_trim(present::mentions(raw_words, people.bots, people.members))
       let words = if text == "" && files.length() > 0 { i18n::tr(self.lang, "core-views.file") } else { cut_words(text, OUTLINE_WORDS) }

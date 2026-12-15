@@ -60,6 +60,40 @@ pub fn slack_picture_of(session : base_codec::Json, threads : Array[base_codec::
   fn(user : String) -> Option[String] { pictures.get(user) }
 }
 
+/// The known display names of the people a Slack message may be by, by Slack id: the session's participants and its
+/// threads' people and creators (the first non-raw-id name of each), for transcripts whose `<message from="…">` only
+/// carries a bare platform user id.
+pub fn slack_name_of(session : base_codec::Json, threads : Array[base_codec::Json]) -> (String) -> Option[String] {
+  let names = es_people_names(session, threads)
+  fn(user : String) -> Option[String] { names.get(user) }
+}
+
+fn es_people_names(session : base_codec::Json, threads : Array[base_codec::Json]) -> HistNames {
+  let names = HistNames::new()
+  let people : Array[base_codec::Json] = []
+  for p in hw_arr(session, "participants") {
+    people.push(p)
+  }
+  for th in threads {
+    for p in hw_arr(th, "people") {
+      people.push(p)
+    }
+    people.push(hw_at(th, "creator"))
+  }
+  for p in people {
+    let id = match hw_str(p, "id") { Some(i) => i; None => continue }
+    let name = match hw_str(p, "name") { Some(n) => n; None => continue }
+    if name == "" || !id.starts_with("slack:") {
+      continue
+    }
+    let user = id.slice(hw_last_index(id, ":") + 1, id.length())
+    if name != user && names.get(user).is_none() {
+      names.set(user, name)
+    }
+  }
+  names
+}
+
 fn es_pictures(session : base_codec::Json, threads : Array[base_codec::Json], connects : Array[base_codec::Json]) -> HistNames {
   let pictures = HistNames::new()
   for c in connects {
@@ -249,6 +283,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
       ("runtime", match base_codec::json_get(a.session, "runtime") { Some(v) => v; None => base_codec::Json::Null }),
     ])
     let pic_map = es_pictures(a.session, a.threads, connects)
+    let mut name_map : Option[HistNames] = None
     let places = hp_places(a.threads, workspaces, PlaceNames::Elsewhere, single=said.length() == 1)
     let place_cache : Map[String, base_codec::Json] = Map::new()
     let mut thread_keys : Option[Map[String, Bool]] = None
@@ -317,7 +352,26 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
           None => agent
         }
       } else {
-        let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(elsewhere_sender_name(s, cx.bots, cx.members)))]
+        let known_name = match (s.who, s.user) {
+          (Some(w), _) if w != "" => None
+          (_, Some(u)) if u != "" => {
+            let map = match name_map {
+              Some(m) => m
+              None => {
+                let m = es_people_names(a.session, a.threads)
+                name_map = Some(m)
+                m
+              }
+            }
+            map.get(es_slack_id(u))
+          }
+          _ => None
+        }
+        let sender_name = match known_name {
+          Some(n) => mentions(n, cx.bots, cx.members)
+          None => elsewhere_sender_name(s, cx.bots, cx.members)
+        }
+        let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(sender_name))]
         match picture {
           Some(p) => fields.push(("picture", base_codec::json_str(p)))
           None => ()

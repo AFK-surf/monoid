@@ -596,9 +596,10 @@ fn prepare_and_format_choices(
   row_connect : String,
   row_ws : String,
   now_ms : Int64,
+  extra_users~ : Array[(String, String)] = [],
 ) -> Result[Option[(String, Array[Map[String, base_codec::Json]])], String] {
-  if owner.data != "" && row_connect != "" {
-    if remote_meta_prepare_choices(db, keyarg, owner.stop, owner.data, row_ws, row_connect, owner.box) {
+  if owner.data != "" && (row_connect != "" || extra_users.length() > 0) {
+    if remote_meta_prepare_choices(db, keyarg, owner.stop, owner.data, row_ws, row_connect, owner.box, extra_users=extra_users) {
       return Ok(None)
     }
   }

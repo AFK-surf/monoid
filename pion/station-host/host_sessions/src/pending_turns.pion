@@ -43,6 +43,8 @@ struct InputBatch {
   // and given to no agent; a batch holds either these or messages, never both, as each came (hub.ts `deliver`): what
   // came after them waits until they are done.
   commands : Array[(InputMark, ThreadCommand)]
+  // Remote connect `(connect, author)` pairs whose person name missed memory when formatting this batch.
+  unresolved_remote_users : Array[(String, String)]
 }
 
 fn is_pasted_text_name(name : String) -> Bool {
@@ -365,7 +367,12 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
         let handle = if surface.starts_with("telegram:") { host_connects::telegram_handle_of(connect, author) } else { None }
         name + " (" + handle.unwrap_or(author) + ")"
       }
-      None => author
+      None => {
+        if connect != "" && connect != "chat" && connect != "channel" && author != "" {
+          self.unresolved_remote_users.push((connect, author))
+        }
+        author
+      }
     }
   } else {
     author
@@ -618,7 +625,7 @@ fn pending_batches_read(
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
-              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[]}
+              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
               by_key.set(key,b)
               ordered.push(b)
               b
@@ -663,7 +670,7 @@ fn pending_batches_read(
         }
         match row {
           Some(s) => {
-            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[]}
+            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
             b.add_notices(notices.pending[key])
             ordered.push(b)
           }
@@ -887,7 +894,7 @@ fn deliver_pending_with(
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
-    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms)? {
+    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms, extra_users=batch.unresolved_remote_users)? {
       Some(pair) => pair
       None => continue
     }

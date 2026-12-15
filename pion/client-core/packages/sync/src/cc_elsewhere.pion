@@ -123,6 +123,7 @@ fn ClientCore::outline_elsewhere(
 struct OutlineSource {
   place : (String) -> base_codec::Json
   picture : (String) -> Option[String]
+  name : (String) -> Option[String]
 }
 
 /// One outline call, including misses. Search asks only after a message matches its words.
@@ -133,8 +134,21 @@ fn ClientCore::outline_sources(self : ClientCore, st : String, overview : base_c
   fn(key : String) -> OutlineSource {
     match sources.get(key) { Some(source) => return source; None => () }
     let detail = store::session_detail(self.db, st, key).unwrap_or(base_codec::Json::Null)
+    let session = present::hw_at(detail, "session")
     let threads = present::hw_arr(detail, "threads")
-    let picture = present::slack_picture_of(present::hw_at(detail, "session"), threads, connects)
+    let picture = present::slack_picture_of(session, threads, connects)
+    let mut names : Option[(String) -> Option[String]] = None
+    let name = fn(user : String) -> Option[String] {
+      let lookup = match names {
+        Some(f) => f
+        None => {
+          let f = present::slack_name_of(session, threads)
+          names = Some(f)
+          f
+        }
+      }
+      lookup(user)
+    }
     let mut places : Option[present::ThreadPlaces] = None
     let place = fn(to : String) -> base_codec::Json {
       let lookup = match places {
@@ -155,9 +169,20 @@ fn ClientCore::outline_sources(self : ClientCore, st : String, overview : base_c
       }
       lookup.elsewhere(to, self.lang)
     }
-    let source = OutlineSource::{ place, picture }
+    let source = OutlineSource::{ place, picture, name }
     sources.set(key, source)
     source
+  }
+}
+
+fn OutlineSource::sender_name(self : OutlineSource, s : present::Said, bots : Array[(String, String)], members : views::Members) -> String {
+  match (s.who, s.user) {
+    (Some(w), _) if w != "" => present::elsewhere_sender_name(s, bots, members)
+    (_, Some(u)) if u != "" => match (self.name)(store::slack_id(u)) {
+      Some(n) => present::mentions(n, bots, members)
+      None => present::elsewhere_sender_name(s, bots, members)
+    }
+    _ => present::elsewhere_sender_name(s, bots, members)
   }
 }
 
