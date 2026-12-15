@@ -56,11 +56,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let runs = fn() {
     guard signals::untracked(from) is Some(c) else { return }
     let at : sf::Anchor = .Node(c)
-    if whole {
-      open_triple_whole(src, station, of, at, sf::t("web-pages.chat.pickSaved"), side=.Right, chat=r)
-    } else {
-      open_triple_panel(src, station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=.Right, chat=r)
-    }
+    open_session_model_picker(src, r, key, at, side=.Right)
     opened.set(Some(at))
   }
   let hand = fn(on : Bool) {
@@ -345,6 +341,45 @@ fn agent_card_mark_node(p : view::View, a : () -> Option[codec::Json], s : () ->
 }
 
 ///|
+/// The model picker of agent `key` of chat `r` (the `pick` of `session:<key>`, what its card's account row opens)
+/// beside `at`, on `side` (Bottom where not said): opened whole once its pick is answered where the source reads views
+/// whole (open_triple_whole), else at once (open_triple_panel); opened already, closed (a trigger toggles it).
+pub fn open_session_model_picker(src : sfbase::Source, r : sfbase::ChatRef, key : String, at : sf::Anchor, side? : view::Side) -> Unit {
+  let side = match side { Some(v) => v, None => .Bottom }
+  let of = "session:" + key
+  if (src.swr_views)() && !src.read_only {
+    open_triple_whole(src, r.station, of, at, sf::t("web-pages.chat.pickSaved"), side=side, chat=r)
+  } else {
+    open_triple_panel(src, r.station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=side, chat=r)
+  }
+}
+
+///|
+/// Whether agent `key` of chat `r` can be stopped now (its card's stop shows): at work or queued, its chat not moving.
+/// Followed.
+pub fn agent_stoppable(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Bool {
+  let status = settings::text(sfbase::agent_json(sfbase::chat_head_json(src, r), key), "status")
+  (status == "running" || status == "queued") && !sfbase::chat_moving(src, r)
+}
+
+///|
+/// What stopping agent `key` of chat `r`'s turn is done as (sfbase::doing's key: a spinner in its stop's place while
+/// asked).
+pub fn agent_stop_key(r : sfbase::ChatRef, key : String) -> String {
+  "stop/" + r.station + "/" + key
+}
+
+///|
+/// Agent `key` of chat `r`'s turn stopped (`session.stop`, for it alone): asked once while it is asked, nothing while
+/// its chat moves.
+pub fn agent_stop(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
+  let skey = agent_stop_key(r, key)
+  if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
+    sfbase::act(src, sf::t("web-pages.chat.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
+  }
+}
+
+///|
 /// Its mark's tile: 28 across, round as the ladder's small block.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: agent_card_mark_tile
@@ -477,14 +512,9 @@ pub fn agent_card_seconds(v : view::View, src : sfbase::Source, since : () -> Op
 /// Stopping its turn, for it alone (agent_card_stop's) in `p`: its icon in the red on the red's ground, a circle, what
 /// it does in its tip; a spinner in its place while asked.
 fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer) -> Unit {
-  let station = r.station
-  let skey = "stop/" + station + "/" + key
+  let skey = agent_stop_key(r, key)
   let label = fn() { sf::t("web-pages.chat.stopTurn") }
-  sf::action_box_node(p, label, fn(_) {
-    if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
-      sfbase::act(src, sf::t("web-pages.chat.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
-    }
-  }, fn(b) {
+  sf::action_box_node(p, label, fn(_) { agent_stop(src, r, key) }, fn(b) {
     sf::style_node(b, fn() { agent_card_stop_box() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
     sf::tip_node(tips, b, label) |> ignore
     b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {

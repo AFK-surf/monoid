@@ -718,6 +718,9 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 /// - Right segment(s) (Agent): pointer hover opens the pure Agent card (`sfpages::agent_card_node`); click / tap and
 ///   touch hold open it held, as the Station's is. Its execution history opens beside the chat from the card's own row
 ///   (`side_tab_open`), which closes the card first.
+/// - With 实验性功能's `agentClickModel` on (`sfbase::agent_click_model_feature`): no rest opens an Agent's card, and
+///   click / tap and touch hold open its model picker above it (`sfpages::open_session_model_picker`); while it works,
+///   a stop segment follows it in the same capsule behind a hairline (`wide_agent_stop_segment`), gone as it rests.
 fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
   let side_pane = side_pane.unwrap_or(false)
   let n = group.agents.length()
@@ -760,9 +763,14 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
     |> ignore
     sf::segment_rule_node(p, segs, fn() { (0, 1) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+  let click_model = fn() { sfbase::agent_click_model_feature.get() }
+  // (an agent's stop segment, while it shows: its place among the segments past every agent's)
+  let stop_at = fn(i : Int) { n + 1 + i }
   for i, a in group.agents {
+    let stops = fn() { click_model() && sfpages::agent_stoppable(src, r, a.key) }
     if i > 0 {
-      sf::segment_rule_node(t, segs, fn() { (i, i + 1) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      let before = group.agents[i - 1].key
+      sf::segment_rule_node(t, segs, fn() { if click_model() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     // (said by its name and its speed, as its half shows them; one the core names no way yet, by what it runs as)
     let said = fn() {
@@ -783,7 +791,26 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       }
     }
     let is_last = i == n - 1
-    sf::action_box_node(t, said, fn(_) { hold_card() }, on_hold=hold_card, fn(g) {
+    let seg : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let press = fn() {
+      if signals::untracked(click_model) {
+        // (above the capsule, a gap clear of it, as its card stands: by where the segment is drawn as it is pressed, never
+        // the segment itself, whose liquid pill would grow into the panel over the capsule and hide which agent it is)
+        match seg.v {
+          Some(g) => {
+            let (x, y, w, h) = g.placed_window_now()
+            sfpages::open_session_model_picker(src, r, a.key, sf::Anchor::At(x, y, w, h), side=view::Side::Top)
+          }
+          Option::None => ()
+        }
+      } else {
+        hold_card()
+      }
+    }
+    // (its end: the capsule's where it ends it, a segment's where its stop follows)
+    let pr = fn() { if is_last && !stops() { 10.0 } else { 8.0 } }
+    sf::action_box_node(t, said, fn(_) { press() }, on_hold=press, fn(g) {
+      seg.v = Some(g)
       g
       .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -796,26 +823,70 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       |> ignore
       segs.made(i + 1, g)
       if i == 0 {
-        let pr = if is_last { 10.0 } else { 8.0 }
-        g.padding(.By(fn() { if station_now() is Some(_) { (8.0, 0.0, pr, 0.0) } else { (10.0, 0.0, pr, 0.0) } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        g.padding(.By(fn() { if station_now() is Some(_) { (8.0, 0.0, pr(), 0.0) } else { (10.0, 0.0, pr(), 0.0) } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
       } else {
-        g.padding(.Is((8.0, 0.0, if is_last { 10.0 } else { 8.0 }, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        g.padding(.By(fn() { (8.0, 0.0, pr(), 0.0) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
       }
       if n > 1 {
         let marked = marked_of(a.key)
         g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::hover_ground_node(g, extra=marked)
-        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, quiet=click_model, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said, marked=Some(marked))
       } else {
+        // (its stop after it: it stands in from the capsule's end, round as a segment between two)
+        g.radius(.By(fn() { if stops() { 999.0 } else { 0.0 } }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
         sf::hover_ground_node(g)
-        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
+        hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, quiet=click_model, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
         wide_agent_inline(g, a, badge, badge_said)
       }
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
+    t.show(at_once=true, stops, fn(x) { wide_agent_stop_segment(x, src, r, a.key, segs, i + 1, stop_at(i), n > 1, is_last, tips) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   }
 }
+
+///|
+/// The stop of agent `key`'s turn as a segment of its own in the capsule (`x`, shown while it works), after a hairline
+/// from the agent's segment (`agent_at`, its own place `at` among `segs`): the stop's red square (agent_card_stop's)
+/// on the hand's ground, a spinner in its place while asked, what it does in its tip; round as the agents' segments
+/// where there are several (`pills`); the capsule's end where it is the last (`last`).
+fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, segs : sf::Segments, agent_at : Int, at : Int, pills : Bool, last : Bool, tips : sf::TipLayer) -> Unit {
+  x.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+  sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+  let skey = sfpages::agent_stop_key(r, key)
+  let label = fn() { sf::t("web-pages.chat.stopTurn") }
+  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
+    b
+    .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .padding(.Is((8.0, 0.0, if last { 10.0 } else { 8.0 }, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    |> ignore
+    if pills {
+      b.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+    }
+    segs.made(at, b)
+    sf::hover_ground_node(b)
+    sf::tip_node(tips, b, label, side=view::Side::Top) |> ignore
+    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
+      i.width(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").height(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      if busy {
+        sf::spinner_node(i, size=wide_agent_stop_icon, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      } else {
+        sf::icon_node(i, "stop", wide_agent_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+  }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The stop's mark in the capsule: agent_card_stop's.
+let wide_agent_stop_icon : Double = 12.0
 
 ///|
 /// Agent mark (15pt) + badge + readable agent name inside a composer-top liquid glass capsule.
