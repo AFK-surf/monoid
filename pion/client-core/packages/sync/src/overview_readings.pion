@@ -48,6 +48,9 @@ pub struct StationReadings {
   // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
   mut pc_reloaded : Bool
   mut kept : Option[(Int, Int64, Array[(String, base_codec::Json)])]
+  // The database and its overview row's generation the pages' baselines (`last_page_fields`, `last_model_overview`,
+  // `last_agent_overview`) were made of, where known (`overview_write_fast.pion` `whole_edits`).
+  mut baselines_of : Option[(Int, Int64)]
   // The overview's text as last written here, field by field (`overview_write_fast.pion`).
   mut kept_json : Option[OverviewJsonKept]
   // Each profile's borrow projection as last made here (`project_borrow_overview_memo`): read only while the borrow
@@ -60,7 +63,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None }
+  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, baselines_of: None, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
