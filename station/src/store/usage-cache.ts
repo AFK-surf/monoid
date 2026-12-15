@@ -56,7 +56,39 @@ const CHANGED = ["id", "at", "session", "profile", "runtime", "model", "subagent
 /// A session's quarters take its workspace (sessions' `ws`, '' the home one's).
 const moved = (key: string, ws: string) => `UPDATE usage_cache_15m SET scope = COALESCE(${ws}, '')
   WHERE session = ${key} AND scope <> COALESCE(${ws}, '');`;
-const dirty = (session: string) => `INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (${session});`;
+/// A session noted to be made again whole: from where nothing says (`since_at` NULL), its note's count (`rev`) moved on.
+const dirty = (session: string) => `INSERT INTO usage_cache_dirty (session, since_at, rev) VALUES (${session}, NULL, 1)
+    ON CONFLICT (session) DO UPDATE SET since_at = NULL, rev = usage_cache_dirty.rev + 1;`;
+
+/// The triggers that note a session (`usage_cache_dirty`), whichever process writes its calls. A main call put in place
+/// of another of its id (INSERT OR REPLACE, which removes it without its DELETE triggers): the session it leaves made
+/// again whole. A main call added: noted from its time on, unless made again whole already or noted from earlier, when
+/// the note is not written at all (a main call's write costs no page more than a subagent's). One changed or removed:
+/// whole. `rev` moves with every write of the note; a call added after it is told by the session's calls themselves.
+const USAGE_CACHE_DIRTY_TRIGGERS = `CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_replace BEFORE INSERT ON usage BEGIN
+  INSERT INTO usage_cache_dirty (session, since_at, rev) SELECT o.session, NULL, 1 FROM usage o
+    WHERE o.id = NEW.id AND o.subagent = 0
+    ON CONFLICT (session) DO UPDATE SET since_at = NULL, rev = usage_cache_dirty.rev + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN
+  INSERT INTO usage_cache_dirty (session, since_at, rev) VALUES (NEW.session, NEW.at, 1)
+    ON CONFLICT (session) DO UPDATE SET since_at = excluded.since_at, rev = usage_cache_dirty.rev + 1
+      WHERE usage_cache_dirty.since_at IS NOT NULL AND excluded.since_at < usage_cache_dirty.since_at;
+END;
+CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_chg AFTER UPDATE OF ${CHANGED.join(", ")} ON usage
+  WHEN OLD.subagent = 0 OR NEW.subagent = 0 BEGIN
+  ${dirty("OLD.session")}
+  ${dirty("NEW.session")}
+END;
+CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_del AFTER DELETE ON usage WHEN OLD.subagent = 0 BEGIN ${dirty("OLD.session")} END;`;
+
+/// An older make of `usage_cache_dirty`'s triggers let go of and this one's made (`installUsageCache`'s upgrade, after
+/// the table took `since_at` and `rev`).
+export const USAGE_CACHE_DIRTY_UPGRADE = `
+${["usage_cache_dirty_replace", "usage_cache_dirty_add", "usage_cache_dirty_chg", "usage_cache_dirty_del"]
+  .map((t) => `DROP TRIGGER IF EXISTS ${t};`).join("\n")}
+${USAGE_CACHE_DIRTY_TRIGGERS}
+`;
 
 /// The statements that make the statistic (every one `IF NOT EXISTS`: the Pion station makes the same,
 /// pion/station/packages/builders_usage `usage_cache_sql.pion`, and test/usage-cache.test.ts holds the two to one text).
@@ -67,26 +99,16 @@ CREATE TABLE IF NOT EXISTS usage_cache_15m (scope TEXT NOT NULL, quarter INTEGER
   ${CACHE_METRICS.map((m) => `${m} INTEGER NOT NULL`).join(", ")}, PRIMARY KEY (${KEY.join(", ")})) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS usage_cache_15m_quarter ON usage_cache_15m (quarter);
 CREATE INDEX IF NOT EXISTS usage_cache_15m_session ON usage_cache_15m (session);
--- The sessions whose quarters are to be made again.
-CREATE TABLE IF NOT EXISTS usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID;
+-- The sessions whose quarters are to be made again: since_at, the earliest time a main call was added at since it was
+-- noted, only added (its quarters before since_at's are as kept), NULL where any call was changed, replaced or removed
+-- or nothing says (made again whole); rev, how often the note was written (a step tells another's write to it by it).
+CREATE TABLE IF NOT EXISTS usage_cache_dirty (session TEXT PRIMARY KEY, since_at INTEGER, rev INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 -- until: when it was installed, the calls from then on noting their sessions as they are written, those of the
 -- CACHE_BACK_MS before it looked at by the fill; after_at, after_rowid: the last usage row looked at, by the time index;
 -- done: all looked at.
 CREATE TABLE IF NOT EXISTS usage_cache_fill (id INTEGER PRIMARY KEY CHECK (id = 1), after_at INTEGER, after_rowid INTEGER,
   until INTEGER NOT NULL, done INTEGER NOT NULL);
--- A main call put in place of another of its id (INSERT OR REPLACE, which removes it without its DELETE triggers) in
--- another session, or as no main call: the session it leaves.
-CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_replace BEFORE INSERT ON usage BEGIN
-  INSERT OR IGNORE INTO usage_cache_dirty (session) SELECT o.session FROM usage o
-    WHERE o.id = NEW.id AND o.subagent = 0 AND (o.session IS NOT NEW.session OR NEW.subagent <> 0);
-END;
-CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN ${dirty("NEW.session")} END;
-CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_chg AFTER UPDATE OF ${CHANGED.join(", ")} ON usage
-  WHEN OLD.subagent = 0 OR NEW.subagent = 0 BEGIN
-  ${dirty("OLD.session")}
-  ${dirty("NEW.session")}
-END;
-CREATE TRIGGER IF NOT EXISTS usage_cache_dirty_del AFTER DELETE ON usage WHEN OLD.subagent = 0 BEGIN ${dirty("OLD.session")} END;
+${USAGE_CACHE_DIRTY_TRIGGERS}
 CREATE TRIGGER IF NOT EXISTS usage_cache_session_add AFTER INSERT ON sessions BEGIN ${moved("NEW.key", "NEW.ws")} END;
 CREATE TRIGGER IF NOT EXISTS usage_cache_session_move AFTER UPDATE OF key, ws ON sessions
   WHEN OLD.key IS NOT NEW.key OR OLD.ws IS NOT NEW.ws BEGIN ${moved("NEW.key", "NEW.ws")} END;
@@ -105,11 +127,31 @@ ${["usage_cache_calls", "usage_cache_pairs", "usage_cache_15m", "usage_cache_tak
 /// Whether this make of the statistic is here (its sessions' queue is: no older make had one).
 export const USAGE_CACHE_HAS = "SELECT 1 AS one FROM sqlite_master WHERE type = 'table' AND name = 'usage_cache_dirty'";
 export const hasUsageCache = (db: DatabaseSync): boolean => db.prepare(USAGE_CACHE_HAS).get() !== undefined;
+/// Whether `usage_cache_dirty` has its column `?1` (`since_at`, `rev`: a make from before had neither).
+export const DIRTY_HAS_COLUMN = "SELECT 1 AS one FROM pragma_table_info('usage_cache_dirty') WHERE name = ?1";
+/// The columns an older `usage_cache_dirty` lacks, added: its notes made again whole (`since_at` NULL).
+export const DIRTY_ADD_SINCE = "ALTER TABLE usage_cache_dirty ADD COLUMN since_at INTEGER";
+export const DIRTY_ADD_REV = "ALTER TABLE usage_cache_dirty ADD COLUMN rev INTEGER NOT NULL DEFAULT 0";
+
+const dirtyHas = (db: DatabaseSync, column: string) => db.prepare(DIRTY_HAS_COLUMN).get(column) !== undefined;
+
+/// An older `usage_cache_dirty` (its session alone) given `since_at` and `rev` and its triggers made again, in one short
+/// write; the sessions it noted made again whole.
+function upgradeUsageCacheDirty(db: DatabaseSync): void {
+  if (dirtyHas(db, "since_at") && dirtyHas(db, "rev")) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!dirtyHas(db, "since_at")) db.exec(DIRTY_ADD_SINCE);
+    if (!dirtyHas(db, "rev")) db.exec(DIRTY_ADD_REV);
+    db.exec(USAGE_CACHE_DIRTY_UPGRADE);
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
+}
 
 /// Installs the statistic in one short write as the store opens, reading no call (an older make of it let go of first):
 /// noted from now (`now`, ms), the sessions of the CACHE_BACK_MS before noted by the step's fill.
 export function installUsageCache(db: DatabaseSync, now: number): void {
-  if (hasUsageCache(db)) return;
+  if (hasUsageCache(db)) { upgradeUsageCacheDirty(db); return; }
   db.exec("BEGIN IMMEDIATE");
   try {
     if (!hasUsageCache(db)) {
