@@ -189,7 +189,7 @@ runs:
           exit 0
         fi
         left=$(( ${JOB_END:?the job writes JOB_END in its first step} - $(date +%s) ))
-        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/git" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/git" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
           echo "pion-cas: not saving git (${left}s before JOB_END, ${RESERVE}s needed, or empty)"
           echo "ok=false" >> "$GITHUB_OUTPUT"
           exit 0
@@ -264,21 +264,30 @@ runs:
           fi
         done
         # Drop checkouts (and stale .ro/.used markers, plus ephemeral .flock files) of revisions no pion.lock in this
-        # scope names any more, across both full checkouts/ and sparse/ layouts.
+        # scope names any more, across both full checkouts/ and sparse/ layouts. Each named revision is a shell
+        # variable, looked up with no fork or pipe: `printf "$revs" | grep -q` under pipefail failed with SIGPIPE
+        # (141) whenever grep matched and exited before printf had written the whole list, and so deleted live entries.
+        while IFS= read -r r; do printf -v "pion_rev_$r" 1; done <<< "$revs"
+        named() {
+          case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
+          [ "${#1}" -eq 40 ] || return 1
+          local v="pion_rev_$1"
+          [ -n "${!v:-}" ]
+        }
         for sub in checkouts sparse; do
           if [ -d "$d/git/$sub" ]; then
             for c in "$d/git/$sub"/*; do
               [ -e "$c" ] || continue
-              base="$(basename "$c")"
-              if [ -d "$c" ] && printf '%s\n' "$revs" | grep -qxF -- "$base"; then
+              base="${c##*/}"
+              if [ -d "$c" ] && named "$base"; then
                 continue
               fi
               rev="${base%.ro}"
-              if [ -f "$c" ] && [ "$base" != "$rev" ] && printf '%s\n' "$revs" | grep -qxF -- "$rev"; then
+              if [ -f "$c" ] && [ "$base" != "$rev" ] && named "$rev"; then
                 continue
               fi
               rev="${base%.used}"
-              if [ -f "$c" ] && [ "$base" != "$rev" ] && printf '%s\n' "$revs" | grep -qxF -- "$rev"; then
+              if [ -f "$c" ] && [ "$base" != "$rev" ] && named "$rev"; then
                 continue
               fi
               chmod -R u+w "$c" 2>/dev/null || true
@@ -307,7 +316,7 @@ runs:
           exit 0
         fi
         left=$(( ${JOB_END:?the job writes JOB_END in its first step} - $(date +%s) ))
-        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/cas" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/cas" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
           echo "pion-cas: not saving (${left}s before JOB_END, ${RESERVE}s needed, or nothing compiled)"
           echo "ok=false" >> "$GITHUB_OUTPUT"
           exit 0
