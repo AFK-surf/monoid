@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -992,11 +992,25 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.ok(pipelineTargets.length >= 6, `expected >= 6 pionc build targets in station-host-macos-build, got ${pipelineTargets.length}`);
   assert.deepEqual(warmerTargets, pipelineTargets, "macos-pion-cache.yml macos-build targets must match pipeline.yml");
 
-  // Verify the single fast test name used to compile & link host_sessions exists in source.
-  const filterMatch = warmer.match(/--package host_sessions --filter "([^"]+)"/);
-  assert.ok(filterMatch, "macos-pion-cache.yml defines host_sessions --filter test name");
-  const profileLogins = readFileSync(join(root, "pion/station-host/host_sessions/src/profile_logins.pion"), "utf8");
-  assert.ok(profileLogins.includes(`test "${filterMatch[1]}"`), `host_sessions warm filter test must exist: ${filterMatch[1]}`);
+  // GitHub scopes a manual release save to the branch. The pipeline must restore the same key and path.
+  const dispatch = "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')";
+  assert.ok(warmer.slice(0, warmer.indexOf("runs-on:")).includes(dispatch));
+  const save = warmer.split("- name: Save release branch Pion CAS")[1]!.split("\n      - ")[0]!;
+  assert.ok(save.includes(dispatch));
+  assert.ok(save.includes("steps.warm.outcome == 'success' && steps.pion-cas.outputs.hit != 'true'"));
+  assert.ok(save.includes("uses: actions/cache/save@v6"));
+  assert.ok(save.includes("path: ~/.cache/pion/cas"));
+  assert.ok(save.includes("key: ${{ steps.pion-cas.outputs.key }}"));
+
+  // A zero-match filter succeeds without linking a test binary.
+  const filters = [...warmer.matchAll(/^ +warm_package (\w+) "([^"]+)"/gm)];
+  assert.deepEqual(filters.map((m) => m[1]).sort(), ["host_connects", "host_mesh", "host_sessions", "host_upkeep"]);
+  for (const [, pkg, filter] of filters) {
+    const src = join(root, "pion/station-host", pkg!, "src");
+    const names = readdirSync(src).filter((file) => file.endsWith(".pion")).flatMap((file) =>
+      [...readFileSync(join(src, file), "utf8").matchAll(/^test "([^"]+)"/gm)].map((m) => m[1]!));
+    assert.equal(names.filter((name) => name.includes(filter!)).length, 1, pkg);
+  }
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");
