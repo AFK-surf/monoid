@@ -178,6 +178,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["askingCount", "i64", { client: "I54", doc: "Full-scope count of chats asking for human input in this group." }],
     ["unreadCount", "i64", { client: "I54", doc: "Full-scope count of chats in this group unread by the viewer and theirs (`mine`), none at work: what lights its blue mark." }],
     ["latestActiveAt", "i64", { client: "I54", doc: "Full-scope latest activity timestamp (ms) in this group." }],
+    ["collapsed", opt("bool"), { doc: "Present and true only on a group the list was made with collapsed (`groupCollapsed`): it carries no rows but the chat open in it." }],
     ["dayBreaks", opt(vec("GroupDayBreak")), { doc: "Time sub-group headings inside `items` (e.g. 已固定, 今天, 昨天), ordered by `at` ascending." }],
     ["items", vec("ListedChat"), { doc: "Chats belonging to this group within the currently loaded window (`chats.window`)." }],
   ], { doc: "A project group of the chat list when `groupBy` is \"project\". Header counters reflect the full filtered scope; `items` contains the current window's rows (pinned first within each group) with optional `dayBreaks`." }),

@@ -172,7 +172,7 @@ fn chats_told(core : sync::ClientCore, keys : Option[Array[(String, String)]], h
       continue
     }
     let read = fn() -> protocol::CoreEvent {
-      core.answer_chats_topic(sid, topic, own, changed_keys=keys, header_only=head).unwrap_or(protocol::CoreEvent::Waiting(sid))
+      core.answer_chats_topic(sid, topic, own, changed_keys=keys, header_only=head, for_sub=true).unwrap_or(protocol::CoreEvent::Waiting(sid))
     }
     match core.router.refresh_sub(sid, read_value=Some(read)) {
       Some(ev) => {

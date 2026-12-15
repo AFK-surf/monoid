@@ -404,7 +404,11 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       }
     }
     let lines = if hover && pane_grouped && !day_lines.untracked().is_empty() {
-      day_keys(shown, held=day_lines.untracked())
+      let was_collapsed : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+      for p in ordered.untracked() {
+        if p.collapsed { was_collapsed.insert(p.key) }
+      }
+      day_keys(shown, held=day_lines.untracked(), opened=fn(k) { collections::ordered_set_contains_mapkey(was_collapsed, k) })
     } else {
       day_keys(shown)
     }
@@ -1564,7 +1568,7 @@ fn RowsMotion::new() -> RowsMotion {
 ///|
 /// The days `days` as lines (a heading, optional time sub-headings inside project groups, and its rows each),
 /// by their stable collision-free keys (`d.key`).
-fn day_keys(days : Array[sfbase::ChatDay], held? : Array[String]) -> Array[String] {
+fn day_keys(days : Array[sfbase::ChatDay], held? : Array[String], opened? : (String) -> Bool) -> Array[String] {
   // Only a new link above another group would move a row under the mouse.
   let defer_more = match held {
     Some(previous) => {
@@ -1576,6 +1580,12 @@ fn day_keys(days : Array[sfbase::ChatDay], held? : Array[String]) -> Array[Strin
           heading = k
         } else if k.starts_with("gmore/") {
           heading = ""
+        }
+      }
+      // (a group opened or come just now is the person's act, so its link is never held back)
+      if opened is Some(is_opened) {
+        for d in days {
+          if is_opened(d.key) { deferred.remove("h/" + d.key) }
         }
       }
       Some(deferred)
@@ -1607,7 +1617,7 @@ fn day_keys(days : Array[sfbase::ChatDay], held? : Array[String]) -> Array[Strin
       }
       out.push("r/" + sfbase::row_name(item))
     }
-    if d.group_kind != "" && d.chat_count > d.items.length() {
+    if d.group_kind != "" && !d.collapsed && d.chat_count > d.items.length() {
       match defer_more {
         Some(deferred) if collections::ordered_set_contains_mapkey(deferred, "h/" + d.key) => ()
         _ => out.push("gmore/" + d.key)

@@ -38,7 +38,7 @@ fn tr_not_opening(sess : RuntimeSession, st : String) -> Unit {
 fn tr_core_own(sess : RuntimeSession, id : Int64, t : protocol::Topic) -> Option[protocol::CoreEvent] {
   let host = sess.core.own_topic_host()
   match t.name {
-    "chats" => sess.core.answer_chats_topic(id, t, host)
+    "chats" => sess.core.answer_chats_topic(id, t, host, for_sub=true)
     "chat" => sess.core.answer_chat_topic(id, t, host)
     "stations" => sess.core.answer_stations_topic(id, t, host)
     _ => panic("not a runtime topic: " + t.name)
@@ -49,7 +49,7 @@ fn tr_core_own(sess : RuntimeSession, id : Int64, t : protocol::Topic) -> Option
 fn tr_core_for_runtime(sess : RuntimeSession, id : Int64, t : protocol::Topic) -> Option[protocol::CoreEvent] {
   let host = runtime_topic_host(sess)
   match t.name {
-    "chats" => sess.core.answer_chats_topic(id, t, host)
+    "chats" => sess.core.answer_chats_topic(id, t, host, for_sub=true)
     "chat" => sess.core.answer_chat_topic(id, t, host)
     "stations" => sess.core.answer_stations_topic(id, t, host)
     _ => panic("not a runtime topic: " + t.name)

@@ -269,7 +269,7 @@ fn bucket_push(b : GroupBucket, r : DayRow) -> Unit {
   }
 }
 
-fn make_group(key : String, kind : String, label : String, project : Option[String], b : GroupBucket, totals : Map[String, GroupCounts], shown? : GroupBucket) -> base_codec::Json {
+fn make_group(key : String, kind : String, label : String, project : Option[String], b : GroupBucket, totals : Map[String, GroupCounts], shown? : GroupBucket, collapsed~ : Bool = false) -> base_codec::Json {
   let mut chat_count = 0
   let mut running_count = 0
   let mut alert_count = 0
@@ -322,6 +322,8 @@ fn make_group(key : String, kind : String, label : String, project : Option[Stri
   fields.push(("askingCount", base_codec::json_int(asking_count)))
   fields.push(("unreadCount", base_codec::json_int(unread_count)))
   fields.push(("latestActiveAt", base_codec::json_int64(latest)))
+  // (said only of a group the list was made with collapsed: the app takes its rows apart from a background change)
+  if collapsed { fields.push(("collapsed", base_codec::json_bool(true))) }
   // (its counts of all of it; what it shows, `shown` where paged: `projectGroupsPaged`'s `pagedGroup`)
   let s = match shown { Some(x) => x; None => b }
   if s.breaks.length() > 0 {
@@ -446,13 +448,17 @@ pub struct GroupPaging {
   pub open_thread : Option[Int]
   pub open_session : Option[String]
   pub expand_all : Bool
+  /// The collapsed state (`collapsed_all`, `except`) the window's rows were last counted under, none before the first
+  /// make: a group collapsed there and open now is one just opened (`GroupPaging::opened`).
+  pub basis : Option[(Bool, Array[String])]
   pub key : String
+  /// Out: the rows the list was made showing, `window_limit` and the share of each group just opened.
+  pub mut first_made : Int
 }
 
-/// The paging of a workspace's list (`#chatsMade`'s): its prefs' `groupCollapsed` as written (`""` none; one that
-/// cannot be read collapses none), the chat open in it (`openChat`'s station and key: `thread:<n>` its thread, else its
-/// session), each group's rows told (`chats.window`).
-pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows : Map[String, Int], expand_all : Bool = false) -> GroupPaging {
+/// A `groupCollapsed` as the prefs keep it (`""` none; one that cannot be read collapses none): all collapsed but those
+/// in `except`, or none but those in `except`.
+fn collapsed_of(collapsed : String) -> (Bool, Array[String]) {
   let mut all = false
   let except : Array[String] = []
   if collapsed.length() > 0 {
@@ -467,6 +473,47 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
       _ => ()
     }
   }
+  (all, except)
+}
+
+fn same_keys(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a { if !b.contains(k) { return false } }
+  true
+}
+
+fn collapsed_text(all : Bool, except : Array[String]) -> String {
+  let xs : Array[base_codec::Json] = []
+  for k in except { xs.push(base_codec::json_str(k)) }
+  base_codec::json_stringify(base_codec::json_obj([("d", base_codec::json_bool(all)), ("x", base_codec::json_arr(xs))]))
+}
+
+/// The groups collapsed in `a` or in `b` (two `groupCollapsed` as `GroupPaging::collapsed_text` writes them), as one
+/// `groupCollapsed`: exactly the union of the two sets of collapsed groups, so a list's basis holds every group
+/// collapsed at or since its window was told, and collapsing and opening a group again adds nothing to it.
+pub fn collapse_state_union(a : String, b : String) -> String {
+  let (aa, ax) = collapsed_of(a)
+  let (ba, bx) = collapsed_of(b)
+  let out : Array[String] = []
+  let all = aa || ba
+  if aa && ba {
+    for k in ax { if bx.contains(k) { out.push(k) } }
+  } else if aa {
+    for k in ax { if !bx.contains(k) { out.push(k) } }
+  } else if ba {
+    for k in bx { if !ax.contains(k) { out.push(k) } }
+  } else {
+    for k in ax { out.push(k) }
+    for k in bx { if !out.contains(k) { out.push(k) } }
+  }
+  collapsed_text(all, out)
+}
+
+/// The paging of a workspace's list (`#chatsMade`'s): its prefs' `groupCollapsed` as written (`""` none; one that
+/// cannot be read collapses none), the chat open in it (`openChat`'s station and key: `thread:<n>` its thread, else its
+/// session), each group's rows told (`chats.window`).
+pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows : Map[String, Int], expand_all : Bool = false, basis? : String) -> GroupPaging {
+  let (all, except) = collapsed_of(collapsed)
   let mut station = ""
   let mut thread : Option[Int] = None
   let mut session : Option[String] = None
@@ -482,6 +529,14 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     _ => ()
   }
   let parts : Array[base_codec::Json] = [base_codec::json_str(collapsed), base_codec::json_bool(expand_all)]
+  let basis_of = match basis { Some(b) => Some(collapsed_of(b)); None => None }
+  // (a basis apart from what is collapsed now changes which groups are opened: the window read for the other is let go of)
+  match basis_of {
+    Some((b_all, b_except)) if b_all != all || !same_keys(b_except, except) => {
+      parts.push(base_codec::json_str(collapsed_text(b_all, b_except)))
+    }
+    _ => ()
+  }
   let told = rows.keys()
   sort_strings(told)
   for k in told {
@@ -495,7 +550,9 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     open_thread: thread,
     open_session: session,
     expand_all,
+    basis: basis_of,
     key: base_codec::json_stringify(base_codec::json_arr(parts)),
+    first_made: 0,
   }
 }
 
@@ -523,6 +580,89 @@ fn sort_strings(xs : Array[String]) -> Unit {
 /// Whether group `key` is collapsed.
 pub fn GroupPaging::collapsed(self : GroupPaging, key : String) -> Bool {
   self.collapsed_all != self.except.contains(key)
+}
+
+/// The collapsed state the list was made with, as `group_paging_of` reads it (a list's `basis` once made).
+pub fn GroupPaging::collapsed_text(self : GroupPaging) -> String {
+  collapsed_text(self.collapsed_all, self.except)
+}
+
+/// Whether group `key` was just opened: collapsed under the basis the window was last counted under, open now.
+pub fn GroupPaging::opened(self : GroupPaging, key : String) -> Bool {
+  match self.basis {
+    Some((all, except)) => (all != except.contains(key)) && !self.collapsed(key)
+    None => false
+  }
+}
+
+/// How many rows a group of `count` chats, `active` of them priority, shows at most (`rows_of`, at least its priority
+/// rows, all of them where `expand_all`): the one cap the reads and the groups made of them both take.
+fn group_cap(pg : GroupPaging, key : String, count : Int, active : Int) -> Int {
+  if pg.expand_all { return count }
+  let mut c = pg.rows_of(key)
+  if active > c { c = active }
+  if count < c { c = count }
+  c
+}
+
+/// The most rows opening groups adds to a list in one making: an expand-all of a huge workspace never sends a frame
+/// past the topic value's budget.
+pub let GROUP_OPEN_BONUS_MAX : Int = 60
+
+/// `totals` made to hold what `rows` carry: a row decorated after the totals were counted (a chat made here and not
+/// listed, whose first send failed in its thread's outbox) is a chat and, pinned or priority, an active one that
+/// `project_groups_paged` counts at least, so `group_first_of` reads the same caps.
+fn reconcile_group_totals_with_rows(totals : Map[String, GroupCounts], rows : Array[DayRow]) -> Unit {
+  if totals.length() == 0 { return }
+  let loaded : Map[String, (Int, Int)] = Map::new()
+  for r in rows {
+    let key = group_key_of_row(r.row)
+    let (n, a) = loaded.get(key).unwrap_or((0, 0))
+    loaded.set(key, (n + 1, if j_bool(r.row, "pinned") || row_is_priority(r.row) { a + 1 } else { a }))
+  }
+  for key in loaded.keys() {
+    let (n, a) = loaded.get(key).unwrap_or((0, 0))
+    match totals.get(key) {
+      Some(g) => {
+        if n > g.chat_count { g.chat_count = n }
+        if a > g.active_count { g.active_count = a }
+      }
+      None => ()
+    }
+  }
+}
+
+/// The rows a list grouped by project shows: `window_limit`, and the share of each group just opened
+/// (`GroupPaging::opened`), so opening one costs the groups after it none of what they showed. Three bounds: only a
+/// group the list reached under the basis it was last made with (walking the groups in order with `window_limit` rows
+/// left, the collapsed ones free) counts, as one past it was never emitted; the share added is at most
+/// `GROUP_OPEN_BONUS_MAX`; and the whole is at most what every open group shows (`window_limit` where that is less), so
+/// collapsing and opening again with nothing more told never grows it.
+fn group_first_of(pg : GroupPaging, totals : Map[String, GroupCounts], window_limit : Int) -> Int {
+  let keys : Array[String] = []
+  for k in totals.keys() {
+    match totals.get(k) { Some(c) if c.chat_count > 0 => keys.push(k); _ => () }
+  }
+  let mut rem = window_limit
+  let mut stopped = false
+  let mut bonus = 0
+  let mut open_cap = 0
+  for k in group_order_of(keys) {
+    let (count, active) = match totals.get(k) { Some(c) => (c.chat_count, c.active_count); None => (0, 0) }
+    let cap = group_cap(pg, k, count, active)
+    if !pg.collapsed(k) { open_cap += cap }
+    let was_collapsed = match pg.basis { Some((all, except)) => all != except.contains(k); None => false }
+    if pg.opened(k) {
+      if !stopped { bonus += cap }
+    } else if !was_collapsed && !stopped && cap > 0 {
+      let take = if rem < cap { rem } else { cap }
+      rem -= take
+      if take < cap { stopped = true }
+    }
+  }
+  if bonus > GROUP_OPEN_BONUS_MAX { bonus = GROUP_OPEN_BONUS_MAX }
+  let grown = if window_limit + bonus < open_cap { window_limit + bonus } else { open_cap }
+  if grown > window_limit { grown } else { window_limit }
 }
 
 /// How many rows group `key` shows at most.
@@ -599,14 +739,7 @@ fn group_reads_of(
   for key in group_order_of(keys) {
     if paging.collapsed(key) { continue }
     let (count, active) = match totals.get(key) { Some(c) => (c.chat_count, c.active_count); None => (0, 0) }
-    let cap = if paging.expand_all {
-      count
-    } else {
-      let mut c = paging.rows_of(key)
-      if active > c { c = active }
-      if count < c { c = count }
-      c
-    }
+    let cap = group_cap(paging, key, count, active)
     if cap <= 0 { continue }
     let take = if rem < cap { rem } else { cap }
     if take > 0 {
@@ -921,17 +1054,10 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
           open.hidden.push(r.row)
         }
       }
-      out.push(make_group(key, kind, label, project, bucket, totals, shown~))
+      out.push(make_group(key, kind, label, project, bucket, totals, shown~, collapsed=true))
       continue
     }
-    let cap = if paging.expand_all {
-      count
-    } else {
-      let mut c = paging.rows_of(key)
-      if active > c { c = active }
-      if count < c { c = count }
-      c
-    }
+    let cap = group_cap(paging, key, count, active)
     if stopped {
       more += cap
       continue

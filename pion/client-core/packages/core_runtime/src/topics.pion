@@ -457,7 +457,7 @@ fn evaluate_runtime_topic(
   // (a value put together now: the minute the views are made for moves to its own, `cc_minute_clock.pion`)
   sess.core.minute_clock_made(topic.name)
   match topic.name {
-    "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work)
+    "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work, for_sub=true)
     "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess), read_parent=match opening { Some(t) => t.read_parent; None => None })
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))

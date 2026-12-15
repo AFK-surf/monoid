@@ -128,3 +128,25 @@ test "rows said with other orders of keys, or a key twice, each read by its own 
     panic("read by another row's places: " + titles.join(","))
   }
 }
+
+test "a flip of only a group's collapsed is a changed day, read as the app reads it" {
+  let group = fn(collapsed : Bool) -> base_codec::Json {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("key", base_codec::json_str("project:a")),
+      ("kind", base_codec::json_str("project")),
+      ("label", base_codec::json_str("a")),
+      ("project", base_codec::json_str("a")),
+      ("chatCount", base_codec::json_int(3)),
+      ("items", base_codec::json_arr([])),
+    ]
+    if collapsed { fields.push(("collapsed", base_codec::json_bool(true))) }
+    base_codec::json_obj([("days", base_codec::json_arr([])), ("groups", base_codec::json_arr([base_codec::json_obj(fields)])), ("stations", base_codec::json_arr([]))])
+  }
+  let open = typed_chats_from_base(group(false), Map::new())
+  let shut = typed_chats_from_base(group(true), Map::new())
+  if open.days[0].collapsed || !shut.days[0].collapsed { panic("collapsed read wrong") }
+  if typed_chats_same(open, shut) || typed_chats_same(shut, open) { panic("a flip of only collapsed kept the stale day") }
+  if !typed_chats_same(shut, typed_chats_from_base(group(true), Map::new())) { panic("the same day said changed") }
+  let timed = typed_chats_from_base(tc_list([tc_row("a", "A")]), Map::new())
+  if timed.days[0].collapsed { panic("a time day is never collapsed") }
+}
