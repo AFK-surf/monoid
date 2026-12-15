@@ -270,16 +270,31 @@ pub fn history_threads_last_batch(db : sql::Sql, st : String, ids : Array[Int]) 
 /// it, or below 0, counting would walk all of a long chat's numbers.
 pub let HISTORY_COUNTED_MOST : Int = 512
 
-/// `history_entries_batch`'s statement: each thread's `thread.last`, how many of its entries are held where it is small
-/// (`cnt`, -1 where `max_n > 512` or `min_n < 0`), and its lowest and highest held, each evaluated once per input id via
-/// a materialized CTE (`entry_n` for `entry`, `sqlite_autoindex_thread_1` for `thread`, zero temp B-tree); a thread
-/// holding none or one number (`lo = hi`, the key unique) is counted without a third look; and whether its chat is let go
-/// to the cloud archive (`HISTORY_CLOUD_EVICTED`, of the row its key already found: no look more) (`ENTRIES_FILL_BATCH`,
-/// byte for byte).
+/// `history_entries_batch`'s statement where `entry_span` is whole (`ENTRY_SPAN_READY`): each thread's `thread.last`,
+/// its held entries' count, lowest and highest read of `entry_span` by its key (a bound let go of looked up by the log's
+/// key alone), `cnt` -1 where `max_n > 512` or `min_n < 0` as `sql_history_entries_batch_scan` says it, and whether its
+/// chat is let go to the cloud archive (`HISTORY_CLOUD_EVICTED`): no count of any thread's numbers, each id evaluated
+/// once in a materialized CTE (`sqlite_autoindex_thread_1` for `thread`, zero temp B-tree).
 pub fn sql_history_entries_batch() -> String {
+  let lo = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.min_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)) END"
+  let hi = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.max_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)) END"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi, " + HISTORY_CLOUD_EVICTED + " AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s"
+}
+
+/// `history_entries_batch`'s statement till `entry_span` is whole (being filled, or a database that may not be written):
+/// how many of its entries are held where it is small (`cnt`, -1 where `max_n > 512` or `min_n < 0`), and its lowest and
+/// highest held, each evaluated once per input id via a materialized CTE (`entry_n` for `entry`,
+/// `sqlite_autoindex_thread_1` for `thread`, zero temp B-tree); a thread holding none or one number (`lo = hi`, the key
+/// unique) is counted without a third look (`ENTRIES_FILL_BATCH`, byte for byte).
+pub fn sql_history_entries_batch_scan() -> String {
   let lo = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)"
   let hi = "(SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)"
   "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, " + lo + " AS lo, " + hi + " AS hi, " + HISTORY_CLOUD_EVICTED + " AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.lo IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN CASE WHEN s.lo = s.hi THEN 1 ELSE (SELECT COUNT(n) FROM entry WHERE station = ?2 AND thread = s.id) END ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s"
+}
+
+/// The statement `history_entries_batch` runs on `db`: of `entry_span` once it is whole, else counted.
+pub fn sql_history_entries_batch_for(db : sql::Sql) -> String {
+  if db.verified_tables.contains(ENTRY_SPAN_READY) { sql_history_entries_batch() } else { sql_history_entries_batch_scan() }
 }
 
 /// Batch summary of `ids`'s `thread.last` and held `entry` span (`cnt`, `min_n`, `max_n`), preserving input order
@@ -291,7 +306,7 @@ pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sq
   if ids.length() == 0 {
     return sql::SqlResult::Ok([])
   }
-  rows_typed(db, sql_history_entries_batch(), [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> EntryFillSummary {
+  rows_typed(db, sql_history_entries_batch_for(db), [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> EntryFillSummary {
     EntryFillSummary::{ id: r.col_int(0), last: r.col_int(1), cnt: r.col_int(2), min_n: r.col_int(3), max_n: r.col_int(4), cloud_evicted: r.col_int(5) == 1 }
   })
 }

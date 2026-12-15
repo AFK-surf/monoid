@@ -45,7 +45,7 @@ fn gap_core(rt : effect::Runtime, remote : ChStation) -> (ClientCore, sqlite_she
         meter.lasts += 1
         if meter.fail_last { return shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }) }
       }
-      if stmt.starts_with("SELECT count(*), ") && stmt.contains("FROM entry WHERE") { meter.coverage += 1 }
+      if (stmt.starts_with("SELECT count(*), ") && stmt.contains("FROM entry WHERE")) || stmt == store::ENTRY_SPAN_COVERAGE { meter.coverage += 1 }
       if op != "sql.all" || !stmt.contains("FROM entry WHERE") { return sh.answer(op, args) }
       let maximum = stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
       if maximum { meter.max_calls += 1 }
