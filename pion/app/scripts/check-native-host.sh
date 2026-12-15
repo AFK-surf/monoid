@@ -305,7 +305,43 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
       cp -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a"
       cp -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj"
       sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$STILLFAIL_EXPORT_PREBUILT_DIR"
-      echo "OK: exported Windows $WIN_ARCH prebuilt host artifacts to $STILLFAIL_EXPORT_PREBUILT_DIR"
+      # End-to-end self-verify: link strictly from the exported prebuilt directory and sys-args.txt
+      # (never passing $WV2_LIB or ~/.cache/pion/git) so any missing /DEFAULTLIB: basename or -L path
+      # fails in PR CI instead of on main release jobs.
+      PREBUILT_DIR_WIN="$STILLFAIL_EXPORT_PREBUILT_DIR"
+      ! command -v cygpath > /dev/null 2>&1 || PREBUILT_DIR_WIN="$(cygpath -m "$PREBUILT_DIR_WIN")"
+      PY_BIN="$(command -v python3 || command -v python)"
+      "$PY_BIN" -c '
+import os, subprocess, sys
+cxx, out_exe, prebuilt_dir, lib_name, stub_obj = sys.argv[1:6]
+args = [cxx, "-fuse-ld=lld", "-o", out_exe,
+        prebuilt_dir + "/pion_rt.obj",
+        prebuilt_dir + "/" + lib_name,
+        stub_obj]
+with open(os.path.join(prebuilt_dir, "sys-args.txt"), encoding="utf-8") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("-L") and "@PREBUILT_DIR@" in line:
+            p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
+            if not os.path.isdir(p[2:]):
+                sys.exit("check-native-host.sh: prebuilt search_path missing: " + p[2:])
+            args.append(p)
+        elif "@PREBUILT_DIR@" in line:
+            p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
+            if not os.path.isfile(p):
+                sys.exit("check-native-host.sh: prebuilt object missing: " + p)
+            args.append(p)
+        else:
+            args.append(line)
+args.extend(["-Wl,/STACK:16777216", "-Wl,/OPT:NOICF"])
+rc = subprocess.call(args)
+if rc != 0:
+    sys.exit(rc)
+' "$CXX" "$OUT_DIR/stillfail_prebuilt_check.exe" "$PREBUILT_DIR_WIN" "libstillfail_win_$WIN_ARCH.a" "$OUT_DIR/sf_shell_stub.obj"
+      rm -f "$OUT_DIR/stillfail_prebuilt_check.exe"
+      echo "OK: exported and lld-link verified Windows $WIN_ARCH prebuilt host artifacts in $STILLFAIL_EXPORT_PREBUILT_DIR"
     fi
     ;;
 

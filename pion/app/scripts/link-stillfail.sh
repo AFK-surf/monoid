@@ -457,12 +457,15 @@ for d, sec, link in links:
                 sys.exit('link-stillfail.sh: %s/pion.toml [%s] names %s, which is not there%s'
                          % (d, sec, path, hint))
             if export_dir:
-                obj_dir = os.path.join(export_dir, 'objects')
-                os.makedirs(obj_dir, exist_ok=True)
-                exported_name = '%02d_%s' % (obj_idx, os.path.basename(path))
+                obj_sub = 'objects/%02d' % obj_idx
                 obj_idx += 1
-                shutil.copy2(path, os.path.join(obj_dir, exported_name))
-                add('@PREBUILT_DIR@/objects/' + exported_name)
+                obj_dir = os.path.join(export_dir, obj_sub)
+                os.makedirs(obj_dir, exist_ok=True)
+                base = os.path.basename(path)
+                shutil.copy2(path, os.path.join(obj_dir, base))
+                if base.lower().endswith(('.lib', '.a')):
+                    add('-L@PREBUILT_DIR@/' + obj_sub)
+                add('@PREBUILT_DIR@/' + obj_sub + '/' + base)
             else:
                 add(path)
     for k in ('frameworks', 'framework'):

@@ -33,15 +33,15 @@ WORKFLOW_FILE = REPO_ROOT / ".github/workflows/pion-ui.yml"
 
 def _populate_win_src(src: Path, arch: str = "x64") -> None:
     (src / "compat").mkdir(parents=True, exist_ok=True)
-    (src / "objects").mkdir(parents=True, exist_ok=True)
+    (src / "objects" / "00").mkdir(parents=True, exist_ok=True)
     (src / "search_paths" / "00").mkdir(parents=True, exist_ok=True)
     (src / f"libstillfail_win_{arch}.a").write_bytes(b"staticlib-" + arch.encode())
     (src / "pion_rt.obj").write_bytes(b"pion-rt-obj-" + arch.encode())
     (src / "compat" / "moonbit.h").write_text("/* moonbit.h */\n", encoding="utf-8")
-    (src / "objects" / "00_extra.obj").write_bytes(b"obj-bytes")
-    (src / "search_paths" / "00" / "WebView2LoaderStatic.lib").write_bytes(b"wv2-lib")
+    (src / "objects" / "00" / "WebView2LoaderStatic.lib").write_bytes(b"wv2-lib")
+    (src / "search_paths" / "00" / "extra.lib").write_bytes(b"extra-lib")
     (src / "sys-args.txt").write_text(
-        "-L@PREBUILT_DIR@/search_paths/00\n@PREBUILT_DIR@/objects/00_extra.obj\n-lWebView2LoaderStatic\n-ld3d11\n-luser32\n",
+        "-L@PREBUILT_DIR@/search_paths/00\n-L@PREBUILT_DIR@/objects/00\n@PREBUILT_DIR@/objects/00/WebView2LoaderStatic.lib\n-ld3d11\n-luser32\n",
         encoding="utf-8",
     )
 
@@ -99,8 +99,9 @@ class TestPackAndVerify(unittest.TestCase):
                 self.assertEqual(manifest["tree_id"], TREE_A)
                 self.assertEqual(manifest["pion_sha"], PION_SHA)
                 self.assertIn(f"libstillfail_win_{arch}.a", manifest["files"])
-                self.assertIn("search_paths/00/WebView2LoaderStatic.lib", manifest["files"])
-                self.assertEqual(manifest["schema_version"], 2)
+                self.assertIn("objects/00/WebView2LoaderStatic.lib", manifest["files"])
+                self.assertIn("search_paths/00/extra.lib", manifest["files"])
+                self.assertEqual(manifest["schema_version"], 3)
                 verified = ci_mq_artifact.verify_extracted_dir(out, kind, TREE_A, PION_SHA)
                 self.assertEqual(verified, manifest)
 
@@ -150,14 +151,14 @@ class TestPackAndVerify(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unrewritten search path"):
                 ci_mq_artifact.pack_artifact("win-x64", TREE_A, PION_SHA, src, root / "out")
 
-            # v1 schema_version rejected so pre-hotfix Windows artifacts fail-open.
+            # v2 schema_version rejected so pre-hotfix Windows artifacts fail-open.
             src2 = root / "src2"
             out2 = root / "out2"
             _populate_win_src(src2, "x64")
             ci_mq_artifact.pack_artifact("win-x64", TREE_A, PION_SHA, src2, out2)
             mf_path = out2 / "manifest.json"
             mf = json.loads(mf_path.read_text(encoding="utf-8"))
-            mf["schema_version"] = 1
+            mf["schema_version"] = 2
             mf_path.write_text(json.dumps(mf), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "schema_version mismatch"):
                 ci_mq_artifact.verify_extracted_dir(out2, "win-x64", TREE_A, PION_SHA)
@@ -259,7 +260,8 @@ class TestFetchArtifact(unittest.TestCase):
             self.assertEqual(res["run_id"], "103")
             self.assertEqual(res["tree_id"], TREE_A)
             self.assertTrue((dest / "libstillfail_win_x64.a").is_file())
-            self.assertTrue((dest / "search_paths" / "00" / "WebView2LoaderStatic.lib").is_file())
+            self.assertTrue((dest / "objects" / "00" / "WebView2LoaderStatic.lib").is_file())
+            self.assertTrue((dest / "search_paths" / "00" / "extra.lib").is_file())
             self.assertTrue((dest / "manifest.json").is_file())
 
     def test_fetch_ancestor_hit_when_unrelated_changed(self) -> None:

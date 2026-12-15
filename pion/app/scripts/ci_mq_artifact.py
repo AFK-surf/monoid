@@ -43,7 +43,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import ci_plan_pion_ui  # noqa: E402
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 WORKFLOW_PATH = ".github/workflows/pion-ui.yml"
 HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
