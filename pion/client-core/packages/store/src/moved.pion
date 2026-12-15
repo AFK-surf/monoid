@@ -193,6 +193,7 @@ pub fn resolve_chat_now(
   station : String,
   session : String,
   checked : Option[(String, String, Option[Int]) -> Bool] = None,
+  out_first_miss : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Option[ChatLocation]] {
   let mut at = station
   let mut thread : Option[Int] = None
@@ -207,7 +208,11 @@ pub fn resolve_chat_now(
     }
     match get_moved(db, at, session) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(None) => break
+      sql::SqlResult::Ok(None) => {
+        // Neither a denied read nor a cycle proves the origin has no move.
+        if at == station && out_first_miss is Some(out) { out.push(true) }
+        break
+      }
       sql::SqlResult::Ok(Some(to)) => {
         if seen.get(to.station).is_some() {
           return sql::SqlResult::Ok(None)
@@ -268,11 +273,15 @@ pub fn resolve_chat_now_by_thread(
   station : String,
   thread : Int,
   checked : Option[(String, String, Option[Int]) -> Bool] = None,
+  out_first_miss : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Option[ChatLocation]] {
   let session = match get_moved_session_by_thread(db, station, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(s)) => s
-    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(None) => {
+      if out_first_miss is Some(out) { out.push(true) }
+      return sql::SqlResult::Ok(None)
+    }
   }
   resolve_chat_now(db, station, session, checked=checked)
 }

@@ -403,7 +403,9 @@ fn ClientCore::answer_chat_view(
   }
   // Validate selector consistency (`thread` vs `session`) and resolve moved destination ONCE,
   // using that single target across gate checks and view projection!
-  let (final_st, final_th, final_sess) = match self.resolve_consistent_chat_target(st, th_opt, sess_opt) {
+  let moved_gen = self.db.table_generation("moved")
+  let misses : Array[Bool] = []
+  let (final_st, final_th, final_sess) = match self.resolve_consistent_chat_target_with_miss(st, th_opt, sess_opt, Some(misses)) {
     Ok(t) => t
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
   }
@@ -493,6 +495,10 @@ fn ClientCore::answer_chat_view(
   let station_name = if online { "" } else { self.chat_station_name(final_st) }
   self.spent_end("chat.project.reads", reads_from)
   let (refused_held, refusal_freed) = self.chat_refusals(final_st, eff_th)
+  // A dual selector must have missed both lookups. None alone also describes
+  // a cycle, an access check stopping the walk or an ignored SQL error.
+  let moved_proved_none = misses.length() == (if th_opt.is_some() && sess_opt.is_some() { 2 } else { 1 }) &&
+  st == final_st && th_opt == eff_th && sess_opt == final_sess && moved_gen == self.db.table_generation("moved")
   let projected = views::project_chat_by_params(
     self.db,
     final_st,
@@ -501,6 +507,7 @@ fn ClientCore::answer_chat_view(
     false,
     host.viewer_email,
     host.now_ms,
+    moved_resolved=moved_proved_none,
     rows=window.rows,
     page_entries=entries,
     message_memo=Some(page.messages),

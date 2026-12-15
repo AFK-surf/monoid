@@ -202,6 +202,16 @@ pub fn ClientCore::resolve_moved_chat_target(
   thread : Option[Int],
   session : Option[String],
 ) -> (String, Option[Int], Option[String]) {
+  self.resolve_moved_chat_target_with_miss(st, thread, session, None)
+}
+
+fn ClientCore::resolve_moved_chat_target_with_miss(
+  self : ClientCore,
+  st : String,
+  thread : Option[Int],
+  session : Option[String],
+  out_first_miss : Option[Array[Bool]],
+) -> (String, Option[Int], Option[String]) {
   let checked : Option[(String, String, Option[Int]) -> Bool] = match self.chat_page_reads.deps.reading {
     Some(_) => Some(fn(at : String, key : String, th : Option[Int]) -> Bool {
       self.page_read_target(at, th, Some(key))
@@ -214,7 +224,7 @@ pub fn ClientCore::resolve_moved_chat_target(
   let mut cur_sess = session
   match session {
     Some(sk) => if sk.length() > 0 {
-      match store::resolve_chat_now(self.db, cur_st, sk, checked=checked) {
+      match store::resolve_chat_now(self.db, cur_st, sk, checked=checked, out_first_miss~) {
         sql::SqlResult::Ok(Some(loc)) => {
           cur_st = loc.station
           cur_sess = Some(loc.session)
@@ -227,7 +237,7 @@ pub fn ClientCore::resolve_moved_chat_target(
       }
     }
     None => match thread {
-      Some(th) => match store::resolve_chat_now_by_thread(self.db, cur_st, th, checked=checked) {
+      Some(th) => match store::resolve_chat_now_by_thread(self.db, cur_st, th, checked=checked, out_first_miss~) {
         sql::SqlResult::Ok(Some(loc)) => {
           cur_st = loc.station
           if loc.session.length() > 0 {
@@ -320,10 +330,20 @@ pub fn ClientCore::resolve_consistent_chat_target(
   thread : Option[Int],
   session : Option[String],
 ) -> Result[(String, Option[Int], Option[String]), String] {
+  self.resolve_consistent_chat_target_with_miss(st, thread, session, None)
+}
+
+fn ClientCore::resolve_consistent_chat_target_with_miss(
+  self : ClientCore,
+  st : String,
+  thread : Option[Int],
+  session : Option[String],
+  out_first_miss : Option[Array[Bool]],
+) -> Result[(String, Option[Int], Option[String]), String] {
   match (thread, session) {
     (Some(th), Some(sk)) if sk.length() > 0 => {
-      let (st_by_th, th_by_th, sess_by_th) = self.resolve_moved_chat_target(st, Some(th), None)
-      let (st_by_sk, th_by_sk, sess_by_sk) = self.resolve_moved_chat_target(st, None, Some(sk))
+      let (st_by_th, th_by_th, sess_by_th) = self.resolve_moved_chat_target_with_miss(st, Some(th), None, out_first_miss)
+      let (st_by_sk, th_by_sk, sess_by_sk) = self.resolve_moved_chat_target_with_miss(st, None, Some(sk), out_first_miss)
       if st_by_th != st_by_sk {
         return Err("chat_selector_mismatch: thread and session resolve to different stations")
       }
@@ -356,6 +376,6 @@ pub fn ClientCore::resolve_consistent_chat_target(
       let eff_th = match th_by_th { Some(t) => Some(t); None => db_th_for_sk }
       Ok((st_by_th, eff_th, Some(eff_sk)))
     }
-    _ => Ok(self.resolve_moved_chat_target(st, thread, session))
+    _ => Ok(self.resolve_moved_chat_target_with_miss(st, thread, session, out_first_miss))
   }
 }

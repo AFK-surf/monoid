@@ -9,6 +9,7 @@ import "i18n"
 import "present"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 /// How many of a chat list's rows go out while it has not been told its window (`WINDOW_UNTOLD`).
@@ -326,6 +327,16 @@ fn collapsed_moved(before : base_codec::Json, after : base_codec::Json) -> Array
   out
 }
 
+/// The device settings shared by station startup and the first window of a workspace.
+pub fn workspace_start_keys() -> Array[String] {
+  [
+    "lock", "lockSafe", "lockServes", "lockAsked", "lockAdded", "lockBodies", "lockLogs", "lockPending",
+    "vault", "vaultTook", "inboxState", "inboxHandled", "stationOs", "stationMarks", "links", "opened",
+    "wsRecords", "ways", "workspaceSettings", "xshareOwed", "presetRecords", "noticesHistory", "progressPrefs",
+    "boardDrafts", "gitIdentity", "station_memberships", "choice:last", "choice:liked", "choice:projectsInfo",
+  ]
+}
+
 /// `chats.window {scope, mine?, watching?, hidden?, unread?, project?, unclassified?, tag?, groupBy?, rows, group?,
 /// groupRows?}` (`chatsWindow`): the list as its topic `chats` names it shows that many rows, and its group `group` (both
 /// or neither) that many of its own; answered null.
@@ -397,6 +408,10 @@ fn ClientCore::call_chats_window_told(self : ClientCore, id : Int64, params : ba
     (None, None) => None
     (None, _) => return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "group")))
     _ => return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "groupRows")))
+  }
+  // A failed preload leaves the ordinary reads to report their own errors.
+  if self.can_read_workspace(list_scope) {
+    let _ = store::preload_workspace_prefs(self.db, list_scope, workspace_start_keys())
   }
   match group {
     Some(g) => self.set_chats_window(list, rows, group=g)

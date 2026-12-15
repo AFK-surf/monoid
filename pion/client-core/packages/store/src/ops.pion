@@ -83,6 +83,10 @@ pub fn sql_pref_get() -> String {
   "SELECT json FROM workspace_pref WHERE workspace = ? AND key = ?"
 }
 
+pub fn sql_pref_many() -> String {
+  "SELECT m.key, m.json FROM json_each(?) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = ? AND m.key = k.value"
+}
+
 pub fn sql_pref_all() -> String {
   "SELECT key, json FROM workspace_pref WHERE workspace = ? ORDER BY key"
 }
@@ -339,6 +343,37 @@ pub fn get_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sq
   }
 }
 
+/// Read only the requested cold keys. A held position always takes precedence over its stored row.
+pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[String]) -> sql::SqlResult[Unit] {
+  if db.is_closed() || !row_cache_trusted(db) || keys.length() == 0 { return sql::SqlResult::Ok(()) }
+  let entries : Map[String, Option[String]] = Map::new()
+  for k in keys {
+    if !entries.contains(k) && heard_pending_get(db, workspace, k).is_none() && row_cache_get_workspace_pref(db, workspace, k).is_none() {
+      entries.set(k, None)
+    }
+  }
+  if entries.length() == 0 { return sql::SqlResult::Ok(()) }
+  let gen = db.table_generation("workspace_pref")
+  let missing = entries.keys()
+  let mut start = 0
+  while start < missing.length() {
+    let end = if start + 200 < missing.length() { start + 200 } else { missing.length() }
+    let chunk : Array[String] = []
+    for i in start..<end { chunk.push(missing[i]) }
+    let params = [json_array_typed(chunk), sql::SqlParam::Text(workspace)]
+    match db.query_each(sql_pref_many(), params, fn(r : sql::SqlRow) -> Bool {
+      entries.set(r.col_text(0), Some(r.col_text(1)))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    start = end
+  }
+  row_cache_keep_pref_batch(db, gen, workspace, entries)
+  sql::SqlResult::Ok(())
+}
+
 /// List all workspace preferences for `workspace`, ordered by `key`.
 pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[PrefRow]] {
   match prefs_held_written(db) {
@@ -484,23 +519,53 @@ pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) ->
 
 /// Read one metadata entry from `meta` (`key TEXT PRIMARY KEY, value TEXT NOT NULL`).
 pub fn get_meta(db : sql::Sql, key : String) -> sql::SqlResult[Option[String]] {
-  row_typed(db, sql_meta_get(), [sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> String { r.col_text(0) })
+  match row_cache_get_opt_str(db, CACHE_META, "meta", key) {
+    Some(hit) => return sql::SqlResult::Ok(hit)
+    None => ()
+  }
+  let gen = db.table_generation("meta")
+  match row_typed(db, sql_meta_get(), [sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(value) => {
+      row_cache_put_opt_str_read(db, CACHE_META, "meta", gen, key, value)
+      sql::SqlResult::Ok(value)
+    }
+  }
 }
 
-/// Persist one metadata entry in `meta`.
+fn write_meta(db : sql::Sql, burst : Option[sql::Burst], key : String, value : Option[String]) -> sql::SqlResult[Unit] {
+  let (stmt, params) = match value {
+    Some(v) => (sql_meta_put(), [sql::SqlParam::Text(key), sql::SqlParam::Text(v)])
+    None => (sql_meta_delete(), [sql::SqlParam::Text(key)])
+  }
+  let gen = db.table_generation("meta")
+  let result = match burst {
+    Some(b) => b.run_typed(stmt, params)
+    None => db.run_typed(stmt, params)
+  }
+  match result {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      row_cache_on_opt_str_write(db, CACHE_META, "meta", gen, key, value)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
 pub fn put_meta(db : sql::Sql, key : String, value : String) -> sql::SqlResult[Unit] {
-  match db.run_typed(sql_meta_put(), [sql::SqlParam::Text(key), sql::SqlParam::Text(value)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-  }
+  write_meta(db, None, key, Some(value))
 }
 
-/// Delete one metadata entry from `meta`.
 pub fn delete_meta(db : sql::Sql, key : String) -> sql::SqlResult[Unit] {
-  match db.run_typed(sql_meta_delete(), [sql::SqlParam::Text(key)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-  }
+  write_meta(db, None, key, None)
+}
+
+pub fn put_meta_in_burst(b : sql::Burst, key : String, value : String) -> sql::SqlResult[Unit] {
+  write_meta(b.db, Some(b), key, Some(value))
+}
+
+pub fn delete_meta_in_burst(b : sql::Burst, key : String) -> sql::SqlResult[Unit] {
+  write_meta(b.db, Some(b), key, None)
 }
 
 /// Search messages through the trigger-maintained SQLite `said` table.
