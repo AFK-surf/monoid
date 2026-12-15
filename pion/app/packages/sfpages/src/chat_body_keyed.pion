@@ -515,13 +515,15 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     }
     Some(k)
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
-  // (where the head's marks stand, one computed every message's rows read: the unread line's seq, the list's first, the
-  // one followed close under, the one the card words answer; how many were taken over and what chat_body_rows told of
-  // `kept`, as they change what key a message goes by. So a change of the head reaches each message by one link, not
-  // five, and wakes none where no mark moved)
+  // Only the row contents need the first and followed positions. A prepend or a local send can
+  // change either position without changing the keys or slice counts of the other messages.
   let marks = signals::computed(fn(_) {
     let (_, n) = taken.get()
     (unread.get(), first.get(), followed_at.get(), card_at.get(), n, kept_told.get())
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
+  let key_marks = signals::computed(fn(_) {
+    let (_, n) = taken.get()
+    (unread.get(), card_at.get(), n, kept_told.get())
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
   let parts : collections::OrderedMap[String, signals::Computed[ChatBodyParts]] = collections::ordered_map_new()
   let part_keys : collections::OrderedMap[String, signals::Computed[(Array[String], Bool)]] = collections::ordered_map_new()
@@ -579,7 +581,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       Some(p) => p
       Option::None => {
         let p = signals::computed(fn(was : Option[(Array[String], Bool)]) {
-          let (unread_at, _, _, card_mk, _, _) = marks.get()
+          let (unread_at, card_mk, _, _) = key_marks.get()
           let own = msgs.said(mk)
           // (the card the words sent from here answer: as parts_of has it, the same keys as its own)
           let answered = if card_mk == Some(mk) {
@@ -615,7 +617,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       Some(p) => p
       Option::None => {
         let p = signals::computed(fn(_) {
-          let (_, _, _, card_mk, _, _) = marks.get()
+          let card_mk = card_at.get()
           let answered = if card_mk == Some(mk) {
             collections::opt_map(card(), fn(c) { c.1 })
           } else {
@@ -854,6 +856,9 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         p.dispose()
       }
     }, None => break } } }
+    if !key_marks.watched() {
+      key_marks.dispose()
+    }
     if !marks.watched() {
       marks.dispose()
     }
