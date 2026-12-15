@@ -642,10 +642,7 @@ fn comma_router_say_in_db(
               for tr in snap {
                 let sess = text_column(tr, "session")
                 if sess != "" && cur_targets.contains(sess) {
-                  let _ = t.run(
-                    "INSERT OR IGNORE INTO deliveries(thread, n, session, delivered_at) VALUES(?1, ?2, ?3, NULL)",
-                    [sql_db::int64_to_json(prev_tid), sql_db::int64_to_json(prev_n), base_codec::json_str(sess)],
-                  )?
+                  let _ = station_store::deliver_in_tx(t, prev_tid, prev_n, sess, now, retry_pending=true)?
                 }
               }
               should_deliver = true
