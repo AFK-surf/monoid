@@ -1034,7 +1034,8 @@ fn list_row_corner(v : view::View) -> Double {
     return 0.0
   }
   let (pad, corner) = list_card_in(v)
-  paint::concentric(page_list_corner(v, corner), pad)
+  let radius = paint::concentric(page_list_corner(v, corner), pad)
+  if comma_look_now() { dmax(corner_fit.least, radius) } else { radius }
 }
 
 ///|

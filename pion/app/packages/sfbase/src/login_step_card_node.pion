@@ -235,7 +235,7 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
           foot(if in_sheet { look.then(lc_step_mx_sheet()) } else { look })
         }
         if comma_made {
-          step.then(ui::style(radius=.Exact(sf::comma_control_corner)))
+          step.then(ui::style(radius=.Exact(if in_sheet { sf::comma_control_corner } else { sf::comma_icon_key_corner })))
         } else {
           step.then(login_inner_round)
         }
@@ -283,7 +283,7 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
       }, fn(m) {
         sf::style_node(m, fn() {
           let base = if sf::lit_node(m) { lc_more_lit() } else { login_more }
-          if comma_made { base.then(ui::style(radius=.Exact(sf::comma_control_corner))) } else { base.then(login_inner_round) }
+          if comma_made { base.then(ui::style(radius=.Exact(if in_sheet { sf::comma_control_corner } else { sf::comma_icon_key_corner }))) } else { base.then(login_inner_round) }
         }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
         if comma_made {
           m

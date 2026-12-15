@@ -123,7 +123,8 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
           }
         }
         // (in Comma's look a sidebar's item, card or not, rounds as Comma's sidebar items do: rounded-xl, list_row_in)
-        item.then(list_row_in(at))
+        let row = item.then(list_row_in(at))
+        if comma_card && foot_capsule is Some(_) && foot_on() { row.then(ui::style(px=room(corner_inset))) } else { row }
       }, loc="src/controls/nav_item_node.pion@ui")
       match card_tone {
         Some(ct) if comma_card => comma_card_ground_node(r, on, ct)

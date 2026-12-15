@@ -160,6 +160,9 @@ fn screen_href_link_card_node(v : view::View, href : String, mark : () -> Option
 fn screen_peek_card_node(v : view::View, src : Source, key : String, href : String, to : sf::LinkTo, card : () -> Option[ScreenCard], title : () -> String) -> Unit {
   v.box(fn(b) {
     sf::style_node(b, fn() { peek_card }, loc="src/sfbase/screen_links_node.pion@stillfail")
+    if sf::comma_look_now() {
+      b.radius(.Is(sf::look_corner(sf::message_file_corner)), loc="src/sfbase/screen_links_node.pion@stillfail").edge(.By(fn() { sf::surface_outline() }), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
+    }
     sf::presses_node(b, fn() { open_link(href) })
     b.says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
     screen_peek_node(b, src, key, to.station, to.screen, card)

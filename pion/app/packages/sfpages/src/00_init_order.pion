@@ -4211,7 +4211,7 @@ let tool_path_extra : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtl
 
 // origin: history_steps_node.mbt:5352:1:29:29
 fn tool_diff() -> ui::Style {
-  style_kept("tool_diff", fn() { ui::style(w=ui::Len::Full, radius=sf::custom_field_r, bg=sf::faint_ground, clip=true) })
+  style_kept("tool_diff", fn() { ui::style(w=ui::Len::Full, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { sf::custom_field_r }, bg=sf::faint_ground, clip=true) })
 }
 
 // origin: history_steps_node.mbt:5356:1:34:34
