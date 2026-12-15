@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // Direct C11 bridge over the `sqlite3_*` symbols exported by `libstillfail_shell.a`
-// (bundled rusqlite), avoiding JSON serialization on hot SQLite paths.
+// (bundled SQLite), avoiding JSON serialization on hot SQLite paths.
 // Handles are generation-checked indices into private C tables (never raw pointers)
 // so double-close, double-finalize, and post-close calls fail safely without UAF.
 // Threading contract: the internal handle-table mutex protects slot allocation/release

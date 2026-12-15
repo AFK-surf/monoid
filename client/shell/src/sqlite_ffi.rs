@@ -1,6 +1,6 @@
 //! The bundled SQLite as the apps' `sql_native` calls it (pion/station/packages/sqlite_ffi/native/station_sqlite.c built
 //! with `-DSTQ_USE_SF_SQLITE3`): one `sf_sqlite3_*` for each `sqlite3_*` that file declares, passed straight to
-//! `rusqlite`'s. A `cdylib` (Linux, Windows, Android) exports this crate's own `#[no_mangle]` functions alone, never the
+//! `libsqlite3-sys`. A `cdylib` (Linux, Windows, Android) exports this crate's own `#[no_mangle]` functions alone, never the
 //! C `sqlite3_*` of `libsqlite3-sys` linked into it, so the app's C could not reach those; and under names of their own
 //! they never bind to a system `libsqlite3` (Android's `/system/lib64/libsqlite.so`, a Linux distribution's) loaded in
 //! the same process. The static library (Apple, the Pion station) carries both.
@@ -12,7 +12,7 @@
 
 use std::ffi::{c_char, c_int, c_uchar, c_void};
 
-use rusqlite::ffi::{self, sqlite3, sqlite3_backup, sqlite3_destructor_type, sqlite3_stmt};
+use libsqlite3_sys::{self as ffi, sqlite3, sqlite3_backup, sqlite3_destructor_type, sqlite3_stmt};
 
 type ExecCallback = Option<unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int>;
 type ProgressCallback = Option<unsafe extern "C" fn(*mut c_void) -> c_int>;

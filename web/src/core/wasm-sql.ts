@@ -1,6 +1,6 @@
 // An account's database in SQLite's official WASM build (the web's worker and tests in Node): statements prepared once
 // and kept, each measured by its fingerprint (sql-meter.ts), and run under a budget when asked, as the native apps'
-// shell runs them (client/shell/src/sql.rs).
+// sql_native driver runs them.
 import { type Sql, type SqlBudget, type SqlCost, type SqlPreempted, type SqlRow, type SqlValue, type SqlWithin, SqlError, SqlOutOfBudget, sqlError } from "../../../client/host-sql.ts";
 import { type Print, printOf, SqlMeter } from "./sql-meter.ts";
 
@@ -179,7 +179,7 @@ const MAX_STATEMENTS = 256;
 
 type Kept = { stmt: WasmStmt | null; readonly print: Print; readonly entry: boolean };
 
-/// The most a `sql.all.bin` frame holds: what fits in one Pion Bytes (client/shell/src/sql.rs `binary_cell`).
+/// The most a `sql.all.bin` frame holds: what fits in one Pion Bytes.
 const MAX_FRAME = 0x7fffffff - 16;
 const utf8 = new TextDecoder("utf-8");
 const toUtf8 = new TextEncoder();
@@ -219,7 +219,7 @@ export function wellFormedUtf8(b: Uint8Array, from: number, end: number): boolea
   return true;
 }
 
-/// A `sql.all.bin` frame being written (pion/base/packages/sql/src/binary.pion, as client/shell/src/sql.rs writes it):
+/// A `sql.all.bin` frame being written (pion/base/packages/sql/src/binary.pion):
 /// a zero byte, u32 rows, u32 columns, then each cell in row order as a tag (0 null or a non-finite float, 1 i64, 2 f64,
 /// 3 UTF-8 text, 4 blob, the last two after a u32 length), all little-endian.
 class BinFrame {
@@ -355,7 +355,7 @@ class Armed {
 }
 
 /// An account's database in SQLite's WASM build: statements prepared once and kept (LRU-bounded), each measured
-/// (`WEB_METER`), and run under a budget when asked (`*Within`, `step`), as the shell's (client/shell/src/sql.rs).
+/// (`WEB_METER`), and run under a budget when asked (`*Within`, `step`), as in sql_native.
 export class WasmSql implements Sql {
   entryGeneration = 0;
   readonly #db: WasmDb;

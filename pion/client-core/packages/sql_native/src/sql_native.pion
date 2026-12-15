@@ -1,9 +1,6 @@
 // A native app's own SQLite beside the shell: `sql`'s driver (pion/base/packages/sql/src/driver.pion) answering every
 // `sql.*` statement in the process, on the SQLite the app's `libstillfail_shell` already carries (its `sf_sqlite3_*`
-// through pion/station/packages/sqlite_ffi), instead of a JSON ask the Rust shell answers on rusqlite. 1:1 with
-// client/shell/src/sql.rs `Inner::sql` (the databases, their PRAGMAs and waits, `begin`/`end` and every budget, the
-// refusals, the test ceiling, what is counted and measured) and with pion/client-core's sqlite_shell where it answers
-// the same: the same database files, rows, errors and meter, whichever answers.
+// through pion/station/packages/sqlite_ffi). Keep rows, errors, budgets and metering in sync with sqlite_shell.
 //
 // Each connection keeps its statements prepared (`KEPT_MOST`, kept.pion), reset and their bindings cleared as each
 // call ends, however it ends. Rows are read where they stand (`query_each`), or made into the JSON rows the shell gives
@@ -25,13 +22,13 @@ extern "C" fn sqn_utf8_valid(p : Ptr, len : Int64) -> Int
 /// (`STQ_MAX_STMTS`, the process's) to the rest.
 pub let KEPT_MOST : Int = 128
 
-/// The fingerprints a connection keeps (sql.rs `prints`): all let go of past it.
+/// The fingerprints a connection keeps: all let go of past it.
 let PRINTS_MOST : Int = 1024
 
-/// How long a statement on an account's database waits while another connection holds it (sql.rs `DB_WAIT`).
+/// How long a statement on an account's database waits while another connection holds it.
 let DB_WAIT_MS : Int = 5000
 
-/// The PRAGMAs an account's database is opened with (sql.rs `sql.open`): one process at a time, another finds it busy.
+/// The PRAGMAs an account's database is opened with: one process at a time, another finds it busy.
 /// `auto_vacuum` INCREMENTAL comes before the journal: a new file is made keeping its free pages at its end
 /// (`room_rewritten`), never needing `room.vacuum`'s first rewrite; one made before keeps what it was made with.
 let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY;"
@@ -57,7 +54,7 @@ struct Conn {
 struct State {
   conns : Map[Int, Conn]
   mut next : Int
-  // (every statement run and the µs it took, only ever growing: `sql.total`, sql.rs `TOTAL_CALLS`, `TOTAL_US`)
+  // (every statement run and the µs it took, only ever growing: `sql.total`)
   mut calls : Int64
   mut us : Int64
   // (the pages the connections closed so far read in from their files: `cache_misses` only ever grows)
@@ -199,7 +196,7 @@ fn delete_db(dir : String, name : String) -> Result[Unit, shell::ShellError] {
 
 // ── statements ──
 
-/// What a statement steps through: a write (a row is an error, as rusqlite's `execute` says), every row kept as the
+/// What a statement steps through: a write (a row is an error), every row kept as the
 /// shell's JSON, or each handed to a reader.
 enum Sink {
   Write
@@ -213,7 +210,7 @@ struct Failed {
   code : Int
 }
 
-/// `sql`'s fingerprint on `c` and its meter entry, made as it is first run (sql.rs `prints`).
+/// `sql`'s fingerprint on `c` and its meter entry, made as it is first run.
 fn Conn::print_of(self : Conn, sql : String) -> Print {
   match self.prints.get(sql) {
     Some(p) => p
@@ -267,7 +264,7 @@ fn Conn::release(self : Conn, k : KeptStmt) -> Unit {
   }
 }
 
-/// A parameter bound as the shell binds its JSON twin (sql.rs `sql_params`): a double that is whole as an integer, one
+/// A parameter bound as the shell binds its JSON twin: a double that is whole as an integer, one
 /// JSON cannot say (NaN, an infinity) as null.
 fn bind(st : sqlite_ffi::Stmt, i : Int, p : sql::SqlParam) -> Int {
   match p {
@@ -433,7 +430,7 @@ fn armed_of(b : sql::Budget) -> (Int64, Int64, Bool) {
 }
 
 /// `sql.exec`, `sql.run` or `sql.all` (or rows read where they stand), measured; under its `budget`, or the step's, or
-/// a test's ceiling (sql.rs `statement`).
+/// a test's ceiling.
 fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam], own : Option[sql::Budget], sink : Sink) -> Result[Int, shell::ShellError] {
   let c = match conn_of(id) {
     Ok(c) => c
@@ -452,7 +449,7 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
     if !db.autocommit() {
       // Inside another's transaction a budget is run only on a statement that reads alone: SQLite rolls the whole
       // transaction back when a write is interrupted, never when a read is.
-      // (as sql.rs prepares it: SQLite's own error where it cannot be prepared)
+      // (SQLite's own error where it cannot be prepared)
       if op == "sql.exec" || !print.select { return refused("in_transaction") }
       match c.reads_alone(sql) {
         Ok(true) => ()
@@ -561,7 +558,7 @@ fn in_transaction(id : Int) -> Result[Bool, shell::ShellError] {
 }
 
 /// `sql.begin`: a step of the core's own, `BEGIN IMMEDIATE` with its budget armed till `sql.end`; refused while a
-/// transaction another opened is pending (sql.rs `begin`).
+/// transaction another opened is pending.
 fn begin(id : Int, b : sql::Budget) -> Result[Unit, shell::ShellError] {
   let c = match conn_of(id) {
     Ok(c) => c
@@ -745,7 +742,7 @@ fn tell_waiting(word : Ptr) -> Unit {
 
 /// Every statement of a native shell opened from now (`shell_native::open`) answered here: the waiting word the host
 /// sets told SQLite's budgets, every connection closed as the shell stops. Called once as the app starts, before its
-/// core: a shell already running asks the Rust shell for its statements till it stops.
+/// core. A running shell keeps the driver choice it made at startup.
 pub fn install() -> Unit {
   // (once: a second call writes nothing a running core may be reading on another thread)
   if INSTALLED.length() > 0 { return }
@@ -767,7 +764,7 @@ pub fn uninstall() -> Unit {
   shell_native::register_stop_hook(None)
 }
 
-/// `install` for a C entry point (a benchmark's `core_runtime_stdio`).
+/// `install` for native C hosts.
 pub extern "C" fn pion_sql_native_install() -> Unit {
   install()
 }

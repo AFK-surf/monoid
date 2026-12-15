@@ -16,7 +16,7 @@ pub enum SqlParam {
   Blob(Bytes)
 }
 
-/// The parameter as JSON, for a shell asked (sql.rs `sql_params` binds it back to the same value).
+/// The parameter as JSON, for a shell asked.
 pub fn SqlParam::json(self : SqlParam) -> base_codec::Json {
   match self {
     SqlParam::Null => base_codec::json_null()

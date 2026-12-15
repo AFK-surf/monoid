@@ -97,7 +97,7 @@ pub unsafe extern "C" fn sf_shell_call_sync(shell: *const Shell, op: *const c_ch
     ptr
 }
 
-/// What the shells have been asked so far (`{calls: {op: [started, unanswered]}, handles: {kind: n}, sqls}`), as JSON
+/// What the shells have been asked so far (`{calls: {op: [started, unanswered]}, handles: {kind: n}}`), as JSON
 /// to be let go with `sf_free`.
 ///
 /// # Safety
@@ -133,19 +133,9 @@ pub unsafe extern "C" fn sf_shell_set_say(shell: *const Shell, say: Say, ctx: *m
     *shell.inner.say.lock().unwrap() = Some((say, Ctx(ctx)));
 }
 
-/// Where the core's host counts the app's messages waiting for the core (`word`, counted up as one comes and down as
-/// it is taken; the Pion core's `mb_core_queued`, Hermes's engine's own): a statement under a budget that gives way
-/// (`yield`) is interrupted while it is above 0. NULL: none (such a budget then never gives way).
-///
-/// # Safety
-/// `shell` from `sf_shell_start`; `word`, when not NULL, an aligned 64-bit integer read atomically from any thread,
-/// alive until `sf_shell_stop`.
+/// Kept for callers of the original ABI. The native SQLite driver reads the waiting word itself.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sf_shell_set_waiting(shell: *const Shell, word: *const i64) {
-    // SAFETY: made by `sf_shell_start`.
-    let shell = unsafe { &*shell };
-    shell.inner.waiting.set(word.cast::<std::sync::atomic::AtomicI64>());
-}
+pub extern "C" fn sf_shell_set_waiting(_shell: *const Shell, _word: *const i64) {}
 
 /// Where a tapped remote screen's records are offered before they are said to the app (`Media`): `media` with `ctx`,
 /// from any of the shell's threads, until `sf_shell_stop`.

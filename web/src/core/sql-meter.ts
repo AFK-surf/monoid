@@ -1,7 +1,6 @@
 // What each statement on an account's database cost, by its SQL's fingerprint, for a host that runs SQLite in this
-// process (the web's `WasmSql`); the native apps' shell keeps its own (client/shell/src/sql_meter.rs),
-// as the station's does (pion/station/packages/sql_db meter.pion). All three make the same fingerprint, held to the same
-// vectors (client/shell/tests/sql_fingerprints.json): the SQL with every literal and parameter a `?`, never a value.
+// process (the web's `WasmSql`). Match the native apps and station (pion/station/packages/sqlite_ffi/src/meter.pion)
+// on client/shell/tests/sql_fingerprints.json. Every literal and parameter becomes a `?`.
 import type { SqlCost, SqlMeterEntry, SqlMeterTable, SqlTurnTop } from "../../../client/host-sql.ts";
 
 /// Fingerprints kept apart; past them a statement counts in `other`.
@@ -18,7 +17,7 @@ const isAlpha = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 const isIdentStart = (c: number) => isAlpha(c) || c === 95 || c >= 0x80;
 const isIdent = (c: number) => isAlpha(c) || isDigit(c) || c === 95 || c === 36 || c >= 0x80;
 
-/// `sql` as its fingerprint reads it (sql_meter.rs `normalize`, byte for byte): comments and runs of white space gone
+/// `sql` as its fingerprint reads it: comments and runs of white space gone
 /// (one space kept where there was any), each string, number, blob and positional parameter a `?`, a list of them `?+`,
 /// a list of groups of them `(?)+` / `(?+)+`.
 export function normalizeSql(sql: string): string {

@@ -59,7 +59,7 @@ test "a named database closed and opened again keeps what was written, until it 
   s.dispose()
 }
 
-// The budget and the meter, as client/shell's sql_tests.rs holds the native host to them.
+// The same budget and meter as the native driver.
 
 let ENDLESS : String = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r"
 let ENDLESS_WRITE : String = "INSERT INTO t (k) WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT 'w' || x FROM r"

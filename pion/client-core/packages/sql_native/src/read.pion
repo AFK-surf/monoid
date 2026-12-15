@@ -1,5 +1,5 @@
 // A row read where it stands: each column's kind and value straight from the statement (`sql::SqlCols`), or made
-// into the JSON row the shell answers (`row_json`, as sql.rs `binary_cell` and its `sql.all.bin` decoder give it): an
+// into the JSON row the shell answers (`row_json`): an
 // integer whole, a real (one not finite as null), text made valid UTF-8 as `String::from_utf8_lossy` makes it, a blob
 // as its bytes, null.
 

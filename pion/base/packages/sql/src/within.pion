@@ -1,4 +1,4 @@
-// Statements under a budget (the shell's `budget` and `sql.begin`/`sql.end`: client/shell/src/sql.rs): at most so many
+// Statements under a budget (the shell's `budget` and `sql.begin`/`sql.end`): at most so many
 // VM steps, so many milliseconds, and (`give_way`) none while the app's messages wait. A statement over it is
 // interrupted and what it wrote rolled back. A budget runs only where that rolls back nothing another wrote: a
 // statement alone outside any transaction, a read alone inside another's, or a step of the caller's own

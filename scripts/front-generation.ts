@@ -35,8 +35,8 @@ const PION_LOCK = "pion/station/pion.lock";
 const CARGO_LOCK = "client/Cargo.lock";
 /// Cargo.lock packages whose pinned version or source changes what the front's streams do.
 const CARGO_LOCKED = /^(iroh|noq)(-|$)/;
-/// Shell modules no front op reaches (`sql.*`, `tar.*`, `zstd.*`, adb, image thumbnails) and its unit tests.
-const SHELL_UNUSED = ["adb.rs", "image_thumb.rs", "sql.rs", "tar.rs", "tests.rs", "zstd_ops.rs"];
+/// Shell modules no front op reaches (`tar.*`, `zstd.*`, adb, image thumbnails) and its unit tests.
+const SHELL_UNUSED = ["adb.rs", "image_thumb.rs", "tar.rs", "tests.rs", "zstd_ops.rs"];
 const SHELL_PATHS = [
   "client/shell/Cargo.toml",
   "client/shell/build.rs",

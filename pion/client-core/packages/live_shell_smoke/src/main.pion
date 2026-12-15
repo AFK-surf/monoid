@@ -468,18 +468,6 @@ fn must(cond : Bool, what : String) -> Unit {
   if !cond { panic(what) }
 }
 
-/// What the Rust shell itself ran so far (`sql.total`'s calls, asked of it alone).
-fn shell_ran(sh : shell::Shell) -> Int64 {
-  match sh.ask("sql.total", base_codec::json_obj([])) {
-    shell::AskResult::Ok(j) =>
-    match base_codec::json_get(j, "calls") {
-      Some(base_codec::Json::Num(n, _)) => n.to_int64()
-      _ => panic("sql.total answered no calls")
-    }
-    shell::AskResult::Err(e) => panic("sql.total: " + e.message)
-  }
-}
-
 // ── Test 6: typed statements, rows read where they stand, budgets and what is measured ──
 fn direct_checks(world : World, sh : shell::Shell) -> Unit {
   let before = sql::statements(sh).calls
@@ -545,6 +533,9 @@ fn direct_checks(world : World, sh : shell::Shell) -> Unit {
   must(m.contains("INSERT INTO typed6 VALUES (?+)") || m.contains("INSERT INTO typed6 VALUES"), "the meter has the insert: " + m.slice(0, if m.length() < 400 { m.length() } else { 400 }))
   db.close()
   let _ = must_sql(sql::delete_db(sh, "acct-typed"), "delete_db typed")
-  must(shell_ran(sh) == 0L, "the Rust shell ran SQL statements")
-  io_println(world, "[live_shell_smoke] PASS 6: run_typed / query_each / within_step / all_within / meter / turn_top / total (" + grew.to_string() + " statements, 0 ran in the Rust shell)")
+  match sh.ask("sql.total", base_codec::json_obj([])) {
+    shell::AskResult::Err(e) => must(e.message.contains("no operation sql.total"), e.message)
+    shell::AskResult::Ok(_) => panic("the Rust shell still answers sql.total")
+  }
+  io_println(world, "[live_shell_smoke] PASS 6: run_typed / query_each / within_step / all_within / meter / turn_top / total (" + grew.to_string() + " statements, no Rust sql.total)")
 }
