@@ -99,12 +99,17 @@ pub fn ClientCore::attach_station_transport(
   if !self.membership.is_workspace_readable(target_ws) {
     return
   }
-  match self.membership.bind_station_checked(target_ws, station) {
+  let canon = match self.membership.bind_station_checked(target_ws, station) {
     Err(_) => return
-    Ok(_) => ()
+    Ok(c) => c
   }
   let _ = self.membership.persist_station_bindings(self.db)
   self.auth.ensure_workspace(target_ws)
+  // (a station linked outside the roster the workspace's rows were found of may keep rows of its own: found again)
+  match self.ws_inventory_clean.get(target_ws) {
+    Some(c) if !c.wanted.contains(canon) && !c.wanted.contains(station) => self.ws_inventory_clean.remove(target_ws)
+    _ => ()
+  }
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
   self.forget_station_contact(station)
   let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)

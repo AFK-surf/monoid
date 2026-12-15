@@ -162,6 +162,12 @@ pub struct ClientCore {
   mut on_me_reconcile_needed : Option[() -> Unit]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
+  /// A workspace whose kept rows were last found of its roster alone (`cloud_stations_gone`'s inventory, committed):
+  /// the database it was found in (`Sql.id`), that roster's stations, and the write generations then of the tables
+  /// this device writes of a station of its own (`LOCAL_STATION_TABLES`). Its next commit lets go of what left that
+  /// roster without reading every table again; a write to one of those tables since, a station linked or made default
+  /// outside it, or the workspace dropped, lets it go.
+  ws_inventory_clean : Map[String, InventoryClean]
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
   device_pages : DevicePages
   // a station's files as they are browsed: places, trees, widths (cc_drive_browse.pion)
@@ -692,6 +698,7 @@ pub fn ClientCore::new(
     on_limited_me: None,
     on_me_reconcile_needed: None,
     station_cards: StationCardsState::new(),
+    ws_inventory_clean: Map::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
     browse_collate: fn(_names : Array[String]) -> Option[Array[Int]] { None },

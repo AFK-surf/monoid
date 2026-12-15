@@ -374,6 +374,8 @@ fn ClientCore::drop_workspace_locked(
   emit_boundary : Bool = true,
 ) -> Result[Array[String], String] {
   let stations = self.collect_stations_to_purge(ws)
+  // (what was found of its kept rows is let go of with it, whichever way it is dropped)
+  self.ws_inventory_clean.remove(ws)
   let snap = self.membership.snapshot_for_tx()
   let op_gen = self.membership.latch_purge(ws, stations)
 

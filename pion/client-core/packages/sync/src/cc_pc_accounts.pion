@@ -95,9 +95,10 @@ pub struct PcState {
   rosters : Map[String, PcRoster]
   scheduled : Map[String, PcSoon]
   building : Map[String, String]
-  /// A workspace's stations not read again since all it kept was let go of to be made whole (`pc_forget_ws`): none of
-  /// theirs is kept, so their making reads none of it, as the turn that let it go reads none (`pc_settle`). Let go of
-  /// with what is being made (`building`).
+  /// A workspace's stations not read again since what it kept of its roster was let go of to be made whole
+  /// (`pc_forget_ws_roster`): none of what is kept at their places in the roster is kept, so their making reads none of
+  /// it, as the turn that let it go reads none (`pc_settle`); each `true` where its own tables keep nothing of it either
+  /// (none of that read). Let go of with what is being made (`building`).
   unread : Map[String, Map[String, Bool]]
   built : Map[String, Bool]
   moved : Map[String, Array[String]]
@@ -546,14 +547,17 @@ fn pc_overview_slice(fields : Array[(String, base_codec::Json)]) -> base_codec::
 /// Station `address` read again into what is kept, in `b`: its profiles, head and connects as its overview has them now
 /// (none where it is not read, or not this device's to read, or not of the roster), what changed alone written, and
 /// what changed alone said touched (`t`): an overview written with its profiles and head as kept (its processes, its
-/// counts, its disk) touches nothing, so no account is placed or counted again for it.
+/// counts, its disk) touches nothing, so no account is placed or counted again for it. `roster_rebuild`: what is kept
+/// at its place in the roster was let go of (`pc_forget_ws_roster`), none of it read and the station read whole of its
+/// overview whatever it read before; `nothing_kept`: its own tables keep nothing of it either, none of them read.
 fn ClientCore::pc_materialize(
   self : ClientCore,
   b : sql::Burst,
   ws : String,
   roster : PcRoster,
   address : String,
-  whole_again : Bool,
+  roster_rebuild : Bool,
+  nothing_kept : Bool,
   t : PcTouched,
   settled : Array[PcSettled],
 ) -> sql::SqlResult[Unit] {
@@ -574,7 +578,7 @@ fn ClientCore::pc_materialize(
   let ov = match warm {
     Some((at, fs)) => {
       generation = Some((self.db.id, at, online))
-      if !whole_again && self.pc.station_gens.get(address) == generation {
+      if !roster_rebuild && self.pc.station_gens.get(address) == generation {
         self.pc.slice_skips += 1
         return sql::SqlResult::Ok(())
       }
@@ -583,7 +587,7 @@ fn ClientCore::pc_materialize(
     None if readable => match store::pc_station_overview_slice(self.db, address) {
       sql::SqlResult::Ok(Some(raw)) => {
         slice = Some((self.db.id, crypto::sha256_hex(raw.to_bytes()), online))
-        if !whole_again && self.pc.station_slices.get(address) == slice {
+        if !roster_rebuild && self.pc.station_slices.get(address) == slice {
           self.pc.slice_skips += 1
           return sql::SqlResult::Ok(())
         }
@@ -596,8 +600,9 @@ fn ClientCore::pc_materialize(
   }
   let next_sums : Map[String, (base_codec::Json, String)] = Map::new()
   settled.push(PcSettled::{ address, slice, generation, sums: next_sums })
-  // (where all was let go of to be made again, none of it is kept: what is kept of the station is not read)
-  let before = if whole_again {
+  // (where it keeps nothing, none is read; otherwise what it keeps is set against what it says now, so a roster made
+  // again writes none of what it says as before)
+  let before = if nothing_kept {
     []
   } else {
     match store::pc_profiles_of_station(self.db, address) {
@@ -620,7 +625,11 @@ fn ClientCore::pc_materialize(
       }
       t.gone.push((r.address, r.pid))
       self.pc.parsed_drop(ws, r.address, r.pid)
-      match store::pc_drop_profile(b, r.address, r.pid) {
+    }
+    // (all its profiles and whom their shares allow let go of at once; one of the roster no more lets go of any row of
+    // whom a share allows that no profile kept names)
+    if !nothing_kept && (before.length() > 0 || rs.is_none()) {
+      match store::pc_drop_station_profiles(b, address) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -629,7 +638,7 @@ fn ClientCore::pc_materialize(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    match self.pc_put_offered(b, ws, address, None, base_codec::Json::Null, t, whole_again) {
+    match self.pc_put_offered(b, ws, address, None, base_codec::Json::Null, t, roster_rebuild) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -638,7 +647,7 @@ fn ClientCore::pc_materialize(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    return self.pc_put_connects(b, address, [], t, whole_again)
+    return self.pc_put_connects(b, address, [], t, nothing_kept)
   }
   let was : Map[String, store::PcProfileRow] = Map::new()
   for r in before {
@@ -751,7 +760,7 @@ fn ClientCore::pc_materialize(
   }
   let flags = pc_head_of_overview(ov, online)
   let head = base_codec::json_stringify(flags)
-  match if whole_again { sql::SqlResult::Ok(None) } else { store::pc_head_of(self.db, address) } {
+  match if nothing_kept { sql::SqlResult::Ok(None) } else { store::pc_head_of(self.db, address) } {
     sql::SqlResult::Ok(Some(h)) if h == head => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => {
@@ -774,25 +783,26 @@ fn ClientCore::pc_materialize(
     Some(x) => t.heads.set(address, PcStationHead::{ station: self.pc_profiles_station(x, flags), kept: true })
     None => ()
   }
-  match self.pc_put_offered(b, ws, address, rs, ov, t, whole_again) {
+  match self.pc_put_offered(b, ws, address, rs, ov, t, roster_rebuild) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
-  // (read: no more said unread; where all was let go of to be made again, none is kept to be let go of)
-  if !whole_again {
+  // (read: no more said unread; where its roster was let go of to be made again, none is kept to be let go of)
+  if !roster_rebuild {
     match store::pc_put_unread(b, ws, address, 0, false) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
   }
-  self.pc_put_connects(b, address, present::cj_arr(ov, "connects"), t, whole_again)
+  self.pc_put_connects(b, address, present::cj_arr(ov, "connects"), t, nothing_kept)
 }
 
 /// The machine's own logins station `address` offers as profiles kept as its overview `ov` says them now
 /// (`cc_topics_workspace.pion`'s `machineLogins` of a station: its `machineLogins` none of its profiles, or its
 /// `machineProfileBindings`, takes), at its place in the roster `rs`; none kept where it offers none, is not of the
-/// roster or its overview is not read. Written only where it changed; none read where all was let go of (`whole_again`).
-fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, address : String, rs : Option[PcRosterStation], ov : base_codec::Json, t : PcTouched, whole_again : Bool) -> sql::SqlResult[Unit] {
+/// roster or its overview is not read. Written only where it changed; none read where its roster was let go of
+/// (`roster_rebuild`).
+fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, address : String, rs : Option[PcRosterStation], ov : base_codec::Json, t : PcTouched, roster_rebuild : Bool) -> sql::SqlResult[Unit] {
   let offered : Array[base_codec::Json] = []
   match rs {
     Some(_) if present::cj_is_obj(ov) => {
@@ -811,7 +821,7 @@ fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, ad
     }
     _ => ()
   }
-  let had = if whole_again {
+  let had = if roster_rebuild {
     None
   } else {
     match store::pc_machine_login_of(self.db, address) {
@@ -845,9 +855,9 @@ fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, ad
 
 /// A station's connects kept as its overview has them now: what is kept of them read once, set against them in memory,
 /// and only what moved written.
-/// Where all was let go of to be made again (`whole_again`), none is kept: nothing is read.
-fn ClientCore::pc_put_connects(self : ClientCore, b : sql::Burst, address : String, cs : Array[base_codec::Json], t : PcTouched, whole_again : Bool) -> sql::SqlResult[Unit] {
-  let had = if whole_again {
+/// Where the station keeps nothing (`nothing_kept`), nothing is read.
+fn ClientCore::pc_put_connects(self : ClientCore, b : sql::Burst, address : String, cs : Array[base_codec::Json], t : PcTouched, nothing_kept : Bool) -> sql::SqlResult[Unit] {
+  let had = if nothing_kept {
     Map::new()
   } else {
     match store::pc_connects_of(self.db, address) {
