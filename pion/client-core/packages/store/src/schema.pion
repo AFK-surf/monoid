@@ -913,6 +913,14 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_tag_counts','chat_tag_counts_put','chat_tag_counts_set','chat_tag_counts_drop','chat_tag_counts_fill','chat_tag_counts_fill_put','chat_tag_counts_fill_set','chat_tag_counts_fill_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_REMAKE)]) {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = tag_counts_open(db, defs, false)
+      }
+      _ => ()
+    }
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_counts', 'chat_counts_put', 'chat_counts_set', 'chat_counts_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
       sql::SqlResult::Ok(rows) => if chat_counts_match(rows) {
         match db.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1") {

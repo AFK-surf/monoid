@@ -739,7 +739,10 @@ pub fn ensure_chat_later_step(db : sql::Sql, from : Int) -> Option[(Int, Bool)] 
   }
   let burst = sql::Burst::new(db)
   let remade = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill(), "DELETE FROM chat_tag", sql_chat_tag_refill()] {
+    for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill()] {
+      match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    }
+    for stmt in remake_all_tags(db) {
       match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }
     match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
@@ -841,7 +844,8 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
   for n in chat_indexes_legacy() {
     names.push(n)
   }
-  "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
+  // Read definitions only for indexes checked below. For the others only presence matters.
+  "SELECT name, CASE WHEN type <> 'index' OR name IN ('chat_listed','chat_group','chat_project_active','chat_tag_active','chat_unmade','chat_named_id','chat_session','chat_thread','chat_archive','chat_tag_archive') THEN sql END FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
   names.join("','") + "')) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
 }
 
@@ -1234,13 +1238,8 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       }
     }
     if refill {
-      match b.exec("DELETE FROM chat_tag") {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-      match b.exec(sql_chat_tag_refill()) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+      for stmt in remake_all_tags(db) {
+        match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
     }
     sql::SqlResult::Ok(ChatTagMade::{ added: missing.length(), derived: derived, triggers: remake.length(), refilled: refill })
@@ -1389,7 +1388,10 @@ pub fn remake_chat_tags_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bo
         sql::SqlResult::Ok(rows) => rows
       }
       if page.length() < n {
-        for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill(), "DELETE FROM chat_tag", sql_chat_tag_refill()] {
+        for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill()] {
+          match db.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        }
+        for stmt in remake_all_tags(db) {
           match db.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
         }
         match db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
