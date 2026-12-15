@@ -182,6 +182,16 @@ let g_re_img : regex::Regex = fv_compile_re("!\\[[^\\]\\n]*\\]\\(\\s*<?([^)\\s>]
 let g_re_link : regex::Regex = fv_compile_re("\\[([^\\]\\n]*)\\]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
 let g_re_slack_link_label : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+\\|([^>]+)>")
 let g_re_slack_link_bare : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+>")
+// A link, picture or Slack link the text ends in the middle of (a station cut the message short): no `(?m)`, so `$`
+// is the text's end alone, never a line's.
+let g_re_img_trunc : regex::Regex = fv_compile_re(
+  "(?i)!\\[[^\\]\\n]*\\]\\(\\s*<?((?:https?:|mailto:|www\\.)[^)\\s\\n>]*)[^)\\n]*$",
+)
+let g_re_link_trunc : regex::Regex = fv_compile_re(
+  "(?i)\\[([^\\]\\n]*)\\]\\(\\s*<?((?:https?:|mailto:|www\\.)[^)\\s\\n>]*)[^)\\n]*$",
+)
+let g_re_slack_link_label_trunc : regex::Regex = fv_compile_re("(?i)<(?:https?|mailto):[^>\\|\\s\\n]+\\|([^>\\n]+)$")
+let g_re_slack_link_bare_trunc : regex::Regex = fv_compile_re("(?i)<(?:https?|mailto):[^>\\|\\s\\n]+\\|?$")
 let g_re_slack_chan : regex::Regex = fv_compile_re("<#[A-Z0-9]+\\|([^>]+)>")
 let g_re_slack_user : regex::Regex = fv_compile_re("<@[A-Z0-9]+\\|([^>]+)>")
 let g_re_slack_special : regex::Regex = fv_compile_re("<!(here|channel|everyone)(?:\\|[^>]*)?>")
@@ -295,11 +305,35 @@ fn fv_strip_inline_marks(part : String, lang : String) -> String {
           w_file
         }
       })
+      // Only a `](` left after every whole link could begin one cut off at the end.
+      if fv_index_of_from(s, "](", 0) >= 0 {
+        s = fv_re_replace_cb(g_re_img_trunc, s, fn(c : regex::Captures) -> String {
+          let url = match c.get(1) { Some(m) => m.as_str(); None => "" }
+          if fv_starts_with_http_or_mailto(url) || fv_is_image_url(url) { w_image } else { w_file }
+        })
+        s = fv_re_replace_cb(g_re_link_trunc, s, fn(c : regex::Captures) -> String {
+          let label = match c.get(1) { Some(m) => m.as_str(); None => "" }
+          let url = match c.get(2) { Some(m) => m.as_str(); None => "" }
+          if label.trim().length() > 0 {
+            label
+          } else if fv_starts_with_scheme(url) {
+            w_link
+          } else if fv_is_image_url(url) {
+            w_image
+          } else {
+            w_file
+          }
+        })
+      }
     }
     bits = bits | fv_mark_bits(w_link) | fv_mark_bits(w_image) | fv_mark_bits(w_file)
     if (bits & FV_HAS_LT) != 0 {
       s = g_re_slack_link_label.replace_all(s, "$1")
       s = g_re_slack_link_bare.replace_all(s, w_link)
+      if (bits & FV_HAS_COLON) != 0 && fv_index_of_from(s, "<", 0) >= 0 {
+        s = g_re_slack_link_label_trunc.replace_all(s, "$1")
+        s = g_re_slack_link_bare_trunc.replace_all(s, w_link)
+      }
       s = g_re_slack_chan.replace_all(s, "#$1")
       s = g_re_slack_user.replace_all(s, "@$1")
       s = g_re_slack_special.replace_all(s, "@$1")
