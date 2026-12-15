@@ -9,6 +9,7 @@
 // - each workspace's overlaid mark, held by the mark it was given (by reference), its `inbox_state_shown` (by
 //   reference), the badge's kinds, the language and the system items: the same object handed back while none of
 //   them (nor the chats kept read, as they are listed) moved, the clock went no back and passed no snooze's end it counted as running (`next_until`).
+//   A change to the counts of other workspaces alone keeps the full list and replaces only the fields passed through.
 // - each workspace's chats kept read as listed (`inbox_kept_items`), held by its `inbox_state_shown` (by reference),
 //   the account's handle, the language, the generations of `chat`, `moved` and `changing` (all it reads) and its
 //   stations' names as its marks were last made: the same array handed back, no statement asked, while none of them
@@ -271,4 +272,39 @@ fn inbox_fields_eq(a : Array[(String, base_codec::Json)], b : Array[(String, bas
     if !physical_equal(a[i].1, b[i].1) && !base_codec::json_eq(a[i].1, b[i].1) { return false }
   }
   true
+}
+
+/// The overlay writes these fields after the fields it copies from the mark.
+fn inbox_overlay_field(k : String) -> Bool {
+  k == "alert" || k == "wait" || k == "unread" || k == "items" || k == "badge" || k == "tone" || k == "label" || k == "itemCount" || k == "itemTone" || k == "actionCount" || k == "snoozedCount" || k == "snoozedItems"
+}
+
+fn inbox_other_field(k : String) -> Bool {
+  k == "others" || k == "othersLabel"
+}
+
+/// A sibling workspace changed its counts. Keep the lists only if this workspace still has the same inputs.
+/// Compare the items by reference alone. Their contents can span every station in the workspace.
+fn inbox_update_others(before : base_codec::Json, mark : base_codec::Json, out : base_codec::Json) -> Option[base_codec::Json] {
+  let old = match before { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let next = match mark { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let held = match out { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut i = 0
+  for f in next {
+    if inbox_other_field(f.0) { continue }
+    while i < old.length() && inbox_other_field(old[i].0) { i += 1 }
+    if i == old.length() || old[i].0 != f.0 { return None }
+    if !physical_equal(old[i].1, f.1) && (f.0 == "items" || !base_codec::json_eq(old[i].1, f.1)) { return None }
+    i += 1
+  }
+  while i < old.length() && inbox_other_field(old[i].0) { i += 1 }
+  if i != old.length() { return None }
+  let fields : Array[(String, base_codec::Json)] = []
+  for f in next {
+    if !inbox_overlay_field(f.0) { fields.push(f) }
+  }
+  for f in held {
+    if inbox_overlay_field(f.0) { fields.push(f) }
+  }
+  Some(base_codec::json_obj(fields))
 }
