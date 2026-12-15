@@ -1,5 +1,5 @@
-// What `present` shows of a station's values (`present.*`), a value conformed to a schema.ts type (`conform`) and a
-// station's update line (`looks.stationUpdate`), as `parity-b6d2-budgets.test.mjs` and `core-views.test.mjs` ask them.
+// What `present` shows of a station's values (`present.*`) and a value conformed to a schema.ts type (`conform`), as
+// `parity-b6d2-budgets.test.mjs` asks them.
 
 import "base_codec"
 import "present"
@@ -34,10 +34,6 @@ fn psh_ty(v : base_codec::Json) -> present::SchTy {
 }
 
 pub fn handle_l3_station_op(op : String, args : base_codec::Json) -> Option[String] {
-  match handle_chat_looks_op(op, args) {
-    Some(r) => return Some(r)
-    None => ()
-  }
   if op == "present.times" {
     return Some(ok_resp(present::present_times(get_json(args, "value"), psh_clock(args))))
   }
@@ -77,29 +73,6 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json) -> Option[Stri
       Some(v) => base_codec::json_obj([("ok", v)])
       None => base_codec::json_obj([("error", base_codec::json_bool(true))])
     }))
-  }
-  None
-}
-
-// ── a station's update line (`looks.stationUpdate`) ──
-
-fn pcl_opt(x : Option[base_codec::Json]) -> base_codec::Json {
-  match x {
-    Some(j) => j
-    None => base_codec::Json::Null
-  }
-}
-
-fn handle_chat_looks_op(op : String, args : base_codec::Json) -> Option[String] {
-  let lang = get_str(args, "lang")
-  let none = views::OutboxKept::{ raw_of: fn(_ : String) -> Option[base_codec::Json] { None } }
-  if op == "looks.stationUpdate" {
-    let dismissed = match base_codec::json_get(args, "dismissed") {
-      Some(base_codec::Json::Str(d)) => Some(d)
-      _ => None
-    }
-    let u = views::station_update(get_json(args, "overview"), get_json(args, "chat"), dismissed, present::cj_true(args, "open"), present::cj_true(args, "manager"), get_str(args, "name"), lang)
-    return Some(ok_resp(pcl_opt(u)))
   }
   None
 }

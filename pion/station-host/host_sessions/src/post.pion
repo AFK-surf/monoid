@@ -535,7 +535,9 @@ fn post_state_core(
             _ => None
           }
         }
-        let mut clear_about_null = false
+        // As Node's chat_post (conversations.ts): a state's about is what was said, else for need_human the card still
+        // pending in the chat (this post's, when it carries one); all_done and waiting with no about say none.
+        let mut clear_about_null = kind != "" && kind != "need_human" && about.is_none()
         if post && kind == "need_human" && about.is_none() && post_card.is_none() {
           match readops_core::state_pending_card(t, base_codec::json_obj([("threads", base_codec::json_arr([post_tid]))])) {
             Ok(Arr(xs)) if xs.length() == 3 => {

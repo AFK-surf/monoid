@@ -580,6 +580,9 @@ pub fn project_chat(
   given : Option[Array[(Int, base_codec::Json)]] = None,
   out_thread_read : Option[Array[Option[Int]]] = None,
   out_chat_row : Option[Array[base_codec::Json]] = None,
+  // (its thread's record as the opening read it, taken where it still holds; and as read here, for the page's rest)
+  held_thread : Option[store::ThreadRead] = None,
+  out_thread : Option[Array[store::ThreadRead]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let notice_ctx = match notices {
     Some(c) => c
@@ -600,9 +603,12 @@ pub fn project_chat(
     }
   }
   // 2. Read thread metadata, outbox, and changing overlays (all pure SELECTs, 0 writes).
-  let thread_rec = match store::get_thread(db, station, thread) {
+  let thread_rec = match store::read_thread(db, station, thread, held=held_thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(r) => {
+      match out_thread { Some(out) => out.push(r); None => () }
+      r.rec
+    }
   }
   let outbox_row = if given.is_some() { None } else {
     match store::get_outbox(db, station, thread) {
@@ -611,7 +617,7 @@ pub fn project_chat(
     }
   }
   let changing_rows = if given.is_some() { [] } else {
-    match store::list_changing_for_station(db, station) {
+    match store::changing_for_chat_row(db, station) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => v
     }
@@ -764,9 +770,13 @@ pub fn project_chat(
   // else as its station lists it, else as the chat's row lists it; its jobs as its detail has them.
   let chat_agents_raw : Array[base_codec::Json] = []
   let chat_agents_jobs : Array[Option[Array[base_codec::Json]]] = []
+  let thread_json = match thread_rec {
+    Some(tr) => parse_json_or_null(tr.json)
+    None => base_codec::json_null()
+  }
   match thread_rec {
-    Some(tr) => {
-      for key in thread_member_keys(parse_json_or_null(tr.json)) {
+    Some(_) => {
+      for key in thread_member_keys(thread_json) {
         match chat_agent_raw(db, station, key, chat_doc) {
           Some((ra, jobs)) => {
             chat_agents_raw.push(ra)
@@ -790,7 +800,7 @@ pub fn project_chat(
     chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang, jobs=chat_agents_jobs[ai], now=now_ms.to_double()))
   }
   let thread_agents = match thread_rec {
-    Some(rec) => j_arr(parse_json_or_null(rec.json), "sessions")
+    Some(_) => j_arr(thread_json, "sessions")
     None => []
   }
   let thread_keys : Map[String, Bool] = Map::new()
@@ -1254,10 +1264,7 @@ pub fn project_chat(
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
   // run of notices is not folded across one.
   let own_thread = match thread_rec {
-    Some(tr) => {
-      let tj = parse_json_or_null(tr.json)
-      Some(j_str(tj, "channel") + "/" + j_str(tj, "threadTs"))
-    }
+    Some(_) => Some(j_str(thread_json, "channel") + "/" + j_str(thread_json, "threadTs"))
     None => Some("/")
   }
   let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, newer), now_ms, utc_offset_min, lang, memo=message_memo)
@@ -1265,7 +1272,7 @@ pub fn project_chat(
   let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms, origin=notice_ctx.origin)
   // (its people as its thread names them, `views.ts` `#chat`: each named as the viewer knows them as it goes out)
   let chat_people_out = match thread_rec {
-    Some(tr) => j_arr(parse_json_or_null(tr.json), "people")
+    Some(_) => j_arr(thread_json, "people")
     None => j_arr(chat_doc, "people")
   }
   let title = match chat_row_ov.rename_title {
@@ -1273,12 +1280,9 @@ pub fn project_chat(
     None => match j_opt_str(chat_doc, "title") {
       Some(t) => t
       None => match thread_rec {
-        Some(tr) => {
-          let tj = parse_json_or_null(tr.json)
-          match j_opt_str(tj, "title") {
-            Some(t) => t
-            None => i18n::tr(lang, "core-views.new_chat")
-          }
+        Some(_) => match j_opt_str(thread_json, "title") {
+          Some(t) => t
+          None => i18n::tr(lang, "core-views.new_chat")
         }
         None => i18n::tr(lang, "core-views.new_chat")
       }
@@ -1288,7 +1292,7 @@ pub fn project_chat(
   let eff_archived_bool = match chat_row_ov.archive_override {
     Some(ab) => ab
     None => archived_row || j_bool(chat_doc, "archived") || match thread_rec {
-      Some(tr) => match base_codec::json_get(parse_json_or_null(tr.json), "hiddenAt") {
+      Some(_) => match base_codec::json_get(thread_json, "hiddenAt") {
         Some(base_codec::Json::Num(_, _)) => true
         _ => false
       }
@@ -1357,10 +1361,7 @@ pub fn project_chat(
   // was asked from here over it (`views.ts` `ChatView`'s `project` / `projectLocked` / `tags`).
   let classified = match chat_meta {
     Some(_) => chat_doc
-    None => match thread_rec {
-      Some(tr) => parse_json_or_null(tr.json)
-      None => base_codec::json_null()
-    }
+    None => thread_json
   }
   push_chat_classified(out, classified, classify_overlay)
   push_opt_int(out, "firstEntry", oldest_opt)
@@ -1412,7 +1413,7 @@ pub fn project_chat(
         Some(s) => s
         None => "chat"
       }
-      let summary = parse_json_or_null(tr.json)
+      let summary = thread_json
       let fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_int(tr.id)),
         ("surface", base_codec::json_str(surf)),

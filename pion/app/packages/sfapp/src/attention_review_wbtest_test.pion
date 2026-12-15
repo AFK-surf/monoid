@@ -11,49 +11,61 @@ import "ui"
 // leaves of the page going.
 
 ///|
-test "a chat's two cards gone through from 待处理: another card of it answered moves nothing, its stop's own goes on" {
-  fresh_app()
-  // (the stops as the triage fixture's 待处理 lists them: each chat at its card's post)
-  let items = match settings::field(settings::field(settings::field(Some(sffixture::fix_triage_marks()), "workspaces"), "ws1"), "items") {
-    Some(codec::Json::Array(a)) => a
-    _ => []
+test "a chat's two cards gone through from 待处理: answering a decision stays on the chat, manual review_next advances" {
+  new_run()
+  let answered_calls : Array[String] = []
+  let base = sffixture::fixture("triage-place")
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "decision.answer" {
+        answered_calls.push(settings::text(Some(params), "option"))
+      }
+      (base.call)(name, params, done)
+    },
   }
-  let stops = collections::arr_map(items, fn(i) {
-    let v = Some(i)
-    let session = settings::text(v, "session")
-    sfbase::ReviewStop::{
-      chat: sfbase::ChatRef::{ station: settings::text(v, "station"), session: if session != "" { session } else { "thread:21" }, title: settings::text(v, "title"), station_name: "" },
-      seq: match settings::field(v, "seq") {
-        Some(codec::Json::Number(n, _)) => Some(n)
-        _ => Option::None
-      },
-    }
-  })
-  if stops.length() != 4 || stops[1].chat.session != "s-c1" || stops[2].chat.session != "s-c1" || stops[1].seq != Some(8.0) || stops[2].seq != Some(12.0) {
-    panic("the fixture's 待处理: two stops of s-c1, at 8 and 12")
-  }
-  sfbase::app.nav.replace(sfbase::Page::Place("attention"))
-  sfbase::app.nav.push(.Chat(stops[1].chat))
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_review_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let ch = fn(s : String, title : String) { sfbase::ChatRef::{ station: if s == "thread:21" { "ws1/st2" } else { "ws1/st1" }, session: s, title, station_name: "" } }
+  let stops = [
+    sfbase::ReviewStop::{ chat: ch("thread:21", "夜里的备份"), seq: Option::None },
+    sfbase::ReviewStop::{ chat: ch("s-c1", "整理发布清单"), seq: Some(8.0) },
+    sfbase::ReviewStop::{ chat: ch("s-c4", "给设置页加一个深色模式开关"), seq: Option::None },
+  ]
+  sfbase::app.nav.replace(.Place("attention"))
+  t.run_for(ui::move_most_ms)
+  signals::start_batch()
+  sfbase::open_page(.Chat(stops[1].chat))
   sfbase::review_begin(stops, 1)
+  signals::end_batch()
+  t.run_for(ui::move_most_ms)
   let at = fn() { signals::untracked(fn() { sfbase::review_shown_at() }) }
-  // (its second card answered while the first is the stop: nothing moves)
-  sfbase::review_answered("ws1/st1", "s-c1", 12.0)
-  if at() != Some((2, 4)) {
-    panic("moved by a card not the stop's: " + (match at() { Some((i, n)) => i.to_string() + "/" + n.to_string(), None => "none" }))
+  if at() != Some((2, 3)) {
+    panic("expected stop 2/3 at start")
   }
-  // (the stop's own: on to the next, the same chat's other card)
-  sfbase::review_answered("ws1/st1", "s-c1", 8.0)
-  if at() != Some((3, 4)) {
-    panic("not on to the next by the stop's own card: " + (match at() { Some((i, n)) => i.to_string() + "/" + n.to_string(), None => "none" }))
+  // Tap the option button on the chat's decision card (seq 8): decision.answer succeeds,
+  // and the phone must STAY on s-c1 (2/3) rather than auto-jumping to 3/3.
+  let btn = match t.query(.Button, label="一起换") {
+    Some(b) => b
+    None => panic("expected decision option button 一起换 in s-c1")
   }
-  // (the first, answered again: nothing; the stop's own now (12): on to the last)
-  sfbase::review_answered("ws1/st1", "s-c1", 8.0)
-  if at() != Some((3, 4)) {
-    panic("moved again by the card answered before")
+  t.tap(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(answered_calls == ["一起换"]) {
+    panic("expected decision.answer(一起换), got: " + answered_calls.join(","))
   }
-  sfbase::review_answered("ws1/st1", "s-c1", 12.0)
-  if at() != Some((4, 4)) {
-    panic("not on to the last: " + (match at() { Some((i, n)) => i.to_string() + "/" + n.to_string(), None => "none" }))
+  if at() != Some((2, 3)) {
+    panic("answering a decision card must NOT auto-advance review")
+  }
+  match signals::untracked(fn() { sfbase::app.nav.top() }) {
+    .Chat(r) if r.session == "s-c1" => ()
+    _ => panic("answering a decision card must keep chat s-c1 open")
+  }
+  // Explicit next step advances to 3/3.
+  sfbase::review_next()
+  t.run_for(ui::move_most_ms)
+  if at() != Some((3, 3)) {
+    panic("manual review_next did not advance to 3/3")
   }
   sfbase::review_reset()
 }

@@ -316,6 +316,20 @@ const MAY_HAVE_RUN = Symbol("peer-may-have-run");
 export const mayHaveRun = (error: unknown): boolean =>
   error !== null && typeof error === "object" && (error as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] === true;
 
+/// A peer's answer to a sync it will never take (Pion host_mesh `peer_sync_unavailable`, word for word): a method it does
+/// not know (`unknown … method`, `no such method`, peer.ts's `unsupported peer method`/`request`), a station from
+/// before the method taking it as a task's request (`session and task key are required`), or a station of another
+/// workspace refusing it (xshare `is not open to other workspaces`). Not a failure to try again: asked again it answers
+/// the same until it is upgraded or the roster changes. `includeNotFound`: a station from before the part answering
+/// `not found` (ws-records.ts, station-marks.ts, ways.ts); never where a blob or record of the request may be missing.
+export function peerSyncUnavailable(error: unknown, includeNotFound = false): boolean {
+  const msg = typeof error === "string" ? error : (error as Error | undefined)?.message ?? String(error ?? "");
+  const l = msg.toLowerCase();
+  return (l.includes("unknown") && l.includes("method")) || l.includes("no such method") || l.includes("unsupported peer method") ||
+    l.includes("unsupported peer request") || l.includes("session and task key is required") || l.includes("session and task key are required") ||
+    l.includes("not open to other workspaces") || (includeNotFound && l.includes("not found"));
+}
+
 /// What a station's connections are closed with as its process stops or hands over to the next (mesh.ts `closing`; the
 /// front's, stillfail-pion `part`, says the same words).
 export const STOPPING = "station stopping";

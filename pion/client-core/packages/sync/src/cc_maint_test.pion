@@ -752,3 +752,164 @@ test "a task backed off holds none behind it: another goes at once, to its end, 
   mt_waiting(s, false)
   s.dispose()
 }
+
+// The TypeScript core's four triggers counting an old `md_kept` (`test/fixtures/ts-core-made.json` `schemas.fullAgain`,
+// schema.ts `ensureMdKeptBytes` on a database with no trees), written out as it made them.
+let MT_TS_MD_KEPT_WAS : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_was BEFORE INSERT ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', w.station, w.of, -w.size FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key AND EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', w.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND bytes = 0 AND id IN (SELECT w.of FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key);\n      END;"
+let MT_TS_MD_KEPT_PUT : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_put AFTER INSERT ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', new.station, new.of, new.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND id = new.of AND bytes = 0;\n      END;"
+let MT_TS_MD_KEPT_SET : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_set AFTER UPDATE OF station, key, of, size ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', old.station, old.of, -old.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = old.station AND id = old.of AND bytes = 0;\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', new.station, new.of, new.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND id = new.of AND bytes = 0;\n      END;"
+let MT_TS_MD_KEPT_DROP : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_drop AFTER DELETE ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', old.station, old.of, -old.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = old.station AND id = old.of AND bytes = 0;\n      END;"
+
+fn mt_rows_p(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Array[Array[base_codec::Json]] {
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("maint: " + q + ": " + e.message)
+  }
+}
+
+fn mt_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("maint: " + q + ": " + e.message)
+  }
+}
+
+/// A connection of its own to the account's database, opened bare (no `store::open_account_db`): what it reads is what
+/// the database keeps, never what a connection made for itself alone (a `TEMP` trigger).
+fn mt_bare(s : sqlite_shell::SqliteShell) -> sql::Sql {
+  match sql::Sql::open(s.sh, MT_ACCT) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("maint: open bare: " + e.message)
+  }
+}
+
+/// The rows `q` reads, each as its JSON array, one a line.
+fn mt_text(db : sql::Sql, q : String) -> String {
+  let out = StringBuilder::new()
+  for r in mt_rows(db, q) {
+    out.write_string(base_codec::json_stringify(base_codec::json_arr(r)))
+    out.write_string("\n")
+  }
+  out.to_string()
+}
+
+/// The copy's cursor as `meta` keeps it (`md_kept_copy`), none where there is none.
+fn mt_copy_cursor(db : sql::Sql) -> Option[String] {
+  let rows = mt_rows(db, "SELECT value FROM meta WHERE key = 'md_kept_copy'")
+  if rows.length() == 0 { None } else { sql::col_opt_text(rows[0], 0) }
+}
+
+test "md_kept copies 64 small trees at most and still mirrors writes after the end marker" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  // (an account's database with 142 trees in the old `md_kept`: a literal old schema, so changing the store's must not
+  // change it, counted by the TypeScript core's triggers as a device that ran it keeps them)
+  let made = mt_core(rt, s)
+  let db0 = made.db
+  mt_exec(db0, "DROP TABLE IF EXISTS md_kept")
+  mt_exec(db0, "CREATE TABLE md_kept (station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID")
+  mt_exec(db0, "CREATE INDEX md_kept_used ON md_kept (used)")
+  mt_exec(db0, "CREATE INDEX md_kept_of ON md_kept (station, of)")
+  for t in [MT_TS_MD_KEPT_WAS, MT_TS_MD_KEPT_PUT, MT_TS_MD_KEPT_SET, MT_TS_MD_KEPT_DROP] {
+    mt_exec(db0, t)
+  }
+  mt_run(db0, "DELETE FROM log_bytes WHERE tbl = 'md_kept'")
+  mt_run(db0, "DELETE FROM log_bytes_done WHERE tbl = 'md_kept'")
+  mt_run(db0, "INSERT INTO log_bytes_done (tbl, station) SELECT 'md_kept', '' WHERE NOT EXISTS (SELECT 1 FROM md_kept)")
+  let mut i = 141
+  while i >= 0 {
+    let xs = StringBuilder::new()
+    for _ in 0..<(if i < 4 { 60000 } else { 5 }) {
+      xs.write_string("x")
+    }
+    let json = "[" + i.to_string() + ",\"" + xs.to_string() + "\"]"
+    let key = if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() }
+    mt_run(db0, "INSERT INTO md_kept VALUES (?, ?, 't:7', ?, 1, ?)", params=[
+      base_codec::json_str(if i < 130 { "ws/a" } else { "ws/b" }), base_codec::json_str(key), base_codec::json_int(json.length()), base_codec::json_str(json),
+    ])
+    i -= 1
+  }
+  mt_run(db0, "DELETE FROM md_kept WHERE key < '004'")
+  db0.close()
+  // (the run stopped as the copy reaches its end marker, where each step's copy stood before it)
+  let core = mt_core(rt, s)
+  let db = core.db
+  core.maint_open()
+  core.maint_count_logs()
+  core.maint_begin()
+  let positions : Array[String] = []
+  let mut ended = false
+  let mut turns = 0
+  while turns < 100000 {
+    match mt_copy_cursor(db) {
+      Some(v) if v == "[null]" => {
+        ended = true
+        break
+      }
+      Some(v) if v != "[]" => {
+        let at = match base_codec::json_parse(v) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+            let parts : Array[String] = []
+            for x in xs {
+              match x {
+                base_codec::Json::Str(p) => parts.push(p)
+                _ => parts.push(base_codec::json_stringify(x))
+              }
+            }
+            parts.join("/")
+          }
+          _ => panic("maint: the copy's cursor: " + v)
+        }
+        if !positions.contains(at) {
+          positions.push(at)
+        }
+      }
+      _ => ()
+    }
+    match core.maint_turn(core.rt.now(), None, false) {
+      Some(d) if d == 0L => turns += 1
+      _ => break
+    }
+  }
+  mt_must(ended, "stopped at the end marker, not before it: " + positions.join(", "))
+  mt_must(positions == ["ws/a/067", "ws/b/131", "ws/b/141"], "64 small trees a step at most: " + positions.join(", "))
+  db.close()
+  // (written after the end marker, by what the run never saw: another connection, opened bare)
+  let writer = mt_bare(s)
+  mt_must(mt_text(writer, "SELECT * FROM md_kept_v2 ORDER BY station, key") == mt_text(writer, "SELECT * FROM md_kept ORDER BY station, key"), "the copy whole at its end marker")
+  mt_run(writer, "DELETE FROM md_kept WHERE key = '067'")
+  mt_run(writer, "UPDATE md_kept SET used = 42 WHERE key = '141'")
+  let expected = mt_text(writer, "SELECT * FROM md_kept ORDER BY station, key")
+  writer.close()
+  // (a later run, on the database opened again)
+  let again = mt_core(rt, s)
+  again.maint_open()
+  again.maint_count_logs()
+  let _ = again.maint_run()
+  again.db.close()
+  // (what it left, read on a connection of its own)
+  let after = mt_bare(s)
+  mt_must(sql::col_int(mt_rows(after, "SELECT wr FROM pragma_table_list WHERE name = 'md_kept'")[0], 0) == 0, "md_kept has a rowid")
+  mt_must(sql::col_int(mt_rows(after, "SELECT count(*) FROM sqlite_master WHERE name = 'md_kept_v2' OR name GLOB 'md_copy_*'")[0], 0) == 0, "the copy let go of")
+  mt_must(mt_rows(after, "SELECT value FROM meta WHERE key = 'md_kept_copy'").length() == 0, "the cursor let go of")
+  mt_must(sql::col_int(mt_rows(after, "SELECT count(*) FROM sqlite_master WHERE name GLOB 'log_bytes_md_kept_*'")[0], 0) == 4, "the counts' four triggers")
+  let counts = mt_text(after, "SELECT station, id, bytes FROM log_bytes WHERE tbl = 'md_kept' ORDER BY station, id")
+  let sums = mt_text(after, "SELECT station, of AS id, sum(size) AS bytes FROM md_kept GROUP BY station, of ORDER BY station, of")
+  mt_must(counts == sums, "counted to its rows: " + counts + " vs " + sums)
+  for p in [
+    ("SELECT station, key, size FROM md_kept WHERE used >= ? ORDER BY used, station, key LIMIT ?", [base_codec::json_int64(-9007199254740991L), base_codec::json_int(128)], "md_kept_used"),
+    ("SELECT of, key, size FROM md_kept WHERE station = ? AND (of, key) > (?, ?) ORDER BY of, key LIMIT ?", [base_codec::json_str("ws/a"), base_codec::json_str("t:7"), base_codec::json_str("000"), base_codec::json_int(256)], "md_kept_of"),
+  ] {
+    let plan = mt_rows_p(after, "EXPLAIN QUERY PLAN " + p.0, p.1)
+    let details : Array[String] = []
+    for r in plan {
+      details.push(sql::col_text(r, 3))
+    }
+    mt_must(plan.length() == 1, "one step: " + details.join(", "))
+    mt_must(details[0].contains("USING COVERING INDEX " + p.2), "covered: " + details.join(", "))
+  }
+  mt_must(sql::col_text(mt_rows(after, "PRAGMA integrity_check")[0], 0) == "ok", "whole")
+  mt_must(mt_text(after, "SELECT * FROM md_kept ORDER BY station, key") == expected, "what was written after the end marker kept")
+  after.close()
+  s.dispose()
+}

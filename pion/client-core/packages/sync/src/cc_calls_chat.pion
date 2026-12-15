@@ -34,7 +34,8 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
     Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th, fetch=false) }
     None => self.sync.focus_thread(self.focus_sync_thread())
   }
-  self.composers.flush_draft_saves()
+  // (in the account's deferred batch: shown, nothing here commits; hidden, `core_runtime`'s one commit takes them too)
+  self.composers.flush_draft_saves_soon(self.rt)
   Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
 }
 

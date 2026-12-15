@@ -227,7 +227,16 @@ fn full_button_node(parent : view::View, pg : ScreenPage) -> Unit {
 ///|
 /// Its close as a round button in `parent`.
 fn close_button_node(parent : view::View, pg : ScreenPage) -> Unit {
-  screen_round_node(parent, pg, fn() { "close" }, fn() { sf::t("android-misc.screen.close") }, fn(_) { (pg.close)() }) |> ignore
+  let back = fn() { screen_close_goes_back(pg) }
+  screen_round_node(parent, pg, fn() { if back() { "chevron-left" } else { "close" } }, fn() { if back() { sf::t("common.back") } else { sf::t("android-misc.screen.close") } }, fn(_) { (pg.close)() }) |> ignore
+}
+
+///|
+/// Whether `pg`'s 关闭 only goes back, its tab kept going: a page of a phone's stack (not a window of its own, a chat's
+/// tab or a panel's bar) under the new 远程 (实验性功能's remoteWorkspace), where what is gone back from stays in 远程's
+/// tabs, said in the strip over the pages; a ‹, as a page's back, not a × that reads as ending it. Followed.
+fn screen_close_goes_back(pg : ScreenPage) -> Bool {
+  !pg.in_tab && !pg.lone && pg.own_bar is Option::None && pg.on_window is Option::None && sfbase::remote_workspace_on(pg.s.src)
 }
 
 ///|

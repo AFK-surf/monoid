@@ -575,6 +575,10 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           text_result("the station is busy; ask again shortly",true)
         }
       }
+      "chat_configure" if base_codec::json_get(coerced,"title").is_some() && (remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() || moved_read(db,session,workspace,remoting.cloud_state(),field(coerced,"chat"))) => match remoting.retitle_remote(owner,workspace,session,id,coerced,done) {
+        Some(result) => result
+        None => return None
+      }
       "chat_read" | "chat_archive" | "chat_configure" if remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() || (["chat_read","chat_configure"].contains(call_name) && moved_read(db,session,workspace,remoting.cloud_state(),field(coerced,"chat"))) => {
         let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
         if waits.submit(Tool(call)) { return None }
@@ -784,6 +788,10 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           let _=done.send(reply(200,rpc.to_json()))
         })
         return None
+      }
+      "chat_configure" if base_codec::json_get(coerced,"title").is_some() => match configure_title(db,owner,remoting,workspace,session,coerced) {
+        Ok(text) => text_result(text,false)
+        Err(e) => text_result(e.message,true)
       }
       "chat_configure" => {
         let result = configure(w,db,owner,remoting,workspace,session,coerced,on_configured=on_configured)

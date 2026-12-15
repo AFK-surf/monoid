@@ -498,3 +498,24 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
   if !(sends.length() == 3) { panic("assert_eq failed at composer_node_wbtest.mbt:493") }
   if !(settings::text(Some(sends[2].params), "text") == "第一行") { panic("assert_eq failed at composer_node_wbtest.mbt:494") }
 }
+
+///|
+test "send after handover: a new thread in the open page must not be paired with the old station" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    guard name == "chat" && topic.value is Some(codec::Json::Object(raw)) else { return topic }
+    let chat = raw.copy()
+    chat.set("threadMoved", codec::Json::True)
+    chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(25.0, None))])))
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(chat)) }
+  })
+  t.tap_text("发消息")
+  t.type_text("after move")
+  tap_send(t)
+  let sends = named(calls, "chat.send")
+  if sends.length() != 1 { panic("expected one send") }
+  let p = Some(sends[0].params)
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" || settings::field(p, "thread") is Some(_) {
+    panic("send must use the original station and session together")
+  }
+}

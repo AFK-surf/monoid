@@ -528,7 +528,7 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
-  if q == "SELECT coalesce(sum(p.length), 0) FROM part p JOIN kept k ON k.id = p.id WHERE k.kind != 'chat'" {
+  if q == KEPT_NOT_CHAT_BYTES {
     let mut sum = 0L
     let ids = self.kept.keys()
     for i in 0..<ids.length() {
@@ -1213,6 +1213,23 @@ test "downloads R2: a range of no bytes is asked of the station all the same, as
     Err(_) => dl_must(false, "not failed")
   }
   dl_must(ranges.active("f") == 0, "let go")
+}
+
+test "downloads R2: a download whose parts cannot be kept fails once, never asks the station again and again" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  // (a disk full: every part's row is refused, so what came is never found kept)
+  kept.fail_part_put = true
+  let _ = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"film.mp4\",\"size\":8}")
+  let _ = rt.run_ready()
+  st.part(8L, None, "filmdata".to_bytes())
+  let _ = rt.run_ready()
+  let failed = dl_list(core, 91)
+  dl_must(failed.contains("\"state\":\"failed\"") && failed.contains("\"active\":false"), "failed: " + failed)
+  dl_must(st.seen.length() == 1, "the part was asked once: the round after it found nothing kept and stopped: " + st.seen.join(" | "))
+  dl_must(failed.contains("本地缓存"), "said in its words: " + failed)
 }
 
 test "downloads R2: a part whose row is refused leaves no bytes in the host's storage" {

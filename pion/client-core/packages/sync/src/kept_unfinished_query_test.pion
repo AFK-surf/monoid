@@ -12,7 +12,7 @@ import "sqlite_shell"
 let KUQ_THOSE_JOINED : String = "SELECT id FROM kept WHERE kind = ? AND used >= ? UNION SELECT k.id FROM kept k JOIN wanted w ON w.id = k.id WHERE k.kind = ?"
 
 /// A `DriveKept` on real SQLite, every `sql.all` it asks written down in `asked`; `KEPT_WANTED_ALL` fails while
-/// `fail_wanted[0]`, and the rows of `KEPT_UNFINISHED_PARTS_RECENT` come back the other way round while `reverse_parts[0]`.
+/// `fail_wanted[0]`, and the rows of `KEPT_UNFINISHED_PARTS_RECENT[_OPEN]` come back the other way round while `reverse_parts[0]`.
 fn kuq_kept(
   rt : effect::Runtime,
   asked : Array[String],
@@ -30,7 +30,7 @@ fn kuq_kept(
         if fail_wanted[0] && q == KEPT_WANTED_ALL {
           return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
         }
-        if reverse_parts[0] && q == KEPT_UNFINISHED_PARTS_RECENT {
+        if reverse_parts[0] && (q == KEPT_UNFINISHED_PARTS_RECENT || q == KEPT_UNFINISHED_PARTS_RECENT_OPEN) {
           return match s.answer(op, args) {
             shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
               let back : Array[base_codec::Json] = []
@@ -133,6 +133,10 @@ test "kept unfinished: no statement walks every kept row of a kind, and the rece
     ("KEPT_UNFINISHED_PARTS", kuq_plan(db, KEPT_UNFINISHED_PARTS, three), false),
     ("KEPT_UNFINISHED_ROWS_RECENT", kuq_plan(db, KEPT_UNFINISHED_ROWS_RECENT, two), true),
     ("KEPT_UNFINISHED_PARTS_RECENT", kuq_plan(db, KEPT_UNFINISHED_PARTS_RECENT, two), true),
+    ("KEPT_UNFINISHED_ROWS_OPEN", kuq_plan(db, KEPT_UNFINISHED_ROWS_OPEN, three), false),
+    ("KEPT_UNFINISHED_PARTS_OPEN", kuq_plan(db, KEPT_UNFINISHED_PARTS_OPEN, three), false),
+    ("KEPT_UNFINISHED_ROWS_RECENT_OPEN", kuq_plan(db, KEPT_UNFINISHED_ROWS_RECENT_OPEN, two), true),
+    ("KEPT_UNFINISHED_PARTS_RECENT_OPEN", kuq_plan(db, KEPT_UNFINISHED_PARTS_RECENT_OPEN, two), true),
   ]
   for p in plans {
     let (name, plan, recent) = p
@@ -160,8 +164,8 @@ test "kept unfinished: with nothing asked to load only recent files are read, a 
   asked.clear()
   let r = kept.unfinished(["chat", "played", "file"], 50000L)
   dl_must(r.length() == 1 && r[0].id == "chat/part" && r[0].at == 10L && r[0].length == 30L && r[0].have == 10L, "only the recent unfinished chat file")
-  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT) == 3 && kuq_count(asked, KEPT_UNFINISHED_ROWS) == 0, "rows read by kept_read's range alone: " + asked.join(" || "))
-  dl_must(kuq_count(asked, KEPT_UNFINISHED_PARTS_RECENT) == 2 && kuq_count(asked, KEPT_UNFINISHED_PARTS) == 0, "parts read only of the kinds listing a file")
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 3 && kuq_count(asked, KEPT_UNFINISHED_ROWS_OPEN) == 0, "rows read by kept_unfinished_read's range alone: " + asked.join(" || "))
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_PARTS_RECENT_OPEN) == 2 && kuq_count(asked, KEPT_UNFINISHED_PARTS_OPEN) == 0, "parts read only of the kinds listing a file")
   dl_must(kuq_sums(asked) == 0, "a bounded kind whose files are all whole is not summed")
   dl_must(kept.unfinished_cache.is_some(), "the answer is kept")
 
@@ -195,7 +199,7 @@ test "kept unfinished: files asked to load are listed as before, whatever kind t
   }
   asked.clear()
   let r = kept.unfinished(["chat", "played"], 50000L)
-  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS) == 2 && kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT) == 0, "with files asked to load, they are read too")
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_OPEN) == 2 && kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 0, "with files asked to load, they are read too")
   let said : Array[String] = []
   for u in r {
     said.push(u.kind + ":" + u.id + "@" + u.at.to_string() + "+" + u.length.to_string() + (if u.wanted { "!" } else { "" }))
@@ -218,7 +222,7 @@ test "kept unfinished: a wanted table that cannot be read is never taken as empt
   asked.clear()
   let r = kept.unfinished(["chat"], 50000L)
   dl_must(r.length() == 0 && kept.unfinished_cache.is_none(), "nothing kept of a read that failed")
-  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS) == 1 && kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT) == 0, "the recent-only read is not taken where wanted failed")
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_OPEN) == 1 && kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 0, "the recent-only read is not taken where wanted failed")
   fail_wanted[0] = false
   asked.clear()
   let r2 = kept.unfinished(["chat"], 50000L)
@@ -233,7 +237,7 @@ test "kept unfinished: parts out of order give the same gap and bytes kept" {
   rt.advance(100000)
   kuq_file(db, "chat/holes", "chat", 100L, 90000L, [(0L, 10L), (5L, 15L), (30L, 10L), (60L, 40L)])
   let r = kept.unfinished(["chat"], 50000L)
-  dl_must(kuq_count(asked, KEPT_UNFINISHED_PARTS_RECENT) == 1, "parts read by the recent read")
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_PARTS_RECENT_OPEN) == 1, "parts read by the recent read")
   dl_must(r.length() == 1 && r[0].at == 20L && r[0].length == 10L && r[0].have == 70L, "first gap 20..30 and 70 bytes kept from reversed parts")
   reverse[0] = false
   kuq_run(db, "UPDATE kept SET used = used + 1 WHERE id = ?", [kj_str("chat/holes")])

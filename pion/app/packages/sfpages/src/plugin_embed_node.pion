@@ -212,7 +212,7 @@ fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String
         }
       })
     })
-    col.pick(fn() {
+    col.pick(at_once=true, fn() {
       let (_, st_addr, _) = target()
       (st_addr, seq.get(), loaded.get())
     }, fn(body, state) {

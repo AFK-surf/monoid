@@ -98,10 +98,10 @@ test "real SQLite: overview patches read part revisions only once something may 
   let core = sqc_core(rt, sh, "sqc-parts")
   or_overview(core, 4)
   sqc_must(core.db.verified_tables.contains("station_part_made"), "the projections are written directly")
-  or_patch(core, [("name", base_codec::json_str("A0"))])
+  or_patch(core, [("stateText", base_codec::json_str("A0"))])
   let start = sh.ran.length()
   for i in 1..=5 {
-    or_patch(core, [("name", base_codec::json_str("A" + i.to_string()))])
+    or_patch(core, [("stateText", base_codec::json_str("A" + i.to_string()))])
   }
   let plain = sqc_count(sh, start, sqc_part_read)
   sqc_must(plain == 0, "5 patches moving no projection read part revisions " + plain.to_string() + " times")
@@ -114,8 +114,8 @@ test "real SQLite: overview patches read part revisions only once something may 
   // A write outside the stream (the station row itself), then a rolled-back one: each read again once.
   prb_exec(core.db, "UPDATE station SET confirmed = 1 WHERE address = 'ws/a' AND kind = 'overview'")
   let outside_at = sh.ran.length()
-  or_patch(core, [("name", base_codec::json_str("B1"))])
-  or_patch(core, [("name", base_codec::json_str("B2"))])
+  or_patch(core, [("stateText", base_codec::json_str("B1"))])
+  or_patch(core, [("stateText", base_codec::json_str("B2"))])
   sqc_must(sqc_count(sh, outside_at, sqc_part_read) == 1, "a direct station write read part revisions again once")
   let b = sql::Burst::new(core.db)
   let lost = b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
@@ -125,8 +125,8 @@ test "real SQLite: overview patches read part revisions only once something may 
   })
   sqc_must(lost is sql::SqlResult::Err(_), "the burst rolled back")
   let rolled_at = sh.ran.length()
-  or_patch(core, [("name", base_codec::json_str("B3"))])
-  or_patch(core, [("name", base_codec::json_str("B4"))])
+  or_patch(core, [("stateText", base_codec::json_str("B3"))])
+  or_patch(core, [("stateText", base_codec::json_str("B4"))])
   sqc_must(sqc_count(sh, rolled_at, sqc_part_read) == 1, "a rollback read part revisions again once")
   sh.dispose()
 }

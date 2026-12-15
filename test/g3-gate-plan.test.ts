@@ -1319,7 +1319,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
   // Mixed safe + unsafe paths, main push, workflow_dispatch, and range=all stay conservative.
   {
-    const mixed = runPlan(["pion/app/packages/sfapp/src/app.pion", "station/src/cli.ts"], { GITHUB_EVENT_NAME: "pull_request" });
+    const mixed = runPlan(["pion/app/packages/sfapp/src/app.pion", "cloud/src/index.ts"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(mixed.check_base, "true");
     assert.equal(mixed.check_linux, "true");
     const onMain = runPlan(["pion/app/packages/sfapp/src/app.pion"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
@@ -1515,16 +1515,40 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   assert.match(check, /prep\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
   assert.match(check, /wasm_pkg\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
 
-  // 7. pull_request indirect test tiering for station_tests and station_host_sessions,
-  // preserving full merge_group coverage and keeping check_base enabled for deferred indirect paths.
+  // 7. pull_request three-tier station_tests split (targeted check-station-pr for changed station/test/*.test.ts,
+  // full 8-shard check-station for harness/CI changes and merge_group) + station_host_sessions tiering,
+  // preserving full merge_group coverage and keeping check_base enabled for deferred paths.
   for (const p of [
-    "station/src/cli.ts",
-    "station/test/foo.test.ts",
     "scripts/check.sh",
+    "scripts/station-slice.sh",
+    "station/test/run-files.mjs",
+    "station/test/setup-env.mjs",
     ".github/workflows/pipeline.yml",
   ]) {
-    assert.equal(runPlan([p]).station_tests, "true", `merge_group station_tests true for direct path ${p}`);
-    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_tests, "true", `PR station_tests kept for direct path ${p}`);
+    const mq = runPlan([p]);
+    assert.equal(mq.station_tests, "true", `merge_group station_tests true for harness/CI path ${p}`);
+    assert.equal(mq.station_tests_pr, "false", `merge_group station_tests_pr false for ${p}`);
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "true", `PR station_tests kept for harness/CI path ${p}`);
+    assert.equal(pr.station_tests_pr, "false", `PR station_tests_pr false when full station_tests runs for ${p}`);
+  }
+  {
+    const mqSrc = runPlan(["station/src/cli.ts"]);
+    assert.equal(mqSrc.station_tests, "true", "merge_group station_tests true for station/src/cli.ts");
+    assert.equal(mqSrc.station_tests_pr, "false", "merge_group station_tests_pr false for station/src/cli.ts");
+    const prSrc = runPlan(["station/src/cli.ts"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(prSrc.station_tests, "false", "PR station_tests deferred to merge_group for station/src/cli.ts");
+    assert.equal(prSrc.station_tests_pr, "false", "PR station_tests_pr false when no station/test/*.test.ts changed");
+    assert.equal(prSrc.check_base, "true", "PR check_base stays true for station/src/cli.ts");
+
+    const mqTest = runPlan(["station/test/foo.test.ts"]);
+    assert.equal(mqTest.station_tests, "true", "merge_group station_tests true for station/test/foo.test.ts");
+    assert.equal(mqTest.station_tests_pr, "false", "merge_group station_tests_pr false for station/test/foo.test.ts");
+    const prTest = runPlan(["station/test/foo.test.ts"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(prTest.station_tests, "false", "PR station_tests deferred to merge_group for station/test/foo.test.ts");
+    assert.equal(prTest.station_tests_pr, "true", "PR station_tests_pr true for station/test/foo.test.ts");
+    assert.equal(prTest.check_base, "true", "PR check_base stays true for station/test/foo.test.ts");
+    assert.equal(prTest.check_linux, "false", "PR check_linux false for station/test/foo.test.ts");
   }
   for (const p of [
     "shared/lock.ts",
@@ -1534,8 +1558,36 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "client/shell/src/net.rs",
     "client/i18n/catalog/zh/station.json",
   ]) {
-    assert.equal(runPlan([p]).station_tests, "true", `merge_group station_tests true for indirect path ${p}`);
-    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_tests, "false", `PR station_tests deferred for indirect path ${p}`);
+    const mq = runPlan([p]);
+    assert.equal(mq.station_tests, "true", `merge_group station_tests true for indirect path ${p}`);
+    assert.equal(mq.station_tests_pr, "false", `merge_group station_tests_pr false for indirect path ${p}`);
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "false", `PR station_tests deferred for indirect path ${p}`);
+    assert.equal(pr.station_tests_pr, "false", `PR station_tests_pr false for indirect path ${p}`);
+  }
+  // Non-station .github/actions/* precision: no false-positive station/Windows/check triggers while keeping actual consumers.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const pionUi = runPlan([".github/actions/pion-ui/action.yml"], { GITHUB_EVENT_NAME: ev });
+    assert.equal(pionUi.station_tests, "false", `${ev} station_tests false for actions/pion-ui`);
+    assert.equal(pionUi.station_tests_pr, "false", `${ev} station_tests_pr false for actions/pion-ui`);
+    assert.equal(pionUi.launcher_windows, "false", `${ev} launcher_windows false for actions/pion-ui`);
+    assert.equal(pionUi.check_base, "false", `${ev} check_base false for actions/pion-ui`);
+    assert.equal(pionUi.check_linux, "false", `${ev} check_linux false for actions/pion-ui`);
+    assert.equal(pionUi.pion_scale, "true", `${ev} pion_scale true for actions/pion-ui`);
+    assert.equal(pionUi.side_core, "true", `${ev} side_core true for actions/pion-ui`);
+    assert.equal(pionUi.tui, "true", `${ev} tui true for actions/pion-ui`);
+    assert.equal(pionUi.mac_beta, "true", `${ev} mac_beta true for actions/pion-ui`);
+    assert.equal(pionUi.win_beta, "true", `${ev} win_beta true for actions/pion-ui`);
+    assert.equal(pionUi.release_smoke, ev === "merge_group" ? "true" : "false", `${ev} release_smoke for actions/pion-ui`);
+
+    for (const act of [".github/actions/apt/action.yml", ".github/actions/ensure-sqlite-dev/action.yml"]) {
+      const out = runPlan([act], { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.station_tests, "false", `${ev} station_tests false for ${act}`);
+      assert.equal(out.station_tests_pr, "false", `${ev} station_tests_pr false for ${act}`);
+      assert.equal(out.launcher_windows, "false", `${ev} launcher_windows false for ${act}`);
+      assert.equal(out.check_base, "false", `${ev} check_base false for ${act}`);
+      assert.equal(out.check_linux, "false", `${ev} check_linux false for ${act}`);
+    }
   }
 
   for (const p of [
@@ -1666,4 +1718,182 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
   );
   assert.match(pipeline, /station_win_arm64_tests: \$\{\{ steps\.plan\.outputs\.station_win_arm64_tests \}\}/);
   assert.match(pipeline, /needs\.plan\.outputs\.station_win_arm64_tests == 'true'/);
+});
+
+test("station/src and station/native Rust skip check-linux while keeping check-base (with plan-covers) and check-rust", () => {
+  const runPlan = (path: string, extraEnv: Record<string, string> = {}) => {
+    const r = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `${path}\n`,
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "pull_request", ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return Object.fromEntries(
+      r.stdout.trim().split("\n").map((l) => {
+        const i = l.indexOf("=");
+        return [l.slice(0, i), l.slice(i + 1)] as [string, string];
+      }),
+    );
+  };
+
+  for (const p of [
+    "station/src/cli.ts",
+    "station/src/store/usage-cache.ts",
+    "station/src/api/routes/chats.ts",
+    "station/src/mesh/cred.ts",
+    "station/src/vault/crypto.ts",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan(p, { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "true", `${ev} check_base must stay true for ${p}`);
+      assert.equal(out.check_linux, "false", `${ev} check_linux must be false for ${p}`);
+    }
+  }
+
+  for (const p of [
+    "station/native/launcher/src/main.rs",
+    "station/native/launcher/tests/launcher.rs",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan(p, { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "true", `${ev} check_base must stay true for ${p}`);
+      assert.equal(out.check_linux, "false", `${ev} check_linux must be false for ${p}`);
+      assert.equal(out.check_rust, "true", `${ev} check_rust must stay true for ${p}`);
+    }
+  }
+
+  for (const p of ["cloud/src/index.ts", "shared/lock.ts", "scripts/plan.sh"]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan(p, { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_linux, "true", `${ev} check_linux must stay true for ${p}`);
+    }
+  }
+
+  assert.match(
+    check,
+    /if part station && \[ "\$\{plan_covers_ran:-0\}" = 0 \] && touches '\^station\/src\/'; then\n\s+prep station deps station\n\s+step "what is deployed for each file" after station node scripts\/plan-covers\.ts\n\s+plan_covers_ran=1/,
+  );
+});
+
+test("station_host_macos excluded pion/station/packages stay outside station-host transitive closure", () => {
+  const parseDeps = (manifestPath: string, sections: Set<string>) => {
+    const out: { name: string; relPath: string | null; workspace: boolean }[] = [];
+    let inSec = false;
+    for (const raw of readFileSync(manifestPath, "utf8").split("\n")) {
+      const line = raw.split("#", 1)[0]!.trim();
+      if (line.startsWith("[")) {
+        inSec = sections.has(line);
+        continue;
+      }
+      if (!inSec || !line) continue;
+      const mPath = /^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"/.exec(line);
+      if (mPath) {
+        out.push({ name: mPath[1]!, relPath: mPath[2]!, workspace: false });
+        continue;
+      }
+      const mWs = /^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*workspace\s*=\s*true/.exec(line);
+      if (mWs) {
+        out.push({ name: mWs[1]!, relPath: null, workspace: true });
+      }
+    }
+    return out;
+  };
+
+  const wsDirs = [
+    "pion/station-host",
+    "pion/station",
+    "pion/station-main",
+    "pion/rules",
+    "pion/sched",
+    "pion/base",
+    "pion/plugin_registry",
+    "pion/plugin_sdk",
+    "pion/tools/codecgen",
+  ].map((rel) => join(root, rel));
+  const wsDepsMap = new Map<string, Map<string, string>>();
+  for (const wsDir of wsDirs) {
+    const m = join(wsDir, "pion.toml");
+    if (!existsSync(m)) continue;
+    const deps = new Map<string, string>();
+    for (const d of parseDeps(m, new Set(["[workspace.dependencies]"]))) {
+      if (d.relPath) deps.set(d.name, join(wsDir, d.relPath));
+    }
+    wsDepsMap.set(wsDir, deps);
+  }
+  const findWs = (dir: string) => {
+    let cur = dir;
+    while (cur.startsWith(root) && cur !== root) {
+      if (wsDepsMap.has(cur)) return cur;
+      const parent = join(cur, "..");
+      if (parent === cur) break;
+      cur = parent;
+    }
+    return null;
+  };
+
+  const hostWs = join(root, "pion/station-host");
+  const hostToml = readFileSync(join(hostWs, "pion.toml"), "utf8");
+  const mMem = /members\s*=\s*\[([^\]]+)\]/.exec(hostToml);
+  assert.ok(mMem, "pion/station-host/pion.toml defines workspace members");
+  const members = [...mMem[1]!.matchAll(/"([^"]+)"/g)].map((m) => join(hostWs, m[1]!));
+  const buildTargets = [
+    "pion/station-host/host_connects/tests",
+    "pion/station-host/host_upkeep/tests/contract",
+    "pion/station-host/tests/hub_rig",
+    "pion/station-host/host_mesh/integration",
+    "pion/station-host/tests/runtime",
+    "pion/station-host/tests/streams",
+  ].map((rel) => join(root, rel));
+
+  const visited = new Set<string>();
+  const stack = [...members, ...buildTargets];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const manifest = join(cur, "pion.toml");
+    if (!existsSync(manifest)) continue;
+    const ws = findWs(cur);
+    const wsDeps = ws ? wsDepsMap.get(ws) : undefined;
+    for (const d of parseDeps(manifest, new Set(["[dependencies]", "[dev-dependencies]"]))) {
+      if (d.relPath) stack.push(join(cur, d.relPath));
+      else if (d.workspace && wsDeps?.has(d.name)) stack.push(wsDeps.get(d.name)!);
+    }
+  }
+
+  const planSh = readFileSync(join(root, "scripts/plan.sh"), "utf8");
+  const exclMatch = /station_host_all=true/.exec(planSh);
+  assert.ok(exclMatch, "plan.sh defines station_host_all");
+  const excludedPkgs = ["smoke"];
+  for (const pkg of excludedPkgs) {
+    const pkgDir = join(root, "pion/station/packages", pkg);
+    assert.ok(existsSync(join(pkgDir, "pion.toml")), `excluded package ${pkg} exists`);
+    assert.ok(!visited.has(pkgDir), `excluded package pion/station/packages/${pkg} entered station-host transitive closure`);
+    const run = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `pion/station/packages/${pkg}/src/main.pion\n`,
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "merge_group" },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const out = Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
+    assert.equal(out.station_host_macos, "false", `${pkg} skips station_host_macos`);
+    assert.equal(out.station_host_macos_unit, "false", `${pkg} skips station_host_macos_unit`);
+    assert.equal(out.station_host_macos_sessions, "false", `${pkg} skips station_host_macos_sessions`);
+    assert.equal(out.station_host_macos_build, "false", `${pkg} skips station_host_macos_build`);
+  }
+
+  for (const pkg of ["admit", "front", "front_wire", "packed", "reader_cli", "sessions_agents"]) {
+    assert.ok(visited.has(join(root, "pion/station/packages", pkg)), `${pkg} is in station-host transitive closure`);
+    const run = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `pion/station/packages/${pkg}/src/lib.pion\n`,
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "merge_group" },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const out = Object.fromEntries(run.stdout.trim().split("\n").map((l) => l.split("=", 2) as [string, string]));
+    assert.equal(out.station_host_macos, "true", `${pkg} triggers station_host_macos`);
+  }
 });

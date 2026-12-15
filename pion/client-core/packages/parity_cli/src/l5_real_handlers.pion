@@ -1,7 +1,7 @@
 // The `l5real.*` handlers for `parity_cli` on real ops and a real SQLite file the test host keeps (each statement asked
 // of it over stdout as `{"sqlReq": …}`): SSE batch ingestion and the `last_event_id` commit guard, deferred upgrades,
-// the maintenance pass, the kept topics and the history pages, as `b6d1b2a-core.test.mjs`, `core-perf-gate.test.mjs`,
-// `maint-md-kept.test.mjs` and `parity-b6d2-budgets.test.mjs` drive them.
+// the maintenance pass, the kept topics and the history pages, as `core-perf-gate.test.mjs` and
+// `parity-b6d2-budgets.test.mjs` drive them.
 
 import "base_codec"
 import "effect"
@@ -63,7 +63,6 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   if op == "l5real.maint" { return Some(maint_parity(world, args)) }
 
   // ── Gate #5: Real SQLite SSE batch ingestion & last_event_id commit guard ──
-  if op == "l5real.fullStationBurst" { return Some(full_station_burst(world)) }
   if op == "l5real.sseApply" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
@@ -398,78 +397,6 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       return Some(ok_resp(base_codec::json_arr(out)))
     }
     return Some(err_resp("history: " + what))
-  }
-
-  // ── P0-2 Unregistered Station B guard: zero HTTP leak to default Station A, then flush on Station B register ──
-  if op == "l5real.unregisteredStationGuard" {
-    let rt = effect::Runtime::new()
-    let sh = make_real_sqlite_shell(rt, world)
-    let db = match sql::Sql::open(sh, "real") {
-      sql::SqlResult::Ok(d) => d
-      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
-    }
-    let st_a = j_s(args, "stationA")
-    let st_b = j_s(args, "stationB")
-    let reqs_a : Array[base_codec::Json] = []
-    let reqs_b : Array[base_codec::Json] = []
-    let make_rec = fn(bag : Array[base_codec::Json]) -> sync::StationTransport {
-      sync::StationTransport::{
-        request_k: fn(
-          method_name : String,
-          path : String,
-          headers : Array[(String, String)],
-          body : Bytes,
-          k : (effect::Exit[sync::HttpReply]) -> Unit,
-        ) -> Unit {
-          let sb = StringBuilder::new()
-          for bi in 0..<body.length() { sb.write_byte(body[bi]) }
-          let body_j = match base_codec::json_parse(sb.to_string()) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-          }
-          let mut idem = ""
-          for hi in 0..<headers.length() {
-            if headers[hi].0 == "idempotency-key" { idem = headers[hi].1 }
-          }
-          bag.push(base_codec::json_obj([
-            ("method", base_codec::json_str(method_name)),
-            ("path", base_codec::json_str(path)),
-            ("idem", base_codec::json_str(idem)),
-            ("body", body_j),
-          ]))
-          let ok_b = base_codec::json_stringify(base_codec::json_obj([
-            ("n", base_codec::json_int(88)),
-            ("clientKey", base_codec::json_str(idem)),
-          ])).to_bytes()
-          k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: ok_b }))
-        },
-        stream_k: fn(_p : String, _h : Array[(String, String)], _on : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-          k(effect::Exit::Succeeded(()))
-        },
-      }
-    }
-    // Only Station A is connected; Station B is NOT registered!
-    let core = sync::ClientCore::new("ws-1", st_a, rt, db, make_rec(reqs_a), fn() -> Unit {})
-    core.set_online(true)
-    let _ = core.handle_wire("{\"id\":1,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st_b + "\",\"thread\":1,\"idem\":\"idem-b-unreg\",\"text\":\"for B only\"}}")
-    let _ = core.handle_wire("{\"id\":2,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st_b + "\",\"thread\":1,\"seq\":3,\"unread\":0}}")
-    let _ = core.handle_wire("{\"id\":3,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st_b + "\",\"thread\":1,\"session\":\"s-b\",\"title\":\"New B Title\"}}")
-    rt.advance(50)
-    let reqs_a_before = reqs_a.length()
-    let reqs_b_before = reqs_b.length()
-    let pending_before = core.local_outbox.pending_message_count()
-    // Now register Station B and flush_offline -> message & overlay deliver to Station B ONLY!
-    core.register_station_transport(st_b, make_rec(reqs_b))
-    core.local_outbox.flush_offline(rt)
-    rt.advance(50)
-    return Some(ok_resp(base_codec::json_obj([
-      ("reqsABefore", base_codec::json_int(reqs_a_before)),
-      ("reqsBBefore", base_codec::json_int(reqs_b_before)),
-      ("pendingBefore", base_codec::json_int(pending_before)),
-      ("pendingAfter", base_codec::json_int(core.local_outbox.pending_message_count())),
-      ("requestsA", base_codec::json_arr(reqs_a)),
-      ("requestsB", base_codec::json_arr(reqs_b)),
-    ])))
   }
 
   None

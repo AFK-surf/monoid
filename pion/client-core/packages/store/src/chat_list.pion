@@ -420,11 +420,6 @@ pub fn get_chat_by_session_any(db : sql::Sql, station : String, session : String
   first_chat_record(db, sql_chat_by_session_any(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)])
 }
 
-/// Read local unsent outbox overlay for `(station, thread)`.
-pub fn get_outbox(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[OutboxRow]] {
-  row_typed(db, sql_outbox_one(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], outbox_row_of)
-}
-
 fn outbox_row_of(r : sql::SqlRow) -> OutboxRow {
   OutboxRow::{ station: r.col_text(0), thread: r.col_int(1), json: r.col_text(2) }
 }
@@ -618,6 +613,37 @@ pub fn put_account_doc(
     sql::SqlResult::Ok(_) => {
       row_cache_on_account_doc_write(db, before_gen, name, Some(json))
       row_cache_on_account_doc_exact_write(db, before_gen, name, Some((confirmed, json)))
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// `put_account_doc` in a burst's transaction (a write that may wait for the account's deferred commit): the row caches
+/// kept across it as `put_account_doc` keeps them. One this wrote last, the same, is left unwritten only where
+/// `row_cache_skips_same` holds of it. Its rollback, whole or to its savepoint, moves every table's generation
+/// (`Sql::note_write`), so nothing kept of it outlives one.
+pub fn put_account_doc_in_burst(
+  b : sql::Burst,
+  name : String,
+  json : String,
+  confirmed : Option[Int64] = None,
+) -> sql::SqlResult[Unit] {
+  if !b.db.is_closed() {
+    match row_cache_get_account_doc_exact(b.db, name) {
+      Some((prev_confirmed, prev_json)) if prev_confirmed == confirmed && prev_json == json => return sql::SqlResult::Ok(())
+      _ => ()
+    }
+  }
+  let before_gen = b.db.table_generation("account_doc")
+  match b.run_typed(sql_account_doc_put(), [
+    sql::SqlParam::Text(name),
+    sql::SqlParam::Text(json),
+    opt_i64_typed(confirmed),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      row_cache_on_account_doc_write(b.db, before_gen, name, Some(json))
+      row_cache_on_account_doc_exact_write(b.db, before_gen, name, Some((confirmed, json)))
       sql::SqlResult::Ok(())
     }
   }

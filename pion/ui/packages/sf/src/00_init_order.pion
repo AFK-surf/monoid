@@ -768,19 +768,21 @@ fn count_dot_accent() -> ui::Style {
 
 // origin: count_badge_node.mbt:117:1:37:37
 fn count_mark_danger() -> ui::Style {
-  css_kept(34, "row h=S4 min_w=S4 px=S1 radius=Full bg=Danger align=ACenter justify=JCenter")
+  css_kept(34, "row h=S3 min_w=S3 px=S0_5 radius=Full bg=Danger align=ACenter justify=JCenter")
 }
 
 // origin: count_badge_node.mbt:121:1:37:37
 fn count_mark_accent() -> ui::Style {
-  css_kept(35, "row h=S4 min_w=S4 px=S1 radius=Full bg=Primary align=ACenter justify=JCenter")
+  css_kept(35, "row h=S3 min_w=S3 px=S0_5 radius=Full bg=Primary align=ACenter justify=JCenter")
 }
 
+let count_mark_words_size : ui::TextSize = .Exact(9.0, 12.0)
+
 // origin: count_badge_node.mbt:126:1:47:47
-let count_mark_words_danger : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.OnDanger, wrap=false)
+let count_mark_words_danger : ui::TextStyle = ui::text_style(size=count_mark_words_size, weight=.Bold, color=.OnDanger, wrap=false)
 
 // origin: count_badge_node.mbt:130:1:47:47
-let count_mark_words_accent : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.OnPrimary, wrap=false)
+let count_mark_words_accent : ui::TextStyle = ui::text_style(size=count_mark_words_size, weight=.Bold, color=.OnPrimary, wrap=false)
 
 // origin: count_badge_node.mbt:135:1:39:39
 fn count_inline_danger() -> ui::Style {

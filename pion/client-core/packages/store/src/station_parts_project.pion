@@ -15,6 +15,7 @@ fn part_inputs(column : String) -> Array[String] {
     "alerts" => ["connects", "profiles"]
     "profiles" => ["profiles"]
     "profiled" => ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+    "brief" => ["id", "name", "online", "running", "updating", "emoji", "icon", "offlineText", "reconnectingText", "schedulingEnforced"]
     _ => panic("unknown station part")
   }
 }
@@ -205,6 +206,11 @@ fn project_part(column : String, v : base_codec::Json) -> base_codec::Json {
       None => base_codec::Json::Null
     }
     "alerts" => part_alerts(v)
+    "brief" => {
+      for key in BRIEF_KEYS { out.push((key, part_get(v, key))) }
+      out.push(("schedulingEnforced", base_codec::json_bool(part_get(v, "schedulingEnforced") is base_codec::Json::Bool(true))))
+      base_codec::json_obj(out)
+    }
     "profiles" => {
       // Like json_group_object, emit every matching pair in order. The JSON parser keeps the last duplicate.
       for p in part_array(part_get(v, "profiles")) {

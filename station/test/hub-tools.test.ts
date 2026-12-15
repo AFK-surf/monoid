@@ -24,7 +24,7 @@ import { Readers } from "../src/read/pool.ts";
 import { makeStore as makeReadStore } from "../src/read/store.ts";
 import { entryViews } from "../src/read/views.ts";
 import { makeStore } from "./reference/store.ts";
-import { chats, untitled } from "./reference/views.ts";
+import { chats } from "./reference/views.ts";
 import { FETCHED, fileForPeer, putForPeer } from "../src/sessions/peer-files.ts";
 import { packWorkspaceIf } from "../src/sessions/archive.ts";
 import { roomOf } from "./footprint-reference.ts";
@@ -1433,7 +1433,10 @@ test("an agent opens a chat here: it begins with its message, goes to its starte
   const row = r.session(child);
   assert.equal(row.runtime, "claude");
   const thread = r.store.homeChat(child)!;
-  assert.equal(thread.title, "安卓构建");
+  // Named as its opener named it, an agent's name its leader may change later, not one people gave it.
+  assert.equal(thread.title, null);
+  assert.equal(thread.autoTitle, "安卓构建");
+  assert.equal(r.session(child).title, "安卓构建");
   assert.equal(thread.createdBy, r.thread("C1", a.threadTs).createdBy);
   // Its first message: the opener's, headed as its opening, with the file; handed to its agent.
   const [first] = r.said(thread.id);
@@ -1722,7 +1725,8 @@ test("an agent opens a chat on another station: made there once per key, its fir
   assert.deepEqual(opener.opened, [{ station: "far", session: child, title: "跑测试", led: true, active: true }]);
   assert.deepEqual(near.store.openedBy(keyA).map((o) => [o.childStation, o.child]), [["far", child]]);
   const thread = far.store.homeChat(child!)!;
-  assert.equal(thread.title, "跑测试");
+  assert.equal(thread.title, null);
+  assert.equal(thread.autoTitle, "跑测试");
   assert.equal(thread.createdBy, near.thread("C1", a.threadTs).createdBy);
   const [first] = far.said(thread.id);
   assert.equal(first!.author, `near/${keyA}`);
@@ -2366,12 +2370,12 @@ test("a chat is headed as the chat list calls it: its name, the agent's, else �
   const child = r.store.openedBy(keyA)[0]!.child;
   const thread = r.store.homeChat(child)!;
   assert.equal(sender(r.hub, child)[0], "安卓构建");
-  // (chat_create names its session too)
-  r.store.setThreadTitle(thread.id, null);
-  r.store.setTitle(child, null);
-  assert.equal(sender(r.hub, child)[0], untitled());
+  // (chat_create's name is the agent's: renamed, it is called so)
   r.store.setAutoTitle(thread.id, "安卓发版", true);
   assert.equal(sender(r.hub, child)[0], "安卓发版");
+  // People's name comes first.
+  r.store.setThreadTitle(thread.id, "人起的名字");
+  assert.equal(sender(r.hub, child)[0], "人起的名字");
   await r.close();
 });
 

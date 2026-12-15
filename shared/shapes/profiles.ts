@@ -307,6 +307,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["role", "String", { doc: "host: this station has it and lends it; user: a copy of another station's." }],
     ["host", "String", { doc: "The station that has it." }],
     ["origin", opt("String"), { doc: "For a copy: `pool` when lent by an account pool of another workspace; absent for normal workspace sharing." }],
+    ["poolName", opt("String"), { doc: "For a pool copy: the pool's display name." }],
     ["poolSettings", opt("bool"), { doc: "For a pool copy: true when the viewer may edit its local runtime settings." }],
     ["poolContextMax", opt("u64"), { client: opt("I54"), doc: "For a pool copy: positive token ceiling set by the pool for default context; absent when the pool sets no ceiling." }],
     ["poolSessionMax", opt("u64"), { client: opt("I54"), doc: "For a pool copy: positive concurrency ceiling set by the pool for maxConcurrentSessions; absent when the pool sets no ceiling." }],
@@ -314,6 +315,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["allowAuto", opt("bool"), { doc: "Who may use it follows the workspace's whitelist (stations taking automatically assigned chats, and its host):\n`allow` is then the stations that makes now. Absent: `allow` is a list chosen by hand (or every station)." }],
     ["reachable", opt("bool"), { doc: "For a copy: whether its host answered lately (absent on the host)." }],
     ["pausable", opt("bool"), { doc: "For a copy: its station pauses it (`profile.put` `enabled`), since 2026-11-11; absent on a station from before, which refuses that." }],
+    ["hostOff", opt("bool"), { doc: "For a copy: disabled on its host (or pool) rather than paused locally; absent when not host-disabled or on older stations." }],
     ["users", vec("String"), { default: true, doc: "On its host: the stations that have it (a copy, or borrowing it)." }],
   ], { doc: "How a profile is shared between the workspace's stations." }),
   ProfileTrouble: struct([
@@ -510,6 +512,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ProfileState: struct([
     ["text", "String", { said: true, doc: "willow 离线; 需要登录; 额度查询失败; 未检查." }],
     ["tone", "Tone", { doc: "red or amber: it needs a look; neutral: it does not (a check not made yet)." }],
+    ["kind", opt("String"), { doc: "Disabled/blocked origin when not simply fine: `manual` (disabled by owner/manager, withheld for this workspace, or paused locally), `host` (disabled by host station or account pool), `provider` (blocked/suspended by provider)." }],
   ], { doc: "How a profile of the workspace's list is, in a few words and their tone." }),
   ProfilePlace: struct([
     ["station", "String"],

@@ -500,6 +500,7 @@ export const CHAT_CONFIGURE = {
       tags: { type: "array", items: { type: "string" }, description: "Replace chat tags (max 3)." },
       tags_add: { type: "array", items: { type: "string" }, description: "Add tags (max 3 total)." },
       tags_remove: { type: "array", items: { type: "string" }, description: "Remove tags." },
+      title: { type: "string", description: "Rename a chat you lead (for: \"me\"), not one people named. Alone; rename your own chat with chat_post's title." },
     },
     additionalProperties: false,
   },

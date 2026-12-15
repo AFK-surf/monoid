@@ -8,7 +8,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   ui_check             pion-ui-check (static gates incl. the three-way shell contract, pionc check, pion/ui +
                        core app tests + sf motion, wasm32 of pion/ui and the app's core)
   ui_smoke             pion-app-sfapp-smoke (stillfail + sfstorybook + sfapp smoke/craftsmanship)
-  ui_suites            10 heavy pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins'
+  ui_suites            8 heavy pure-UI/app Linux test/build runs (no pion/client-core, base or rules; the plugins'
                        protocol and registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
@@ -16,8 +16,8 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; the 3-scale view work and replay audit;
                        the client core's web packages to wasm32)
-  fullstack            pion-app-realsize's full-stack steps (`pion/fullstack`: the app over the real core
-                       over the station's own store and reads), run where any of them changes
+  fullstack            pion-app-fullstack (`pion/fullstack`: the app over the real core over the station's own
+                       store and reads), run where any of them changes
 
 Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
 the workflow file or shared Pion toolchain bootstrap scripts also sets all
@@ -640,18 +640,9 @@ MAIN_RUNS_LOOKED_AT = 5
 MAIN_DEADLINE_S = 45.0
 
 PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
-REALSIZE_UI_STEPS = (
-    "Run sfapp_realsize layout & budget gates (1/1)",
-    "Run graduated sfapp_realsize motion judge gates (60/120fps)",
-)
-REALSIZE_FULLSTACK_STEPS = (
-    "Run ./.github/actions/ensure-sqlite-dev",
-    "Run sffullstack (the whole stack's journeys)",
-)
-
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
-# passed, each with the steps of it the group alone gates (pion-app-realsize runs for two groups, each group its own
-# steps). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
+# passed, each with the steps of it the group alone gates (where a job runs for two groups, each group its own steps;
+# none does now). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": {"pion-ui-check": ()},
     "ui_smoke": {"pion-app-sfapp-smoke": ()},
@@ -662,8 +653,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
         "pion-app-ui-motion (1/2)": (),
         "pion-app-ui-motion (2/2)": (),
         "pion-app-pages-motion": (),
-        "pion-app-replay-motion": (),
-        "pion-app-realsize": REALSIZE_UI_STEPS,
+        "pion-app-realsize": (),
         "pion-app-replay-flows": (),
     },
     "host": {"pion-app-host-build": ()},
@@ -671,7 +661,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "client_core_test": {"pion-client-core-test": ()},
     "rules_sched": {"pion-rules-sched": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
-    "fullstack": {"pion-app-realsize": REALSIZE_FULLSTACK_STEPS},
+    "fullstack": {"pion-app-fullstack": ()},
 }
 
 
@@ -763,7 +753,7 @@ def _planned_skip(group: str, jobs: list[dict]) -> bool:
             return False
         if found[0].get("conclusion") == "skipped" and found[0].get("steps") == []:
             continue
-        # Another group can run a shared job (pion-app-realsize): its steps passed and this group's were skipped.
+        # Another group can run a shared job: its steps passed and this group's were skipped.
         other = tuple(st for g, runs in GROUP_RUNS.items() if g != group
                       for r, steps in runs.items() if job_of(r) == name for st in steps)
         if not gated or not other or _job_problem(found, name, other, gated):
@@ -1114,7 +1104,7 @@ SCHEDULE_WARM_GROUPS = (
     "fullstack",
 )
 
-# Cache-writing jobs per group for `schedule` freshness checks (excludes the 3 non-caching motion jobs
+# Cache-writing jobs per group for `schedule` freshness checks (excludes the 2 non-caching motion jobs
 # in ui_suites and non-caching client_core_contract).
 SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": GROUP_RUNS["ui_check"],
@@ -1123,7 +1113,7 @@ SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
         "pion-app-sfpages": (),
         "pion-app-web-build": (),
         "pion-app-pages-test": (),
-        "pion-app-realsize": REALSIZE_UI_STEPS,
+        "pion-app-realsize": (),
         "pion-app-replay-flows": (),
     },
     "host": GROUP_RUNS["host"],

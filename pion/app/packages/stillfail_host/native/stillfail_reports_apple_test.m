@@ -4,7 +4,9 @@
 //   clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined \
 //     -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o /tmp/apple_reports_test
 //   /tmp/apple_reports_test
+#include <pthread.h>
 #define SF_REPORTS_PURE
+#define SF_REPORTS_CAPTURE_TEST
 #include "stillfail_reports_apple.m"
 #include <stdio.h>
 
@@ -558,8 +560,60 @@ static void test_os_major_and_low_power(void) {
   check(here >= 1 && here <= 5, "thermal_status: this Mac's known");
 }
 
+static dispatch_semaphore_t ready, resume_workers;
+static void *held_worker(void *name) {
+  pthread_setname_np(name);
+  dispatch_semaphore_signal(ready);
+  dispatch_semaphore_wait(resume_workers, DISPATCH_TIME_FOREVER);
+  return NULL;
+}
+
+static void test_core_watch(void) {
+  sf_core_watch w = {0};
+  check(!sf_core_tick(&w, 0, 0), "idle");
+  check(!sf_core_tick(&w, 1, 1000), "work queued");
+  check(!sf_core_tick(&w, 1, 301000), "suspension does not count");
+  for (int i = 1; i <= 25; ++i) {
+    int want = i == 5 ? SF_NUDGE : i == 10 ? SF_CAPTURE : i == 20 ? SF_SHOW : 0;
+    check(sf_core_tick(&w, 1, 301000 + i * 1000) == want, "one nudge, report and hint");
+  }
+  check(sf_core_tick(&w, 3, 327000) == SF_HIDE, "progress withdraws the hint even with a backlog");
+  check(!sf_core_tick(&w, 4, 328000), "idle again");
+  check_contains(sf_watchdog_trace_detail(@{@"worker":@"core", @"hang_ms":@10000}), @"worker=core", "core report");
+  check(!sf_core_tick(&w, 5, 329000), "new turn");
+  check(sf_core_tick(&w, 5, 334000) == SF_NUDGE, "five-second background timer coalescing");
+  check(sf_core_tick(&w, 5, 339000) == SF_CAPTURE, "capture within the push window");
+  NSDictionary *frame = @{@"binary":@"/private/lib", @"offset":@42, @"symbol":@"private"};
+  NSArray *threads = @[@{@"thread":@"shell", @"frames":@[]},
+                       @{@"thread":@"shell", @"frames":@[frame]},
+                       @{@"thread":@"disk", @"frames":@[frame]}];
+  check_eq(sf_watchdog_trace_detail(@{@"worker":@"core", @"hang_ms":@10000, @"threads":threads, @"frames":@[frame]}),
+           @"hang_ms=10000 worker=core shell=lib+0x2a disk=lib+0x2a frames=lib+0x2a", "only modules and offsets");
+  ready = dispatch_semaphore_create(0);
+  resume_workers = dispatch_semaphore_create(0);
+  pthread_t workers[4];
+  char *names[] = {"still.fail core", "stillfail-shell", "stillfail-shell", "stillfail-disk"};
+  for (int i = 0; i < 4; ++i) {
+    if (pthread_create(&workers[i], NULL, held_worker, names[i])) abort();
+    dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+  }
+  NSArray *stacks = sf_core_stacks();
+  check(stacks.count == 4, "collect core, disk and both shell workers");
+  int disk = 0, shell = 0;
+  for (NSUInteger i = 0; i < stacks.count; ++i) {
+    if (i == 0) check_eq(stacks[i][@"thread"], @"core", "core first");
+    if ([stacks[i][@"thread"] isEqual:@"disk"]) disk++;
+    if ([stacks[i][@"thread"] isEqual:@"shell"]) shell++;
+    check([stacks[i][@"frames"] count] > 0, "symbolized a held worker");
+  }
+  check(disk == 1 && shell == 2, "disk and shell threads identified");
+  for (int i = 0; i < 4; ++i) dispatch_semaphore_signal(resume_workers);
+  for (int i = 0; i < 4; ++i) pthread_join(workers[i], NULL);
+}
+
 int main(void) {
   @autoreleasepool {
+    test_core_watch();
     test_trace_summary_trigger_and_full();
     test_trace_summary_caps_and_utf8();
     test_state_machine_crash_before_snapshot();

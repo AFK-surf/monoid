@@ -330,12 +330,15 @@ fn client_allowed_error_type(code : String) -> Bool {
   }
 }
 
-/// The causes a `mesh.connect` span may say (`stillfail.cause`): a leaf admission's own words alone, never a cause's
-/// free text (`link.pion`'s `connection closed: …`).
+/// The causes a `mesh.connect` span may say (`stillfail.cause`): a leaf admission's own words, the stage an opening
+/// timed out in and the mesh's own failure keys (`mesh`'s `connect_cause_of`) alone, never a cause's free text
+/// (`link.pion`'s `connection closed: …`).
 fn client_allowed_mesh_cause(cause : String) -> Bool {
   match cause {
     "leaf_no_ingress" | "leaf_handover_timeout" | "leaf_lock_timeout" | "leaf_join_timeout" | "leaf_post_timeout" |
-    "leaf_refused" | "leaf_response_too_large" | "leaf_wrong_target" => true
+    "leaf_refused" | "leaf_response_too_large" | "leaf_wrong_target" |
+    "timeout_onto" | "timeout_dial" | "timeout_hello" | "timeout_frozen" |
+    "all_off" | "no_answer" | "closed" | "unreached" | "cut" | "refused" => true
     _ => false
   }
 }

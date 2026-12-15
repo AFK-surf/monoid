@@ -171,11 +171,18 @@ test "in Comma's look, a docked tall sheet under another: its veil as round as i
 }
 
 ///|
-test "a floating sheet's foot corner follows the screen's in, as far as it stands in from it; the look's where that is too tight or the sheet is lifted; dialog_r where none is said" {
-  // (an iPhone 16 Pro's 55, rounder in 6 than the theme lets a corner be; a 48, a round Android's 40, a small one's 24;
-  // standing 6 in, or 16 over a gesture bar; three-button navigation's 48 taking it off the corner; none said)
+test "a floating sheet's foot corner follows the screen's in, as far as it stands in from it; rounder than the rule lets it, the look's own (Comma's the rule's most); the look's where that is too tight or the sheet is lifted; dialog_r where none is said" {
+  // (an iPhone 16 Pro's 55, rounder in 6 than the theme lets a corner be; Android flagships' 58 to 68 16 in, the look's
+  // own too; a 48, a round Android's 40, a small one's 24; standing 6 in, or 16 over a gesture bar; three-button
+  // navigation's 48 taking it off the corner; none said)
   let cases : Array[(Double, Double, Double, Bool, Double)] = [
     (55.0, 6.0, 6.0, false, look_corner(dialog_r)),
+    (58.0, 16.0, 16.0, false, 42.0),
+    (62.0, 16.0, 16.0, false, look_corner(dialog_r)),
+    (68.0, 16.0, 16.0, false, look_corner(dialog_r)),
+    (68.0, 16.0, 24.0, false, look_corner(dialog_r)),
+    (68.0, 16.0, 48.0, false, 20.0),
+    (62.0, 16.0, 60.0, false, look_corner(dialog_r)),
     (48.0, 6.0, 6.0, false, 42.0),
     (40.0, 6.0, 6.0, false, 34.0),
     (24.0, 6.0, 6.0, false, 18.0),
@@ -192,13 +199,20 @@ test "a floating sheet's foot corner follows the screen's in, as far as it stand
     let got = sheet_bottom_corner(screen, inset, foot, lifted)
     if (got - want).abs() > 0.001 { panic("screen \{screen}, in \{inset}, up \{foot}, lifted \{lifted}: \{got}, want \{want}") }
   }
+  // (Comma's look: Android flagships' 58 to 68 16 in, the rule's most, 42, never its own 16)
+  set_comma_look(true)
+  let comma = [sheet_bottom_corner(58.0, 16.0, 16.0, false), sheet_bottom_corner(62.0, 16.0, 16.0, false), sheet_bottom_corner(68.0, 16.0, 24.0, false), sheet_bottom_corner(55.0, 6.0, 6.0, false)]
+  set_comma_look(false)
+  for got in comma {
+    if (got - corner_fit.most).abs() > 0.001 { panic("Comma's look: \{got}, want \{corner_fit.most}") }
+  }
 }
 
 ///|
 test "on a phone with round screen corners, a floating sheet's foot drawn concentric with them, its top the look's; in Comma's look too; the corner rule kept" {
   // (the display's corners alone, the window's square: nothing in the sheet's foot corners, which follow no corner the
   // corner rule roots; then both, as a host that says its window's corners too has them, a button in its foot)
-  for item in [(55.0, false, false), (48.0, false, false), (40.0, false, false), (24.0, false, false), (55.0, true, false), (40.0, true, false), (55.0, false, true), (40.0, false, true), (24.0, false, true)] {
+  for item in [(55.0, false, false), (48.0, false, false), (40.0, false, false), (24.0, false, false), (55.0, true, false), (40.0, true, false), (55.0, false, true), (40.0, false, true), (24.0, false, true), (58.0, true, false), (62.0, true, false), (68.0, true, false), (68.0, false, false)] {
     let (screen, comma, window_too) = item
     let said : Array[String] = []
     let t = sheets_over(said, comma=comma, pressed=window_too && !comma, display_corner=screen, window_corner=if window_too { screen } else { 0.0 })
@@ -206,7 +220,12 @@ test "on a phone with round screen corners, a floating sheet's foot drawn concen
     let want_foot = sheet_bottom_corner(screen, inset, inset, false)
     // (an iPhone's 55: 13 in, its foot 42)
     if screen == 55.0 && ((inset - 13.0).abs() > 0.001 || (want_foot - 42.0).abs() > 0.001) { panic("55: in \{inset}, foot \{want_foot}") }
-    let want_top = look_corner(dialog_r)
+    // (Android flagships' 58 to 68, 16 in: in Comma's look their foot the rule's most, 42, never its 16)
+    if comma && screen >= 58.0 && (want_foot - corner_fit.most).abs() > 0.001 { panic("\{screen}: foot \{want_foot}, want \{corner_fit.most}") }
+    // (Comma's: rounder with a foot rounder than its own, never a small top over a round foot)
+    let want_top = sheet_top_corner(want_foot)
+    if comma && want_foot >= 42.0 && (want_top - 28.0).abs() > 0.001 { panic("screen \{screen}: Comma's top \{want_top} over a foot \{want_foot}, want 28") }
+    if !comma && (want_top - look_corner(dialog_r)).abs() > 0.001 { panic("screen \{screen}: its top \{want_top}, the look's") }
     let floating = collections::arr_filter(t.drawn_instances(), fn(d) { d[5] == 6.0 && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0 })
     set_comma_look(false)
     if floating.is_empty() { panic("screen \{screen} comma \{comma}: no floating sheet drawn") }

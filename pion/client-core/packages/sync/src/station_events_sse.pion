@@ -1040,11 +1040,9 @@ fn StationEvents::write_overview(
         false
       }
       let profiled_changed = if after.length() > 0 {
-        let chg = before.get("profiled").is_none() || before.get("profiled") != after.get("profiled")
-        if chg || self.last_profiled_overview.is_none() {
-          self.last_profiled_overview = Some(project_overview_profiled(value))
-        }
-        chg
+        // (told by its part's revision: no projection made, none held for a write without one to be read against)
+        self.last_profiled_overview = None
+        before.get("profiled").is_none() || before.get("profiled") != after.get("profiled")
       } else {
         let next_profiled = project_overview_profiled(value)
         let chg = match self.last_profiled_overview { Some(p) => !present::cj_eq(p, next_profiled); None => true }
@@ -1065,11 +1063,8 @@ fn StationEvents::write_overview(
         chg
       }
       let settings_changed = if after.length() > 0 {
-        let chg = before.get("settings").is_none() || before.get("settings") != after.get("settings")
-        if chg || self.last_settings_overview.is_none() {
-          self.last_settings_overview = Some(project_settings_overview(value))
-        }
-        chg
+        self.last_settings_overview = None
+        before.get("settings").is_none() || before.get("settings") != after.get("settings")
       } else {
         let next_settings = project_settings_overview(value)
         let chg = match self.last_settings_overview { Some(p) => !present::cj_eq(p, next_settings); None => true }
@@ -1077,11 +1072,8 @@ fn StationEvents::write_overview(
         chg
       }
       let row_changed = if after.length() > 0 {
-        let chg = before.get("row").is_none() || before.get("row") != after.get("row")
-        if chg || self.last_row_overview.is_none() {
-          self.last_row_overview = Some(project_row_overview(value))
-        }
-        chg
+        self.last_row_overview = None
+        before.get("row").is_none() || before.get("row") != after.get("row")
       } else {
         let next_row = project_row_overview(value)
         let chg = match self.last_row_overview { Some(p) => !present::cj_eq(p, next_row); None => true }
@@ -1089,11 +1081,8 @@ fn StationEvents::write_overview(
         chg
       }
       let connects_changed = if after.length() > 0 {
-        let chg = before.get("connects").is_none() || before.get("connects") != after.get("connects")
-        if chg || self.last_connects_overview.is_none() {
-          self.last_connects_overview = Some(project_connects_overview(value))
-        }
-        chg
+        self.last_connects_overview = None
+        before.get("connects").is_none() || before.get("connects") != after.get("connects")
       } else {
         let next_connects = project_connects_overview(value)
         let chg = match self.last_connects_overview { Some(p) => !present::cj_eq(p, next_connects); None => true }
@@ -1215,13 +1204,16 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.last_page_fields = Some(page_fields(prev_obj))
     self.last_model_overview = Some(project_model_overview(prev_obj))
     self.last_agent_overview = Some(project_agent_overview(prev_obj))
-    self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
     let (prev_borrow, memo) = project_borrow_overview_memo(prev_obj, None)
     self.rd.borrow_memo = memo
     self.last_borrow_overview = Some(prev_borrow)
-    self.last_settings_overview = Some(project_settings_overview(prev_obj))
-    self.last_row_overview = Some(project_row_overview(prev_obj))
-    self.last_connects_overview = Some(project_connects_overview(prev_obj))
+    // (where its parts are kept, what moved is told by their revisions: `write_overview`)
+    if !self.db.verified_tables.contains("station_part") {
+      self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
+      self.last_settings_overview = Some(project_settings_overview(prev_obj))
+      self.last_row_overview = Some(project_row_overview(prev_obj))
+      self.last_connects_overview = Some(project_connects_overview(prev_obj))
+    }
     self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
   }
   self.woke.overview_dirty_gen += 1

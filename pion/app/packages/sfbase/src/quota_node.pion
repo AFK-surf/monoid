@@ -524,10 +524,11 @@ fn nav_quota_label_w(v : view::View, parts : Array[(String, Array[codec::Json])]
 /// row's list stands (its words' room: band_pad_in). Nothing while the core cannot say or there is no window.
 
 pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], at : sf::ListAt, widest : () -> (Double, Array[Double]), tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
-  let inset = paint::capsule_in(sf::row_corner, sf::fill_chip_small_h)
+  let corner = sf::side_item_corner()
   let side = sf::band_pad_in(at)
+  let inset = if sf::comma_look_now() { side } else { paint::capsule_in(corner, sf::fill_chip_small_h) }
   // (a capsule reaches the corner until it is past the outer corner's circle-equivalent radius)
-  let clear = sf::dmax(0.0, inset + sf::fill_chip_small_h / 2.0 - side)
+  let clear = sf::corner_clear(corner, side)
   let pad_y = fn() { sf::dmax(0.0, (sf::theme().chat_list.meta_h - sf::fill_chip_small_h) / 2.0) }
   // (the chips of `ws()`, each the window at its place there, its mark less its pool's name `group()`)
   let chips = fn(r : view::View, ws : () -> Array[codec::Json], group : () -> String) {
@@ -915,9 +916,13 @@ pub fn quota_compact_node(parent : view::View, q : () -> Option[codec::Json], gr
       } else {
         sf::style_node(r, fn() { quota_compact_row() }, loc="src/sfbase/quota_node.pion@stillfail")
         let side = ui::Space::S3.px()
-        let clear = sf::dmax(0.0, sf::row_corner - side)
+        let corner = sf::look_corner(sf::row_corner)
+        let clear = sf::corner_clear(corner, side)
         r
         .margin(.By(fn() {
+          if sf::comma_look_now() {
+            return (0.0, 0.0, 0.0, 0.0)
+          }
           let look = ui::style_words(sf::chip_text)
           let scale = r.words_scale()
           let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
@@ -1202,8 +1207,9 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json]
 /// without per-row `View::by_room`.
 
 pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json], at : sf::ListAt, group : () -> QuotaCompactGroup, room_w : () -> Double, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
+  let corner = sf::side_item_corner()
   let side = sf::band_pad_in(at)
-  let clear = sf::dmax(0.0, sf::row_corner - side)
+  let clear = sf::corner_clear(corner, side)
   let gap = ui::Space::S1.px()
   let chip_h_of = fn(v : view::View) {
     let look = ui::style_words(sf::chip_text)
@@ -1211,13 +1217,17 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json]
     let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
     sf::dmax(sf::fill_chip_small_h, line)
   }
-  let inset_of = fn(v : view::View) { paint::capsule_in(sf::row_corner, chip_h_of(v)) }
-  let row_pb = fn() {
-    let l = sf::theme().chat_list
-    paint::capsule_in(sf::row_corner, sf::fill_chip_small_h) - (l.meta_h - sf::fill_chip_small_h) / 2.0
+  let inset_of = fn(v : view::View) {
+    if sf::comma_look_now() { side } else { paint::capsule_in(corner, chip_h_of(v)) }
   }
+  let row_pb = fn() { sf::nav_foot_capsule_pb(sf::fill_chip_small_h, sf::theme().chat_list.meta_h) }
   let pad_y_top = fn(v : view::View) { sf::dmax(0.0, (sf::theme().chat_list.meta_h - chip_h_of(v)) / 2.0) }
-  let pad_y_bot = fn(v : view::View) { inset_of(v) - row_pb() }
+  let pad_y_bot = fn(v : view::View) {
+    match row_pb() {
+      Some(pb) => inset_of(v) - pb
+      Option::None => 0.0
+    }
+  }
   let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String) {
     quota_aligned_chips_node(r, aligned, col_widths, mark_of, tips?=tips, tips_within=true, in_place=true, at_once=true, with_says=true)
   }

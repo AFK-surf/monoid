@@ -5476,6 +5476,9 @@ pub let answer_unread : (Result[codec::Json, codec::Json]) -> Unit = settings::a
 let live_watch_state : signals::Signal[LiveWatchState] = signals::signal(live_watch_empty())
 let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
 
+// monoid-process-global: the native worker serves every window in this process.
+pub let core_stalled : signals::Signal[Bool] = signals::signal(false)
+
 // origin: app_frame.mbt:510:1:9:41
 let init_app_frame : Unit = {
   ui::on_message(hostapi::system_channel, fn(json, _) { system_said(json) })
@@ -5491,6 +5494,7 @@ let init_app_frame : Unit = {
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
   ui::on_message("native:watch.state", fn(json, _) { live_watch_said(json) })
+  ui::on_message("core_stalled", fn(text, _) { core_stalled.set(text == "true") })
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
   // own and posts only a change): what it says now heard, so every page that shows it reads it anew
   ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
@@ -5566,6 +5570,7 @@ let words_keys : String =
 "android-chat.attach.recent.allow\u{1e}" +
 "android-chat.attach.recent.more\u{1e}" +
 "android-chat.attach.title\u{1e}" +
+"android-chat.chat.coreStalled\u{1e}" +
 "android-chat.chat.delete.verb\u{1e}" +
 "android-chat.chat.empty\u{1e}" +
 "android-chat.chat.latest\u{1e}" +
@@ -9328,6 +9333,8 @@ let words_keys : String =
 "web-pages.profiles.manage.statusIssue\u{1e}" +
 "web-pages.profiles.manage.statusOk\u{1e}" +
 "web-pages.profiles.manual\u{1e}" +
+"web-pages.profiles.manualDisabledCount\u{1e}" +
+"web-pages.profiles.manualDisabledSection\u{1e}" +
 "web-pages.profiles.maxConcurrentSessions\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsHint\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsInvalid\u{1e}" +
@@ -9405,12 +9412,14 @@ let words_keys : String =
 "web-pages.profiles.share.goHost\u{1e}" +
 "web-pages.profiles.share.here\u{1e}" +
 "web-pages.profiles.share.hereNote\u{1e}" +
+"web-pages.profiles.share.hostDisabledNote\u{1e}" +
 "web-pages.profiles.share.hostUnprotectedNote\u{1e}" +
 "web-pages.profiles.share.localNote\u{1e}" +
 "web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
 "web-pages.profiles.share.poolArtifactsOffNote\u{1e}" +
 "web-pages.profiles.share.poolContextCapNote\u{1e}" +
+"web-pages.profiles.share.poolDisabledNote\u{1e}" +
 "web-pages.profiles.share.poolEnableHere\u{1e}" +
 "web-pages.profiles.share.poolFollow\u{1e}" +
 "web-pages.profiles.share.poolFollowCap\u{1e}" +
@@ -9566,6 +9575,7 @@ let words_keys : String =
 "web-pages.remote.copyUrl\u{1e}" +
 "web-pages.remote.emptyTitle\u{1e}" +
 "web-pages.remote.expandFull\u{1e}" +
+"web-pages.remote.float.many\u{1e}" +
 "web-pages.remote.folders.add\u{1e}" +
 "web-pages.remote.folders.addDesktop\u{1e}" +
 "web-pages.remote.folders.addTerminal\u{1e}" +
@@ -9631,7 +9641,13 @@ let words_keys : String =
 "web-pages.remote.openInRemoteBrowser\u{1e}" +
 "web-pages.remote.openTerminal\u{1e}" +
 "web-pages.remote.running\u{1e}" +
+"web-pages.remote.runningCount\u{1e}" +
 "web-pages.remote.sendUrlToChat\u{1e}" +
+"web-pages.remote.showAll\u{1e}" +
+"web-pages.remote.showLess\u{1e}" +
+"web-pages.remote.strip.many\u{1e}" +
+"web-pages.remote.strip.one\u{1e}" +
+"web-pages.remote.strip.signingIn\u{1e}" +
 "web-pages.remote.switchSession\u{1e}" +
 "web-pages.remote.takeOverAgent\u{1e}" +
 "web-pages.remote.title\u{1e}" +
@@ -9639,6 +9655,13 @@ let words_keys : String =
 "web-pages.remote.touchPadShort\u{1e}" +
 "web-pages.remote.urlCopied\u{1e}" +
 "web-pages.remote.urlSent\u{1e}" +
+"web-pages.remote.why.loading\u{1e}" +
+"web-pages.remote.why.noAccess\u{1e}" +
+"web-pages.remote.why.noBrowser\u{1e}" +
+"web-pages.remote.why.noControl\u{1e}" +
+"web-pages.remote.why.noDesktop\u{1e}" +
+"web-pages.remote.why.noTerminal\u{1e}" +
+"web-pages.remote.why.outdated\u{1e}" +
 "web-pages.rowMenu.copied\u{1e}" +
 "web-pages.rowMenu.copyAddress\u{1e}" +
 "web-pages.rowMenu.copyName\u{1e}" +
@@ -10941,6 +10964,7 @@ let en_packed : String =
 "Show recent photos\u{1e}" +
 "Select more photos\u{1e}" +
 "Attach\u{1e}" +
+"App unresponsive. Close and reopen it.\u{1e}" +
 "delete\u{1e}" +
 "Send a message here; agents in this chat reply here\u{1e}" +
 "Jump to latest\u{1e}" +
@@ -12623,7 +12647,7 @@ let en_packed : String =
 "Can't preview this file type\u{1e}" +
 "Zoom in (+)\u{1e}" +
 "Zoom out (-)\u{1e}" +
-"Refused\u{1e}" +
+"Disabled by provider\u{1e}" +
 "Signed in\u{1e}" +
 "Signed in\u{1e}" +
 "Clear project filter\u{1e}" +
@@ -14703,6 +14727,8 @@ let en_packed : String =
 "Needs attention\u{1e}" +
 "Healthy\u{1e}" +
 "Or sign in manually on the server\u{1e}" +
+"Manually disabled ({n})\u{1e}" +
+"Manually disabled\u{1e}" +
 "Concurrency limit\u{1e}" +
 "Positive integer (blank or 0 for unlimited)\u{1e}" +
 "Enter a positive integer, or leave blank / 0 for unlimited\u{1e}" +
@@ -14780,12 +14806,14 @@ let en_packed : String =
 "Go to {station}\u{1e}" +
 "This station\u{1e}" +
 "Let chats on this station use this shared account\u{1e}" +
+"Disabled on its host station. Re-enable it on {station}.\u{1e}" +
 "Not in Safe Mode · cannot share to protected stations\u{1e}" +
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
 "Accounts provided by Monoid do not support Claude Code Artifacts\u{1e}" +
 "Monoid caps context at {cap}. Changes apply only on this station.\u{1e}" +
+"Disabled by {pool}. Once the pool restores it, check the local switch on this station.\u{1e}" +
 "Enable this account on this station\u{1e}" +
 "Follow Monoid\u{1e}" +
 "Follow Monoid ({cap})\u{1e}" +
@@ -14941,6 +14969,7 @@ let en_packed : String =
 "Copy URL\u{1e}" +
 "Open a desktop, browser, or terminal from the left, or pick an active session\u{1e}" +
 "Expand to full window\u{1e}" +
+"Remote · {count}\u{1e}" +
 "Add to this folder\u{1e}" +
 "{station}'s desktop\u{1e}" +
 "Terminal on {station}\u{1e}" +
@@ -15005,8 +15034,14 @@ let en_packed : String =
 "Open folder in Files\u{1e}" +
 "Open in remote browser\u{1e}" +
 "Terminal\u{1e}" +
-"Running\u{1e}" +
+"Open\u{1e}" +
+"Open ({count})\u{1e}" +
 "Send URL to chat\u{1e}" +
+"Show all\u{1e}" +
+"Show less\u{1e}" +
+"{count} remote open\u{1e}" +
+"Remote · {name}\u{1e}" +
+"Remote waiting to sign in · {name}\u{1e}" +
 "Switch remote session\u{1e}" +
 "View / take over agent screen\u{1e}" +
 "Remote\u{1e}" +
@@ -15014,6 +15049,13 @@ let en_packed : String =
 "Trackpad\u{1e}" +
 "URL copied\u{1e}" +
 "Added to chat draft\u{1e}" +
+"Syncing status\u{1e}" +
+"No access\u{1e}" +
+"No browser installed or enabled\u{1e}" +
+"View only, no control\u{1e}" +
+"No desktop on this machine\u{1e}" +
+"Remote terminals not enabled\u{1e}" +
+"This machine needs an update\u{1e}" +
 "Copied “{name}”\u{1e}" +
 "Copy address\u{1e}" +
 "Copy name\u{1e}" +
@@ -16304,6 +16346,7 @@ let ja_packed : String =
 "最近の写真を表示\u{1e}" +
 "さらに写真を選択\u{1e}" +
 "メッセージに追加\u{1e}" +
+"画面が応答しません。アプリを開き直してください。\u{1e}" +
 "削除\u{1e}" +
 "ここにメッセージを送信すると、このチャットの agent がここに返信します\u{1e}" +
 "最新へ移動\u{1e}" +
@@ -17986,7 +18029,7 @@ let ja_packed : String =
 "このファイル形式はプレビューに対応していません\u{1e}" +
 "拡大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
-"アカウント拒否\u{1e}" +
+"プロバイダにより無効化\u{1e}" +
 "サインイン済み\u{1e}" +
 "サインイン済み\u{1e}" +
 "プロジェクトフィルターをクリア\u{1e}" +
@@ -20066,6 +20109,8 @@ let ja_packed : String =
 "要確認\u{1e}" +
 "正常\u{1e}" +
 "サーバー上で手動サインインすることもできます\u{1e}" +
+"手動で無効化、{n} 件\u{1e}" +
+"手動で無効化\u{1e}" +
 "同時実行数の上限\u{1e}" +
 "正の整数を入力（空欄または 0 で無制限）\u{1e}" +
 "正の整数を入力するか、空欄または 0（無制限）にしてください\u{1e}" +
@@ -20143,12 +20188,14 @@ let ja_packed : String =
 "{station} へ移動\u{1e}" +
 "この station\u{1e}" +
 "この station のチャットでこの共有アカウントの使用を許可します\u{1e}" +
+"ホスト station で無効化されています。{station} で再度有効にしてください。\u{1e}" +
 "セーフモード未参加・保護済み station への共有不可\u{1e}" +
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
 "古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
 "Monoid が提供するアカウントは Claude Code Artifacts に対応していません\u{1e}" +
 "Monoid の上限は {cap} です。この設定はこのステーションにのみ適用されます\u{1e}" +
+"{pool} により無効化されています。プール復旧後、この station の有効スイッチを確認してください。\u{1e}" +
 "この station でこのアカウントを有効にする\u{1e}" +
 "Monoid に従う\u{1e}" +
 "Monoid に従う（{cap}）\u{1e}" +
@@ -20304,6 +20351,7 @@ let ja_packed : String =
 "URL をコピー\u{1e}" +
 "左側からデスクトップ、ブラウザ、ターミナルを開くか、アクティブなセッションを選択してください\u{1e}" +
 "ウィンドウ全体に拡大\u{1e}" +
+"リモート · {count}\u{1e}" +
 "このフォルダに追加\u{1e}" +
 "{station} のデスクトップ\u{1e}" +
 "{station} のターミナル\u{1e}" +
@@ -20368,8 +20416,14 @@ let ja_packed : String =
 "ファイルでこのフォルダを開く\u{1e}" +
 "リモートブラウザで開く\u{1e}" +
 "ターミナル\u{1e}" +
-"実行中\u{1e}" +
+"開いている\u{1e}" +
+"開いている ({count})\u{1e}" +
 "URL をチャットに送る\u{1e}" +
+"すべて表示\u{1e}" +
+"折りたたむ\u{1e}" +
+"{count} 件のリモートが開いています\u{1e}" +
+"リモート · {name}\u{1e}" +
+"リモートのサインイン待ち · {name}\u{1e}" +
 "リモートセッションを切り替え\u{1e}" +
 "Agent 画面を表示 / 引き継ぐ\u{1e}" +
 "リモート\u{1e}" +
@@ -20377,6 +20431,13 @@ let ja_packed : String =
 "トラックパッド\u{1e}" +
 "URL をコピーしました\u{1e}" +
 "チャットの入力欄に追加しました\u{1e}" +
+"状態を同期しています\u{1e}" +
+"アクセス権がありません\u{1e}" +
+"ブラウザが未インストールまたは無効です\u{1e}" +
+"閲覧のみ、操作権限がありません\u{1e}" +
+"このマシンにデスクトップがありません\u{1e}" +
+"リモートターミナルが有効になっていません\u{1e}" +
+"このマシンは更新が必要です\u{1e}" +
 "「{name}」をコピーしました\u{1e}" +
 "アドレスをコピー\u{1e}" +
 "名前をコピー\u{1e}" +
@@ -21667,6 +21728,7 @@ let ko_packed : String =
 "최근 사진 표시\u{1e}" +
 "사진 더 선택\u{1e}" +
 "메시지에 추가\u{1e}" +
+"화면이 응답하지 않습니다. 앱을 닫고 다시 여세요.\u{1e}" +
 "삭제\u{1e}" +
 "여기에 메시지를 보내면 이 대화의 agent가 이곳에 답장합니다\u{1e}" +
 "최신으로 이동\u{1e}" +
@@ -23349,7 +23411,7 @@ let ko_packed : String =
 "이 파일 형식은 미리보기를 지원하지 않습니다\u{1e}" +
 "확대 (+)\u{1e}" +
 "축소 (-)\u{1e}" +
-"계정 거부됨\u{1e}" +
+"제공자에 의해 비활성화\u{1e}" +
 "로그인됨\u{1e}" +
 "로그인됨\u{1e}" +
 "프로젝트 필터 지우기\u{1e}" +
@@ -25429,6 +25491,8 @@ let ko_packed : String =
 "확인 필요\u{1e}" +
 "정상\u{1e}" +
 "서버에서 직접 수동으로 로그인할 수도 있습니다\u{1e}" +
+"수동 비활성화 ({n})\u{1e}" +
+"수동 비활성화\u{1e}" +
 "동시 실행 한도\u{1e}" +
 "양의 정수 입력(비워 두거나 0 입력 시 무제한)\u{1e}" +
 "양의 정수를 입력하거나, 무제한으로 설정하려면 비워 두거나 0을 입력하세요\u{1e}" +
@@ -25506,12 +25570,14 @@ let ko_packed : String =
 "{station}(으)로 이동\u{1e}" +
 "이 station\u{1e}" +
 "이 station의 대화가 이 공유 계정을 사용하도록 허용\u{1e}" +
+"호스트 station에서 비활성화되었습니다. {station}에서 다시 활성화하세요.\u{1e}" +
 "안전 모드 미참여 · 보호된 station에 공유할 수 없음\u{1e}" +
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
 "이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
 "Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다\u{1e}" +
 "Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다\u{1e}" +
+"{pool}에서 비활성화되었습니다. 풀 복구 후 이 station의 활성화 스위치를 확인하세요.\u{1e}" +
 "이 station에서 이 계정 활성화\u{1e}" +
 "Monoid 따르기\u{1e}" +
 "Monoid 따르기 ({cap})\u{1e}" +
@@ -25667,6 +25733,7 @@ let ko_packed : String =
 "URL 복사\u{1e}" +
 "왼쪽에서 데스크톱, 브라우저 또는 터미널을 열거나 활성 세션을 선택하세요\u{1e}" +
 "전체 창으로 확대\u{1e}" +
+"원격 · {count}\u{1e}" +
 "이 폴더에 추가\u{1e}" +
 "{station} 데스크톱\u{1e}" +
 "{station} 터미널\u{1e}" +
@@ -25731,8 +25798,14 @@ let ko_packed : String =
 "파일에서 이 폴더 열기\u{1e}" +
 "원격 브라우저에서 열기\u{1e}" +
 "터미널\u{1e}" +
-"실행 중\u{1e}" +
+"열려 있음\u{1e}" +
+"열려 있음 ({count})\u{1e}" +
 "대화로 URL 보내기\u{1e}" +
+"모두 보기\u{1e}" +
+"접기\u{1e}" +
+"원격 {count}개 열려 있음\u{1e}" +
+"원격 · {name}\u{1e}" +
+"원격 로그인 대기 중 · {name}\u{1e}" +
 "원격 세션 전환\u{1e}" +
 "Agent 화면 보기 / 제어하기\u{1e}" +
 "원격\u{1e}" +
@@ -25740,6 +25813,13 @@ let ko_packed : String =
 "트랙패드\u{1e}" +
 "URL 복사됨\u{1e}" +
 "대화 입력창에 추가됨\u{1e}" +
+"상태 동기화 중\u{1e}" +
+"접근 권한 없음\u{1e}" +
+"브라우저가 설치되지 않았거나 꺼져 있음\u{1e}" +
+"보기 전용, 제어 권한 없음\u{1e}" +
+"이 기기에 데스크톱이 없음\u{1e}" +
+"원격 터미널이 켜져 있지 않음\u{1e}" +
+"이 기기는 업데이트가 필요함\u{1e}" +
 "'{name}' 복사됨\u{1e}" +
 "주소 복사\u{1e}" +
 "이름 복사\u{1e}" +
@@ -27030,6 +27110,7 @@ let zh_packed : String =
 "显示最近照片\u{1e}" +
 "选择更多照片\u{1e}" +
 "添加到消息\u{1e}" +
+"页面无响应，请关闭并重新打开应用\u{1e}" +
 "删除\u{1e}" +
 "在此发送消息，此对话中的 agent 会在这里回复\u{1e}" +
 "跳到最新\u{1e}" +
@@ -28712,7 +28793,7 @@ let zh_packed : String =
 "此文件类型不支持预览\u{1e}" +
 "放大（+）\u{1e}" +
 "缩小（-）\u{1e}" +
-"账号被拒\u{1e}" +
+"被服务商停用\u{1e}" +
 "已登录\u{1e}" +
 "已登录\u{1e}" +
 "清除项目筛选\u{1e}" +
@@ -30792,6 +30873,8 @@ let zh_packed : String =
 "需关注\u{1e}" +
 "正常\u{1e}" +
 "也可以在服务器上手动登录\u{1e}" +
+"手动停用，{n} 个账号\u{1e}" +
+"手动停用\u{1e}" +
 "并发上限\u{1e}" +
 "输入正整数（留空或填 0 表示不限）\u{1e}" +
 "请输入正整数，或留空 / 填 0 表示不限\u{1e}" +
@@ -30869,12 +30952,14 @@ let zh_packed : String =
 "去 {station}\u{1e}" +
 "此 station\u{1e}" +
 "允许此 station 上的对话使用此共享账号\u{1e}" +
+"此账号已在源 station 停用，请在 {station} 重新启用\u{1e}" +
 "未加入安全模式，暂无法分享给受保护 station\u{1e}" +
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
 "请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "Monoid 下发的账号不支持 Claude Code Artifacts\u{1e}" +
 "Monoid 上限为 {cap}。此设置仅对本机生效\u{1e}" +
+"此账号已被 {pool} 停用。号池恢复后，请检查本机启用开关。\u{1e}" +
 "在此 station 启用此账号\u{1e}" +
 "跟随 Monoid\u{1e}" +
 "跟随 Monoid（{cap}）\u{1e}" +
@@ -31030,6 +31115,7 @@ let zh_packed : String =
 "复制网址\u{1e}" +
 "从左侧打开桌面、浏览器或终端，或点选活跃会话\u{1e}" +
 "全窗口展开\u{1e}" +
+"远程 · {count}\u{1e}" +
 "添加到此文件夹\u{1e}" +
 "{station} 的桌面\u{1e}" +
 "{station} 的终端\u{1e}" +
@@ -31094,8 +31180,14 @@ let zh_packed : String =
 "在文件中打开此目录\u{1e}" +
 "在远程浏览器中打开\u{1e}" +
 "终端\u{1e}" +
-"正在运行\u{1e}" +
+"已打开\u{1e}" +
+"已打开 ({count})\u{1e}" +
 "将网址发回对话\u{1e}" +
+"查看全部\u{1e}" +
+"收起\u{1e}" +
+"已打开 {count} 个远程\u{1e}" +
+"远程 · {name}\u{1e}" +
+"远程等待登录 · {name}\u{1e}" +
 "切换远程会话\u{1e}" +
 "查看 / 接管 Agent 画面\u{1e}" +
 "远程\u{1e}" +
@@ -31103,6 +31195,13 @@ let zh_packed : String =
 "触控板\u{1e}" +
 "网址已复制\u{1e}" +
 "已填入对话输入框\u{1e}" +
+"正在同步状态\u{1e}" +
+"无访问权限\u{1e}" +
+"未安装或未启用浏览器\u{1e}" +
+"仅可查看，无控制权限\u{1e}" +
+"无本机桌面\u{1e}" +
+"未开放远程终端\u{1e}" +
+"这台机器需要更新\u{1e}" +
 "已复制「{name}」\u{1e}" +
 "复制地址\u{1e}" +
 "复制名称\u{1e}" +
@@ -32393,6 +32492,7 @@ let zh_tw_packed : String =
 "顯示最近照片\u{1e}" +
 "選擇更多照片\u{1e}" +
 "加入至訊息\u{1e}" +
+"頁面沒有回應，請關閉並重新開啟 App\u{1e}" +
 "刪除\u{1e}" +
 "在此傳送訊息，此對話中的 agent 會在這裡回覆\u{1e}" +
 "跳到最新\u{1e}" +
@@ -34075,7 +34175,7 @@ let zh_tw_packed : String =
 "此檔案類型不支援預覽\u{1e}" +
 "放大（+）\u{1e}" +
 "縮小（-）\u{1e}" +
-"帳號被拒\u{1e}" +
+"被服務商停用\u{1e}" +
 "已登入\u{1e}" +
 "已登入\u{1e}" +
 "清除專案篩選\u{1e}" +
@@ -36155,6 +36255,8 @@ let zh_tw_packed : String =
 "需關注\u{1e}" +
 "正常\u{1e}" +
 "也可以在伺服器上手動登入\u{1e}" +
+"手動停用，{n} 個帳號\u{1e}" +
+"手動停用\u{1e}" +
 "並行上限\u{1e}" +
 "輸入正整數（留空或填 0 表示不限）\u{1e}" +
 "請輸入正整數，或留空 / 填 0 表示不限\u{1e}" +
@@ -36232,12 +36334,14 @@ let zh_tw_packed : String =
 "前往 {station}\u{1e}" +
 "此 station\u{1e}" +
 "允許此 station 上的對話使用此共享帳號\u{1e}" +
+"此帳號已在來源 station 停用，請在 {station} 重新啟用\u{1e}" +
 "未加入安全模式，暫無法分享給受保護 station\u{1e}" +
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
 "請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "Monoid 下發的帳號不支援 Claude Code Artifacts\u{1e}" +
 "Monoid 上限為 {cap}。此設定僅在本機生效\u{1e}" +
+"此帳號已被 {pool} 停用。號池恢復後，請檢查本機啟用開關。\u{1e}" +
 "在此 station 啟用此帳號\u{1e}" +
 "跟隨 Monoid\u{1e}" +
 "跟隨 Monoid（{cap}）\u{1e}" +
@@ -36393,6 +36497,7 @@ let zh_tw_packed : String =
 "複製網址\u{1e}" +
 "從左側開啟桌面、瀏覽器或終端機，或點選使用中的工作階段\u{1e}" +
 "全視窗展開\u{1e}" +
+"遠端 · {count}\u{1e}" +
 "新增到此資料夾\u{1e}" +
 "{station} 的桌面\u{1e}" +
 "{station} 的終端\u{1e}" +
@@ -36457,8 +36562,14 @@ let zh_tw_packed : String =
 "在檔案中開啟此目錄\u{1e}" +
 "在遠端瀏覽器中開啟\u{1e}" +
 "終端機\u{1e}" +
-"執行中\u{1e}" +
+"已開啟\u{1e}" +
+"已開啟 ({count})\u{1e}" +
 "將網址傳回對話\u{1e}" +
+"查看全部\u{1e}" +
+"收起\u{1e}" +
+"已開啟 {count} 個遠端\u{1e}" +
+"遠端 · {name}\u{1e}" +
+"遠端等待登入 · {name}\u{1e}" +
 "切換遠端工作階段\u{1e}" +
 "查看 / 接管 Agent 畫面\u{1e}" +
 "遠端\u{1e}" +
@@ -36466,6 +36577,13 @@ let zh_tw_packed : String =
 "觸控板\u{1e}" +
 "網址已複製\u{1e}" +
 "已填入對話輸入框\u{1e}" +
+"正在同步狀態\u{1e}" +
+"無存取權限\u{1e}" +
+"未安裝或未啟用瀏覽器\u{1e}" +
+"僅可查看，無控制權限\u{1e}" +
+"無本機桌面\u{1e}" +
+"未開放遠端終端機\u{1e}" +
+"這台機器需要更新\u{1e}" +
 "已複製「{name}」\u{1e}" +
 "複製位址\u{1e}" +
 "複製名稱\u{1e}" +

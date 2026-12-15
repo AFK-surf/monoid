@@ -19,6 +19,14 @@ pub let KEPT_UNFINISHED_PARTS : String = "SELECT id, at, length FROM part WHERE 
 /// Their parts come in no stated order; `unfinished` puts each file's in order of `at` where they are not.
 pub let KEPT_UNFINISHED_ROWS_RECENT : String = "SELECT id, mtime, size, used FROM kept WHERE kind = ? AND used >= ?"
 pub let KEPT_UNFINISHED_PARTS_RECENT : String = "SELECT p.id, p.at, p.length FROM kept k JOIN part p ON p.id = k.id WHERE k.kind = ? AND k.used >= ?"
+/// The same where `kept.complete` stands (`DriveKept.kept_complete`): of the files read since a moment, those not all
+/// kept alone, read by `kept_unfinished_read`'s range, so a kind whose files are all kept reads one empty range and no
+/// part. The files asked to load are read whatever it says, as before.
+let KEPT_THOSE_OPEN : String = "SELECT id FROM kept WHERE complete = 0 AND kind = ? AND used >= ? UNION SELECT w.id FROM wanted w CROSS JOIN kept k ON k.id = w.id WHERE k.kind = ?"
+pub let KEPT_UNFINISHED_ROWS_OPEN : String = "SELECT id, mtime, size, used FROM kept WHERE id IN (" + KEPT_THOSE_OPEN + ")"
+pub let KEPT_UNFINISHED_PARTS_OPEN : String = "SELECT id, at, length FROM part WHERE id IN (" + KEPT_THOSE_OPEN + ") ORDER BY id, at"
+pub let KEPT_UNFINISHED_ROWS_RECENT_OPEN : String = "SELECT id, mtime, size, used FROM kept WHERE complete = 0 AND kind = ? AND used >= ?"
+pub let KEPT_UNFINISHED_PARTS_RECENT_OPEN : String = "SELECT p.id, p.at, p.length FROM kept k JOIN part p ON p.id = k.id WHERE k.complete = 0 AND k.kind = ? AND k.used >= ?"
 pub let KEPT_WANTED_DROP_BETWEEN : String = "DELETE FROM wanted WHERE id > ? AND id < ?"
 pub let KEPT_ORIGIN_DROP_BETWEEN : String = "DELETE FROM origin WHERE id > ? AND id < ?"
 
@@ -119,6 +127,9 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
   let mut query_ok = true
   let mut wanted_ok = true
   let found : Array[Unfinished] = []
+  // (files read here seen all kept, as they were read: marked so, they are not read again)
+  let whole : Array[(String, Int64, Int64)] = []
+  let open = self.kept_complete
   let wanted : Map[String, (String, Int64)] = Map::new()
   let wanted_order : Array[String] = []
   let wrows = match db.all(KEPT_WANTED_ALL, []) {
@@ -140,10 +151,11 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
     let kind = kinds[ki]
     // (nothing asked to load, as read: the files read since `since` alone; never where `wanted` could not be read)
     let recent = wanted_ok && wanted.length() == 0
-    let (rows_q, parts_q, params) = if recent {
-      (KEPT_UNFINISHED_ROWS_RECENT, KEPT_UNFINISHED_PARTS_RECENT, [kj_str(kind), kj_int(since)])
-    } else {
-      (KEPT_UNFINISHED_ROWS, KEPT_UNFINISHED_PARTS, [kj_str(kind), kj_int(since), kj_str(kind)])
+    let (rows_q, parts_q, params) = match (recent, open) {
+      (true, true) => (KEPT_UNFINISHED_ROWS_RECENT_OPEN, KEPT_UNFINISHED_PARTS_RECENT_OPEN, [kj_str(kind), kj_int(since)])
+      (true, false) => (KEPT_UNFINISHED_ROWS_RECENT, KEPT_UNFINISHED_PARTS_RECENT, [kj_str(kind), kj_int(since)])
+      (false, true) => (KEPT_UNFINISHED_ROWS_OPEN, KEPT_UNFINISHED_PARTS_OPEN, [kj_str(kind), kj_int(since), kj_str(kind)])
+      (false, false) => (KEPT_UNFINISHED_ROWS, KEPT_UNFINISHED_PARTS, [kj_str(kind), kj_int(since), kj_str(kind)])
     }
     let rows = match db.all(rows_q, params) {
       sql::SqlResult::Ok(r) => r
@@ -217,7 +229,12 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
       }
       let (gap_at, gap_end) = match gap {
         Some(g) => g
-        None => continue
+        None => {
+          if open {
+            whole.push((id, mtime, size))
+          }
+          continue
+        }
       }
       if !want {
         match most {
@@ -278,6 +295,7 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
     }
     found[j + 1] = cur
   }
+  self.mark_complete(db, whole)
   if query_ok {
     let kinds_copy : Array[String] = []
     for i in 0..<kinds.length() {
@@ -291,7 +309,8 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
       db_id: db.id,
       kinds: kinds_copy,
       since: since,
-      kept_gen: kept_gen,
+      // (marking files all kept changes no answer: the generation after it)
+      kept_gen: if whole.is_empty() { kept_gen } else { db.table_generation("kept") },
       part_gen: part_gen,
       wanted_gen: wanted_gen,
       writing_gen: writing_gen,
@@ -301,6 +320,25 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
     self.unfinished_cache = None
   }
   found
+}
+
+/// The files `whole` (id, mtime, size) `unfinished` saw all kept marked so, in one transaction: as a reading's time is,
+/// a write that adds no byte (`shrink_run`). One that cannot be written is found again next time.
+fn DriveKept::mark_complete(self : DriveKept, db : sql::Sql, whole : Array[(String, Int64, Int64)]) -> Unit {
+  if whole.is_empty() || db.is_read_only() || db.is_closed() {
+    return
+  }
+  let held = self.trim_held(db)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for w in whole {
+      match b.run(KEPT_COMPLETE_MARK, [kj_str(w.0), kj_int(w.1), kj_int(w.2)]) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  if held { self.trim_at(db) }
 }
 
 /// A file's parts `of` put in order of `at` where they came otherwise (`KEPT_UNFINISHED_PARTS_RECENT` states none):

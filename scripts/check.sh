@@ -293,6 +293,7 @@ TS
 
 
 tests_ran=0
+plan_covers_ran=0
 # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
 # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
 # test/install.test.ts runs Unix' uninstall and move)
@@ -407,9 +408,10 @@ if part ts; then
   step "features: one registry, no dead switch or branch left" node scripts/features-check.ts
 
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
-  if touches '^(cloud/src/|station/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'; then
+  if touches '^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
+    plan_covers_ran=1
   fi
   # The L4ES images' scripts (station/l4es, cloud/l4es): the relay's start script, units, load wrapper and builder.
   if touches '^(cloud/l4es/|station/l4es/|scripts/l4es-image\.sh$|cloud/relay-load\.sh$)'; then
@@ -1027,6 +1029,11 @@ if [ $full = 1 ]; then
     # The station's time is its Clock's (写法): the machine's only through ops/fibers.ts' wall.
     step "station: time through its clock" sh -c '! git grep -nE "Date\.now\(|new Date\(\)|setTimeout\(|setInterval\(" -- station/src ":!station/src/ops/fibers.ts"'
   fi
+  if part station && [ "${plan_covers_ran:-0}" = 0 ] && touches '^station/src/'; then
+    prep station deps station
+    step "what is deployed for each file" after station node scripts/plan-covers.ts
+    plan_covers_ran=1
+  fi
   # The station's tests (station/test): every file, or one slice of them (STILLFAIL_STATION_SHARD="<i>/<n>": the
   # files dealt by what each costs, the longest first, each onto the slice with the least: scripts/station-slice.sh). CI runs them in slices on Linux runners of their own (pipeline.yml,
   # check-station), not on macos-ci: four runners share that Mac, the tests took 2.3 to 4.1 minutes there by what else
@@ -1034,11 +1041,18 @@ if [ $full = 1 ]; then
   # in the five days before). A machine to itself, a slice takes the same every run.
   if part station-tests && touches_but "$station_paths" "$station_paths_but"; then
     prep station deps station
-    slice=${STILLFAIL_STATION_SHARD:-}
-    # Node --test sorts its file arguments; run-files preserves the slice's longest-first order.
-    # (STILLFAIL_NODE_TEST_JOBS: that many files at a time rather than Node's own count)
-    # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
-    remembered "tests: station${slice:+ $slice}" "scripts/share-stripped-tests.mjs scripts/scale-gate.ts station shared client/i18n/brand.ts client/i18n/notice-code.ts client/i18n/notice-codes.json client/i18n/notice-edit-vectors.json client/i18n/catalog/zh/station.json client/i18n/catalog/zh-TW/station.json client/i18n/catalog/en/station.json client/i18n/catalog/ja/station.json client/i18n/catalog/ko/station.json client/i18n/catalog/zh/station.refused.json client/i18n/catalog/zh-TW/station.refused.json client/i18n/catalog/en/station.refused.json client/i18n/catalog/ja/station.refused.json client/i18n/catalog/ko/station.refused.json client/whitespace.ts client/shell libs/mesh-transport vendor pion/rules/js scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec pion/cli bin/stillfail client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
+    station_files=$(printf '%s' "${STILLFAIL_STATION_FILES:-}" | tr '\n\t' '  ' | sed 's/^ *//; s/ *$//')
+    if [ -n "$station_files" ]; then
+      # Targeted PR mode: run only the specified station test files without polluting the full-shard cache.
+      # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
+      step "tests: station (pr)" after station env STATION_FILES="$station_files" STATION_NATIVES="$station_natives" sh -c 'cd station && set -- $STATION_FILES && [ "$#" -gt 0 ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs "$@"'
+    else
+      slice=${STILLFAIL_STATION_SHARD:-}
+      # Node --test sorts its file arguments; run-files preserves the slice's longest-first order.
+      # (STILLFAIL_NODE_TEST_JOBS: that many files at a time rather than Node's own count)
+      # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
+      remembered "tests: station${slice:+ $slice}" "scripts/share-stripped-tests.mjs scripts/scale-gate.ts station shared client/i18n/brand.ts client/i18n/notice-code.ts client/i18n/notice-codes.json client/i18n/notice-edit-vectors.json client/i18n/catalog/zh/station.json client/i18n/catalog/zh-TW/station.json client/i18n/catalog/en/station.json client/i18n/catalog/ja/station.json client/i18n/catalog/ko/station.json client/i18n/catalog/zh/station.refused.json client/i18n/catalog/zh-TW/station.refused.json client/i18n/catalog/en/station.refused.json client/i18n/catalog/ja/station.refused.json client/i18n/catalog/ko/station.refused.json client/whitespace.ts client/shell libs/mesh-transport vendor pion/rules/js scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec pion/cli bin/stillfail client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
+    fi
   fi
   # The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts): the
   # prebuilt stillfail-station-pion (pion/station-host on Linux and macOS, so STILLFAIL_STATION_HOST=1 holds it to

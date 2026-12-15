@@ -268,7 +268,7 @@ fn radd_menu(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder) -> Arr
 /// What folder `f`'s ⋯ offers: 重命名与说明, made the other whose's, 解散文件夹.
 fn rfolder_menu(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder) -> Array[Option[sf::MenuItem]] {
   [
-    Some(sf::menu_item_of(sf::t("web-pages.remote.folders.edit"), icon="pencil", fn() { remote_folder_sheet(src, ws, editing=f) })),
+    Some(sf::menu_item_of(sf::t("web-pages.remote.folders.edit"), icon="edit", fn() { remote_folder_sheet(src, ws, editing=f) })),
     Some(sf::menu_item_of(sf::t(if f.realm == "team" { "web-pages.remote.folders.toPersonal" } else { "web-pages.remote.folders.toTeam" }), icon=if f.realm == "team" { "folder" } else { "users" }, fn() { rfolder_realm(src, ws, f, if f.realm == "team" { "personal" } else { "team" }) })),
     Option::None,
     Some(sf::menu_item_of(sf::t("web-pages.remote.folders.dissolve"), icon="trash", danger=true, fn() { rfolder_dissolve(src, ws, f) })),
@@ -594,8 +594,18 @@ pub fn remote_drag_ghost_node(v : view::View) -> Unit {
     g.box(fn(chip) {
       sf::style_node(chip, fn() { fdrag_ghost_chip() }, loc="src/sfpages/remote_folders_node.pion@stillfail")
       chip.max_width(.By(fn() { Some(rdrag_ghost_w(v.placed_window_now().2)) }), loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
-      // (solid: what it passes over never read through it)
-      sf::glass_capsule_node(chip, sharing=false, panel=true, solid=fn() { sf::theme().p.bg }) |> ignore
+      // (solid: what it passes over never read through it; Comma's look a card of its own, its raised ground, a surface's
+      // line and a small shadow, no capsule of glass)
+      if sf::comma_look_now() {
+        chip
+        .radius(.Is(sf::comma_card_corner), loc="src/sfpages/remote_folders_node.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/remote_folders_node.pion@stillfail")
+        .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/remote_folders_node.pion@stillfail")
+        .shadow(.By(sf::comma_shadow_sm), loc="src/sfpages/remote_folders_node.pion@stillfail")
+        |> ignore
+      } else {
+        sf::glass_capsule_node(chip, sharing=false, panel=true, solid=fn() { sf::theme().p.bg }) |> ignore
+      }
       sf::icon_node(chip, "", drag_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() {
         match what() {
           Some(RDragged::Tab(ws, id)) => collections::opt_map_or(sfbase::remote_space_tab(ws, id), "monitor", fn(t) { sfbase::remote_page_icon(t.page) })
@@ -698,9 +708,7 @@ fn rrow_keys_box(o : view::View) -> Unit {
 /// to hold a key (its capsule's middle on the corner's), else (Comma's square rows) clear of the corner whole, never
 /// over the ground's edge.
 fn rkeys_end() -> Double {
-  let c = sf::look_corner(sf::row_corner)
-  let ci = paint::capsule_in(c, row_key_side)
-  if ci >= 0.0 { ci } else { c }
+  sf::look_capsule_in(sf::row_corner, row_key_side)
 }
 
 ///|

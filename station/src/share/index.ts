@@ -151,7 +151,7 @@ export type ShareRole = "host" | "user";
 /// `allowAuto`: who may use it follows the workspace's whitelist, `allow` then the stations that makes now.
 /// `origin`: `pool` for a copy an account pool of another workspace lends (share/pool.ts), with that pool's workspace
 /// (`hostWorkspace`) and name (`poolName`). `poolSettings` lets eligible managers edit the copy's local run settings.
-export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string; poolSettings?: true; poolContextMax?: number; poolSessionMax?: number };
+export type ShareView = { id: string; role: ShareRole; host: string; allow: string[] | null; allowAuto?: true; reachable: boolean | null; users?: string[]; pausable?: true; hostOff?: true; origin?: "pool"; hostWorkspace?: string; poolName?: string; poolSettings?: true; poolContextMax?: number; poolSessionMax?: number };
 export type ShareKind = "profile" | "skill";
 
 export type SharingDeps = {
@@ -5138,9 +5138,9 @@ export class Sharing {
       if (had?.pool === true || p.share.origin === "pool") {
         const hostWorkspace = had?.hostWorkspace ?? (typeof p.share.hostWorkspace === "string" ? p.share.hostWorkspace : undefined);
         const poolName = had?.poolName ?? (typeof p.share.poolName === "string" ? p.share.poolName : undefined);
-        return { id, role: "user", host, allow: null, reachable: !this.unreachable.has(host), ...(hostOff ? {} : { pausable: true as const }), origin: "pool", ...(hostWorkspace !== undefined ? { hostWorkspace } : {}), ...(poolName !== undefined ? { poolName } : {}) };
+        return { id, role: "user", host, allow: null, reachable: !this.unreachable.has(host), ...(hostOff ? { hostOff: true as const } : { pausable: true as const }), origin: "pool", ...(hostWorkspace !== undefined ? { hostWorkspace } : {}), ...(poolName !== undefined ? { poolName } : {}) };
       }
-      return { id, role: "user", host, allow: had?.allow?.filter(seen) ?? null, ...(had?.allowAuto === true ? { allowAuto: true as const } : {}), reachable: !this.unreachable.has(host), ...(hostOff ? {} : { pausable: true as const }) };
+      return { id, role: "user", host, allow: had?.allow?.filter(seen) ?? null, ...(had?.allowAuto === true ? { allowAuto: true as const } : {}), reachable: !this.unreachable.has(host), ...(hostOff ? { hostOff: true as const } : { pausable: true as const }) };
     }
     const told = this.readState().hosted[id]?.told ?? {};
     const users = Object.entries(told).filter(([k, v]) => v >= 0 && seen(k)).map(([k]) => k);

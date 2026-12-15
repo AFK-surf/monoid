@@ -38,6 +38,20 @@ pub let PEER_TRANSPORT_BUSY : String = "peer transport busy"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
+// A peer's answer to a sync it will never take (peer.ts `peerSyncUnavailable`, word for word): a method it does not
+// know (`unknown … method`, `no such method`, `unsupported peer method`/`request`), a station from before the method
+// taking it as a task's request (`session and task key are required`), or a station of another workspace refusing it
+// (xshare `is not open to other workspaces`). Not a failure to try again: asked again it answers the same until it is
+// upgraded or the roster changes. `include_not_found`: a station from before the part answering `not found` (records,
+// marks, ways); never where a blob or record of the request may be missing (memory, the mesh directory).
+pub fn peer_sync_unavailable(why : String, include_not_found~ : Bool = false) -> Bool {
+  let l = station_common::ascii_lower(why)
+  l.contains("unknown") && l.contains("method") || l.contains("no such method") || l.contains("unsupported peer method") ||
+  l.contains("unsupported peer request") || l.contains("session and task key is required") ||
+  l.contains("session and task key are required") || l.contains("not open to other workspaces") ||
+  include_not_found && l.contains("not found")
+}
+
 // What another station answered: its result and the bytes after the answer's head.
 pub struct PeerAnswer {
   // The JSON text of the answer's `result`.

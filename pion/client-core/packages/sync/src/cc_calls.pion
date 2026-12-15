@@ -101,6 +101,7 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+  let original = params
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
   // kept till it is answered: cc_moving_gate.pion)
@@ -111,6 +112,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   self.move_start_noted(id, call_name, params)
   // (under way on `doing` from here until it is answered, as its policy says: cc_call_doing.pion)
   self.begin_call_doing(id, call_name, params)
+  // Gate the current station above. Session writes need the origin to read the destination
+  // station and thread together, even before the destination lists this chat.
+  let params = match call_name {
+    "chat.send" | "chat.retry" | "chat.discard" if proto_str(original, "session").is_some() && proto_int(original, "thread").is_none() => original
+    _ => params
+  }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)

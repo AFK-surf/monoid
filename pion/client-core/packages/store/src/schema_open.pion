@@ -3,7 +3,7 @@ import "sql"
 // Check names together. Data-derived tables still check the stored trigger definitions
 // and their backfill markers when all objects are present.
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_edit','entry_person','said_drop','chat_row','station_fit','profile_row','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
+  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_edit','entry_person','said_drop','chat_row','chat_row_key','station_fit','profile_row','profile_row_key','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
@@ -24,6 +24,10 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     false
   }
   md_layout_on_open(db, station_triggers)
+  // (its key the `(station, key)` index a skip scan seeks: `MdStore::older_readings_present`)
+  if station_triggers.get("md_kept").unwrap_or("").contains("PRIMARY KEY (station, key)") {
+    db.verified_tables.set("md_kept", true)
+  }
   if missing(["log_use"]) {
     match ensure_kept(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

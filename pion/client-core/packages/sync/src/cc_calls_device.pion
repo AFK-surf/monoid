@@ -52,7 +52,12 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 /// Persist `next_prefs` to host `device/prefs` FIRST (fail-closed before mutating SQLite or in-memory override),
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
-fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json, ws_explicit : Bool = false) -> Result[base_codec::Json, String] {
+fn ClientCore::commit_prefs_doc(
+  self : ClientCore,
+  next_prefs : base_codec::Json,
+  ws_explicit : Bool = false,
+  defer_commit : Bool = false,
+) -> Result[base_codec::Json, String] {
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, _)) => {
@@ -120,7 +125,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
         if existing_ws.length() > 0 {
           sqlite_pairs.push(("workspace", base_codec::json_str(existing_ws)))
         }
-        let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(base_codec::json_obj(sqlite_pairs)))
+        let _ = self.prefs_doc_put(base_codec::json_stringify(base_codec::json_obj(sqlite_pairs)), defer_commit)
       }
       self.prefs_override = Some(next_prefs)
       Ok(next_prefs)
@@ -140,7 +145,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
             } else {
               next_prefs
             }
-            match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(sqlite_doc)) {
+            match self.prefs_doc_put(base_codec::json_stringify(sqlite_doc), defer_commit) {
               sql::SqlResult::Ok(_) => { self.prefs_override = None }
               sql::SqlResult::Err(_) => { self.prefs_override = Some(sqlite_doc) }
             }
@@ -148,7 +153,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
           }
         }
       } else {
-        match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
+        match self.prefs_doc_put(base_codec::json_stringify(next_prefs), defer_commit) {
           sql::SqlResult::Ok(_) => { self.prefs_override = None }
           sql::SqlResult::Err(_) => { self.prefs_override = Some(next_prefs) }
         }
@@ -156,6 +161,16 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
       }
     }
   }
+}
+
+/// The prefs' row written: at once, or (`defer_commit`, where the page only says where it is: the chat it shows, its
+/// way back) in a savepoint of the account's deferred transaction, committed with it (`flush_soon` as the app hides,
+/// stops or `HISTORY_FLUSH_MS` passes). One refused rolls back its own savepoint alone.
+fn ClientCore::prefs_doc_put(self : ClientCore, raw : String, defer_commit : Bool) -> sql::SqlResult[Unit] {
+  if !defer_commit {
+    return store::put_account_doc(self.db, "prefs", raw)
+  }
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_account_doc_in_burst(b, "prefs", raw) })
 }
 
 /// Single authoritative read-modify-write path for partial prefs patches across `sync`:

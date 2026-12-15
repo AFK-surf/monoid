@@ -248,16 +248,10 @@ fn ClientCore::refresh_removed_chat_pages(self : ClientCore, station : String, t
 }
 
 /// A thread's summary as held (`summary`), none where it is not.
-fn ClientCore::page_summary(self : ClientCore, st : String, th : Int) -> Option[(base_codec::Json, Option[Int])] {
-  match store::get_thread(self.db, st, th) {
-    sql::SqlResult::Ok(Some(rec)) => {
-      let j = match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(v) => v
-        _ => base_codec::json_null()
-      }
-      Some((j, rec.last))
-    }
-    _ => None
+fn ClientCore::page_summary(self : ClientCore, st : String, th : Int, held : Option[ChatOpenHeld] = None) -> Option[(base_codec::Json, Option[Int])] {
+  match self.page_thread(st, th, held~) {
+    Some((rec, parsed)) => Some((parsed.unwrap_or(base_codec::json_null()), rec.last))
+    None => None
   }
 }
 

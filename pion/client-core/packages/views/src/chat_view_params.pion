@@ -324,6 +324,21 @@ fn listed_chat_fields(row : base_codec::Json, id : String, thread : Int) -> Bool
   }
 }
 
+/// A chat's row as `project_chat_by_params` read it by its thread (`store::get_chat_by_thread`), while `chat` stood
+/// at `gen`: what that read answers again where nothing wrote `chat` since (`thread_chat_holds`).
+pub struct ThreadChatRead {
+  pub station : String
+  pub thread : Int
+  pub gen : Int64
+  pub row : base_codec::Json
+}
+
+/// Whether `read` is what `store::get_chat_by_thread(db, station, thread)` would find again, its JSON parsed.
+pub fn thread_chat_holds(db : sql::Sql, read : ThreadChatRead, station : String, thread : Int) -> Bool {
+  read.station == station && read.thread == thread && !db.is_closed() && store::row_cache_trusted(db) &&
+  db.table_generation("chat") == read.gen
+}
+
 /// Project `chat` topic from `{ station, thread?, session?, compact? }` params with
 /// transparent multi-hop `moved` resolution (`store::resolve_chat_now` / `resolve_chat_now_by_thread`,
 /// with cycle detection), `conversationOf` multi-agent resolution, and `compact` mode (`output.ts compactChat`).
@@ -355,6 +370,9 @@ pub fn project_chat_by_params(
   out_chat_row : Option[Array[base_codec::Json]] = None,
   out_listed : Option[Array[ListedChatRead]] = None,
   out_thread_read : Option[Array[Option[Int]]] = None,
+  held_thread : Option[store::ThreadRead] = None,
+  out_thread : Option[Array[store::ThreadRead]] = None,
+  out_thread_chat : Option[Array[ThreadChatRead]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -435,12 +453,17 @@ pub fn project_chat_by_params(
     match eff_thread {
       Some(th) => {
         let generation = db.write_generation()
+        let chat_gen = db.table_generation("chat")
         match store::get_chat_by_thread(db, eff_station, th) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some(rec)) => {
             eff_archived = rec.archived != 0
             let row = parse_json_or_null(rec.json)
             eff_meta = Some(row)
+            match out_thread_chat {
+              Some(out) => out.push(ThreadChatRead::{ station: eff_station, thread: th, gen: chat_gen, row })
+              None => ()
+            }
             match (out_listed, row) {
               (Some(out), base_codec::Json::Obj(_)) if resolved_session.is_none() && rec.station == station &&
               eff_station == station && thread == Some(th) && !eff_archived && listed_chat_fields(row, rec.id, th) =>
@@ -495,6 +518,8 @@ pub fn project_chat_by_params(
         reads=reads,
         out_thread_read=out_thread_read,
         out_chat_row=out_chat_row,
+        held_thread=held_thread,
+        out_thread=out_thread,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v

@@ -8,8 +8,8 @@ import "ui"
 import "utf16"
 import "view"
 
-// 远程's machines as a page or a panel lists them: 正在运行, what runs on them to take over, one list across all of
-// them (remote_running_node); then 在线机器, a line each (remote_machine_row_node: its name, how it is, and at its end
+// 远程's machines as a page or a panel lists them: 已打开, what runs on them to take over, one list across all of
+// them (the page's cards: remote_cards_node; the panel's lines); then 在线机器, a line each (remote_machine_row_node: its name, how it is, and at its end
 // what can be opened on it at once, 桌面, 终端, 浏览器), those at work first, so twenty of them are seen at a glance
 // as two are. 远程's launchpad lays them out (remote_hub_node), and so does the panel 新建 (⌘T) opens over what is
 // shown (remote_launcher_toggle), which leaves the tab under it as it is. No search is asked for first: past
@@ -156,10 +156,11 @@ struct RemoteMachines {
   stations : signals::Computed[Array[(String, String)]]
   me : () -> String
   asks_t : Bool
+  exclude_open : Bool
 }
 
 ///|
-fn RemoteMachines::new(src : sfbase::Source, ws : () -> String, query : signals::Computed[String]) -> RemoteMachines {
+fn RemoteMachines::new(src : sfbase::Source, ws : () -> String, query : signals::Computed[String], exclude_open? : Bool) -> RemoteMachines {
   RemoteMachines::{
     src: src,
     ws: ws,
@@ -172,6 +173,7 @@ fn RemoteMachines::new(src : sfbase::Source, ws : () -> String, query : signals:
       }
     },
     asks_t: (src.asks_terminals)(),
+    exclude_open: exclude_open.unwrap_or(true),
   }
 }
 
@@ -192,12 +194,13 @@ fn RemoteMachines::name_of(self : RemoteMachines, address : String) -> String {
 
 ///|
 /// Station `address`'s views that can be taken over, `mine_only` the person's alone, those `q` finds ("" all): none
-/// open now (in a tab or a window of its own), never its display (its 桌面 key opens it). Followed.
+/// open now (in a tab or a window of its own) where `exclude_open` (正在打开 lists those), never its display (its 桌面
+/// key opens it). Followed.
 fn RemoteMachines::views(self : RemoteMachines, address : String, mine_only : Bool, q : String) -> Array[RemoteRow] {
   let open = remote_hub_open_pages()
   let name = self.name_of(address)
   collections::arr_filter(remote_station_rows(self.src, address, self.asks_t, me=(self.me)()), fn(r) {
-    r.kind != "desktop" && !remote_hub_open_now(r, open) && (!mine_only || r.mine) && remote_hub_finds(r, name, q)
+    r.kind != "desktop" && !(self.exclude_open && remote_hub_open_now(r, open)) && (!mine_only || r.mine) && remote_hub_finds(r, name, q)
   })
 }
 
@@ -322,7 +325,7 @@ fn remote_panel_lists_node(col : view::View, src : sfbase::Source, m : RemoteMac
 
 ///|
 /// Station `address`'s line in the machines' panel (`line`, a sidebar's row: remote_arc_node's arc_line_row_node): its
-/// mark (the accent's while an agent drives it), its name, how it is beside it (cut first), and its keys' marks at its end
+/// own mark (sfbase::station_mark_at_node's, the accent's while an agent drives it), its name, how it is beside it (cut first), and its keys' marks at its end
 /// (remote_machine_keys_node), each then `on_pick`. Itself it opens nothing: its keys do.
 fn remote_machine_line_node(line : view::View, src : sfbase::Source, m : RemoteMachines, address : String, tips : sf::TipLayer, on_pick : () -> Unit) -> Unit {
   let name = fn() { m.name_of(address) }
@@ -330,7 +333,10 @@ fn remote_machine_line_node(line : view::View, src : sfbase::Source, m : RemoteM
   line.box(fn(slot) {
     sf::style_node(slot, fn() { sf::list_row_slot(.Side) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     // (its mark in the accent while an agent drives it)
-    arc_line_row_node(slot, .Side, "monitor", name, fn() { remote_station_said(src, (m.ws)(), address) }, fn() { false }, fn() { remote_station_driven(src, address) }, fn() { }, end_room=keys, lit_ink=fn() { sf::theme().p.accent }, shares=true, goes=false) |> ignore
+    arc_line_row_node(slot, .Side, "monitor", name, fn() { remote_station_said(src, (m.ws)(), address) }, fn() { false }, fn() { remote_station_driven(src, address) }, fn() { }, end_room=keys, lit_ink=fn() { sf::theme().p.accent }, shares=true, goes=false, mark_made=fn(k, ink) {
+      // (the station's own mark, as everywhere it is shown)
+      sfbase::station_mark_at_node(k, fn() { address }, fn() { remote_station_marks(src, (m.ws)(), address).0 }, fn() { remote_station_marks(src, (m.ws)(), address).1 }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    }) |> ignore
     slot.box(fn(o) {
       o
       .over(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
@@ -392,21 +398,6 @@ fn remote_station_desktop(src : sfbase::Source, address : String) -> Option[code
 }
 
 ///|
-/// 正在运行 in `v` where anything runs on the machines to take over: a group of its rows (sf's link_row_node, as
-/// 远程's rows are: its machine's name before what it says; on one line while `one_line`, else that under its name),
-/// pressed opened then `on_pick`, its × where it can be closed, its menu.
-fn remote_running_node(v : view::View, src : sfbase::Source, m : RemoteMachines, tips : Option[sf::TipLayer], on_pick : () -> Unit, one_line~ : () -> Bool) -> Unit {
-  let tips = tips.unwrap_or(sf::TipLayer::new(fn() { Option::None }))
-  v.show(fn() { !m.running().is_empty() }, fn(b) {
-    sf::section_node(b, fn() { sf::t("web-pages.remote.running") }, fn(sec) {
-      sf::group_node(sec, fn(g) {
-        g.each(fn() { m.running() }, fn(r) { r.key }, fn(row, item) { remote_hub_row_node(row, src, m.ws, tips, fn() { item.get() }, on_pick=on_pick, one_line=one_line) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-}
-
-///|
 /// 在线机器 · N in `v`: a group of a line each (remote_machine_row_node), those at work first; `words_keys` whether
 /// their keys say their words (a wide page's) or are their marks alone (the panel's, a phone's).
 fn remote_machines_node(v : view::View, src : sfbase::Source, m : RemoteMachines, words_keys : () -> Bool, tips : Option[sf::TipLayer], on_pick : () -> Unit) -> Unit {
@@ -424,16 +415,19 @@ fn remote_machines_node(v : view::View, src : sfbase::Source, m : RemoteMachines
 }
 
 ///|
-/// Station `address`'s line in `row` (a group's row: sf's link_row_node, one line): the online dot (the accent's while
+/// Station `address`'s line in `row` (a group's row: sf's link_row_node, one line): its own mark (the accent's while
 /// an agent drives it), its name, how it is after it on the same line where its keys say their words (cut first), and at its end what can be opened on it at once
 /// (remote_machine_keys_node), each then `on_pick`. Itself it opens nothing: its keys do.
 fn remote_machine_row_node(row : view::View, src : sfbase::Source, m : RemoteMachines, address : String, words_keys : () -> Bool, tips : sf::TipLayer, on_pick : () -> Unit) -> Unit {
   let t = fn() { sf::theme() }
   let name = fn() { m.name_of(address) }
   let said = fn() { remote_station_said(src, (m.ws)(), address) }
-  sf::link_row_node(row, name, fn() { }, goes=false, chevron=false, strong=true, title_cut=true, lead=.LeadMade(fn(l) {
-    l.box(fn(dot) {
-      dot.width(.Is(Some(remote_row_dot)), loc="src/sfpages/remote_launcher_node.pion@stillfail").height(.Is(Some(remote_row_dot)), loc="src/sfpages/remote_launcher_node.pion@stillfail").radius(.Is(remote_row_dot / 2.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/remote_launcher_node.pion@stillfail").ground(.By(fn() { if remote_station_driven(src, address) { t().p.accent } else { t().p.online } }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+  sf::link_row_node(row, name, fn() { }, goes=false, chevron=false, strong=true, title_cut=true, lead=.LeadLine(fn(l) {
+    // (the station's own mark in a mark's box, as the stations' list shows it, its mark and words on the lines 正在运行's
+    // are on; the accent's while an agent drives it)
+    l.box(fn(b) {
+      sf::style_node(b, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      sfbase::station_mark_at_node(b, fn() { address }, fn() { remote_station_marks(src, (m.ws)(), address).0 }, fn() { remote_station_marks(src, (m.ws)(), address).1 }, sfbase::StationMarkAt::Row, words=fn() { if remote_station_driven(src, address) { t().p.accent } else { t().p.text } }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     |> ignore
   }), title_after=fn(a) {
@@ -452,18 +446,24 @@ fn remote_machine_row_node(row : view::View, src : sfbase::Source, m : RemoteMac
 /// What can be opened on station `address` (its name `name`) at once, in `k` side by side: 桌面 (where it has a
 /// display), 终端 (where a terminal can be opened on it), 浏览器 (where its browser can be reached), each then
 /// `after`. `words_keys`: light buttons with their marks and words (a wide page's); else their marks alone, each said
-/// with the machine's name (桌面 of studio-east-0), its words a tip.
+/// with the machine's name (桌面 of studio-east-0), its words a tip. One it has not stands in its column faint, saying
+/// why (remote_key_off_node).
 fn remote_machine_keys_node(k : view::View, src : sfbase::Source, address : String, name : () -> String, words_keys : () -> Bool, tips : sf::TipLayer, after : () -> Unit) -> Unit {
   // (as high as a key whatever of them shows, so its line keeps its height as they come)
   k.row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail").gap(.Is(remote_row_keys_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail").height(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+  // (their words said, on a wide page's group: the last as far from the group's end as from its line's top and foot
+  // (its row's room over and under it), concentric in its corner there; their marks alone, as the row has them)
+  k.margin(.By(fn() { (0.0, 0.0, if words_keys() { -remote_words_keys_out } else { 0.0 }, 0.0) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
   let desktop = fn() { remote_station_desktop(src, address) }
-  let key = fn(shows : () -> Bool, label : () -> String, icon : String, press : () -> Unit) {
-    // (its marks alone: each in a column of its own down the list, kept where a machine has not that key)
+  let key = fn(shows : () -> Bool, label : () -> String, icon : String, why : () -> String, press : () -> Unit) {
+    // (each in a column of its own down the list, 桌面, 终端, 浏览器 each under its own: one a machine has not there
+    // too, faint, saying why under the pointer and as it is pressed)
     let slot = k.box(fn(c) {
-      c.width(.By(fn() { if words_keys() { Option::None } else { Some(remote_row_key) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail").gone_empty(.By(words_keys), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      c.width(.By(fn() { if words_keys() { Option::None } else { Some(remote_row_key) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    slot.show(shows, fn(s) {
-      s.pick(at_once=true, words_keys, fn(p, words) {
+    slot.pick(at_once=true, fn() { (words_keys(), shows()) }, fn(p, now) {
+      let (words, on) = now
+      if on {
         let go = fn() {
           press()
           after()
@@ -471,28 +471,30 @@ fn remote_machine_keys_node(k : view::View, src : sfbase::Source, address : Stri
         if words {
           remote_words_key_node(p, label, icon, go)
         } else {
-          sf::icon_button_node(p, icon, fn() { name() + " " + label() }, go, tips=tips, size=remote_row_key, icon_size=remote_row_key_icon, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+          remote_icon_key_node(p, icon, fn() { name() + " " + label() }, label, go, tips)
         }
-      }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      } else {
+        remote_key_off_node(p, words, icon, label, fn() { name() + " " + label() + " · " + why() }, fn() { if words { label() + " · " + why() } else { name() + " · " + label() + " · " + why() } }, fn() { name() + " · " + why() }, tips)
+      }
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   }
-  key(fn() { desktop() is Some(_) }, fn() { sf::t("web-pages.remote.openDesktop") }, "monitor", fn() {
+  key(fn() { desktop() is Some(_) }, fn() { sf::t("web-pages.remote.openDesktop") }, "monitor", fn() { remote_desktop_why(src, address) }, fn() {
     match signals::untracked(desktop) {
       Some(sc) => sfbase::open_screen(address, settings::text(Some(sc), "id"), Some(settings::text(Some(sc), "title")))
       Option::None => ()
     }
   })
-  key(fn() { remote_can_term(src, address) }, fn() { sf::t("web-pages.remote.openTerminal") }, "terminal", fn() {
+  key(fn() { remote_can_term(src, address) }, fn() { sf::t("web-pages.remote.openTerminal") }, "terminal", fn() { remote_term_why(src, address) }, fn() {
     if signals::untracked(fn() { remote_can_term(src, address) }) {
       sfbase::open_terminal(address, "new", "", "")
     }
   })
-  key(fn() { remote_can_browse(src, address) }, fn() { sf::t("web-pages.remote.openBrowser") }, "web", fn() { remote_new_browser_view(src, address) })
+  key(fn() { remote_can_browse(src, address) }, fn() { sf::t("web-pages.remote.openBrowser") }, "web", fn() { remote_browse_why(src, address) }, fn() { remote_new_browser_view(src, address) })
 }
 
 ///|
-/// A light key of a machine's line in `p` (its mark and `label`, remote_row_key high): a faint ground of the ink, the
-/// hover's under the hand; pressed, `press`.
+/// A light key of a machine's line in `p` (its mark and `label`, remote_row_key high): a faint ground of the ink (Comma's
+/// look: a secondary button's raised ground and line), the hover's under the hand; pressed, `press`.
 fn remote_words_key_node(p : view::View, label : () -> String, icon : String, press : () -> Unit) -> Unit {
   let t = fn() { sf::theme() }
   sf::action_box_node(p, label, fn(_) { press() }, fn(k) {
@@ -500,16 +502,69 @@ fn remote_words_key_node(p : view::View, label : () -> String, icon : String, pr
     .row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .height(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     // (Comma's: a control's corner; else round)
-    .radius(.By(fn() { if sf::comma_look() { sf::comma_control_corner } else { remote_row_key / 2.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .radius(.By(fn() { if sf::comma_look() { sf::comma_icon_key_corner } else { remote_row_key / 2.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .padding(.Is((remote_row_key_pad, 0.0, remote_row_key_pad, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .gap(.Is(remote_row_key_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    .ground(.By(fn() { if sf::lit_node(k) { t().p.hover } else { sf::alpha(t().p.text, remote_row_key_tint) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    // (Comma's: a secondary button, a raised ground and a surface's line; else a faint ground of the ink)
+    .ground(.By(fn() { if sf::lit_node(k) { t().p.hover } else if sf::comma_look() { t().p.raised } else { sf::alpha(t().p.text, remote_row_key_tint) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .edge(.By(fn() { if sf::comma_look() { (sf::surface_edge_w(), t().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     |> ignore
     sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { t().p.text }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     sf::words_node(k, label, fn() { ui::text_style(size=.Meta, weight=.Medium, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A light key's mark alone in `p` (a machine's line on a phone, the machines' panel): remote_words_key_node's ground
+/// and line, a key's side square, its mark in the ink, read out as `said`, `label` its tip; pressed, `press`. Set apart
+/// so from a key a machine has not (remote_key_off_node's: no ground, the muted ink).
+fn remote_icon_key_node(p : view::View, icon : String, said : () -> String, label : () -> String, press : () -> Unit, tips : sf::TipLayer) -> Unit {
+  let t = fn() { sf::theme() }
+  let key = sf::action_box_node(p, said, fn(_) { press() }, fn(k) {
+    k
+    .row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .width(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .height(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .radius(.By(fn() { if sf::comma_look() { sf::comma_icon_key_corner } else { remote_row_key / 2.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .ground(.By(fn() { if sf::lit_node(k) { t().p.hover } else if sf::comma_look() { t().p.raised } else { sf::alpha(t().p.text, remote_row_key_tint) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .edge(.By(fn() { if sf::comma_look() { (sf::surface_edge_w(), t().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+    sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { t().p.text }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  sf::tip_node(tips, key, label, side=.Bottom) |> ignore
+}
+
+///|
+/// A key a machine has not in `p` (`words`: a light key's mark and `label`, else its mark alone), where its column has
+/// it: in the muted ink (as faint as words may be and still be read), on no ground, no line, no ground under the hand; read out as `said`, its `tip` under the pointer, pressed it says
+/// `toast` (why) and opens nothing.
+fn remote_key_off_node(p : view::View, words : Bool, icon : String, label : () -> String, said : () -> String, tip : () -> String, toast : () -> String, tips : sf::TipLayer) -> Unit {
+  let t = fn() { sf::theme() }
+  let key = sf::action_box_node(p, said, fn(_) { sfbase::toast_later(signals::untracked(toast)) }, fn(k) {
+    k
+    .row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .height(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    |> ignore
+    if words {
+      k
+      .padding(.Is((remote_row_key_pad, 0.0, remote_row_key_pad, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      .gap(.Is(remote_row_key_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      |> ignore
+      sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { t().p.muted }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      sf::words_node(k, label, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    } else {
+      k.width(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { t().p.muted }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  // (read out as one that does nothing now, as it does (ARIA's aria-disabled): its focus and its press kept, to say why)
+  key.says(.By(fn() { Some(view::said(.Button, label=said(), disabled=true)) }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+  sf::tip_node(tips, key, tip, side=.Bottom) |> ignore
 }
 
 ///|
@@ -540,12 +595,14 @@ let remote_launcher_head_h : Double = 32.0
 let remote_launcher_title_in : Double = 8.0
 
 ///|
-/// A machine's line: its online dot; its keys' side and their marks' (their marks alone; a light key's height), a light
-/// key's room at its ends and between its mark and words, how much of the ink its ground is; the room between keys.
-let remote_row_dot : Double = 8.0
+/// A machine's line: its keys' side and their marks' (their marks alone; a light key's height), a light key's room at
+/// its ends and between its mark and words, how much of the ink its ground is; the room between keys.
+let remote_row_key : Double = 28.0
 
 ///|
-let remote_row_key : Double = 28.0
+/// How far a line's light keys reach out past its end on a wide page's group: its end's room less its room over and
+/// under them, so the last stands as far from the group's end as from its line's top and foot.
+let remote_words_keys_out : Double = 6.0
 
 ///|
 let remote_row_key_icon : Double = 16.0

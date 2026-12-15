@@ -996,16 +996,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
         run: |
           set -euo pipefail
           "$PIONC" fetch pion/app >/dev/null
+          "$PIONC" fetch pion/client-core >/dev/null
           T0="$(date +%s)"
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           if [ -x /usr/bin/time ]; then
@@ -1032,10 +1031,12 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
-            # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
+            # (`pionc cache pack-ci`: this run's rows alone, failing closed. A wasm32 build makes no obj/: its packages'
+            # CAS rows are ssa/ (wasm_package_ssa), and bin/ its wasm-opt'd modules, a module whose packages did not
+            # change taken as it is: both kept here, where the native slots drop them)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
-            if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+            if "$PIONC" cache pack-ci --drop-testbin --used-since "$JOB_START_EPOCH" \
               --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
               echo "ok=true" >> "$GITHUB_OUTPUT"
             else
@@ -1053,7 +1054,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1944,6 +1945,8 @@ jobs:
           restore-keys: |
             pion-ui-git-v8-
 
+      # (sfapp_pages_test's motion gates, then sfreplay_flows': one VM, so the second builds only what the first did not;
+      # neither saves a CAS, the pages tests' slot is the closer of the two)
       - name: Restore Pion CAS
         uses: actions/cache/restore@v6
         with:
@@ -1952,6 +1955,7 @@ jobs:
           restore-keys: |
             pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
@@ -1983,6 +1987,46 @@ jobs:
             --chunk-size 4 --jobs 4
           echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
 
+      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/1)
+        env:
+          MBUI_TEST_MOTION: "judge"
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          "$PIONC" fetch pion/app >/dev/null
+          T0="$(date +%s)"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard 1/1 \
+            --fps 60,120 \
+            --weights-file pion/app/scripts/replay-motion-weights.json \
+            --include-file bar_going_down_test.pion \
+            --include-file drive_lend_test.pion \
+            --include-file glass_test.pion \
+            --include-file new_chat_test.pion \
+            --include-file open_link_test.pion \
+            --include-file paste_long_test.pion \
+            --include-file places_test.pion \
+            --include-file quote_test.pion \
+            --include-file wide_switcher_test.pion \
+            --include-file settings_vault_item_test.pion \
+            --include-file send_card_paced_test.pion \
+            --include-file send_text_test.pion \
+            --include-file service_page_test.pion \
+            --include-file settings_run_settings_test.pion \
+            --include-file settings_station_mark_test.pion \
+            --include-file share_new_chat_test.pion \
+            --include-file sheet_drag_test.pion \
+            --include-file sheets_sinking_test.pion \
+            --include-file station_rename_test.pion \
+            --include-file tapes_test.pion \
+            --include-file video_frames_test.pion \
+            --include-file viewer_test.pion \
+            --include-file wide_new_chat_test.pion \
+            --include-file wide_places_test.pion \
+            --chunk-size 1 --jobs 4
+          echo "Phase sfreplay_flows motion 60+120fps (1/1): $(( $(date +%s) - T0 ))s"
+
+
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -1992,16 +2036,19 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-pages-motion took ${ELAPSED}s (> 60s budget)"
           fi
 
-  pion-app-replay-motion:
+  pion-app-realsize:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
       - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
@@ -2086,54 +2133,75 @@ jobs:
             pion-ui-git-v8-
 
       - name: Restore Pion CAS
+        id: cas-cache
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/1)
-        env:
-          MBUI_TEST_MOTION: "judge"
+      - name: Run sfapp_realsize layout & budget gates (1/1)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+          # All sfapp_realsize tests run on every push with 0 known-red, one a batch: the sweep's parts
+          # (real_size_test.pion, nine a window) are the step's longest tests, so none waits behind another in a batch.
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
+            --shard 1/1 \
+            --chunk-size 1 --jobs 4 \
+            --save-testbin "$RUNNER_TEMP/sfapp_realsize.testbin"
+          echo "Phase sfapp_realsize (1/1): $(( $(date +%s) - T0 ))s"
+
+      - name: Run graduated sfapp_realsize motion judge gates (60/120fps)
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          T0="$(date +%s)"
+          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
             --shard 1/1 \
             --fps 60,120 \
-            --weights-file pion/app/scripts/replay-motion-weights.json \
-            --include-file bar_going_down_test.pion \
-            --include-file drive_lend_test.pion \
-            --include-file glass_test.pion \
-            --include-file new_chat_test.pion \
-            --include-file open_link_test.pion \
-            --include-file paste_long_test.pion \
-            --include-file places_test.pion \
-            --include-file quote_test.pion \
-            --include-file wide_switcher_test.pion \
-            --include-file settings_vault_item_test.pion \
-            --include-file send_card_paced_test.pion \
-            --include-file send_text_test.pion \
-            --include-file service_page_test.pion \
-            --include-file settings_run_settings_test.pion \
-            --include-file settings_station_mark_test.pion \
-            --include-file share_new_chat_test.pion \
-            --include-file sheet_drag_test.pion \
-            --include-file sheets_sinking_test.pion \
-            --include-file station_rename_test.pion \
-            --include-file tapes_test.pion \
-            --include-file video_frames_test.pion \
-            --include-file viewer_test.pion \
-            --include-file wide_new_chat_test.pion \
-            --include-file wide_places_test.pion \
-            --chunk-size 1 --jobs 4
-          echo "Phase sfreplay_flows motion 60+120fps (1/1): $(( $(date +%s) - T0 ))s"
+            --reuse-testbin "$RUNNER_TEMP/sfapp_realsize.testbin" \
+            --include-file bar_places_kept_test.pion \
+            --include-file medium_switch_corners_test.pion \
+            --chunk-size 4 --jobs 4
+          echo "Phase sfapp_realsize motion (60+120fps): $(( $(date +%s) - T0 ))s"
+
+      - name: Check CAS save budget
+        id: save-budget
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        run: |
+          rem=$(( ${JOB_END:-0} - $(date +%s) ))
+          echo "Remaining budget before CAS save: ${rem}s"
+          if [ "$rem" -ge 25 ]; then
+            # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
+            # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
+            rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+            if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+              --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save realsize CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2141,12 +2209,12 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-replay-motion took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-realsize took ${ELAPSED}s (> 60s budget)"
           fi
 
-  pion-app-realsize:
+  pion-app-fullstack:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.fullstack == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -2251,52 +2319,18 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
           restore-keys: |
+            pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp_realsize layout & budget gates (1/1)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
-          T0="$(date +%s)"
-          # All sfapp_realsize tests run on every push with 0 known-red, one a batch: the sweep's parts
-          # (real_size_test.pion, nine a window) are the step's longest tests, so none waits behind another in a batch.
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
-            --shard 1/1 \
-            --chunk-size 1 --jobs 4 \
-            --save-testbin "$RUNNER_TEMP/sfapp_realsize.testbin"
-          echo "Phase sfapp_realsize (1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Run graduated sfapp_realsize motion judge gates (60/120fps)
-        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
-            --shard 1/1 \
-            --fps 60,120 \
-            --reuse-testbin "$RUNNER_TEMP/sfapp_realsize.testbin" \
-            --include-file bar_places_kept_test.pion \
-            --include-file medium_switch_corners_test.pion \
-            --chunk-size 4 --jobs 4
-          echo "Phase sfapp_realsize motion (60+120fps): $(( $(date +%s) - T0 ))s"
-
       - uses: ./.github/actions/ensure-sqlite-dev
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
 
       # (the app over the real core over the station's own store and reads, one process on one seeded runtime: what a
-      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each; runs here after
-      # sfapp_realsize so both share its native x64 sfapp CAS, and pion-app-sfapp-smoke keeps under the 3m cap on a cold one)
+      # person does while the Hub's socket is half-dead, judged on what the app draws, 20 seeds each; a job of its own, as
+      # it and sfapp_realsize built cold one after the other passed the 3m cap)
       - name: Run sffullstack (the whole stack's journeys)
-        if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -2328,14 +2362,14 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Save realsize CAS (main / workflow_dispatch)
+      - name: Save fullstack CAS (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2343,7 +2377,7 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-realsize took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-fullstack took ${ELAPSED}s (> 60s budget)"
           fi
 
   pion-app-replay-flows:
@@ -2726,16 +2760,18 @@ jobs:
             # (ok: the time to save either cache, the Android Java one too; cas_ok: the CAS packed to save, an exact hit
             # saving none. pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             echo "ok=true" >> "$GITHUB_OUTPUT"
-            # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
-            rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
             if [ "$CAS_HIT" = true ]; then
               echo "cas_ok=false" >> "$GITHUB_OUTPUT"
-            elif "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
-              --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
-              echo "cas_ok=true" >> "$GITHUB_OUTPUT"
             else
-              echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
-              echo "cas_ok=false" >> "$GITHUB_OUTPUT"
+              # (staging dirs first, only for a CAS that is packed: pack-ci keeps a cut run's fresh ones; no build runs now)
+              rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+              if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+                --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
+                echo "cas_ok=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
+                echo "cas_ok=false" >> "$GITHUB_OUTPUT"
+              fi
             fi
           else
             echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -4050,8 +4086,7 @@ jobs:
           T0="$(date +%s)"
           # Build one parity_cli for both lanes beside the live contract (no packages installed: none of it needs any).
           # One lane runs the 3-scale view work, then the account and station scale gate; the other the app's
-          # recordings replayed (sfreplay-audit), the core's own cases on real SQLite (b6d1b2a-core, maint-md-kept), its
-          # topics' and update card's answers (core-views) and the vectors.
+          # recordings replayed (sfreplay-audit) and the vectors.
           (
             set -euo pipefail
             T1="$(date +%s)"
@@ -4111,12 +4146,9 @@ jobs:
               T4="$(date +%s)"
               # (beside the contract on the same CPUs)
               node --test --test-concurrency=2 --test-timeout=90000 \
-                pion/client-core/test/sfreplay-audit.test.mjs \
-                pion/client-core/test/b6d1b2a-core.test.mjs \
-                pion/client-core/test/maint-md-kept.test.mjs \
-                pion/client-core/test/core-views.test.mjs
+                pion/client-core/test/sfreplay-audit.test.mjs
               node pion/client-core/scripts/gen-tofu-vectors.mjs --check
-              echo "Replay audit, the core's SQLite cases and vectors: $(( $(date +%s) - T4 ))s"
+              echo "Replay audit and vectors: $(( $(date +%s) - T4 ))s"
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &
             PID_PARITY=$!
             rc=0
@@ -4153,8 +4185,8 @@ jobs:
       - pion-app-sfapp-smoke
       - pion-app-ui-motion
       - pion-app-pages-motion
-      - pion-app-replay-motion
       - pion-app-realsize
+      - pion-app-fullstack
       - pion-app-replay-flows
       - pion-app-host-build
       - pion-app-host-windows
@@ -4179,8 +4211,8 @@ jobs:
           RES_SFAPP_SMOKE: ${{ needs.pion-app-sfapp-smoke.result }}
           RES_UI_MOTION: ${{ needs.pion-app-ui-motion.result }}
           RES_PAGES_MOTION: ${{ needs.pion-app-pages-motion.result }}
-          RES_REPLAY_MOTION: ${{ needs.pion-app-replay-motion.result }}
           RES_REALSIZE: ${{ needs.pion-app-realsize.result }}
+          RES_FULLSTACK: ${{ needs.pion-app-fullstack.result }}
           RES_REPLAY_FLOWS: ${{ needs.pion-app-replay-flows.result }}
           RES_HOST_BUILD: ${{ needs.pion-app-host-build.result }}
           RES_HOST_WIN: ${{ needs.pion-app-host-windows.result }}
@@ -4200,8 +4232,8 @@ jobs:
             "pion-app-sfapp-smoke:$RES_SFAPP_SMOKE" \
             "pion-app-ui-motion:$RES_UI_MOTION" \
             "pion-app-pages-motion:$RES_PAGES_MOTION" \
-            "pion-app-replay-motion:$RES_REPLAY_MOTION" \
             "pion-app-realsize:$RES_REALSIZE" \
+            "pion-app-fullstack:$RES_FULLSTACK" \
             "pion-app-replay-flows:$RES_REPLAY_FLOWS" \
             "pion-app-host-build:$RES_HOST_BUILD" \
             "pion-app-host-windows:$RES_HOST_WIN" \

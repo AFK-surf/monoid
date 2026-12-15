@@ -692,6 +692,13 @@ test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfi
   // Existing 1-hash and 2-part run_id forms still fold to the same kind.
   k("pion-ui-cas-client-core-linux-x64-v2-" + sha1 + "-49065559304-1", "Some(pion-ui-cas-client-core-linux-x64-v2-" + sha1 + ")")
   k("pion-ui-cas-linux-x64-v10-" + sha1 + "-" + lock1, "Some(pion-ui-cas-linux-x64-v10-" + sha1 + ")")
+  // The web's wasm32 slot (its ssa/ kept) supersedes v1 as a variant of one family.
+  k("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64-v2-" + sha1 + ")")
+  f("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64, true)")
+  f("pion-ui-cas-web-linux-x64-v1-" + sha1 + "-" + lock2, "Some(pion-ui-cas-web-linux-x64, true)")
+  // pdf-worker.wasm's one module a key: a new key supersedes the last.
+  k("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1)")
+  f("pion-pdf-worker-linux-x64-v1-" + lock1, "Some(pion-pdf-worker-linux-x64-v1, false)")
   // Regression: non-pion-ui-cas keys keep their exact existing kind and family behavior.
   k("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677)")
   f("mbui-mac-cc-61e77a2d557f8677-00b78fb4840fdc3e", "Some(mbui-mac-cc-61e77a2d557f8677, false)")
@@ -839,4 +846,30 @@ test "a variant of a family only moved forward goes 1 hour after a newer one was
     fam_str(family_of("native-cargo-reg-v2-other-" + lock)) == "Some(native-cargo-reg-other, true)",
     "registry of the other lockfiles",
   )
+}
+
+test "the web's wasm32 slot and pdf-worker.wasm prune as their keys move on" {
+  let h = 3600.0
+  let mb = 1000000L
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let t = iso_s("2026-12-15T09:00:00Z")
+  let sha = "57787cdf942f4b5ab0d79ca0a1523348301f7966"
+  let lock1 = "0edf13257d8a3389ed05320fd427cfa1b11ed01ca9e5345a2a54c9cdcd17797f"
+  let lock2 = "5dc4efd0fd061011e6c1dac6214e41fff054b5a7b269d862858e2e2a2dabeb94"
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 60L * mb, created: t, accessed: t }
+  // web v1 (ssa/ dropped) is an older variant of v2's family: gone once it sat an hour after v2 was read, kept before
+  let web_v1 = Cache::{ ..c, id: "w1", key: "pion-ui-cas-web-linux-x64-v1-" + sha + "-" + lock1, created: t - 24.0 * h }
+  let web_v2 = Cache::{ ..c, id: "w2", key: "pion-ui-cas-web-linux-x64-v2-" + sha + "-" + lock2, created: t - 60.0, accessed: t - 60.0 }
+  let idle_hour = select_prune_targets([Cache::{ ..web_v1, accessed: t - 1.0 * h }, web_v2], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(idle_hour) == "Some([w1])", ids_opt(idle_hour))
+  let idle_59m = select_prune_targets([Cache::{ ..web_v1, accessed: t - 3540.0 }, web_v2], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(idle_59m) == "Some([])", ids_opt(idle_59m))
+  // pdf-worker.wasm: one kind, the newest kept; an older one of a megabyte or more goes, a smaller one is left
+  let pdf_old = Cache::{ ..c, id: "p1", key: "pion-pdf-worker-linux-x64-v1-" + lock1, created: t - 600.0, accessed: t - 600.0 }
+  let pdf_new = Cache::{ ..c, id: "p2", key: "pion-pdf-worker-linux-x64-v1-" + lock2, size: 1100000L }
+  let small = select_prune_targets([Cache::{ ..pdf_old, size: 999999L }, pdf_new], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(small) == "Some([])", ids_opt(small))
+  let big = select_prune_targets([Cache::{ ..pdf_old, size: 1000000L }, pdf_new], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(big) == "Some([p1])", ids_opt(big))
 }

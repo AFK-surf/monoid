@@ -1,0 +1,264 @@
+import "base_codec"
+
+// Why an account is off, told apart where every list says it: turned off by its own people, withheld from this
+// workspace or paused here (`manual`, neutral, never a look), turned off by its host station or account pool (`host`,
+// amber, named), or refused by its provider (`provider`, red, a look). `present_profile`, `workspace_profiles`,
+// `account_row_seed` + `account_row_of_seed` and `station_profile_summary` say the same of each.
+
+fn pds_json(source : String) -> base_codec::Json {
+  match base_codec::json_parse(source) {
+    base_codec::JsonParseResult::Ok(value) => value
+    _ => panic("invalid test input")
+  }
+}
+
+fn pds_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+fn pds_station(id : String, name : String, profiles : Array[base_codec::Json]) -> ProfilesStation {
+  let overview = base_codec::json_obj([("sharing", base_codec::json_bool(true)), ("profiles", base_codec::json_arr(profiles))])
+  ProfilesStation::{ station: "w/" + id, id, name, online: true, joined: false, mode: "", unprotected: false, too_old: false, can_protect: false, overview }
+}
+
+fn pds_info(s : ProfilesStation) -> StationInfo {
+  StationInfo::{ address: s.station, id: s.id, name: s.name, emoji: None, icon: None, os_icon: false, online: s.online, last_seen: None, version: base_codec::Json::Null, joined: s.joined }
+}
+
+/// A subscription profile of `more`'s fields, as its station's overview has it decorated.
+fn pds_profile(more : String) -> base_codec::Json {
+  present_profile(pds_json("{\"id\":\"p1\",\"name\":\"p1\",\"email\":\"lin@example.com\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\",\"checkedAt\":1}" + more + "}"), "zh")
+}
+
+/// The host's own of a shared account, on `office`.
+fn pds_host(more : String) -> base_codec::Json {
+  pds_profile(more + ",\"share\":{\"id\":\"sh-1\",\"role\":\"host\",\"host\":\"office0001\",\"allow\":null,\"users\":[\"mini00001\"]}")
+}
+
+/// What each way of listing says of the one account copy `p` on station `mini` is of (`host`: its host's own, on
+/// `office`): the workspace's list (its kept row made the same), and `mini`'s own page; each its state and whether it
+/// needs a look.
+struct PdsSaid {
+  list : base_codec::Json
+  list_look : Bool
+  page : base_codec::Json
+  page_look : Bool
+}
+
+fn pds_states(p : base_codec::Json, host : Option[base_codec::Json] = None) -> PdsSaid {
+  let office = pds_station("office0001", "office", match host { Some(h) => [h]; None => [] })
+  let mini = pds_station("mini00001", "mini", [p])
+  let stations = [office, mini]
+  let items = cj_arr(workspace_profiles(stations, "zh", ""), "items")
+  pds_must(items.length() == 1, "one row: " + base_codec::json_stringify(base_codec::json_arr(items)))
+  let item = items[0]
+  let state = cj_at(item, "state")
+  let look = cj_true(item, "look")
+  // (the row as the accounts kept apart make it, of its representative)
+  let key = cj_string(item, "key").unwrap_or("")
+  let list = match host { Some(h) => [(office, h), (mini, p)]; None => [(mini, p)] }
+  let seed = account_row_seed(stations, list, account_item(stations, key, list, "zh", ""))
+  let name = fn(id : String) -> String {
+    for s in stations {
+      if s.id == id {
+        return s.name
+      }
+    }
+    id
+  }
+  let rep = cj_string(item, "station").unwrap_or("")
+  let row = account_row_of_seed(key, seed, rep, cj_at(item, "profile"), None, name, "zh", "")
+  pds_must(base_codec::json_stringify(cj_at(row, "state")) == base_codec::json_stringify(state), "the kept row says as the list: " + base_codec::json_stringify(cj_at(row, "state")) + " / " + base_codec::json_stringify(state))
+  pds_must(cj_true(row, "look") == look, "the kept row needs a look as the list")
+  // (the station's own page)
+  let shown = base_codec::json_obj([("profiles", base_codec::json_arr([p]))])
+  let (groups, states) = station_profile_summary(shown, pds_info(mini), [pds_info(office), pds_info(mini)], "zh")
+  let mut counted = 0
+  let gs = match groups { base_codec::Json::Arr(xs) => xs; _ => [] }
+  for g in gs {
+    counted += match cj_get(g, "attention") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+  }
+  PdsSaid::{ list: state, list_look: look, page: cj_at(states, "p1"), page_look: counted > 0 }
+}
+
+/// Where the list has only the copy, both say the same.
+fn pds_same(said : PdsSaid) -> (base_codec::Json, Bool) {
+  pds_must(base_codec::json_stringify(said.page) == base_codec::json_stringify(said.list), "the station's page says as the list: " + base_codec::json_stringify(said.page) + " / " + base_codec::json_stringify(said.list))
+  pds_must(said.page_look == said.list_look, "the station's page counts a look as the list does")
+  (said.list, said.list_look)
+}
+
+fn pds_said(state : base_codec::Json, text : String, tone : String, kind : String) -> Unit {
+  pds_must(cj_string(state, "text") == Some(text), "says " + text + ": " + base_codec::json_stringify(state))
+  pds_must(cj_string(state, "tone") == Some(tone), "in " + tone + ": " + base_codec::json_stringify(state))
+  pds_must(cj_string(state, "kind") == Some(kind), "of kind " + kind + ": " + base_codec::json_stringify(state))
+}
+
+test "profile_disabled: turned off by its own people is a manual stop, neutral and no look" {
+  let p = pds_profile(",\"enabled\":false")
+  pds_must(!profile_host_disabled(p), "not its host's")
+  pds_must(cj_string(p, "checkText") == Some("手动停用") && cj_string(p, "checkTone") == Some("neutral"), "its check says so") // non-ui: test data
+  pds_must(cj_at(p, "trouble") is base_codec::Json::Null, "no trouble")
+  let (state, look) = pds_same(pds_states(p))
+  pds_said(state, "手动停用", "neutral", "manual") // non-ui: test data
+  pds_must(!look, "no look")
+}
+
+test "profile_disabled: withheld from this workspace is a manual stop" {
+  let p = pds_profile(",\"serves\":false")
+  let (state, look) = pds_same(pds_states(p))
+  pds_said(state, "对此 workspace 停用", "neutral", "manual") // non-ui: test data
+  pds_must(!look, "no look")
+}
+
+test "profile_disabled: a copy paused here is a manual stop" {
+  let p = pds_profile(",\"enabled\":false,\"share\":{\"id\":\"sh-1\",\"role\":\"user\",\"host\":\"office0001\",\"allow\":null,\"reachable\":true,\"pausable\":true}")
+  pds_must(!profile_host_disabled(p), "paused here, not by its host")
+  let said = pds_states(p, host=Some(pds_host("")))
+  pds_said(said.page, "手动停用", "neutral", "manual") // non-ui: test data
+  pds_must(!said.page_look, "no look")
+  // (the workspace's account is fine: its host uses it)
+  pds_must(said.list is base_codec::Json::Null && !said.list_look, "fine in the workspace's list")
+}
+
+test "profile_disabled: a copy its host turned off names its host, amber, no look" {
+  let p = pds_profile(",\"enabled\":false,\"share\":{\"id\":\"sh-1\",\"role\":\"user\",\"host\":\"office0001\",\"allow\":null,\"reachable\":true,\"hostOff\":true}")
+  pds_must(profile_host_disabled(p), "its host's")
+  pds_must(cj_string(p, "checkText") == Some("已被源站停用") && cj_string(p, "checkTone") == Some("amber"), "its check, of no station's name") // non-ui: test data
+  pds_must(cj_at(p, "trouble") is base_codec::Json::Null, "no trouble")
+  let said = pds_states(p, host=Some(pds_host(",\"enabled\":false")))
+  pds_said(said.page, "已被 office 停用", "amber", "host") // non-ui: test data
+  pds_must(!said.page_look, "no look")
+  // (the workspace's list says it of its host's own, which its people turned off)
+  pds_said(said.list, "手动停用", "neutral", "manual") // non-ui: test data
+  pds_must(!said.list_look, "no look in the list")
+}
+
+test "profile_disabled: a station from before saying no pausable of a turned-off copy: its host's" {
+  let p = pds_profile(",\"enabled\":false,\"share\":{\"id\":\"sh-1\",\"role\":\"user\",\"host\":\"office0001\",\"allow\":null,\"reachable\":true}")
+  pds_must(profile_host_disabled(p), "its host's")
+  let said = pds_states(p, host=Some(pds_host(",\"enabled\":false")))
+  pds_said(said.page, "已被 office 停用", "amber", "host") // non-ui: test data
+}
+
+test "profile_disabled: a pool's copy its pool turned off names the pool" {
+  let p = pds_profile(",\"enabled\":false,\"share\":{\"id\":\"sh-pool000001\",\"role\":\"user\",\"host\":\"eeee\",\"allow\":null,\"reachable\":true,\"origin\":\"pool\",\"poolName\":\"Team pool\",\"hostOff\":true}")
+  pds_must(cj_string(p, "checkText") == Some("已被 Team pool 停用"), "its check names the pool") // non-ui: test data
+  let (state, look) = pds_same(pds_states(p))
+  pds_said(state, "已被 Team pool 停用", "amber", "host") // non-ui: test data
+  pds_must(!look, "no look")
+}
+
+test "profile_disabled: refused by its provider is red, a look, of the provider" {
+  let p = pds_profile(",\"quota\":{\"state\":\"blocked\",\"detail\":\"suspended\"}")
+  pds_must(cj_string(p, "checkText") == Some("被服务商停用") && cj_string(p, "checkTone") == Some("red"), "its check says so") // non-ui: test data
+  pds_must(cj_is_obj(cj_at(p, "trouble")), "its trouble said")
+  let (state, look) = pds_same(pds_states(p))
+  pds_said(state, "被服务商停用", "red", "provider") // non-ui: test data
+  pds_must(look, "a look")
+}
+
+test "profile_disabled: refused by its provider, then turned off by hand: a manual stop, its quota kept" {
+  let p = pds_profile(",\"enabled\":false,\"quota\":{\"state\":\"blocked\",\"detail\":\"suspended\"}")
+  pds_must(cj_string(cj_at(p, "quota"), "state") == Some("blocked"), "the provider's word kept for its page")
+  let (state, look) = pds_same(pds_states(p))
+  pds_said(state, "手动停用", "neutral", "manual") // non-ui: test data
+  pds_must(!look, "no look")
+}
+
+test "profile_disabled: a copy keeps hostOff through the listed row" {
+  let p = pds_profile(",\"enabled\":false,\"share\":{\"id\":\"sh-1\",\"role\":\"user\",\"host\":\"office0001\",\"allow\":null,\"reachable\":true,\"hostOff\":true}")
+  let row = profile_listed_row(p, "zh")
+  pds_must(cj_true(cj_at(row, "share"), "hostOff"), "kept: " + base_codec::json_stringify(cj_at(row, "share")))
+}
+
+test "profile_disabled: refused by its provider on a station offline says it is offline, of no provider's kind" {
+  let p = pds_profile(",\"quota\":{\"state\":\"blocked\",\"detail\":\"suspended\"}")
+  let office = pds_station("office0001", "office", [])
+  let mini = ProfilesStation::{ ..pds_station("mini00001", "mini", [p]), online: false }
+  let items = cj_arr(workspace_profiles([office, mini], "zh", ""), "items")
+  pds_must(items.length() == 1, "one row")
+  let state = cj_at(items[0], "state")
+  pds_must(cj_string(state, "tone") == Some("red") && cj_string(state, "kind").is_none(), "offline, no kind: " + base_codec::json_stringify(state))
+  let shown = base_codec::json_obj([("profiles", base_codec::json_arr([p]))])
+  let (_, states) = station_profile_summary(shown, pds_info(mini), [pds_info(office), pds_info(mini)], "zh")
+  let page = cj_at(states, "p1")
+  pds_must(cj_is_obj(page) && cj_string(page, "kind").is_none(), "the station's page: offline, no kind: " + base_codec::json_stringify(page))
+}
+
+/// The one row of the account `stations` list (every member of it), its kept row made the same: its state, usable.
+fn pds_row_of(stations : Array[ProfilesStation], label : String) -> (base_codec::Json, Bool) {
+  let items = cj_arr(workspace_profiles(stations, "zh", ""), "items")
+  pds_must(items.length() == 1, label + ": one row: " + base_codec::json_stringify(base_codec::json_arr(items)))
+  let item = items[0]
+  let key = cj_string(item, "key").unwrap_or("")
+  let list : Array[(ProfilesStation, base_codec::Json)] = []
+  for s in stations {
+    for p in cj_arr(s.overview, "profiles") {
+      list.push((s, p))
+    }
+  }
+  let seed = account_row_seed(stations, list, account_item(stations, key, list, "zh", ""))
+  let name = fn(id : String) -> String {
+    for s in stations {
+      if s.id == id {
+        return s.name
+      }
+    }
+    id
+  }
+  let row = account_row_of_seed(key, seed, cj_string(item, "station").unwrap_or(""), cj_at(item, "profile"), None, name, "zh", "")
+  pds_must(base_codec::json_stringify(cj_at(row, "state")) == base_codec::json_stringify(cj_at(item, "state")), label + ": the kept row says as the list: " + base_codec::json_stringify(cj_at(row, "state")) + " / " + base_codec::json_stringify(cj_at(item, "state")))
+  pds_must(cj_true(row, "usable") == cj_true(item, "usable"), label + ": usable as the list")
+  (cj_at(item, "state"), cj_true(item, "usable"))
+}
+
+/// A pool's copy on station `id`, `more` its fields.
+fn pds_pool_copy(more : String, share_more : String) -> base_codec::Json {
+  pds_profile(more + ",\"share\":{\"id\":\"sh-pool000001\",\"role\":\"user\",\"host\":\"eeee\",\"allow\":null,\"reachable\":true,\"origin\":\"pool\",\"poolName\":\"Team pool\"" + share_more + "}")
+}
+
+test "profile_disabled: a pool's copies on two stations say the same in either order" {
+  let paused = pds_pool_copy(",\"enabled\":false", ",\"pausable\":true")
+  let cases : Array[(String, base_codec::Json, Bool)] = [
+    ("in use there", pds_pool_copy(",\"enabled\":true", ",\"pausable\":true"), true),
+    ("its pool turned it off there", pds_pool_copy(",\"enabled\":false", ",\"hostOff\":true"), true),
+    ("turned on there, that station offline", pds_pool_copy(",\"enabled\":true", ",\"pausable\":true"), false),
+  ]
+  for c in cases {
+    let (label, other, online) = c
+    let a = pds_station("sta00001", "alder", [paused])
+    let b = ProfilesStation::{ ..pds_station("stb00001", "birch", [other]), online }
+    for order in [[a, b], [b, a]] {
+      let (state, usable) = pds_row_of(order, label)
+      if label == "in use there" {
+        pds_must(usable && state is base_codec::Json::Null, label + ": usable and fine: " + base_codec::json_stringify(state))
+      } else if label == "its pool turned it off there" {
+        pds_must(!usable, label + ": not usable")
+        pds_said(state, "已被 Team pool 停用", "amber", "host") // non-ui: test data
+      } else {
+        pds_must(!usable && cj_string(state, "tone") == Some("red") && cj_string(state, "kind").is_none(), label + ": away, of no kind: " + base_codec::json_stringify(state))
+      }
+    }
+  }
+}
+
+test "profile_disabled: an account its own host turned off by hand stays a manual stop whatever its copies say" {
+  let host = pds_host(",\"enabled\":false")
+  let copy = pds_profile(",\"enabled\":false,\"share\":{\"id\":\"sh-1\",\"role\":\"user\",\"host\":\"office0001\",\"allow\":null,\"reachable\":true,\"hostOff\":true}")
+  let office = pds_station("office0001", "office", [host])
+  let mini = pds_station("mini00001", "mini", [copy])
+  for order in [[office, mini], [mini, office]] {
+    let (state, usable) = pds_row_of(order, "own host off")
+    pds_must(!usable, "not usable")
+    pds_said(state, "手动停用", "neutral", "manual") // non-ui: test data
+  }
+}
+
+test "profile_disabled: a profile's share keeps its pool's name and hostOff through its shape" {
+  let p = pds_pool_copy(",\"enabled\":false", ",\"hostOff\":true")
+  let alone = as_shaped("ProfileShare", cj_at(p, "share"))
+  pds_must(cj_string(alone, "poolName") == Some("Team pool") && cj_true(alone, "hostOff"), "kept alone: " + base_codec::json_stringify(alone))
+}

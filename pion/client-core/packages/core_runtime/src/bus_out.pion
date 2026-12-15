@@ -64,7 +64,9 @@ fn bus_said(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
 
 /// `frame` put on bus generation `bus` and its marker posted to the app, `payload` beside it.
 fn bus_send(bus : Int, frame : core_bus::CoreBusFrame, payload : Option[Bytes]) -> Unit {
-  let mark = core_bus::send(bus, frame).to_bytes()
+  // (what the UI thread was done with let go of after the marker is posted: the app's wake never waits on it)
+  let (marker, trash) = core_bus::send_defer_trash(bus, frame)
+  let mark = marker.to_bytes()
   match payload {
     Some(pb) => {
       let _ = mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(pb), pb.length().to_int64())
@@ -77,6 +79,7 @@ fn bus_send(bus : Int, frame : core_bus::CoreBusFrame, payload : Option[Bytes]) 
     }
   }
   let _ = mark.length()
+  trash.clear()
 }
 
 /// Whether frames for `id` may go on the bus (`bus_said`).
@@ -134,10 +137,12 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
   let bus = core_bus::active_gen()
   if bus <= 0 {
     typed_forget(sub)
+    // (the bus off: what went on it let go of)
+    sess.chat_emit_cache.clear()
     return false
   }
   let view = if sub.topic.name == "chat" {
-    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo)
+    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache))
     let same = changed && (match sub.last_typed_chat { Some(was) => core_bus::typed_chat_same(was, snap); None => false })
     sub.last_typed_chat = Some(snap)
     if same {

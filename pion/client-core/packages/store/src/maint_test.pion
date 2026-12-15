@@ -73,7 +73,7 @@ test "a large log's index is never forced however often interrupted or left, and
 }
 
 test "a step out of its budget is halved to its least and doubled again after steps that held" {
-  let s = MaintSize::new(spec_or_panic("log.bytes"))
+  let s = MaintSize::new(MaintSpec::{ name: "step", whole: false, never: true, recurring: false, after: [], n: 256, least: 8 })
   maint_must(s.n == 256, "first")
   for n in [128, 64, 32, 16, 8, 8] {
     let _ = s.ran_out()
@@ -116,6 +116,12 @@ test "the register is maintenance.json's and its kept counts read back" {
   maint_must(spec_or_panic("room.vacuum").whole && spec_or_panic("room.vacuum").never, "vacuum: whole, never forced")
   maint_must(spec_or_panic("index:thread_unread").whole && !spec_or_panic("index:thread_unread").never, "an index: whole, readers wait")
   maint_must(spec_or_panic("log.index:entry_n").whole && spec_or_panic("log.index:entry_n").never, "a large log's index: whole, never forced")
+  // (a step's least is one row: a budget too small for a few, the web's, still moves it a row at a time, never stuck)
+  for s in maint_specs() {
+    if !s.whole {
+      maint_must(s.least == 1, s.name + ": least " + s.least.to_string())
+    }
+  }
   maint_must(maint_kept_of(Some(maint_kept_json(2, 3))) == (2, 3), "kept read back")
   maint_must(maint_kept_of(Some("not json")) == (0, 0), "unreadable: none")
   maint_must(maint_kept_key("index:x") == "task index:x", "key")

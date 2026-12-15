@@ -1,0 +1,32 @@
+import "sf"
+import "sfbase"
+import "ui"
+
+test "core stall warning appears only during loading and clears on worker progress" {
+  for mode in ["chat-loading", "chat"] {
+    let t = wide_bar_at([], mode=mode, w=390.0, h=844.0, platform=2)
+    t.run_for(1600.0)
+    let warning = sf::t("android-chat.chat.coreStalled")
+    if t.find(warning) is Some(_) { panic("unexpected warning before the stall") }
+    t.post("core_stalled", "true")
+    t.run_for(ui::move_most_ms)
+    if t.find(warning).is_some() != (mode == "chat-loading") { panic("wrong stall state for " + mode) }
+    if mode == "chat-loading" {
+      match t.rect_of(warning) {
+        Some((_, y, _, h)) => {
+          let bars = waiting_bone_bars(t, 0.0, 56.0, y) + waiting_bone_bars(t, 0.0, y + h, composer_top(t).unwrap_or(844.0))
+          if bars != 0 { panic("skeleton left around stall warning") }
+        }
+        None => panic("missing stall warning")
+      }
+    }
+    t.post("core_stalled", "false")
+    t.run_for(ui::move_most_ms)
+    if t.find(warning) is Some(_) { panic("warning left after recovery") }
+    if mode == "chat-loading" && waiting_bone_bars(t, 0.0, 56.0, composer_top(t).unwrap_or(844.0)) < 6 { panic("missing skeleton after recovery") }
+    t.dispose()
+    sfbase::core_stalled.set(true)
+    sfbase::reset()
+    if sfbase::core_stalled.get() { panic("stall survived reset") }
+  }
+}

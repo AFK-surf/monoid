@@ -97,6 +97,13 @@
 //    moved or taken away fails until its file's entry says it; one no overview let go of follows still makes every row
 //    again (`rows_accounted`), but a write that must is never left to that.
 //
+// 14. Every topic `packages/protocol/src/protocol.pion` addresses to a session (each `if` of `topic_spec_fields` naming
+//    `("session", …)`) is one of `SESSION_TOPICS`, the topics a station routes by session, and each of those is: a
+//    topic added or taken away there is decided here too.
+//
+// 15. No `.pion`, `.c` or `.h` file under `pion/client-core/` (`node_modules`, `.git` and `target` aside) writes a route
+//    or parameter no station serves (`NEVER_SERVED`: a message's edit route, a card's answer route, `/events?after=`).
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -179,6 +186,12 @@ const STATION_ROW_WRITERS = {
 };
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Rule 14: the topics a station routes by session, in order.
+const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear"];
+const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
+// Rule 15: routes and parameters no station serves, each with the word its finding is told by.
+const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];
 // The app's packages (rule 6): what it ships is read of them.
 const appRoot = path.resolve(root, "..", "app", "packages");
 // `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
@@ -1226,6 +1239,53 @@ function checkCallDoing(classes, text) {
   return errors;
 }
 
+/// Rule 14: the topics `text` (protocol.pion) addresses to a session, sorted, or none where `topic_spec_fields` is not found.
+function sessionTopicsOf(text) {
+  const fn = /fn topic_spec_fields\(name : String\)[\s\S]*?\n\}/.exec(text);
+  if (fn === null) return null;
+  const topics = new Set();
+  for (const block of fn[0].split(/\n  if /)) {
+    if (!block.includes('("session",')) continue;
+    for (const m of block.matchAll(/name == "([^"]+)"/g)) topics.add(m[1]);
+  }
+  return [...topics].sort();
+}
+
+/// Rule 14: what `text` (protocol.pion) addresses to a session other than `SESSION_TOPICS`.
+function checkSessionTopics(text) {
+  const got = sessionTopicsOf(text);
+  if (got === null) return [`${PROTOCOL_SRC}: \`topic_spec_fields\` not found`];
+  if (JSON.stringify(got) === JSON.stringify(SESSION_TOPICS)) return [];
+  return [`${PROTOCOL_SRC}: the topics addressed to a session are ${JSON.stringify(got)}, not ${JSON.stringify(SESSION_TOPICS)} (SESSION_TOPICS): decide a topic added or taken away there too`];
+}
+
+/// Rule 15: every `.pion`, `.c` and `.h` file under `base`, by its path under it.
+function routedSources(base = root) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.name === "node_modules" || e.name === ".git" || e.name === "target") continue;
+      const r = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) walk(path.join(dir, e.name), r);
+      else if (/\.(pion|c|h)$/.test(e.name)) out.push(r);
+    }
+  };
+  walk(base, "");
+  return out;
+}
+
+/// Rule 15: each route or parameter no station serves written in `files` (read by `read`).
+function checkNeverServed(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    const text = read(rel);
+    for (const [re, what] of NEVER_SERVED) {
+      if (re.test(text)) errors.push(`${rel}: ${what}: a route or parameter no station serves (${re})`);
+    }
+  }
+  return errors;
+}
+
 function putOpsOf(text) {
   const m = /let PUT_OPS : Array\[String\] = \[([^\]]*)\]/.exec(text);
   return new Set(m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
@@ -1553,6 +1613,31 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkStationRowWriters(["packages/store/src/x.pion"], r, {}).length === 1, "rule 13: store upsert_station_doc with variable kindVar fails unless listed");
     assert(checkStationRowWriters(["packages/sync/src/e.pion"], r, {}).length === 1, "rule 13: upsert_station_doc_in_burst with variable kindVar fails unless listed");
   }
+  // Rule 14: the topics addressed to a session are SESSION_TOPICS exactly.
+  {
+    const spec = (topics) => `fn topic_spec_fields(name : String) -> Array[(String, Bool)] {\n  if name == "chats" {\n    return [("station", true)]\n  }\n  if ${topics.map((t) => `name == "${t}"`).join(" || ")} {\n    return [("station", true), ("session", true)]\n  }\n  []\n}\n`;
+    assert(checkSessionTopics(spec(SESSION_TOPICS)).length === 0, "rule 14: the session topics as listed pass");
+    assert(checkSessionTopics(spec([...SESSION_TOPICS].reverse())).length === 0, "rule 14: in any order");
+    assert(checkSessionTopics(spec([...SESSION_TOPICS, "chatMore"])).length === 1, "rule 14: a session topic added fails");
+    assert(checkSessionTopics(spec(SESSION_TOPICS.slice(1))).length === 1, "rule 14: a session topic taken away fails");
+    assert(checkSessionTopics("fn other() {}\n").length === 1, "rule 14: topic_spec_fields not found fails");
+  }
+  // Rule 15: a route or parameter no station serves fails wherever written, a comment too.
+  {
+    const src = {
+      "a.pion": 'let p = "/threads/" + id + "/entries"\n',
+      "b.c": 'const char *p = "/messages/42/edit";\n',
+      "c.h": "// POST /cards/7/answer\n",
+      "d.pion": 'let q = "/events?after=" + n\n',
+      "e.pion": 'let q = "/events?since=" + n\n',
+    };
+    const r = (rel) => src[rel];
+    assert(checkNeverServed(["a.pion", "e.pion"], r).length === 0, "rule 15: routes stations serve pass");
+    assert(checkNeverServed(["b.c"], r).length === 1, "rule 15: a message's edit route fails");
+    assert(checkNeverServed(["c.h"], r).length === 1, "rule 15: a card's answer route fails, in a comment too");
+    assert(checkNeverServed(["d.pion"], r).length === 1, "rule 15: /events?after= fails");
+    assert(checkNeverServed(Object.keys(src), r).length === 3, "rule 15: each finding told");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -1580,6 +1665,7 @@ if (process.argv.includes("--self-test")) {
     }
     return fs.readFileSync(repo(rel), "utf8");
   };
+  const routed = routedSources();
   const fns = pionFunctions(files, read);
   const pionNames = pionCallNames(fns);
   const restNames = pionRestNames(fns);
@@ -1597,11 +1683,13 @@ if (process.argv.includes("--self-test")) {
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
     ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), triggeredTablesOf(files.filter((f) => f.startsWith("packages/store/src/")).map(read))),
     ...checkStationRowWriters(files, read),
+    ...checkSessionTopics(read(PROTOCOL_SRC)),
+    ...checkNeverServed(routed, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files`);
 }
