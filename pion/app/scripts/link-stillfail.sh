@@ -274,7 +274,12 @@ with open(sys_args_file, encoding="utf-8") as f:
         line = raw.strip()
         if not line:
             continue
-        if "@PREBUILT_DIR@" in line:
+        if line.startswith("-L") and "@PREBUILT_DIR@" in line:
+            p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
+            if not os.path.isdir(p[2:]):
+                sys.exit("link-stillfail.sh: prebuilt search_path missing: " + p[2:])
+            out.append(p)
+        elif "@PREBUILT_DIR@" in line:
             p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
             if not os.path.isfile(p):
                 sys.exit("link-stillfail.sh: prebuilt object missing: " + p)
@@ -410,15 +415,40 @@ def add(*args):
         out.extend(args)
 
 
+def _is_lib_file(name):
+    low = name.lower()
+    return low.endswith(('.lib', '.a', '.so', '.dylib', '.dll', '.o', '.obj')) or '.so.' in low
+
+
 visit(root)
 # (as pionc merges them: `[link]`, then `[link.<os>]`, then `[link.<target>]`)
 links = [(d, sec, toml(os.path.join(d, 'pion.toml')).get(sec, {}))
          for d in order for sec in ('link', 'link.' + os_name, 'link.' + target)]
 obj_idx = 0
+sp_idx = 0
 for d, sec, link in links:
     for k in ('search_paths', 'search_path'):
         for p in strings(link.get(k, '')):
-            add('-L' + os.path.normpath(os.path.join(d, p)))
+            path = os.path.normpath(os.path.join(d, p))
+            if export_dir:
+                if not os.path.isdir(path):
+                    sys.exit('link-stillfail.sh: %s/pion.toml [%s] search_path %s does not exist' % (d, sec, path))
+                sp_rel = 'search_paths/%02d' % sp_idx
+                sp_idx += 1
+                sp_dst = os.path.join(export_dir, sp_rel)
+                os.makedirs(sp_dst, exist_ok=True)
+                copied = 0
+                for entry in sorted(os.listdir(path)):
+                    src_f = os.path.join(path, entry)
+                    if os.path.isfile(src_f) and not os.path.islink(src_f) and _is_lib_file(entry):
+                        shutil.copy2(src_f, os.path.join(sp_dst, entry))
+                        copied += 1
+                if copied == 0:
+                    sys.exit('link-stillfail.sh: %s/pion.toml [%s] search_path %s has no library files to export'
+                             % (d, sec, path))
+                add('-L@PREBUILT_DIR@/' + sp_rel)
+            else:
+                add('-L' + path)
     for k in ('objects', 'object'):
         for p in strings(link.get(k, '')):
             path = os.path.normpath(os.path.join(d, p))
@@ -446,6 +476,10 @@ for d, sec, link in links:
             add('-Wl,-rpath,' + p)
     # (the flags of a package go in whole, never one word at a time: `-Xlinker a -Xlinker b` keeps its pairs)
     add(*strings(link.get('flags', '')))
+if export_dir:
+    for a in out:
+        if a.startswith('-L') and '@PREBUILT_DIR@' not in a:
+            sys.exit('link-stillfail.sh: refusing to export unrewritten search path %r' % (a,))
 for a in out:
     print(a)
 PY

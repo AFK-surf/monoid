@@ -34,12 +34,14 @@ WORKFLOW_FILE = REPO_ROOT / ".github/workflows/pion-ui.yml"
 def _populate_win_src(src: Path, arch: str = "x64") -> None:
     (src / "compat").mkdir(parents=True, exist_ok=True)
     (src / "objects").mkdir(parents=True, exist_ok=True)
+    (src / "search_paths" / "00").mkdir(parents=True, exist_ok=True)
     (src / f"libstillfail_win_{arch}.a").write_bytes(b"staticlib-" + arch.encode())
     (src / "pion_rt.obj").write_bytes(b"pion-rt-obj-" + arch.encode())
     (src / "compat" / "moonbit.h").write_text("/* moonbit.h */\n", encoding="utf-8")
-    (src / "objects" / "WebView2LoaderStatic.lib").write_bytes(b"wv2-lib")
+    (src / "objects" / "00_extra.obj").write_bytes(b"obj-bytes")
+    (src / "search_paths" / "00" / "WebView2LoaderStatic.lib").write_bytes(b"wv2-lib")
     (src / "sys-args.txt").write_text(
-        "@PREBUILT_DIR@/objects/WebView2LoaderStatic.lib\n-ld3d11\n-luser32\n",
+        "-L@PREBUILT_DIR@/search_paths/00\n@PREBUILT_DIR@/objects/00_extra.obj\n-lWebView2LoaderStatic\n-ld3d11\n-luser32\n",
         encoding="utf-8",
     )
 
@@ -97,6 +99,8 @@ class TestPackAndVerify(unittest.TestCase):
                 self.assertEqual(manifest["tree_id"], TREE_A)
                 self.assertEqual(manifest["pion_sha"], PION_SHA)
                 self.assertIn(f"libstillfail_win_{arch}.a", manifest["files"])
+                self.assertIn("search_paths/00/WebView2LoaderStatic.lib", manifest["files"])
+                self.assertEqual(manifest["schema_version"], 2)
                 verified = ci_mq_artifact.verify_extracted_dir(out, kind, TREE_A, PION_SHA)
                 self.assertEqual(verified, manifest)
 
@@ -133,6 +137,30 @@ class TestPackAndVerify(unittest.TestCase):
             (out / "pion_rt.obj").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
                 ci_mq_artifact.verify_extracted_dir(out, "win-x64", TREE_A, PION_SHA)
+
+    def test_pack_and_verify_reject_unrewritten_search_path_and_old_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            _populate_win_src(src, "x64")
+            (src / "sys-args.txt").write_text(
+                "-LC:/Users/runner/.cache/pion/git/checkouts/abc/webview2\n-lWebView2LoaderStatic\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "unrewritten search path"):
+                ci_mq_artifact.pack_artifact("win-x64", TREE_A, PION_SHA, src, root / "out")
+
+            # v1 schema_version rejected so pre-hotfix Windows artifacts fail-open.
+            src2 = root / "src2"
+            out2 = root / "out2"
+            _populate_win_src(src2, "x64")
+            ci_mq_artifact.pack_artifact("win-x64", TREE_A, PION_SHA, src2, out2)
+            mf_path = out2 / "manifest.json"
+            mf = json.loads(mf_path.read_text(encoding="utf-8"))
+            mf["schema_version"] = 1
+            mf_path.write_text(json.dumps(mf), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "schema_version mismatch"):
+                ci_mq_artifact.verify_extracted_dir(out2, "win-x64", TREE_A, PION_SHA)
 
     def test_safe_extract_rejects_traversal_and_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -186,23 +214,28 @@ class TestFetchArtifact(unittest.TestCase):
             dest = root / "dest"
 
             def fake_gh_json(api, path, token, deadline):
-                if "/runs?" in path:
-                    return {
-                        "workflow_runs": [
-                            _make_run(run_id=100, event="pull_request"),
-                            _make_run(run_id=101, conclusion="failure"),
-                            _make_run(run_id=102, repo="evil/monoid"),
-                            _make_run(run_id=103, run_number=60, head_sha=MG_SHA),
-                        ]
-                    }
-                if f"/git/commits/{MG_SHA}" in path:
-                    return {"tree": {"sha": TREE_A}}
-                if "/runs/103/artifacts" in path:
+                if f"/actions/artifacts?name={art_name}&per_page=10" in path:
                     return {
                         "artifacts": [
-                            {"name": art_name, "expired": False, "archive_download_url": "https://example.invalid/art.zip"}
+                            {"id": 10, "name": art_name, "expired": False, "archive_download_url": "https://example.invalid/pr.zip", "workflow_run": {"id": 100}},
+                            {"id": 11, "name": art_name, "expired": False, "archive_download_url": "https://example.invalid/fail.zip", "workflow_run": {"id": 101}},
+                            {"id": 12, "name": art_name, "expired": False, "archive_download_url": "https://example.invalid/evil.zip", "workflow_run": {"id": 102}},
+                            {"id": 13, "name": art_name, "expired": False, "archive_download_url": "https://example.invalid/otherwf.zip", "workflow_run": {"id": 104}},
+                            {"id": 9, "name": art_name, "expired": False, "archive_download_url": "https://example.invalid/art.zip", "workflow_run": {"id": 103}},
                         ]
                     }
+                if path.endswith("/actions/runs/100"):
+                    return _make_run(run_id=100, event="pull_request")
+                if path.endswith("/actions/runs/101"):
+                    return _make_run(run_id=101, conclusion="failure")
+                if path.endswith("/actions/runs/102"):
+                    return _make_run(run_id=102, repo="evil/monoid")
+                if path.endswith("/actions/runs/104"):
+                    return _make_run(run_id=104, path=".github/workflows/other.yml")
+                if path.endswith("/actions/runs/103"):
+                    return _make_run(run_id=103, run_number=60, head_sha=MG_SHA)
+                if f"/git/commits/{MG_SHA}" in path:
+                    return {"tree": {"sha": TREE_A}}
                 raise AssertionError(f"unexpected path: {path}")
 
             def fake_download(url, token, out_path, deadline):
@@ -226,6 +259,7 @@ class TestFetchArtifact(unittest.TestCase):
             self.assertEqual(res["run_id"], "103")
             self.assertEqual(res["tree_id"], TREE_A)
             self.assertTrue((dest / "libstillfail_win_x64.a").is_file())
+            self.assertTrue((dest / "search_paths" / "00" / "WebView2LoaderStatic.lib").is_file())
             self.assertTrue((dest / "manifest.json").is_file())
 
     def test_fetch_ancestor_hit_when_unrelated_changed(self) -> None:
@@ -238,16 +272,18 @@ class TestFetchArtifact(unittest.TestCase):
             dest = root / "dest"
 
             def fake_gh_json(api, path, token, deadline):
-                if "/runs?" in path:
-                    return {"workflow_runs": [_make_run(run_id=205, head_sha=MG_SHA)]}
+                if "/actions/artifacts?name=" in path:
+                    if f"name={art_name}&" in path:
+                        return {
+                            "artifacts": [
+                                {"id": 20, "name": art_name, "expired": False, "archive_download_url": "https://example.invalid/arm64.zip", "workflow_run": {"id": 205}}
+                            ]
+                        }
+                    return {"artifacts": []}
+                if path.endswith("/actions/runs/205"):
+                    return _make_run(run_id=205, head_sha=MG_SHA)
                 if f"/git/commits/{MG_SHA}" in path:
                     return {"tree": {"sha": TREE_B}}
-                if "/runs/205/artifacts" in path:
-                    return {
-                        "artifacts": [
-                            {"name": art_name, "expired": False, "archive_download_url": "https://example.invalid/arm64.zip"}
-                        ]
-                    }
                 raise AssertionError(f"unexpected path: {path}")
 
             def fake_download(url, token, out_path, deadline):
@@ -306,16 +342,28 @@ class TestFetchArtifact(unittest.TestCase):
         )
         self.assertEqual(cands_web_core, [(COMMIT_0, TREE_A)])
 
-        # Unmapped path must stop ancestor scan immediately.
+        # Unmapped path inside pion-ui.yml's sparse checkout must stop ancestor scan immediately.
         cands_unmapped = ci_mq_artifact.eligible_ancestors(
             kind="win-x64",
             max_depth=4,
             workflow_path=WORKFLOW_FILE,
             log=logs.append,
             commits_fn=lambda n: [(COMMIT_0, TREE_A), (COMMIT_1, TREE_B)],
-            diff_fn=lambda base, head: ["scripts/brand_new_unmapped_file.py"],
+            diff_fn=lambda base, head: ["pion/app/scripts/brand_new_unmapped_file.py"],
         )
         self.assertEqual(cands_unmapped, [(COMMIT_0, TREE_A)])
+
+        # Unrelated path outside pion-ui.yml's sparse checkout must NEVER block ancestor scan.
+        for kind in ("win-x64", "win-arm64", "web"):
+            cands_outside = ci_mq_artifact.eligible_ancestors(
+                kind=kind,
+                max_depth=4,
+                workflow_path=WORKFLOW_FILE,
+                log=logs.append,
+                commits_fn=lambda n: [(COMMIT_0, TREE_A), (COMMIT_1, TREE_B)],
+                diff_fn=lambda base, head: ["pion/station-main/packages/station_drivers/src/mar.pion"],
+            )
+            self.assertEqual(cands_outside, [(COMMIT_0, TREE_A), (COMMIT_1, TREE_B)], kind)
 
     def test_fail_open_on_disable_flag_expired_or_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -354,11 +402,9 @@ class TestFetchArtifact(unittest.TestCase):
                 toolchain_path=tc,
                 log=lambda _: None,
                 gh_json_fn=lambda api, path, tok, dl: (
-                    {"workflow_runs": [_make_run(run_id=300, head_sha=MG_SHA)]}
-                    if "/runs?" in path
-                    else {"tree": {"sha": TREE_A}}
-                    if "/git/commits/" in path
-                    else {"artifacts": [{"name": art_name, "expired": True, "archive_download_url": "https://x"}]}
+                    {"artifacts": [{"id": 30, "name": art_name, "expired": True, "archive_download_url": "https://x", "workflow_run": {"id": 300}}]}
+                    if "/actions/artifacts?name=" in path
+                    else _make_run(run_id=300, head_sha=MG_SHA)
                 ),
                 commits_fn=lambda n: [(COMMIT_0, TREE_A)],
                 local_tree_fn=lambda sha: None,

@@ -658,7 +658,7 @@ jobs:
             --kind win-x64 \
             --dest "$DEST" \
             --max-depth 16 \
-            --timeout 15 \
+            --timeout 30 \
             --github-output "$GITHUB_OUTPUT"
           if [ -s "$DEST/libstillfail_win_x64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
             {
@@ -925,7 +925,7 @@ jobs:
             --kind win-arm64 \
             --dest "$DEST" \
             --max-depth 16 \
-            --timeout 15 \
+            --timeout 30 \
             --github-output "$GITHUB_OUTPUT"
           if [ -s "$DEST/libstillfail_win_arm64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
             {
