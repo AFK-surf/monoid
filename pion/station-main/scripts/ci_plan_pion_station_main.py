@@ -1165,6 +1165,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/undone.py",
     "scripts/undone.sh",
     "scripts/undone_test.sh",
+    "scripts/web-deltas.ts",
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
     "scripts/with-timeout-test.sh",
