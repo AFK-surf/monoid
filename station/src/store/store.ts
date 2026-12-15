@@ -1344,6 +1344,15 @@ export class Store {
     return r ? toSession(r) : null;
   }
 
+  /// The `limit` sessions last at work and not archived (`sessions_live`), latest first: whose accounts a station's own
+  /// helper is asked on where no chat names its sessions (sessions/organize.ts). Pion: projects_organize_job.pion.
+  latestLiveSessions(limit: number): SessionRow[] {
+    return this.#all(
+      "SELECT s.*, NULL AS compaction_times FROM sessions s WHERE s.archived_at IS NULL ORDER BY s.last_active_at DESC LIMIT ?",
+      limit,
+    ).map(toSession);
+  }
+
   /// The sessions of `keys` that there are, read in one statement.
   sessionsOf(keys: readonly string[]): SessionRow[] {
     if (keys.length === 0) return [];
@@ -2008,14 +2017,16 @@ export class Store {
     const isHome = ws === "" || (home !== null && ws === home);
     const wsCond = ws === "" ? "s.ws IS NULL" : isHome ? "(s.ws IS NULL OR s.ws = ?)" : "s.ws = ?";
     const wsArgs: (string | number)[] = ws === "" ? [] : [ws];
+    // (the home workspace's: a thread with no session too, as seen.ts `threadSeen` sees it)
+    const member = `EXISTS (
+           SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session
+           WHERE m.thread = t.id AND ${wsCond}
+         )`;
     const r = this.#one(
       `SELECT 1 AS ok
        FROM threads t INDEXED BY threads_project
        WHERE t.project = ? AND t.project IS NOT NULL AND t.project != ''
-         AND EXISTS (
-           SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session
-           WHERE m.thread = t.id AND ${wsCond}
-         )
+         AND ${isHome ? `(NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) OR ${member})` : member}
        LIMIT 1`,
       norm, ...wsArgs,
     );
@@ -2252,7 +2263,7 @@ export class Store {
             for (const r of rows) {
               const id = Number(r.id);
               lastId = id;
-              this.#run("UPDATE threads SET project = ? WHERE id = ?", effectiveTo, id);
+              this.#run("UPDATE threads SET project_rev = project_rev + 1, project = ? WHERE id = ?", effectiveTo, id);
               updated++;
               pending.push({ type: "thread", id, entries: [] });
             }
@@ -2379,6 +2390,7 @@ export class Store {
     session: string,
     connect: string,
     initialProject?: string | null,
+    lockProject = false,
   ): ThreadRow {
     const ownSurface = ownName(surface);
     const ownConnect = ownName(connect);
@@ -2396,7 +2408,7 @@ export class Store {
           pending.push({ type: "thread", id: thread.id, entries: [] });
         }
         if (normProject !== null) {
-          this.#run("UPDATE threads SET project = ?, project_locked = 0 WHERE id = ?", normProject, thread.id);
+          this.#run("UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ? WHERE id = ?", normProject, lockProject && normProject !== "" ? 1 : 0, thread.id);
           pending.push({ type: "thread", id: thread.id, entries: [] });
           const updated = this.#one("SELECT * FROM threads WHERE id = ?", thread.id);
           return updated ? toThread(updated) : thread;
@@ -3526,6 +3538,20 @@ export class Store {
       session,
     );
     return r ? toThread(r) : null;
+  }
+
+  /// The folder (project) of a session's chat: its home chat's, else that of the first thread it joined; null for none.
+  /// Both reads by an index and one row (`threads_home`, `thread_sessions_session`). Pion: projects_folder.pion.
+  sessionFolder(session: string): string | null {
+    const home = this.#one(
+      "SELECT project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1",
+      session,
+    );
+    const row = home ?? this.#one(
+      "SELECT t.project AS project FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY ts.rowid LIMIT 1",
+      session,
+    );
+    return row && typeof row.project === "string" && row.project !== "" ? row.project : null;
   }
 
   /// Chats of their own on the page (no session's home) still in lists.
@@ -7410,7 +7436,7 @@ export class Store {
         const changed = nextProject !== curProject || nextLocked !== (curLocked ? 1 : 0) || nextTagsJson !== curTagsJson;
         if (changed) {
           this.#run(
-            "UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?",
+            "UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?",
             nextProject, nextLocked, nextTagsJson, threadId,
           );
           pending.push({ type: "thread", id: threadId, entries: [] });
@@ -7420,6 +7446,50 @@ export class Store {
       });
       changes.push(...pending);
       return result;
+    });
+  }
+
+  /// A member's classification of many chats at once (`POST /threads/batch-classify`), each as
+  /// `setThreadClassification` with `lock` and `force` would, all in one BEGIN IMMEDIATE transaction: a chat not here
+  /// is answered `unknown thread` alone, the others kept. Projects and tags come normalized. Pion: projects_batch.pion.
+  setThreadsClassification(
+    items: readonly { thread: number; project?: string | null; tags?: readonly string[] | null; locked?: boolean; expectProject?: string }[],
+  ): { thread: number; ok: boolean; changed?: boolean; error?: string; skipped?: true; project?: string | null; locked?: boolean; prevProject?: string; prevLocked?: boolean; projectRev?: number }[] {
+    return this.#with((changes) => {
+      const pending: StoreChange[] = [];
+      const out = this.#tx(() => {
+        const results: { thread: number; ok: boolean; changed?: boolean; error?: string; skipped?: true; project?: string | null; locked?: boolean; prevProject?: string; prevLocked?: boolean; projectRev?: number }[] = [];
+        for (const item of items) {
+          const row = this.#one("SELECT project, project_locked, tags, project_rev FROM threads WHERE id = ?", item.thread);
+          if (row == null) {
+            results.push({ thread: item.thread, ok: false, error: `unknown thread ${item.thread}` });
+            continue;
+          }
+          const curProject = typeof row.project === "string" ? row.project : null;
+          // (asked only where it still is where its asker saw it: moved since by another, it is left as it is)
+          if (item.expectProject !== undefined && (curProject ?? "") !== item.expectProject) {
+            results.push({ thread: item.thread, ok: false, skipped: true, error: `thread ${item.thread} is in another project now` });
+            continue;
+          }
+          const curTags = parseThreadTags(row.tags) ?? [];
+          const nextProject = item.project === undefined ? curProject : item.project;
+          const nextTags = item.tags === undefined ? curTags : item.tags ?? [];
+          const nextTagsJson = nextTags.length > 0 ? JSON.stringify(nextTags) : null;
+          const curTagsJson = curTags.length > 0 ? JSON.stringify(curTags) : null;
+          const locked = item.locked !== false;
+          const changed = nextProject !== curProject || row.project_locked !== (locked ? 1 : 0) || nextTagsJson !== curTagsJson;
+          if (changed) {
+            this.#run("UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?", nextProject, locked ? 1 : 0, nextTagsJson, item.thread);
+            pending.push({ type: "thread", id: item.thread, entries: [] });
+          }
+          // (its projectRev as it stands now: one more where it was written)
+          const projectRev = (typeof row.project_rev === "number" ? row.project_rev : 0) + (changed ? 1 : 0);
+          results.push({ thread: item.thread, ok: true, changed, project: nextProject, locked, prevProject: curProject ?? "", prevLocked: row.project_locked === 1, ...(projectRev > 0 ? { projectRev } : {}) });
+        }
+        return results;
+      });
+      changes.push(...pending);
+      return out;
     });
   }
 
@@ -7573,7 +7643,7 @@ export class Store {
               outInfoRefs = clean.length > 0 ? clean : null;
             }
           }
-          this.#run("UPDATE threads SET project = ?, project_locked = 1 WHERE id = ?", target, threadId);
+          this.#run("UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = 1 WHERE id = ?", target, threadId);
         } else {
           status = "dismissed";
           if (input.markCross === true) {
@@ -8028,7 +8098,7 @@ export class Store {
           for (const r of rows) {
             const id = Number(r.id);
             lastId = id;
-            this.#run("UPDATE threads SET project = ? WHERE id = ?", to, id);
+            this.#run("UPDATE threads SET project_rev = project_rev + 1, project = ? WHERE id = ?", to, id);
             pending.push({ type: "thread", id, entries: [] });
             updated++;
           }

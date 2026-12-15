@@ -656,7 +656,7 @@ pub fn parse_topic(raw : base_codec::Json) -> Option[Topic] {
   }
   if name == "chats" {
     match base_codec::json_obj_get(params, "groupBy") {
-      Some(base_codec::Json::Str(g)) => if g != "time" && g != "project" { return None }
+      Some(base_codec::Json::Str(g)) => if g != "time" && g != "project" && g != "arc" { return None }
       Some(_) => return None
       None => ()
     }

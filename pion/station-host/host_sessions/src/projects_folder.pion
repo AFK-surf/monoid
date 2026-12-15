@@ -1,0 +1,127 @@
+import "base_codec"
+import "crypto"
+import "sql_db"
+import "station_sessions"
+
+// A folder's own prompt for the agents of its chats (station/src/projects/folder.ts, sessions/projects.ts
+// `sessionFolderInstructions`, `formatFolderContextDelta`, store.ts `sessionFolder`), byte for byte: said as its
+// process opens (launch.pion `launch_instructions`, after the workspace's instructions and memory, before a preset's)
+// and, as the chat is moved or its folder's prompt changes, once in the head of the next message (pending_turns.pion),
+// never by opening its process again. A folder with no note and no refs says nothing.
+
+// A folder name in an attribute (`folderAttr`).
+fn folder_attr(name : String) -> String {
+  name.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+// What the agent of a chat in folder `name` is told of it (`folderInstructions`): "" with no note and no refs.
+fn folder_instructions(name : String, note : String, refs : Array[String]) -> String {
+  if name == "" || (note == "" && refs.length() == 0) { return "" }
+  let lines : Array[String] = [
+    "This chat belongs to the folder \"" + name + "\". Follow its context and instructions below (priority: current user turn > preset instructions > folder instructions > global MEMORY.md):",
+    "<folder-instructions name=\"" + folder_attr(name) + "\">",
+  ]
+  if note != "" { lines.push(note) }
+  if refs.length() > 0 {
+    lines.push("References:")
+    for r in refs { lines.push("- " + r) }
+  }
+  lines.push("</folder-instructions>")
+  lines.join("\n")
+}
+
+// The folder of a session's chat (store.ts `sessionFolder`): its home chat's, else the first thread it joined's.
+fn session_folder(db : sql_db::Db, key : String) -> String {
+  let k = [base_codec::json_str(key)]
+  let home = match db.first("SELECT project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1", k) {
+    Ok(r) => r
+    Err(_) => return ""
+  }
+  let row = match home {
+    Some(r) => Some(r)
+    None => match db.first("SELECT t.project AS project FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY ts.rowid LIMIT 1", k) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  }
+  match row {
+    Some(r) => match sql_db::row_val(r, "project") { Str(p) => p; _ => "" }
+    None => ""
+  }
+}
+
+// The folder of session `key` and its prompt (`sessionFolderInstructions`), PROJECTS.jsonl read as
+// `projects_read_best` reads it. A session of a workspace while this station's own is unknown says none.
+// A workspace with no folder of a prompt says none without reading its chats (`hasFolderPrompts`).
+fn session_folder_instructions(db : sql_db::Db, data : String, key : String, ws : Option[String], home : Option[String]) -> (String, String) {
+  if data == "" || (ws.is_some() && home.is_none()) { return ("", "") }
+  let root = match agent_root(data) { Ok(r) => r; Err(_) => return ("", "") }
+  let agent_home = match station_sessions::workspace_agent_home_path(root, ws, home) { Ok(h) => h; Err(_) => return ("", "") }
+  let doc = projects_read_best(agent_home)
+  if !has_folder_prompts(doc) { return ("", "") }
+  let name = session_folder(db, key)
+  let text = match doc.get(name) {
+    Some(e) if name != "" => folder_instructions(name, e.text("note").unwrap_or(""), e.refs())
+    _ => ""
+  }
+  (name, text)
+}
+
+// Whether any folder has a prompt, a note or refs (`hasFolderPrompts`).
+fn has_folder_prompts(doc : PDoc) -> Bool {
+  for name in doc.names {
+    match doc.get(name) {
+      Some(e) => if e.text("note").unwrap_or("") != "" || e.refs().length() > 0 { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+// Its folder's prompt as put after the station's instructions ("\n\n" before it), "" for none.
+fn folder_block(text : String) -> String { if text == "" { "" } else { "\n\n" + text } }
+
+// The head of the next message where the folder or its prompt changed since it was told (`folderContextDelta`), and
+// what is told now (`[name, hash]`). `told` empty: nothing told yet, what is now taken as told, saying nothing.
+fn folder_context_delta(told : Array[String], name : String, text : String) -> Option[(String, Array[String])] {
+  let now = [name, crypto::sha256_hex(text.to_bytes())]
+  if told.length() < 2 { return Some(("", now)) }
+  if told[0] == name && told[1] == now[1] { return None }
+  if text != "" {
+    return Some(("<folder-context-changed folder=\"" + folder_attr(name) + "\">\n" + text + "\n</folder-context-changed>", now))
+  }
+  // (out of a folder, or into one with no prompt: said only where a prompt was told before)
+  if told[1] != crypto::sha256_hex("".to_bytes()) { return Some(("<folder-context-changed folder=\"\" />", now)) }
+  Some(("", now))
+}
+
+// What session `key` was last told of its folder.
+fn folder_told(owner : TurnOwner, key : String) -> Array[String] {
+  match owner.projects_told.get(key) { Some(st) => st.folder; None => [] }
+}
+
+fn mark_folder_told(owner : TurnOwner, key : String, now : Array[String]) -> Unit {
+  if now.length() < 2 { return }
+  let st = match owner.projects_told.get(key) {
+    Some(existing) => existing
+    None => {
+      let fresh = ProjectsToldState::{ names: [], tags: [], folder: [] }
+      owner.projects_told.set(key, fresh)
+      fresh
+    }
+  }
+  st.folder.clear()
+  for x in now { st.folder.push(x) }
+}
+
+// The `<folder-context-changed>` head for this delivery (`formatFolderContextDelta`): its text ("" for none) and
+// what to mark told once the delivery went (a first look too: nothing is kept of one that did not go).
+fn format_folder_context_delta(db : sql_db::Db, owner : TurnOwner, key : String, row_ws : String, home_ws_res : Result[Option[String], String]) -> (String, Array[String]) {
+  let home = match home_ws_res { Ok(h) => h; Err(_) => return ("", []) }
+  let ws = if row_ws != "" { Some(row_ws) } else { home }
+  let (name, text) = session_folder_instructions(db, owner.data, key, ws, home)
+  match folder_context_delta(folder_told(owner, key), name, text) {
+    None => ("", [])
+    Some((said, now)) => (said, now)
+  }
+}

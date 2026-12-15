@@ -162,7 +162,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     ])?
     match prop(ask,"project") {
       Str(project) => match station_store::normalize_project(project) {
-        Ok(value) => { let _ = db.run("UPDATE threads SET project=?1 WHERE id=?2",[nullable_text(value),base_codec::json_int64(tid)])? }
+        Ok(value) => { let _ = db.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1 WHERE id=?2",[nullable_text(value),base_codec::json_int64(tid)])? }
         Err(e) => return Err(reject(e))
       }
       _ => ()

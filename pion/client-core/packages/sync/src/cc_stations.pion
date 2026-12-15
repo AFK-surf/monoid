@@ -67,6 +67,17 @@ pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams :
   self.station_streams.set(st, streams.with_build(self.build_said).with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) })))
 }
 
+/// The default station reached over one transport of its own (core_runtime `attach_loopback_transport`, a station on
+/// this machine): its events, its sync and the outbox's writes all go on it, so it is reached as a station attached
+/// for it is (`projects_reached`), never by the outbox's fallback transport, which is no link of it.
+pub fn ClientCore::use_default_transport(self : ClientCore, transport : StationTransport, event_stream : Option[StationEventStream], streams : StationStreams) -> Unit {
+  self.events.set_transport(transport)
+  self.events.set_event_stream(event_stream)
+  self.sync.set_transport(transport)
+  self.local_outbox.register_station_transport(self.station, transport)
+  self.set_station_streams(self.station, streams)
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting

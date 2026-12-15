@@ -44,8 +44,12 @@ fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
 /// page in view, `list_ground` the list's ground (round its faces), `more` another row under it, `at` where its list
 /// stands; tips in `tips`, pictures asked for on `stint`. `kept`: in a list made once, whether its chat is gone from that
 /// list, its line kept (its tray offering 撤销 there, then closing): its archive said there (archive_row's `here`). The
-/// row's node.
-pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool) -> view::View {
+/// row's node. `compact` (as it is as the row is made: its list made again as it changes): its title alone, its mark
+/// before it, in a row as high as that line and room round it (sf's list_row_compact_h): nothing under it, nothing at
+/// its end but 归档 pointed at. `in_folder`: whether it is under a folder's heading (a list grouped by folder): its words
+/// where the folder's name is, its mark beside them where the folder's mark is, the row as wide as ever.
+pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool) -> view::View {
+  let compact = match compact { Some(c) => signals::untracked(c), None => false }
   let list_ground = match list_ground { Some(v2) => v2, None => fn() { sf::theme().p.bg } }
   let more = match more { Some(v2) => v2, None => false }
 
@@ -125,12 +129,22 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         } else {
           row_last
         }
+      } else if more && compact {
+        // (a line each: a hair under it, a pointer's ground apart from the next's)
+        sf::list_row_slot(at).then(compact_row_apart)
       } else if more {
         sf::list_row_slot(at).then(ui::style(mb?=sf::list_more(at).base.pb))
       } else {
         sf::list_row_slot(at)
       }
     }, loc="src/sfpages/chat_row_node.pion@stillfail")
+    // (a mouse's: what drags it elsewhere, a folder's (sidebar_node's), its own row's box)
+    if !finger {
+      match drags {
+        Some(d) => d(slot)
+        Option::None => ()
+      }
+    }
     let swipes = finger && sf::more_held()
     let holder = if finger {
       slot.box(fn(sw) { sf::style_node(sw, fn() { sf::list_row_slot(at) }, loc="src/sfpages/chat_row_node.pion@stillfail") }, loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -248,7 +262,17 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     // whole screen at its second line's end; the row pointed at says when instead)
     let cornered = fn() { at != .Whole && !shows_time() && row_aside_shows(item(), lead) }
     let face_ground = fn() { sf::over(list_ground(), if lifted() > 0.0 { t().p.raised } else { ground() }) }
-    sf::list_row_node(row, at, ground=ground, high=true, end_room=fn() { if archive_key() { sf::row_keys_room(1) } else { 0.0 } }, corner?=if at != .Whole {
+    // (two lines under a folder's heading: both where the folder's name is, its mark out in the folder's mark's column;
+    // a line each has that column already)
+    let kid = match in_folder {
+      Some(f) if !compact => f
+      _ => fn() { false }
+    }
+    let indent = match in_folder {
+      Some(_) if !compact => Some(fn() { if kid() { folder_row_in } else { 0.0 } })
+      _ => Option::None
+    }
+    sf::list_row_node(row, at, ground=ground, high=true, compact=compact, indent?=indent, end_room=fn() { if archive_key() { sf::row_keys_room(1) } else { 0.0 } }, corner?=if at != .Whole && !compact {
       Some(fn(k : view::View) { row_aside_node(k, src, tips, item, lead, face_ground, stint) })
     } else {
       Option::None
@@ -259,17 +283,52 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         if t == "busy" && item().offline is Some(_) { "stalled" } else { t }
       }
       // (the show's own box its slot: a box a part, no box round one)
-      h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
-        sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
-        // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
-        chat_mark_node(m, tone, echoed=fn() {
-          let x = item()
-          sfbase::row_lead(x) == "wait" && (x.state_text is Some(_) || x.decision_text is Some(_))
-        })
-      }, loc="src/sfpages/chat_row_node.pion@stillfail")
-      h.pick(renaming, fn(n, on) {
+      let echoed = fn() {
+        let x = item()
+        sfbase::row_lead(x) == "wait" && (x.state_text is Some(_) || x.decision_text is Some(_))
+      }
+      if compact {
+        // (a line each: its mark's column there whether it has one or not, so every title of a folder starts in one
+        // line, where the folder's name does)
+        h.box(fn(col) {
+          // (a finger's line 8 from its mark (the theme's), a pointer's 6: the title where it is either way, the mark's
+          // middle where a folder's mark's is)
+          if finger {
+            col.margin(.Is((0.0, 0.0, -2.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          }
+          col.width(.Is(Some(compact_mark_w)), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          // (no second line here: its ring breathes as its own)
+          col.show(fn() { tone() != "" && !renaming() }, fn(m) { chat_mark_node(m, tone, echoed=fn() { false }) }, loc="src/sfpages/chat_row_node.pion@stillfail")
+          // (no mark of its own: what its second line would lead with (watched, waiting, asking, done, archived) in its
+          // place, as that line has it)
+          let lead_now = fn() {
+            let x = item()
+            if sfbase::chat_move_shown(x.station, x.session, x.moving) is Some(_) || (x.state_text is None && x.decision_text is None) {
+              ""
+            } else {
+              match sfbase::row_lead(x) {
+                "watch" | "wait" | "need" | "done" | "archive" => sfbase::row_lead(x)
+                _ => ""
+              }
+            }
+          }
+          col.show(fn() { tone() == "" && !renaming() && lead_now() != "" }, fn(m) {
+            lead_mark_node(m, tips, lead_now, fn() { item().state_text.unwrap_or("") }, fn() { item().unsent && sfbase::chat_move_shown(item().station, item().session, item().moving) is None })
+          }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        |> ignore
+      } else {
+        h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
+          // (under a folder's heading: out before its words, in the folder's mark's column, taking none of the line)
+          sf::style_node(m, fn() { if !kid() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+          // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
+          chat_mark_node(m, tone, echoed~)
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+      }
+      h.pick(renaming, fn(n, editing) {
         // (what is left of the line, from none: its title cut short in it, what stands at its end kept whole)
         n.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        let on = editing
         if on {
           rename_node(n, src, item, at)
           return
@@ -301,6 +360,14 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           (Some(why), _) | (None, Some(why)) => why
           _ => ""
         }
+      }
+      // (a line each: at its end who is in it, as a row of two shows it in its corner, but while 归档 is offered there)
+      if compact {
+        h.show(fn() { !renaming() && !archive_key() && row_aside_shows(item(), lead) }, along_row=true, fn(a) {
+          a.shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          row_aside_node(a, src, tips, item, lead, face_ground, stint)
+        }, loc="src/sfpages/chat_row_node.pion@stillfail")
+        return
       }
       let windows = ui::windows_here()
       h.each(fn() {
@@ -401,7 +468,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           match kind {
             Some(which) => {
               state_at.v = Some(s)
-              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent && moving() is Option::None }, fill_w=false)
+              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent && moving() is Option::None }, fill_w=false, out_mark=kid)
             }
             Option::None => sf::styled_words(s, fn() { item().last.unwrap_or("") }, fn() { t().chat_list.last }) |> ignore
           }
@@ -518,9 +585,14 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         o
         .over(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail")
         .lines_up(.Is(Some(.End)), loc="src/sfpages/chat_row_node.pion@stillfail")
-        .padding(.Is((0.0, paint::capsule_in(sf::row_corner, row_key_side), sf::list_end_column(at) - row_key_side / 2.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail")
         .offset(.By(fn() { (off.shown(o), 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
         |> ignore
+        // (in a row of its title alone, in its middle)
+        if compact {
+          o.padding(.By(fn() { (0.0, sf::dmax(0.0, (sf::list_row_compact_h(o) - row_key_side) / 2.0), sf::list_end_column(at) - row_key_side / 2.0, 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        } else {
+          o.padding(.Is((0.0, paint::capsule_in(sf::row_corner, row_key_side), sf::list_end_column(at) - row_key_side / 2.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        }
         sf::action_box_node(o, fn() { sf::t("web-main.chat.archiveNamed", args=[("title", item().title)]) }, fn(_) {
           then_whole(fn(w) { archive_row(src, w, here=kept is Some(_)) }, fn() { })
         }, fn(k) {

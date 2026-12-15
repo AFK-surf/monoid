@@ -118,6 +118,17 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.log_indices.logs.clear()
   self.log_indices.total = 0
   self.account_epoch += 1L
+  // (what waited its turn to be classified was the account's)
+  for qk in self.classify_queues.keys() {
+    match self.classify_queues.get(qk) {
+      Some(q) => {
+        q.waiting.clear()
+        q.place = None
+      }
+      None => ()
+    }
+  }
+  self.classify_queues.clear()
   self.run_epoch += 1L
   self.restore_check_seqs.clear()
   // (the update notices a page held open, and a chat's wait for its agent's cache to run out, are the account's)

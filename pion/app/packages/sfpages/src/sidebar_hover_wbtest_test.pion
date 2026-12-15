@@ -10,8 +10,8 @@ fn hover_group(key : String, n : Int) -> sfbase::ChatDay {
   ])))
   sfbase::ChatDay::{
     key, label: key, group_kind: "project", group_project: Some(key), chat_count: n,
-    running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, collapsed: false,
-    day_breaks: [], items: [item],
+    running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0,
+    collapsed: false, day_breaks: [], group_icon: "", items: [item],
   }
 }
 
@@ -121,8 +121,8 @@ test "grouped sidebar hover: undo joins its current group when the anchor belong
 fn empty_hover_group(key : String, n : Int) -> sfbase::ChatDay {
   sfbase::ChatDay::{
     key, label: key, group_kind: "project", group_project: Some(key), chat_count: n,
-    running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, collapsed: false,
-    day_breaks: [], items: [],
+    running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0,
+    collapsed: false, day_breaks: [], group_icon: "", items: [],
   }
 }
 

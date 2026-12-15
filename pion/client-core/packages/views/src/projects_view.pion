@@ -296,6 +296,8 @@ fn sort_names_by(names : Array[String], by : (String) -> Int64, cmp : (String, S
 pub struct ProjectInfo {
   pub note : Option[String]
   pub refs : Array[String]
+  /// The folder's own icon (`glyph:<name>[:<colour>]` or an emoji), none for the default folder.
+  pub icon : Option[String]
 }
 
 /// `normalizeInfoMap` of `workspace_pref(ws, "choice:projectsInfo")`.
@@ -347,7 +349,14 @@ pub fn projects_info_from(t : String) -> Map[String, ProjectInfo] {
           }
           _ => ()
         }
-        out.set(name, ProjectInfo::{ note, refs })
+        let icon = match base_codec::json_get(entry, "icon") {
+          Some(base_codec::Json::Str(n)) => {
+            let t = js_trim(n)
+            if t.length() > 0 { Some(t) } else { None }
+          }
+          _ => None
+        }
+        out.set(name, ProjectInfo::{ note, refs, icon })
       }
     }
     _ => ()
@@ -655,9 +664,9 @@ pub fn ProjectRows::page(
         continue
       }
     }
-    let has_info = match self.entry(name) {
-      Some(m) => m.note.is_some() || m.refs.length() > 0
-      None => false
+    let (has_info, icon) = match self.entry(name) {
+      Some(m) => (m.note.is_some() || m.refs.length() > 0, m.icon)
+      None => (false, None)
     }
     let item_of = fn(shown : String) -> base_codec::Json {
       let fs : Array[(String, base_codec::Json)] = [
@@ -679,6 +688,7 @@ pub fn ProjectRows::page(
       }
       fs.push(("latestActiveAt", base_codec::json_int64(stats.latest_active_at)))
       fs.push(("hasInfo", base_codec::json_bool(has_info)))
+      match icon { Some(i) => fs.push(("icon", base_codec::json_str(i))); None => () }
       base_codec::json_obj(fs)
     }
     let mut item = item_of(name)
@@ -847,16 +857,19 @@ pub fn tags_page(counts : Map[String, Int], stations : Array[String], pages : Pr
 
 // ── `project` ──
 
-/// `infoRevisionOf`: 16 hex digits over `[note, refs]` as JSON (UTF-8 bytes), changing with either.
-fn info_revision_of(note : Option[String], refs : Array[String]) -> String {
+/// `infoRevisionOf`: 16 hex digits over `[note, refs]` (`[note, refs, icon]` where the folder has an icon) as JSON
+/// (UTF-8 bytes), changing with any of them.
+fn info_revision_of(note : Option[String], refs : Array[String], icon : Option[String]) -> String {
   let rs : Array[base_codec::Json] = []
   for i in 0..<refs.length() {
     rs.push(base_codec::json_str(refs[i]))
   }
-  let text = base_codec::json_stringify(base_codec::json_arr([
+  let parts = [
     match note { Some(n) => base_codec::json_str(n); None => base_codec::json_null() },
     base_codec::json_arr(rs),
-  ]))
+  ]
+  match icon { Some(i) => parts.push(base_codec::json_str(i)); None => () }
+  let text = base_codec::json_stringify(base_codec::json_arr(parts))
   let bytes = text.to_bytes()
   let mask = u32_mask_pv()
   let mut h1 : Int64 = (0x811C.to_int64() << 16) | 0x9DC5.to_int64()
@@ -964,12 +977,12 @@ pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -
     Some(c) => (c.chat_count, c.running_count, c.waiting_count, c.latest_active_at)
     None => (0, 0, 0, 0L)
   }
-  let (note, refs) = match self.entry(name) {
-    Some(m) => (m.note, m.refs)
-    None => (None, [])
+  let (note, refs, icon) = match self.entry(name) {
+    Some(m) => (m.note, m.refs, m.icon)
+    None => (None, [], None)
   }
   let has_info = note.is_some() || refs.length() > 0
-  let revision = info_revision_of(note, refs)
+  let revision = info_revision_of(note, refs, icon)
   let safe_name = truncate_json_string(name, 512)
   let (in_note, offset) = parse_detail_cursor(cursor)
   let out = fn(note_chunk : Option[String], page : Array[String], next : Option[String]) -> base_codec::Json {
@@ -990,6 +1003,7 @@ pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -
     }
     fs.push(("latestActiveAt", base_codec::json_int64(latest)))
     fs.push(("hasInfo", base_codec::json_bool(has_info)))
+    match icon { Some(i) => fs.push(("icon", base_codec::json_str(i))); None => () }
     fs.push(("infoRevision", base_codec::json_str(revision)))
     match next {
       Some(c) => fs.push(("nextCursor", base_codec::json_str(c)))

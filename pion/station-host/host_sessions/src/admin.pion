@@ -52,6 +52,11 @@ fn resolve_initial_project(
 
 // Registers a new session's non-empty initial project in PROJECTS.jsonl and notifies workspace listeners on change
 // (station/src/sessions/lifecycle.ts `registerInitialProjectSoon`).
+// Whether a new chat's project is kept from agents (lifecycle.ts `lockedByOpener`): named by its opener, not a preset's.
+fn opener_locks_project(asked : base_codec::Json, project : Option[String]) -> Bool {
+  base_codec::json_get(asked, "project") is Some(Str(_)) && project.unwrap_or("") != ""
+}
+
 fn register_initial_project(
   db : sql_db::Db,
   events : Option[MemberEvents],
@@ -407,6 +412,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(p) => p
     Err(e) => return project_said(400, e)
   }
+  // (a project the opener named, not a preset's default, is theirs: kept from agents, lifecycle.ts `lockedByOpener`)
+  let lock_project = opener_locks_project(asked, initial_project)
   let cfg = match open_local_config(w, owner.data) {
     Ok(c) => c
     Err(e) => return said(500, e)
@@ -466,7 +473,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     match initial_project {
       Some(p) => {
-        let _ = t.run("UPDATE threads SET project=?1, project_locked=0 WHERE id=?2",[base_codec::json_str(p),sql_db::int64_to_json(tid)])?
+        let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked=?2 WHERE id=?3",[base_codec::json_str(p),base_codec::json_int(if lock_project { 1 } else { 0 }),sql_db::int64_to_json(tid)])?
       }
       None => ()
     }

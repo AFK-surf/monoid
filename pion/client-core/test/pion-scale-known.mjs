@@ -62,7 +62,13 @@ export const KNOWN_TEN = {
   "usageWorkload | stations | * | perOutSteps": 240,
 };
 
-export const GROWS_RUN = {};
+export const GROWS_RUN = {
+  "chats grouped | chats | 3156fb59ece8568d | new": 32,
+  "chats grouped | chats | eace2cbe49ab9fcc | steps": 1278,
+  "chats grouped | chats | eace2cbe49ab9fcc | stepsMax": 1278,
+  "chats grouped | stations | eace2cbe49ab9fcc | steps": 1278,
+  "chats grouped | stations | eace2cbe49ab9fcc | stepsMax": 1278,
+};
 
 export const FULLSCAN = {};
 
@@ -76,6 +82,8 @@ export const WHY = {
     "Whether a station's overview is readable as fitted (station_fit). otherPresets at fifty stations reads one station's fit again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
   "ecdcf16cd4c9ccef":
     "Fleet checks the active time range once per authorized station on first read. Mender: the database performance line.",
+  "3156fb59ece8568d":
+    "One chat_row in the 3× grouped window cannot supply the payload. Fetching that chat by key costs 32 steps. Only the 26 visible rows can need a fallback. Mender: the Pion core line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
@@ -92,4 +100,6 @@ export const WHY = {
     "Which of the stations named are kept (station by kind, address IN json_each): a run's steps grow with the workspace's stations (27 → 117 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "c43da52527c35775":
     "Run once a station: the tags' counts of a station (chat_tag_station), read again for each of the workspace's stations, so its runs grow with them. Counted as read: a count or group over every chat of the station, by a covering index, so linear in that station's chats; to become a count kept as rows are written. Ten times (tags, chats): a run's steps (87 → 344) are the count over every chat of the station, under STEP_FREE at three times. Mender: the database performance line.",
+  "eace2cbe49ab9fcc":
+    "With Arc folders first, earlier chat lists have warmed 14 of the 26 visible rows in memo.rows at 1×. Reading the other 12 costs 606 steps. At 3× the first folder fills the window with 26 cold rows, costing 1278 steps (30 + 48 per row). The window caps the read at 26 for any number of chats or stations. Mender: the Pion core line.",
 };

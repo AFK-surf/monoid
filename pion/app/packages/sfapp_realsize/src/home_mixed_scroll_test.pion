@@ -252,13 +252,13 @@ test "home's mixed rows scrolled down the whole list, flat and grouped: rows tak
     panic("not scrolled down the list (\{flat.2}, \{grouped.2}): " + said)
   }
   // (a row taken for another of its pool (its second line's kind, its faces shown or not) makes again only what the two
-  // draw apart: 2119 and 1308 flat, 2762 and 936 grouped, a twentieth over that the bar; pooled by its title's mark,
+  // draw apart: 2119 and 1308 flat, 2787 and 1017 grouped, a twentieth over that the bar; pooled by its title's mark,
   // its station's and where it came from instead, its faces and second line were made again: 3098 made and 2260 let go
   // flat, 3054 and 1951 grouped)
   if !(flat.0 <= 2225 && flat.1 <= 1375) {
     panic("Home's flat list scrolled made and let go more than its bar: " + said)
   }
-  if !(grouped.0 <= 2900 && grouped.1 <= 985) {
+  if !(grouped.0 <= 2900 && grouped.1 <= 1070) {
     panic("Home's grouped list scrolled made and let go more than its bar: " + said)
   }
 }

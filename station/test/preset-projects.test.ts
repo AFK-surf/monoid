@@ -195,7 +195,8 @@ test("newSession applies carried preset_projects preference when projects featur
       project: "invar",
     });
     assert.equal(t4.project, "invar");
-    assert.ok(!t4.projectLocked);
+    // (named by its opener: kept from agents, unlike a preset's default above)
+    assert.equal(t4.projectLocked, true);
   } finally {
     await f.close();
   }

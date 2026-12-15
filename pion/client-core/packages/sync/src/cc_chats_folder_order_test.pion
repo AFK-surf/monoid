@@ -1,0 +1,262 @@
+// A folder's chats in their manual order (`project.reorder`'s, the workspace's `choice:folderOrder`), 1:1 with the folder-order tests of
+// `client/core-ts/test/chats-group-paging.test.ts`: those put by hand first as put, those put in none after by thread,
+// never moved by what happens in them; a folder cut short reads what was put first by its key (`sql_chat_manual_row`);
+// a chat asked under a client key keeps its place; the list is made again as its own workspace's order changes alone.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sqlite_shell"
+import "views"
+
+fn fo_ids(v : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  for g in present::cj_arr(v, "groups") {
+    if present::cj_string(g, "key") == Some(key) {
+      for r in present::cj_arr(g, "items") { out.push(present::cj_string(r, "id").unwrap_or("?")) }
+    }
+  }
+  out
+}
+
+fn fo_first3(ids : Array[String]) -> String {
+  if ids.length() < 3 { return ids.join(",") }
+  [ids[0], ids[1], ids[2]].join(",")
+}
+
+fn fo_group(v : base_codec::Json, key : String) -> base_codec::Json {
+  for g in present::cj_arr(v, "groups") {
+    if present::cj_string(g, "key") == Some(key) { return g }
+  }
+  panic("no group " + key)
+}
+
+/// Workspace `ws`'s chats put in order by hand, as `project.reorder` keeps them (`keep_folder_order`): `folder` -> its
+/// chats' ids (on `DL_ST`).
+fn fo_order(core : ClientCore, id : Int, ws : String, folder : String, chats : Array[String]) -> Unit {
+  let _ = id
+  let keys : Array[String] = []
+  for c in chats { keys.push(DL_ST + "/" + c) }
+  gp_must(core.keep_folder_order(ws, Some(views::FolderOrders::{ pairs: [(folder, keys)] })), "kept")
+}
+
+fn fo_list(core : ClientCore, rows : Int) -> Unit {
+  let _ = gp_window(core, 1, "", rows)
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}")
+}
+
+fn fo_with(chats : Array[base_codec::Json], id : String, row : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for c in chats {
+    if present::cj_string(c, "id") == Some(id) { out.push(row) } else { out.push(c) }
+  }
+  out
+}
+
+fn fo_keyed(row : base_codec::Json, key : String) -> base_codec::Json {
+  match row {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs { out.push(f) }
+      out.push(("clientKey", base_codec::json_str(key)))
+      base_codec::json_obj(out)
+    }
+    _ => row
+  }
+}
+
+test "a folder's chats in their manual order: those put by hand first as put, those of none after by thread; never moved by what happens in them" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let (core, _) = ok_core(rt, gp_default_chats())
+  fo_order(core, 50, OPS_WS, "alpha", ["a5", "a2"])
+  fo_list(core, 30)
+  let want = "a5,a2,a7,a6,a4,a3,a1,a0"
+  let v = gp_value(core, 4, "")
+  gp_must(fo_ids(v, "project:alpha").join(",") == want, "as put: " + fo_ids(v, "project:alpha").join(","))
+  gp_must(base_codec::json_get(fo_group(v, "project:alpha"), "dayBreaks").is_none(), "a folder has no days")
+  gp_must(base_codec::json_get(fo_group(v, "unclassified"), "dayBreaks").is_some(), "the unclassified keep their days")
+  // (a2, put last, says something new, is read, runs, is pinned: it stays where it was put)
+  let next = fo_with(gp_default_chats(), "a2", gp_chat("a2", 6, "alpha", now + 100000L, running=true, unread=true, pinned=Some(now + 5L)))
+  ok_snapshot(core, next)
+  let v2 = gp_value(core, 5, "")
+  gp_must(fo_ids(v2, "project:alpha").join(",") == want, "kept where put: " + fo_ids(v2, "project:alpha").join(","))
+  // (a chat new to the folder, put in none by hand, shows first of those after them)
+  next.push(gp_chat("a-new", 999, "alpha", now - 900000L, running=true))
+  ok_snapshot(core, next)
+  let v3 = gp_value(core, 6, "")
+  gp_must(fo_first3(fo_ids(v3, "project:alpha")) == "a5,a2,a-new", "new first of those after them: " + fo_ids(v3, "project:alpha").join(","))
+}
+
+test "a folder cut short shows what was put first by hand, an old stopped chat too, read by its key" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = ok_core(rt, gp_default_chats())
+  fo_order(core, 50, OPS_WS, "alpha", ["a19", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"])
+  let from = shell.ran.length()
+  fo_list(core, 30)
+  let v = gp_value(core, 4, "")
+  let alpha = fo_group(v, "project:alpha")
+  gp_must(base_codec::json_stringify(base_codec::json_get(alpha, "chatCount").unwrap_or(base_codec::Json::Null)) == "20", "20 chats")
+  gp_must(fo_ids(v, "project:alpha").join(",") == "a19,a0,a1,a2,a3,a4,a5,a6", "a19, stopped and old, first as put, in what alpha takes: " + fo_ids(v, "project:alpha").join(","))
+  let mut keyed = 0
+  for i in from..<shell.ran.length() {
+    if shell.ran[i].contains("AND c.id = ?2 AND c.project = ?10") { keyed += 1 }
+  }
+  gp_must(keyed > 0, "read by its key")
+}
+
+test "a folder shown whole, or a list put in no order, reads none by its key" {
+  for put in [true, false] {
+    let rt = effect::Runtime::new()
+    let (core, shell) = ok_core(rt, gp_default_chats())
+    // (gamma's 7 chats all put by hand, grown to show them all: every row read by the window)
+    if put { fo_order(core, 50, OPS_WS, "gamma", ["g6", "g5", "g4", "g3", "g2", "g1", "g0"]) }
+    let from = shell.ran.length()
+    let _ = gp_window(core, 1, "", 60, group=("project:gamma", 7))
+    let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}")
+    let v = gp_value(core, 4, "")
+    for i in from..<shell.ran.length() {
+      gp_must(!shell.ran[i].contains("AND c.id = ?2 AND c.project = ?10"), "no key read: " + shell.ran[i])
+    }
+    if put { gp_must(fo_ids(v, "project:gamma").join(",") == "g6,g5,g4,g3,g2,g1,g0", "as put: " + fo_ids(v, "project:gamma").join(",")) }
+  }
+}
+
+test "a chat asked under a client key keeps its place in its folder as it is written under its own id" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let base = gp_default_chats()
+  let pending = base.copy()
+  pending.push(fo_keyed(gp_chat("pending-1", 1000, "alpha", now - 1L, running=true), "ck-1"))
+  let (core, _) = ok_core(rt, pending)
+  fo_order(core, 50, OPS_WS, "alpha", ["a1", "ck-1", "a0"])
+  fo_list(core, 40)
+  let ids = fo_ids(gp_value(core, 4, ""), "project:alpha")
+  gp_must(fo_first3(ids) == "a1,pending-1,a0", "pending: " + ids.join(","))
+  // (the same chat as its station writes it under its own id)
+  let made = base.copy()
+  made.push(fo_keyed(gp_chat("chat-9", 1000, "alpha", now - 1L, running=true), "ck-1"))
+  let (core2, _) = ok_core(effect::Runtime::new(), made)
+  fo_order(core2, 50, OPS_WS, "alpha", ["a1", "ck-1", "a0"])
+  fo_list(core2, 40)
+  let ids2 = fo_ids(gp_value(core2, 5, ""), "project:alpha")
+  gp_must(fo_first3(ids2) == "a1,chat-9,a0", "made: " + ids2.join(","))
+}
+
+test "the list is made again as its workspace's folder order changes, never as listDisplay or another workspace's does" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = ok_core(rt, gp_default_chats())
+  fo_list(core, 30)
+  let from = shell.ran.length()
+  let _ = gp_call(core, 50, "prefs.set", "{\"listDisplay\":\"compact\"}")
+  fo_order(core, 51, "other-ws", "alpha", ["a5"])
+  let mut read = 0
+  for i in from..<shell.ran.length() {
+    if shell.ran[i].contains("FROM chat") { read += 1 }
+  }
+  gp_must(read == 0, "nothing read again: " + read.to_string())
+  let at = shell.ran.length()
+  fo_order(core, 52, OPS_WS, "alpha", ["a5"])
+  let mut again = 0
+  for i in at..<shell.ran.length() {
+    if shell.ran[i].contains("FROM chat") { again += 1 }
+  }
+  gp_must(again > 0, "its own folder order makes it again")
+  let ids = fo_ids(gp_value(core, 6, ""), "project:alpha")
+  gp_must(ids[0] == "a5", "a5 first: " + ids.join(","))
+}
+
+/// A folder of `n` stopped chats `<p>0..` (the last the newest, by thread and activity alike).
+fn fo_folder(p : String, project : String, n : Int) -> Array[base_codec::Json] {
+  let now = 1790000000000L
+  let out : Array[base_codec::Json] = []
+  for i in 0..<n { out.push(gp_chat(p + i.to_string(), 100 + i, project, now - 100000L + i.to_int64() * 1000L)) }
+  out
+}
+
+fn fo_grouped(core : ClientCore, rows : Int, group : String, group_rows : Int) -> Unit {
+  let _ = gp_window(core, 1, "", rows, group=(group, group_rows))
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}")
+}
+
+test "a folder's chat open among the rows it shows is one of them, reading no list again; one read only for being open is shown beside them" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = ok_core(rt, fo_folder("d", "delta", 5))
+  fo_grouped(core, 30, "project:delta", 3)
+  gp_must(fo_ids(gp_value(core, 4, ""), "project:delta").join(",") == "d4,d3,d2", "three newest")
+  let _ = ok_open(core, shell, 10, "d3")
+  let mut id = 20
+  for s in ["d2", "d4", "d3"] {
+    let (list, _) = ok_open(core, shell, id, s)
+    gp_must(list == 0, s + ": no list read again: " + list.to_string())
+    let ids = fo_ids(gp_value(core, id + 1, ""), "project:delta").join(",")
+    gp_must(ids == "d4,d3,d2", s + " open: three rows still: " + ids)
+    id += 10
+  }
+  let _ = ok_open(core, shell, 60, "d0")
+  let ids = fo_ids(gp_value(core, 61, ""), "project:delta").join(",")
+  gp_must(ids == "d4,d3,d2,d0", "d0, read for being open, beside the three: " + ids)
+}
+
+test "a folder grown past its chats put by hand counts only those still in it, and its newest stopped rows fill the rest" {
+  let rt = effect::Runtime::new()
+  let chats = fo_folder("e", "delta", 15)
+  chats.push(gp_chat("z0", 50, "zeta", 1790000000000L - 900000L))
+  let (core, shell) = ok_core(rt, chats)
+  fo_order(core, 50, OPS_WS, "delta", ["gone-1", "z0", "e0", "e1"])
+  let from = shell.ran.length()
+  fo_grouped(core, 30, "project:delta", 6)
+  let v = gp_value(core, 4, "")
+  let ids = fo_ids(v, "project:delta").join(",")
+  gp_must(ids == "e0,e1,e14,e13,e12,e11", "e0 and e1 as put, then the newest four: " + ids)
+  let mut keyed = 0
+  for i in from..<shell.ran.length() {
+    if shell.ran[i].contains("AND c.id = ?2 AND c.project = ?10") { keyed += 1 }
+  }
+  gp_must(keyed == 4, "each put by hand read by its key once: " + keyed.to_string())
+}
+
+test "a folder its chats put by hand fill reads none of its newest" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = ok_core(rt, fo_folder("e", "delta", 15))
+  fo_order(core, 50, OPS_WS, "delta", ["e0", "e1", "e2"])
+  let from = shell.ran.length()
+  fo_grouped(core, 30, "project:delta", 3)
+  let ids = fo_ids(gp_value(core, 4, ""), "project:delta").join(",")
+  gp_must(ids == "e0,e1,e2", "as put: " + ids)
+  for i in from..<shell.ran.length() {
+    gp_must(!shell.ran[i].contains("AS g JOIN chat AS c"), "no group read: " + shell.ran[i])
+  }
+}
+
+test "a list of one folder, not paged, shows its chats in their manual order too" {
+  let rt = effect::Runtime::new()
+  let (core, _) = ok_core(rt, fo_folder("d", "delta", 5))
+  fo_order(core, 50, OPS_WS, "delta", ["d1", "d3"])
+  let extra = ",\"project\":\"delta\""
+  let _ = gp_window(core, 1, extra, 30)
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"" + extra + "}}")
+  let ids = fo_ids(gp_value(core, 4, extra), "project:delta").join(",")
+  gp_must(ids == "d1,d3,d4,d2,d0", "as put: " + ids)
+  fo_order(core, 51, OPS_WS, "delta", ["d3", "d1"])
+  let ids2 = fo_ids(gp_value(core, 5, extra), "project:delta").join(",")
+  gp_must(ids2 == "d3,d1,d4,d2,d0", "made again as its order changes: " + ids2)
+}
+
+test "a folder's chat put first by hand, stopped, stays first though more of its chats run than it takes, and as it grows" {
+  let rt = effect::Runtime::new()
+  let now = 1790000000000L
+  let chats : Array[base_codec::Json] = []
+  for i in 0..<12 { chats.push(gp_chat("h" + i.to_string(), 200 + i, "hot", now - 1000L * i.to_int64(), running=true)) }
+  chats.push(gp_chat("h-old", 100, "hot", now - 9000000L))
+  chats.push(gp_chat("elsewhere", 300, "other", now))
+  let (core, shell) = ok_core(rt, chats)
+  fo_order(core, 50, OPS_WS, "hot", ["h-old"])
+  let _ = ok_open(core, shell, 5, "elsewhere")
+  fo_list(core, 10)
+  let hot = fo_ids(gp_value(core, 4, ""), "project:hot")
+  gp_must(hot.length() == 10 && hot[0] == "h-old", "first as put: " + hot.join(","))
+  let _ = gp_window(core, 6, "", 30, group=("project:hot", 13))
+  let whole = fo_ids(gp_value(core, 7, ""), "project:hot")
+  gp_must(whole.length() == 13 && whole[0] == "h-old", "whole: " + whole.join(","))
+}

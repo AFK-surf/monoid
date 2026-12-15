@@ -1232,5 +1232,5 @@ test "chat_bar: Find below the three actions in the chat's own menu" {
     panic("expected Find, Keep and Hide below Pin, Mute and Archive and above Title")
   }
   board_tap_words(t, "分类")
-  if !(t.find("设置项目") is Some(_) && t.find("设置标签") is Some(_)) { panic("missing organization choices: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("移至项目…") is Some(_) && t.find("设置标签") is Some(_)) { panic("missing organization choices: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
 }

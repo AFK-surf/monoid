@@ -20,31 +20,33 @@ fn list_run(x : base_codec::Json, wider : Bool) -> base_codec::Json {
     let k = j_s(a, "name")
     if k == "chats grouped" && wider {
       let n = if j_get(a, "windowRows") is base_codec::Json::Null { 26 } else { j_i(a, "windowRows") }
-      asked.push(patch(a, [("windowRows", ji(n + 8))]))
+      // Reach the unclassified group below the folders.
+      asked.push(patch(a, [("windowRows", ji(n + 40))]))
     } else if k == "chats" || k == "chats grouped" { asked.push(a)
     }
   }
   patch(run, [("asked", jarr(asked)), ("long", jb(true)), ("initialEntries", jobj([("entries", jarr([]))]))])
 }
 
-fn summary_read(q : String) -> String {
-  if !q.starts_with("SELECT ") { return "" }
-  if q.starts_with("SELECT b.station, sum(b.n), sum(b.run) FROM chat_counts AS b") || q.contains("SELECT count(*),sum(c.state IS 'run')") { return "counts" }
-  if q.starts_with("SELECT json_group_array(json_array(b.station,") && q.contains("FROM chat_counts AS b") { return "groups" }
-  if q.contains("SELECT count(*),sum(t.state IS 'run')") { return "tagCounts" }
-  if q.starts_with("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active))") { return if q.contains("FROM chat_tag AS t") { "tagGroups" } else { "groups" } }
-  ""
+fn summary_read(q : String, kind : String) -> Bool {
+  if q.starts_with("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active, st_run))") { return kind == "groups" || kind == "counts" }
+  if !q.starts_with("SELECT ") { return false }
+  if q.starts_with("SELECT b.station, sum(b.n), sum(b.run) FROM chat_counts AS b") || q.contains("SELECT count(*),sum(c.state IS 'run')") { return kind == "counts" }
+  if q.starts_with("SELECT json_group_array(json_array(b.station,") && q.contains("FROM chat_counts AS b") { return kind == "groups" }
+  if q.contains("SELECT count(*),sum(t.state IS 'run')") { return kind == "tagCounts" }
+  if q.starts_with("SELECT json_group_array(json_array(st, proj, cn, run, ask, done, latest, alert, active))") { return kind == (if q.contains("FROM chat_tag AS t") { "tagGroups" } else { "groups" }) }
+  false
 }
 
 fn summaries(gs : GateSql, kind : String) -> Bool {
-  for t in gs.trace.unwrap_or([]) { if summary_read(t.0) == kind { return true } }
+  for t in gs.trace.unwrap_or([]) { if summary_read(t.0, kind) { return true } }
   false
 }
 
 fn counted_stations(gs : GateSql, kind : String) -> Result[Map[String, Bool], String] {
   let out : Map[String, Bool] = Map::new()
   for t in gs.trace.unwrap_or([]) {
-    if summary_read(t.0) == kind {
+    if summary_read(t.0, kind) {
       for a in as_arr(decoded(as_text(t.1[0]))?) { out.set(as_text(a), true) }
     }
   }
@@ -208,7 +210,8 @@ fn list_edges(w : World, p : ListProbe, body : base_codec::Json) -> Result[Unit,
       let q = t.0.replace("c.", "").replace("t.", "").replace(" ", "")
       if q.starts_with("SELECTstation,archived,id,pinned_at,last_active,ord") && t.0.contains("ORDER BY") && t.0.contains("LIMIT") { windows += 1 }
     }
-    ensure_eq_int(windows, if inside { 2 } else { 0 }, "refills")?
+    // The grouped window refills its priority and stopped rows in addition to the flat list.
+    ensure_eq_int(windows, if inside { 3 } else { 0 }, "refills")?
     p.visible(id, false, false)?
     list_fresh(w, p)?
   }

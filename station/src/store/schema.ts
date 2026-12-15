@@ -1833,6 +1833,8 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (!has(db, "threads", "project")) db.exec("ALTER TABLE threads ADD COLUMN project TEXT");
   if (!has(db, "threads", "project_locked")) db.exec("ALTER TABLE threads ADD COLUMN project_locked INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
+  // (how often its project was written: one more each write, so a device tells a newer word on it from an older one)
+  if (!has(db, "threads", "project_rev")) db.exec("ALTER TABLE threads ADD COLUMN project_rev INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "entries", "proposal")) db.exec("ALTER TABLE entries ADD COLUMN proposal TEXT");
   if (!has(db, "entries", "from_bot")) {
     db.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER");

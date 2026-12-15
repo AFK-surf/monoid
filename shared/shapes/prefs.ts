@@ -61,6 +61,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["listGroups", map("ListGroup"), { default: true, doc: "How a workspace's chat list is grouped on this device, by workspace (`project`; none: default `time`)." }],
     ["listScope", map("String"), { default: true, doc: "The chat list's project, tag and unread filters as last chosen on this device, by workspace (JSON\n`{\"p\"?:project,\"c\"?:true,\"t\"?:tag,\"r\"?:true}`: `c` the unclassified, `r` unread alone; none: the whole list)." }],
     ["groupCollapsed", map("String"), { default: true, doc: "Collapsed project group state on this device, by workspace (JSON `{\"d\":bool,\"x\":[groupKey,...]}`: default collapsed flag + exception keys)." }],
+    ["listDisplay", opt("String"), { doc: "Chat list row density on this device: `compact` (title-only single line), or none for standard two-line rows." }],
     ["appearance", "Appearance", { default: true }],
     ["accent", opt("String"), { doc: "The app's colour theme on this device: `blue`, `teal`, `purple`, `pink`, `rainbow` (picks a colour automatically\neach time the app opens), `custom:<hue>` (0 to 359: a theme the app makes of that hue), or none for still.fail's\norange." }],
     ["profileProviderGroups", opt("String"), { doc: "Group the profile table by provider on this device unless set to off." }],

@@ -519,10 +519,22 @@ pub fn listed_row_stood(
   let fields : Array[(String, base_codec::Json)] = []
   state_line_fields(line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang), fields)
   // (its stage as the failures the viewer let go of `station`'s chats leave it, `goneIn`: read only where some are)
+  // (of the record as its station's row says it read, `unread` its column's: what `#listRow`'s `raw` holds, so a chat
+  // still unread is never one to archive read)
+  let staged_row = match cards {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut put = false
+      for f in fs { if f.0 == "unread" { out.push(("unread", base_codec::json_bool(unread))); put = true } else { out.push(f) } }
+      if !put { out.push(("unread", base_codec::json_bool(unread))) }
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
   let staged = if fails_gone.length() > 0 {
-    stage_fields(cards, me, gone=Some(fails_gone), failure_id=Some(failure_key_of(station, cards)), lang=lang)
+    stage_fields(staged_row, me, gone=Some(fails_gone), failure_id=Some(failure_key_of(station, cards)), lang=lang)
   } else {
-    stage_fields(cards, me, lang=lang)
+    stage_fields(staged_row, me, lang=lang)
   }
   match staged {
     base_codec::Json::Obj(fs) => {

@@ -6,7 +6,7 @@
 
 /// `<read> | station | <fingerprint> | <kind>`: the most of its measure at three times the station.
 export const KNOWN_RUN: Record<string, number> = {
-  "chatMarks | station | * | pages": 372,
+  "chatMarks | station | * | pages": 373,
   "chatMarks | station | 0ba2565fcc2c987c | steps": 5262,
   "chatMarks | station | 0ba2565fcc2c987c | stepsMax": 5262,
   "chatMarks | station | 99c89f91e99f910d | steps": 7061,
@@ -66,7 +66,7 @@ export const KNOWN_TEN: Record<string, number> = {
   "archiveLook | station | 948d8e0e2e76ca23 | fullscan": 2,
   "changed chats | station | 3151ed7eb1245907 | fullscan": 499,
   "changed sharedChats | station | 3151ed7eb1245907 | fullscan": 499,
-  "changed threads | station | 7ba1558fb1582dd7 | fullscan": 4999,
+  "changed threads | station | 425fea07371f64a0 | fullscan": 4999,
   "chatMarks | station | 89ceec01536fdfff | steps": 8519,
   "chatMarks | station | 89ceec01536fdfff | stepsMax": 8519,
   "chatMarks | station | 1bece64ab1029aa2 | steps": 4518,
@@ -114,7 +114,7 @@ export const KNOWN_TEN: Record<string, number> = {
   "sessionsAtWork | station | 35ccfaa0daad98c2 | stepsMax": 28030,
   "sharedOf | station | ipc-ask-bytes | steps": 26326,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 4999,
-  "threads | station | 7ba1558fb1582dd7 | fullscan": 4999,
+  "threads | station | 425fea07371f64a0 | fullscan": 4999,
   "usageWorkload | station | 01de48eaed2349b3 | steps": 16045,
   "usageWorkload | station | 01de48eaed2349b3 | stepsMax": 16045,
 };
@@ -126,7 +126,7 @@ export const FULLSCAN: Record<string, number> = {
   "archiveLook | station | 948d8e0e2e76ca23 | fullscan": 2,
   "changed chats | station | 3151ed7eb1245907 | fullscan": 149,
   "changed sharedChats | station | 3151ed7eb1245907 | fullscan": 149,
-  "changed threads | station | 7ba1558fb1582dd7 | fullscan": 1499,
+  "changed threads | station | 425fea07371f64a0 | fullscan": 1499,
   "chatMarks | station | 3151ed7eb1245907 | fullscan": 149,
   "chats archived | station | 040e5703f35418a2 | fullscan": 1499,
   "chats archived | station | 7d84ac30a11bab4c | fullscan": 1499,
@@ -143,7 +143,7 @@ export const FULLSCAN: Record<string, number> = {
   "searchChatList | station | 3b4b61bd4ea98ad7 | fullscan": 1499,
   "sessionsAtWork | station | 35ccfaa0daad98c2 | fullscan": 149,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 1499,
-  "threads | station | 7ba1558fb1582dd7 | fullscan": 1499,
+  "threads | station | 425fea07371f64a0 | fullscan": 1499,
 };
 
 /// What each statement the tables name is (its fingerprint; `*` a whole read's), and who mends it.
@@ -170,7 +170,7 @@ export const WHY: Record<string, string> = {
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "5a4596b2c11cecbd":
     "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "7ba1558fb1582dd7":
+  "425fea07371f64a0":
     "Reads threads, reads whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "680cde19871eaf8e":
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",

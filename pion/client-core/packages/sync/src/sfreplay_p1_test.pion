@@ -773,10 +773,10 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
       _ => ()
     }
   }
-  sfreplay_p1_must(keys.join(",") == "unclassified,project:proj-alpha,project:proj-beta", "groups: unclassified first, then projects by name: " + keys.join(","))
-  sfreplay_p1_must(ids_of([groups[1]]).join(",") == "chat-alpha", "proj-alpha's group holds its row")
-  match base_codec::json_get(groups[0], "chatCount") {
-    Some(base_codec::Json::Num(n, _)) => sfreplay_p1_must(n.to_int() == ids_of([groups[0]]).length(), "unclassified header counts its rows")
+  sfreplay_p1_must(keys.join(",") == "project:proj-alpha,project:proj-beta,unclassified", "groups: projects by name, then the unclassified last: " + keys.join(","))
+  sfreplay_p1_must(ids_of([groups[0]]).join(",") == "chat-alpha", "proj-alpha's group holds its row")
+  match base_codec::json_get(groups[2], "chatCount") {
+    Some(base_codec::Json::Num(n, _)) => sfreplay_p1_must(n.to_int() == ids_of([groups[2]]).length(), "unclassified header counts its rows")
     _ => sfreplay_p1_must(false, "unclassified group without chatCount")
   }
   let bogus = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("day"))])

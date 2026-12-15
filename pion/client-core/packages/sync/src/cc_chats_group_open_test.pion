@@ -44,8 +44,8 @@ fn go_made_rows(core : ClientCore) -> Int {
   core.chats_windows.made.get(ks[0]).unwrap_or(-1)
 }
 
-let GO_CLOSED : String = "unclassified=u0,u1,u2 project:alpha= project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta="
-let GO_OPEN : String = "unclassified=u0,u1,u2 project:alpha=a0,a1,a2,a3,a4 project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta="
+let GO_CLOSED : String = "project:alpha= project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta= unclassified=u0,u1,u2"
+let GO_OPEN : String = "project:alpha=a0,a1,a2,a3,a4 project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta= unclassified=u0,u1,u2"
 
 test "opening a collapsed group grows the window by its share: later groups keep rows and headers" {
   let rt = effect::Runtime::new()
@@ -66,7 +66,7 @@ test "expand-all from all collapsed keeps every header and shows each open group
   let _ = gp_window(core, 2, "", 14)
   let (s1, m1) = gp_groups(core, 3, "")
   gp_must(
-    s1 == "unclassified= project:alpha= project:beta= project:delta= project:gamma= project:zeta=" && m1 == 0,
+    s1 == "project:alpha= project:beta= project:delta= project:gamma= project:zeta= unclassified=" && m1 == 0,
     "all collapsed: got " + s1 + " more " + m1.to_string(),
   )
   go_collapse(core, 4, false, [])
@@ -289,8 +289,8 @@ test "collapse and reopen again and again below the open cap stays at the first 
   let _ = gp_window(core, 2, "", 8)
   let _ = gp_groups(core, 3, "")
   gp_must(go_made_rows(core) == 8, "8 first: " + go_made_rows(core).to_string())
-  let closed = "unclassified=u0,u1,u2 project:alpha= project:beta=b0,b1,b2,b3,b4 project:delta="
-  let open = "unclassified=u0,u1,u2 project:alpha=a0,a1,a2,a3,a4 project:beta=b0,b1,b2,b3,b4 project:delta="
+  let closed = "project:alpha= project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2"
+  let open = "project:alpha=a0,a1,a2,a3,a4 project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2"
   for i in 0..<4 {
     go_collapse(core, 10 + i * 4, false, ["project:alpha", "project:zeta"])
     let (s1, _) = gp_groups(core, 11 + i * 4, "")

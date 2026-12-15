@@ -1826,8 +1826,8 @@ test "Home's list: two new chats arriving back-to-back while the first is still 
 }
 
 ///|
-/// On 小屏 a project group's header lines up with its chats: its name where their titles start, its chevron centred in
-/// the column their last marks stand in (not a time heading's 20 in on both sides).
+/// On 小屏 a project group's header lines up with its chats: its folder's mark at its start where their marks are, its
+/// name after it where their words are; no count while it is open (not a time heading's 20 in on both sides).
 test "home grouped by project: group headers line up with their chat rows" {
   let src = fixture_app("projects-grouped")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:1867:11-1867:100@stillfail")
@@ -1836,11 +1836,14 @@ test "home grouped by project: group headers line up with their chat rows" {
   let at = fn(s : String) { collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0 == s })) }
   let head = at("board")
   let title = at("和 Ana 一起看新版的引导页")
-  if !(head.1 == title.1) { panic("assert_eq failed at home_wbtest.mbt:1873") }
-  // (its count, the header's gap, then the chevron centred in the end column: as the rows' station marks are)
-  let count = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0 == "2" && w.2 == head.2 }))
-  let chevron_mid = count.1 + count.3 + ui::Space::S1_5.px() + 6.0
-  if !(chevron_mid == (390.0 - sf::list_end_column(.Whole))) { panic("assert_eq failed at home_wbtest.mbt:1877") }
+  // (its folder's mark, then its name; its chats under it, their words where its name is, their marks where its mark is)
+  if !(head.1 == sf::phone_row_in.px() + 14.0 + 6.0) { panic("its name past its mark: \{head.1}") }
+  if !(title.1 == head.1) { panic("assert_eq failed at home_wbtest.mbt:1873: \{head.1} vs \{title.1}") }
+  // (the unclassified's chats at the list's start, under no folder)
+  let loose = at("盯着 CI，绿了告诉我")
+  if !(loose.1 == sf::phone_row_in.px()) { panic("the unclassified's at the start: \{loose.1}") }
+  // (open: no count at its end, its chats there to see)
+  if collections::arr_iter(words).any(fn(w) { w.0 == "2" && ((w.2 + w.4 / 2.0) - (head.2 + head.4 / 2.0)).abs() <= 3.0 }) { panic("no count while it is open") }
   if !(t.audit() == []) { panic("assert_eq failed at home_wbtest.mbt:1878") }
 }
 
@@ -2402,8 +2405,8 @@ test "sidebar hover: a project set from a row's menu moves the row to its group 
   if t.find("分类") is None { panic("no 分类 in \{title}'s menu: " + words()) }
   t.tap_text("分类")
   t.run_for(ui::move_most_ms)
-  if t.find("设置项目") is None { panic("no 设置项目 under 分类: " + words()) }
-  t.tap_text("设置项目")
+  if t.find("移至项目…") is None { panic("no 移至项目… under 分类: " + words()) }
+  t.tap_text("移至项目…")
   t.run_for(ui::move_most_ms)
   let (px, py) = match t.find_last(to) {
     Some(p) => p

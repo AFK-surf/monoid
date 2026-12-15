@@ -163,6 +163,7 @@ pub fn ClientCore::answer_chats_topic(
   header_only : Bool = false,
   work : Option[ChatListWork] = None,
   for_sub : Bool = false,
+  window~ : Option[Int] = None,
 ) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -217,42 +218,8 @@ pub fn ClientCore::answer_chats_topic(
   let move_parts = base_codec::json_obj(moves)
   let rows_began = match work { Some(w) => (w.now)(); None => 0L }
   let paging = self.chats_paging_of(ws_scope, filter, topic)
-  match views::project_chats(
-    self.db,
-    ws_scope,
-    briefs,
-    host.now_ms,
-    self.rows_memo,
-    marks,
-    window_limit=self.chats_window_for(topic),
-    mine_only=mine_only,
-    watching_only=watching_only,
-    hidden_mode=hidden_mode,
-    unread_only=unread_only,
-    tz_offset_ms=host.utc_offset_min.to_int64() * 60000L,
-    utc_offset_at=self.utc_offset_at,
-    changed_keys=changed_keys,
-    header_only=header_only,
-    archive_hint=self.current_archive_hint(),
-    lang=host.lang,
-    syncing=self.history_syncing(brief_addresses(briefs)),
-    filter=filter,
-    row_openers=Some(fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] { self.chat_list_openers(rows, host.lang) }),
-    failed_sends=self.local_outbox.failed_chat_sends(),
-    going_firsts=self.local_outbox.going_firsts(),
-    made_here=self.local_outbox.made_here,
-    out_working=working,
-    moves=move_parts,
-    prepare_body=Some(fn(body : base_codec::Json) -> (base_codec::Json, Array[String]) {
-      let (list, unknown) = present::chats_known_runtime_agents(body)
-      let decorated = self.with_chats_moves(list, ws_scope, moves)
-      match work { Some(w) => w.rows += (w.now)() - rows_began; None => () }
-      (decorated, unknown)
-    }),
-    out_unknown_runtimes=unknown,
-    fails_gone_by_station=self.current_fails_gone_by_station(ws_scope, briefs),
-    paging~,
-  ) {
+  let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work, rows_began }
+  match self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, unknown, paging, window~) {
     sql::SqlResult::Ok(j) => {
       self.chats_window_fold(topic, ws_scope, paging, for_sub)
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
@@ -285,8 +252,9 @@ fn chats_filter_of(topic : protocol::Topic, unread : Bool) -> views::ChatFilter 
       Some(base_codec::Json::Str(t)) => if t.length() > 0 { Some(t) } else { None }
       _ => None
     },
+    // (the Arc sidebar's, `arc`, grouped by project beneath its pinned: cc_arc_sidebar.pion)
     group_by_project: match topic.param("groupBy") {
-      Some(base_codec::Json::Str(g)) => g == "project"
+      Some(base_codec::Json::Str(g)) => g == "project" || g == "arc"
       _ => false
     },
   }

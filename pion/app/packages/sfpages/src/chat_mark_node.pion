@@ -149,7 +149,7 @@ fn state_line_kind(text : () -> String, lead : () -> String, lead_text : () -> S
 }
 
 ///|
-fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text : () -> String, lead : () -> String, lead_text : () -> String, rest : () -> String, alert : () -> Bool, fill_w~ : Bool = true) -> Unit {
+fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text : () -> String, lead : () -> String, lead_text : () -> String, rest : () -> String, alert : () -> Bool, fill_w~ : Bool = true, out_mark~ : () -> Bool = fn() { false }) -> Unit {
   // A chat row sizes this flex item itself. Full would give it a zero
   // basis and override the width it keeps when the project name fits.
   let line_style = fn(s : ui::Style) {
@@ -201,13 +201,15 @@ fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text 
         p.says(.Is(Some(view::said(view::Role::Text, label=label))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/chat_mark_node.pion@stillfail")
       p.box(fn(slot) {
-        sf::style_node_and(slot, state_slot, label, fn(name) {
+        // (under a folder's heading, two lines: its icon out in the folder's mark's column, where the line over it has
+        // its mark, its words where the title's are: chat_row_node's folder_row_mark)
+        sf::style_node_and(slot, fn() { if !out_mark() { state_slot() } else if sf::pointer_rests() { folder_row_mark } else { folder_row_mark_finger } }, label, fn(name) {
           slot.says(.Is(Some(view::said(.Image, label=name))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
         if icon == "static" {
-          lead_icon_static_node(slot, icon_kind, ink)
+          lead_icon_static_node(slot, icon_kind, ink, centred_now=out_mark)
         } else {
-          lead_icon_node(slot, icon, ink)
+          lead_icon_node(slot, icon, ink, centred_now=out_mark)
         }
         sf::tip_node(tips, slot, label, within=true) |> ignore
       }, loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -223,7 +225,7 @@ fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text 
 ///|
 /// Static single-icon variant of `lead_icon_node` (`need`/`done`/`archive`) that updates its icon shape in place
 /// via `name_now` so recycled chat rows avoid tearing down `state_line_node` across status kinds.
-fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> Int64) -> Unit {
+fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> Int64, centred_now~ : () -> Bool = fn() { false }) -> Unit {
   sf::icon_node(parent, "check", state_icon, .By(ink), name_now=fn() {
     match lead() {
       "need" => "bell"
@@ -231,18 +233,19 @@ fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> I
       other => other
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-  .offset(.Is((-state_icon_out, 0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .offset(.By(fn() { (if centred_now() { 0.0 } else { -state_icon_out }, 0.0) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
   |> ignore
 }
 
 ///|
 /// The lead's icon (lead_icon's) in `parent`, 14 in its 10 wide column (2 out of it each side), in `ink` as it is now:
 /// a bell, a check, the archive box; waiting's arc with its three dots breathing one after another; watching's dot
-/// beating, its arcs lit after it, every lead_loop_ms (at rest with motion reduced). `centred`: in the middle of a
+/// beating, its arcs lit after it, every lead_loop_ms (at rest with motion reduced). `centred` (or `centred_now`, as it is
+/// now: a folder's chat's, chat_row_node's folder_row_mark): in the middle of a
 /// column at least as wide as it instead (an option's disc's: need_card_node). Each part that breathes or is lit is a
 /// node of its own over the icon, its opacity a look by the resident clock (lead_look): a step of it changes only those
 /// looks, never what holds the icon. Watching's beating dot is scaled as it is laid out (its binding reads the clock).
-fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred? : Bool) -> Unit {
+fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred? : Bool, centred_now~ : () -> Bool = fn() { false }) -> Unit {
   let centred = match centred { Some(x) => x, None => false }
 
   let name = match lead {
@@ -260,7 +263,7 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
     b
     .width(.Is(Some(state_icon)), loc="src/sfpages/chat_mark_node.pion@stillfail")
     .height(.Is(Some(state_icon)), loc="src/sfpages/chat_mark_node.pion@stillfail")
-    .offset(.Is((if centred { 0.0 } else { -state_icon_out }, 0.0)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+    .offset(.By(fn() { (if centred || centred_now() { 0.0 } else { -state_icon_out }, 0.0) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
     |> ignore
     match lead {
       // (its arc, and its dots breathing one after another)
@@ -456,4 +459,42 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
     agents(row)
     faces(row)
   }
+}
+
+///|
+/// A line each's mark where its title has none (chat_row_node's `compact`): what its second line would lead with (its
+/// lead, `lead`: watched, waiting, asking, done, archived; "" none), in its mark's column, its middle there, said and
+/// tipped as that line says it (`text` its words); `alert` its words' red.
+fn lead_mark_node(p : view::View, tips : sf::TipLayer, lead : () -> String, text : () -> String, alert : () -> Bool) -> Unit {
+  let turn = fn() { lead() == "need" }
+  let ink = fn() {
+    let pal = sf::theme().p
+    if alert() {
+      pal.red
+    } else if turn() {
+      pal.text
+    } else {
+      pal.muted
+    }
+  }
+  let label = fn() {
+    match lead() {
+      "need" => sf::t("web-main.chatMark.alert")
+      "done" => sf::t("web-main.status.done")
+      "archive" => sf::t("web-main.chatMark.settled")
+      "watch" => text()
+      _ => sf::t("web-main.status.waiting")
+    }
+  }
+  p.pick(at_once=true, fn() { if lead() == "watch" || lead() == "wait" { lead() } else { "static" } }, fn(slot, kind) {
+    sf::style_node_and(slot, fn() { lead_mark_at }, label, fn(name) {
+      slot.says(.Is(Some(view::said(.Image, label=name))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+    if kind == "static" {
+      lead_icon_static_node(slot, lead, ink, centred_now=fn() { true })
+    } else {
+      lead_icon_node(slot, kind, ink, centred=true)
+    }
+    sf::tip_node(tips, slot, label, within=true) |> ignore
+  }, loc="src/sfpages/chat_mark_node.pion@stillfail")
 }

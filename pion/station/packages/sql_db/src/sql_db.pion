@@ -88,6 +88,17 @@ struct KeptStmt {
   mut entry : Int
 }
 
+/// A cached SELECT * may acquire new column names when its first step recompiles it after a schema change.
+fn refresh_kept_names(kept : KeptStmt) -> Int {
+  let re = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_REPREPARE, true)
+  let count = kept.stmt.column_count()
+  if re > 0 || count != kept.names.length() {
+    kept.names.clear()
+    for i in 0..<count { kept.names.push(decode_utf8_lossy_bytes(kept.stmt.column_name_bytes(i))) }
+  }
+  kept.names.length()
+}
+
 /// A connection's prepared statements, least recently used let go first, one at a time (`Db::prepared`): a connection
 /// over its most never finalizes every statement at once, so the statements it runs again and again stay prepared
 /// however many one-off ones pass through. Recency is a doubly linked list over slot indices (`prev`/`next`, -1 for
@@ -1153,10 +1164,11 @@ fn Db::all_timed(
   self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Map[String, base_codec::Json]] = []
-  let ncols = kept.names.length()
+  let mut ncols = -1
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Map[String, base_codec::Json] = Map::new()
       for i in 0..<ncols {
         row.set(kept.names[i], read_column_value(kept.stmt, i, len_buf))
@@ -1350,10 +1362,11 @@ pub fn Db::all_rows(
   self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[base_codec::Json]] = []
-  let ncols = kept.names.length()
+  let mut ncols = -1
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Array[base_codec::Json] = []
       for i in 0..<ncols {
         row.push(read_column_value(kept.stmt, i, len_buf))
@@ -1410,10 +1423,11 @@ pub fn Db::all_ordered(
   self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[(String, base_codec::Json)]] = []
-  let ncols = kept.names.length()
+  let mut ncols = -1
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Array[(String, base_codec::Json)] = []
       for i in 0..<ncols {
         let name = kept.names[i]

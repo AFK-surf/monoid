@@ -91,13 +91,14 @@ pub fn Db::each_ordered(
   }
   self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
-  let ncols = kept.names.length()
+  let mut ncols = -1
   let mut count = 0
   // Pin statement cache eviction while stepping so callbacks running >KEPT_MOST queries cannot finalize `kept.stmt`.
   self.iter_depth = self.iter_depth + 1
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Array[(String, base_codec::Json)] = []
       for i in 0..<ncols {
         let name = kept.names[i]

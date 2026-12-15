@@ -16798,12 +16798,6 @@ let list_scroll_order : Array[String] = []
 // origin: sidebar_node.mbt:1513:1:29:29
 let list_scroll_max : Int = 32
 
-// origin: sidebar_node.mbt:1682:1:39:39
-let whole_group_pill_min_h : Double = 44.0
-
-// origin: sidebar_node.mbt:1685:1:42:42
-let whole_group_pill_foot_gap : Double = 8.0
-
 // origin: sidebar_node.mbt:1918:1:48:48
 let proj_group_heading_style : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
 
@@ -19215,3 +19209,195 @@ let rflip : collections::OrderedMap[String, (Double, Double)] = collections::ord
 
 // monoid-process-global: 远程's sidebar's rows that glide as 一键整理 moves them, by the window each is in and key, each its own node's while it lives (remote_folders_node.pion rflip_node)
 let rrows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+
+// origin: folder_flip.pion
+pub let flip_wave_ms : Double = 120.0
+
+// origin: folder_flip.pion
+let flip_spring_ratio : Double = 1.0
+
+// origin: folder_flip.pion
+let flip_spring_stiffness : Double = 380.0
+
+// origin: folder_drag.pion
+let fdrag_slop : Double = 4.0
+
+// origin: folder_drag.pion
+pub let fdrag_spring_ms : Double = 450.0
+
+// origin: folder_drag.pion
+let fdrag_edge : Double = 40.0
+
+// origin: folder_drag.pion
+let fdrag_edge_speed : Double = 0.6
+
+// origin: folder_drag.pion
+let fdrag_lit_in : Double = 4.0
+
+// origin: folder_drag.pion
+let fdrag_card_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+// origin: folder_drag.pion
+let fdrag_hint_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.OnAccent, wrap=false)
+
+// origin: folder_organize_node.pion
+let org_new_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Accent)
+
+// origin: folder_organize_node.pion
+let org_folder_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+// origin: folder_organize_node.pion
+let org_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
+
+// origin: folder_heading_node.pion
+let folder_empty_words : ui::TextStyle = ui::text_style(size=.Caption, color=.A(.Fg, .O35), wrap=true)
+
+// origin: folder_editor_node.pion
+let folder_count_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, tabular=true)
+
+// origin: folder_editor_node.pion
+let folder_count_bad : ui::TextStyle = ui::text_style(size=.Caption, color=.Danger, tabular=true)
+
+// origin: folder_flip.pion
+let flip_settle_ms : Double = 700.0
+
+// origin: folder_heading_node.pion
+let folder_acts_h : Double = 16.0
+
+// (a folder's keys (+, ···, 一键整理, + a folder): as wide as their column at the rows' end is set by, their marks there)
+let folder_act_btn : Double = 24.0
+
+// (the folder editor's mark key: a square key of the fields' height, its mark in its middle)
+let folder_icon_key_at : ui::Style = ui::css("row align=ACenter justify=JCenter w=S9 h=S9 radius=Lg border=B1 border_color=Line")
+let folder_icon_key_mark : Double = 18.0
+
+// (a folder's chevron at its end: its size, its ink)
+let folder_chevron : Double = 12.0
+let folder_chevron_ink : Double = 0.5
+let folder_loose_head_at : ui::Style = ui::style(radius=.Exact(0.0))
+
+// (a folder's heading's height on a desktop: a line of the tree as high as a chat's a line high (Arc's), the
+// unclassified's quieter words held to it where its 一键整理 is)
+let folder_head_least : Double = 26.0
+
+// (the hairline over the unclassified, apart from the folders over it and from its heading)
+let folder_rule_side : ui::Style = ui::css("w=Full pt=S1_5 pb=S1")
+let folder_rule_whole : ui::Style = ui::css("w=Full pt=S2 pb=S1")
+
+// origin: folder_heading_node.pion
+let folder_count_w : Double = 20.0
+
+// origin: folder_drag.pion
+let fdrag_card_w : Double = 220.0
+
+// origin: folder_flip.pion
+let flip_fade_ms : Double = 180.0
+
+// origin: folder_flip.pion
+let flip_fade_wait_ms : Double = 450.0
+
+// origin: folder_flip.pion
+// (what each window's shell holds of an act on its folders: folder_flip.pion's FlipState, kept apart by shell)
+let flips : signals::Ref[FlipState] = signals::ref_new(flip_state_new())
+
+// origin: folder_drag.pion
+// (the drag each window's shell holds: folder_drag.pion's FDrag, kept apart by shell)
+let fdrags : signals::Ref[FDrag] = signals::ref_new(fdrag_new())
+
+// origin: folder_organize_node.pion
+// (the tidy-up card each window's shell holds: folder_organize_node.pion's OrgState, kept apart by shell)
+let orgs : signals::Ref[OrgState] = signals::ref_new(org_state_new())
+
+let init_folder_shells : Unit = {
+  sfbase::shell_kept_ref(flips, flip_state_new)
+  sfbase::shell_kept_ref(fdrags, fdrag_new)
+  sfbase::shell_kept_ref(orgs, org_state_new)
+}
+
+// origin: folder_drag.pion
+let fdrag_seam_w : Double = 2.0
+
+// origin: folder_drag.pion
+let fdrag_seam_dot : Double = 6.0
+
+// origin: folder_tree.pion
+let folder_kid_step : Double = 0.0
+
+// origin: folder_flip.pion
+// (where a chat an act waits for is shown pinned at the Arc sidebar's top, as flip_watch reads a pinned group's place)
+let flip_pinned : String = "\u{1}pin"
+
+// origin: folder_flip.pion
+// (what a folder put among the Arc sidebar's top waits by: flip_arm_top's)
+let flip_top_wait : String = "\u{2}top:"
+
+// origin: folder_drag.pion
+// (how much of a folder's heading, at its top and at its foot, puts a pinned chat held over it beside it among the top;
+// its middle takes it in)
+let fdrag_top_edge : Double = 0.3
+
+// origin: folder_tree.pion
+let folder_kid_in_whole : Double = 0.0
+
+// origin: folder_tree.pion
+let folder_kid_foot : Double = 4.0
+
+// origin: folder_tree.pion
+let folder_kid_foot_whole : Double = 4.0
+
+// origin: folder_tree.pion
+// (more under a folder's last chat where its chats are two lines high, roomy within: its next folder still the more
+// apart than its chats are from each other)
+let folder_kid_foot_two : Double = 4.0
+
+// origin: folder_tree.pion
+let folder_mark : Double = 14.0
+
+// origin: folder_heading_node.pion
+let folder_heading_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, leading=.Exact(18.0), color=.Fg, wrap=false, w=.Cut)
+
+// origin: folder_heading_node.pion
+let folder_loose_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
+
+// origin: folder_heading_node.pion
+let folder_count_quiet : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, tabular=true)
+
+// origin: folder_heading_node.pion
+let folder_head_side : ui::Style = ui::css("row w=Full pt=S1 pb=S1 align=ACenter")
+
+// origin: folder_heading_node.pion
+let folder_head_whole : ui::Style = ui::css("row w=Full pt=S1_5 pb=S1_5 align=ACenter")
+
+// origin: folder_heading_node.pion
+let folder_head_gap : Double = 6.0
+
+// origin: folder_heading_node.pion
+let folder_name_past : Double = 20.0
+
+// origin: folder_tree.pion
+let folder_section_at : ui::Style = ui::css("row w=Full pt=S1 pb=S1 align=ACenter")
+
+// origin: chat_row_node.pion
+let compact_mark_w : Double = 14.0
+
+// origin: chat_mark_node.pion
+// (a line each's lead mark: its icon's box, its middle in the mark's column)
+let lead_mark_at : ui::Style = ui::style(w=.Fixed(14.0), h=.Fixed(14.0), align=.ACenter)
+
+// origin: chat_row_node.pion
+let folder_row_in : Double = 20.0
+
+// origin: chat_row_node.pion
+let folder_row_mark : ui::Style = ui::style(w=.Fixed(14.0), ml=sf::room_of(-20.0), align=.ACenter)
+
+// origin: chat_row_node.pion
+let folder_row_mark_finger : ui::Style = ui::style(w=.Fixed(14.0), ml=sf::room_of(-20.0), mr=sf::room_of(-2.0), align=.ACenter)
+
+// origin: folder_heading_node.pion
+let folder_none_side : ui::Style = ui::style(pt=.S0, pb=.S1)
+
+// origin: folder_heading_node.pion
+let folder_none_whole : ui::Style = ui::style(pt=.S0, pb=.S1)
+
+// origin: chat_row_node.pion
+let compact_row_apart : ui::Style = ui::style(mb=sf::room_of(0.0))

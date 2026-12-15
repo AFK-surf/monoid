@@ -1,0 +1,20 @@
+/// `sql_chat_manual_row`'s row of chat `station`/`id` in folder `project`, where the list's filters keep it.
+pub fn query_chat_manual_row(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, station : String, id : String, project : String) -> sql::SqlResult[Option[ChatWindowRow]] {
+  let params = [
+    sql::SqlParam::Text(station),
+    sql::SqlParam::Text(id),
+    b01(q.mine),
+    sql::SqlParam::Int(q.hidden),
+    b01(q.watching),
+    b01(f.unread),
+    sql::SqlParam::Text(f.tag.unwrap_or("")),
+    sql::SqlParam::Text(keyed_apart(q.apart_threads)),
+    sql::SqlParam::Text(keyed_apart(q.apart_sessions)),
+    sql::SqlParam::Text(project),
+  ]
+  let out : Array[ChatWindowRow] = []
+  match read_window(db, sql_chat_manual_row(), params, out) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if out.length() > 0 { Some(out[0]) } else { None })
+  }
+}

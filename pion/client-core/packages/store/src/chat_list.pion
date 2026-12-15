@@ -152,6 +152,12 @@ pub fn sql_changing_by_station() -> String {
   "SELECT station, id, json FROM changing WHERE station = ? ORDER BY id"
 }
 
+/// One chat's rows of `changing` (`changing_thread`, schema.pion `sql_ensure_changing_thread`; docs.ts
+/// `changingOfThread`): read by its index, malformed JSON excluded, ids ordered by the caller.
+pub fn sql_changing_by_thread() -> String {
+  "SELECT station, id, json FROM changing WHERE station = ? AND json_valid(json) AND json_extract(json, '$.thread') = ?"
+}
+
 pub fn sql_changing_all() -> String {
   "SELECT station, id, json FROM changing ORDER BY station, id"
 }
@@ -350,6 +356,18 @@ pub fn get_chat_by_key(
   first_chat_record(db, sql_chat_by_key(), [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)])
 }
 
+/// One listed chat's pinned and last active columns by primary key `(station, 0, id)`: none where it is not listed.
+pub fn get_chat_pinned_cols(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[Int64], Int64)]] {
+  let mut out : Option[(Option[Int64], Int64)] = None
+  match db.query_each("SELECT pinned_at, last_active FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+    out = Some((r.col_opt_int64(0), r.col_int64(1)))
+    false
+  }) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 /// Fetch one listed chat by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
   first_chat_record(db, sql_chat_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
@@ -510,6 +528,24 @@ fn draft_row_of(r : sql::SqlRow) -> DraftRow {
 /// List local optimistic `changing` overlays for `station`.
 pub fn list_changing_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[ChangingRow]] {
   rows_typed(db, sql_changing_by_station(), [sql::SqlParam::Text(station)], changing_row_of)
+}
+
+pub fn list_changing_for_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[ChangingRow]] {
+  match rows_typed(db, sql_changing_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], changing_row_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 1..<rows.length() {
+        let row = rows[i]
+        let mut j = i
+        while j > 0 && row.id < rows[j - 1].id {
+          rows[j] = rows[j - 1]
+          j -= 1
+        }
+        rows[j] = row
+      }
+      sql::SqlResult::Ok(rows)
+    }
+  }
 }
 
 pub fn list_changing_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[ChangingRow]] {

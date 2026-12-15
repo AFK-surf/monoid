@@ -1,0 +1,406 @@
+import "collections"
+import "motion"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Chats put in folders by a person's act (a tidy-up applied, a row let go on a folder), seen going there: every line
+// the list shows (its folders' headings, its rows, …) is noted where it stands as the act is told (`flip_arm`, before
+// the core is asked); once the list the core says next has each moved chat in its folder (`flip_watch`), it is laid out
+// at once (no row of it making its own way: `flip_armed`, the list's `quiet`) and each line is drawn from where it stood
+// to where it is now, one damped spring for all, down the list one after another from its top (a wave, at most
+// `flip_wave_ms` from the first to the last); a moved chat into a folder kept closed is gone into it, its heading's
+// count lit a moment (`fl().pulse`). What the core says before it has them all is laid out as ever, and so is all of it
+// with motion reduced. The core's answer is waited for, never assumed: nothing moves till the list it says shows it.
+
+///|
+/// An act's state, each window's shell's own (`flips`, sfbase::shell_kept_ref): where each line stood as the act was
+/// told (window y, by its key), what each moved chat waits for (its row's key: the folder it goes in, "" none), the lines
+/// alive now (by key, with whether each is stacked at the list's top or foot), how many times the list came (what each
+/// line reads to set off), the closed folders a chat went into, which act is the last, whether the list lays out what
+/// comes at once, what goes as the act lands and once its lines rest, whether they are on their way, and those that
+/// stand where others go by.
+struct FlipState {
+  from_at : collections::OrderedMap[String, Double]
+  want : collections::OrderedMap[String, String]
+  lines : collections::OrderedMap[String, (view::View, () -> Bool)]
+  landed : signals::Signal[Int]
+  pulse : signals::Signal[Array[String]]
+  serial : signals::Ref[Int]
+  quiet : signals::Ref[Bool]
+  on_land : signals::Ref[() -> Unit]
+  on_rest : signals::Ref[() -> Unit]
+  going : signals::Signal[Bool]
+  crossed : collections::OrderedSet[String]
+}
+
+///|
+/// A shell's act state as it starts: none.
+fn flip_state_new() -> FlipState {
+  FlipState::{
+    from_at: collections::ordered_map_new(),
+    want: collections::ordered_map_new(),
+    lines: collections::ordered_map_new(),
+    landed: signals::signal(0),
+    pulse: signals::signal([]),
+    serial: signals::ref_new(0),
+    quiet: signals::ref_new(false),
+    on_land: signals::ref_new(fn() { }),
+    on_rest: signals::ref_new(fn() { }),
+    going: signals::signal(false),
+    crossed: collections::ordered_set_from_array([]),
+  }
+}
+
+///|
+/// The act state of the shell in place.
+fn fl() -> FlipState {
+  flips.v
+}
+
+///|
+// moved to 00_init_order.pion: flip_settle_ms
+
+///|
+/// How long the wave takes from its first line to its last (ms), and the spring each line goes by.
+// moved to 00_init_order.pion: flip_wave_ms
+
+///|
+// moved to 00_init_order.pion: flip_spring_ratio
+
+///|
+// moved to 00_init_order.pion: flip_spring_stiffness
+
+///|
+/// Whether an act waits for the core to show its chats in their folders (the list laid out at once meanwhile).
+pub fn flip_armed() -> Bool {
+  fl().quiet.v
+}
+
+///|
+/// How many acts were told (each noting the list's lines, or let go of): what a test reads an act was by.
+pub fn flip_acts() -> Int {
+  fl().serial.v
+}
+
+///|
+/// Whether an act waits for the core to show it at all (what the core says then never held back for the hand).
+pub fn flip_acting() -> Bool {
+  !fl().want.is_empty() || fl().quiet.v
+}
+
+///|
+/// An act let go of before the core showed it (refused): nothing waits, the list makes its own way again.
+pub fn flip_disarm() -> Unit {
+  fl().serial.v += 1
+  fl().from_at.clear()
+  fl().want.clear()
+  fl().quiet.v = false
+  fl().on_land.v = fn() { }
+  fl().on_rest.v = fn() { }
+}
+
+///|
+/// An act told: each chat of `moves` (its row's name, the folder it goes in, "" none) waits to be shown there, every
+/// line shown now noted where it stands (`over`: a row's own place in its stead, where the hand has it), let go of
+/// after `within` ms (`v`'s timeline) if the core never shows it.
+pub fn flip_arm(v : view::View, moves : Array[(String, String)], over? : (String, Double), within? : Double, on_land? : () -> Unit, on_rest? : () -> Unit, lines_go? : Bool) -> Unit {
+  fl().from_at.clear()
+  fl().want.clear()
+  fl().serial.v += 1
+  // (`lines_go` false: the list makes its own way as what comes moves its rows, nothing noted)
+  let lines_go = lines_go.unwrap_or(true)
+  fl().quiet.v = lines_go
+  fl().on_land.v = on_land.unwrap_or(fn() { })
+  fl().on_rest.v = on_rest.unwrap_or(fn() { })
+  let serial = fl().serial.v
+  if lines_go { let it = collections::ordered_map_iter_lazy(fl().lines); while true { match (it.next)() { Some((k, (line, docked))) => {
+    // (a heading stacked at the list's top or foot noted where its stack shows it)
+    ignore(docked)
+    if line.alive() && !line.shown_nowhere() {
+      let (_, y, _, _) = line.placed_window_now()
+      fl().from_at.set(k, y)
+    }
+  }, None => break } } }
+  match over {
+    Some((name, y)) => fl().from_at.set("r/" + name, y)
+    Option::None => ()
+  }
+  for m in moves {
+    fl().want.set("r/" + m.0, m.1)
+  }
+  v.at_moment(v.cause_at() + within.unwrap_or(2500.0), fn() {
+    if fl().serial.v == serial {
+      flip_disarm()
+    }
+  }, loc="src/sfpages/folder_flip.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Chat `i` pinned (`pinned`) or not, at once as its menu says it (no list in hand): waited for till the core shows it at
+/// the Arc sidebar's top, or back in its folder, the list's rows making their way there. Nothing where no line of the
+/// list is shown.
+pub fn flip_arm_pin(i : sfbase::ChatItem, pinned : Bool) -> Unit {
+  let mut v : Option[view::View] = Option::None
+  { let it = collections::ordered_map_iter_lazy(fl().lines); while true { match (it.next)() { Some((_, (line, _))) => {
+    if v is Option::None && line.alive() && !line.shown_nowhere() {
+      v = Some(line)
+    }
+  }, None => break } } }
+  match v {
+    // (the list's own way: the row goes from where it stood to where it is shown, the rest making room, as a chat let go
+    // there by a mouse does)
+    Some(line) => flip_arm(line, [(sfbase::row_name(i), if pinned { flip_pinned } else { i.project.unwrap_or("") })], lines_go=false)
+    Option::None => ()
+  }
+}
+
+///|
+/// Folder `name` put among the Arc sidebar's top by a mouse (in `v`, the list's): waited for till the core's next list
+/// comes, the list laid out as it has it then, never held back for the hand on it.
+pub fn flip_arm_top(v : view::View, name : String) -> Unit {
+  fl().want.clear()
+  fl().serial.v += 1
+  fl().quiet.v = false
+  fl().want.set(flip_top_wait + name, "")
+  let serial = fl().serial.v
+  v.at_moment(v.cause_at() + 2500.0, fn() {
+    if fl().serial.v == serial {
+      flip_disarm()
+    }
+  }, loc="src/sfpages/folder_flip.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The list's days `days` (in `v`, the list shown): as they come, whether every chat an act waits for shows in its folder
+/// (in a row of its group, or its group's count where it is closed); once they all do, the act's lines set off.
+pub fn flip_watch(v : view::View, days : () -> Array[sfbase::ChatDay], collapsed : (String) -> Bool) -> Unit {
+  v.reacts(fn() { days() }, fn(ds) {
+    guard !fl().want.is_empty() else { return }
+    // (a folder put among the Arc sidebar's top (`flip_top_wait`): shown as the core's next list comes)
+    let tops : Array[String] = []
+    { let it = collections::ordered_map_iter_lazy(fl().want); while true { match (it.next)() { Some((k, _)) => if k.starts_with(flip_top_wait) { tops.push(k) }, None => break } } }
+    for k in tops {
+      fl().want.remove(k)
+    }
+    if fl().want.is_empty() {
+      if !tops.is_empty() {
+        flip_disarm()
+      }
+      return
+    }
+    let wanted : collections::OrderedMap[String, String] = fl().want.copy()
+    let closed_into : Array[String] = []
+    for d in ds {
+      // (a pinned chat of the Arc sidebar's top is where `flip_pinned` says)
+      let here = if d.group_kind == "pin" {
+        flip_pinned
+      } else {
+        match d.group_project {
+          Some(p) => p
+          Option::None => ""
+        }
+      }
+      for it in d.items {
+        let k = "r/" + sfbase::row_name(it)
+        match collections::ordered_map_get_mapkey(wanted, k) {
+          Some(want) if want == here => wanted.remove(k)
+          _ => ()
+        }
+      }
+      // (a folder kept closed shows none of its rows: what went in it is counted there)
+      if d.group_kind != "" && collapsed(d.key) {
+        let into = collections::ordered_map_iter_lazy(wanted)
+        let gone : Array[String] = []
+        while true {
+          match (into.next)() {
+            Some((k, want)) => if want == here { gone.push(k) }
+            None => break
+          }
+        }
+        if !gone.is_empty() {
+          closed_into.push(d.key)
+          for k in gone {
+            wanted.remove(k)
+          }
+        }
+      }
+    }
+    guard wanted.is_empty() else { return }
+    fl().want.clear()
+    // (what showed only while the act waited goes with it, in this same change: the tidy-up's card)
+    let landed = fl().on_land.v
+    fl().on_land.v = fn() { }
+    landed()
+    // (after the list has laid out what came: its own reaction to these days runs in this same turn)
+    let serial = fl().serial.v
+    signals::after_flush(fn() {
+      signals::after_flush(fn() {
+        if fl().serial.v == serial {
+          flip_crossed_now()
+          fl().going.set(fl().quiet.v && !signals::untracked(ui::reduced_motion))
+          fl().pulse.set(closed_into)
+          fl().landed.set(fl().landed.untracked() + 1)
+          fl().quiet.v = false
+          // (its wave over: the lines back on no ground of their own)
+          if v.alive() {
+            v.at_moment(v.cause_at() + flip_wave_ms + flip_settle_ms, fn() {
+              if fl().serial.v == serial {
+                fl().going.set(false)
+                let rested = fl().on_rest.v
+                fl().on_rest.v = fn() { }
+                rested()
+              }
+            }, loc="src/sfpages/folder_flip.pion@stillfail")
+            |> ignore
+          }
+        }
+      })
+    })
+  }, at_start=false)
+}
+
+///|
+/// Line `line` of the list (its key `key`, another's as the line is taken for another): drawn from where it stood as an
+/// act was told to where its list lays it out now, as that list comes (a wave down from the top, `flip_wave_ms` at most).
+pub fn flip_line_node(line : view::View, key : () -> String, ground : () -> Int64, docked? : () -> Bool) -> Unit {
+  // (a heading stacked at the list's top or foot stands where its stack has it, not where it is laid out: it goes
+  // nowhere, noted or not)
+  let docked = docked.unwrap_or(fn() { false })
+  let way = motion::NodeWay::new(0.0)
+  // (whether it is on its way now, and how far it is seen: a line new to the list as the act lands comes in once the
+  // lines going by have gone, never standing over them)
+  let moving : signals::Signal[Bool] = signals::signal(false)
+  let seen = motion::NodeWay::new(1.0)
+  let now_key : signals::Ref[String] = signals::ref_new("")
+  let put = fn(k : String) {
+    if now_key.v != "" && now_key.v != k {
+      match collections::ordered_map_get_mapkey(fl().lines, now_key.v) {
+        Some((l, _)) if physical_equal(l, line) => fl().lines.remove(now_key.v)
+        _ => ()
+      }
+    }
+    now_key.v = k
+    fl().lines.set(k, (line, docked))
+  }
+  put(signals::untracked(key))
+  line.reacts(fn() { key() }, fn(k) {
+    way.put(0.0, loc="src/sfpages/folder_flip.pion@stillfail")
+    seen.put(1.0, loc="src/sfpages/folder_flip.pion@stillfail")
+    moving.set(false)
+    put(k)
+  }, at_start=false)
+  line.owns(fn() {
+    match collections::ordered_map_get_mapkey(fl().lines, now_key.v) {
+      Some((l, _)) if physical_equal(l, line) => fl().lines.remove(now_key.v)
+      _ => ()
+    }
+  })
+  |> ignore
+  line.offset(.By(fn() { (0.0, way.shown(line)) }), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+  // (a line on its way on the list's own ground, so what it goes by is hidden under it, never words over words; one
+  // standing still has none, so it never cuts one going by)
+  line.ground(.By(fn() { if fl().going.get() && moving.get() { ground() } else { 0L } }), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+  line.alpha(.By(fn() { seen.shown(line) }), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+  line.reacts(fn() { fl().going.get() }, fn(going) {
+    if !going {
+      moving.set(false)
+    }
+  }, at_start=false)
+  line.reacts(fn() { fl().landed.get() }, fn(_) {
+    let k = now_key.v
+    if signals::untracked(docked) || signals::untracked(ui::reduced_motion) {
+      return
+    }
+    match collections::ordered_map_get_mapkey(fl().from_at, k) {
+      Some(from) => {
+        let (_, to, _, _) = line.laid_window_now()
+        let dy = from - to
+        if dy.abs() < 0.5 {
+          way.put(0.0, loc="src/sfpages/folder_flip.pion@stillfail")
+        } else {
+          moving.set(true)
+          way.go_from(line, dy, 0.0, motion::spring(ratio=flip_spring_ratio, stiffness=flip_spring_stiffness, threshold=0.5, delay=flip_delay(to)), loc="src/sfpages/folder_flip.pion@stillfail")
+        }
+      }
+      Option::None => ()
+    }
+    // (new to the list as it lands, or standing where lines go by: in once the wave has gone by it, never over them)
+    if fl().going.untracked() && !moving.untracked() && (!collections::ordered_map_contains_mapkey(fl().from_at, k) || collections::ordered_set_contains_mapkey(fl().crossed, k)) {
+      seen.go_from(line, 0.0, 1.0, motion::tween(flip_fade_ms, ease=.Out, delay=flip_wave_ms + flip_fade_wait_ms), loc="src/sfpages/folder_flip.pion@stillfail")
+    }
+  }, at_start=false)
+}
+
+///|
+/// How long a line laid out at `y` waits before it sets off: by where it stands among the lines noted, the first at once,
+/// the last `flip_wave_ms` after (a wave down the list).
+fn flip_delay(y : Double) -> Double {
+  let mut top = 1.0e18
+  let mut foot = -1.0e18
+  { let it = collections::ordered_map_iter_lazy(fl().from_at); while true { match (it.next)() { Some((_, fy)) => {
+    if fy < top { top = fy }
+    if fy > foot { foot = fy }
+  }, None => break } } }
+  if foot <= top {
+    return 0.0
+  }
+  let share = (y - top) / (foot - top)
+  let s = if share < 0.0 { 0.0 } else if share > 1.0 { 1.0 } else { share }
+  s * flip_wave_ms
+}
+
+///|
+/// Whether row `name` of the list waits on an act (its own way in the list held back: flip_line_node draws it).
+pub fn flip_planned(key : String) -> Bool {
+  collections::ordered_map_contains_mapkey(fl().want, key)
+}
+
+///|
+/// The scale of the count of group `key` lit as a chat went into it closed (1 at rest), in node `n`.
+pub fn flip_pulse_node(n : view::View, key : () -> String) -> Unit {
+  let way = motion::NodeWay::new(1.0)
+  n.reacts(fn() { fl().pulse.get() }, fn(keys) {
+    if keys.contains(signals::untracked(key)) && !signals::untracked(ui::reduced_motion) {
+      way.go_from(n, 1.3, 1.0, motion::spring(ratio=0.45, stiffness=420.0, threshold=0.01), loc="src/sfpages/folder_flip.pion@stillfail")
+    }
+  }, at_start=false)
+  n.scale(.By(fn() { way.shown(n) }), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+}
+
+///|
+/// What the folders' acts hold in memory let go of (sidebar_reset's).
+pub fn flip_reset() -> Unit {
+  flip_disarm()
+  fl().going.set(false)
+  fl().lines.clear()
+  fl().pulse.set([])
+}
+
+///|
+/// The lines that stand where others go by as the act lands (fl().crossed): each line laid out now, those that go far
+/// sweeping from where they stood to where they are; a line that stays still (or is new) within one's sweep is crossed.
+fn flip_crossed_now() -> Unit {
+  fl().crossed.clear()
+  let sweeps : Array[(Double, Double)] = []
+  let still : Array[(String, Double, Double)] = []
+  { let it = collections::ordered_map_iter_lazy(fl().lines); while true { match (it.next)() { Some((k, (line, docked))) => {
+    if !line.alive() || line.shown_nowhere() || signals::untracked(docked) {
+      continue
+    }
+    let (_, to, _, h) = line.laid_window_now()
+    match collections::ordered_map_get_mapkey(fl().from_at, k) {
+      Some(from) if (from - to).abs() >= 0.5 => sweeps.push((if from < to { from } else { to }, (if from < to { to } else { from }) + h))
+      _ => still.push((k, to, to + h))
+    }
+  }, None => break } } }
+  for l in still {
+    let (k, top, foot) = l
+    if collections::arr_iter(sweeps).any(fn(s) { s.0 < foot && s.1 > top }) {
+      fl().crossed.insert(k)
+    }
+  }
+}

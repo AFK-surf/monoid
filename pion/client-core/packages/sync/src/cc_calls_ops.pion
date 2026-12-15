@@ -615,9 +615,15 @@ fn ClientCore::call_overlay_op(
   req : OpRequest,
   st_target : String,
   chat_id : String,
+  arc_was~ : Option[ArcPinWas] = None,
 ) -> Option[protocol::CoreEvent] {
+  // (refused, or never asked: the Arc sidebar's top as it was before `chat.pin`, `arc_pinned`)
+  let undo = fn() -> Unit { match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
   match self.write_refused(st_target) {
-    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    Some(e) => {
+      undo()
+      return Some(protocol::CoreEvent::Err(id, e))
+    }
     None => ()
   }
   let epoch = self.account_epoch
@@ -629,7 +635,10 @@ fn ClientCore::call_overlay_op(
     } else {
       match res {
         Ok(v) => protocol::CoreEvent::Ok(id, v, None)
-        Err(e) => protocol::CoreEvent::Err(id, e)
+        Err(e) => {
+          undo()
+          protocol::CoreEvent::Err(id, e)
+        }
       }
     }
     if async_mode[0] {
@@ -647,6 +656,9 @@ fn ClientCore::call_overlay_op(
         None
       }
     }
-    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Err(e) => {
+      undo()
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
   }
 }

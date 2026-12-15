@@ -297,6 +297,8 @@ pub struct ClientCore {
   subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
   mut event_sink : Option[(protocol::CoreEvent, Option[protocol::WireOutGen]) -> Bool]
+  // (the `chat.classify` of each chat on its way, one after another: `classifyInTurn`; none kept idle)
+  classify_queues : Map[String, ClassifyQueue]
   pending_wire_events : Array[PendingWireEvent]
   lock_digest_by_ws : Map[String, String]
   lock_sec_digest_by_ws : Map[String, String]
@@ -785,6 +787,7 @@ pub fn ClientCore::new(
     subchats_deps: Map::new(),
     wire_sink: None,
     event_sink: None,
+    classify_queues: Map::new(),
     pending_wire_events: [],
     lock_digest_by_ws: Map::new(),
     lock_sec_digest_by_ws: Map::new(),
@@ -1067,11 +1070,18 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
     match self.local_outbox.pending_of(want_sess) {
       Some(op) => match op.made {
-        Some((made_sess, _)) => self.composer_pending_made(st, want_sess, made_sess)
+        Some((made_sess, _)) => {
+          self.composer_pending_made(st, want_sess, made_sess)
+          // (where it was put by hand in a folder under its client key, it stands under its own id)
+          self.folder_order_key_moved(st, want_sess, made_sess)
+        }
         None => ()
       }
       None => match self.resolve_made_pending_session(st, want_sess) {
-        Some((made_sess, _)) => self.composer_pending_made(st, want_sess, made_sess)
+        Some((made_sess, _)) => {
+          self.composer_pending_made(st, want_sess, made_sess)
+          self.folder_order_key_moved(st, want_sess, made_sess)
+        }
         None => ()
       }
     }

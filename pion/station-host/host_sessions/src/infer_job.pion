@@ -95,7 +95,7 @@ fn InferJob::title(self : InferJob, w : World, db : sql_db::Db) -> Result[String
   let same = c.runtime == text_column(c.row,"runtime")
   let heard = Heard::{said:"",text_id:"",used_tool:false,most:4096,stop_at_tool:true}
   let effort = if same { text_column(c.row,"effort") } else { "" }
-  let answer = match helper_answer(w,self,c,"title",TITLE_INSTRUCTIONS,input,effort,128,heard,deadline) {
+  let answer = match helper_answer(w,self.helper(),c,"title",TITLE_INSTRUCTIONS,input,effort,128,heard,deadline) {
     Ok(a) => a
     Err(a) => return Err(if a.timeout { "timeout" } else { "failed" })
   }
@@ -191,7 +191,7 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
     deadline,
     fn(c : Candidate, until : Int64) -> Result[String, Attempt] {
       let heard = Heard::{ said: "", text_id: "", used_tool: false, most: 8192, stop_at_tool: false }
-      helper_answer(w, self, c, "intent", instructions, input, "low", 1024, heard, until)
+      helper_answer(w, self.helper(), c, "intent", instructions, input, "low", 1024, heard, until)
     },
     fn(c : Candidate, outcome : Attempt) -> Unit {
       io_eprintln(w, "selection intent attempt failed: thread " + self.thread.to_string() + " " + c.runtime + " " + c.ip.p.id + " " + outcome.reason + ": " + head_chars(outcome.message, 300))
@@ -199,9 +199,20 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
   )
 }
 
+// What a helper's exchange runs with: the station's data and assets, its stop, where a borrowed login is lent from
+// (an intent's or a title's job, or a folder plan's: projects_organize_job.pion).
+struct HelperCtx {
+  data : String
+  assets : String
+  stop : host_runtime::CancelToken
+  share : Option[host_upkeep::ShareHandle]
+}
+
+fn InferJob::helper(self : InferJob) -> HelperCtx { HelperCtx::{ data: self.data, assets: self.assets, stop: self.stop, share: self.share } }
+
 // One exchange on a candidate: a completion, a Codex app-server, or a process of Claude Code's or Antigravity CLI's,
 // started text-only for the helper's own key (`<key>-<what>-<id>`: a runner of its own, never the chat's).
-fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instructions : String, input : String, effort : String, max_tokens : Int, heard : Heard, deadline : Int64) -> Result[String,Attempt] {
+fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instructions : String, input : String, effort : String, max_tokens : Int, heard : Heard, deadline : Int64) -> Result[String,Attempt] {
   let data = job.data
   let assets = job.assets
   match c.completion { Some(comp) => return complete_text(w,data,comp,instructions,input,max_tokens,deadline,job.stop); None => () }
@@ -248,7 +259,7 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
 
 // The login a borrowed profile's host lends for one process (share.lend, borrow.pion `waits`): asked for the
 // session's workspace, waited for 10 s at most, never past the request's time or the station's stop.
-fn lent_login(job : InferJob, c : Candidate, deadline : Int64) -> Result[Option[String],Attempt] {
+fn lent_login(job : HelperCtx, c : Candidate, deadline : Int64) -> Result[Option[String],Attempt] {
   if !c.ip.p.borrowed { return Ok(None) }
   let share = match job.share { Some(s) => s; None => return Err(attempt_elsewhere("open","this station borrows no logins")) }
   let q = host_mesh::ReplyQueue::new(1)

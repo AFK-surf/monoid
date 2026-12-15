@@ -999,7 +999,7 @@ fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindo
   let missing : Array[String] = []
   for station in q.stations { if !self.group_sums.contains(station) { missing.push(station) } }
   if missing.length() > 0 {
-    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums) {
+    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums, station_counts=Some(self.counts)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }

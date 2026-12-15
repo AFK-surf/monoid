@@ -157,6 +157,7 @@ pub struct TypedChatDay {
   pub label : String
   pub group_kind : String
   pub group_project : Option[String]
+  pub group_icon : String
   pub chat_count : Int
   pub running_count : Int
   pub alert_count : Int
@@ -765,6 +766,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
         label,
         group_kind: btext(gs, "kind"),
         group_project: bopt_text(gs, "project"),
+        group_icon: btext(gs, "icon"),
         chat_count: match bnum_of(bfield(gs, "chatCount")) { Some(n) => n.to_int(); None => rows.length() },
         running_count: bnumber(gs, "runningCount").to_int(),
         alert_count: bnumber(gs, "alertCount").to_int(),
@@ -785,6 +787,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
         label,
         group_kind: "",
         group_project: None,
+        group_icon: "",
         chat_count: rows.length(),
         running_count: 0,
         alert_count: 0,
@@ -840,7 +843,7 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
     if x.items.length() != y.items.length() || x.key != y.key || x.label != y.label || x.group_kind != y.group_kind ||
     x.group_project != y.group_project || x.chat_count != y.chat_count || x.running_count != y.running_count ||
     x.alert_count != y.alert_count || x.asking_count != y.asking_count || x.unread_count != y.unread_count || x.collapsed != y.collapsed ||
-    x.day_breaks.length() != y.day_breaks.length() {
+    x.group_icon != y.group_icon || x.day_breaks.length() != y.day_breaks.length() {
       return false
     }
     for k in 0..<x.items.length() {

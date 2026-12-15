@@ -250,6 +250,10 @@ export type SessionDeps = {
   gitIdentity?(person: string, key?: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
   /// Compact (<= 1 KB) workspace projects/tags delta header for normal message delivery when first seen or changed.
   untoldProjects?(key: string): Promise<{ text: string; markTold: () => void } | null>;
+  /// What the agent of session `key` is told of its chat's folder as its process opens (projects/folder.ts), "" for none.
+  folderInstructions?(key: string): Promise<string>;
+  /// The `<folder-context-changed>` head of the next message where its folder or that folder's prompt changed.
+  untoldFolder?(key: string): Promise<{ text: string; markTold: () => void } | null>;
   maxNudges(): number;
   /// The chat session `key` last heard from (its address), when it has no title and nobody is at work in it.
   untitled?(key: string): string | null;
@@ -632,7 +636,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
     if (wasCleared && row.cwd && !isolatedOf(deps, key)) {
-      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm);
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (await folderBlock(deps, key));
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
@@ -736,7 +740,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const cm = deps.commaMemory?.(key) ?? null;
   const isolated = isolatedOf(deps, key);
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm)) : null;
+  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm) + (await folderBlock(deps, key))) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -755,7 +759,8 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + (preset ? presetInstructions(preset) : ""));
+        const folder = await folderBlock(deps, key);
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + folder + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -881,9 +886,22 @@ export async function handedWithChoices(deps: SessionDeps, key: string, now: num
   const store = deps.store;
   const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
   const projects = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
+  // (its folder's prompt where it changed, after the workspace's projects: projects/folder.ts)
+  const folder = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldFolder ? await deps.untoldFolder(key).catch(() => null) : null;
   const withProjects = (rest: string, told: () => void): [string, () => void] => {
-    if (projects === null) return [rest, told];
-    return [rest === "" ? projects.text : `${projects.text}\n\n${rest}`, () => (told(), projects.markTold())];
+    let text = rest;
+    let all = told;
+    if (folder !== null) {
+      if (folder.text !== "") text = text === "" ? folder.text : `${folder.text}\n\n${text}`;
+      const before = all;
+      all = () => (before(), folder.markTold());
+    }
+    if (projects !== null) {
+      text = text === "" ? projects.text : `${projects.text}\n\n${text}`;
+      const before = all;
+      all = () => (before(), projects.markTold());
+    }
+    return [text, all];
   };
   // (its chat moved here from a station retired: said once, before the rest)
   const moved = store.untoldMovedNote?.(key) ?? null;
@@ -973,8 +991,14 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 /// longer pushes a server's tools behind `station_tool` (Pion `turns.pion` `mounts_apart`).
 export const MOUNTS_APART: ReadonlySet<string> = new Set(["claude", "pi", "agy"]);
 
+/// Its folder's prompt as it is put after the station's instructions ("\n\n" before it), "" for none.
+async function folderBlock(deps: Pick<SessionDeps, "folderInstructions">, key: string): Promise<string> {
+  const text = deps.folderInstructions ? await deps.folderInstructions(key).catch(() => "") : "";
+  return text === "" ? "" : `\n\n${text}`;
+}
+
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity" | "folderInstructions">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
@@ -997,7 +1021,11 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   const isolated = isolatedOf(deps, row.key);
   const preset = row.cwd || isolated ? null : await presetCopyOf(row.workspace);
   const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
-  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (preset ? presetInstructions(preset) : "");
+  // (its folder's prompt after the station's instructions and memory, before its preset's: projects/folder.ts)
+  // (a session continued from a terminal keeps the system prompt it began with, but for its folder's prompt: told it
+  // nowhere else, its first look at its folder taken as told)
+  const folder = isolated ? "" : await folderBlock(deps, row.key);
+  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? folder.slice(2) : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + folder + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,

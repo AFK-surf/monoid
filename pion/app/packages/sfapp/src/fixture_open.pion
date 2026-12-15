@@ -512,6 +512,21 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   }
   // slice 8's panels over the chat (decide_fixture.mbt)
   open_decide_panels(mode, src)
+  // (Arc's folders: a folder's prompt edited in place, a folder made, the tidy-up asked)
+  match mode {
+    "projects-arc-prompt" => {
+      sf::set_words(sfbase::fill)
+      sfpages::open_folder_editor(src, "ws1", Some("design-review"), from=.Unanchored)
+    }
+    "projects-arc-new" => {
+      sf::set_words(sfbase::fill)
+      sfpages::open_folder_editor(src, "ws1", Option::None, from=.Unanchored)
+    }
+    "projects-arc-organize" | "projects-arc-zero-organize" | "projects-arc-unreached" => sfpages::organize_start(src, "ws1")
+    // (a closed folder, to drag a chat over and into)
+    "projects-arc-drag" => sfbase::set_group_collapsed(src, "ws1", "project:design-review", true)
+    _ => ()
+  }
   if mode == "files-add-folder" {
     sfpages::add_favorite_folder(src, "ws1", sfpages::favorite_stations(src, "ws1"))
   }

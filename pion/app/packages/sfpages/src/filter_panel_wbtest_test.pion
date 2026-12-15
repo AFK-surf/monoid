@@ -174,7 +174,7 @@ test "chats_view_panel grouping, collapse hook, live scope, quick picks, steppin
   if !(filter_menu_open()) { panic("assertion failed at filter_panel_wbtest.mbt:204: expected true") }
   if !(subs.length() > 0) { panic("assertion failed at filter_panel_wbtest.mbt:205: expected true") }
   // Switch to group by project -> collapse hook button appears and works
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
+  t.click(.Radio, label=sf::t("web-main.folders.view_folders"))
   t.run_for(ui::move_most_ms)
   if !(sfbase::list_group_by(src, "ws1") == "project") { panic("assert_eq failed at filter_panel_wbtest.mbt:209") }
   t.click(.Button, label=sf::t("web-main.projects.collapse_all"))
@@ -192,10 +192,10 @@ test "chats_view_panel grouping, collapse hook, live scope, quick picks, steppin
   // 按项目 stays the grouping chosen while one project's filter holds it off (never turned back to 不分组 unasked)
   if !(sfbase::list_group_by(src, "ws1") == "project") { panic("assert_eq failed: the grouping chosen is kept under a project filter") }
   // Choosing "按项目" again (from 不分组) clears the project filter in one batch while preserving the tag filter
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_time"))
+  t.click(.Radio, label=sf::t("web-main.folders.view_time"))
   t.run_for(ui::move_most_ms)
   if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::Named("monoid")) { panic("assertion failed: 不分组 keeps the project filter") }
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
+  t.click(.Radio, label=sf::t("web-main.folders.view_folders"))
   t.run_for(ui::move_most_ms)
   if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::All) { panic("assertion failed at filter_panel_wbtest.mbt:225: expected true") }
   if !(sfbase::tag_filter_of("ws1") == Some("ios")) { panic("assert_eq failed at filter_panel_wbtest.mbt:226") }
@@ -259,7 +259,7 @@ test "chats_view_panel in archive mode hides grouping/filter sections and switch
   t.run_for(ui::move_most_ms)
   // Archive mode must not subscribe to projects/tags chains or show grouping/filter sections
   if !(subs.length() == 0) { panic("assert_eq failed at filter_panel_wbtest.mbt:291") }
-  if !(t.query(.Radio, label=sf::t("web-main.projects.group_by_project")) is Option::None) { panic("assertion failed at filter_panel_wbtest.mbt:292: expected true") }
+  if !(t.query(.Radio, label=sf::t("web-main.folders.view_folders")) is Option::None) { panic("assertion failed at filter_panel_wbtest.mbt:292: expected true") }
   if !(t.query(.Button, label=sf::t("web-main.projects.more_projects")) is Option::None) { panic("assertion failed at filter_panel_wbtest.mbt:293: expected true") }
   // Clicking a scope goes back to chats list and closes panel
   t.click(.Radio, label=sf::t("web-main.filter.chats.all"))
@@ -352,7 +352,7 @@ test "chats_view_panel keeps 14pt popover inset, zero audit faults, and zero ver
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:394: audit in ungrouped mode: " + t.audit().join("; ")) }
   let (dx, dy, _, _) = collections::opt_unwrap(t.query(.Dialog, label=sf::t("web-main.filter.chats"))).rect
   let (gx0, gy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
-  let (tx0, ty0, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.projects.group_by_time"))).rect
+  let (tx0, ty0, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.folders.view_time"))).rect
   let (_, sy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
   let (_, fy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_section")))
   let (_, py0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_project")))
@@ -361,12 +361,12 @@ test "chats_view_panel keeps 14pt popover inset, zero audit faults, and zero ver
   if !(gx0 - dx >= 15.5) { panic("assertion failed at filter_panel_wbtest.mbt:403: group_by label too close to left edge: \{dmath::format_double_shortest(gx0 - dx)}") }
   if !(gy0 - dy >= 12.0) { panic("assertion failed at filter_panel_wbtest.mbt:404: group_by label too close to top edge: \{dmath::format_double_shortest(gy0 - dy)}") }
   // Switch to group by project -> "全部收起" appears, header height and all section Y positions must not shift.
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
+  t.click(.Radio, label=sf::t("web-main.folders.view_folders"))
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:408: audit in grouped mode: " + t.audit().join("; ")) }
   if !(t.query(.Button, label=sf::t("web-main.projects.collapse_all")) is Some(_)) { panic("assertion failed at filter_panel_wbtest.mbt:409: expected true") }
   let (_, gy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
-  let (_, ty1, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.projects.group_by_time"))).rect
+  let (_, ty1, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.folders.view_time"))).rect
   let (_, sy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
   if !(gy1 == gy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:413: group_by label Y shifted on grouping toggle: \{dmath::format_double_shortest(gy0)} -> \{dmath::format_double_shortest(gy1)}") }
   if !(ty1 == ty0) { panic("assert_eq failed at filter_panel_wbtest.mbt:414: segmented control Y shifted on grouping toggle: \{dmath::format_double_shortest(ty0)} -> \{dmath::format_double_shortest(ty1)}") }
@@ -425,7 +425,7 @@ test "chats_view_panel on small sheet at 1.3x font scale has zero audit faults a
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:477: small sheet 1.3x ungrouped audit: " + t.audit().join("; ")) }
   let (_, gy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
   let (_, sy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
+  t.click(.Radio, label=sf::t("web-main.folders.view_folders"))
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:482: small sheet 1.3x grouped audit: " + t.audit().join("; ")) }
   let (_, gy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))

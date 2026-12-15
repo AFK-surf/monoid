@@ -493,6 +493,8 @@ export interface PrefsView {
 	listScope?: Record<string, string>;
 	/** Collapsed project group state on this device, by workspace (JSON `{"d":bool,"x":[groupKey,...]}`: default collapsed flag + exception keys). */
 	groupCollapsed?: Record<string, string>;
+	/** Chat list row density on this device: `compact` (title-only single line), or none for standard two-line rows. */
+	listDisplay?: string;
 	appearance?: Appearance;
 	/**
 	 * The app's colour theme on this device: `blue`, `teal`, `purple`, `pink`, `rainbow` (picks a colour automatically

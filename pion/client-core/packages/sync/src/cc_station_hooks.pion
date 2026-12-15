@@ -523,10 +523,11 @@ fn ClientCore::wire_station_hooks(
     let drawn_pages = self.forget_drawn_chats_pages(st, ids, known_sessions=known)
     let drawn_seq = self.drawn_named_seq.n
     self.workspace_marks_changed(st, ids)
-    self.classify_rows_changed(st)
     let batch_threads : Map[Int, Bool] = Map::new()
     for th in staged_row_threads.keys() { batch_threads.set(th, true) }
     staged_row_threads.clear()
+    // (what was classified from here: by the rows of its own chat alone)
+    self.classify_rows_changed(st, changed_threads=Some(batch_threads))
     let batch_sessions : Map[String, Bool] = Map::new()
     for sk in staged_row_sessions.keys() { batch_sessions.set(sk, true) }
     staged_row_sessions.clear()

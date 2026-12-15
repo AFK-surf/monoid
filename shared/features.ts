@@ -31,6 +31,7 @@ export const FEATURES = {
   inbox: { stage: "experimental" },
   remoteWorkspace: { stage: "experimental" },
   agentClickModel: { stage: "experimental" },
+  arcSidebar: { stage: "experimental" },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },
 } as const satisfies Record<string, FeatureSpec>;

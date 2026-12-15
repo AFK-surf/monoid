@@ -50,6 +50,7 @@ struct FakeDb {
   mut pending_station_index : Bool
   mut usage_blocks : Bool
   mut pending_unlisted_index : Bool
+  mut changing_thread_index : Bool
   // `chat`'s columns and `chat_tag`'s (none while it is not there), and the triggers on `chat` by name.
   chat_cols : Array[String]
   chat_tag_cols : Array[String]
@@ -107,6 +108,7 @@ fn FakeDb::new() -> FakeDb {
     pending_station_index: false,
     usage_blocks: false,
     pending_unlisted_index: false,
+    changing_thread_index: false,
     chat_cols: fake_chat_base_cols(),
     chat_tag_cols: [],
     derived_chats: 0,
@@ -263,6 +265,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       self.pending_unlisted_index = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
+    if stmt == sql_ensure_changing_thread() {
+      self.changing_thread_index = true
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
     if stmt == sql_ensure_pending_station() {
       self.pending_station_index = true
       return shell::AskResult::Ok(base_codec::json_null())
@@ -370,6 +376,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
 
   if stmt == sql_has_pending_unlisted() {
     let rows = if self.pending_unlisted_index { [base_codec::json_arr([base_codec::json_int(1)])] } else { [] }
+    return shell::AskResult::Ok(base_codec::json_arr(rows))
+  }
+  if stmt == sql_has_changing_thread() {
+    let rows = if self.changing_thread_index { [base_codec::json_arr([base_codec::json_int(1)])] } else { [] }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
   if stmt == sql_has_pending_station() {

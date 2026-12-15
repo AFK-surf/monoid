@@ -1,0 +1,39 @@
+// A workspace's chats put in order by hand (`project.reorder`) are the account's own, through a whole
+// `RuntimeSession` on the stood-in shell (`runtime_integration_test.pion`'s harness): never in the device's prefs,
+// written for the next start or told; another account on the device is told none of them. (Its database apart, on
+// real SQLite: sync's `cc_folder_reorder_test.pion`.)
+
+import "base_codec"
+import "store"
+
+test "runtime: a workspace's folder order is its account's alone, never the device's prefs nor another account's" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
+  let _ = store::upsert_workspace(sess.db, "ws-private", "{\"id\":\"ws-private\",\"role\":\"member\",\"stations\":[{\"id\":\"st\",\"name\":\"S\"}]}")
+  send(h, sess, "{\"id\":10,\"call\":\"project.reorder\",\"params\":{\"workspace\":\"ws-private\",\"move\":\"ws-private/st/secret-chat\",\"folder\":\"secret-folder\"}}")
+  rat_must(emitted("\"id\":10,\"ok\"") == 1, "kept: " + emitted_text())
+  // (the device's prefs, as written for the next start: none of it)
+  let kept : Map[String, Bytes] = Map::new()
+  let errors = runtime_flush_device(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
+    for _ in 0..<40 {
+      if done() { break }
+      rat_storage_one(h, kept)
+      let _ = h.rt.run_ready()
+    }
+    done()
+  })
+  rat_must(errors.length() == 0, errors.join(", "))
+  let device = if kept.get("device/prefs").is_some() { rv_text(kept, "device/prefs") } else { "" }
+  rat_must(!device.contains("secret"), "the device's prefs carry none of it: " + device)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":11,\"subscribe\":{\"topic\":\"prefs\"}}")
+  rat_must(!base_codec::json_stringify(emitted_view(11L)).contains("secret"), "the prefs say none of it")
+  // (another account on the device, its own database: none of it there)
+  let other = signed_in_session(h, db_name="account-u-b")
+  wire_places_and_prefs(other.core, h.sh, other.prefs, other.device_writes, StorageRead::Absent)
+  let _ = store::upsert_workspace(other.db, "ws-b", "{\"id\":\"ws-b\",\"role\":\"member\",\"stations\":[]}")
+  pion_rt_test_emitted_clear()
+  send(h, other, "{\"id\":12,\"subscribe\":{\"topic\":\"prefs\"}}")
+  rat_must(!base_codec::json_stringify(emitted_view(12L)).contains("secret"), "nor its prefs")
+}

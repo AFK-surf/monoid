@@ -13,7 +13,8 @@ let FAILS_GONE_KEPT : Int = 200
 let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
-  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
+  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" ||
+  f == "listDisplay" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" ||
   f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
@@ -34,8 +35,8 @@ fn is_allowed_pref_field(f : String) -> Bool {
 }
 
 fn is_map_pref_field(f : String) -> Bool {
-  f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
-  f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
+  f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
+  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
@@ -958,6 +959,12 @@ pub fn apply_prefs_patch(
     Some(base_codec::Json::Str(s)) =>
     if s != "on" && s != "off" { return Err("invalid:noticeWindow") }
     Some(_) => return Err("invalid:noticeWindow")
+    None => ()
+  }
+  // (the list's rows on this device: `compact` a line each, none the standard two)
+  match prefs.get("listDisplay") {
+    Some(base_codec::Json::Str("compact")) => ()
+    Some(_) => return Err("invalid:listDisplay")
     None => ()
   }
   match prefs.get("noticeWindowOnTop") {
