@@ -686,7 +686,7 @@ pub struct StationEvents {
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   mut on_rows_untracked : (String, Option[(Int64, Int64)], Option[Array[RowTold]]) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
-  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool, (Int64, Int64)) -> Unit
+  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, ArchivedTold, (Int64, Int64)) -> Unit
   mut count_read : Option[(String) -> views::CountRead]
   mut rows_told_counts : Option[views::CountRead]
   mut chat_gen_of : Option[() -> Int64]
@@ -694,7 +694,7 @@ pub struct StationEvents {
   // where each row is among them, by its id
   rows_told_at : Map[String, Int]
   mut rows_told_untracked : Int
-  mut rows_told_archived_touched : Bool
+  rows_told_archived : ArchivedTold
   mut rows_told_archived_projects : Bool
   mut rows_told_archived_tags : Bool
   mut rows_told_db_gen : Int64
@@ -880,14 +880,14 @@ pub fn StationEvents::new(
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]]) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
-    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit {},
+    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit {},
     count_read: None,
     rows_told_counts: None,
     chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
     rows_told_untracked: 0,
-    rows_told_archived_touched: false,
+    rows_told_archived: ArchivedTold::{ touched: false, keys: [], all: false },
     rows_told_archived_projects: false,
     rows_told_archived_tags: false,
     rows_told_db_gen: -1L,

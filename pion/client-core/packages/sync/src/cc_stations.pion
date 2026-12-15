@@ -922,6 +922,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.choose.presets_held = None
   self.chat_pages.clear()
   self.opened_kept.clear()
+  self.moved_cache.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
   self.rollback_unconfirmed_held_reads_on_stop()

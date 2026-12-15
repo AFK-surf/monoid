@@ -299,3 +299,80 @@ pub fn moved_has_any(db : sql::Sql) -> sql::SqlResult[Bool] {
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(found.length() > 0)
   }
 }
+
+/// The most `moved` rows `load_moved_hops_bounded` holds in memory: past it, `moved_stations_for` is asked each time.
+pub let MOVED_CACHE_LIMIT : Int = 4096
+
+/// `load_moved_hops_bounded`'s statement, `?` its limit: `moved` read by its key (`SEARCH moved USING PRIMARY KEY`).
+pub fn sql_moved_all_bounded() -> String {
+  "SELECT station, session, there_station FROM moved WHERE station >= '' LIMIT ?"
+}
+
+/// Where every chat `moved` names ends, of the whole table read once (`origin + "\u{1}" + session` → its station
+/// now), as `sql_moved_stations_for` answers each pair: a walk from its first move to a station that moved it no
+/// further, a walk that comes back to a station it passed (a cycle, or a tail into one) left out. `None` where the
+/// table holds more than `MOVED_CACHE_LIMIT` rows.
+pub fn load_moved_hops_bounded(db : sql::Sql) -> sql::SqlResult[Option[Map[String, String]]] {
+  let edges : Map[String, String] = Map::new()
+  let order : Array[(String, String)] = []
+  match db.query_each(sql_moved_all_bounded(), [sql::SqlParam::Int(MOVED_CACHE_LIMIT + 1)], fn(r : sql::SqlRow) -> Bool {
+    let st = r.col_text(0)
+    let se = r.col_text(1)
+    edges.set(st + "\u{1}" + se, r.col_text(2))
+    order.push((st, se))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if order.length() > MOVED_CACHE_LIMIT {
+    return sql::SqlResult::Ok(None)
+  }
+  sql::SqlResult::Ok(Some(moved_hops_of(edges, order)))
+}
+
+/// Each walk followed once: the keys a walk passed all end where it ends, or nowhere where it came back on itself or
+/// reached a key that ends nowhere.
+fn moved_hops_of(edges : Map[String, String], order : Array[(String, String)]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let nowhere : Map[String, Bool] = Map::new()
+  for start in order {
+    let (st0, session) = start
+    let k0 = st0 + "\u{1}" + session
+    if out.contains(k0) || nowhere.contains(k0) { continue }
+    let path : Array[String] = []
+    let on_path : Map[String, Bool] = Map::new()
+    let mut cur = st0
+    let mut end : Option[String] = None
+    while true {
+      let k = cur + "\u{1}" + session
+      match out.get(k) {
+        Some(t) => {
+          end = Some(t)
+          break
+        }
+        None => ()
+      }
+      if nowhere.contains(k) || on_path.contains(k) { break }
+      match edges.get(k) {
+        // (a station that moved it no further: where it is)
+        None => {
+          end = Some(cur)
+          break
+        }
+        Some(there) => {
+          path.push(k)
+          on_path.set(k, true)
+          cur = there
+        }
+      }
+    }
+    for k in path {
+      match end {
+        Some(t) => out.set(k, t)
+        None => nowhere.set(k, true)
+      }
+    }
+  }
+  out
+}

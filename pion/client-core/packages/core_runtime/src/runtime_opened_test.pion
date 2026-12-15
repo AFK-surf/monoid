@@ -148,7 +148,7 @@ test "runtime: chat #opened stays memoized across parent streaming and invalidat
   h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
     if stmt == store::sql_chat_named_many() {
       named_calls[0] += 1
-    } else if stmt.contains("WITH RECURSIVE opened_path(") {
+    } else if stmt.contains("WITH RECURSIVE opened_path(") || stmt == store::sql_moved_all_bounded() {
       moved_calls[0] += 1
     }
     None

@@ -1,0 +1,99 @@
+// Where the chats a chat's agent opened are now (`moved`, any number of hops), held in memory while `moved` stands as
+// it was read: `moved` read whole once (`store::load_moved_hops_bounded`, at most `store::MOVED_CACHE_LIMIT` rows) and
+// every chat's walk followed there, so a list of hundreds of opened chats asks nothing of SQLite where `moved` holds
+// tens of rows (its recursive walk cost thousands of steps a list). Held for one database at one generation of `moved`
+// (`table_generation`, which every write, `ROLLBACK` and DDL on the account's handle moves), let go of with the account;
+// a table past the limit, a handle held read-only or a read that failed ask `store::moved_stations_for` as before.
+
+import "sql"
+import "store"
+
+struct MovedStationsCache {
+  mut db_id : Int64
+  mut moved_gen : Int64
+  mut valid : Bool
+  mut overflow : Bool
+  mut hops : Map[String, String]
+}
+
+fn MovedStationsCache::new() -> MovedStationsCache {
+  MovedStationsCache::{ db_id: -1L, moved_gen: -1L, valid: false, overflow: false, hops: Map::new() }
+}
+
+fn MovedStationsCache::clear(self : MovedStationsCache) -> Unit {
+  self.db_id = -1L
+  self.moved_gen = -1L
+  self.valid = false
+  self.overflow = false
+  self.hops = Map::new()
+}
+
+fn moved_failed(failed : Option[Array[Bool]]) -> Unit {
+  match failed {
+    Some(f) => if f.length() > 0 { f[0] = true }
+    None => ()
+  }
+}
+
+fn ClientCore::moved_stations_uncached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]]) -> Map[String, String] {
+  match store::moved_stations_for(self.db, origins) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => {
+      moved_failed(failed)
+      Map::new()
+    }
+  }
+}
+
+/// `store::moved_stations_for(self.db, origins)`'s answer (each origin `station + "\u{1}" + session` that moved, to
+/// where it is now), of what is held where `moved` stands as it was read; `failed[0]` set where it could not be read.
+fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]] = None) -> Map[String, String] {
+  if origins.length() == 0 {
+    return Map::new()
+  }
+  if self.db.is_read_only() {
+    return self.moved_stations_uncached(origins, failed)
+  }
+  let cache = self.moved_cache
+  let cur_gen = self.db.table_generation("moved")
+  let cur_db = self.db.id.to_int64()
+  if !cache.valid || cache.db_id != cur_db || cache.moved_gen != cur_gen {
+    match store::load_moved_hops_bounded(self.db) {
+      sql::SqlResult::Err(_) => {
+        cache.clear()
+        moved_failed(failed)
+        return Map::new()
+      }
+      sql::SqlResult::Ok(read) => {
+        cache.valid = true
+        cache.db_id = cur_db
+        cache.moved_gen = cur_gen
+        match read {
+          Some(m) => {
+            cache.overflow = false
+            cache.hops = m
+          }
+          None => {
+            cache.overflow = true
+            cache.hops = Map::new()
+          }
+        }
+      }
+    }
+  }
+  if cache.overflow {
+    return self.moved_stations_uncached(origins, failed)
+  }
+  let out : Map[String, String] = Map::new()
+  if cache.hops.length() == 0 {
+    return out
+  }
+  for pair in origins {
+    let k = pair.0 + "\u{1}" + pair.1
+    match cache.hops.get(k) {
+      Some(at) => out.set(k, at)
+      None => ()
+    }
+  }
+  out
+}
