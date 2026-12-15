@@ -908,27 +908,6 @@ pub fn sql_chat_manual_row() -> String {
   " AND (?9 = '' OR c.session IS NULL OR instr(?9, char(1) || c.station || char(2) || c.session || char(1)) = 0)"
 }
 
-/// `sql_chat_manual_row`'s row of chat `station`/`id` in folder `project`, where the list's filters keep it.
-pub fn query_chat_manual_row(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, station : String, id : String, project : String) -> sql::SqlResult[Option[ChatWindowRow]] {
-  let params = [
-    sql::SqlParam::Text(station),
-    sql::SqlParam::Text(id),
-    b01(q.mine),
-    sql::SqlParam::Int(q.hidden),
-    b01(q.watching),
-    b01(f.unread),
-    sql::SqlParam::Text(f.tag.unwrap_or("")),
-    sql::SqlParam::Text(keyed_apart(q.apart_threads)),
-    sql::SqlParam::Text(keyed_apart(q.apart_sessions)),
-    sql::SqlParam::Text(project),
-  ]
-  let out : Array[ChatWindowRow] = []
-  match read_window(db, sql_chat_manual_row(), params, out) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if out.length() > 0 { Some(out[0]) } else { None })
-  }
-}
-
 /// A listed, unled chat's folder and thread by its key (`CHAT_READS.inFolder`, `project.reorder` letting go of what a
 /// full folder's order keeps of chats no longer in it).
 pub fn sql_chat_in_folder() -> String {
