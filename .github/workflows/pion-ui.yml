@@ -1973,8 +1973,8 @@ jobs:
           restore-keys: |
             pion-ui-git-v8-
 
-      # (sfapp_pages_test's motion gates, then sfreplay_flows': one VM, so the second builds only what the first did not;
-      # neither saves a CAS, the pages tests' slot is the closer of the two)
+      # (sfapp_pages_test's motion gates alone, saving no CAS: the pages tests' slot is the closest; sfreplay_flows' motion
+      # gates run in pion-app-realsize, whose sfapp_realsize builds the same app packages they link)
       - name: Restore Pion CAS
         uses: actions/cache/restore@v6
         with:
@@ -2014,46 +2014,6 @@ jobs:
             --include-file-substr viewer_outer_test \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/1)
-        env:
-          MBUI_TEST_MOTION: "judge"
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
-          T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard 1/1 \
-            --fps 60,120 \
-            --weights-file pion/app/scripts/replay-motion-weights.json \
-            --include-file bar_going_down_test.pion \
-            --include-file drive_lend_test.pion \
-            --include-file glass_test.pion \
-            --include-file new_chat_test.pion \
-            --include-file open_link_test.pion \
-            --include-file paste_long_test.pion \
-            --include-file places_test.pion \
-            --include-file quote_test.pion \
-            --include-file wide_switcher_test.pion \
-            --include-file settings_vault_item_test.pion \
-            --include-file send_card_paced_test.pion \
-            --include-file send_text_test.pion \
-            --include-file service_page_test.pion \
-            --include-file settings_run_settings_test.pion \
-            --include-file settings_station_mark_test.pion \
-            --include-file share_new_chat_test.pion \
-            --include-file sheet_drag_test.pion \
-            --include-file sheets_sinking_test.pion \
-            --include-file station_rename_test.pion \
-            --include-file tapes_test.pion \
-            --include-file video_frames_test.pion \
-            --include-file viewer_test.pion \
-            --include-file wide_new_chat_test.pion \
-            --include-file wide_places_test.pion \
-            --chunk-size 1 --jobs 4
-          echo "Phase sfreplay_flows motion 60+120fps (1/1): $(( $(date +%s) - T0 ))s"
-
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2206,8 +2166,13 @@ jobs:
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
-          echo "Remaining budget before CAS save: ${rem}s"
-          if [ "$rem" -ge 25 ]; then
+          # (the sfreplay_flows motion gates still run after the save, except on the cache-warm schedule: keep their ~60 s too)
+          min_rem=85
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            min_rem=25
+          fi
+          echo "Remaining budget before CAS save: ${rem}s (need >= ${min_rem}s)"
+          if [ "$rem" -ge "$min_rem" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2230,6 +2195,47 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
+      # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
+      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/1)
+        if: github.event_name != 'schedule'
+        env:
+          MBUI_TEST_MOTION: "judge"
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          T0="$(date +%s)"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard 1/1 \
+            --fps 60,120 \
+            --weights-file pion/app/scripts/replay-motion-weights.json \
+            --include-file bar_going_down_test.pion \
+            --include-file drive_lend_test.pion \
+            --include-file glass_test.pion \
+            --include-file new_chat_test.pion \
+            --include-file open_link_test.pion \
+            --include-file paste_long_test.pion \
+            --include-file places_test.pion \
+            --include-file quote_test.pion \
+            --include-file wide_switcher_test.pion \
+            --include-file settings_vault_item_test.pion \
+            --include-file send_card_paced_test.pion \
+            --include-file send_text_test.pion \
+            --include-file service_page_test.pion \
+            --include-file settings_run_settings_test.pion \
+            --include-file settings_station_mark_test.pion \
+            --include-file share_new_chat_test.pion \
+            --include-file sheet_drag_test.pion \
+            --include-file sheets_sinking_test.pion \
+            --include-file station_rename_test.pion \
+            --include-file tapes_test.pion \
+            --include-file video_frames_test.pion \
+            --include-file viewer_test.pion \
+            --include-file wide_new_chat_test.pion \
+            --include-file wide_places_test.pion \
+            --chunk-size 1 --jobs 4
+          echo "Phase sfreplay_flows motion 60+120fps (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()
