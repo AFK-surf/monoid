@@ -100,6 +100,11 @@ let accent_preview_owner : signals::Ref[Int] = signals::ref_new(0)
 // origin: app_frame.mbt:351:1:37:56
 let cellular_pending : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 
+// app_frame.pion: on_shown
+/// Told as the app is back in front, before the core is told (set_on_shown): how long it was away, in milliseconds.
+// monoid-process-global: the app's setter, said once as it starts, one for the process
+let on_shown : signals::Ref[Option[(Double) -> Unit]] = signals::ref_new(Option::None)
+
 // origin: app_frame.mbt:354:1:29:29
 let attention : Attention = Attention::{
   told: false,

@@ -1002,6 +1002,8 @@ fn call_matches_scope(name : String, ws : String, vault : String, scope_ : AuthS
 
 ///|
 fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
+  // (a boundary ends the app's quiet window back in front: what waits for what it leaves is taken at the next turn)
+  wire_defer_until.v = -1.0
   let kept_drop : Array[String] = []
   { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((k, entry)) => {
     if topic_matches_scope_with(entry.3, scope_, self.device_global_policy) {

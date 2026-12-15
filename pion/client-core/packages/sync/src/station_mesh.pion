@@ -475,7 +475,8 @@ pub fn StationMesh::retune(self : StationMesh, relays : Array[String], entries :
   }
 }
 
-/// A wake told to the mesh, once whatever the stations on it (`Mesh::wake`); whether a mesh was up to tell.
+/// A wake told to the mesh, once whatever the stations on it (`Mesh::wake`, its links in `order`, `batch` at a time
+/// every `step_ms` where `batch` > 0); whether a mesh was up to tell.
 pub fn StationMesh::wake(
   self : StationMesh,
   network : Bool,
@@ -483,6 +484,9 @@ pub fn StationMesh::wake(
   away_ms : Int64,
   checks : Bool,
   target : String = "",
+  order : Array[String] = [],
+  batch : Int = 0,
+  step_ms : Int = 150,
 ) -> Bool {
   if self.closed {
     return false
@@ -495,7 +499,7 @@ pub fn StationMesh::wake(
       if !checks && target.length() == 0 && (network || retry || away_ms >= 600000L) {
         self.leaf.note_network_change()
       }
-      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks, target=target)
+      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks, target=target, order=order, batch=batch, step_ms=step_ms)
       true
     }
     None => false

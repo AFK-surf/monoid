@@ -457,3 +457,107 @@ test "drag defer: a barrier takes only its own subscription's; one whose id cann
   if s2.version != 2 || dd_value(s2).contains("\"n\":3") { panic("taken before the core's auth") }
   dd_teardown()
 }
+
+///|
+/// The app back in front kept quiet (defer_wire_for): a shown topic's whole values wait, the last voiding the ones before,
+/// and are taken in one batch as the window ends; nothing of it counts as a finger's drag.
+test "drag defer: the app kept quiet back in front takes a shown topic's whole values once, as the window ends" {
+  let (now, timers) = dd_setup()
+  let s = dd_sub("chats")
+  let id = s.id
+  let told = signals::ref_new(0)
+  let w = signals::watch(fn() { told.v = told.v + 1 })
+  w.read(fn() { s.changes.get() }) |> ignore
+  let before = dd_value(s)
+  parsed_said() |> ignore
+  defer_wire_for(350.0)
+  if wire_defer_until.v != 1350.0 { panic("quiet till 350 ms from now, \{wire_defer_until.v}") }
+  // (a shorter window asked meanwhile keeps the longer)
+  defer_wire_for(100.0)
+  if wire_defer_until.v != 1350.0 { panic("a shorter window shortens it") }
+  for t in [dd_whole(id), dd_delta(id, 3), dd_whole(id), dd_delta(id, 4), dd_whole(id)] {
+    now.v = now.v + 20.0
+    if !dd_deliver(t) { panic("a shown topic's message must wait while the app is kept quiet") }
+  }
+  let (parsed, _, moved, _) = parsed_said()
+  if parsed != 0 || moved != 0 { panic("nothing parsed while it waits, \{parsed} \{moved}") }
+  if dd_value(s) != before || s.version != 1 || w.is_stale() { panic("what waits must change nothing a frame reads") }
+  match s.drag_later {
+    Some(l) => if l.items.length() != 1 || !l.whole { panic("the last whole value voids the ones before it") }
+    Option::None => panic("nothing kept")
+  }
+  // (a pressed mouse let go meanwhile ends no quiet window)
+  clear_wire_moving()
+  if wire_defer_until.v < 0.0 { panic("clear_wire_moving ended the quiet window") }
+  dd_run(timers)
+  if s.version != 1 || !has_drag_deferred() { panic("taken before the window ends") }
+  // (the window's end: taken whole, once, at the turn set for it)
+  let mut turns = 0
+  while has_drag_deferred() && turns < 10 {
+    if timers.length() != 1 { panic("one turn set, \{timers.length()}") }
+    let ms = timers[0].0
+    if ms < 16 || ms > 110 { panic("a turn between 16 and 110 ms, \{ms}") }
+    now.v = now.v + ms.to_double()
+    dd_run(timers)
+    turns = turns + 1
+  }
+  if has_drag_deferred() { panic("still waits after the window") }
+  if now.v < 1350.0 || now.v > 1350.0 + 110.0 { panic("taken as the window ends, at \{now.v}") }
+  if dd_value(s) != "{\"n\":9,\"items\":[{\"k\":2,\"t\":\"b\"},{\"k\":3,\"t\":\"c\"}]}" { panic("wrong value: \{dd_value(s)}") }
+  if s.version != 2 || told.v != 1 { panic("taken once: version \{s.version}, told \{told.v}") }
+  let (parsed2, _, moved2, _) = parsed_said()
+  if parsed2 != 1 || moved2 != 0 { panic("one whole value parsed, none as a drag's: \{parsed2} \{moved2}") }
+  if drag_quiet(now.v) || wire_defer_until.v >= 0.0 { panic("the window let go of once over") }
+  dd_teardown()
+}
+
+///|
+test "drag defer: while the app is kept quiet, a first answer, a call's and an error are taken as they come" {
+  let (now, _) = dd_setup()
+  let s = dd_sub("chats")
+  defer_wire_for(350.0)
+  now.v = now.v + 10.0
+  let f = client.subscribe("files")
+  if !dd_deliver(dd_first(f.id)) || f.version != 1 { panic("a first answer waits") }
+  let answered = signals::ref_new(false)
+  let c = client.call("x.read", on_done=fn(_) { answered.v = true })
+  dd_deliver("{\"id\":\{c},\"ok\":1}") |> ignore
+  if !answered.v { panic("a call's answer waits") }
+  dd_deliver("{\"id\":\{f.id},\"error\":{\"code\":\"x\",\"message\":\"y\"}" + dd_tail) |> ignore
+  if f.error is Option::None { panic("an error waits") }
+  let v0 = s.version
+  if !receive_said(dd_delta(s.id, 3), Some("ab".to_bytes())) || s.version != v0 + 1 { panic("one with bytes waits") }
+  // (no timer set: nothing waits)
+  let at = drag_flush_scheduler.v
+  drag_flush_scheduler.v = Option::None
+  dd_deliver(dd_delta(s.id, 7)) |> ignore
+  if s.version != v0 + 2 || has_drag_deferred() { panic("waits with no timer") }
+  drag_flush_scheduler.v = at
+  dd_teardown()
+}
+
+///|
+test "drag defer: the quiet window ends as the app goes behind, a boundary comes or a made-up core is done with" {
+  let (now, timers) = dd_setup()
+  let s = dd_sub("chats")
+  // (behind: what waits taken, the window let go of)
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(s.id)) |> ignore
+  if !has_drag_deferred() { panic("waits") }
+  decode_fg_check.v = Some(fn() { false })
+  dd_run(timers)
+  if has_drag_deferred() || wire_defer_until.v >= 0.0 || s.version != 2 { panic("going behind takes what waits and ends the window") }
+  decode_fg_check.v = Option::None
+  // (a boundary)
+  defer_wire_for(350.0)
+  client.invalidate_scope(AuthScope::Global)
+  if wire_defer_until.v >= 0.0 { panic("a boundary ends the window") }
+  // (the clock gone back: a window reaching further than wire_defer_most is let go of)
+  defer_wire_for(350.0)
+  now.v = now.v - 2000.0
+  if drag_quiet(now.v) || wire_defer_until.v >= 0.0 { panic("a window the clock went back across stands") }
+  // (a made-up core done with)
+  defer_wire_for(350.0)
+  dd_teardown()
+  if wire_defer_until.v >= 0.0 { panic("serve_end ends the window") }
+}
