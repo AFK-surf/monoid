@@ -10,12 +10,12 @@ import "station_sys"
 // `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
 
 let TREND_FILE : String = "memory-trend.jsonl"
-// 24 h at 30 s, or 2 MiB: past either, the newest 12 h are kept (at most 1.25 MiB of them, lines of up to 910 bytes,
+// 24 h at 30 s, or 2.25 MiB: past either, the newest 12 h are kept (at most 1350 KiB of them, lines of up to 960 bytes,
 // so a cut always leaves room before the next).
 let TREND_MOST_LINES : Int = 2880
-let TREND_MOST_BYTES : Int64 = 2097152L
+let TREND_MOST_BYTES : Int64 = 2359296L
 let TREND_KEEP_LINES : Int = 1440
-let TREND_KEEP_BYTES : Int64 = 1310720L
+let TREND_KEEP_BYTES : Int64 = 1382400L
 let TREND_WARMUP_MS : Int64 = 900000L
 let TREND_MIB : Double = 1048576.0
 let TREND_HOUR_MS : Double = 3600000.0
@@ -115,6 +115,8 @@ fn trend_line(s : TrendSample) -> String {
     ("medCachedBytes", i(s.alloc.med_cached_bytes)), ("tlsThreadCount", i(s.alloc.tls_thread_count)),
     ("trimEpoch", i(s.alloc.trim_epoch)), ("slabAdvisedBytes", i(s.alloc.slab_advised_bytes)),
     ("slabLiveBytes", i(s.alloc.slab_live_bytes)), ("slabLiveObjects", i(s.alloc.slab_live_objects)),
+    ("medLiveBytes", i(s.alloc.med_live_bytes)), ("largeLiveBytes", i(s.alloc.large_live_bytes)),
+    ("largeCachedBytes", i(s.alloc.large_cached_bytes)),
     ("pressure", base_codec::json_str(s.pressure)),
     ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
     ("cHeapArenaBytes", i(s.c_heap.arena)), ("cHeapUsedBytes", i(s.c_heap.used)), ("cHeapFreeBytes", i(s.c_heap.free)),
@@ -219,6 +221,11 @@ struct TrendPoint {
   slab_advised : Int64
   slab_live : Int64
   slab_live_objects : Int64
+  // Medium blocks allocated and not freed, large (over 256 KiB) blocks mapped and live, and freed large blocks kept
+  // for reuse (`medLiveBytes`, `largeLiveBytes`, `largeCachedBytes`; 0 on lines from before they were said).
+  med_live : Int64
+  large_live : Int64
+  large_cached : Int64
 }
 
 fn trend_num(j : base_codec::Json, key : String) -> Option[Int64] {
@@ -241,6 +248,9 @@ fn trend_point(line : String) -> Option[TrendPoint] {
     slab_advised: trend_num(j, "slabAdvisedBytes").unwrap_or(0L),
     slab_live: trend_num(j, "slabLiveBytes").unwrap_or(0L),
     slab_live_objects: trend_num(j, "slabLiveObjects").unwrap_or(0L),
+    med_live: trend_num(j, "medLiveBytes").unwrap_or(0L),
+    large_live: trend_num(j, "largeLiveBytes").unwrap_or(0L),
+    large_cached: trend_num(j, "largeCachedBytes").unwrap_or(0L),
   })
 }
 
@@ -319,6 +329,9 @@ fn trend_same_pid(all : Array[TrendPoint], pid : Int64, warmup_ms : Int64) -> ba
     fields.push(("latestSlabAdvisedBytes", base_codec::json_int64(last.slab_advised)))
     fields.push(("latestSlabLiveBytes", base_codec::json_int64(last.slab_live)))
     fields.push(("latestSlabLiveObjects", base_codec::json_int64(last.slab_live_objects)))
+    fields.push(("latestMedLiveBytes", base_codec::json_int64(last.med_live)))
+    fields.push(("latestLargeLiveBytes", base_codec::json_int64(last.large_live)))
+    fields.push(("latestLargeCachedBytes", base_codec::json_int64(last.large_cached)))
   }
   base_codec::json_obj(fields)
 }
