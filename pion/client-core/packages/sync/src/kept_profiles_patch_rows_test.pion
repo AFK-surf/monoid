@@ -64,9 +64,31 @@ test "kept profiles: rows made with what was prepared are written as those made 
       let _ = kpr_write(db, key, lang, next, rev, None)
       let (whole_rows, whole_digest) = kpr_row(db, key)
       pcs_must(rows == whole_rows && digest == whole_digest, lang + " step " + step.to_string() + ": same bytes")
-      pcs_must(digest == crypto::sha256_hex(rows.to_bytes()), lang + " step " + step.to_string() + ": digest of the rows")
+      pcs_must(Some(digest) == views::profile_rows_digest(rows) && digest != crypto::sha256_hex(rows.to_bytes()), lang + " step " + step.to_string() + ": digest of the rows' items")
       profs = next
     }
   }
+  s.dispose()
+}
+
+test "kept profiles: a profile put in place in the caller's array is made again, never taken as the one prepared" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  let db = core.db
+  let rev = kpr_rev(db)
+  let key = "pion/1/en/accounts-v6"
+  let profs : Array[base_codec::Json] = []
+  for i in 0..<12 { profs.push(pcs_sub("a-" + i.to_string(), "A " + i.to_string(), "a" + i.to_string() + "@example.com", true)) }
+  let first = kpr_write(db, key, "en", profs, rev, None)
+  let (_, d0) = kpr_row(db, key)
+  // (the very array handed over, one profile put in it in place)
+  profs[5] = present::cj_merge(profs[5], base_codec::json_obj([("name", base_codec::json_str("moved"))]))
+  let _ = kpr_write(db, key, "en", profs, rev, first)
+  let (rows, d1) = kpr_row(db, key)
+  let _ = kpr_write(db, key, "en", profs, rev, None)
+  let (whole_rows, whole_d) = kpr_row(db, key)
+  pcs_must(d1 != d0, "the digest moved with the profile put in place")
+  pcs_must(rows == whole_rows && d1 == whole_d, "written as made whole")
+  pcs_must(rows.contains("moved"), "the profile put in place is in the rows")
   s.dispose()
 }

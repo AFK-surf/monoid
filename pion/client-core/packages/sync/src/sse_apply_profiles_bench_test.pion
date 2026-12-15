@@ -4,7 +4,6 @@
 // writer's triggers project of the same overview.
 
 import "base_codec"
-import "crypto"
 import "effect"
 import "present"
 import "sql"
@@ -123,7 +122,7 @@ fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
   }
   sab_must(sql::col_text(mine, 0) == sql::col_text(theirs, 0), step + ": the accounts' rows byte for byte")
   sab_must(sql::col_text(mine, 1) == sql::col_text(theirs, 1), step + ": the accounts' rows' digest")
-  sab_must(sql::col_text(mine, 1) == crypto::sha256_hex(sql::col_text(mine, 0).to_bytes()), step + ": the digest is of the rows")
+  sab_must(Some(sql::col_text(mine, 1)) == views::profile_rows_digest(sql::col_text(mine, 0)), step + ": the digest is of the rows' items")
 }
 
 /// Every part's column of `ws/a` and `ws/ref` the same text (their revisions count what each was written).
