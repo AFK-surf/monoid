@@ -94,12 +94,13 @@ fn agent_cases() -> Array[(String, sfbase::Source)] {
 ///|
 /// What the nodes draw: the trigger, `body` in a hover card over it (a tile, `padded`; pressed for nothing here), its
 /// hand's card given to it, kept open while what it says is; the pointer resting on it.
-fn agent_new(src : sfbase::Source, body : (view::View, sfbase::Source, sf::TipLayer, () -> Option[view::View]) -> (() -> Bool), padded? : Bool) -> ui::Tester {
+fn agent_new(src : sfbase::Source, body : (view::View, sfbase::Source, sf::TipLayer, () -> Option[view::View]) -> (() -> Bool), padded? : Bool, comma? : Bool) -> ui::Tester {
   let padded = match padded { Some(v2) => v2, None => true }
 
   sf::set_words(sfbase::fill)
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
+    if comma is Some(on) { sf::set_comma_look(on) }
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
@@ -531,25 +532,7 @@ test "agent_card_node offers 执行历史 at its foot: pressed, its card closed 
   if !got_history { panic("pressed \{history_said} with no open_history, its History page") }
   sf::presenters_reset()
   // 3) a working directory that can be opened: under 执行历史, the two rows alike; pressed, the card closed first
-  let ws_src_base = agent_src(fn(j) { j }, fn(s) { agent_said_as(s, [("workspace", codec::Json::String("/Users/lin/repo"))]) }, fn(v) { v })
-  let ws_src = sfbase::Source::{ ..ws_src_base, topic_read: fn(topic, params) {
-    let got = (ws_src_base.topic_read)(topic, params)
-    match (topic, got.value) {
-      ("stations", Some(codec::Json::Array(arr))) => sfbase::Topic::{ ..got, value: Some(codec::Json::Array(collections::arr_map(arr, fn(item) {
-        match item {
-          codec::Json::Object(o) if settings::text(Some(item), "station") == "ws1/st1" => {
-            let copy = o.copy()
-            let ov = match copy.get("overview") { Some(codec::Json::Object(ov)) => ov.copy(), _ => collections::ordered_map_new() }
-            ov.set("drive", codec::Json::Object(collections::ordered_map_from_array([("anywhere", codec::Json::True), ("roots", codec::Json::Array([]))])))
-            copy.set("overview", codec::Json::Object(ov))
-            codec::Json::Object(copy)
-          }
-          _ => item
-        }
-      }))) }
-      _ => got
-    }
-  } }
+  let ws_src = agent_workspace_card_source()
   let ws_steps : Array[String] = []
   let t3 = agent_new(ws_src, fn(b, src, tips, card) { agent_card_node(b, src, agent_ref(), agent_at, tips, card, close=fn() { ws_steps.push("close") }) })
   let h = match t3.rect_of(history_said) { Some(r) => r, Option::None => panic("no \{history_said} beside the working directory") }
@@ -882,4 +865,56 @@ test "desktop agent card says what is wrong as notes on their tone's ground, wra
     if rest != [] { panic("audit (canAfresh \{can}): " + rest.join("\n")) }
     sf::presenters_reset()
   }
+}
+
+///|
+fn agent_workspace_card_source() -> sfbase::Source {
+  let ws_src_base = agent_src(fn(j) { j }, fn(s) { agent_said_as(s, [("workspace", codec::Json::String("/Users/lin/repo"))]) }, fn(v) { v })
+  sfbase::Source::{ ..ws_src_base, topic_read: fn(topic, params) {
+    let got = (ws_src_base.topic_read)(topic, params)
+    match (topic, got.value) {
+      ("stations", Some(codec::Json::Array(arr))) => sfbase::Topic::{ ..got, value: Some(codec::Json::Array(collections::arr_map(arr, fn(item) {
+        match item {
+          codec::Json::Object(o) if settings::text(Some(item), "station") == "ws1/st1" => {
+            let copy = o.copy()
+            let ov = match copy.get("overview") { Some(codec::Json::Object(ov)) => ov.copy(), _ => collections::ordered_map_new() }
+            ov.set("drive", codec::Json::Object(collections::ordered_map_from_array([("anywhere", codec::Json::True), ("roots", codec::Json::Array([]))])))
+            copy.set("overview", codec::Json::Object(ov))
+            codec::Json::Object(copy)
+          }
+          _ => item
+        }
+      }))) }
+      _ => got
+    }
+  } }
+}
+
+///|
+test "hover card row alignment matches the agent card content in Comma" {
+  sf::presenters_reset()
+  let saved = sf::comma_look_now()
+  let src = agent_workspace_card_source()
+  let t = agent_new(src, fn(b, src, tips, card) {
+    agent_card_node(b, src, agent_ref(), agent_at, tips, card)
+  }, comma=true)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let card_x = peek_trigger.0
+  for item in [(sf::t("android-chat.history.title"), "history"), (sf::t("web-main.skillMenu.source.session"), "folder")] {
+    let (label, icon) = item
+    let row = t.get(.Button, label=label).rect
+    let d = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(d) {
+      tree.drawn_name(d.id) == "/icon/" + icon + "/" && d.y >= row.1 && d.y < row.1 + row.3
+    }))
+    if (row.0 - card_x - sf::panel_pad).abs() >= 0.5 || (d.x - card_x - 16.0).abs() >= 0.5 {
+      panic("row and icon left edges: \{label} \{row.0}, \{d.x} from \{card_x}")
+    }
+    if !collections::arr_iter(t.drawn_rects()).any(fn(r) {
+      r.1 < row.1 && r.3 > 0.0 && r.3 <= 1.0 && (r.0 - d.x).abs() < 0.5 && (r.0 + r.2 - row.0 - row.2 + 10.0).abs() < 0.5
+    }) { panic("the separator must align with both row insets") }
+  }
+  let card = (src.topic_read)("agentCard", collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))])).value
+  let (_, _, faults) = agent_line_starts_known(t.audit(), card)
+  sf::set_comma_look(saved)
+  if faults != [] { panic(faults.join("\n")) }
 }

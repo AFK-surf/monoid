@@ -478,7 +478,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
             }
           }), loc="src/sfdesk/frame.pion@stillfail")
           |> ignore
-          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, clips=false, with_edge=false) |> ignore
+          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, base_ground=fn() { at().ground }, clips=false, with_edge=false) |> ignore
         }
       }
       dock_round_node(g, at)

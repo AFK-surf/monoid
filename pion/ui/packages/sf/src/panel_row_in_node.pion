@@ -17,7 +17,11 @@ pub fn panel_row_in_node(v : view::View) -> ui::Style {
   let at = panel_in_of(v)
   let reach = dmin(at.rows_out, corner_inset)
   if at.small {
-    small_panel_row_in_node()
+    if comma_look_set.untracked() && at.words > 0.0 && at.words != text_in {
+      ui::style(px=room(at.words), radius=menu_item_radius())
+    } else {
+      small_panel_row_in_node()
+    }
   } else if at.words == 0.0 && reach > 0.0 {
     ui::style(mx=room(-reach), px=room(reach), radius=rounded(dialog_row_corner))
   } else if at.sides > 0.5 {
