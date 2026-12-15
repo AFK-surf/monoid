@@ -7,6 +7,43 @@ import "sync"
 extern "C" fn mb_core_queued() -> Int64
 extern "C" fn mb_core_queued_word() -> Ptr
 
+/// A different refresh can carry new rows or an authorization change. Never fold it into
+/// a focus transition, even if it is still waiting for a wake.
+fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[Int], Option[String])]) -> Array[(String, Option[Int], Option[String])] {
+  if targets.length() == 0 || targets.length() > 2 || !sess.core.attend_shown() || sess.core.has_dirty_pages() ||
+  sess.core.router.active_subs_named("chat").length() > 0 { return targets }
+  let q = sess.refreshes
+  for i in q.head..<q.waiting.length() {
+    if q.waiting[i].name == "chat" { return targets }
+  }
+  let readers = sess.runtime_subs.named("chat")
+  let keep : Array[(String, Option[Int], Option[String])] = []
+  for target in targets {
+    if !sess.core.focus_may_reuse(target.0, target.1) { keep.push(target); continue }
+    let thread = sess.core.focus_target_thread(target)
+    if thread.is_none() { keep.push(target); continue }
+    let one = [target]
+    let mut reader : Option[RuntimeSub] = None
+    let mut ambiguous = false
+    for sub in readers {
+      if !sess.core.chat_topic_matches_focus_targets(sub.topic, one) {
+        if sess.core.chat_sub_resolved_target(sub.id) == Some((target.0, thread)) { ambiguous = true; break }
+        continue
+      }
+      if reader.is_some() { ambiguous = true; break }
+      reader = Some(sub)
+    }
+    if !ambiguous && reader is Some(sub) && runtime_current(sess, sub) && !sub.unseen_change &&
+    sub.opening.is_none() && sub.last_err.is_none() && sub.last_val is Some(value) &&
+    sess.core.chat_sub_resolved_target(sub.id) == Some((target.0, thread)) &&
+    runtime_gens(sess, sub.topic) == (sub.auth_gen, sub.vault_gen) && sess.core.reuse_focus_view((target.0, thread, target.2), sub.topic, value) {
+      continue
+    }
+    keep.push(target)
+  }
+  keep
+}
+
 /// Whether the app's messages wait on the core thread now (`core_pion.c` `mb_core_queued`): a turn of background work
 /// (the shell's answers, a stream's catch-up, Markdown read ahead) gives way to them between its steps, as the
 /// TypeScript core's event loop takes the app's messages between its tasks, so opening a chat never waits behind a
@@ -622,8 +659,10 @@ fn drain_slot_frame(
   }
   // the faces' files, the files' tabs, where a drive's files were left, a shared thing's sheet and the composer it
   // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
-  for name in sess.core.take_device_touched() {
-    refresh_later(sess, name)
+  let touched = sess.core.take_device_touched()
+  for name in touched { refresh_later(sess, name) }
+  if sess.core.take_grouped_chats() is Some(only) && !touched.contains("chats") {
+    refresh_later(sess, "chats", only=Some(only))
   }
   // the stations whose down cause moved as the cloud's socket went or came (`recause_station_links`): their pages told
   // as a link moving tells them, so none goes on blaming the station or its relays while it is this device that is
@@ -634,7 +673,7 @@ fn drain_slot_frame(
       refresh_later(sess, name, only=Some(only))
     }
   }
-  let focus_targets = sess.core.take_focus_chats_touched()
+  let focus_targets = focus_refresh_targets(sess, sess.core.take_focus_chats_touched())
   if focus_targets.length() > 0 {
     refresh_later(sess, "chat", focus_targets=Some(focus_targets))
   }

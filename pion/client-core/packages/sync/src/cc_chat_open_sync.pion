@@ -53,6 +53,10 @@ struct ChatOpenSlot {
   mut f2a_boosted_epoch : Int
   // `attend.ts` visit & live-entry state while this chat stays subscribed (`cc_chat_attend.pion`)
   mut view_rendered : Bool
+  mut view_agents : Array[SlotViewAgent]
+  mut view_offline : Bool
+  mut view_had_future_unread : Bool
+  mut focus_clean : Bool
   mut view_shown_newest : Int
   mut view_short : Bool
   /// The last entry its view loaded, its page at its end (`attend.ts` `tail`): what its end laid out reads to.
@@ -104,6 +108,10 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     capped_offline: false,
     f2a_boosted_epoch: 0,
     view_rendered: false,
+    view_agents: [],
+    view_offline: true,
+    view_had_future_unread: false,
+    focus_clean: false,
     view_shown_newest: 0,
     view_short: false,
     view_tail: 0,

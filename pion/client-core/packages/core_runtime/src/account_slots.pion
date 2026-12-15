@@ -395,6 +395,8 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
         sql::SqlResult::Ok(j) => j
         sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
       }
+      let open_before = d.prefs.get("openChat")
+      let last_before = d.prefs.get("lastChat")
       if merge_secondary_prefs_into_device(d, prev_prefs, next_prefs) {
         let dev_doc = prefs_map_to_json(d.prefs)
         let _ = sync_device_prefs_into_account_db(
@@ -408,6 +410,9 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
         // (the device's prefs topic is the primary's: said again as a slot's write changed them, `drain_and_emit`
         // draining every slot)
         d.core.device_touch("prefs")
+        // The primary already reads the new place from its mirror or override. Its own focus
+        // call will see no change. The peer shadow need not include this workspace.
+        merged_places_changed(d, open_before, last_before)
       }
       return Ok(())
     }
@@ -1087,6 +1092,26 @@ fn key_belongs_to_workspaces(key : String, ws_rows : Array[store::WorkspaceRow])
     }
   }
   false
+}
+
+fn merged_places_changed(dev : RuntimeSession, open_before : Option[base_codec::Json], last_before : Option[base_codec::Json]) -> Unit {
+  let before = open_before.unwrap_or(base_codec::Json::Null)
+  let after = dev.prefs.get("openChat").unwrap_or(base_codec::Json::Null)
+  let moved = !json_value_equal(before, after)
+  if !moved && json_value_equal(last_before.unwrap_or(base_codec::Json::Null), dev.prefs.get("lastChat").unwrap_or(base_codec::Json::Null)) { return }
+  if ensure_worker_root().shadow_holding { shadow_said("workspaceMarks") }
+  else { dev.core.device_touch("workspaceMarks") }
+  if !moved { return }
+  for places in [before, after] {
+    if places is base_codec::Json::Obj(fields) {
+      for field in fields {
+        let ws = field.0
+        if !json_value_equal(base_codec::json_get(before, ws).unwrap_or(base_codec::Json::Null), base_codec::json_get(after, ws).unwrap_or(base_codec::Json::Null)) {
+          dev.core.touch_grouped_chats(ws)
+        }
+      }
+    }
+  }
 }
 
 /// Merge ONLY the preference keys actually modified/added/removed by this secondary slot write
