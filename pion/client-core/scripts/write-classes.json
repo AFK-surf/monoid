@@ -1,5 +1,5 @@
 {
- "about": "How each operation a UI can name (shared/ops.ts PARAMS) and each call the Pion core answers by name (its dispatchers and what they hand the name to) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview or agents' memory (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row, project info or a workspace's name, changed at once over what was said. Only the Pion core previews project.* writes. carried: a record kept here and carried to the stations (or the operation that carries one). server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, which only falls). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
+ "about": "How each operation a UI can name (shared/ops.ts PARAMS) and each call the Pion core answers by name (its dispatchers and what they hand the name to) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview or agents' memory (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row, project info, a workspace's name, or a station's software shown under way (cc_puts_begun.pion BEGUN_OPS, software.updateAll's batch), changed at once over what was said. Only the Pion core previews project.* writes. carried: a record kept here and carried to the stations (or the operation that carries one). server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, which only falls). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
  "put": [
   "archiving.save",
   "autoChats.save",
@@ -47,6 +47,9 @@
   "project.merge",
   "project.rename",
   "project.updateInfo",
+  "software.uninstall",
+  "software.update",
+  "software.updateAll",
   "workspace.rename",
   "workspace.renameStation",
   "wsRecords.batch"
@@ -248,7 +251,6 @@
    "profile.delete",
    "session.delete",
    "slack.dropApp",
-   "software.uninstall",
    "telegram.unbind",
    "vault.delete",
    "vault.deleteItem",
@@ -349,8 +351,6 @@
    "session.stop",
    "session.warm",
    "software.check",
-   "software.update",
-   "software.updateAll",
    "station.dismissInterrupted",
    "station.restart",
    "station.resumeInterrupted",

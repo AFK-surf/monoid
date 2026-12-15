@@ -2,6 +2,11 @@
 // write answered waits on to be known in what is kept (`cc_puts.pion`).
 
 /// What is told as a whole read of the overview is answered: the station and the read's number.
+/// What is told as a read of the overview fails for good: the last read number given up on (`overview_read_failed`).
+pub fn StationEvents::set_on_overview_failed(self : StationEvents, cb : (String, Int) -> Unit) -> Unit {
+  self.on_overview_failed = cb
+}
+
 pub fn StationEvents::set_on_overview_read(self : StationEvents, cb : (String, Int) -> Unit) -> Unit {
   self.on_overview_read = cb
 }
@@ -15,6 +20,14 @@ pub fn StationEvents::overview_read_after(self : StationEvents) -> Int {
   }
 }
 
+/// Whether a whole read of the overview is out now (begun, not yet answered), whether or not one is asked after it.
+pub fn StationEvents::overview_read_in_flight(self : StationEvents) -> Bool {
+  match self.overview_fetch {
+    Some(read) => read.stands(self)
+    None => false
+  }
+}
+
 /// The number of the last whole read of the overview answered.
 pub fn StationEvents::overview_read_answered(self : StationEvents) -> Int {
   self.overview_read_done
@@ -22,8 +35,8 @@ pub fn StationEvents::overview_read_answered(self : StationEvents) -> Int {
 
 /// A handover or a fast reopen can retire an outstanding read without taking the link down.
 /// Replace only a lost confirmation. A read that still stands also owns any queued follow-up.
-fn StationEvents::resume_move_read(self : StationEvents) -> Unit {
-  let needs = self.needs_move_read
+fn StationEvents::resume_overview_confirmation(self : StationEvents) -> Unit {
+  let needs = self.needs_overview_confirmation
   if !needs(self.station, self.overview_reads_begun + 1) { return }
   match self.overview_fetch {
     Some(read) if read.stands(self) => ()
@@ -81,7 +94,7 @@ fn StationEvents::overview_answered(self : StationEvents, seq : Int) -> Unit {
 
 /// Repeat the same numbered request without a tag. Only events after this attempt can supersede its answer.
 /// A forced read cannot produce another conditional retry. Server errors keep the existing retry budget.
-fn StationEvents::retry_move_overview(self : StationEvents, read : OverviewRead, attempt : Int) -> Unit {
+fn StationEvents::retry_overview_confirmation(self : StationEvents, read : OverviewRead, attempt : Int) -> Unit {
   read.whole = None
   read.edits.clear()
   read.profile_edits = ProfileEdits::new()

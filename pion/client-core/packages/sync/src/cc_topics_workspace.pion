@@ -1284,6 +1284,7 @@ fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, top
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     is_online=self.link_online_of(),
     lang=self.lang,
+    shown_software=Some(fn(st : String, sw : base_codec::Json) -> base_codec::Json { self.put_over(st, PutAt::Item("updates", "station"), sw) }),
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

@@ -310,7 +310,7 @@ fn hub_action_dialog(
           }
         }
       })
-    }, tone=.Primary, disabled=fn() { busy.get() || !valid() }) |> ignore
+    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { !valid() }) |> ignore
   })
 }
 

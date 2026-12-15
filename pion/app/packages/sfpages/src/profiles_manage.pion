@@ -1296,7 +1296,14 @@ fn pm_build_share_action(parent : view::View, core : settings::Core, row_val : (
         sf::style_node(btn, btn_style, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
         sf::hover_ground_node(btn)
         sf::words_node(btn, lbl, words_style, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-        sf::icon_node(btn, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+        // (a ring in the chevron's place while what its page opens with is read)
+        btn.pick(row_loading, fn(end, loading) {
+          if loading {
+            sf::spinner_node(end, size=14.0, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+          } else {
+            sf::icon_node(end, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/profiles_manage.pion@stillfail")
       }, disabled=fn() { batch.busy.get() || row_loading() }, loc="src/sfpages/profiles_manage.pion@stillfail")
       |> ignore
     } else if mode == 2 {

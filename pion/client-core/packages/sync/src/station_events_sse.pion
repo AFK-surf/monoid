@@ -1306,9 +1306,9 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
           None => true
         }
         if concurrent {
-          let needs = self.needs_move_read
+          let needs = self.needs_overview_confirmation
           if read.whole.is_some() && needs(self.station, read.seq) {
-            self.retry_move_overview(read, attempt)
+            self.retry_overview_confirmation(read, attempt)
           } else if read.whole.is_some() {
             self.overview_fetch = None
             let base = read.whole.unwrap_or([])
@@ -1376,7 +1376,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
 }
 
 fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead, attempt : Int, status : Int, body : Bytes) -> Unit {
-  let needs = self.needs_move_read
+  let needs = self.needs_overview_confirmation
   if read.whole.is_some() && !needs(self.station, read.seq) {
     // A complete overview told while the read was out has already been committed.
     self.overview_fetch = None
@@ -1387,7 +1387,7 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
       effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
         if ex is effect::Exit::Succeeded(_) && read.stands(self) {
           if read.whole.is_some() && needs(self.station, read.seq) {
-            self.retry_move_overview(read, attempt + 1)
+            self.retry_overview_confirmation(read, attempt + 1)
           } else if read.whole.is_some() {
             self.overview_fetch = None
             self.read_overview_unread()
@@ -1405,9 +1405,13 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
       self.read_overview_unread()
       return
     }
+    // (the read queued after this one is given up with it)
+    let failed_up_to = if self.overview_unread { read.seq + 1 } else { read.seq }
     self.overview_unread = false
     self.overview_refused = Some((status, body))
     self.outbox.tell(overview_changed(self.station))
+    let cb = self.on_overview_failed
+    cb(self.station, failed_up_to)
   }
 }
 

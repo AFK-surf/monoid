@@ -260,7 +260,7 @@ fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, read
         batch_said(edit.core, calls.length(), failed, sf::t("web-pages.profiles.bulk.saved", args=[("n", calls.length().to_string()), ("skip", skipped.to_string())]))
         (edit.done)(collections::arr_map(failed, fn(f) { f.0 }))
       })
-    }, tone=.Primary, disabled=fn() { edit.batch.busy.get() || edit.batch.sharing.get() || changed().is_empty() }) |> ignore
+    }, tone=.Primary, busy=fn() { edit.batch.busy.get() || edit.batch.sharing.get() }, disabled=fn() { changed().is_empty() }) |> ignore
   })
 }
 

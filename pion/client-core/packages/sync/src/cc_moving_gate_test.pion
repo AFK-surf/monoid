@@ -198,7 +198,7 @@ test "chat move: an online handover or fast reopen replaces only the lost confir
     rt.advance(10)
     ch_must(ev.stream_epoch > epoch && hst_paths(stream).length() == 2 && ev.link.state == "online", "new stream, still online")
     ch_must(st.count("GET", "/overview") == 3, "one replacement read")
-    ev.resume_move_read()
+    ev.resume_overview_confirmation()
     st.answer("GET", "/overview", 200, "{}")
     let _ = rt.run_ready()
     ch_must(core.any_moving(addr) && st.count("GET", "/overview") == 3, "old empty answer cannot unlock or repeat the read")

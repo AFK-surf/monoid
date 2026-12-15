@@ -1081,7 +1081,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
           match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
-        if was_online { self.resume_move_read() }
+        if was_online { self.resume_overview_confirmation() }
         // (its first round done: what it was wanted for meanwhile asked now, `reconcile_wants`)
         self.handoff.first_done = true
         self.reconcile_wants(rt)

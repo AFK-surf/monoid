@@ -1303,6 +1303,7 @@ pub fn project_station_updates(
   allow_station : Option[(String) -> Bool] = None,
   is_online : Option[(String) -> Bool] = None,
   lang : String = "zh",
+  shown_software : Option[(String, base_codec::Json) -> base_codec::Json] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   if !workspace_manages_ssv(db, ws_scope) {
     return sql::SqlResult::Ok(base_codec::json_obj([
@@ -1338,7 +1339,11 @@ pub fn project_station_updates(
       Some(nm) => nm
       None => r.address
     }
-    let sw = extract_station_software_ssv(doc)
+    // (as it is shown: an update asked here under way from the press, `shown_software`)
+    let sw = match shown_software {
+      Some(f) => f(r.address, extract_station_software_ssv(doc))
+      None => extract_station_software_ssv(doc)
+    }
     if !j_bool(sw, "updatable") {
       continue
     }
