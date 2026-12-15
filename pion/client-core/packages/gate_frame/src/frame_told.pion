@@ -113,9 +113,7 @@ pub fn frame_told(core : sync::ClientCore, tally : Bool, links : Bool, now : Boo
     out("rigs", every)
     core.adb_lock_changed()
   }
-  for name in core.host_touched_refresh() {
-    out(name, every)
-  }
+  told(core.host_touched_scoped())
   told(core.touched_refresh())
   for name in core.dirty_page_names() {
     for pair in core.refresh_dirty_pages(name) {

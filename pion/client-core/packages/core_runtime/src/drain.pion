@@ -676,8 +676,10 @@ fn drain_slot_frame(
     sess.core.adb_lock_changed()
   }
   // a station's machine said, how it is reached read anew, or one gone silent (`cc_station_host.pion`)
-  for name in sess.core.host_touched_refresh() {
-    refresh_later(sess, name)
+  // (only the pages of the stations that changed, and the lists of their workspaces: `host_touched_scoped`)
+  for told in sess.core.host_touched_scoped() {
+    let (name, only) = told
+    refresh_later(sess, name, only=Some(only))
   }
   // what was read or told since (a transcript, a session's detail, Slack, the vaults, all of a chat, a thread's entries,
   // the bug reports' replies, a job's log and a station's cards, its jobs: `sync`'s `cc_touched_refresh.pion`)

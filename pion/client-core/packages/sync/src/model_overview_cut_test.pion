@@ -183,7 +183,7 @@ test "model overview cut: of what is parsed whole where it is held, never read t
   let s0 = dbs.ran.length()
   let read = core.overview_cache.overviews_read
   let ov = core.choose_model_overview_or_null(st)
-  ch_must(ns_station_reads(dbs, s0) == 1 && core.overview_cache.overviews_read == read && core.overview_cache.model_slim_reads == 0, "of `kept`: its row read to compare, nothing parsed")
+  ch_must(ns_station_reads(dbs, s0) == 0 && core.overview_cache.overviews_read == read && core.overview_cache.model_slim_reads == 0, "of `kept` at its row's generation: no statement, nothing parsed")
   ch_must(core.overview_cache.model_overviews.contains(st) && core.overview_cache.model_text == 0, "kept with what it is made of")
   ch_must(present::cj_eq(ov, mc_whole(core, st)), "the same")
   ch_must(store::STATION_MODEL_OVERVIEW_SQL.length() > 0, "statement")

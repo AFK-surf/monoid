@@ -238,13 +238,13 @@ test "b6e3 station-os [2],[3]: keep_os writes only on OS change and stations/sta
   // Host reading arrives with Linux 6.8.0 -> kept once; second Linux 6.9.1 reading does not change `stationOs`; Test OS ignored; macOS recorded.
   core.keep_os(ch_st("st1"), Some("Linux 6.8.0"))
   let v1 = store::get_workspace_pref(core.db, CH_WS, "stationOs")
-  core.station_host.touched = false
+  let _ = core.take_host_touched()
   core.keep_os(ch_st("st1"), Some("Linux 6.9.1"))
-  b6e3_mk_must(!core.station_host.touched, "same OS kind Linux 6.9.1 writes nothing")
+  b6e3_mk_must(!core.station_host.host_touched(), "same OS kind Linux 6.9.1 writes nothing")
   core.keep_os(ch_st("st2"), Some("Test OS"))
-  b6e3_mk_must(!core.station_host.touched, "Test OS writes nothing")
+  b6e3_mk_must(!core.station_host.host_touched(), "Test OS writes nothing")
   core.keep_os(ch_st("st2"), Some("macOS 15.2"))
-  b6e3_mk_must(core.station_host.touched, "new OS kind macOS writes once")
+  b6e3_mk_must(core.station_host.touched_stations.contains(ch_st("st2")) && !core.station_host.touched_stations.contains(ch_st("st1")), "new OS kind macOS writes once, its station's alone")
   let kept = match store::get_workspace_pref(core.db, CH_WS, "stationOs") {
     sql::SqlResult::Ok(Some(txt)) => txt
     _ => ""
