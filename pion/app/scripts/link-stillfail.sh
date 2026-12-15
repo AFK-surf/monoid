@@ -44,8 +44,8 @@
 #   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
 #   ANDROID_API        android: the API level linked against (default 30, the app's minSdk)
 #   STILLFAIL_GHOSTTY_VT_DIR  libghostty-vt for this target already at hand (default: `scripts/native.ts path ghostty-vt`)
-#   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows: verified prebuilt staticlib and pion_rt.obj (skips rebuild)
-#   STILLFAIL_PREBUILT_DIR    windows: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
+#   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows/linux: verified prebuilt staticlib and pion_rt object (skips rebuild)
+#   STILLFAIL_PREBUILT_DIR    windows/linux: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
@@ -161,7 +161,7 @@ esac
 
 USE_PREBUILT_BIN=0
 USE_PREBUILT_META=0
-if [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$PLATFORM" = windows ] &&
+if [ "$EXPORT_PREBUILT_META" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFORM" = linux ]; } &&
   [ -n "${STILLFAIL_PREBUILT_LIB:-}" ] && [ -s "${STILLFAIL_PREBUILT_LIB}" ] &&
   [ -n "${STILLFAIL_PREBUILT_RT:-}" ] && [ -s "${STILLFAIL_PREBUILT_RT}" ]; then
   USE_PREBUILT_BIN=1
@@ -241,7 +241,11 @@ RC_BUILD=0
 if [ "$USE_PREBUILT_BIN" = 1 ]; then
   LIB="$STILLFAIL_PREBUILT_LIB"
   [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || LIB="$(cygpath -m "$LIB")"
-  echo "link-stillfail.sh: using prebuilt Windows $WIN_ARCH staticlib ($LIB) and runtime ($RT)"
+  if [ "$PLATFORM" = windows ]; then
+    echo "link-stillfail.sh: using prebuilt Windows $WIN_ARCH staticlib ($LIB) and runtime ($RT)"
+  else
+    echo "link-stillfail.sh: using prebuilt $PLATFORM ($TARGET) staticlib ($LIB) and runtime ($RT)"
+  fi
 elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$LIB" ]; then
   case "$PLATFORM" in
     windows) LIB="$WORK/libstillfail${LIB_TAG}_win_$WIN_ARCH.a" ;;
@@ -420,6 +424,11 @@ def _is_lib_file(name):
     return low.endswith(('.lib', '.a', '.so', '.dylib', '.dll', '.o', '.obj')) or '.so.' in low
 
 
+def _is_system_search_path(p):
+    norm = p.replace('\\', '/')
+    return norm.startswith(('/usr/', '/lib/', '/lib64/')) or norm in ('/usr', '/lib', '/lib64')
+
+
 visit(root)
 # (as pionc merges them: `[link]`, then `[link.<os>]`, then `[link.<target>]`)
 links = [(d, sec, toml(os.path.join(d, 'pion.toml')).get(sec, {}))
@@ -430,7 +439,7 @@ for d, sec, link in links:
     for k in ('search_paths', 'search_path'):
         for p in strings(link.get(k, '')):
             path = os.path.normpath(os.path.join(d, p))
-            if export_dir:
+            if export_dir and not _is_system_search_path(path):
                 if not os.path.isdir(path):
                     sys.exit('link-stillfail.sh: %s/pion.toml [%s] search_path %s does not exist' % (d, sec, path))
                 sp_rel = 'search_paths/%02d' % sp_idx
@@ -481,7 +490,7 @@ for d, sec, link in links:
     add(*strings(link.get('flags', '')))
 if export_dir:
     for a in out:
-        if a.startswith('-L') and '@PREBUILT_DIR@' not in a:
+        if a.startswith('-L') and '@PREBUILT_DIR@' not in a and not _is_system_search_path(a[2:]):
             sys.exit('link-stillfail.sh: refusing to export unrewritten search path %r' % (a,))
 for a in out:
     print(a)

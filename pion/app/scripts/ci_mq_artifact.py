@@ -3,15 +3,15 @@
 
 Security and correctness invariants:
   - Signing keys and release credentials never enter `merge_group`. Only unsigned
-    compilation outputs (Windows staticlib + runtime + host headers/link args,
+    compilation outputs (Windows/Linux staticlib + runtime + host headers/link args,
     or the web wasm/JS bundle) are packed in `merge_group`.
   - `fetch` accepts artifacts only from same-repo `pion-ui.yml` runs with
     `event == "merge_group"`, `status == "completed"`, and `conclusion == "success"`
     (never `pull_request` runs).
   - Every fetched artifact must match:
       1. `HEAD^{tree}` or a first-parent ancestor `C_i^{tree}` whose diff to `HEAD`
-         has zero changes to the target group (`host_win` or `ui_suites`) and zero
-         unmapped paths per `ci_plan_pion_ui._input_changes`.
+         has zero changes to the target group (`host`, `host_win`, or `ui_suites`)
+         and zero unmapped paths per `ci_plan_pion_ui._input_changes`.
       2. Current `pion/app/TOOLCHAIN` (`pion_sha`).
       3. `schema_version`, `kind`, `arch`, and exact per-file SHA-256 digests in
          `manifest.json` (with no unexpected extra files and no path traversal).
@@ -65,6 +65,16 @@ KIND_SPEC: dict[str, dict[str, object]] = {
         "required": (
             "libstillfail_win_arm64.a",
             "pion_rt.obj",
+            "compat/moonbit.h",
+            "sys-args.txt",
+        ),
+    },
+    "linux-x64": {
+        "arch": "x64",
+        "groups": ("host",),
+        "required": (
+            "libstillfail_linux.a",
+            "pion_rt.o",
             "compat/moonbit.h",
             "sys-args.txt",
         ),
@@ -123,10 +133,15 @@ def _validate_relpath(rel: str) -> Path:
     return Path(*parts)
 
 
+def _is_system_search_path(path_str: str) -> bool:
+    norm = path_str.replace("\\", "/")
+    return norm.startswith(("/usr/", "/lib/", "/lib64/")) or norm in ("/usr", "/lib", "/lib64")
+
+
 def _validate_sys_args(sys_args_path: Path) -> None:
     for raw in sys_args_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if line.startswith("-L") and "@PREBUILT_DIR@" not in line:
+        if line.startswith("-L") and "@PREBUILT_DIR@" not in line and not _is_system_search_path(line[2:]):
             raise ValueError(f"sys-args.txt contains unrewritten search path: {line!r}")
 
 
@@ -403,7 +418,7 @@ def eligible_ancestors(
     """Return `(commit_sha, tree_sha)` candidates from `HEAD` back along first-parent history.
 
     Stops immediately upon hitting any ancestor whose diff to `HEAD` touches the target
-    group (`host_win` or `ui_suites`) or any unmapped file visible in that group's
+    group (`host`, `host_win`, or `ui_suites`) or any unmapped file visible in that group's
     sparse checkout per `ci_plan_pion_ui._input_changes`.
     """
     if kind not in KIND_SPEC:

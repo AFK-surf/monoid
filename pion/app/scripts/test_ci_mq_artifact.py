@@ -46,6 +46,14 @@ def _populate_win_src(src: Path, arch: str = "x64") -> None:
     )
 
 
+def _populate_linux_src(src: Path) -> None:
+    (src / "compat").mkdir(parents=True, exist_ok=True)
+    (src / "libstillfail_linux.a").write_bytes(b"staticlib-linux-x64")
+    (src / "pion_rt.o").write_bytes(b"pion-rt-obj-linux-x64")
+    (src / "compat" / "moonbit.h").write_text("/* moonbit.h */\n", encoding="utf-8")
+    (src / "sys-args.txt").write_text("-lpthread\n-ldl\n-lm\n-lgtk-4\n", encoding="utf-8")
+
+
 def _populate_web_src(src: Path) -> None:
     src.mkdir(parents=True, exist_ok=True)
     (src / "stillfail_web.wasm").write_bytes(b"\x00asm-ui")
@@ -104,6 +112,19 @@ class TestPackAndVerify(unittest.TestCase):
                 self.assertEqual(manifest["schema_version"], 3)
                 verified = ci_mq_artifact.verify_extracted_dir(out, kind, TREE_A, PION_SHA)
                 self.assertEqual(verified, manifest)
+
+            linux_src = root / "src-linux-x64"
+            linux_out = root / "out-linux-x64"
+            _populate_linux_src(linux_src)
+            manifest = ci_mq_artifact.pack_artifact("linux-x64", TREE_A, PION_SHA, linux_src, linux_out)
+            self.assertEqual(manifest["kind"], "linux-x64")
+            self.assertEqual(manifest["arch"], "x64")
+            self.assertIn("libstillfail_linux.a", manifest["files"])
+            self.assertIn("pion_rt.o", manifest["files"])
+            self.assertEqual(
+                ci_mq_artifact.verify_extracted_dir(linux_out, "linux-x64", TREE_A, PION_SHA),
+                manifest,
+            )
 
             web_src = root / "src-web"
             web_out = root / "out-web"
@@ -198,6 +219,8 @@ class TestFetchArtifact(unittest.TestCase):
             _populate_win_src(src, "x64")
         elif kind == "win-arm64":
             _populate_win_src(src, "arm64")
+        elif kind == "linux-x64":
+            _populate_linux_src(src)
         else:
             _populate_web_src(src)
         ci_mq_artifact.pack_artifact(kind, tree_id, pion_sha, src, packed)
@@ -309,6 +332,55 @@ class TestFetchArtifact(unittest.TestCase):
             self.assertEqual(res["tree_id"], TREE_B)
             self.assertTrue((dest / "libstillfail_win_arm64.a").is_file())
 
+    def test_fetch_linux_x64_exact_and_ancestor_hit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tc = root / "TOOLCHAIN"
+            tc.write_text(PION_SHA + "\n", encoding="utf-8")
+            zpath = self._build_packed_zip(root, "linux-x64", TREE_B)
+            art_name = ci_mq_artifact.artifact_name_for("linux-x64", TREE_B)
+            dest = root / "dest-linux"
+
+            def fake_gh_json(api, path, token, deadline):
+                if "/actions/artifacts?name=" in path:
+                    if f"name={art_name}&" in path:
+                        return {
+                            "artifacts": [
+                                {"id": 41, "name": art_name, "expired": False, "archive_download_url": "https://example.invalid/linux.zip", "workflow_run": {"id": 410}}
+                            ]
+                        }
+                    return {"artifacts": []}
+                if path.endswith("/actions/runs/410"):
+                    return _make_run(run_id=410, head_sha=MG_SHA)
+                if f"/git/commits/{MG_SHA}" in path:
+                    return {"tree": {"sha": TREE_B}}
+                raise AssertionError(f"unexpected path: {path}")
+
+            def fake_download(url, token, out_path, deadline):
+                out_path.write_bytes(zpath.read_bytes())
+
+            res = ci_mq_artifact.fetch_artifact(
+                kind="linux-x64",
+                dest=dest,
+                repo=REPO,
+                token="tok",
+                workflow_path=WORKFLOW_FILE,
+                toolchain_path=tc,
+                log=lambda _: None,
+                gh_json_fn=fake_gh_json,
+                gh_download_fn=fake_download,
+                commits_fn=lambda n: [(COMMIT_0, TREE_A), (COMMIT_1, TREE_B)],
+                diff_fn=lambda base, head: ["README.md", "cloud/src/auth.ts"],
+                local_tree_fn=lambda sha: None,
+            )
+            self.assertEqual(res["hit"], "true")
+            self.assertEqual(res["run_id"], "410")
+            self.assertEqual(res["tree_id"], TREE_B)
+            self.assertTrue((dest / "libstillfail_linux.a").is_file())
+            self.assertTrue((dest / "pion_rt.o").is_file())
+            self.assertTrue((dest / "compat" / "moonbit.h").is_file())
+            self.assertTrue((dest / "sys-args.txt").is_file())
+
     def test_ancestor_scan_stops_on_target_group_change_or_unmapped(self) -> None:
         logs: list[str] = []
         # Changing a Windows host input must stop ancestor scan for win-x64.
@@ -321,6 +393,17 @@ class TestFetchArtifact(unittest.TestCase):
             diff_fn=lambda base, head: ["pion/app/scripts/win.sh"],
         )
         self.assertEqual(cands, [(COMMIT_0, TREE_A)])
+
+        # Changing a Linux host input must stop ancestor scan for linux-x64.
+        cands_linux = ci_mq_artifact.eligible_ancestors(
+            kind="linux-x64",
+            max_depth=4,
+            workflow_path=WORKFLOW_FILE,
+            log=logs.append,
+            commits_fn=lambda n: [(COMMIT_0, TREE_A), (COMMIT_1, TREE_B), (COMMIT_2, TREE_C)],
+            diff_fn=lambda base, head: ["pion/app/scripts/linux.sh"],
+        )
+        self.assertEqual(cands_linux, [(COMMIT_0, TREE_A)])
 
         # Changing a web/ui_suites input must stop ancestor scan for web.
         cands_web = ci_mq_artifact.eligible_ancestors(
@@ -356,7 +439,7 @@ class TestFetchArtifact(unittest.TestCase):
         self.assertEqual(cands_unmapped, [(COMMIT_0, TREE_A)])
 
         # Unrelated path outside pion-ui.yml's sparse checkout must NEVER block ancestor scan.
-        for kind in ("win-x64", "win-arm64", "web"):
+        for kind in ("win-x64", "win-arm64", "linux-x64", "web"):
             cands_outside = ci_mq_artifact.eligible_ancestors(
                 kind=kind,
                 max_depth=4,

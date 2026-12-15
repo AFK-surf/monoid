@@ -891,6 +891,36 @@ jobs:
           fi
           STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
             bash scripts/with-timeout.sh @$((JOB_END - 12)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/stillfail-station-host-linux-x64"
+      - name: Pack merge_group station-pion artifact
+        id: mq-pack
+        if: github.event_name == 'merge_group'
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -s "$bin" ]; then
+            key="$(node scripts/native.ts key station-pion "${{ matrix.target }}")"
+            python3 scripts/ci_mq_native_artifact.py pack \
+              --part station-pion \
+              --target "${{ matrix.target }}" \
+              --native-key "$key" \
+              --bin "$bin" \
+              --out-dir "$RUNNER_TEMP/mq-station-pion-pack" \
+              --github-output "$GITHUB_OUTPUT"
+            echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping merge_group station-pion (${{ matrix.target }}) artifact upload (${left}s left, 20s reserve required)"
+          fi
+      - name: Upload merge_group station-pion artifact
+        if: github.event_name == 'merge_group' && steps.mq-pack.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.mq-pack.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-station-pion-pack
+          retention-days: 1
+          compression-level: 1
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -2025,6 +2055,7 @@ jobs:
           "$PIONC" test --json pion/station-main
           "$PIONC" fmt --check pion/station-main/tests/verify_native_diff
           PIONC="$PIONC" node --test pion/station-main/scripts/verify-native-diff.test.ts
+          python3 -B -m unittest -v scripts/test_ci_mq_native_artifact.py
       - name: Save Pion CAS & git checkouts
         if: always() && !cancelled() && steps.plan.outputs.main_unit == 'true'
         uses: ./.github/actions/pion-cas

@@ -682,7 +682,7 @@ test("natives: every job that may build pion-reader, station-pion or cli gives i
   };
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
-    "natives-mac-shell-station", "publish-mac-shell-station",
+    "natives-mac-shell-station", "publish-mac-shell-station", "publish-mac-station-pion-mq",
     "station-host-sessions", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build",
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.

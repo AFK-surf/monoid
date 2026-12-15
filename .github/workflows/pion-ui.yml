@@ -2724,6 +2724,7 @@ jobs:
           "$PREFIX/bin/pionc" --version
 
       - name: Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)
+        id: build
         run: |
           set -euo pipefail
           TF0="$(date +%s)"
@@ -2776,6 +2777,55 @@ jobs:
           cat "$RUNNER_TEMP/android-java.log"
           test "$(cat "$RUNNER_TEMP/android-native.rc" 2>/dev/null || echo 1)" -eq 0
           test "$(cat "$RUNNER_TEMP/android-java.rc" 2>/dev/null || echo 1)" -eq 0
+          if { [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; } && [ -s "$RUNNER_TEMP/ui-link/libstillfail_linux.a" ] && [ -s "$RUNNER_TEMP/ui-link/pion_rt.o" ]; then
+            rm -rf "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/mq-linux-x64-pack" "$RUNNER_TEMP/ui-prebuilt-verify"
+            mkdir -p "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/ui-prebuilt-verify"
+            cp "$RUNNER_TEMP/ui-link/libstillfail_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a"
+            cp "$RUNNER_TEMP/ui-link/pion_rt.o" "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o"
+            STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
+              sh pion/app/scripts/link-stillfail.sh --export-prebuilt-meta linux "$RUNNER_TEMP/mq-linux-x64-src"
+            # End-to-end self-verify: link strictly from exported prebuilt dir with PIONC disabled
+            # so any missing header, object, or search path fails in PR CI before touching main.
+            STILLFAIL_CORE=pion \
+              STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-prebuilt-verify" \
+              STILLFAIL_PREBUILT_LIB="$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" \
+              STILLFAIL_PREBUILT_RT="$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" \
+              STILLFAIL_PREBUILT_DIR="$RUNNER_TEMP/mq-linux-x64-src" \
+              PIONC=/nonexistent-pionc \
+              sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+            test -s "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+            file "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" | grep -E 'ELF 64-bit.*x86-64'
+            sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-prebuilt-verify" "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+            rm -rf "$RUNNER_TEMP/ui-prebuilt-verify"
+            echo "OK: exported and verified Linux x64 prebuilt host link (zero pionc invocations)"
+            if [ "${{ github.event_name }}" = "merge_group" ]; then
+              left=$(( JOB_END - $(date +%s) ))
+              if [ "$left" -ge 20 ]; then
+                tree_id="$(git rev-parse 'HEAD^{tree}')"
+                python3 pion/app/scripts/ci_mq_artifact.py pack \
+                  --kind linux-x64 \
+                  --tree-id "$tree_id" \
+                  --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                  --src-dir "$RUNNER_TEMP/mq-linux-x64-src" \
+                  --out-dir "$RUNNER_TEMP/mq-linux-x64-pack" \
+                  --github-output "$GITHUB_OUTPUT"
+                echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "Skipping merge_group linux-x64 artifact upload (${left}s left, 20s reserve required)"
+              fi
+            fi
+          fi
+
+      - name: Upload merge_group Linux x64 prebuilt host artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-linux-x64-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check host-build cache save budget (main / workflow_dispatch)
         id: save-budget
