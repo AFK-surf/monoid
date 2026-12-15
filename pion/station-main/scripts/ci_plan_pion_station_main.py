@@ -76,6 +76,8 @@ HOST_RUNTIME_KEYS = (
     "host_rows_parity",
 )
 
+HOST_MAIN_RUNTIME_KEYS: tuple[str, ...] = tuple(k for k in HOST_RUNTIME_KEYS if k != "host_upkeep")
+
 NODE_HOST_KEYS: tuple[str, ...] = (
     "host_unit",
     "host_portable_x64",
@@ -180,11 +182,13 @@ HOST_UNIT_TESTS_EXACT = frozenset({
 })
 
 HOST_ENGINES_TESTS_EXACT = frozenset({
+    "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
     "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move-items.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
+    "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
     "pion/station-host/tests/e2e/waiting-timers-handover.test.ts",
     "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
@@ -232,6 +236,50 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "station/test/mb-fault-net-and-backpressure.test.ts",
     # (the Hub OPEN contract the client core is held to as well, which hub-streams.test.ts sends the station)
     "pion/client-core/test/fixtures/hub-open.json",
+    "pion/station-host/tests/e2e/awake-holder-ends.test.ts",
+    "pion/station-host/tests/e2e/chat-handover-live.test.ts",
+    "pion/station-host/tests/e2e/cmft-auto-tiers.test.ts",
+    "pion/station-host/tests/e2e/cmft-dispatch.test.ts",
+    "pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts",
+    "pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts",
+    "pion/station-host/tests/e2e/comma-control-plane.test.ts",
+    "pion/station-host/tests/e2e/comma-relay.test.ts",
+    "pion/station-host/tests/e2e/comma-worker.test.ts",
+    "pion/station-host/tests/e2e/connect-directory.test.ts",
+    "pion/station-host/tests/e2e/connect-peer-platform.test.ts",
+    "pion/station-host/tests/e2e/connect-peer-rpcs.test.ts",
+    "pion/station-host/tests/e2e/connects-relay.test.ts",
+    "pion/station-host/tests/e2e/connects-routes.test.ts",
+    "pion/station-host/tests/e2e/copies-handoff.test.ts",
+    "pion/station-host/tests/e2e/copies-named-data.test.ts",
+    "pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts",
+    "pion/station-host/tests/e2e/dirsync-remote-task.test.ts",
+    "pion/station-host/tests/e2e/drive-transfers-stations.test.ts",
+    "pion/station-host/tests/e2e/fault-move-and-connects.test.ts",
+    "pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts",
+    "pion/station-host/tests/e2e/fault-replica-retire-move.test.ts",
+    "pion/station-host/tests/e2e/fault-replica-retire.test.ts",
+    "pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts",
+    "pion/station-host/tests/e2e/group-worker.test.ts",
+    "pion/station-host/tests/e2e/hub-fanout-sleep.test.ts",
+    "pion/station-host/tests/e2e/hub-streams.test.ts",
+    "pion/station-host/tests/e2e/inbound-taken-routed.test.ts",
+    "pion/station-host/tests/e2e/managed-mcp.test.ts",
+    "pion/station-host/tests/e2e/member-parity-final.test.ts",
+    "pion/station-host/tests/e2e/memory-sync.test.ts",
+    "pion/station-host/tests/e2e/mesh-directory.test.ts",
+    "pion/station-host/tests/e2e/multi-account-live.test.ts",
+    "pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts",
+    "pion/station-host/tests/e2e/peer-pool-live.test.ts",
+    "pion/station-host/tests/e2e/plugins-hub-sync.test.ts",
+    "pion/station-host/tests/e2e/plugins-install-sched.test.ts",
+    "pion/station-host/tests/e2e/rescue.test.ts",
+    "pion/station-host/tests/e2e/scheduling-policy-stations.test.ts",
+    "pion/station-host/tests/e2e/vault-plain.test.ts",
+    "pion/station-host/tests/e2e/ways-told.test.ts",
+    "pion/station-host/tests/e2e/whole-move.test.ts",
+    "pion/station-host/tests/e2e/xshare-caller-transport.test.ts",
+    "pion/station-host/tests/e2e/xshare-workspaces.test.ts",
 })
 
 # The Pion core the side scripts drive (e2e/pion-core-driver.ts: login-peer-e2e.ts in the real-binary gate,
@@ -604,7 +652,9 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out["host_rows_parity"] = True
             elif p in HOST_TOKEN_TESTS_EXACT:
                 out["host_token"] = True
-            elif p in HOST_E2E_ONLY_EXACT:
+            elif p in HOST_E2E_ONLY_EXACT or (
+                p.startswith("pion/station-host/tests/e2e/blackbox-http-") and p.endswith(".test.ts")
+            ):
                 out["host_e2e"] = True
             elif p.startswith("pion/station-host/tests/e2e/") and p.endswith(".test.ts"):
                 # Unlisted e2e *.test.ts: fail open across e2e/token/engines/rows-parity.
@@ -619,6 +669,10 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out["host_token"] = True
                 out["host_engines"] = True
                 out["host_rows_parity"] = True
+            elif p.startswith("pion/station-host/host_main/"):
+                # Top-level binary entrypoint: neither station-host-upkeep nor station-host-sessions depends on it.
+                for k in HOST_MAIN_RUNTIME_KEYS:
+                    out[k] = True
             else:
                 # Production host source, manifest, lockfile, native C/H, codecs, build.sh.
                 for k in HOST_RUNTIME_KEYS:

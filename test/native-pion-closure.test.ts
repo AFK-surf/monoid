@@ -186,7 +186,7 @@ test("pion-station-main.yml's planner runs the host's checks for every package a
     "import importlib.util, json, sys",
     "spec = importlib.util.spec_from_file_location('planner', 'pion/station-main/scripts/ci_plan_pion_station_main.py')",
     "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
-    "print(json.dumps([p for p in json.load(sys.stdin) if not all(m.plan_paths([p])[k] for k in m.HOST_RUNTIME_KEYS)]))",
+    "print(json.dumps([p for p in json.load(sys.stdin) if not all(m.plan_paths([p])[k] for k in (m.HOST_MAIN_RUNTIME_KEYS if p.startswith('pion/station-host/host_main/') else m.HOST_RUNTIME_KEYS))]))",
   ].join("\n");
   const r = spawnSync("python3", ["-c", script], { cwd: root, encoding: "utf8", input: JSON.stringify(paths) });
   assert.equal(r.status, 0, r.stderr);
