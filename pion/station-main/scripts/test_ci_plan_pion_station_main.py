@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 
@@ -52,6 +53,42 @@ def parse_push_paths(workflow_path: pathlib.Path) -> list[str]:
             if m:
                 out.append(m.group(1))
     return out
+
+
+class TestPionCas(unittest.TestCase):
+    action = (REPO_ROOT / ".github/actions/pion-cas/action.yml").read_text(encoding="utf-8")
+
+    def step(self, name: str) -> str:
+        return self.action.split(f"    - id: {name}\n", 1)[1].split("\n    - ", 1)[0]
+
+    def test_exact_seed_before_slot_prefix(self) -> None:
+        restore = self.step("restore")
+        self.assertIn("key: ${{ steps.key.outputs.key }}", restore)
+        keys = restore.split("restore-keys: |\n", 1)[1]
+        self.assertEqual(textwrap.dedent(keys).splitlines(), [
+            "${{ steps.key.outputs.seed_key }}",
+            "${{ steps.key.outputs.prefix }}",
+            "${{ steps.key.outputs.seed_prefix }}",
+        ])
+
+    def test_seed_uses_slot_toolchain_and_sources(self) -> None:
+        script = textwrap.dedent(self.step("key").split("      run: |\n", 1)[1])
+        for seed in ("station-host", ""):
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
+                output = pathlib.Path(tmp) / "output"
+                env = dict(os.environ, SLOT="station-host-upkeep", SEED=seed, SCOPE="host",
+                           TOOLCHAIN="tc", SOURCES="", HOST_SOURCES="src", HOST_GIT_LOCKS="locks",
+                           GITHUB_OUTPUT=str(output), GITHUB_ENV=str(pathlib.Path(tmp) / "env"))
+                subprocess.run(["bash", "-eu", "-c", script], cwd=tmp, env=env, check=True)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(values["key"], "pion-cas-v2-station-host-upkeep-tc-src")
+                self.assertEqual(values["prefix"], "pion-cas-v2-station-host-upkeep-tc-")
+                if seed:
+                    self.assertEqual(values["seed_key"], "pion-cas-v2-station-host-tc-src")
+                    self.assertEqual(values["seed_prefix"], "pion-cas-v2-station-host-tc-")
+                else:
+                    self.assertNotIn("seed_key", values)
+                    self.assertNotIn("seed_prefix", values)
 
 
 class TestCiPlanPionStationMain(unittest.TestCase):
@@ -1719,6 +1756,14 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             ("pion/station/packages/sql_db/src/sql_db_test.pion", set()),
             ("pion/station/packages/sql_db/README.md", set()),
             ("pion/station-host/tests/e2e/foo.test.ts", set()),
+            ("pion/station-host/tests/steady/opens.py", set()),
+            ("pion/station-host/tests/cards.mjs", set()),
+            ("pion/station-host/tests/hub_rig/hub_rig.test.mjs", set()),
+            ("pion/station-host/tests/hub_rig/src/main.pion", hosts),
+            ("pion/station-host/tests/runtime/src/main.pion", hosts),
+            ("pion/station-host/tests/streams/src/main.pion", hosts),
+            ("pion/station-host/tests/streams/sockets.c", hosts),
+            ("pion/station-host/tests/runtime/pion.toml", hosts),
             ("pion/station-main/scripts/test_ci_plan_pion_station_main.py", set()),
             ("pion/station-test-harness/pion.toml", set()),
             ("pion/station-host/host_runtime/src/x.pion", hosts),
