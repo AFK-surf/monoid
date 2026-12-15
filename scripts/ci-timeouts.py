@@ -42,7 +42,7 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
     "pion-station.yml": 11,       # 9 static (incl. pion-station-gate for merge_group/Ruleset) + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 21,  # 19 static (incl. pion-station-main-gate for merge_group/Ruleset + temporary cutover gate station-host-rows-parity; drop back to 20 when Node is removed) + 2 dynamic (station-host-portable)
+    "pion-station-main.yml": 22,  # 20 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 21 when Node is removed) + 2 dynamic (station-host-portable)
     "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 plan + 3 Windows
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around

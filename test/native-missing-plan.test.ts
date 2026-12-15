@@ -1422,6 +1422,8 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     "station-host-rows-parity": ["launcher", "mesh", "runner"],
     "station-host-token": ["shell", "runner", "mesh", "launcher", "iroh-relay"],
   };
+  const buildsHost = new Set(["station-host", "station-host-sessions", "station-host-upkeep"]);
+  const hasPionToken = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-token"]);
   for (const [job, parts] of Object.entries(jobs)) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
     assert.ok(start >= 0, `missing ${job} job`);
@@ -1433,13 +1435,27 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     // (the natives' subshell alone gets PION_TOKEN, and only where it may build the cli from Pion)
     assert.equal(Boolean(other[2]), parts.includes("cli"), `${job}: PION_TOKEN goes to its natives only for a cli`);
     // The step's tokens are taken into unexported variables before anything starts, and handed on by name alone.
-    const tokensAt = body.indexOf("\n          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}\n          unset GH_TOKEN PION_TOKEN\n");
-    assert.ok(tokensAt >= 0 && tokensAt < body.indexOf(" & p_shell=$!") && tokensAt < other.index, `${job}: unset GH_TOKEN PION_TOKEN before anything starts`);
+    const expectedTokenLine = hasPionToken.has(job)
+      ? "\n          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}\n          unset GH_TOKEN PION_TOKEN\n"
+      : "\n          gh_token=${GH_TOKEN:-}\n          unset GH_TOKEN\n";
+    const tokensAt = body.indexOf(expectedTokenLine);
+    assert.ok(tokensAt >= 0 && tokensAt < other.index, `${job}: unset tokens before anything starts`);
+    if (buildsHost.has(job)) {
+      assert.ok(tokensAt < body.indexOf(" & p_shell=$!"), `${job}: unset tokens before p_shell starts`);
+    } else {
+      assert.doesNotMatch(body, /acquire-shell-station\.sh|shell-station:linux-x64/, `${job}: consumes shared host binary instead of shell-station`);
+    }
     const pnpmAt = body.search(/pnpm --dir /);
     assert.ok(pnpmAt < 0 || pnpmAt > tokensAt, `${job}: pnpm starts after the tokens are unset`);
     assert.doesNotMatch(body, /^\s*export GIT_CONFIG/m, `${job}: no git credentials exported in the step's shell`);
     const uses = [...body.matchAll(/\$\{?(?:GH|PION)_TOKEN\b/g)].map((m) => body.slice(body.lastIndexOf("\n", m.index!) + 1, body.indexOf("\n", m.index!)).trim());
-    assert.deepEqual(uses, ["gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}", "gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}"], `${job}: the tokens are read once`);
+    assert.deepEqual(
+      uses,
+      hasPionToken.has(job)
+        ? ["gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}", "gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}"]
+        : ["gh_token=${GH_TOKEN:-}"],
+      `${job}: the tokens are read once`,
+    );
     for (const m of body.matchAll(/(?:^|[\s(])pionc (?:build|run|test|fmt)(?: --?[\w-]+(?: [\w-]+)?)* pion\//gm)) {
       const line = body.slice(body.lastIndexOf("\n", m.index!) + 1, body.indexOf("\n", m.index!));
       // (or the function or subshell it runs in exports them for itself)
@@ -1485,11 +1501,15 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       assert.match(body, /\n\s+wait "\$p_other" \|\| \{ p_other=""; cat "\$RUNNER_TEMP\/acq-other\.log" "\$RUNNER_TEMP\/natives-other\.log" 2>\/dev\/null; exit 1; \}\n\s+p_other=""\n\s+at "natives ready"\n/, `${job}: waits for p_other before the natives are read`);
     }
     assert.doesNotMatch(body, /cp -n "\$f" "\$STILLFAIL_NATIVE_INBOX\/"/, `${job}: no inbox merged before one ensure`);
-    assert.match(body, /\n\s+GH_TOKEN="\$gh_token" node scripts\/native\.ts ensure shell-station:linux-x64 > "\$RUNNER_TEMP\/natives-shell\.log" 2>&1 /, `${job}: shell-station alone before the build`);
     const otherAt = other.index;
     const readyAt = body.indexOf(`at "natives ready"`);
-    const firstBuild = body.search(/pionc build /);
-    assert.ok(otherAt >= 0 && firstBuild > otherAt && readyAt > firstBuild, `${job}: the build starts beside the natives, before they are waited for`);
+    if (buildsHost.has(job)) {
+      assert.match(body, /\n\s+GH_TOKEN="\$gh_token" node scripts\/native\.ts ensure shell-station:linux-x64 > "\$RUNNER_TEMP\/natives-shell\.log" 2>&1 /, `${job}: shell-station alone before the build`);
+      const firstBuild = body.search(/pionc build /);
+      assert.ok(otherAt >= 0 && firstBuild > otherAt && readyAt > firstBuild, `${job}: the build starts beside the natives, before they are waited for`);
+    } else {
+      assert.ok(otherAt >= 0 && readyAt > otherAt, `${job}: natives are waited for after p_other starts`);
+    }
     for (const m of body.matchAll(/native\.ts (?:path|file) ([a-z-]+) linux-x64/g)) {
       if (m[1] === "shell-station") continue;
       assert.ok(m.index! > readyAt, `${job}: ${m[0]} is read only once the natives are ready`);

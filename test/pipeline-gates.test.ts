@@ -825,8 +825,8 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
     const keys = step.match(/restore-keys: \|\n((?: {12}\S.*\n?)+)/)?.[1]?.split("\n").map((l) => l.trim()).filter(Boolean);
     assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
   };
-  const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-e2e",
-    "station-host-token", "station-host-upkeep", "station-host-engines", "station-host-rows-parity"];
+  const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-linux-bin",
+    "station-host-token", "station-host-upkeep"];
   for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
   // and none is missed: each job restoring the host compiler on Linux is one of them
   const restoring = jobNames(stationMain).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(stationMain, j)));
