@@ -141,6 +141,7 @@ pub fn ComposerManager::take_checked(
   words : Option[String] = None,
   expected_draft_id : Option[String] = None,
   expected_content_rev : Option[Int] = None,
+  soon : Option[effect::Runtime] = None,
 ) -> Result[base_codec::Json, protocol::CoreError] {
   if expected_draft_id.is_some() || expected_content_rev.is_some() {
     match self.check_revision(key, expected_draft_id=expected_draft_id, expected_content_rev=expected_content_rev) {
@@ -148,7 +149,7 @@ pub fn ComposerManager::take_checked(
       Err(e) => return Err(e)
     }
   }
-  match self.take(key, station=station, lang=lang, station_down=station_down, words=words) {
+  match self.take(key, station=station, lang=lang, station_down=station_down, words=words, soon=soon) {
     Some(res) => Ok(res)
     None => Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
   }

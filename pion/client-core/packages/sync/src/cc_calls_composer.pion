@@ -397,7 +397,7 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
-  return match self.composers.take_checked(key, station=st_opt, lang=self.lang, station_down=down, words=words, expected_draft_id=exp_draft_id, expected_content_rev=exp_content_rev) {
+  return match self.composers.take_checked(key, station=st_opt, lang=self.lang, station_down=down, words=words, expected_draft_id=exp_draft_id, expected_content_rev=exp_content_rev, soon=Some(self.rt)) {
     Ok(res) => Some(protocol::CoreEvent::Ok(id, res, None))
     Err(e) => Some(protocol::CoreEvent::Err(id, e))
   }

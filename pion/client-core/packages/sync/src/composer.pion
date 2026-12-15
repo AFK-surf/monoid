@@ -1357,6 +1357,7 @@ pub fn ComposerManager::take(
   lang : String = "zh",
   station_down : Bool = false,
   words : Option[String] = None,
+  soon : Option[effect::Runtime] = None,
 ) -> Option[base_codec::Json] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
@@ -1421,8 +1422,7 @@ pub fn ComposerManager::take(
   s.files = []
   s.error = None
   s.focus = None
-  let version = self.changed(key, s, count=true)
-
+  let version = self.changed(key, s, count=true, soon=soon)
   let words : Array[String] = []
   let trimmed = trim_ws_cm(taken.text)
   if trimmed.length() > 0 {
