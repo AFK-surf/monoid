@@ -56,9 +56,7 @@ fn make_real_sqlite_shell(rt : effect::Runtime, world : World, random_seed : Opt
 }
 
 fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Option[String] {
-  if op == "l5real.maint" { return Some(maint_parity(world, args)) }
 
-  if op == "l5real.kept" { return Some(read_kept_topics(world, args)) }
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)

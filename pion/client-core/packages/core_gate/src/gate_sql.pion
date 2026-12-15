@@ -76,6 +76,7 @@ pub struct GateSql {
   pub mut log : Option[Array[String]]
   /// Told each statement asked (`sql.exec`, `sql.run`, `sql.all`, and what), while set.
   pub mut watch : Option[(String, String) -> Unit]
+  mut run_errors : Option[Array[(Int, String)]]
   mut trace : Option[Array[(String, Array[base_codec::Json])]]
   mut closed : Bool
 }
@@ -94,6 +95,7 @@ pub fn GateSql::open(path : String) -> Result[GateSql, String] {
     seen: Map::new(),
     log: None,
     watch: None,
+    run_errors: None,
     trace: None,
     closed: false,
   })
@@ -298,6 +300,7 @@ pub fn GateSql::run(self : GateSql, sql : String, params : Array[base_codec::Jso
   let _ = st.reset()
   let _ = st.clear_bindings()
   if rc != sqlite_ffi::SQLITE_DONE {
+    if self.run_errors is Some(errors) { errors.push((rc, sql)) }
     return Err(self.db.errmsg())
   }
   Ok(changes)
@@ -309,7 +312,7 @@ pub fn GateSql::all(self : GateSql, sql : String, params : Array[base_codec::Jso
   if st.handle == 0L {
     return Ok([])
   }
-  let _ = st.status(4, true) // SQLITE_STMTSTATUS_VM_STEP, per sql.all, including empty results
+  let _ = st.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true) // SQLITE_STMTSTATUS_VM_STEP, per sql.all, including empty results
   let ncols = st.column_count()
   let rows : Array[base_codec::Json] = []
   let mut total_bytes = 0
@@ -349,7 +352,7 @@ pub fn GateSql::all(self : GateSql, sql : String, params : Array[base_codec::Jso
     return Err(self.db.errmsg())
   }
   match self.count {
-    Some(c) => c.vm += st.status(4, true)
+    Some(c) => c.vm += st.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
     None => ()
   }
   match self.count {
