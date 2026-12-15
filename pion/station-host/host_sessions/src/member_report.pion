@@ -380,6 +380,7 @@ fn NoticeReportJob::build_report(
   let env_json : Array[base_codec::Json] = []
   for en in env_names { env_json.push(base_codec::json_str(en)) }
   let body_lines : Array[String] = [
+    // non-ui: feedback body sent to the developers, not shown to a person
     "Reported from a failure notice in a chat (its 上报), by a person who takes it for a problem in still.fail.",
     "",
     "**Notice**",

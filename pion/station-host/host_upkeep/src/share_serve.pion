@@ -444,7 +444,7 @@ fn Sharing::allow_among(self : Sharing, w : Option[World], p : base_codec::Json,
   let open = match allow { Arr(_) => false; _ => true }
   if before.is_none() && open { return Ok(base_codec::json_null()) }
   if before.is_none() && reached.is_none() {
-    return Err(said_lang(w,self.data,"这台 station 还没收到它所在的各个 workspace 里都有哪些 station，过一会儿再改","This station has not heard yet which stations its workspaces have; change it in a while"))
+    return Err(station_ops::tr_with_product(said_lang(w,self.data), station_ops::stillfail_product(), "station.share.stationsUnknown", []))
   }
   let next : Array[String] = []
   let add = fn(s : String) -> Unit { if !station_common::str_array_contains(next,s) { next.push(s) } }

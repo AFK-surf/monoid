@@ -144,8 +144,8 @@ pub fn ConnectsHandle::find_signin_page(self : ConnectsHandle, w : World, sessio
   Err("Tab "+tab.id+" ("+url+") shows no sign-in form: go to "+site+"'s sign-in page there (its \"Sign in\" link), then call sign_in.")
 }
 
-// non-ui: Chrome and Farview match names of input fields on the page.
 let SIGNIN_FORM_FINDER : String =
+// non-ui: the input-field names a web page may use, matched on input
 #|(() => {
 #|  const visible = (el) => !!el && !el.disabled && !el.readOnly && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
 #|  const inputs = [];

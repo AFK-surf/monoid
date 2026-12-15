@@ -229,8 +229,9 @@ struct Sharing {
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
 
-fn said_lang(w : Option[World], data : String, zh : String, en : String) -> String {
-  match sh_read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
+// The language the station says its own words in (`config.json`'s, read where they are said).
+fn said_lang(w : Option[World], data : String) -> station_ops::Lang {
+  match sh_read_json(w,data + "/config.json") { Ok(cfg) => station_ops::lang_of(Some(jstr(cfg,"language"))); Err(_) => station_ops::lang_of(None) }
 }
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {

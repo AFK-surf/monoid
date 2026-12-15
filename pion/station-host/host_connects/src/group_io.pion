@@ -488,7 +488,7 @@ pub fn group_card_words(text : String, card : base_codec::Json, lang : String = 
       _ => ()
     }
   }
-  let is_zh = lang.starts_with("zh")
+  let words = host_upkeep::words_for(lang)
   let sb = StringBuilder()
   sb.write_string(text.trim())
   if labels.length() > 0 {
@@ -496,9 +496,9 @@ pub fn group_card_words(text : String, card : base_codec::Json, lang : String = 
     for i in 0..<labels.length() {
       sb.write_string("\n" + (i + 1).to_string() + ". " + labels[i])
     }
-    sb.write_string(if is_zh { "\n\n直接回复选项序号即可。" } else { "\n\nReply with the option number." })
+    sb.write_string("\n\n" + words.tr("station.group.answerOptions", []))
   } else if ctype == "text" {
-    sb.write_string(if is_zh { "\n\n直接回复你的答案即可。" } else { "\n\nReply with your answer." })
+    sb.write_string("\n\n" + words.tr("station.group.answerText", []))
   }
   (sb.to_string().trim(), labels)
 }

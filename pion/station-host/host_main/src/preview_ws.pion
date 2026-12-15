@@ -320,13 +320,10 @@ fn open_preview_ws(
   headers : Array[(String, String)],
   port : Int,
   path : String,
-  zh : Bool,
+  words : host_upkeep::Words,
   cancel_fd : Int,
   asker_peer : Bool = false,
-  lang : String = "",
 ) -> Result[PreviewWsConn, (Int, String)] {
-  let eff_lang = if lang != "" { lang } else if zh { "zh" } else { "en" }
-  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some(eff_lang)), product: station_ops::stillfail_product() }
   if port < 1 || port > 65535 || !path.starts_with("/") {
     return Err((400, "invalid preview target"))
   }
@@ -614,7 +611,8 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
     }
   }
   let headers : Array[(String, String)] = []
-  let mut lang_hdr = ""
+  let mut stillfail_lang = ""
+  let mut accept_language = ""
   match base_codec::json_parse(open.head_json) {
     Ok(head) => match base_codec::json_get(head, "headers") {
       Some(Obj(fs)) => {
@@ -622,9 +620,8 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
           match kv.1 {
             Str(v) => {
               let kl = station_common::ascii_lower(kv.0)
-              if kl == "stillfail-lang" || (kl == "accept-language" && lang_hdr == "") {
-                lang_hdr = v
-              }
+              if kl == "stillfail-lang" { stillfail_lang = v }
+              if kl == "accept-language" && accept_language == "" { accept_language = v }
               headers.push((kl, v))
             }
             _ => ()
@@ -635,9 +632,9 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
     }
     _ => ()
   }
-  let zh = preview_is_zh(w, data, lang_hdr)
+  let words = host_upkeep::config_lang(w, data).in_lang(preview_request_lang(stillfail_lang, accept_language))
   let cfd = host_runtime::subscribe(open.cancel)
-  let ws = match open_preview_ws(headers, port, upstream_path, zh, cfd, lang=lang_hdr) {
+  let ws = match open_preview_ws(headers, port, upstream_path, words, cfd) {
     Ok(c) => c
     Err((status, msg)) => {
       if cfd >= 0 { host_runtime::unsubscribe(w, open.cancel, cfd) }

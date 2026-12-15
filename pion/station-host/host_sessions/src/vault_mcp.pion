@@ -179,8 +179,8 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
       let res = match op {
         "secret_save" => self.save_secret(w, session, caller, home, parsed, browser)
-        "secret_describe" => self.door.describe(w, caller, home, parsed)
-        "secret_delete" => self.door.delete(w, caller, home, parsed)
+        "secret_describe" => self.door.describe(w, caller, home, parsed, said=vault_card_said(w, self.door.data))
+        "secret_delete" => self.door.delete(w, caller, home, parsed, said=vault_card_said(w, self.door.data))
         _ => Err("unknown vault tool: " + op)
       }
       let out = match res {

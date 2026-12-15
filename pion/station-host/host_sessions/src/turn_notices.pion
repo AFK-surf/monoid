@@ -11,17 +11,14 @@ import "station_store"
 // first line (`modelWhy`), as does anything else (`failedWhy`). A message that is a notice already (it begins "⚠️ ")
 // is said as it is, with the code of what it tells.
 
-// The first line of what failed said, at most `FAILED_FIRST_LINE` UTF-16 units (actor.ts `firstLine`).
+// The first line of what failed said, at most `FAILED_FIRST_LINE` UTF-16 units (actor.ts `firstLine`: a longer one is
+// cut to one unit fewer, whole characters only, and marked). Strings here are UTF-8, so units are counted, never bytes.
 let FAILED_FIRST_LINE : Int = 200
 
 fn failed_first_line(said : String) -> String {
   let line = first_line_trimmed(said.trim())
-  if line.length() <= FAILED_FIRST_LINE { return line }
-  let mut cut = FAILED_FIRST_LINE - 1
-  // (never half a surrogate pair)
-  let unit = line.code_unit_at(cut - 1)
-  if unit >= 0xD800 && unit <= 0xDBFF { cut = cut - 1 }
-  line.slice(0, cut).trim() + "…"
+  if station_common::truncate_utf16(line, FAILED_FIRST_LINE) == line { return line }
+  station_common::truncate_utf16(line, FAILED_FIRST_LINE - 1).trim() + "…"
 }
 
 // Words and what failed said under them, fenced (actor.ts `withSaid`).

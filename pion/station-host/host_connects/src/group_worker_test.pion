@@ -28,7 +28,17 @@ test "group protocol helpers: code hash, mentions, thread keys, decision body, c
   let (words, wlabels) = group_card_words("Proceed?", card, lang="en")
   debug_assert(wlabels.length() == 3 && words.contains("1. Yes") && words.contains("3. No"), "card words fallback en")
   let (words_zh, _) = group_card_words("继续吗？", card, lang="zh")
-  debug_assert(words_zh.contains("直接回复选项序号即可"), "card words localized zh")
+  debug_assert(wlabels.length() == 3 && words.contains("Reply with a number or an option's words to answer."), "card words en says the catalog's")
+  debug_assert(words_zh.contains("回复编号或选项文字即可回答。"), "card words localized zh")
+  let (words_ja, _) = group_card_words("Proceed?", card, lang="ja")
+  debug_assert(words_ja.contains("番号または選択肢のテキストを返信して回答してください。"), "card words localized ja")
+  let text_card = match base_codec::json_parse("{\"type\":\"text\"}") { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let (words_text_en, _) = group_card_words("Name?", text_card, lang="en")
+  debug_assert(words_text_en.contains("Reply to answer."), "text card words en")
+  let (words_text_zh, _) = group_card_words("Name?", text_card, lang="zh")
+  debug_assert(words_text_zh.contains("直接回复即可回答。"), "text card words zh")
+
+  debug_assert(read_station_lang("/nonexistent/station/data") == "zh", "no config says the station's default language, as stationLang() does")
 
   // Safe upload names match Node schema.ts:17 (preserve non-ASCII, 200-byte truncation with ext).
   let u1 = group_safe_upload_name("abcdef1234567890", "报告.pdf")

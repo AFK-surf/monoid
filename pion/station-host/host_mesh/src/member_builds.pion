@@ -424,33 +424,10 @@ pub fn parse_build_number(raw : String) -> Option[Int64] {
   parse_nonneg_int64_saturating(num_str)
 }
 
-fn header_lang_of(head : base_codec::Json) -> String {
-  let said = station_ops::core_lang(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_null()))
-  station_common::ascii_lower(js_json::trim_js(said)).replace("_", "-")
-}
-
-/// 1:1 with `station_ops::lang_of` + `station.admin.updateApp` (`serve.ts` `langOfCore`).
+/// `station.admin.updateApp` in the asking app's language (`serve.ts` `langOfCore`).
 fn update_app_message(head : base_codec::Json) -> String {
-  let l = header_lang_of(head)
-  if l == "" || l.starts_with("zh-hans") {
-    "这个 app 版本太旧，这台 station 已不再支持。请更新 app。"
-  } else if l.starts_with("zh-hant") ||
-  l == "zh-tw" ||
-  l == "zh-hk" ||
-  l == "zh-mo" ||
-  l.starts_with("zh-tw-") ||
-  l.starts_with("zh-hk-") ||
-  l.starts_with("zh-mo-") {
-    "這個 app 版本太舊，這台 station 已不再支援。請更新 app。"
-  } else if l.starts_with("zh") {
-    "这个 app 版本太旧，这台 station 已不再支持。请更新 app。"
-  } else if l == "ja" || l.starts_with("ja-") {
-    "このアプリのバージョンは古いため、この station ではサポートされていません。アプリをアップデートしてください。"
-  } else if l == "ko" || l.starts_with("ko-") {
-    "앱 버전이 너무 오래되어 이 station에서 더 이상 지원하지 않습니다. 앱을 업데이트하세요."
-  } else {
-    "This app is too old for this station. Update the app."
-  }
+  let said = station_ops::core_lang(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_null()))
+  station_ops::tr_with_product(station_ops::lang_of(Some(said)), station_ops::stillfail_product(), "station.admin.updateApp", [])
 }
 
 pub fn header_build_of(head : base_codec::Json) -> Option[Int64] {
