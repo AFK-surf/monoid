@@ -502,14 +502,8 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   }
 }
 
-/// `station_part_source(db, st, column)` of each of `stations` (a column of either table, no profile), in one
-/// statement: what it answers, by station, a station it answers none of left out; each kept part held as it holds it,
-/// so a later `station_part_source` of it reads nothing. Where the tables are not known made or the statement fails,
-/// each is read alone (`Err` the first of those that fails).
-pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : String) -> sql::SqlResult[Map[String, (String, Bool)]] {
-  let out : Map[String, (String, Bool)] = Map::new()
-  let cold = part_fields(true).contains(column)
-  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok(out) }
+/// Take cached values and remember both generations for the parts that still need a read.
+fn station_part_missing(db : sql::Sql, stations : Array[String], column : String, cold : Bool, out : Map[String, (String, Bool)]) -> (Array[String], Map[String, (Int64, String)]) {
   let seen : Map[String, Bool] = Map::new()
   let missing : Array[String] = []
   // (each station's generations taken before it is read, as `station_part_source` takes them)
@@ -543,6 +537,63 @@ pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : Stri
     }
     missing.push(st)
   }
+  (missing, held)
+}
+
+/// Read the move targets' chat parts. A SQL null is a present row without an object.
+/// Only a missing row needs the original overview (including databases awaiting backfill).
+pub fn station_part_chat_for_ws(db : sql::Sql, ws : String, stations : Array[String]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  let hits : Map[String, (String, Bool)] = Map::new()
+  let (missing, held) = station_part_missing(db, stations, "chat", false, hits)
+  for st in hits.keys() {
+    match hits.get(st) { Some((text, _)) => out.set(st, text); None => () }
+  }
+  let cold : Map[String, Bool] = Map::new()
+  for st in missing { cold.set(st, true) }
+  if cold.length() == 0 { return sql::SqlResult::Ok(out) }
+  if db.verified_tables.contains("station_part") {
+    let params = [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")]
+    let q = "SELECT address, chat FROM station_part WHERE address >= ?1 AND address < ?2"
+    match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+      let st = r.col_text(0)
+      if cold.contains(st) {
+        cold.remove(st)
+        let text = r.col_opt_text(1)
+        out.set(st, text.unwrap_or("null"))
+        match (held.get(st), text) {
+          (Some((gen, stamp)), Some(t)) => station_part_val_put(db, false, st + "\u{1}chat", (Some(gen), stamp + "1" + t))
+          _ => ()
+        }
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if cold.length() > 0 {
+    match list_workspace_station_docs(db, ws) {
+      sql::SqlResult::Ok(rows) => {
+        for row in rows {
+          if cold.contains(row.address) { out.set(row.address, row.json) }
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// `station_part_source(db, st, column)` of each of `stations` (a column of either table, no profile), in one
+/// statement: what it answers, by station, a station it answers none of left out; each kept part held as it holds it,
+/// so a later `station_part_source` of it reads nothing. Where the tables are not known made or the statement fails,
+/// each is read alone (`Err` the first of those that fails).
+pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : String) -> sql::SqlResult[Map[String, (String, Bool)]] {
+  let out : Map[String, (String, Bool)] = Map::new()
+  let cold = part_fields(true).contains(column)
+  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok(out) }
+  let (missing, held) = station_part_missing(db, stations, column, cold, out)
   if missing.length() == 0 { return sql::SqlResult::Ok(out) }
   let one_by_one = fn() -> sql::SqlResult[Map[String, (String, Bool)]] {
     for st in missing {
