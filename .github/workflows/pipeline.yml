@@ -1682,7 +1682,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|mq-cancel-stale\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)' >/dev/null; then range=all; fi
           fi
           # Its guards beside it: the stable release's selection, and (a branch) nothing merged into main taken back by
           # a squash onto a main that moved (scripts/undone.sh), and the changelog's trailers (scripts/changelog.ts: no
@@ -1899,7 +1899,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|mq-cancel-stale\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)' >/dev/null; then range=all; fi
           fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.

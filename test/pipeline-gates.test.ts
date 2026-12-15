@@ -936,3 +936,16 @@ test("bundle: the browser's iroh (wasm32) for the web app, or for deploy.py's de
   }
   assert.ok(jobBlock(pipeline, "plan").includes("web_beta: ${{ steps.plan.outputs.web_beta }}"), "plan says web_beta");
 });
+
+test("check-base and check-linux range=all standalone workflow filters stay identical to plan.sh standalone_wf", () => {
+  const planSh = readFileSync(new URL("../scripts/plan.sh", import.meta.url), "utf8");
+  const planMatch = planSh.match(/^  local standalone_wf='([^']+)'$/m);
+  assert.ok(planMatch, "scripts/plan.sh defines standalone_wf");
+  const expected = planMatch[1]!;
+  for (const job of ["check-base", "check-linux"]) {
+    const block = jobBlock(pipeline, job);
+    const m = block.match(/grep '\^\\\.github\/' \| grep -vE '([^']+)' >\/dev\/null; then range=all; fi/);
+    assert.ok(m, `${job} filters standalone workflows before forcing range=all`);
+    assert.equal(m[1], expected, `${job} standalone workflow regex matches scripts/plan.sh standalone_wf verbatim`);
+  }
+});
