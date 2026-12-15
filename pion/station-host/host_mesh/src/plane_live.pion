@@ -1,0 +1,32 @@
+import "host_runtime"
+
+// The plane's part of `stillfail heap`'s `containers` (host_runtime live_counts.pion): the asks it awaits from the
+// launcher's mesh front, the ports it forwards and the forwarded connections it keeps, told once a round of its loop
+// from its own thread, so a snapshot reads them with no lock.
+
+struct PlaneLive {
+  front_asks : host_runtime::Told
+  forwards : host_runtime::Told
+  forward_conns : host_runtime::Told
+}
+
+fn PlaneLive::new() -> PlaneLive {
+  PlaneLive::{
+    front_asks: host_runtime::Told::new(host_runtime::Live::MeshFrontAsks),
+    forwards: host_runtime::Told::new(host_runtime::Live::MeshForwards),
+    forward_conns: host_runtime::Told::new(host_runtime::Live::MeshForwardConns),
+  }
+}
+
+fn PlaneLive::tell(self : PlaneLive, p : Plane) -> Unit {
+  self.front_asks.set(match p.front { Some(f) => f.asks.length(); None => 0 })
+  self.forwards.set(p.forwards.by_local.length())
+  self.forward_conns.set(p.forwards.conns.length())
+}
+
+// The plane has stopped: what it told is taken back.
+fn PlaneLive::forget(self : PlaneLive) -> Unit {
+  self.front_asks.forget()
+  self.forwards.forget()
+  self.forward_conns.forget()
+}

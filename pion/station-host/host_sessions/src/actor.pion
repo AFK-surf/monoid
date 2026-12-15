@@ -452,8 +452,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         take_awaited_event(ev, fn(e : host_connects::ConnectInboundEvent) -> Unit { take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, e) }, fn(e : host_connects::ConnectInboundEvent) -> Bool { dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, e) })
       }
       let active_ids : Map[String, Array[String]] = Map::new()
+      // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
+      let live = ActorLive::new()
+      let live_pools = [waits, grants, connect_pool, hooks_pool]
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
+        live.tell(actor_sizes(remoting, owner, live_pools))
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
         if stall_on != "" && fs_exists(w, stall_on) { while true { sleep_ms(w, 60000) } }
         let counted = store_watch.drain(copies, counter, comma_bridge)
@@ -1408,6 +1412,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
       unbind_replay()
+      live.forget()
       watch.at(STEP_STOPPING)
       let stopping_since = clock_monotonic_us()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)

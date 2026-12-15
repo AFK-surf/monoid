@@ -1,0 +1,143 @@
+// How much the station's long-lived containers hold, for `stillfail heap` (`heap-<ts>.pion-heap.json`'s
+// `containers`): one process-wide atomic count each, read with no lock, so a snapshot never waits on an actor.
+// Each container's owner tells its sizes from its own thread through a `Told` of its own, once a round of its loop,
+// never as each entry comes or goes: a `Told` adds to the count only what changed since it last told, so the owners
+// of several containers of a kind (a log for each door) add up, and one let go takes back what it told (`forget`).
+
+pub enum Live {
+  JobsInMemory
+  JobsActive
+  JobSandboxes
+  RemoteSeenRooms
+  RemotePendingReplies
+  RemoteTaskProcs
+  EventLogEntries
+  EventLogSlots
+  EventLogBytes
+  EventStreams
+  TurnsActive
+  RunnersWarm
+  WaitingTimers
+  WaitPoolHeld
+  UsageCounterFiles
+  MeshFrontAsks
+  MeshForwards
+  MeshForwardConns
+}
+
+// Every count, in the order a snapshot says them.
+pub let LIVE_ALL : ImmArray[Live] = [
+  JobsInMemory, JobsActive, JobSandboxes, RemoteSeenRooms, RemotePendingReplies, RemoteTaskProcs, EventLogEntries,
+  EventLogSlots, EventLogBytes, EventStreams, TurnsActive, RunnersWarm, WaitingTimers, WaitPoolHeld, UsageCounterFiles,
+  MeshFrontAsks, MeshForwards, MeshForwardConns,
+]
+
+let LIVE_JOBS_IN_MEMORY : AtomicInt = AtomicInt::new(0)
+let LIVE_JOBS_ACTIVE : AtomicInt = AtomicInt::new(0)
+let LIVE_JOB_SANDBOXES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_SEEN_ROOMS : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_PENDING_REPLIES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_TASK_PROCS : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_LOG_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_LOG_SLOTS : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_LOG_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_EVENT_STREAMS : AtomicInt = AtomicInt::new(0)
+let LIVE_TURNS_ACTIVE : AtomicInt = AtomicInt::new(0)
+let LIVE_RUNNERS_WARM : AtomicInt = AtomicInt::new(0)
+let LIVE_WAITING_TIMERS : AtomicInt = AtomicInt::new(0)
+let LIVE_WAIT_POOL_HELD : AtomicInt = AtomicInt::new(0)
+let LIVE_USAGE_COUNTER_FILES : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FRONT_ASKS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FORWARDS : AtomicInt = AtomicInt::new(0)
+let LIVE_MESH_FORWARD_CONNS : AtomicInt = AtomicInt::new(0)
+
+fn live_cell(k : Live) -> AtomicInt {
+  match k {
+    JobsInMemory => LIVE_JOBS_IN_MEMORY
+    JobsActive => LIVE_JOBS_ACTIVE
+    JobSandboxes => LIVE_JOB_SANDBOXES
+    RemoteSeenRooms => LIVE_REMOTE_SEEN_ROOMS
+    RemotePendingReplies => LIVE_REMOTE_PENDING_REPLIES
+    RemoteTaskProcs => LIVE_REMOTE_TASK_PROCS
+    EventLogEntries => LIVE_EVENT_LOG_ENTRIES
+    EventLogSlots => LIVE_EVENT_LOG_SLOTS
+    EventLogBytes => LIVE_EVENT_LOG_BYTES
+    EventStreams => LIVE_EVENT_STREAMS
+    TurnsActive => LIVE_TURNS_ACTIVE
+    RunnersWarm => LIVE_RUNNERS_WARM
+    WaitingTimers => LIVE_WAITING_TIMERS
+    WaitPoolHeld => LIVE_WAIT_POOL_HELD
+    UsageCounterFiles => LIVE_USAGE_COUNTER_FILES
+    MeshFrontAsks => LIVE_MESH_FRONT_ASKS
+    MeshForwards => LIVE_MESH_FORWARDS
+    MeshForwardConns => LIVE_MESH_FORWARD_CONNS
+  }
+}
+
+// The name a snapshot says a count by.
+pub fn live_name(k : Live) -> String {
+  match k {
+    JobsInMemory => "jobsInMemory"
+    JobsActive => "jobsActive"
+    JobSandboxes => "jobSandboxes"
+    RemoteSeenRooms => "remoteSeenRooms"
+    RemotePendingReplies => "remotePendingReplies"
+    RemoteTaskProcs => "remoteTaskProcs"
+    EventLogEntries => "eventLogEntries"
+    EventLogSlots => "eventLogSlots"
+    EventLogBytes => "eventLogBytes"
+    EventStreams => "eventStreams"
+    TurnsActive => "turnsActive"
+    RunnersWarm => "runnersWarm"
+    WaitingTimers => "waitingTimers"
+    WaitPoolHeld => "waitPoolHeld"
+    UsageCounterFiles => "usageCounterFiles"
+    MeshFrontAsks => "meshFrontAsks"
+    MeshForwards => "meshForwards"
+    MeshForwardConns => "meshForwardConns"
+  }
+}
+
+// What the owners told of `k`, all of them together.
+pub fn live_count(k : Live) -> Int {
+  live_cell(k).load()
+}
+
+// One owner's part of a count: what it last told, so it adds only what changed.
+pub struct Told {
+  kind : Live
+  mut n : Int
+}
+
+pub fn Told::new(kind : Live) -> Told {
+  Told::{ kind: kind, n: 0 }
+}
+
+// The container holds `n` now.
+pub fn Told::set(self : Told, n : Int) -> Unit {
+  let d = n - self.n
+  if d != 0 {
+    let _ = live_cell(self.kind).fetch_add(d)
+    self.n = n
+  }
+}
+
+// The container is let go: what it told is taken back.
+pub fn Told::forget(self : Told) -> Unit {
+  self.set(0)
+}
+
+// Every count as a JSON object (`{"jobsInMemory":3,…}`), none below 0.
+pub fn live_counts_json() -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{")
+  let mut first = true
+  for k in LIVE_ALL {
+    if !first { sb.write_string(",") }
+    first = false
+    let n = live_count(k)
+    sb.write_string("\"" + live_name(k) + "\":" + (if n < 0 { 0 } else { n }).to_string())
+  }
+  sb.write_string("}")
+  sb.to_string()
+}
