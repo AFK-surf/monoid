@@ -356,6 +356,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       let shown = sess.core.attend_shown()
       // (hidden, the app may be stopped at any time: what is written commits now, not at its deadline)
       if !shown && !sess.core.db.is_closed() { let _ = sess.core.db.flush_soon() }
+      // (and its log checkpointed a little after, if it stays hidden: wal_checkpoint.pion)
+      wal_focus_moved(sess, shown)
       station_mesh_of(sess).set_background(!shown)
       sess.core.fresh_shown(shown)
       if shown { sess.core.fresh_focus() }

@@ -271,6 +271,14 @@ fn on_wake_now() -> Int64 {
         steps.note("maintenance", "former_history", from)
         if former { ready = true }
       }
+      // (the account's log checkpointed once the app has said nothing for a while: last, with nothing else to do and the
+      // slice left, `wal_checkpoint.pion`)
+      if !ready && !app_waits() && !frame_refreshes_left(all_slots(sess)) && pion_core_mono_us() - wake_start < WAKE_SLICE_US {
+        from = pion_core_mono_us()
+        let (checkpointed, wal_due) = wal_idle_turn(sess)
+        if checkpointed { steps.note("maintenance", "wal_checkpoint", from) }
+        next_due = earlier_due(next_due, wal_due)
+      }
       if ready { return 0L }
       match next_due {
         None => (-1).to_int64()

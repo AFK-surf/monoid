@@ -565,6 +565,17 @@ impl Inner {
     }
 }
 
+/// An app's network and disk threads below its UI (`-8`, its frames drawn) and its core (`-4`): Android runs every thread
+/// at nice 0 unless told, so the shell's QUIC, TLS and HTTP/2 work and its disk jobs took cores from the frames the
+/// person waits on (THREAD_PRIORITY_BACKGROUND, nice 10, for the calling thread alone).
+#[cfg(target_os = "android")]
+fn demote_background_thread() {
+    // SAFETY: setpriority only reads its arguments; `who` 0 is the calling thread on Linux.
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+    }
+}
+
 impl Shell {
     pub fn start(dir: PathBuf, complete: Complete, ctx: *mut c_void) -> std::io::Result<Shell> {
         Shell::start_waiting(dir, complete, ctx, open_wait())
@@ -575,9 +586,15 @@ impl Shell {
         // Two threads in an app; a station's program says how many it is to have (STILLFAIL_SHELL_THREADS: the station's
         // front, whose threads carry every byte of the station's iroh, its addon's on as many as the machine has cores).
         let threads = std::env::var("STILLFAIL_SHELL_THREADS").ok().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(2);
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(threads).thread_name("stillfail-shell").enable_all().build()?;
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.worker_threads(threads).thread_name("stillfail-shell").enable_all();
+        #[cfg(target_os = "android")]
+        builder.on_thread_start(demote_background_thread);
+        let runtime = builder.build()?;
         let (jobs, queue) = mpsc::channel::<Job>();
         std::thread::Builder::new().name("stillfail-disk".into()).spawn(move || {
+            #[cfg(target_os = "android")]
+            demote_background_thread();
             for job in queue {
                 job();
             }
