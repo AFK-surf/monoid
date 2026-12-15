@@ -6,6 +6,20 @@ fn part_fields(cold : Bool) -> Array[String] {
   if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
 }
 
+/// The hot table's columns as a database without it makes them, at once: those it was first made of, then each field
+/// and its revision in the order `ensure_station_parts` adds them to one made before, so both read the same
+/// `PRAGMA table_info`. Each `ALTER TABLE … ADD COLUMN` parses the whole schema again: the 14 of a new account's
+/// database were half of its open.
+fn part_columns_whole() -> String {
+  let first = ["part", "row", "chat", "formerly"]
+  let cols = ["address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT"]
+  for col in part_fields(false) {
+    if !first.contains(col) { cols.push(col + " TEXT") }
+    cols.push(col + "_rev INTEGER")
+  }
+  cols.join(", ")
+}
+
 fn part_of(column : String, j : String) -> String {
   match column {
     "part" =>
@@ -247,7 +261,7 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
     }
     for cold in [false, true] {
       let table = parts_table(cold)
-      let initial = if cold { "address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER" } else { "address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT" }
+      let initial = if cold { "address TEXT PRIMARY KEY, profiles TEXT, profiles_rev INTEGER, profiled TEXT, profiled_rev INTEGER" } else { part_columns_whole() }
       match tx.exec("CREATE TABLE IF NOT EXISTS " + table + " (" + initial + ")") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
