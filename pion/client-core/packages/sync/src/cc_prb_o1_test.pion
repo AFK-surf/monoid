@@ -122,7 +122,7 @@ test "prb paginated chat.remake, chat.derive, said.fill, and slack.identity conv
     }
   }
   prb_must(d_steps >= 3, "multi-page derive")
-  prb_must(prb_count(db, "SELECT count(*) FROM chat WHERE made = 5") == 10, "all 10 chats derived")
+  prb_must(prb_count(db, "SELECT count(*) FROM chat WHERE made = 6") == 10, "all 10 chats derived")
 
   // Test said.fill pagination by composite key (station, thread, n).
   for i in 1..<11 {

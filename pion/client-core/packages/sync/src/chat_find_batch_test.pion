@@ -33,9 +33,8 @@ fn cfb_grams_of(db : sql::Sql, cid : Int64) -> Array[String] {
 fn cfb_expected(title : String, rest : String) -> Array[String] {
   let k0 : Map[String, Bool] = Map::new()
   store::chat_find_grams_into(title, k0)
-  let k1 : Map[String, Bool] = Map::new()
-  for g in k0.keys() { k1.set(g, true) }
-  store::chat_find_grams_into(rest, k1)
+  // (`kind = 1`: only `rest`'s grams not of `title`, never one under both kinds)
+  let k1 = store::chat_find_rest_grams(rest, k0)
   let out : Array[String] = []
   for g in k0.keys() { out.push("0:" + g) }
   for g in k1.keys() { out.push("1:" + g) }

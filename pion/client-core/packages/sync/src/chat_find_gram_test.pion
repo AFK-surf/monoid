@@ -85,6 +85,14 @@ test "chat_find gram: 0-hit short-circuit performs zero chat_find row walks, and
   let plan = explain(walk_sql, walk_params)
   cf_must(plan.contains("SEARCH g USING PRIMARY KEY"), "drives from chat_find_gram PK: " + plan)
   cf_must(plan.contains("SEARCH f USING INTEGER PRIMARY KEY"), "joins chat_find integer rowid: " + plan)
+  // (a `Rest` walk reads `title` ∪ `rest` as `kind IN (0, 1)`, still on the primary key)
+  let (rest_sql, rest_params) = store::sql_chat_find_walk(
+    store::ChatFindWhich::Rest, key, [CF_WS + "/maple", CF_WS + "/cedar"], ["deploy"], "",
+    store::CHAT_FIND_PENDING, 8, drive=store::ChatFindDrive::Gram(1, "de"),
+  )
+  let rest_plan = explain(rest_sql, rest_params)
+  cf_must(rest_plan.contains("SEARCH g USING PRIMARY KEY (kind=? AND gram=?)"), "rest drives from chat_find_gram PK: " + rest_plan)
+  cf_must(rest_plan.contains("SEARCH f USING INTEGER PRIMARY KEY"), "rest joins chat_find integer rowid: " + rest_plan)
 
   let del_plan = explain(
     "DELETE FROM chat_find_gram WHERE kind = ?1 AND gram IN (SELECT value FROM json_each(?3)) AND cid = ?2",

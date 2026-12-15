@@ -491,13 +491,13 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   out
 }
 
-/// Whether `chat.derive` has work left (either `meta['chat_made'] != '5'` or unmade rows exist).
+/// Whether `chat.derive` has work left (either `meta['chat_made'] != CHAT_MADE` or unmade rows exist).
 pub fn maint_chat_derive_needed(db : sql::Sql) -> Bool {
   let made = match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(sql::col_text(rows[0], 0))
     _ => None
   }
-  if made != Some("5") {
+  if made != Some(CHAT_MADE) {
     return true
   }
   if db.indexes_later.contains("chat_unmade") {

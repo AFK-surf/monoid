@@ -1387,13 +1387,13 @@ test("a cold list rebuilds its rows when an older writer removed the table or it
 test("opening after legacy writes derives only their rows and keeps the next open read-only", async () => {
   const sql = nodeSql(path.join(dir, "old-writer.sqlite"));
   const open = () => pion.call(sql, "l5real.initPionDb", {});
-  const unmade = "made IS NULL OR made NOT IN (5, -5)";
+  const unmade = "made IS NULL OR made NOT IN (6, -6)";
   try {
     await open();
     const put = (id, archived, made, record) => sql.run(
       "INSERT INTO chat(station,id,archived,ord,last_active,mine,made,json) VALUES('ws/st',?,?,1,5,1,?,?)",
       [id, archived, made, JSON.stringify(record)]);
-    put("unaffected", 0, -5, { title: "Current" });
+    put("unaffected", 0, -6, { title: "Current" });
     sql.run("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0,waiting=0 WHERE id='unaffected'");
     put("new", 0, null, { title: "New", tags: ["current"], agents: [{ key: "agent", process: "running", watch: { names: ["CI"] } }] });
     put("hidden", 0, 1, { title: "Hidden", hidden: true });
@@ -1407,7 +1407,7 @@ test("opening after legacy writes derives only their rows and keeps the next ope
       const rows = sql.all(q, params);
       if (/SELECT rowid,.*json_extract\(json, '\$\.agents'\)/.test(q)) {
         for (const r of rows) {
-          if (r.length === 2 || (r[4] !== 5 && r[4] !== -5)) repaired.push(r);
+          if (r.length === 2 || (r[4] !== 6 && r[4] !== -6)) repaired.push(r);
         }
       }
       return rows;
@@ -1415,8 +1415,8 @@ test("opening after legacy writes derives only their rows and keeps the next ope
     await pion.call(observed, "l5real.initPionDb", {});
     assert.equal(repaired.length, 3);
     assert.deepEqual(sql.all("SELECT id,made,title,hidden,archived_mark,state,watched,waiting FROM chat ORDER BY id"), [
-      ["archived",5,"Old",0,1,null,0,0], ["hidden",5,"Hidden",1,0,null,0,0],
-      ["new",5,"New",0,0,"run",1,0], ["unaffected",-5,"Current",0,0,null,0,0],
+      ["archived",6,"Old",0,1,null,0,0], ["hidden",6,"Hidden",1,0,null,0,0],
+      ["new",6,"New",0,0,"run",1,0], ["unaffected",-6,"Current",0,0,null,0,0],
     ]);
     assert.deepEqual(sql.all("SELECT session,id FROM chat_agent"), [["agent","new"]]);
     assert.deepEqual(sql.all("SELECT tag,state,watched FROM chat_tag"), [["current","run",1]]);
@@ -2486,10 +2486,10 @@ test("station writes keep the rowid, derive state and watch, and alternate the c
         return sql.all("SELECT rowid, made, state, watched, waiting FROM chat WHERE station=? AND archived=? AND id=?", [station, +archived, r.id])[0];
       };
       const [id, ...first] = await write([{ key: r.id, process: "running", watch: { names: ["CI"] } }]);
-      assert.deepEqual(first, [5, "run", 1, 0]);
-      assert.deepEqual(await write([]), [id, -5, null, 0, 0]);
-      assert.deepEqual(await write([{ key: r.id, process: "cold", lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "CI" } }]), [id, 5, "run", 0, 1]);
-      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, -5, "run", 0, 0]);
+      assert.deepEqual(first, [6, "run", 1, 0]);
+      assert.deepEqual(await write([]), [id, -6, null, 0, 0]);
+      assert.deepEqual(await write([{ key: r.id, process: "cold", lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "CI" } }]), [id, 6, "run", 0, 1]);
+      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, -6, "run", 0, 0]);
     }
   } finally { sql.close(); }
 });

@@ -172,19 +172,20 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   assert.equal(opened.some((q) => /CREATE INDEX IF NOT EXISTS chat_(listed|group|project)\b/.test(q)), false, "no index of chat made at the open (those of chat_tag, made empty now, are)");
   assert.equal(opened.some((q) => /^\s*INSERT OR (IGNORE|REPLACE) INTO chat_(agent|tag)/.test(q)), false, "chat_agent and chat_tag not made again at the open");
   assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), [["1"]], "marked in its transaction");
-  assert.deepEqual(agents(sql), []);
+  // (the rows derived at the open, a page at most, keep their agents by `agents_json` as it is made: no table made)
+  assert.deepEqual(agents(sql), [["s-a", "c3"], ["s-b", "c3"]]);
   const later = await pion.call(sql, "l5real.runDeferredUpgrades", {});
   assert.ok(later.chatSteps > 1, `the indexes and the remake made after: ${later.chatSteps}`);
   assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), [], "the mark deleted with the remake");
   assert.deepEqual(agents(sql), [["s-a", "c3"], ["s-b", "c3"]], "chat_agent of every agent's text key, once");
   const cols = columns(sql, "chat");
-  for (const c of ["state", "watched", "waiting", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread"]) assert.ok(cols.includes(c), `chat.${c}`);
+  for (const c of ["state", "watched", "waiting", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread", "tags_json", "agents_json"]) assert.ok(cols.includes(c), `chat.${c}`);
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
   const rows = sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id").map((r) => r.map(num));
   assert.deepEqual(rows, [
-    ["c1", "Alpha", 1, null, 0, null, 5],
-    ["c2", null, 0, null, 0, null, 5],
-    ["c3", null, 0, "T", 1, 9, 5],
+    ["c1", "Alpha", 1, null, 0, null, 6],
+    ["c2", null, 0, null, 0, null, 6],
+    ["c3", null, 0, "T", 1, 9, 6],
   ], "derived and marked current");
   assert.deepEqual(tags(sql), [
     ["blue", "ws/st", "c1", "Alpha", 1],
@@ -288,7 +289,7 @@ test("zero-gap deferred index upgrade: a populated database keeps its old indexe
   await pion.open(udb);
   assert.equal(Number(udb.all("SELECT made FROM chat WHERE id = 'c1'")[0]?.[0] ?? -1), 4, "second cold open must not reset chat_made cursor and re-scan c1");
   const afterVal = String(udb.all("SELECT value FROM meta WHERE key = 'chat_made'")[0]?.[0] ?? "");
-  assert.ok(afterVal === cursor || afterVal === "5", `second cold open must preserve or advance chat_made cursor (got ${afterVal})`);
+  assert.ok(afterVal === cursor || afterVal === "6", `second cold open must preserve or advance chat_made cursor (got ${afterVal})`);
   udb.close();
 });
 
