@@ -23,7 +23,7 @@ fn Mesh::dial_main_way_k(
           if !connected && !frozen {
             self.note_main_fail(ep, start_net_gen)
           }
-          k(effect::Exit::Failed(failed("no_answer")))
+          k(effect::Exit::Failed(timed_out_said(e)))
         }
         None => k(effect::Exit::Failed(e))
       }
@@ -177,7 +177,7 @@ fn Mesh::dial_pinned_k(
         // (`dial_all_k` keeps a timeout as it is, to tell a live way's from a frozen or dead one, and says it as
         // `no_answer` itself: `dial_all_said`)
         match opening_timeout_of(e) {
-          Some(_) if !keep_timeout => k(effect::Exit::Failed(failed("no_answer")))
+          Some(_) if !keep_timeout => k(effect::Exit::Failed(timed_out_said(e)))
           _ => k(effect::Exit::Failed(e))
         }
       }
@@ -617,7 +617,7 @@ fn dial_all_said(entry : DialEntry, ex : effect::Exit[Link]) -> effect::Exit[Lin
   match (entry.kind, ex) {
     (DialKind::Pinned, effect::Exit::Failed(e)) =>
     match opening_timeout_of(e) {
-      Some(_) => effect::Exit::Failed(failed("no_answer"))
+      Some(_) => effect::Exit::Failed(timed_out_said(e))
       None => ex
     }
     _ => ex

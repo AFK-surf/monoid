@@ -488,11 +488,8 @@ fn Mesh::connect_said(self : Mesh, place : Place, opening : Opening, made : effe
         None => code_of(e)
       }
       set("error.type", SpanValue::Str(err_type))
-      match mesh_error_of(e) {
-        Some(me) =>
-        if me.cause != "" {
-          own("cause", SpanValue::Str(me.cause))
-        }
+      match connect_cause_of(e) {
+        Some(c) => own("cause", SpanValue::Str(c))
         None => ()
       }
       own("relay", SpanValue::Str(self.relay_status(self.endpoint)))
