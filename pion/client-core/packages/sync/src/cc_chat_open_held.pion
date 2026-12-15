@@ -10,6 +10,7 @@ import "store"
 import "views"
 
 struct ChatOpenHeld {
+  entry_max : Array[(String, Int, Int64, Int)]
   thread : Array[store::ThreadRead]
   chat : Array[views::ThreadChatRead]
   // (the JSON of `thread`'s last record, as parsed for that read: `None` where it does not parse)
@@ -17,7 +18,7 @@ struct ChatOpenHeld {
 }
 
 fn ChatOpenHeld::new() -> ChatOpenHeld {
-  ChatOpenHeld::{ thread: [], chat: [], parsed: [] }
+  ChatOpenHeld::{ entry_max: [], thread: [], chat: [], parsed: [] }
 }
 
 fn ChatOpenHeld::last_thread(self : ChatOpenHeld) -> Option[store::ThreadRead] {
@@ -71,4 +72,30 @@ fn ClientCore::page_thread(self : ClientCore, st : String, th : Int, held : Opti
     None => ()
   }
   Some((rec, parsed))
+}
+
+// Held only for one projection, on its account's handle.
+fn ChatOpenHeld::last_entry_max(self : ChatOpenHeld, db : sql::Sql, st : String, th : Int) -> Option[Int] {
+  if self.entry_max.length() == 0 || db.is_closed() || !store::row_cache_trusted(db) { return None }
+  let r = self.entry_max[self.entry_max.length() - 1]
+  if r.0 == st && r.1 == th && r.2 == db.table_generation("entry") { Some(r.3) } else { None }
+}
+
+fn held_entry_max_read(db : sql::Sql, held : Option[ChatOpenHeld], st : String, th : Int) -> sql::SqlResult[Int] {
+  let h = match held {
+    Some(h) => h
+    None => return store::log_max_n(db, "entry", st, th)
+  }
+  if h.last_entry_max(db, st, th) is Some(n) { return sql::SqlResult::Ok(n) }
+  let gen = db.table_generation("entry")
+  match store::log_max_n(db, "entry", st, th) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      if !db.is_closed() && store::row_cache_trusted(db) && db.table_generation("entry") == gen {
+        h.entry_max.clear()
+        h.entry_max.push((st, th, gen, n))
+      }
+      sql::SqlResult::Ok(n)
+    }
+  }
 }

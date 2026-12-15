@@ -211,7 +211,7 @@ let ENTRY_RANGE_CHUNK : Int = 512
 
 /// Read the consecutive entries from an explicit boundary. A missing entry ends the page.
 /// The flag says that an entry is held past the gap, up to `last`.
-pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
+pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int, known_max : Option[Int] = None) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
   let raw : Array[(Int, base_codec::Json)] = []
   let entries : Array[Entry] = []
   let mut has_edits = false
@@ -248,9 +248,13 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) 
       // a window to the chat's end, by the highest held, the key's last)
       if hi < last {
         if last == 2147483647 {
-          match log_max_n(store.db, "entry", store.station, thread) {
-            sql::SqlResult::Ok(top) => gap = top > hi
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          if known_max is Some(top) {
+            gap = top > hi
+          } else {
+            match log_max_n(store.db, "entry", store.station, thread) {
+              sql::SqlResult::Ok(top) => gap = top > hi
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            }
           }
         } else {
           match row_typed(store.db, sql_entry_between_any(), [sql::SqlParam::Text(store.station), sql::SqlParam::Int(thread), sql::SqlParam::Int(hi), sql::SqlParam::Int(last)], fn(_ : sql::SqlRow) -> Bool { true }) {

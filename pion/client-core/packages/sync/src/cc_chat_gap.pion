@@ -78,7 +78,7 @@ fn ClientCore::chat_gap_mend(self : ClientCore, st : String, th : Int, page : Ch
   if slot.gap_tried == Some((from, to, latest, self.station_stream_no(st))) {
     return
   }
-  self.schedule_chat_open_range(st, th, from, to, page.weighted, None, None, false)
+  self.schedule_chat_open_range(st, th, from, to, page.weighted, None, None, false, held~)
 }
 
 /// A silent backfill (`start_silent_older_backfill`) wrote `body`'s entries: where any of them is at or past the
@@ -175,7 +175,7 @@ fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : C
         return
       }
       page.mend_seen = seen
-      let held_max = self.held_entry_max_n(st, th)
+      let held_max = self.held_entry_max_n(st, th, held~)
       if held_max > page.shown_last() {
         match page.entries {
           Some(raw) if raw.length() > 0 => page.tail_changed = true

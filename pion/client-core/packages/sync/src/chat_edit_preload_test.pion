@@ -33,13 +33,29 @@ fn ep_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, probe : EpProbe)
         let params = present::cj_arr(args, "params")
         co_must(op == "sql.all" && params.length() == 2 && sql::col_text(params, 1) == CO_ST, "size parameters")
         probe.writes.push("sizes " + sql::col_text(params, 0) + " " + base_codec::json_stringify(result))
-      } else if stmt == store::sql_md_put() || stmt == store::sql_md_drop() {
+      } else if store::is_md_put_sql(stmt) || stmt == store::sql_md_drop() || stmt == store::sql_md_drop_many() {
         co_must(probe.phase == "seed flush" || probe.phase == "md_ahead_step", "unexpected write path " + stmt)
         let params = present::cj_arr(args, "params")
         co_must(sql::col_text(params, 0) == CO_ST, "write station")
-        let key = sql::col_text(params, 1)
-        co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(1)), "one row changed")
-        probe.writes.push(if stmt == store::sql_md_drop() { "drop " + key } else { "put " + key })
+        if stmt == store::sql_md_drop() || stmt == store::sql_md_put() {
+          let key = sql::col_text(params, 1)
+          co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(1)), "one row changed")
+          probe.writes.push(if stmt == store::sql_md_drop() { "drop " + key } else { "put " + key })
+        } else if stmt == store::sql_md_drop_many() {
+          let keys = match base_codec::json_parse(sql::col_text(params, 1)) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+            _ => panic("drop keys")
+          }
+          co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(keys.length())), "rows dropped")
+          for i in 0..<keys.length() { probe.writes.push("drop " + sql::col_text(keys, i)) }
+        } else {
+          let rows = params.length() / 6
+          co_must(rows > 1 && rows * 6 == params.length() && op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(rows)), "rows put")
+          for i in 0..<rows {
+            co_must(sql::col_text(params, i * 6) == CO_ST, "put station")
+            probe.writes.push("put " + sql::col_text(params, i * 6 + 1))
+          }
+        }
       } else if stmt == store::sql_md_reading_prefixes() {
         probe.scans.push(probe.phase)
       } else if op == "sql.all" && (stmt.contains("FROM md_kept") || stmt.contains("JOIN md_kept")) {

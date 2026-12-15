@@ -429,7 +429,7 @@ fn ClientCore::answer_chat_view(
   }
   let entries_from = self.spent_begin()
   let read = match eff_th {
-    Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms))
+    Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held)))
     None => None
   }
   self.spent_end("chat.entries", entries_from)
