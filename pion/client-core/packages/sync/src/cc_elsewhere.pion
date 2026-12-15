@@ -7,6 +7,7 @@
 // `slack_said.pion`.
 
 import "base_codec"
+import "effect"
 import "present"
 import "protocol"
 import "sql"
@@ -45,11 +46,12 @@ fn ClientCore::outline_elsewhere(
     return []
   }
   let heard_keys : Array[String] = []
-  let (details, listed) = self.elsewhere_details(st, member_keys, true)
+  let probes = store::elsewhere_probes_many(self.db, st, member_keys, true, present::is_own_surface)
   for k in member_keys {
     self.chat_page_reads.deps.read("said:" + tk(self.page_station(st), k))
-    if self.heard_elsewhere(st, k, details.get(k), listed=listed) {
-      heard_keys.push(k)
+    match probes.get(k) {
+      Some(p) => if p.heard { heard_keys.push(k) }
+      None => ()
     }
   }
   if heard_keys.length() == 0 {
@@ -305,11 +307,16 @@ fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(
     }
   }
   self.transcripts.chat_reads.set(ident, pairs)
+  let bring_pairs : Array[(String, String)] = []
+  let fences : Map[String, (Int64, Int64)] = Map::new()
   let stations : Array[String] = []
   for p in pairs {
     if !was.contains(p) {
       self.transcript_room_opened(p.0, p.1, true)
-      self.transcript_bring(p.0, p.1, false)
+      if !bring_pairs.contains(p) {
+        bring_pairs.push(p)
+        fences.set(p.0, self.tr_fence(p.0))
+      }
       if !stations.contains(p.0) {
         stations.push(p.0)
       }
@@ -325,6 +332,19 @@ fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(
   }
   for st in stations {
     self.transcript_wants_again(st)
+  }
+  // Watch immediately, but leave the transcript window and gap reads until after the chat frame.
+  if bring_pairs.length() > 0 {
+    let run = self.run_epoch
+    self.fork_after_message("chat-reads-bring", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      for p in bring_pairs {
+        let fence = match fences.get(p.0) { Some(f) => f; None => continue }
+        if self.run_epoch == run && self.tr_stands(p.0, fence) && self.transcript_watched(p.0, p.1) {
+          self.transcript_bring(p.0, p.1, false)
+        }
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }
 }
 
@@ -739,23 +759,22 @@ pub fn ClientCore::sent_elsewhere_of(
   let agents : Array[present::ElsewhereAgent] = []
   let reads : Array[(String, String)] = []
   let all : Array[(String, String)] = []
-  // (every agent's detail, and where it says no summary its listed one, read together: a constant number of
-  // statements however many agents the chat has)
+  let key_ids : Array[(String, Array[Int])] = []
   let keys : Array[String] = []
   for a in shown {
     match present::hw_str(present::hw_at(a, "session"), "key") { Some(k) => keys.push(k); None => () }
   }
-  let (details, listed) = self.elsewhere_details(st, keys, own.is_some())
+  let probes = store::elsewhere_probes_many(self.db, st, keys, own.is_some(), present::is_own_surface)
   for i in 0..<shown.length() {
     let a = shown[i]
     let session = present::hw_at(a, "session")
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
     all.push((st, key))
-    let detail = details.get(key)
-    if detail.is_none() && self.transcripts.detail_refused.get(st + "\n" + key).is_none() && self.transcripts.detail_turns.get(tk(st, key)).is_none() {
+    let probe = probes.get(key).unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] })
+    if !probe.has_detail && self.transcripts.detail_refused.get(st + "\n" + key).is_none() && self.transcripts.detail_turns.get(tk(st, key)).is_none() {
       self.session_detail_read(st, key)
     }
-    if own.is_some() && !self.heard_elsewhere(st, key, detail, listed=listed) {
+    if own.is_some() && !probe.heard {
       continue
     }
     if !reads.contains((st, key)) {
@@ -773,11 +792,15 @@ pub fn ClientCore::sent_elsewhere_of(
       Some(p) => present::cj_with(session, "participants", p)
       None => session
     }
-    let threads = match detail {
-      Some(d) => present::hw_arr(d, "threads")
-      None => []
+    if probe.has_detail { key_ids.push((key, probe.thread_ids)) }
+    agents.push(present::ElsewhereAgent::{ key, session: with_people, threads: [], said })
+  }
+  if key_ids.length() > 0 {
+    let threads = store::session_detail_threads_many(self.db, st, key_ids)
+    for i in 0..<agents.length() {
+      let a = agents[i]
+      agents[i] = present::ElsewhereAgent::{ ..a, threads: threads.get(a.key).unwrap_or([]) }
     }
-    agents.push(present::ElsewhereAgent::{ key, session: with_people, threads, said })
   }
   self.transcripts.chat_agents.set(ident, all)
   self.chat_reads_now(ident, reads)

@@ -1,0 +1,158 @@
+// What a chat needs before it knows whether it will show any messages from another thread.
+import "base_codec"
+import "sql"
+
+pub struct ElsewhereProbe {
+  pub has_detail : Bool
+  pub mut heard : Bool
+  pub thread_ids : Array[Int]
+}
+
+fn elsewhere_ids(raw : Option[base_codec::Json]) -> Array[Int] {
+  let ids : Array[Int] = []
+  match raw {
+    Some(base_codec::Json::Arr(xs)) => {
+      for id in xs {
+        match id {
+          base_codec::Json::Num(n, _) => if n == n.floor() { ids.push(n.to_int()) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  ids
+}
+
+fn elsewhere_external(value : Option[String], own : (String) -> Bool) -> Bool {
+  match value { Some(s) => !own(s); None => false }
+}
+
+fn elsewhere_legacy(db : sql::Sql, st : String, key : String, check : Bool, own : (String) -> Bool) -> ElsewhereProbe {
+  let detail = session_detail(db, st, key)
+  let raw = detail.unwrap_or(base_codec::Json::Null)
+  let mut heard = false
+  if check {
+    let session = match base_codec::json_get(raw, "session") {
+      Some(s) => s
+      None => session_listed_summary(db, st, key).unwrap_or(base_codec::Json::Null)
+    }
+    match base_codec::json_get(session, "connect") {
+      Some(base_codec::Json::Str(c)) => heard = c != "" && !own(c)
+      _ => ()
+    }
+    match base_codec::json_get(raw, "threads") {
+      Some(base_codec::Json::Arr(ts)) => {
+        for t in ts {
+          match base_codec::json_get(t, "surface") {
+            Some(base_codec::Json::Str(s)) => if !own(s) { heard = true; break }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  ElsewhereProbe::{ has_detail: detail.is_some(), heard, thread_ids: [] }
+}
+
+fn elsewhere_params(st : String, keys : Array[String]) -> Array[sql::SqlParam] {
+  if keys.length() == 1 { return tr_params_typed(st, keys[0]) }
+  let values : Array[base_codec::Json] = []
+  for k in keys { values.push(base_codec::json_str(k)) }
+  [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(values))), sql::SqlParam::Text(st)]
+}
+
+/// A valid summary replaces the detail's session even when it has no connect. Without a detail
+/// only a listed summary counts. Read membership only where the connect does not answer.
+pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], check_heard : Bool, is_own_surface : (String) -> Bool) -> Map[String, ElsewhereProbe] {
+  let out : Map[String, ElsewhereProbe] = Map::new()
+  if keys.length() == 0 { return out }
+  let legacy = !has_session_detail(db)
+  let asked : Array[String] = []
+  for key in keys {
+    if out.contains(key) { continue }
+    if legacy {
+      out.set(key, elsewhere_legacy(db, st, key, check_heard, is_own_surface))
+    } else {
+      out.set(key, ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] })
+      asked.push(key)
+    }
+  }
+  if legacy { return out }
+  let single = asked.length() == 1
+  let q = if single {
+    "SELECT CASE WHEN COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object' THEN 1 ELSE 0 END, CASE WHEN s.summary IS NOT NULL AND json_valid(s.summary) THEN CASE WHEN s.listed = 1 OR (COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object') THEN CASE WHEN json_type(s.summary, '$.connect') = 'text' THEN json_extract(s.summary, '$.connect') END END WHEN COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object' THEN CASE WHEN json_type(COALESCE(sd.detail, s.detail), '$.session.connect') = 'text' THEN json_extract(COALESCE(sd.detail, s.detail), '$.session.connect') END END, CASE WHEN COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object' AND json_type(COALESCE(sd.detail, s.detail), '$.threadIds') = 'array' THEN json_extract(COALESCE(sd.detail, s.detail), '$.threadIds') END FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2"
+  } else {
+    "SELECT s.key, CASE WHEN COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object' THEN 1 ELSE 0 END, CASE WHEN s.summary IS NOT NULL AND json_valid(s.summary) THEN CASE WHEN s.listed = 1 OR (COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object') THEN CASE WHEN json_type(s.summary, '$.connect') = 'text' THEN json_extract(s.summary, '$.connect') END END WHEN COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object' THEN CASE WHEN json_type(COALESCE(sd.detail, s.detail), '$.session.connect') = 'text' THEN json_extract(COALESCE(sd.detail, s.detail), '$.session.connect') END END, CASE WHEN COALESCE(sd.detail, s.detail) IS NOT NULL AND json_valid(COALESCE(sd.detail, s.detail)) AND json_type(COALESCE(sd.detail, s.detail)) = 'object' AND json_type(COALESCE(sd.detail, s.detail), '$.threadIds') = 'array' THEN json_extract(COALESCE(sd.detail, s.detail), '$.threadIds') END FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value"
+  }
+  let need : Array[String] = []
+  let _ = db.query_each(q, elsewhere_params(st, asked), fn(r : sql::SqlRow) -> Bool {
+    let key = if single { asked[0] } else { r.col_text(0) }
+    let i = if single { 0 } else { 1 }
+    let has_detail = r.col_int(i) == 1
+    let connect = r.col_opt_text(i + 1).unwrap_or("")
+    let heard = check_heard && connect != "" && !is_own_surface(connect)
+    let thread_ids = elsewhere_ids(parsed_opt(r.col_opt_text(i + 2)))
+    out.set(key, ElsewhereProbe::{ has_detail, heard, thread_ids })
+    if check_heard && has_detail && !heard { need.push(key) }
+    true
+  })
+  if need.length() == 0 { return out }
+  let seen : Map[String, Map[Int, Bool]] = Map::new()
+  for key in need { seen.set(key, Map::new()) }
+  let one = need.length() == 1
+  let members = if one {
+    "SELECT tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
+  } else {
+    "SELECT tm.session, tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
+  }
+  let _ = db.query_each(members, elsewhere_params(st, need), fn(r : sql::SqlRow) -> Bool {
+    let key = if one { need[0] } else { r.col_text(0) }
+    let i = if one { 0 } else { 1 }
+    let probe = match out.get(key) { Some(p) => p; None => return true }
+    if !probe.heard {
+      if elsewhere_external(r.col_opt_text(i + 1), is_own_surface) {
+        probe.heard = true
+        return !one
+      }
+      match seen.get(key) { Some(m) => m.set(r.col_int(i), true); None => () }
+    }
+    true
+  })
+  // A detail can name a thread before the member list has caught up.
+  let missing : Map[Int, Array[ElsewhereProbe]] = Map::new()
+  let ids : Array[base_codec::Json] = []
+  for key in need {
+    let probe = match out.get(key) { Some(p) => p; None => continue }
+    if probe.heard { continue }
+    let known = match seen.get(key) { Some(m) => m; None => continue }
+    for id in probe.thread_ids {
+      if known.contains(id) { continue }
+      known.set(id, true)
+      match missing.get(id) {
+        Some(ps) => ps.push(probe)
+        None => {
+          missing.set(id, [probe])
+          ids.push(base_codec::json_int(id))
+        }
+      }
+    }
+  }
+  if ids.length() > 0 {
+    let _ = db.query_each(
+      "SELECT t.id, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM json_each(?1) AS k CROSS JOIN thread AS t WHERE t.station = ?2 AND t.id = k.value",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(st)],
+      fn(r : sql::SqlRow) -> Bool {
+        if elsewhere_external(r.col_opt_text(1), is_own_surface) {
+          match missing.get(r.col_int(0)) {
+            Some(ps) => { for p in ps { p.heard = true } }
+            None => ()
+          }
+        }
+        true
+      },
+    )
+  }
+  out
+}
