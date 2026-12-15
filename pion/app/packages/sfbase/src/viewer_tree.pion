@@ -103,6 +103,29 @@ pub fn viewer_node(v : view::View, src : Source, stage : () -> (Double, Double),
 }
 
 ///|
+/// Whether the viewer open covers the whole window with its ground, as node `node` is drawn: in and at rest, nothing of
+/// it going (no fade, flight, zoom or pull), its ground whole and opaque. What is under it then shows nothing and need
+/// not be drawn (its layout kept, so a thumbnail a flight goes back to is where it was). False the moment it is closed,
+/// set to leave, flown back or taken down, so the page under it is drawn again from that frame on.
+pub fn viewer_covers_whole(node : view::View) -> Bool {
+  if pv_leaving.get() is Some(_) {
+    return false
+  }
+  match viewer.get() {
+    Some(vw) => {
+      if vw.closing || vw.tree_back.get() {
+        return false
+      }
+      vw.fade.said()
+      vw.zoom.told()
+      let t = node.drawn_while(fn(at) { vw.fade.goes_at(at) || vw.zoom.goes_at(at) })
+      !vw.fade.goes_at(t) && !vw.zoom.goes_at(t) && vw.ground_alpha_at(t) >= 0.999 && (vw.ground_ink() & 0xFFL) == 0xFFL
+    }
+    Option::None => false
+  }
+}
+
+///|
 /// Viewer `vw`'s layer, node `n` (viewer_node's).
 fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double, Double), sides : () -> (Double, Double)) -> Unit {
   let root = n
@@ -1619,7 +1642,13 @@ fn Viewer::shown_on(self : Viewer, node : view::View) -> Double {
   let vw = self
   vw.fade.said()
   let t = node.drawn_while(fn(at) { vw.fade.goes_at(at) })
-  vw.fade.value_at(t)
+  // (flown by the window's tree out of its thumbnail and back: its bars as its ground is whole, as the player's are,
+  // bars_share; none of their glass drawn over the flight's frames before)
+  if vw.tree_way.get() {
+    bars_share(vw.fade.value_at(t))
+  } else {
+    vw.fade.value_at(t)
+  }
 }
 
 ///|
