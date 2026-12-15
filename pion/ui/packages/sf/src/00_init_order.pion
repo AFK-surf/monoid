@@ -3525,7 +3525,7 @@ let panel_row_icon_w : Double = ui::Space::px(.S5)
 
 /// A panel's row's cut note's room (panel_row_node's `note_cut`): what its label leaves, its words at its end.
 fn panel_row_note_room() -> ui::Style {
-  css_kept(456, "row w=Grow(1.0) min_w=S0 justify=JEnd align=ACenter")
+  css_kept(456, "row w=Grow(1.0) min_w=S0 justify=JEnd align=AFirstLine")
 }
 
 /// A panel's row's cut note's words: quiet, on one line, cut short where they have not the room.

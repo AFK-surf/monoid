@@ -792,6 +792,12 @@ test "desktop agent card says its jobs in a row at its foot over 执行历史: i
   }
   let card_right = card_left + 288.0 + 1.0
   let name = match t.rect_of(jobs_said) { Some(r) => r, Option::None => panic("no \{jobs_said} row") }
+  let row = t.get(.Button, label=jobs_said + " " + long_jobs).rect
+  let mid = name.1 + name.3 / 2.0
+  let detail = collections::opt_unwrap(t.rect_of(long_jobs))
+  if (detail.1 + detail.3 / 2.0 - mid).abs() >= 0.5 || (row.1 + row.3 / 2.0 - mid).abs() >= 0.5 || !collections::arr_iter(t.locate("icon:watch")).any(fn(p) { (p.1 - mid).abs() < 0.5 }) {
+    panic("jobs row centers: label \{mid}, detail \{detail.1 + detail.3 / 2.0}, row \{row.1 + row.3 / 2.0}")
+  }
   let hist = match t.rect_of(history_said) { Some(r) => r, Option::None => panic("no \{history_said}") }
   if !(name.1 + name.3 <= hist.1 + 0.5) { panic("\{jobs_said} over \{history_said}: \{name.1},\{name.3} \{hist.1}") }
   if (name.0 - hist.0).abs() > 0.5 { panic("\{jobs_said} starts where \{history_said} does: \{name.0} \{hist.0}") }
@@ -835,10 +841,10 @@ test "desktop agent card says what is wrong as notes on their tone's ground, wra
       _ => v
     }
   }
-  let afresh_said = sf::t("web-main.chat.afresh")
   for can in [true, false] {
     let src = agent_src(same, fn(s) { agent_said_as(s, [("canAfresh", if can { codec::Json::True } else { codec::Json::False })]) }, card_with)
     let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+    let afresh_said = sf::t("web-main.chat.afresh")
     let card_left = match t.rect_of("共工作 1 小时 12 分") {
       Some(r) => r.0
       Option::None => panic("missing quiet footer line")
@@ -854,6 +860,10 @@ test "desktop agent card says what is wrong as notes on their tone's ground, wra
     match (can, t.rect_of(afresh_said)) {
       (true, Some((x, y, _, _))) => {
         let note = t.rect_of(long_note).unwrap_or((0.0, 0.0, 0.0, 0.0))
+        let mid = note.1 + note.3 / 2.0
+        for icon in ["refresh", "chevron-right"] {
+          if !collections::arr_iter(t.locate("icon:" + icon)).any(fn(p) { (p.1 - mid).abs() < 0.5 }) { panic("note icon \{icon} not on first line at \{mid}") }
+        }
         if (x - note.0).abs() > 0.5 || y < note.1 + note.3 - 0.5 { panic("\{afresh_said} under the note's words: \{note.0},\{note.1} \{x},\{y}") }
       }
       (true, Option::None) => panic("a compaction note it can start afresh from says \{afresh_said}")
