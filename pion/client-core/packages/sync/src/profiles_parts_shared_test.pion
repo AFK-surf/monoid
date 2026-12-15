@@ -22,7 +22,7 @@ test "a page showing profiles and profilesOverview reads the stations' parts onc
   let parts_reads = fn(from : Int) -> Int {
     let mut c = 0
     for k in from..<s.ran.length() {
-      if s.ran[k].contains("CASE WHEN r.rows IS NULL") { c += 1 }
+      if s.ran[k].contains("CASE WHEN r.meta IS NULL THEN (SELECT profiled FROM station_part_profiles") { c += 1 }
     }
     c
   }

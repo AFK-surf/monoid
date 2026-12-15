@@ -3,7 +3,7 @@
 // workspace's briefs (`store::station_page_documents`) of stations whose parts are kept read none of an overview's JSON,
 // which `confirmed` follows in the row. An open makes the index of an empty `station`, else leaves it to a task after
 // the first views, asking nothing once it stands; the accounts' rows read of the brief kept say what the overview said,
-// byte for byte, and as before where no brief is kept.
+// value for value, and as before where no brief is kept.
 
 import "base_codec"
 import "effect"
@@ -98,7 +98,8 @@ fn sci_parts(db : sql::Sql, ws : String) -> String {
   }
 }
 
-/// The overview each station of `ws` is read as for the accounts' rows (`kept_stations_for_profiles`), by address.
+/// The overview each station of `ws` is read as for the accounts' rows (`kept_stations_for_profiles`), by address, as
+/// the core reads its JSON.
 fn sci_part_json(db : sql::Sql, s : sqlite_shell::SqliteShell, ws : String) -> String {
   let from = s.ran.length()
   let _ = sci_parts(db, ws)
@@ -112,7 +113,18 @@ fn sci_part_json(db : sql::Sql, s : sqlite_shell::SqliteShell, ws : String) -> S
   match db.all(stmts[0], params=params) {
     sql::SqlResult::Ok(rows) => {
       let out : Array[String] = []
-      for r in rows { out.push(sql::col_text(r, 0) + " " + sql::col_text(r, 2)) }
+      for r in rows {
+        // (a station whose part is read of its brief and the meta kept beside its rows: made of them as the read makes it)
+        let part = match (sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
+          (Some(brief), Some(meta)) => views::profile_part_of_kept(brief, meta)
+          _ => sql::col_text(r, 2)
+        }
+        let read = match base_codec::json_parse(part) {
+          base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(j)
+          base_codec::JsonParseResult::Err(e) => panic("station confirmed index: part: " + e)
+        }
+        out.push(sql::col_text(r, 0) + " " + read)
+      }
       out.join("\n")
     }
     sql::SqlResult::Err(e) => panic("station confirmed index: rows: " + e.message)
@@ -195,7 +207,7 @@ test "an account whose stations hold rows makes station_kind_addr_confirmed afte
   s.dispose()
 }
 
-test "the accounts' rows read of the brief kept say what the overview says, byte for byte, and as before without it" {
+test "the accounts' rows read of the brief kept say what the overview says, value for value, and as before without it" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = sci_open(s, "sci-same")
   // (each a station's own fields as its overview says them: as usual, absent, null, empty, not a boolean, a number,

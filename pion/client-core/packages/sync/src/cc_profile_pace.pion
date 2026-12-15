@@ -395,8 +395,10 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
   }
   let prefix = ws + "/"
   let missing : Array[String] = []
+  let named : Map[String, Bool] = Map::new()
   for st in stations {
-    if st.starts_with(prefix) && !missing.contains(st) && self.pace_held_now(st).is_none() && self.station_read_open(st) && !self.observations_fenced(st) {
+    if st.starts_with(prefix) && !named.contains(st) && self.pace_held_now(st).is_none() && self.station_read_open(st) && !self.observations_fenced(st) {
+      named.set(st, true)
       missing.push(st)
     }
   }
