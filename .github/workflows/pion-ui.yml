@@ -44,6 +44,14 @@ on:
       # what the client core's sync links: a workspace's plugins' registry
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
+      # (their workspaces' manifests, and what the web build fetches ghostty-vt.wasm with: native.ts and its Node)
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/pion.lock"
+      - "pion/plugin_sdk/pion.toml"
+      - "pion/plugin_sdk/pion.lock"
+      - "scripts/native.ts"
+      - ".node-version"
+      - ".github/actions/node/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
@@ -178,7 +186,11 @@ jobs:
               exit 0
             fi
             count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
-            plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")"
+            if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")" ||
+              ! validate_plan "$plan_out"; then
+              echo "::warning::merge_group plan failed or said other than its outputs once each; failing open to full pion-ui run"
+              plan_out="$(emit_all)"
+            fi
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
             echo "Plan mode: merge_group ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
@@ -226,7 +238,11 @@ jobs:
             exit 0
           fi
           count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
-          plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")"
+          if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")" ||
+            ! validate_plan "$plan_out"; then
+            echo "::warning::branch plan failed or said other than its outputs once each; failing open to full pion-ui run"
+            plan_out="$(emit_all)"
+          fi
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 

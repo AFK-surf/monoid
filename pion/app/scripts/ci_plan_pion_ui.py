@@ -96,6 +96,15 @@ RULES_SCHED_MANIFESTS = frozenset({
     "pion/plugin_sdk/pion.lock",
 })
 
+# The plugins' workspaces' manifests, which plugin_registry and plugin_proto (core_runtime and stillfail_web link both)
+# take their dependencies from: the web build in the queue too (main holds every group to them, MAIN_INPUTS)
+PLUGIN_MANIFESTS = frozenset({
+    "pion/plugin_registry/pion.toml",
+    "pion/plugin_registry/pion.lock",
+    "pion/plugin_sdk/pion.toml",
+    "pion/plugin_sdk/pion.lock",
+})
+
 # (the plugins' registry and protocol: the client core's sync links them, so the app, its hosts and the core's tests
 # do too, as pion/sched's sched_plugin does)
 CLIENT_CORE_PREFIXES = (
@@ -666,6 +675,9 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             or p.startswith(FULLSTACK_PREFIXES)
         ):
             out["fullstack"] = True
+
+        if p in PLUGIN_MANIFESTS:
+            out["web_build"] = True
 
         if p == ".node-version":
             out["client_core_test"] = True

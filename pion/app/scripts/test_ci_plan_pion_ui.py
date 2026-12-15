@@ -124,7 +124,9 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/plugin_sdk/pion.lock",
         ):
             res = plan_paths([p])
-            self.assertEqual(res, {k: k == "rules_sched" for k in ALL_KEYS}, msg=p)
+            # (the plugin_sdk workspace's manifests are plugin_proto's too, which the web bundle links)
+            web = p.endswith(("/pion.toml", "/pion.lock"))
+            self.assertEqual(res, {k: k == "rules_sched" or (web and k == "web_build") for k in ALL_KEYS}, msg=p)
 
     def test_client_core_skips_ui_suites(self) -> None:
         for p, want_rules_sched in (
@@ -1152,13 +1154,6 @@ class WebBuildGroupTest(unittest.TestCase):
                 continue
             if not plan_paths([p], main=True)["web_build"]:
                 bad.append((p, "main"))
-            # (a workspace's own manifests are held to their packages' groups on main alone, as every group's are)
-            if p.endswith(("/pion.toml", "/pion.lock")) and p.count("/") == 2 and p not in (
-                "pion/app/pion.toml", "pion/app/pion.lock", "pion/client-core/pion.toml", "pion/client-core/pion.lock",
-                "pion/base/pion.toml", "pion/base/pion.lock", "pion/rules/pion.toml", "pion/rules/pion.lock",
-                "pion/ui/pion.toml", "pion/ui/pion.lock",
-            ):
-                continue
             if not plan_paths([p], event="merge_group")["web_build"]:
                 bad.append((p, "merge_group"))
         self.assertEqual(bad, [])
@@ -1227,6 +1222,46 @@ class WebBuildGroupTest(unittest.TestCase):
             [],
         ):
             self.assertFalse(ok(bad), bad)
+
+    def test_the_queues_plan_fails_open_on_a_repeated_or_extra_line(self) -> None:
+        # (the plan step's own script, run as a merge_group's under bash over a planner that says too much or fails:
+        # every job runs; one that says its outputs once each is written as it said them)
+        plan = _job_blocks(self.text)["plan"]
+        script = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", plan.split(f"name: {PLAN_STEP}", 1)[1], re.M).group(1)
+        script = "\n".join(line[10:] for line in script.split("\n"))
+        whole = [f"{k}={'true' if k == 'ui_check' else 'false'}" for k in ALL_KEYS]
+        cases = (
+            ("\n".join(whole), 0, whole),
+            ("\n".join(whole + ["web_build=garbage"]), 0, None),
+            ("\n".join(whole + ["web_build=true"]), 0, None),
+            ("\n".join(whole[:-1] + ["fullstack=true"]), 0, None),
+            ("\n".join(whole), 3, None),
+        )
+        with tempfile.TemporaryDirectory(prefix="pion-ui-plan-step-") as tmp:
+            def git(*a: str) -> str:
+                return subprocess.check_output(["git", *a], cwd=tmp).decode().strip()
+            git("init", "-q")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            os.makedirs(os.path.join(tmp, "pion/app/scripts"))
+            with open(os.path.join(tmp, "a.txt"), "w") as f:
+                f.write("a\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("remote", "add", "origin", "file://" + tmp)
+            for said, rc, want in cases:
+                with open(os.path.join(tmp, "pion/app/scripts/ci_plan_pion_ui.py"), "w") as f:
+                    f.write(f"import sys\nsys.stdin.buffer.read()\nprint({said!r})\nsys.exit({rc})\n")
+                out = os.path.join(tmp, "out.txt")
+                open(out, "w").close()
+                env = dict(os.environ, GITHUB_EVENT_NAME="merge_group", MERGE_GROUP_BASE_SHA=base,
+                           GITHUB_OUTPUT=out, RUNNER_TEMP=tmp)
+                proc = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, (said, proc.stderr))
+                with open(out, encoding="utf-8") as f:
+                    lines = [x for x in f.read().split("\n") if x]
+                self.assertEqual(lines, want or [f"{k}=true" for k in ALL_KEYS], (said, rc, proc.stdout))
 
     def test_what_the_bundle_never_reads_never_runs_web_build(self) -> None:
         for p in (
