@@ -247,6 +247,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   let (moved_frames, moved_laid_frames) = s.moved_totals()
   attrs.set("moved_frames", codec::Json::Number(moved_frames.to_double(), Option::None))
   attrs.set("moved_laid_frames", codec::Json::Number(moved_laid_frames.to_double(), Option::None))
+  hang_summary_moved_laid_dominant_params(attrs, s.moved_laid_over_8_dominant())
   if sampled {
     attrs.set("sampled", codec::Json::True)
   }
@@ -286,6 +287,27 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
     ("attrs", codec::Json::Object(attrs)),
   ]))
+}
+
+///|
+/// Counts by dominant work in frames of at least 8 ms that laid out while dragging.
+fn hang_summary_moved_laid_dominant_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int, Int, Int, Int)) -> Unit {
+  let (tree, glyph, paint, msgs, other) = counts
+  if tree > 0 {
+    attrs.set("mlo8_dom_tree", codec::Json::Number(tree.to_double(), Option::None))
+  }
+  if glyph > 0 {
+    attrs.set("mlo8_dom_glyph", codec::Json::Number(glyph.to_double(), Option::None))
+  }
+  if paint > 0 {
+    attrs.set("mlo8_dom_paint", codec::Json::Number(paint.to_double(), Option::None))
+  }
+  if msgs > 0 {
+    attrs.set("mlo8_dom_msgs", codec::Json::Number(msgs.to_double(), Option::None))
+  }
+  if other > 0 {
+    attrs.set("mlo8_dom_other", codec::Json::Number(other.to_double(), Option::None))
+  }
 }
 
 ///|

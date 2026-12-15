@@ -217,6 +217,12 @@ test "4H-16a client reports: the screen's present jank, true GPU, late vsyncs an
   ch_must(late.contains("\"stillfail.late_vsync\":3"), "late_vsync>=3: " + late)
   let moved = one(5, "\"moved_over_8\":3,\"moved_laid_over_8\":2")
   ch_must(moved.contains("\"stillfail.moved_over_8\":3") && moved.contains("\"stillfail.moved_laid_over_8\":2"), "moved_over_8+moved_laid_over_8>=5: " + moved)
+  let dominant = one(6, "\"moved_laid_over_8\":15,\"mlo8_dom_tree\":1,\"mlo8_dom_glyph\":2,\"mlo8_dom_paint\":3,\"mlo8_dom_msgs\":4,\"mlo8_dom_other\":5")
+  ch_must(dominant.contains("\"stillfail.mlo8_dom_tree\":1"), "mlo8_dom_tree: " + dominant)
+  ch_must(dominant.contains("\"stillfail.mlo8_dom_glyph\":2"), "mlo8_dom_glyph: " + dominant)
+  ch_must(dominant.contains("\"stillfail.mlo8_dom_paint\":3"), "mlo8_dom_paint: " + dominant)
+  ch_must(dominant.contains("\"stillfail.mlo8_dom_msgs\":4"), "mlo8_dom_msgs: " + dominant)
+  ch_must(dominant.contains("\"stillfail.mlo8_dom_other\":5"), "mlo8_dom_other: " + dominant)
 }
 
 test "4H-16a client reports: a sampled window a finger moved in sends ui.hang_summary whatever it holds; sampled with no frame moved, or not a flag, sends none" {
