@@ -1,4 +1,4 @@
-/* Physical SQLite write-amplification meter for `parity_cli` (`perf.physicalWriteGate`).
+/* Physical SQLite write-amplification meter for `core_gate perf` (`perf_phys.pion`).
  * Opens a real file-backed SQLite connection with the same PRAGMAs as `pion/client-core/packages/sql_native/src/sql_native.pion`
  * and exposes `SQLITE_DBSTATUS_CACHE_WRITE` (`dirty_pages`) and `sqlite3_commit_hook` (`commits`). */
 

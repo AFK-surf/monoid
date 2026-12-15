@@ -831,7 +831,7 @@ const NAME_READ_OTHERWISE = {
   coalesce_key: { forms: ["words"], why: "keys an in-flight ask by its call name, station and profile id, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
-const DRIVERS = ["packages/parity_cli/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
+const DRIVERS = ["packages/parity_cli/", "packages/core_gate/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
 const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
 
 /// The top-level functions of `.pion` sources `files` (read by `read`): by bare name, each its file, the names of its
@@ -1124,7 +1124,7 @@ function uncachedPersonCrypto(text, allowedFn = null) {
 function checkPersonCrypto(files, read) {
   const errors = [];
   for (const rel of files) {
-    if (rel.startsWith("packages/parity_cli/")) continue;
+    if (rel.startsWith("packages/parity_cli/") || rel.startsWith("packages/core_gate/")) continue;
     const allowedFn = PERSON_CRYPTO_HOME.get(rel) ?? null;
     for (const [line, name] of uncachedPersonCrypto(read(rel), allowedFn)) {
       errors.push(`rule 12: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);

@@ -173,6 +173,12 @@ class PlanPionUiTest(unittest.TestCase):
             {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
         )
 
+    def test_core_gate_runs_the_client_core_jobs_alone(self) -> None:
+        # (the gates' driver: no app, host or UI suite links it, and its `sfreplay-rpc` is the contract job's, on a PR too)
+        for event in ("pull_request", "merge_group", None):
+            res = plan_paths(["pion/client-core/packages/core_gate/src/perf_gate.pion"], event=event)
+            self.assertEqual(res, {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS}, msg=event)
+
     def test_sqlite_ffi_runs_the_hosts_client_core_and_fullstack(self) -> None:
         # (every app host links it through `sql_native`)
         res = plan_paths(["pion/station/packages/sqlite_ffi/native/station_sqlite.c"])

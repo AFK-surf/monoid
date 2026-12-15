@@ -283,13 +283,16 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
 })
 
 
+CORE_GATE = "pion/client-core/packages/core_gate/"
+
+
 def _is_contract_pr_direct(p: str) -> bool:
     return (
         p.startswith(CONTRACT_PREFIXES)
         or p in CONTRACT_EXACT
         or p in CORE_SHARED
         or p in _CONTRACT_PR_DIRECT_EXACT
-        or p.startswith("pion/client-core/test/")
+        or p.startswith(("pion/client-core/test/", CORE_GATE))
         or p.startswith(APP_RECORDINGS)
         or p.startswith((
             "pion/client-core/packages/sync/",
@@ -554,7 +557,9 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             if p.startswith(APP_RECORDINGS):
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
-        elif p.startswith("pion/client-core/test/"):
+        elif p.startswith(("pion/client-core/test/", CORE_GATE)):
+            # (`core_gate`: the gates' own driver, run by pion-client-core-test (`perf`) and the contract job
+            # (`sfreplay-rpc`) alone, linked by no app)
             out["client_core_test"] = True
             out["client_core_contract"] = True
             if p == "pion/client-core/test/shell-contract-parity.test.mjs":
@@ -608,7 +613,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if not handled_narrow and (
             p.startswith(("pion/ui/packages/", "pion/app/packages/"))
             or p in ("pion/app/pion.toml", "pion/app/pion.lock")
-            or (p.startswith(CLIENT_CORE_PREFIXES) and not p.startswith("pion/client-core/test/"))
+            or (p.startswith(CLIENT_CORE_PREFIXES) and not p.startswith(("pion/client-core/test/", CORE_GATE)))
             or p.startswith(FULLSTACK_PREFIXES)
         ):
             out["fullstack"] = True

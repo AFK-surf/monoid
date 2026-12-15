@@ -3864,6 +3864,8 @@ jobs:
               cd "$test_root"
               TIMEFORMAT="parity_cli release build: %3R s"
               time "$PIONC" build --release -o "$PION_PARITY_BIN" pion/client-core/packages/parity_cli
+              TIMEFORMAT="core_gate release build: %3R s"
+              time "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
             )
             # Older suite helpers ask pionc to build parity_cli into their own temp directories.
             # Give each helper a copy of the release binary. Forward the runtime fixture build as usual.
@@ -3879,20 +3881,29 @@ jobs:
           fi
           SH
             chmod +x "$RUNNER_TEMP/pionc-parity"
-            # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
-            # split into separate files so the wire budgets run in parallel; what the hot steps allocate over the
-            # real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls. The live contract job runs
-            # the 3-scale view work and the account and station scale gate off these four CPUs)
+            # (what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only
+            # falls; the wire budgets in their own file so they run in parallel. The live contract job runs the 3-scale
+            # view work and the account and station scale gate off these four CPUs)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
+            # (the store's plans and its reads at 1× and 3× the workspace, counted on the system's SQLite: KNOWN_* and
+            # GROWS only fall. Beside the Node suites, its own log, waited for after them)
+            (
+              TIMEFORMAT="core_gate perf: %3R s"
+              time "$RUNNER_TEMP/core_gate" perf "$PWD"
+            ) > "$RUNNER_TEMP/core_gate_perf.log" 2>&1 &
+            PID_PERF=$!
+            RC_NATIVE_SUITES=0
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_WORKSPACE="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
               --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
-              pion/client-core/test/core-perf-gate.test.mjs \
               pion/client-core/test/core-alloc-gate.test.mjs \
-              pion/client-core/test/parity-b6d2-budgets.test.mjs
+              pion/client-core/test/parity-b6d2-budgets.test.mjs || RC_NATIVE_SUITES=$?
+            wait "$PID_PERF" || { RC_NATIVE_SUITES=$?; echo "core_gate perf failed"; }
+            cat "$RUNNER_TEMP/core_gate_perf.log"
+            exit "$RC_NATIVE_SUITES"
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
@@ -4232,6 +4243,10 @@ jobs:
                 export TMPDIR="$parity_tmp"
               fi
               T4="$(date +%s)"
+              # (the replay audit's protocol functions are core_gate's `sfreplay-rpc`, built of parity_cli's objects)
+              "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
+              export PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate"
+              echo "core_gate: $(( $(date +%s) - T4 ))s"
               # (beside the contract on the same CPUs)
               node --test --test-concurrency=2 --test-timeout=90000 \
                 pion/client-core/test/sfreplay-audit.test.mjs

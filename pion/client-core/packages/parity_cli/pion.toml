@@ -23,9 +23,9 @@ wire = { workspace = true }
 # (`prof.reset`: the profiling runtime's counters set back to none where it is linked, nothing elsewhere;
 # `station_sqlite.c`: direct SQLite FFI for `budget.open`/`viewwork.open` when given `dbPath`)
 [link.linux]
-c_sources = ["native/prof_reset.c", "native/sql_phys_meter.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+c_sources = ["native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
 libs = ["pthread", "sqlite3"]
 
 [link.macos]
-c_sources = ["native/prof_reset.c", "native/sql_phys_meter.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+c_sources = ["native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
 libs = ["pthread", "sqlite3"]
