@@ -338,6 +338,8 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   let revision : signals::Signal[Int] = signals::signal(0)
   let seen : signals::Ref[Array[sfbase::ChatDay]] = signals::ref_new([])
   let stamp = signals::ref_new(0)
+  // A press can release rows already in this snapshot. Keep later updates under the pointer as usual.
+  let released_stamp = signals::signal(-1)
   // A count alone helps diagnose the work of opening a list, without recording any chat's name or contents.
   let recorded_rows = signals::ref_new(-1)
   // what of its rows and days comes, goes and goes ahead of others as the list changes while it is watched (ListRows'):
@@ -363,8 +365,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     // (and its page's stay on top: what changed while it was off the top said as it is put back there, RowsMotion::said;
     // and whether it is the core's answer now or what it said before it was let go of: chats_live_query)
     // Only the visible lane holds the mouse's target. Touch and inertia keep their usual rules.
-    let hover = current() && hovered()
-    let held = hover || v.pointed_in() || scroll.in_hand() || scroll.goes_on()
+    let released = pane_grouped && released_stamp.get() == stamp.v
+    let hover = !released && current() && hovered()
+    let held = !released && (hover || v.pointed_in() || scroll.in_hand() || scroll.goes_on())
     (stamp.v, held, stint(), sfbase::chats_live_query(src, id, query()), syncing, hover)
   }, fn(at) {
     let days = seen.v
@@ -1127,7 +1130,14 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
               found
             })
             match raw_group {
-              Some(d) => sfbase::chats_expand_group_query(src, id, signals::untracked(query), gkey, d.items.length(), signals::untracked(fn() { held_rows.get() }), d.chat_count - d.items.length())
+              Some(d) => {
+                // Hover can keep the "more" link in place even after the core has sent the rows.
+                // When all rows have arrived, no further update will release them.
+                if signals::untracked(day_of) is Some(shown) && shown.items.length() < d.items.length() {
+                  released_stamp.set(stamp.v)
+                }
+                sfbase::chats_expand_group_query(src, id, signals::untracked(query), gkey, d.items.length(), signals::untracked(fn() { held_rows.get() }), d.chat_count - d.items.length())
+              }
               None => ()
             }
           })
