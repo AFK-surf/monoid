@@ -7781,6 +7781,11 @@ pub let tape_line : Double = paint::capsule_in(tape_corner, 32.0)
 // origin: tokens.mbt:323:5:39:39
 pub let tape_edge : paint::CornerOf = window_follow(tape_corner)
 
+/// In Comma's look a tape panel's corner where it stands at the window's edge: Comma's card's (16) as its others are,
+/// told apart from them (an own corner of the same round followed from itself), so what stands at the window's edge
+/// there, its own buttons over the panel at its right, is still found by it (tape_bar_end_of), as tape_edge is.
+pub let comma_tape_edge : paint::CornerOf = .Follow(.Own(comma_card_corner), 0.0, comma_card_corner)
+
 // origin: tokens_data.mbt:85:1:36:36
 let token_panel_card_in : Double = 16.0
 

@@ -284,8 +284,11 @@ pub fn window_follow(alone : Double) -> paint::CornerOf {
 /// corner. Whether the panel is in use now or on its way over: where it will be.
 pub fn tape_corners(left~ : Bool, right~ : Bool) -> FixedArray[paint::CornerOf] {
   if comma_look_set.untracked() {
+    // (Comma's card's corner each, those at the window's edge said so: comma_tape_edge)
     let corner : paint::CornerOf = .Own(comma_card_corner)
-    return [corner, corner, corner, corner]
+    let l = if left { comma_tape_edge } else { corner }
+    let r = if right { comma_tape_edge } else { corner }
+    return [l, r, r, l]
   }
   // (along a screen whose corners the host says, an iPhone Duo's: concentric with them, so the screen cuts none of a
   // panel's line, the user 2026-10-27: native_bars.mbt)
@@ -2312,7 +2315,7 @@ pub fn tape_bar_end_of(k : FixedArray[paint::CornerOf], roots : paint::CornerRoo
 
   // (the panel at the window's right edge, the window's own buttons over its top right corner where they are the
   // app's: its bar's last before them, alone: window_keys)
-  if k[1] == tape_edge && ui::window_keys_own_now() {
+  if (k[1] == tape_edge || k[1] == comma_tape_edge) && ui::window_keys_own_now() {
     return window_keys_room_tape(roots=roots) - window_in + alone
   }
   line_end_in(k[1].radius(roots), alone, side=side)

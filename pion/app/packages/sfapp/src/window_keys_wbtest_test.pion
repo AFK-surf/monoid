@@ -1043,3 +1043,56 @@ test "window_keys_faults: reactive toggle set_window_inset(false) -> true update
   if !(named_at(t, "关闭窗口") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:936: expected true") }
   assert_no_wk_faults(t, "inset toggled true")
 }
+
+///|
+test "in Comma's look on Windows' tape the window's buttons keep their room at the bar's end and stand on the bars' keys' line" {
+  let fails : Array[String] = []
+  for w in [760.0, 900.0] {
+    new_run()
+    // (the fixture made under the Tester's env, its prefs Comma's look's)
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.length() == 0 {
+        kept.push(sffixture::fixture("chat"))
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      }
+      kept[0]
+    }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:700@stillfail")
+    t.run_for(ui::move_most_ms)
+    // (on the tape the page in use, its bar's keys at the window's right edge under the window's buttons)
+    let tape = sfdesk::wide.tape.get()
+    if tape {
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+      t.run_for(ui::move_most_ms)
+    }
+    let at = "\{w}\{if tape { " tape" } else { "" }}"
+    if !sf::comma_look_now() { fails.push("\{at}: not in Comma's look") }
+    match (named_at(t, "最小化"), named_at(t, "关闭窗口")) {
+      (Some((mx, my, _, mh)), Some((cx, _, cw, _))) => {
+        // (on the panels' bars' keys' line: the panel window_in under the window's top, its keys bar_keys_top under its bar's)
+        // (off it, the window bar's keys' line)
+        let line = if tape { sf::window_in + sf::tape_bar_over() + sf::bar_keys_top() + sf::bar_key_side() / 2.0 } else { sf::bar_keys_top() + sf::bar_key_side() / 2.0 }
+        let mid = my + mh / 2.0
+        if (mid - line).abs() > 0.5 { fails.push("\{at}: the window's buttons' middle \{mid}, the bars' keys' line \{line}") }
+        // (nothing else pressed where they stand, over the window's top band)
+        let keys_left = mx
+        let keys_right = cx + cw
+        let over = collections::arr_filter(t.semantics(), fn(s) {
+          !s.hidden && s.role is view::Role::Button && s.rect.2 < 100.0 && s.rect.1 + s.rect.3 / 2.0 > my && s.rect.1 + s.rect.3 / 2.0 < my + mh && s.rect.0 < keys_right && s.rect.0 + s.rect.2 > keys_left - 2.0 && !(["最小化", "最大化", "还原", "关闭窗口", "移回主窗口"].contains(s.label))
+        })
+        if over.length() > 0 { fails.push("\{at}: under the window's buttons: " + collections::arr_map(over, fn(s) { "\{s.label} \{s.rect.0},\{s.rect.1} \{s.rect.2}" }).join(", ")) }
+        // (a bar's key beside them on the same line)
+        let keys = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is view::Role::Button && s.rect.1 < 60.0 && s.rect.3 == sf::bar_key_side() && s.rect.0 + s.rect.2 <= keys_left })
+        if keys.length() == 0 { fails.push("\{at}: no bar key beside the window's buttons") }
+        for k in keys {
+          let km = k.rect.1 + k.rect.3 / 2.0
+          if (km - line).abs() > 0.5 { fails.push("\{at}: \{k.label}'s middle \{km}, the line \{line}") }
+        }
+      }
+      _ => fails.push("\{at}: no window buttons")
+    }
+    sf::set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("comma tape window keys: " + fails.join("; ")) }
+}
