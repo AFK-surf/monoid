@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -704,8 +705,64 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # (its tests are pion-ui.yml's, not the host's)
         for p in ("pion/client-core/packages/sync/src/hub_wire_test.pion", "pion/client-core/test/live-contract-hub.mjs"):
             self.assertFalse(any(planner.plan_paths([p]).values()), p)
+        # (non-runtime leaf packages under pion/client-core/packages/ do not trigger host_token or fail open on main)
+        for prefix in planner.CORE_E2E_NON_RUNTIME_PACKAGES:
+            sample = f"{prefix}src/main.pion"
+            self.assertFalse(any(planner.plan_paths([sample]).values()), sample)
+            self.assertEqual(planner._input_changes([sample]), {}, sample)
+        # (unknown future package under pion/client-core/packages/ still fails open to host_token)
+        future_pkg = "pion/client-core/packages/future_runtime_dep/src/lib.pion"
+        self.assertEqual(
+            planner.plan_paths([future_pkg]),
+            {k: k == "host_token" for k in planner.ALL_BOOL_KEYS},
+        )
+        self.assertEqual(set(planner._input_changes([future_pkg])), {"host_token"})
         # (base_codec, which the station links too, keeps running everything it did)
         self.assertTrue(planner.plan_paths(["pion/base/packages/base_codec/src/json.pion"])["main_unit"])
+
+    def test_core_e2e_non_runtime_packages_anti_drift(self) -> None:
+        pkgs_dir = (REPO_ROOT / "pion/client-core/packages").resolve()
+        dir_by_pkg_name: dict[str, str] = {}
+        raw_deps_by_dir: dict[str, tuple[pathlib.Path, dict[str, object]]] = {}
+        for pkg_dir in sorted(pkgs_dir.iterdir()):
+            manifest = pkg_dir / "pion.toml"
+            if not manifest.is_file():
+                continue
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            pkg_name = data["package"]["name"]
+            dir_by_pkg_name[pkg_name] = pkg_dir.name
+            raw_deps_by_dir[pkg_dir.name] = (pkg_dir, data.get("dependencies", {}))
+
+        closure: set[str] = {"core_runtime", "core_runtime_direct"}
+        stack = list(closure)
+        while stack:
+            cur = stack.pop()
+            pkg_dir, deps = raw_deps_by_dir.get(cur, (pkgs_dir, {}))
+            for dep_name, spec in deps.items():
+                target_dir: str | None = None
+                if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                    resolved = (pkg_dir / spec["path"]).resolve()
+                    try:
+                        rel = resolved.relative_to(pkgs_dir)
+                    except ValueError:
+                        rel = None
+                    if rel is not None and len(rel.parts) == 1:
+                        target_dir = rel.parts[0]
+                if target_dir is None:
+                    target_dir = dir_by_pkg_name.get(dep_name)
+                if target_dir and target_dir not in closure:
+                    closure.add(target_dir)
+                    stack.append(target_dir)
+
+        for prefix in planner.CORE_E2E_NON_RUNTIME_PACKAGES:
+            self.assertTrue(prefix.startswith("pion/client-core/packages/") and prefix.endswith("/"), prefix)
+            dir_name = prefix[len("pion/client-core/packages/"):-1]
+            self.assertIn(dir_name, raw_deps_by_dir, f"excluded package {dir_name} no longer exists")
+            self.assertNotIn(
+                dir_name,
+                closure,
+                f"excluded package {dir_name} is now in core_runtime's transitive dependency closure",
+            )
 
     def test_docs_and_unrelated_paths_are_noops(self) -> None:
         res = planner.plan_paths(["pion/station-host/AGENTS.md", "docs/development.md"])
