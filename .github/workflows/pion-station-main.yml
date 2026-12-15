@@ -1501,7 +1501,7 @@ jobs:
           rm -f "$hc_bin"
           (
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
+            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
             at "host_connects tests built"
           ) & p_bhc=$!
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }

@@ -319,6 +319,12 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/workflows
+            .github/actions/node
+            scripts
+            pion/station/scripts
       - name: Check whether PR merge commit matches PR head tree on main
         id: same-tree-check
         if: github.event_name == 'pull_request'
@@ -352,10 +358,21 @@ jobs:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
+          expand_sparse() {
+            if [ ! -d pion/station/packages ] || [ ! -d station/src ]; then
+              git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout set \
+                .github scripts shared station libs vendor bin cloud client \
+                pion/app/native pion/app/scripts \
+                pion/station pion/station-main pion/station-host pion/station-test-harness \
+                pion/cli pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
+            fi
+          }
           if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "merge_group" ]; then
+            expand_sparse
             python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
           elif [ "$REF_NAME" = "refs/heads/main" ]; then
+            expand_sparse
             python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
             bash scripts/git-history.sh main || true
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --main)"
@@ -381,7 +398,21 @@ jobs:
             if [ -n "$base" ]; then
               changed_file="$RUNNER_TEMP/changed.z"
               git diff -z --no-renames --name-only "$base" HEAD > "$changed_file"
+              need_unittest=0
               if tr '\0' '\n' < "$changed_file" | grep -Eq '^(pion/station/scripts/|\.github/workflows/pion-station\.yml$)'; then
+                need_unittest=1
+              fi
+              if [ "$need_unittest" = 1 ] || python3 -c '
+          import pathlib, sys
+          sys.path.insert(0, "pion/station/scripts")
+          import ci_plan_pion_station as p
+          paths = [x for x in pathlib.Path(sys.argv[1]).read_text("utf-8", errors="surrogateescape").split("\0") if x]
+          gt = p.parse_workflow_gate_tests(pathlib.Path(".github/workflows/pion-station.yml").read_text("utf-8"))
+          sys.exit(0 if p._may_need_gate_deps(paths, gt) else 1)
+          ' "$changed_file"; then
+                expand_sparse
+              fi
+              if [ "$need_unittest" = 1 ]; then
                 python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
               fi
               plan_args=(--nul)
@@ -398,12 +429,25 @@ jobs:
               fi
               plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py "${plan_args[@]}" < "$changed_file")"
             else
+              expand_sparse
               python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
               echo "warning: git merge-base origin/main HEAD failed; failing open to all pion-station jobs"
               plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
             fi
           fi
           printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Expand working tree for Pion unit tests
+        if: steps.plan.outputs.run_pion_unit == 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -d pion/station/packages ] || [ ! -d pion/base/packages ]; then
+            git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout set \
+              .github scripts shared station libs vendor bin cloud client \
+              pion/app/native pion/app/scripts \
+              pion/station pion/station-main pion/station-host pion/station-test-harness \
+              pion/cli pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
+          fi
 
       - if: steps.plan.outputs.run_build_linux == 'true' || steps.plan.outputs.any_gate == 'true' || steps.plan.outputs.need_gate_natives == 'true'
         uses: ./.github/actions/node
@@ -573,6 +617,30 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pion-station-paths |
+            .github
+            scripts
+            shared
+            station
+            libs
+            vendor
+            bin
+            cloud
+            client
+            pion/app/native
+            pion/app/scripts
+            pion/station
+            pion/station-main
+            pion/station-host
+            pion/station-test-harness
+            pion/cli
+            pion/base
+            pion/rules
+            pion/sched
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - uses: ./.github/actions/node
       - name: Wait for same-SHA shell-station:linux-x64
         env:
@@ -606,6 +674,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
@@ -706,6 +776,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1102,6 +1174,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1229,6 +1303,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1507,6 +1583,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1692,6 +1770,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1802,6 +1882,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
