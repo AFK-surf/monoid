@@ -361,6 +361,24 @@ fn ConnectsDoor::later(self : ConnectsDoor, db : sql_db::Db, pending : PendingOv
   }
 }
 
+// The connect whose run a write ends at once: one deleted or disabled by `/connects/:id`, or given a token by
+// `/telegram/connects/:id/token` ("" for any other write, whose connect the reload tells apart).
+fn telegram_run_ended_by(call : ConnectsCall) -> String {
+  let parts : Array[String] = []
+  for p in call.path.split("/") { if p != "" { parts.push(p) } }
+  if parts.length() == 2 && parts[0] == "connects" {
+    if call.method == "DELETE" { return seg(parts[1]) }
+    if call.method == "PUT" {
+      match base_codec::json_parse(call.body) {
+        Ok(b) => match base_codec::json_get(b,"enabled") { Some(Bool(false)) => return seg(parts[1]); _ => () }
+        Err(_) => ()
+      }
+    }
+  }
+  if call.method == "PUT" && parts.length() == 4 && parts[0] == "telegram" && parts[1] == "connects" && parts[3] == "token" { return seg(parts[2]) }
+  ""
+}
+
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
 fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : host_connects::ConnectsCtlQueue, publish : () -> Unit, pending : PendingOverviews) -> Bool {
   let kept = self.asks.get(done.token)
@@ -373,6 +391,14 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
   }
   if done.clear_binding != "" {
     let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(done.clear_binding)])
+  }
+  // (a Telegram connect turned off or given a new token stops its calls now, not once the reload is taken)
+  match kept {
+    Some((_,call,_)) if done.status == 200 => {
+      let id = telegram_run_ended_by(call)
+      if id != "" { host_connects::connect_run_cancel(self.data,id) }
+    }
+    _ => ()
   }
   if done.changed || done.reconnect != "" {
     let _ = connects_reload.send(if done.reconnect != "" { host_connects::ConnectsCtl::Reconnect(done.reconnect) } else { host_connects::ConnectsCtl::Reload })
