@@ -133,6 +133,8 @@ CORE_SHARED = frozenset({
 CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
+    "station/src/ops/",
+    "web/public/avatars/",
     "client/i18n/",
     "shared/",
 )
@@ -693,6 +695,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/node-here.sh",
     "scripts/option-digits.py",
     "scripts/pion-base-sse.ts",
+    "scripts/pion-base-words.json",
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
     "scripts/pion-station-e2e-gate.mjs",
@@ -759,15 +762,54 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
     ".github/actions/setup/",
 )
 
+# Cone-mode sparse-checkout sibling directories exposed by `pion-client-core-contract` that no pion-ui.yml job reads
+# (real consumers such as `station/src/api/`, `station/src/ops/`, `station/src/mesh/serve.ts`,
+# `station/test/fixtures/vault-vectors.json`, `pion/station-host/...`, `web/public/avatars/`, and `cloud/src/` are
+# mapped in `plan_paths(..., main=True)` before `_is_main_ignored` is consulted).
+_MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
+    "station/test/",
+    "pion/station-host/",
+    "station/src/",
+    "web/",
+    "cloud/",
+)
+
+# Existing non-UI files exposed by cone-mode sparse checkouts that no pion-ui.yml job reads
+# (enumerated explicitly so unknown new root, `bin/`, or `client/` files continue to fail open).
+_MAIN_IGNORED_EXACT = frozenset({
+    ".gitattributes",
+    ".gitignore",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "README.zh-CN.md",
+    "SECURITY.md",
+    "THIRD_PARTY_NOTICES.md",
+    "tsconfig.json",
+    "bin/admin-cli.ts",
+    "bin/stillfail",
+    "bin/stillfail.cmd",
+    "client/limits.ts",
+    "pion/station/TOOLCHAIN",
+    "pion/station-main/hygiene-exceptions.json",
+    "station/.gitignore",
+    "station/e2e-display.ts",
+    "station/package.json",
+    "station/pnpm-lock.yaml",
+    "station/pnpm-workspace.yaml",
+    "station/tsconfig.json",
+})
+
 
 def _is_main_ignored(path: str) -> bool:
-    """Paths visible in cone-mode sparse checkouts (because jobs check out `.github` or `scripts`) that no pion-ui.yml job reads."""
+    """Paths visible in cone-mode sparse checkouts that no pion-ui.yml job reads."""
     return (
         bool(_MAIN_IGNORED_DOC_RE.search(path))
         or bool(_MAIN_IGNORED_WORKFLOW_RE.match(path))
         or path in _MAIN_IGNORED_GITHUB_FILES
         or path in _MAIN_IGNORED_SCRIPT_FILES
+        or path in _MAIN_IGNORED_EXACT
         or path.startswith(_MAIN_IGNORED_ACTION_PREFIXES)
+        or path.startswith(_MAIN_IGNORED_PREFIXES)
     )
 
 

@@ -1117,11 +1117,11 @@ class MainPlanTest(unittest.TestCase):
         # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_suites", "host", "client_core_test", "client_core_contract"})
-        out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts"], self.sparse, ok)
+        out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts", "station/src/main.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
-        # (a file beside a directory a sparse checkout names on the way down is in it: the contract's station/src/*)
-        out, _ = plan_main(["station/src/main.ts"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract"})
+        # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
+        out, _ = plan_main(["client/unmapped-sentinel.ts"], self.sparse, ok)
+        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "client_core_test", "client_core_contract"})
         # (a job no sparse checkout is read for holds every file)
         out, _ = plan_main(["docs/development.md"], {k: v for k, v in self.sparse.items() if k != "pion-app-host-build"}, ok)
         self.assertEqual({k for k, v in out.items() if v}, {"host"})
@@ -1230,6 +1230,56 @@ class MainPlanTest(unittest.TestCase):
         )
         unknown_out, _ = plan_main([".github/actions/unknown-future-action/action.yml"], self.sparse, ok)
         self.assertTrue(any(unknown_out.values()), f"unknown future action must still fail open: {unknown_out}")
+
+    def test_plan_main_contract_consumers_ignored_paths_and_unknown_failopen(self) -> None:
+        import ci_plan_pion_ui as m
+
+        # Every real pion-client-core-contract consumer maps to client_core_contract on main.
+        for p in (
+            "station/src/api/x.ts",
+            "station/src/ops/foo.ts",
+            "station/src/agents/runtime.ts",
+            "station/src/read/runtime-view.ts",
+            "station/src/mesh/serve.ts",
+            "station/test/fixtures/vault-vectors.json",
+            "pion/station-host/host_sessions/src/runtime_compat.pion",
+            "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_sessions/src/scheduling_door.pion",
+            "pion/station-host/host_plugins/src/install.pion",
+            "pion/station-host/host_plugins/src/asks.pion",
+            "cloud/src/x.ts",
+            "web/public/avatars/x.png",
+        ):
+            self.assertTrue(plan_paths([p], main=True)["client_core_contract"], msg=p)
+        self.assertTrue(plan_paths(["bin/stillfail.ps1"], main=True)["ui_check"])
+        for p in ("station/src/ops/foo.ts", "web/public/avatars/x.png"):
+            self.assertEqual(plan_paths([p]), {k: (k == "client_core_contract") for k in ALL_KEYS}, msg=p)
+
+        # Every exact ignored path, representative ignored prefix path, and scripts/pion-base-words.json maps to {}.
+        prefix_samples = {
+            "station/test/": "station/test/accept.test.ts",
+            "pion/station-host/": "pion/station-host/host_plugins/src/api_gate.pion",
+            "station/src/": "station/src/agents/acp.ts",
+            "web/": "web/public/_headers",
+            "cloud/": "cloud/Dockerfile",
+        }
+        self.assertEqual(set(prefix_samples), set(m._MAIN_IGNORED_PREFIXES))
+        for p in sorted(m._MAIN_IGNORED_EXACT) + list(prefix_samples.values()) + ["scripts/pion-base-words.json"]:
+            self.assertEqual(m._input_changes([p], self.sparse), {}, msg=p)
+
+        # Unknown future files must continue to fail open.
+        for p in (
+            "UNKNOWN_ROOT.txt",
+            ".github/UNKNOWN.sh",
+            "scripts/unknown-helper.mjs",
+            ".github/actions/unknown-action/action.yml",
+        ):
+            why = m._input_changes([p], self.sparse)
+            self.assertTrue(why, f"unknown path {p} must fail open")
+            self.assertTrue(
+                all("which no rule maps" in reason for reason in why.values()),
+                f"unknown path {p} should report fail-open reason: {why}",
+            )
 
     def test_choose_baseline_passes_over_only_runs_cancelled_before_any_job_began(self) -> None:
         def run(i, n, **kw):
