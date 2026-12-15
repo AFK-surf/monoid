@@ -818,3 +818,31 @@ test "待处理's sidebar: a row's right click menu open as its row goes down ou
   if !(faults.is_empty()) { panic(faults.join(" | ")) }
   apv_done()
 }
+
+///|
+test "attention inbox: a reused row changes icon size without moving its center" {
+  apv_done()
+  sf::set_words(sfbase::fill)
+  let s = apv_source([])
+  let wait = apv_item(1, "待确认")
+  let item = signals::signal(wait)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    attention_item_node(root, s.src, fn() { item.get() }, mobile=true, fn() { })
+  }, w=390.0, h=160.0, platform=2, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  let key = apv_obj([("kind", apv_s("wait")), ("source", apv_s("vault_ask")), ("title", apv_s("密钥"))])
+  let shield = apv_obj([("kind", apv_s("wait")), ("source", apv_s("lock_pending")), ("title", apv_s("批准"))])
+  for row in [(wait, "bubble-alert", 20.0), (key, "key-2", 19.0), (shield, "shield-check", 20.0), (apv_item(2, "完成"), "check-circle", 18.0), (apv_item(0, "异常"), "exclamation-triangle", 18.0), (wait, "bubble-alert", 20.0)] {
+    item.set(row.0)
+    t.run_for(ui::move_most_ms)
+    guard ui::view_tree() is Some(tree) else { panic("missing tree") }
+    guard collections::arr_iter(tree.drawn()).find_first(fn(d) {
+      tree.drawn_name(d.id) == "/icon/" + row.1 + "/"
+    }) is Some(icon) else { panic("missing " + row.1) }
+    let center = if row.1 == "key-2" { 24.5 } else { 25.0 }
+    if icon.w != row.2 || icon.x + icon.w / 2.0 != center {
+      panic("misplaced \{row.1} at \{icon.x} width \{icon.w}")
+    }
+  }
+  apv_done()
+}

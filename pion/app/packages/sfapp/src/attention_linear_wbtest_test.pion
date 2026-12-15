@@ -269,3 +269,94 @@ test "attention_linear: an archive from the inbox lets the chat go there as it i
   undone4()
   if !(keeps() == []) { panic("not the inbox's: " + keeps().join("; ")) }
 }
+
+///|
+/// Check the rendered icons, including repeated ones, against each row's title.
+fn inbox_columns(t : ui::Tester, left : Double, right : Double) -> (Double, Double) {
+  guard ui::view_tree() is Some(tree) else { panic("missing inbox tree") }
+  let drawn = tree.drawn()
+  let words = t.words()
+  let word = fn(prefix : String) {
+    // The open chat repeats its title to the right of the list.
+    guard collections::arr_iter(words).find_first(fn(w) {
+      w.5 > 0.5 && w.1 >= left && w.1 < right && w.0.starts_with(prefix)
+    }) is Some(w) else { panic("missing inbox text: " + prefix) }
+    w
+  }
+  let snoozed = word("已延后")
+  guard collections::arr_iter(drawn).find_first(fn(d) {
+    d.x >= left && d.x < right && (d.y + d.h / 2.0 - snoozed.2 - snoozed.4 / 2.0).abs() < 2.0 &&
+    tree.drawn_name(d.id) == "/icon/chevron-right/"
+  }) is Some(arrow) else { panic("missing snoozed chevron") }
+  if arrow.x + arrow.w / 2.0 != left + 25.0 || snoozed.1 != left + 44.0 {
+    panic("snoozed header missed the inbox columns")
+  }
+  let mut weekly = (0.0, 0.0)
+  for row in [
+    ("整理发布清单", "要不要把旧的截图", "2 分钟", "bubble-alert"),
+    ("新设备配对", "Code 482", "3 分钟", "devices"),
+    ("lin 的 iPad", "lin@example.com", "5 分钟", "shield-check"),
+    ("very.long", "要你确认", "6 分钟", "bubble-alert"),
+    ("保险库密钥请求", "Mac Studio", "7 分钟", "key-2"),
+    ("PR #12088", "请确认合并方案", "9 分钟", "bubble-alert"),
+    ("周报的模板", "改好了：加了", "30 分钟", "check-circle"),
+    ("给设置页", "做完了：开关", "1 小时", "check-circle"),
+    ("和 Ana 一起", "Ana：第二屏", "2 小时", "check-circle"),
+  ] {
+    let title = word(row.0)
+    let summary = word(row.1)
+    let time = word(row.2)
+    guard collections::arr_iter(drawn).find_first(fn(d) {
+      d.x >= left && d.x < right && (d.y + d.h / 2.0 - title.2 - title.4 / 2.0).abs() < 2.0 &&
+      tree.drawn_name(d.id) == "/icon/" + row.3 + "/"
+    }) is Some(icon) else { panic("missing " + row.3 + " beside " + row.0) }
+    let size = match row.3 {
+      "bubble-alert" | "shield-check" => 20.0
+      "devices" => 16.5
+      "key-2" => 19.0
+      _ => 18.0
+    }
+    let center = if row.3 == "key-2" { 24.5 } else { 25.0 }
+    if icon.x + icon.w / 2.0 != left + center || icon.w != size || title.1 != left + 44.0 || summary.1 != title.1 {
+      panic("\{row.0}: icon at \{icon.x}, title at \{title.1}, summary at \{summary.1}, list starts at \{left}")
+    }
+    if (time.1 + time.3 - right + 16.0).abs() > 1.0 {
+      panic("\{row.0}: time ends at \{time.1 + time.3}, list ends at \{right}")
+    }
+    if row.0 == "周报的模板" { weekly = (icon.x, title.1) }
+  }
+  weekly
+}
+
+///|
+fn inbox_read_in_place(t : ui::Tester, left : Double, right : Double, phone : Bool) -> Unit {
+  let before = inbox_columns(t, left, right)
+  t.tap_text("改好了：加了本周进展一栏")
+  t.run_for(ui::move_most_ms)
+  if phone {
+    t.back()
+  } else {
+    // Hover actions replace the time until the pointer leaves the row.
+    t.move_to(right + 40.0, 100.0)
+  }
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="清除已读（2）") is Option::None { panic("chat not kept read") }
+  if inbox_columns(t, left, right) != before { panic("icon or title moved after reading") }
+}
+
+///|
+test "attention inbox: phone icons, titles, summaries and times stay aligned after reading" {
+  new_run()
+  let src = fixture_app("triage-linear")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  inbox_read_in_place(t, 0.0, 390.0, true)
+}
+
+///|
+test "attention inbox: desktop icons, titles, summaries and times stay aligned after reading" {
+  let t = linear_open([])
+  let head = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "收件箱" && w.5 > 0.5 }))
+  let left = head.1 - 16.0
+  inbox_read_in_place(t, left, left + 340.0, false)
+}

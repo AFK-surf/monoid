@@ -232,9 +232,9 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     q.box(fn(from) {
       from.grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
       from.box(fn(l) {
-        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S2, pb=.S3)) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.Exact(4.0), pb=.S3)) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
         l.grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-        place_list_node(l, list_at, lines, attention_line_shape, fn(_) { false }, est=58.0, fn(b, key, line, _more) {
+        place_list_node(l, list_at, lines, attention_line_shape, fn(_) { false }, est=58.0, inset_rows=false, fn(b, key, line, _more) {
           match attention_line_shape(signals::untracked(key)) {
             0 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
@@ -286,17 +286,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 }
               }
               let label = fn() { sf::t("web-main.attention.snoozedHeader", args=[("n", sn_count())]) }
-              sf::action_box_node(b, label, fn(_) { wide.attention_snoozed_open.set(!wide.attention_snoozed_open.untracked()) }, fn(hdr) {
-                hdr
-                .row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
-                .gap(.Is(6.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
-                .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-                .padding(.Is((10.0, 12.0, 10.0, 6.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
-                |> ignore
-                sf::icon_node(hdr, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if wide.attention_snoozed_open.get() { "chevron-down" } else { "chevron-right" } }, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-                sf::words_node(hdr, label, fn() { att_sec_words }, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-              }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-              |> ignore
+              attention_snoozed_header(b, label, 12.0)
             }
             2 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
@@ -348,7 +338,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
             }
             _ =>
             b.box(fn(e) {
-              sf::style_node(e, fn() { att_empty() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+              sf::style_node(e, fn() { att_empty().then(ui::style(px=.S3)) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
               sf::words_node(e, fn() { attention_empty_words() }, fn() { att_empty_words }, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
             }, loc="src/sfdesk/attention_side_node.pion@stillfail")
             |> ignore
