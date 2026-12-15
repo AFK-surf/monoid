@@ -16,8 +16,6 @@ export const KNOWN_RUN = {
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
   "fleet | stations | 6249c7111fcf4c8b | steps": 603,
   "fleet | stations | 6249c7111fcf4c8b | stepsMax": 603,
-  "settings | stations | 42302604cbbbd0eb | steps": 481,
-  "settings | stations | 42302604cbbbd0eb | stepsMax": 481,
   "tags | stations | a8d3780a0d8bd51c | calls": 15,
   "usageWorkload 30d | stations | * | perOutCalls": 8,
   "usageWorkload station | stations | * | perOutCalls": 8,
@@ -37,8 +35,6 @@ export const KNOWN_TEN = {
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
-  "settings | stations | 42302604cbbbd0eb | steps": 1531,
-  "settings | stations | 42302604cbbbd0eb | stepsMax": 1531,
   "stationMove chats most | stations | * | perOutCalls": 49,
   "stationMove chats most | stations | * | perOutSteps": 882,
   "stationMove chats | stations | * | perOutCalls": 49,
@@ -83,8 +79,6 @@ export const WHY = {
     "One chat_row in the 3× grouped window cannot supply the payload. Fetching that chat by key costs 32 steps. Only the 26 visible rows can need a fallback. Mender: the Pion core line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
-  "42302604cbbbd0eb":
-    "Its steps a run grow with the data (station). Mender: the database performance line, ordering it by what core.held shows in use.",
   "483854e5a678ceb7":
     "The chats of a station in a state (chat_listed, `state IS ?`), read again for each station: its range grows with the station's chats and its runs with the stations. Measured since the gate writes the chat list's rows before each way is first asked (as a restart whose events rewrite them does), which the fleet's kept states hid before. Mender: the database performance line.",
   "7a00ead359814dd8":

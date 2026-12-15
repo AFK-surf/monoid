@@ -20,6 +20,10 @@ fn part_columns_whole() -> String {
   cols.join(", ")
 }
 
+fn completion_review_sql(j : String) -> String {
+  "json_type(coalesce(" + j + " -> '$.automaticDecisions', " + j + " -> '$.overview.automaticDecisions'), '$.settings.completion.enabled') IS 'true'"
+}
+
 fn part_of(column : String, j : String) -> String {
   match column {
     "part" =>
@@ -139,11 +143,12 @@ fn part_of(column : String, j : String) -> String {
     "        ELSE json_array() END)\n" +
     "    ELSE json_object('connects', json_array(), 'profiles', json_array()) END"
     // (what a workspace's pages read of every station, `station_page_documents`: its `json_object` beside whether it
-    // schedules, read without parsing the overview; a field it lacks null, as `->` reads it)
+    // schedules and reviews completions, read without parsing the overview; a field it lacks null, as `->` reads it)
     "brief" => {
       let fields : Array[String] = []
       for k in BRIEF_KEYS { fields.push("'" + k + "', " + j + " -> '$." + k + "'") }
       "json_object(" + fields.join(", ") + ",\n" +
+      "    'completionReview', json(CASE WHEN " + completion_review_sql(j) + " THEN 'true' ELSE 'false' END), " +
       "    'schedulingEnforced', json(CASE json_type(" + j + ", '$.schedulingEnforced') WHEN 'true' THEN 'true' ELSE 'false' END))"
     }
     _ => "NULL"
@@ -166,7 +171,9 @@ fn part_put(cold : Bool, j : String, address : String, source : String, key : St
   let zero : Array[String] = []
   for col in fields {
     let rev = col + "_rev"
-    let differs = table + "." + col + " IS NOT excluded." + col
+    // The current row is implicit in an UPSERT. Keep the hot triggers small on
+    // every schema read. Leave the profiles triggers unchanged on upgrade.
+    let differs = (if cold { table + "." } else { "" }) + col + " IS NOT excluded." + col
     values.push(part_of(col, j))
     sets.push(col + " = excluded." + col + ", " + rev + " = coalesce(" + table + "." + rev + ", 0) + (" + differs + ")")
     changed.push(differs)
@@ -770,7 +777,7 @@ pub fn station_usage_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
   }
 }
 
-let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin", "station_enforcing"]
+let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin", "station_enforcing", "station_completion_review"]
 
 // A new chat needs only this bit from stations it will not run on. Keep just the addresses
 // that said true, alongside the brief rows, without making it part of the public station row.
@@ -1140,6 +1147,8 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
       Some((cached_gen, map)) if cached_gen == before_gen => {
         if key == "station_origin" {
           keep_origin(map, address, mesh_origin(value))
+        } else if key == "station_completion_review" {
+          if completion_review(value) { map.set(address, (None, "")) } else { map.remove(address) }
         } else if key == "station_enforcing" {
           if base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true)) {
             map.set(address, (None, ""))
@@ -1189,22 +1198,28 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
-  let query_ws = if cache != "" { "" } else { workspace }
-  // Collect mesh origins and scheduling policy in the same pass as the briefs: of the brief kept beside each overview
-  // (`station_part.brief`, its `schedulingEnforced` never said), the overview parsed only where none is kept.
+  // A cached brief covers every workspace. Join only finished briefs so all three fields fall
+  // back to the overview together. Older briefs can lack the review flag alone.
   let extras = cache == "station_brief" && db.verified_tables.contains("station_part")
-  let (brief, extra, valid) = if extras {
+  let (brief, extra, join, valid) = if extras {
     (
-      "CASE WHEN p.brief_rev IS NOT NULL THEN json_remove(p.brief,'$.schedulingEnforced') ELSE json_object(" + cols + ") END",
-      "," + origin_column() + ",CASE WHEN p.brief_rev IS NOT NULL THEN " + BRIEF_ENFORCING + " ELSE " + ENFORCING_COLUMN + " END",
-      "(p.brief_rev IS NOT NULL OR json_valid(s.json))",
+      "coalesce(json_remove(p.brief,'$.schedulingEnforced','$.completionReview'),json_object(" + cols + "))",
+      ",json_extract(CASE WHEN p.origin_rev IS NULL THEN CASE WHEN json_valid(s.json) THEN (" +
+      part_of("origin", "s.json") + ") END ELSE p.origin END,'$'),json_type(coalesce(p.brief,s.json),'$.schedulingEnforced')," +
+      "CASE json_type(p.brief,'$.completionReview') WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE CASE WHEN json_valid(s.json) THEN " + completion_review_sql("s.json") + " ELSE 0 END END",
+      " AND p.brief_rev IS NOT NULL",
+      "(p.brief IS NOT NULL OR json_valid(s.json))",
     )
   } else {
-    ("json_object(" + cols + ")", "", "json_valid(s.json)")
+    ("json_object(" + cols + ")", "", "", "json_valid(s.json)")
   }
-  let stmt = "SELECT s.address,s.confirmed," + brief + extra + " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND " + valid + " AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
-  let rs = match rows_typed(db, stmt, [sql::SqlParam::Text(query_ws)], fn(r : sql::SqlRow) -> (String, Option[Int64], String, Option[String], Int) {
-    (r.col_text(0), r.col_opt_int64(1), r.col_text(2), if extras { r.col_opt_text(3) } else { None }, if extras { r.col_int(4) } else { 0 })
+  let query_ws = if cache != "" { "" } else { workspace }
+  // Addresses are unique within a kind. The second key keeps confirmed in the
+  // chosen index on SQLite 3.55, while older accounts can still use the shorter index.
+  let order = if extras { "s.address,s.confirmed" } else { "s.address" }
+  let stmt = "SELECT s.address,s.confirmed," + brief + extra + " FROM station s LEFT JOIN station_part p ON p.address=s.address" + join + " WHERE s.kind='overview' AND " + valid + " AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY " + order
+  let rs = match rows_typed(db, stmt, [sql::SqlParam::Text(query_ws)], fn(r : sql::SqlRow) -> (String, Option[Int64], String, Option[String], Bool, Bool) {
+    (r.col_text(0), r.col_opt_int64(1), r.col_text(2), if extras { r.col_opt_text(3) } else { None }, extras && r.col_text(4) == "true", extras && r.col_int(5) == 1)
   }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => sql::SqlResult::Ok(rs)
@@ -1215,19 +1230,22 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
       if cache != "" {
         let map : Map[String, (Option[Int64], String)] = Map::new()
         let clouds : Map[String, (Option[Int64], String)] = Map::new()
+        let review : Map[String, (Option[Int64], String)] = Map::new()
         let enforcing : Map[String, (Option[Int64], String)] = Map::new()
         for r in rs {
-          let (address, confirmed, json, origin, enforced) = r
+          let (address, confirmed, json, origin, enforced, enabled) = r
           map.set(address, (confirmed, json))
           if extras {
             keep_origin(clouds, address, origin)
-            if enforced == 1 { enforcing.set(address, (None, "")) }
+            if enabled { review.set(address, (None, "")) }
+            if enforced { enforcing.set(address, (None, "")) }
           }
         }
         if extras {
           let gen = db.table_generation("station")
           db.row_caches.set("station_origin", (gen, clouds))
           db.row_caches.set("station_enforcing", (gen, enforcing))
+          db.row_caches.set("station_completion_review", (gen, review))
         }
         db.row_caches.set(cache, (db.table_generation("station"), map))
         return sql::SqlResult::Ok(station_brief_rows_for(map, workspace))
@@ -1244,4 +1262,49 @@ pub fn workspace_page_documents(db : sql::Sql, workspace : String, page : String
     sql::SqlResult::Ok(rows) => list_workspace_station_documents(db, workspace, overviews=Some(rows), prefer_roster_name=page == "profiles")
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
+}
+
+/// A settings page uses the brief only when the same read supplies the review flags.
+/// Keep the original projection for older layouts and read-only handles.
+pub fn workspace_settings_documents(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[StationDocRow]] {
+  if db.is_read_only() || !db.verified_tables.contains("station_part") || !db.verified_tables.contains("station_fit") {
+    return workspace_page_documents(db, workspace, "settings")
+  }
+  let rows = match workspace_page_documents(db, workspace, "brief") {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let gen = db.table_generation("station")
+  match (db.row_caches.get("station_brief"), db.row_caches.get("station_completion_review")) {
+    (Some((g, briefs)), Some((r, _))) if g == gen && r == gen => {
+      // A roster with its own decisions needs the original null-vs-disabled merge
+      // where it overlaps a station. A brief carries only the final boolean.
+      for row in rows {
+        if row.json.contains("\"automaticDecisions\"") && briefs.contains(row.address) {
+          return workspace_page_documents(db, workspace, "settings")
+        }
+      }
+      sql::SqlResult::Ok(rows)
+    }
+    _ => workspace_page_documents(db, workspace, "settings")
+  }
+}
+
+/// A roster can supply an overview of its own. It has precedence in the merged document.
+pub fn station_review_enabled(db : sql::Sql, address : String, doc : base_codec::Json) -> Bool {
+  match base_codec::json_get(doc, "overview") {
+    Some(ov) => return review_enabled(part_get(ov, "automaticDecisions"))
+    None => ()
+  }
+  match base_codec::json_get(doc, "automaticDecisions") {
+    Some(ad) => return review_enabled(ad)
+    None => ()
+  }
+  if !db.is_read_only() && db.verified_tables.contains("station_part") && db.verified_tables.contains("station_fit") {
+    match db.row_caches.get("station_completion_review") {
+      Some((gen, map)) if gen == db.table_generation("station") && map.contains(address) => return true
+      _ => ()
+    }
+  }
+  false
 }

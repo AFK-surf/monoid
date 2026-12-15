@@ -15,9 +15,21 @@ fn part_inputs(column : String) -> Array[String] {
     "alerts" => ["connects", "profiles"]
     "profiles" => ["profiles"]
     "profiled" => ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
-    "brief" => ["id", "name", "online", "running", "updating", "emoji", "icon", "offlineText", "reconnectingText", "schedulingEnforced"]
+    "brief" => ["id", "name", "online", "running", "updating", "emoji", "icon", "offlineText", "reconnectingText", "schedulingEnforced", "automaticDecisions", "overview"]
     _ => panic("unknown station part")
   }
+}
+
+fn completion_review(v : base_codec::Json) -> Bool {
+  let decisions = match base_codec::json_get(v, "automaticDecisions") {
+    Some(x) => x
+    None => part_get(part_get(v, "overview"), "automaticDecisions")
+  }
+  review_enabled(decisions)
+}
+
+fn review_enabled(decisions : base_codec::Json) -> Bool {
+  part_get(part_get(part_get(decisions, "settings"), "completion"), "enabled") is base_codec::Json::Bool(true)
 }
 
 fn part_get(v : base_codec::Json, k : String) -> base_codec::Json {
@@ -254,6 +266,7 @@ fn project_part(column : String, v : base_codec::Json) -> base_codec::Json {
     "alerts" => part_alerts(v)
     "brief" => {
       for key in BRIEF_KEYS { out.push((key, part_get(v, key))) }
+      out.push(("completionReview", base_codec::json_bool(completion_review(v))))
       out.push(("schedulingEnforced", base_codec::json_bool(part_get(v, "schedulingEnforced") is base_codec::Json::Bool(true))))
       base_codec::json_obj(out)
     }
