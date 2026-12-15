@@ -763,7 +763,7 @@ fn sp_pill_node(top : view::View, label : () -> String, icon : String, on : () -
     }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
     btn.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::hover_ground_node(btn, lit=Some(fn() { !on() && (sf::hovered_in_node(btn) || btn.focus_shown()) }))
-    sf::rippled_node(btn, press, sf::menu_row_min / 2.0, label, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::rippled_node(btn, press, sf::word_key_corner(sf::menu_row_min), label, loc="src/sfpages/station_picker_node.pion@stillfail")
     sf::icon_node(btn, icon, 14.0, .By(fn() { if on() { sf::theme().p.accent_text } else { sf::theme().p.text } }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::words_node(btn, label, fn() { if on() { sp_auto_pill_words_on } else { sp_auto_pill_words } }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     btn.show(at_once=true, on, fn(c) {

@@ -93,7 +93,8 @@ pub fn bar_actions_pill_node(parent : view::View, shown : () -> Bool, body : (vi
       Some((bal, owner_ref)) => {
         let my_owner = owner_ref.v + 1
         owner_ref.v = my_owner
-        let step = pg_bar_pill_key + pg_bar_pill_gap
+        // (the group's gap as it lays its keys out: bar_pill_group_node's, Comma's keys_apart at least)
+        let step = pg_bar_pill_key + (if comma_look_set.untracked() { dmax(pg_bar_pill_gap, keys_apart()) } else { pg_bar_pill_gap })
         parent.reacts(fn() {
           if shown() {
             let n = count()

@@ -91,7 +91,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
       } else if p >= 1.0 {
         control_edge(hot=true)
       } else {
-        (control_edge_w, mix(control_edge(hot=true).1, p, control_edge(hot=false).1))
+        (control_edge_now(), mix(control_edge(hot=true).1, p, control_edge(hot=false).1))
       }
     }), loc="src/controls/filter_pill_node.pion@ui")
     .ring(.By(fn() { if focused() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="src/controls/filter_pill_node.pion@ui")
@@ -305,7 +305,7 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
         let on_e = if comma_look() { t.p.line_strong } else { alpha(t.p.accent, 0.35) }
         let p = on_w.shown(pill)
         let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
-        (control_edge_w, c)
+        (control_edge_now(), c)
       }), loc="src/controls/filter_pill_node.pion@ui")
       .ground(.By(fn() {
         let t = theme()

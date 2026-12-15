@@ -958,7 +958,8 @@ fn wide_control_row_node(parent : view::View, title : () -> String, note : () ->
       cell
       // (as wide_in_list's: a row's room in at its start, at its end what holds its switch out of the card's corner,
       // 10 over and under)
-      .padding(.Is((text_in, wide_row_over, if in_pane_node(parent) { card_control_end } else { list_control_end }, wide_row_over)), loc="src/controls/page_wide_node.pion@ui")
+      // (on a card drawn as Comma's its control as far in from the card's end as its words from its start)
+      .padding(.Is((text_in, wide_row_over, if list_row_flush(parent) { text_in } else if in_pane_node(parent) { card_control_end } else { list_control_end }, wide_row_over)), loc="src/controls/page_wide_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/page_wide_node.pion@ui")
       .radius(.Is(if in_pane_node(parent) { 0.0 } else { list_row_corner(cell) }), loc="src/controls/page_wide_node.pion@ui")
       .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_wide_node.pion@ui")

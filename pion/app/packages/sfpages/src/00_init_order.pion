@@ -3482,17 +3482,19 @@ fn fp_v8_preset_pair() -> ui::Style {
 
 // origin: font_setting_v4.mbt:816:1:32:32
 fn fp_v8_preset() -> ui::Style {
-  css_kept("w=Full px=S3 py=S2 gap=S0_5 radius=Xl2 bg=Card")
+  // (in Comma's look a settings card's shell)
+  style_kept("fp_v8_preset", fn() { sf::comma_card_style(ui::css("w=Full px=S3 py=S2 gap=S0_5 radius=Xl2 bg=Card")) })
 }
 
 // origin: font_setting_v4.mbt:818:1:36:36
 fn fp_v8_preset_hot() -> ui::Style {
-  css_kept("w=Full px=S3 py=S2 gap=S0_5 radius=Xl2 bg=Hover")
+  style_kept("fp_v8_preset_hot", fn() { sf::comma_card_style(ui::css("w=Full px=S3 py=S2 gap=S0_5 radius=Xl2 bg=Hover")).then(ui::css("bg=Hover")) })
 }
 
 // origin: font_setting_v4.mbt:820:1:35:35
 fn fp_v8_preset_on() -> ui::Style {
-  css_kept("w=Full px=S3 py=S2 gap=S0_5 radius=Xl2 bg=AccentBg")
+  // (in Comma's look round as a settings card, its chosen ground kept)
+  style_kept("fp_v8_preset_on", fn() { ui::css("w=Full px=S3 py=S2 gap=S0_5 radius=Xl2 bg=AccentBg").then(if sf::comma_look_now() { ui::style(radius=.Exact(sf::comma_card_corner)) } else { ui::style() }) })
 }
 
 // origin: font_setting_v4.mbt:822:1:36:36
@@ -17558,12 +17560,12 @@ fn sp_narrow_search_wrap() -> ui::Style {
 
 // origin: station_picker_node.mbt:1120:1:32:32
 fn sp_auto_pill() -> ui::Style {
-  css_kept("row px=S3 gap=S1_5 align=ACenter radius=Full bg=Tint")
+  style_kept("sp_auto_pill", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=Tint").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_picker_node.mbt:1124:1:35:35
 fn sp_auto_pill_on() -> ui::Style {
-  css_kept("row px=S3 gap=S1_5 align=ACenter radius=Full bg=A(Accent,O10)")
+  style_kept("sp_auto_pill_on", fn() { ui::css("row px=S3 gap=S1_5 align=ACenter bg=A(Accent,O10)").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_picker_node.mbt:1128:1:32:32

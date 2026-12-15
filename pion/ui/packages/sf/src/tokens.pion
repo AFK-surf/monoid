@@ -3122,6 +3122,25 @@ pub fn page_card_corner() -> Double {
 }
 
 ///|
+/// icon_key_corner as a kept style's corner (made again as the look changes): a circle's, or radius-sm.
+pub fn icon_key_radius() -> ui::Radius {
+  if comma_look_set.untracked() { .Exact(comma_icon_key_corner) } else { .Full }
+}
+
+///|
+/// A key of words `height` high (a pill in still.fail's look): in Comma's look a button's corner (rounded-md:
+/// comma_control_corner). Its ground's corner and its press's alike.
+pub fn word_key_corner(height : Double) -> Double {
+  if comma_look_set.untracked() { comma_control_corner } else { height / 2.0 }
+}
+
+///|
+/// word_key_corner as a kept style's corner: a pill's, or rounded-md.
+pub fn word_key_radius() -> ui::Radius {
+  if comma_look_set.untracked() { .Exact(comma_control_corner) } else { .Full }
+}
+
+///|
 /// A control's corner where it is a capsule in still.fail's look (a button of words, a chip, a key to record a
 /// shortcut): in Comma's look its controls' (Button's rounded-md: comma_control_corner). Read as it is made.
 pub fn capsule_control_corner() -> Double {

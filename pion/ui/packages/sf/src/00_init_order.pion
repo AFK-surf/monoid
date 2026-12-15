@@ -30,6 +30,9 @@ pub let comma_composer_corner : Double = comma_tokens::radius_3xl
 /// The Comma look's corner of a key of an icon alone (Button's iconOnly, a bar's keys: radius-sm, 6 pt).
 pub let comma_icon_key_corner : Double = 6.0
 
+/// The Comma look's corner of a panel's tab (RightSidebar's tabs: radius-xs, 4 pt; its × a key's radius-sm).
+pub let comma_tab_corner : Double = 4.0
+
 /// The Comma look's room between two keys side by side (a bar's keys, a group's: WindowBar's and RightSidebar's
 /// actions, gap-xs, 4 pt), so the grounds of two lit at once never meet.
 pub let comma_keys_gap : Double = 4.0
@@ -2931,7 +2934,7 @@ fn wide_block() -> ui::Style {
 
 // origin: page.mbt:609:1:29:29
 fn pg_action() -> ui::Style {
-  css_kept(152, "p=S1 radius=Full")
+  style_kept(152, fn() { ui::css("p=S1").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: page.mbt:613:1:39:39
@@ -3069,7 +3072,7 @@ fn bar_field_editing() -> ui::Style {
 
 // origin: page_bar.mbt:45:1:36:36
 fn bar_field_framed() -> ui::Style {
-  style_kept(173, fn() { bar_field_box().then(ui::css("bg=Card border=B0_5 border_color=Line")) })
+  style_kept(173, fn() { bar_field_box().then(ui::css(if comma_look_now() { "bg=Card border=B1 border_color=Line" } else { "bg=Card border=B0_5 border_color=Line" })) })
 }
 
 // origin: page_bar.mbt:49:5:30:30
@@ -3827,9 +3830,9 @@ fn panel_text_box() -> ui::Style {
 
 // origin: parts.mbt:887:1:36:36
 fn panel_button_box() -> ui::Style {
-  css_kept(223, (
-    #|row h=S6 px=S2_5 gap=S1 radius=Full align=ACenter justify=JCenter hovered{bg=Hover} disabled{opacity=O50}
-  ))
+  style_kept(223, fn() { ui::css((
+    #|row h=S6 px=S2_5 gap=S1 align=ACenter justify=JCenter hovered{bg=Hover} disabled{opacity=O50}
+  )).then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: parts.mbt:893:1:39:39
@@ -4666,7 +4669,8 @@ fn narrow_bar_row() -> ui::Style {
 
 // origin: reader.mbt:750:1:34:34
 fn narrow_top_box() -> ui::Style {
-  css_kept(257, "row h=S12 px=S1_5 align=ACenter radius=Full")
+  // (a capsule; in Comma's look round its 36 keys 6 in, concentric: radius-xl)
+  style_kept(257, fn() { ui::css("row h=S12 px=S1_5 align=ACenter").then(ui::style(radius=if comma_look_now() { .Exact(comma_float_corner) } else { .Full })) })
 }
 
 // origin: reader.mbt:754:1:34:34
@@ -4676,7 +4680,7 @@ fn narrow_top_end() -> ui::Style {
 
 // origin: reader.mbt:760:1:35:35
 fn narrow_back_box() -> ui::Style {
-  css_kept(259, "row min_w=S9 h=S9 pl=S1 pr=S2_5 align=ACenter radius=Full hovered{bg=Tint}")
+  style_kept(259, fn() { ui::css("row min_w=S9 h=S9 pl=S1 pr=S2_5 align=ACenter hovered{bg=Tint}").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: reader.mbt:764:1:32:32
@@ -4684,9 +4688,9 @@ let narrow_key_side : Double = 36.0
 
 // origin: reader.mbt:768:1:37:37
 fn narrow_top_button() -> ui::Style {
-  css_kept(260, (
-    #|w=S9 h=S9 align=ACenter justify=JCenter radius=Full hovered{bg=Tint} selected{bg=Tint}
-  ))
+  style_kept(260, fn() { ui::css((
+    #|w=S9 h=S9 align=ACenter justify=JCenter hovered{bg=Tint} selected{bg=Tint}
+  )).then(ui::style(radius=icon_key_radius())) })
 }
 
 // origin: reader.mbt:779:1:42:42
@@ -5941,7 +5945,7 @@ fn tab_list_capsules() -> ui::Style {
 
 // origin: tab_bar_node.mbt:431:1:30:30
 fn tab_groove() -> ui::Style {
-  style_kept(324, fn() { ui::css("row min_w=S0 h=S7 px=S1_5 gap=S1 align=ACenter").then(ui::style(radius=if comma_look_now() { .Exact(comma_menu_row_corner) } else { .Full })) })
+  style_kept(324, fn() { ui::css("row min_w=S0 h=S7 px=S1_5 gap=S1 align=ACenter").then(ui::style(radius=if comma_look_now() { .Exact(comma_tab_corner) } else { .Full })) })
 }
 
 // origin: tab_bar_node.mbt:435:1:34:34
@@ -8572,7 +8576,12 @@ let viewer_moved : Double = 6.0
 pub let viewer_bar_reach : Double = 72.0
 
 // origin: viewer_bar.mbt:58:5:33:33
-pub let viewer_bar_h : Double = 45.0
+pub let viewer_bar_own_h : Double = 45.0
+
+/// The viewer's bar's height: 45; in Comma's look its window bar's (wide_bar_h's 42), as a page's bar beside it.
+pub fn viewer_bar_h() -> Double {
+  if comma_look_set.untracked() { comma_bar_h } else { viewer_bar_own_h }
+}
 
 // origin: viewer_bar.mbt:75:5:34:34
 pub let viewer_bar_ms : Double = 240.0

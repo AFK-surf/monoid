@@ -59,7 +59,7 @@ fn pane_bar_node(parent : view::View, said : () -> Option[PaneBarSaid], back : (
       // (16 between back and the title, none where there is no back: chat_bar_inner's gap)
       inner.show(fn() { now().back is Some(_) }, fn(b) {
         b.padding(.Is((0.0, 0.0, ui::Space::px(.S4), 0.0)), loc="src/sfdesk/pane_bar_node.pion@stillfail") |> ignore
-        sf::icon_button_node(b, "chevron-left", fn() { now().back.unwrap_or("") }, back, tips=tips, loc="src/sfdesk/pane_bar_node.pion@stillfail") |> ignore
+        sf::icon_button_node(b, "chevron-left", fn() { now().back.unwrap_or("") }, back, tips=tips, size=sf::bar_key_side(), loc="src/sfdesk/pane_bar_node.pion@stillfail") |> ignore
       }, loc="src/sfdesk/pane_bar_node.pion@stillfail")
       inner.box(fn(t) {
         bar_fills(t

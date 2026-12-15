@@ -221,7 +221,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
       } else if p >= 1.0 {
         field_edge(hot=true, solid=solid)
       } else {
-        (control_edge_w, mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
+        (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
       }
     }), loc="src/controls/field_node.pion@ui")
     |> ignore

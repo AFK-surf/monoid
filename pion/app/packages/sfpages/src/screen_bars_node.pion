@@ -674,7 +674,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         m.pick(at_once=true, sim_wide, fn(slot, is_sim) {
           slot.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           if is_sim {
-            slot.height(.Is(Some(sf::viewer_bar_h - 1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.pion@stillfail").padding(.Is((ui::Space::S1.px(), 0.0, ui::Space::S1.px(), 0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            slot.height(.Is(Some(sf::viewer_bar_h() - 1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_bars_node.pion@stillfail").padding(.Is((ui::Space::S1.px(), 0.0, ui::Space::S1.px(), 0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
             slot.box(fn(left) {
               left.row(.Is(true), loc="src/sfpages/screen_bars_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_bars_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
               sim_bar_title_node(left, pg)
