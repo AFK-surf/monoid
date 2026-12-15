@@ -217,7 +217,17 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
     Some(ev) => return Some(ev)
     None => ()
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", self.live_value(st, topic_text(topic, "key"))), None))
+  let key = topic_text(topic, "key")
+  let view = match self.transcript_view(st, key) {
+    Some(v) => v
+    None => return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([]), None))
+  }
+  let cached = self.live_timeline_of(st, key)
+  let stations = self.station_names(present::choose_scope_of(st))
+  let (base, scanned) = cached.log.activity(stations, self.lang)
+  if scanned { self.transcripts.activity_scans += 1 }
+  let act = present::live_activity_value(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", base_codec::json_obj([("activity", act)])), None))
 }
 
 /// A session as the clients show it (`present.ts` `session`: its status in words, its model's names), its times in

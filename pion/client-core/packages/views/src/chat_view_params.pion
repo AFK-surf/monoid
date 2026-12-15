@@ -125,41 +125,44 @@ fn own_thread_from_detail(db : sql::Sql, station : String, key : String) -> Opti
   }
 }
 
+// Follow chat_record_for_session's order, stopping even on a row with a null thread.
+fn active_bound_thread(db : sql::Sql, station : String, session : String) -> Option[Int] {
+  let exact = fn(key : String) -> Option[Option[Int]] {
+    match store::chat_thread_by_id(db, station, 0, key) {
+      sql::SqlResult::Ok(Some(t)) => return Some(t)
+      _ => ()
+    }
+    match store::chat_thread_by_session(db, station, key) {
+      sql::SqlResult::Ok(t) => t
+      _ => None
+    }
+  }
+  match exact(session) { Some(t) => return t; None => () }
+  let conv = conversation_of_session(db, station, session)
+  if conv != session { return exact(conv).unwrap_or(None) }
+  match store::chat_thread_by_agent(db, station, session) {
+    sql::SqlResult::Ok(Some(t)) => t
+    _ => None
+  }
+}
+
 /// `views.ts` `boundThread(station, key)`: resolves the still.fail thread bound to `key` or its conversation anchor.
 pub fn bound_thread_for_session(db : sql::Sql, station : String, key : String) -> Option[Int] {
   if station.length() == 0 || key.length() == 0 {
     return None
   }
-  match chat_record_for_session(db, station, key) {
-    Some(rec) => {
-      let rj = parse_json_or_null(rec.json)
-      match j_opt_int(rj, "thread") {
-        Some(t) => return Some(t)
-        None => ()
-      }
-    }
+  match active_bound_thread(db, station, key) {
+    Some(t) => return Some(t)
     None => ()
   }
   let anchor = conversation_of_session(db, station, key)
   if anchor != key {
-    match store::get_chat_by_session_any(db, station, anchor) {
-      sql::SqlResult::Ok(Some(rec)) => {
-        let rj = parse_json_or_null(rec.json)
-        match j_opt_int(rj, "thread") {
-          Some(t) => return Some(t)
-          None => ()
-        }
-      }
+    match store::chat_thread_by_session(db, station, anchor, any_archive=true) {
+      sql::SqlResult::Ok(Some(Some(t))) => return Some(t)
       _ => ()
     }
-    match store::get_chat_by_key(db, station, 1, anchor) {
-      sql::SqlResult::Ok(Some(rec)) => {
-        let rj = parse_json_or_null(rec.json)
-        match j_opt_int(rj, "thread") {
-          Some(t) => return Some(t)
-          None => ()
-        }
-      }
+    match store::chat_thread_by_id(db, station, 1, anchor) {
+      sql::SqlResult::Ok(Some(Some(t))) => return Some(t)
       _ => ()
     }
     match store::thread_of_session(db, station, anchor) {

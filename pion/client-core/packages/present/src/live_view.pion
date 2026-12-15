@@ -264,3 +264,20 @@ pub fn live_phase(message : base_codec::Json, now : Double) -> base_codec::Json 
     }
   }
 }
+
+/// Only the activity field crosses the Live wire. Its timeline is already in the log's activity base.
+pub fn live_activity_value(end : Int, view : LiveView, activity_base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
+  let unread = end == 0 && view.told.unwrap_or(0) > 0
+  let steps : Array[base_codec::Json] = []
+  if !unread {
+    for s in view.steps {
+      if step_shown(s, end) { steps.push(s) }
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("steps", base_codec::json_arr(steps)),
+    ("phase", if unread { base_codec::Json::Null } else { view.phase }),
+  ]
+  match view.rate { Some(r) => fields.push(("rate", base_codec::json_num(r))); None => () }
+  history_activity_with(base_codec::json_obj(fields), activity_base, lang, offset_min=offset_min)
+}

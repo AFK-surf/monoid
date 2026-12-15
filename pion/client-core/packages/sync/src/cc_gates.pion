@@ -177,14 +177,14 @@ pub fn ClientCore::confirm_cloud_auth_key(
 }
 
 fn ClientCore::lookup_session_for_thread(self : ClientCore, station : String, th : Int, listed : Option[views::ListedChatRead] = None) -> Option[String] {
-  let (id, row) = match views::projected_listed_chat(listed, self.db, station, Some(th)) {
-    Some(pair) => pair
-    None => match store::get_chat_by_thread(self.db, station, th) {
-      sql::SqlResult::Ok(Some(rec)) => (rec.id, parse_lineage_json(rec.json))
+  let (id, session) = match views::projected_listed_chat(listed, self.db, station, Some(th)) {
+    Some((key, row)) => (key, proto_str(row, "session"))
+    None => match store::chat_active_id_session_by_thread(self.db, station, th) {
+      sql::SqlResult::Ok(Some(pair)) => pair
       _ => return None
     }
   }
-  match proto_str(row, "session") {
+  match session {
     Some(sk) if sk.length() > 0 => Some(sk)
     _ => if id.length() > 0 { Some(id) } else { None }
   }

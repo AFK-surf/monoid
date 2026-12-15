@@ -173,7 +173,7 @@ test "chat.xshare: shown at once as asked, its station told, the workspace newly
   let sb2 = XsStation::new()
   core.attach_station_transport(XS_B + "/sb2", sb2.transport(), workspace=XS_B)
   xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\",\"creator\":{\"id\":\"lin@example.com\"}}")
-  sc_put_chat(core, OPS_WS + "/st1", "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7}")
+  r5_first_chat_row(core, OPS_WS + "/st1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7}")
   // nothing shared yet: the line says so, B offered (A, its own workspace, never), the viewer may change it
   let before = xs_chat_share(core, 1)
   xs_must(xs_s(before, "session") == "s-1" && xs_s(before, "text") == i18n::tr("zh", "core-views.xshare.none"), "none yet: " + base_codec::json_stringify(before))
