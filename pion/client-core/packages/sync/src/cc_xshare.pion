@@ -13,6 +13,7 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 import "words"
 
 /// One of the workspaces the account is in, as its `/v1/me` says (`xshare.ts` `Place`).
@@ -1244,8 +1245,9 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
       }
       _ => false
     }
+    // (a row read: the title its list shows, a new chat's where no one named it; one not read yet: its link)
     let title = match row {
-      Some(r) => xs_str(r, "title").unwrap_or(link)
+      Some(r) => views::chat_row_title(r, self.lang)
       None => link
     }
     let may = match place {

@@ -105,8 +105,11 @@
 //    or parameter no station serves (`NEVER_SERVED`: a message's edit route, a card's answer route, `/events?after=`).
 //
 // 16. No production source under `packages/` but `packages/views/src/titles_view.pion` (generated catalogs aside) names
-//    `"core-views.new_chat"` outside a `//` comment: what a chat no one named is called is said there alone
-//    (`chat_untitled`, `chat_row_title`, `chat_view_title`, …), so no page works out a title of its own again.
+//    `"core-views.new_chat"` outside a `//` comment (a string holding `//` hides nothing after it): what a chat no one
+//    named is called is said there alone (`chat_untitled`, `chat_row_title`, `chat_view_title`, …), so no page works out
+//    a title of its own again, and nothing kept says it. No source of `packages/views/src` or `packages/present/src` but
+//    `NAMED_READERS` reads a row's raw `"named"` (`json_get`, `cj_at`, `shared_field`; `NAMED_OTHER` names those whose
+//    `"named"` is no chat's): a station's row is put in words once, as it comes (`normalize_station_chat_row`).
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -199,6 +202,10 @@ const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/ans
 // Rule 16: the one source that may say what a chat no one named is called.
 const TITLES_SRC = "packages/views/src/titles_view.pion";
 const NEW_CHAT_KEY = '"core-views.new_chat"';
+// Rule 16: the sources that read a station row's `named` (what it is called) and put the row in words.
+const NAMED_READERS = ["packages/views/src/titles_view.pion", "packages/views/src/station_row_norm.pion"];
+// Rule 16: sources whose `"named"` is no chat row's, each with what it is.
+const NAMED_OTHER = { "packages/present/src/present_profile.pion": "a profile's models it named" };
 // The app's packages (rule 6): what it ships is read of them.
 const appRoot = path.resolve(root, "..", "app", "packages");
 // `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
@@ -264,11 +271,31 @@ function codeOnly(text) {
   return code;
 }
 
-function codeOnlyOf(text) {
+/// `text` with its comments alone blanked, its strings kept as they stand (`codeOnlyOf`'s reading of where each begins
+/// and ends): what a rule naming a string literal reads, so a `//` in a string (`"https://…"`) hides nothing after it.
+/// `raw`: `#|` raw string lines kept too (a rule naming a literal reads them), else blanked as no code calls in them.
+const WITH_STRINGS = new Map();
+const WITH_STRINGS_NO_RAW = new Map();
+
+function withStrings(text, raw = true) {
+  const kept = raw ? WITH_STRINGS : WITH_STRINGS_NO_RAW;
+  let code = kept.get(text);
+  if (code === undefined) {
+    code = codeOnlyOf(text, true, raw);
+    kept.set(text, code);
+  }
+  return code;
+}
+
+function codeOnlyOf(text, keepStrings = false, keepRaw = true) {
   const n = text.length;
   const out = text.split("");
-  const blank = (from, to) => {
+  const blankAny = (from, to) => {
     for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  // (a string's words: blanked unless they are kept)
+  const blank = (from, to) => {
+    if (!keepStrings) blankAny(from, to);
   };
   // A string's words from `p` (after its `"`, or after the `}` that closed an interpolation): where they end, and how.
   const words = (p) => {
@@ -290,14 +317,15 @@ function codeOnlyOf(text) {
   let i = 0;
   if (text.startsWith("#!") && text[2] !== "[") {
     while (i < n && text[i] !== "\n") i++;
-    blank(0, i);
+    blankAny(0, i);
   }
   while (i < n) {
     const ch = text[i];
     if ((ch === "/" && text[i + 1] === "/") || (ch === "#" && text[i + 1] === "|")) {
       const from = i;
       while (i < n && text[i] !== "\n") i++;
-      blank(from, i);
+      if (ch === "/" || !keepRaw) blankAny(from, i);
+      else blank(from, i);
       continue;
     }
     if (ch === "'" || (ch === "b" && text[i + 1] === "'" && !/[A-Za-z0-9_]/.test(text[i - 1] ?? ""))) {
@@ -1294,16 +1322,52 @@ function checkNeverServed(files, read) {
   return errors;
 }
 
-/// Rule 16: each production source but `TITLES_SRC` and the generated catalogs naming `NEW_CHAT_KEY`.
+/// Rule 16: each production source but `TITLES_SRC` and the generated catalogs naming `NEW_CHAT_KEY` in its code or
+/// strings (never a comment's words: `withStrings`), and each view or present source but `NAMED_READERS` reading a row's
+/// raw `"named"` (`namedReads`).
 function checkChatTitles(files, read) {
   const errors = [];
   for (const rel of files) {
     if (rel === TITLES_SRC || /^packages\/i18n\/src\/catalog_gen[^/]*\.pion$/.test(rel)) continue;
-    // (what is said of it in a `//` comment is no title)
-    const code = read(rel).split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+    const code = withStrings(read(rel));
     if (code.includes(NEW_CHAT_KEY)) errors.push(`${rel}: names ${NEW_CHAT_KEY}: a chat's title comes of ${TITLES_SRC} alone (chat_untitled, chat_title_or_new, chat_row_title, chat_view_title)`);
+    if (/^packages\/(views|present)\/src\//.test(rel) && !NAMED_READERS.includes(rel) && !(rel in NAMED_OTHER)) {
+      for (const at of namedReads(withStrings(read(rel), false))) errors.push(`${rel}: ${at}: reads a station row's raw "named": a row is put in words by ${NAMED_READERS.join(" and ")} alone (normalize_station_chat_row, chat_row_title_opt)`);
+    }
   }
   return errors;
+}
+
+/// Each `json_get(…, "named")`, `json_obj_get(…, "named")`, `cj_at(…, "named")` or `shared_field(…, "named")` of
+/// `code` (comments and raw string lines blanked, strings and character literals skipped as the call's words), its last
+/// argument read at the call's own depth (a trailing comma aside, its own parentheses taken off): where it stands, as
+/// `line N`.
+function namedReads(code) {
+  const found = [];
+  const re = /\b(json_get|json_obj_get|cj_at|shared_field)\s*\(/g;
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    let depth = 1;
+    let k = re.lastIndex;
+    const commas = [];
+    for (; k < code.length && depth > 0; k++) {
+      const c = code[k];
+      if (c === '"' || c === "'") {
+        // (a string or a character: what it holds is no bracket and no comma)
+        for (k++; k < code.length && code[k] !== c && code[k] !== "\n"; k++) if (code[k] === "\\") k++;
+        continue;
+      }
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") depth--;
+      else if (c === "," && depth === 1) commas.push(k);
+    }
+    // (its arguments after the first, a trailing comma's empty one left out)
+    const args = commas.map((at, j) => code.slice(at + 1, j + 1 < commas.length ? commas[j + 1] : k - 1).trim()).filter((a) => a !== "");
+    let last = args.length > 0 ? args[args.length - 1] : "";
+    while (/^\(.*\)$/s.test(last)) last = last.slice(1, -1).trim();
+    if (last === '"named"') found.push(`line ${code.slice(0, m.index).split("\n").length}`);
+  }
+  return found;
 }
 
 function putOpsOf(text) {
@@ -1672,6 +1736,27 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkChatTitles(["packages/sync/src/cc_x.pion"], r).length === 1, "rule 16: another source naming the new chat's key fails");
     assert(checkChatTitles(["packages/views/src/chat_view.pion"], r).length === 0, "rule 16: a comment naming it passes");
     assert(checkChatTitles(["packages/views/src/other.pion"], () => src["packages/i18n/src/catalog_gen_zh.pion"]).length === 1, "rule 16: what a catalog says fails anywhere but a catalog");
+    const one = (text, rel = "packages/sync/src/cc_y.pion") => checkChatTitles([rel], () => text).length;
+    assert(one('let u = "https://x.test/" + i18n::tr(lang, "core-views.new_chat")\n') === 1, "rule 16: a string holding // hides nothing after it");
+    assert(one('let u = "a // b" // "core-views.new_chat"\n') === 0, "rule 16: a comment after a string holding // passes");
+    assert(one('#| raw "core-views.new_chat"\n') === 1, "rule 16: a raw string line naming it fails");
+    assert(one('let c = \'"\' + "core-views.new_chat"\n') === 1, "rule 16: a quote in a char literal opens no string");
+    // (a row's raw `named`, read outside the sources that put it in words)
+    const v = "packages/views/src/chat_list_x.pion";
+    assert(one('let n = base_codec::json_get(row, "named")\n', v) === 1, "rule 16: views reading json_get(row, \"named\") fails");
+    assert(one('let n = cj_at(j_of(row, "x"), "named")\n', "packages/present/src/p_x.pion") === 1, "rule 16: present reading cj_at(…, \"named\") fails, its first argument a call");
+    assert(one('let n = shared_field(\n  row,\n  "named",\n)\n', v) === 1 && one('let n = shared_field(\n  row,\n  "named"\n)\n', v) === 1, "rule 16: over lines, with a trailing comma or none");
+    assert(one('let n = json_get(named_of(row), "title")\nlet s = s == "named"\n', v) === 0, "rule 16: another field, or the word compared, passes");
+    assert(one('// json_get(row, "named")\n', v) === 0, "rule 16: a comment passes");
+    assert(one('let n = json_get(row, "named")\n', "packages/sync/src/cc_z.pion") === 0, "rule 16: sync is not held to views' reads");
+    assert(one('let n = json_get(row, "named")\n', "packages/views/src/station_row_norm.pion") === 0 && one('let n = json_get(row, "named")\n', TITLES_SRC) === 0, "rule 16: the readers that word a row pass");
+    assert(one('let n = cj_at(o, "named")\n', "packages/present/src/present_profile.pion") === 0, "rule 16: NAMED_OTHER passes");
+    assert(one("let n = json_get(pick(row, ')'), \"named\")\n", v) === 1, "rule 16: a character literal's bracket leaves the depth as it is");
+    assert(one("let n = json_get(pick(row, '('), \"title\")\nlet m = json_get(row, \"named\")\n", v) === 1, "rule 16: a character literal's bracket hides no read after it");
+    assert(one('let n = json_get(row, ("named"))\n', v) === 1 && one('let n = json_get(row, (("named")))\n', v) === 1, "rule 16: its own parentheses taken off");
+    assert(one('let n = base_codec::json_obj_get(fields, "named")\n', v) === 1, "rule 16: json_obj_get reads it too");
+    assert(one('let doc = \n#|json_get(row, "named")\n', v) === 0, "rule 16: a raw string line holds no call");
+    assert(one('let u = "#|" + json_get(row, "named")\n', v) === 1, "rule 16: #| in a string opens no raw line");
   }
   console.log("check-structure self-test: ok");
 }
@@ -1727,5 +1812,5 @@ if (process.argv.includes("--self-test")) {
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources`);
 }

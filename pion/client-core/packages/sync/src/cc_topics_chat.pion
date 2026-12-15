@@ -1222,7 +1222,7 @@ fn ClientCore::chat_whole_row_shown(
   sess : String,
   final_st : String,
   dest_ws : String,
-  raw : Option[base_codec::Json] = None,
+  raw : Option[views::NormalizedChatRow] = None,
   resolved : Option[Option[store::ChatLocation]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let briefs = self.station_briefs_for_scope(dest_ws)
@@ -1238,7 +1238,8 @@ fn ClientCore::chat_whole_row_shown(
   // whole: not where the viewer's marks read its thread to; else its record as held)
   let places = self.xshare_place_roles()
   let made = match raw {
-    Some(r) => {
+    Some(norm) => {
+      let r = norm.as_json()
       let said_unread = Some(if present::cj_bool(r, "unread") == Some(true) { 1 } else { 0 })
       views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true, archive_hint=Some(self.current_archive_hint()), fails_gone=self.current_fails_gone_for_station(final_st), places~)
     }
@@ -1330,18 +1331,12 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
   // What its station said of it, read as its card shows (`topics.ts:531-545`: the read's row first, the record held
   // after): one not archived its row whole (`views.ts` `peekChatRow`'s `#wholeOf`), never said archived.
   let peek_gen = self.auth.workspace_auth_gen(dest_ws).to_int64()
-  let peeked = match self.chat_peeks.get(final_st, final_sess) {
-    Some(slot) => match slot.state {
-      ChatPeekState::Loaded(Some(row), ag) if ag == peek_gen => Some(row)
-      _ => None
-    }
-    None => None
-  }
+  // (in words as the device keeps a row, `data.ts` `inWords`, as `peekChatRow` takes it)
+  let peeked = self.chat_peeks.loaded_row(final_st, final_sess, peek_gen, self.lang)
   match peeked {
     // (`Boolean(row.archived)`, `sync.ts` `chatPeekShown`)
-    Some(row) if !peek_row_archived(row) =>
-    // (in words as the device keeps a row, `data.ts` `inWords`, as `peekChatRow` takes it)
-    match self.chat_whole_row_shown(st, sess, final_st, dest_ws, raw=Some(archived_row_in_words(row, self.lang))) {
+    Some(row) if !peek_row_archived(row.as_json()) =>
+    match self.chat_whole_row_shown(st, sess, final_st, dest_ws, raw=Some(row)) {
       sql::SqlResult::Ok(base_codec::Json::Obj(fs)) => return Some(protocol::CoreEvent::Value(id, present::cj_without(base_codec::Json::Obj(fs), "archived"), None))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       _ => ()
@@ -1382,12 +1377,14 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       let cur_auth_gen = self.auth.workspace_auth_gen(dest_ws).to_int64()
       match self.chat_peeks.get(final_st, final_sess) {
         Some(slot) => match slot.state {
-          ChatPeekState::Loaded(Some(raw_row), ag) => {
-            if ag == cur_auth_gen {
+          ChatPeekState::Loaded(Some(_), _) =>
+          // (the row read above, in words once a turn, where it is still that read's)
+          match if cur_auth_gen == peek_gen && peeked.is_some() { peeked } else { self.chat_peeks.loaded_row(final_st, final_sess, cur_auth_gen, self.lang) } {
+            Some(row) => {
               let row_j = views::project_chat_peek_raw(
                 final_st,
                 final_sess,
-                archived_row_in_words(raw_row, self.lang),
+                row,
                 briefs,
                 self.viewer_marks,
                 self.rt.now(),
@@ -1396,6 +1393,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
               )
               return Some(protocol::CoreEvent::Value(id, self.chat_peek_archived_shown(row_j), None))
             }
+            None => ()
           }
           ChatPeekState::Loaded(None, ag) => {
             if ag == cur_auth_gen {

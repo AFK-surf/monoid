@@ -147,7 +147,8 @@ fn ClientCore::outside_hits(
       Some(op) => !present::cj_true(op, "led")
       None => true
     }
-    not_led && search_titled(doc, words)
+    // (titled as `chat_find` titles it: a row no one named says no words)
+    not_led && search_title_has(views::chat_row_title_opt(doc, self.lang).unwrap_or(""), words)
   }
   let is_shared = fn(doc : base_codec::Json) -> Bool { outside_doc_shared(doc, ws_scope) }
   match views::listed_search_outside_bounded(self.db, briefs, words, OUTSIDE_SHOWN, self.lang, eligible, is_shared, opened=opened) {

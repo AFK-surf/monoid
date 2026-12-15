@@ -424,4 +424,121 @@ PY
 python3 "$ROOT/pion/app/scripts/check-window-globals.py" --self-test
 python3 "$ROOT/pion/app/scripts/check-window-globals.py" "$ROOT"
 
-echo "OK: check-hygiene.sh passed all 9 static hygiene gates"
+# Gate 10: what a chat no one named is called is the core's word alone (pion/client-core's titles_view.pion, said by
+# its rows' `untitled` and their titles): no production source of the app's packages names "core-views.new_chat" in
+# code or a string (a `//` comment's words aside; a `//` inside a string comments nothing), so no page works out a
+# chat's title, or compares one with it, again. Tests and the generated word tables (00_init_order.pion) aside.
+python3 - "$ROOT" <<'PY'
+import os, sys, tempfile
+
+KEY = '"core-views.new_chat"'
+
+def without_comments(text):
+    # Each `//` comment blanked; strings ("…", '…', `#|` raw lines) kept as they stand, a string's `\{ … }`
+    # interpolation read as code (its own strings and braces among it) until the brace that closes it.
+    out = []
+    i, n = 0, len(text)
+    depths = []  # per open interpolation: its brace depth
+
+    def string_words(j):
+        # From just after a string's opening quote (or an interpolation's closing brace): where its words end, and how.
+        while j < n:
+            c = text[j]
+            if c == "\n":
+                return j, "open"
+            if c == '"':
+                return j + 1, "closed"
+            if c == "\\" and j + 1 < n:
+                if text[j + 1] == "{":
+                    return j + 2, "interp"
+                j += 2
+                continue
+            j += 1
+        return j, "open"
+
+    while i < n:
+        c = text[i]
+        if c == "/" and text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c == "#" and text.startswith("#|", i) and not depths:
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(text[i:j])
+            i = j
+            continue
+        if c == "'":
+            j = i + 1
+            while j < n and text[j] != "'" and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append(text[i:j])
+            i = j
+            continue
+        resumes = c == "}" and depths and depths[-1] == 0
+        if c == '"' or resumes:
+            j, how = string_words(i + 1)
+            out.append(text[i:j])
+            if not resumes and how == "interp":
+                depths.append(0)
+            if resumes and how != "interp":
+                depths.pop()
+            i = j
+            continue
+        if depths:
+            if c == "{":
+                depths[-1] += 1
+            elif c == "}":
+                depths[-1] -= 1
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+assert KEY in without_comments('let u = "https://x/" + sf::t("core-views.new_chat")\n')
+assert KEY not in without_comments('let u = "a // b" // sf::t("core-views.new_chat")\n')
+assert KEY not in without_comments('// sf::t("core-views.new_chat")\nlet x = 1\n')
+assert KEY in without_comments("let q = '\"' + sf::t(\"core-views.new_chat\")\n")
+assert KEY in without_comments('let a = "\\{scrub("https://foo")}" + sf::t("core-views.new_chat")\n')
+assert KEY in without_comments('let a = "x \\{f("a", "b//c")} y" + sf::t("core-views.new_chat")\n')
+assert KEY not in without_comments('let a = "\\{f("u")}" // sf::t("core-views.new_chat")\n')
+
+def offenders(root):
+    # Each production source under a package's `src` (its subdirectories too): where it names KEY.
+    found = []
+    for pkg in sorted(os.listdir(root)):
+        src = os.path.join(root, pkg, "src")
+        if not os.path.isdir(src):
+            continue
+        for dirpath, dirnames, filenames in os.walk(src):
+            dirnames.sort()
+            for name in sorted(filenames):
+                if not name.endswith(".pion") or name.endswith("_test.pion") or name == "00_init_order.pion":
+                    continue
+                path = os.path.join(dirpath, name)
+                with open(path, encoding="utf-8") as f:
+                    code = without_comments(f.read())
+                if KEY in code:
+                    line = code[: code.index(KEY)].count("\n") + 1
+                    found.append((os.path.relpath(path, os.path.dirname(os.path.dirname(os.path.dirname(root)))), line))
+    return found
+
+# (its walk: a source in a subdirectory of a package's src found, a test or a word table not)
+with tempfile.TemporaryDirectory() as tmp:
+    fake = os.path.join(tmp, "pion", "app", "packages")
+    os.makedirs(os.path.join(fake, "p", "src", "settings"))
+    for rel, text in [("p/src/settings/x.pion", 'let t = sf::t("core-views.new_chat")\n'), ("p/src/y_test.pion", 'sf::t("core-views.new_chat")\n'), ("p/src/00_init_order.pion", '"core-views.new_chat"\n'), ("p/src/z.pion", '// "core-views.new_chat"\n')]:
+        with open(os.path.join(fake, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+    assert [o[0] for o in offenders(fake)] == ["pion/app/packages/p/src/settings/x.pion"], offenders(fake)
+
+errors = []
+for rel, line in offenders(os.path.join(sys.argv[1], "pion", "app", "packages")):
+    errors.append(f"{rel}:{line}: names {KEY}: a chat's title (and whether it has one: `untitled`) is the core's")
+if errors:
+    for e in errors:
+        print(f"::error::{e}", file=sys.stderr)
+    sys.exit(1)
+PY
+
+echo "OK: check-hygiene.sh passed all 10 static hygiene gates"

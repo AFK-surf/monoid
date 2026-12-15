@@ -195,7 +195,7 @@ fn read_marked_row(station : String, id : String, last_active : Int64, text : St
   }
   let thread = j_opt_int(raw, "thread")
   Some(MarkedRow::{
-    id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: j_opt_str_any(raw, "title").unwrap_or(""),
+    id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: chat_row_title_opt(raw, lang).unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active), thread,
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
     login, quick, waits, system, mine, watch: has_active_watch(agents), unread,

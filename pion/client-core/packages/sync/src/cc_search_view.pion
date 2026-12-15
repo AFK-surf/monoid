@@ -164,7 +164,13 @@ fn search_opened(row : base_codec::Json) -> base_codec::Json {
 }
 
 fn search_titled(row : base_codec::Json, words : Array[String]) -> Bool {
-  let title = vault_core::js_lower(search_text(row, "title"))
+  // (a row shown as a new chat has no title a search finds it by)
+  !present::cj_true(row, "untitled") && search_title_has(search_text(row, "title"), words)
+}
+
+/// Whether `title` holds every one of `words` (lower case), and there is one.
+fn search_title_has(title : String, words : Array[String]) -> Bool {
+  let title = vault_core::js_lower(title)
   for word in words {
     if !title.contains(word) {
       return false

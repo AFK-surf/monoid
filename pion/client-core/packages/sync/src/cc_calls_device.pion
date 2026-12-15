@@ -485,7 +485,8 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
       self.lang
     }
   }
-  self.set_row_language(eff_lang)
+  // (what the device says as it starts: its rows worded after the first views, never at once)
+  self.set_row_language(eff_lang, reword=false)
   let product = i18n::product_of(self.cloud_origin)
   let brand = match client_name {
     "" => brand_name(product, cloud_channel_is_beta(), true)

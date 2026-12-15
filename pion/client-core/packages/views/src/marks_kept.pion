@@ -199,7 +199,7 @@ fn marks_kept_build_item(
     Some(th) if th >= 0 => fields.push(("thread", base_codec::json_int(th)))
     _ => ()
   }
-  fields.push(("title", base_codec::json_str(j_opt_str_any(raw, "title").unwrap_or(""))))
+  fields.push(("title", base_codec::json_str(given_title_of(raw).unwrap_or(""))))
   fields.push(("what", base_codec::json_str(what)))
   match seq {
     Some(s) => fields.push(("seq", base_codec::json_int64(s)))

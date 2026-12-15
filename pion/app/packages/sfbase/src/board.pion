@@ -117,7 +117,7 @@ struct BoardHere {
 
 ///|
 /// The words each draft started here began its chat with, by that chat's row's key (`<station>/<key>`): its card's
-/// title while the core's pending row says 新对话 (board_title_of).
+/// title while the core's pending row says no one named it yet (`untitled`, board_title_of).
 // kept across runs: put back by board_reset as a run starts
 // moved to 00_init_order.pion: board_titles_here
 
@@ -915,7 +915,7 @@ pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
 /// The card of draft started `s` while the core lists no chat of it: at work on its station, its words its title.
 fn board_coming(s : BoardStarted, title : String) -> ChatItem {
   let starting = sf::t("web-main.board.starting")
-  chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(s.key)), ("session", codec::Json::String(s.key)), ("clientKey", codec::Json::String(s.key)), ("station", codec::Json::String(s.draft.station)), ("stationName", codec::Json::String(s.draft.station_name)), ("title", codec::Json::String(title)), ("state", codec::Json::String("run")), ("stage", codec::Json::String("run")), ("pending", codec::Json::True), ("stateLead", codec::Json::String("wait")), ("stateText", codec::Json::String(starting)), ("stateRest", codec::Json::String(starting))])))
+  chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(s.key)), ("session", codec::Json::String(s.key)), ("clientKey", codec::Json::String(s.key)), ("station", codec::Json::String(s.draft.station)), ("stationName", codec::Json::String(s.draft.station_name)), ("title", codec::Json::String(title)), ("state", codec::Json::String("run")), ("stage", codec::Json::String("run")), ("pending", codec::Json::True), ("untitled", if title == "" { codec::Json::True } else { codec::Json::False }), ("stateLead", codec::Json::String("wait")), ("stateText", codec::Json::String(starting)), ("stateRest", codec::Json::String(starting))])))
 }
 
 ///|
@@ -932,10 +932,10 @@ pub fn board_rich_title_of(item : ChatItem) -> Option[String] {
 }
 
 ///|
-/// What a card of chat `item` is titled: its own, but while its chat is being made (the core's pending row, titled 新对话
-/// till its station names it) the words it was started with.
+/// What a card of chat `item` is titled: its own, but while its chat is being made and no one named it (the core's
+/// pending row, `untitled` till its station names it) the words it was started with.
 pub fn board_title_of(item : ChatItem) -> String {
-  if item.pending && item.title == sf::t("core-views.new_chat") {
+  if item.pending && item.untitled {
     match collections::ordered_map_get_mapkey(board_titles_here, row_name(item)) {
       Some(t) => t
       Option::None =>

@@ -89,6 +89,8 @@ pub struct ChatItem {
   pub origin_thread : Option[Double]
   pub people_text : String
   pub pending : Bool
+  /// Whether no one named it yet: its `title` is the core's new-chat words (`untitled`).
+  pub untitled : Bool
   pub settled : Bool
   pub swipe_archive : Bool
   pub watch_ask : Option[String]
@@ -425,6 +427,7 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     },
     people_text: settings::text(s, "peopleText"),
     pending: settings::flag(s, "pending"),
+    untitled: settings::flag(s, "untitled"),
     settled: settings::flag(s, "settled"),
     // (not while it goes to another station: read only till it is there)
     swipe_archive: settings::flag(s, "swipeArchive") && chat_moving_of(settings::field(s, "moving")) is Option::None,

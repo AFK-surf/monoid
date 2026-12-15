@@ -25,6 +25,7 @@ pub enum MaintJob {
   SlackWho
   SlackIdentity
   SlackBot
+  SharedReword
   MdCopy
   MdSwap
   LogRecount
@@ -246,6 +247,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::slack_said_backfill_pending(db) {
     self.maint_add(maint_task("slack.bot", MaintJob::SlackBot))
+  }
+  if store::maint_shared_reword_pending(db, self.lang) {
+    self.maint_add(maint_task("shared.reword", MaintJob::SharedReword))
   }
   self.jobs_kept.pruning = false
   self.jobs_prune()
@@ -821,6 +825,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       }
       s
     }
+    MaintJob::SharedReword => self.shared_reword_step(b, n)
     MaintJob::LogRecount => {
       let s = store::maint_log_recount(db, b)
       // (counted anew as it ends, as `#recount`'s `ended`)

@@ -24,6 +24,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["reconnecting", opt("String"), { doc: "Its station's link coming back, or failing and retried, in words (\"正在重连 Willow…\"): the row is marked with a\nturning ring. Absent while linked (and while offline), and from the `chats` list's rows (StationState `reconnecting`)." }],
   ["time", opt(map("RowStamp")), { doc: "Its times in words, by field (`lastActiveAt`)." }],
   ["pending", opt("bool"), { doc: "A new chat asked for here that its station has not made yet. Absent otherwise." }],
+  ["untitled", opt("bool"), { doc: "Whether the chat has no title yet (its `title` is the localized placeholder). Absent when titled." }],
   ["people", opt(vec("RowPerson")), { doc: "Who is in it, for its pictures: who started it first, then everyone who wrote in it, each once. From a\nstation that does not say: absent." }],
   ["creator", opt("RowCreator"), { doc: "Who started it, as in `people`: its picture is marked so." }],
   ["peopleText", opt("String"), { said: true, doc: "Its people in words, who started it said (\"小王 发起 · Lina、你\"), with `people`." }],
@@ -79,7 +80,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
 export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
-  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
+  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "untitled", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
 ];
 
