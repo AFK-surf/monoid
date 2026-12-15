@@ -1515,16 +1515,40 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   assert.match(check, /prep\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
   assert.match(check, /wasm_pkg\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
 
-  // 7. pull_request indirect test tiering for station_tests and station_host_sessions,
-  // preserving full merge_group coverage and keeping check_base enabled for deferred indirect paths.
+  // 7. pull_request three-tier station_tests split (targeted check-station-pr for changed station/test/*.test.ts,
+  // full 8-shard check-station for harness/CI changes and merge_group) + station_host_sessions tiering,
+  // preserving full merge_group coverage and keeping check_base enabled for deferred paths.
   for (const p of [
-    "station/src/cli.ts",
-    "station/test/foo.test.ts",
     "scripts/check.sh",
+    "scripts/station-slice.sh",
+    "station/test/run-files.mjs",
+    "station/test/setup-env.mjs",
     ".github/workflows/pipeline.yml",
   ]) {
-    assert.equal(runPlan([p]).station_tests, "true", `merge_group station_tests true for direct path ${p}`);
-    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_tests, "true", `PR station_tests kept for direct path ${p}`);
+    const mq = runPlan([p]);
+    assert.equal(mq.station_tests, "true", `merge_group station_tests true for harness/CI path ${p}`);
+    assert.equal(mq.station_tests_pr, "false", `merge_group station_tests_pr false for ${p}`);
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "true", `PR station_tests kept for harness/CI path ${p}`);
+    assert.equal(pr.station_tests_pr, "false", `PR station_tests_pr false when full station_tests runs for ${p}`);
+  }
+  {
+    const mqSrc = runPlan(["station/src/cli.ts"]);
+    assert.equal(mqSrc.station_tests, "true", "merge_group station_tests true for station/src/cli.ts");
+    assert.equal(mqSrc.station_tests_pr, "false", "merge_group station_tests_pr false for station/src/cli.ts");
+    const prSrc = runPlan(["station/src/cli.ts"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(prSrc.station_tests, "false", "PR station_tests deferred to merge_group for station/src/cli.ts");
+    assert.equal(prSrc.station_tests_pr, "false", "PR station_tests_pr false when no station/test/*.test.ts changed");
+    assert.equal(prSrc.check_base, "true", "PR check_base stays true for station/src/cli.ts");
+
+    const mqTest = runPlan(["station/test/foo.test.ts"]);
+    assert.equal(mqTest.station_tests, "true", "merge_group station_tests true for station/test/foo.test.ts");
+    assert.equal(mqTest.station_tests_pr, "false", "merge_group station_tests_pr false for station/test/foo.test.ts");
+    const prTest = runPlan(["station/test/foo.test.ts"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(prTest.station_tests, "false", "PR station_tests deferred to merge_group for station/test/foo.test.ts");
+    assert.equal(prTest.station_tests_pr, "true", "PR station_tests_pr true for station/test/foo.test.ts");
+    assert.equal(prTest.check_base, "true", "PR check_base stays true for station/test/foo.test.ts");
+    assert.equal(prTest.check_linux, "false", "PR check_linux false for station/test/foo.test.ts");
   }
   for (const p of [
     "shared/lock.ts",
@@ -1534,8 +1558,36 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "client/shell/src/net.rs",
     "client/i18n/catalog/zh/station.json",
   ]) {
-    assert.equal(runPlan([p]).station_tests, "true", `merge_group station_tests true for indirect path ${p}`);
-    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).station_tests, "false", `PR station_tests deferred for indirect path ${p}`);
+    const mq = runPlan([p]);
+    assert.equal(mq.station_tests, "true", `merge_group station_tests true for indirect path ${p}`);
+    assert.equal(mq.station_tests_pr, "false", `merge_group station_tests_pr false for indirect path ${p}`);
+    const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(pr.station_tests, "false", `PR station_tests deferred for indirect path ${p}`);
+    assert.equal(pr.station_tests_pr, "false", `PR station_tests_pr false for indirect path ${p}`);
+  }
+  // Non-station .github/actions/* precision: no false-positive station/Windows/check triggers while keeping actual consumers.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const pionUi = runPlan([".github/actions/pion-ui/action.yml"], { GITHUB_EVENT_NAME: ev });
+    assert.equal(pionUi.station_tests, "false", `${ev} station_tests false for actions/pion-ui`);
+    assert.equal(pionUi.station_tests_pr, "false", `${ev} station_tests_pr false for actions/pion-ui`);
+    assert.equal(pionUi.launcher_windows, "false", `${ev} launcher_windows false for actions/pion-ui`);
+    assert.equal(pionUi.check_base, "false", `${ev} check_base false for actions/pion-ui`);
+    assert.equal(pionUi.check_linux, "false", `${ev} check_linux false for actions/pion-ui`);
+    assert.equal(pionUi.pion_scale, "true", `${ev} pion_scale true for actions/pion-ui`);
+    assert.equal(pionUi.side_core, "true", `${ev} side_core true for actions/pion-ui`);
+    assert.equal(pionUi.tui, "true", `${ev} tui true for actions/pion-ui`);
+    assert.equal(pionUi.mac_beta, "true", `${ev} mac_beta true for actions/pion-ui`);
+    assert.equal(pionUi.win_beta, "true", `${ev} win_beta true for actions/pion-ui`);
+    assert.equal(pionUi.release_smoke, ev === "merge_group" ? "true" : "false", `${ev} release_smoke for actions/pion-ui`);
+
+    for (const act of [".github/actions/apt/action.yml", ".github/actions/ensure-sqlite-dev/action.yml"]) {
+      const out = runPlan([act], { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.station_tests, "false", `${ev} station_tests false for ${act}`);
+      assert.equal(out.station_tests_pr, "false", `${ev} station_tests_pr false for ${act}`);
+      assert.equal(out.launcher_windows, "false", `${ev} launcher_windows false for ${act}`);
+      assert.equal(out.check_base, "false", `${ev} check_base false for ${act}`);
+      assert.equal(out.check_linux, "false", `${ev} check_linux false for ${act}`);
+    }
   }
 
   for (const p of [

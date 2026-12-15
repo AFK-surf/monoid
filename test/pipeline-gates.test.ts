@@ -949,3 +949,14 @@ test("check-base and check-linux range=all standalone workflow filters stay iden
     assert.equal(m[1], expected, `${job} standalone workflow regex matches scripts/plan.sh standalone_wf verbatim`);
   }
 });
+
+test("check-station-pr runs only on pull_request when station_tests_pr=true and is required by gate", () => {
+  assert.ok(jobBlock(pipeline, "plan").includes("station_tests_pr: ${{ steps.plan.outputs.station_tests_pr }}"), "plan outputs station_tests_pr");
+  assert.ok(needsOf(jobBlock(pipeline, "gate")).includes("check-station-pr"), "gate waits for check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "true" } }), true, "PR runs check-station-pr when planned");
+  assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "false" } }), false, "PR skips check-station-pr when not planned");
+  assert.equal(evalJob("check-station-pr", {}, { ...queue, outputs: { station_tests_pr: "true" } }), false, "merge_group skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { outputs: { station_tests_pr: "true" } }), false, "main push skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { event: "workflow_dispatch", outputs: { station_tests_pr: "true" } }), false, "workflow_dispatch skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
+});
