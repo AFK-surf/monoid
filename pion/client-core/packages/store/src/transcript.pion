@@ -137,6 +137,22 @@ pub fn transcript_has_from(db : sql::Sql, st : String, key : String, start : Int
   any_row(db, "SELECT 1 FROM transcript WHERE station = ? AND session = ? AND i >= ? LIMIT 1", [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(start)])
 }
 
+/// One row of `transcript_put`'s write, as it was written one statement a row.
+let TR_PUT_1 : String = "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)"
+
+/// `TR_PUT_1` of `n` rows, four parameters a row.
+fn tr_put_rows(n : Int) -> String {
+  let rows : Array[String] = []
+  for _ in 0..<n {
+    rows.push("(?, ?, ?, ?)")
+  }
+  "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES " + rows.join(", ")
+}
+
+/// The sizes `transcript_put` writes in, largest first, each one statement made once (so SQLite keeps four prepared, never
+/// one a length), the largest 256 parameters, under SQLite's oldest bound of 999.
+let TR_PUT_CHUNKS : Array[(Int, String)] = [(64, tr_put_rows(64)), (16, tr_put_rows(16)), (4, tr_put_rows(4)), (1, TR_PUT_1)]
+
 /// Items into a transcript by number, in place of those held under the same numbers (those held the same not
 /// written); `cut_after`: nothing past it is kept (`putLog`). Whether anything changed; an error leaves it as it was.
 /// `slack`: given in the same transaction what was written (and the cut), as `putLog` keeps `slack_said` with it.
@@ -181,27 +197,51 @@ pub fn transcript_put(
         sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
+      // What differs from what is held, in the order given: written in rows of `TR_PUT_CHUNKS` at a time, so 200 items
+      // are 5 statements, not 200. SQLite writes a statement's rows left to right, each a delete and an insert as
+      // one statement each did (the `log_bytes` triggers fire as they did, and a number given twice ends as its last).
+      let pending : Array[(Int, base_codec::Json, String)] = []
       for it in items {
         let json = base_codec::json_stringify(it.1)
         if held.get(it.0) == Some(json) {
           continue
         }
-        match b.run_typed("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[
-          sql::SqlParam::Text(st),
-          sql::SqlParam::Text(key),
-          sql::SqlParam::Int(it.0),
-          sql::SqlParam::Text(json),
-        ]) {
+        pending.push((it.0, it.1, json))
+      }
+      let mut at = 0
+      while at < pending.length() {
+        let left = pending.length() - at
+        let mut size = 1
+        let mut stmt = TR_PUT_1
+        for c in TR_PUT_CHUNKS {
+          if left >= c.0 {
+            size = c.0
+            stmt = c.1
+            break
+          }
+        }
+        let params : Array[sql::SqlParam] = []
+        for x in at..<(at + size) {
+          params.push(sql::SqlParam::Text(st))
+          params.push(sql::SqlParam::Text(key))
+          params.push(sql::SqlParam::Int(pending[x].0))
+          params.push(sql::SqlParam::Text(pending[x].2))
+        }
+        match b.run_typed(stmt, params=params) {
           sql::SqlResult::Ok(_) => {
             changed = true
-            if held.get(it.0).is_none() && !fresh_seen.contains(it.0) {
-              fresh_seen.set(it.0, true)
-              fresh.push(it.0)
+            for x in at..<(at + size) {
+              let n = pending[x].0
+              if held.get(n).is_none() && !fresh_seen.contains(n) {
+                fresh_seen.set(n, true)
+                fresh.push(n)
+              }
+              written.push((n, pending[x].1))
             }
-            written.push(it)
           }
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
+        at += size
       }
     }
     match cut_after {
