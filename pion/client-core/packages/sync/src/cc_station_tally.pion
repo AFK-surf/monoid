@@ -376,6 +376,12 @@ pub fn ClientCore::station_tally_refresh(
       all(name)
     }
     all("fleet")
+    // (the long jobs are whose by the Slack identities each station's chat part says: `viewer_slack_users_at`)
+    let mut slack_said = s.stations_broad
+    for ev in s.overviews {
+      slack_said = slack_said || ev.1.contains("part")
+    }
+    if slack_said { all("longJobs") }
     if updates { all("stationUpdates") }
     // (a lock's page whose upgrade lists its stations with their updates reads them again: `upgrade_reads_updates`)
     let waited : Array[String] = []

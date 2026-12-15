@@ -13,7 +13,7 @@ fn fdi_must(ok : Bool, what : String) -> Unit {
 }
 
 fn fdi_named(id : String, archived : Bool) -> store::ChatNamed {
-  store::ChatNamed::{ id, marked: false, json: None, title: Some("t-" + id), thread: None, archived, mine: false }
+  store::ChatNamed::{ id, marked: false, json: None, title: Some("t-" + id), thread: None, archived, mine: false, creator: None }
 }
 
 // (what each key looked at once let go of, as `forget_drawn_chats_pages` did before `NamedFacts`)

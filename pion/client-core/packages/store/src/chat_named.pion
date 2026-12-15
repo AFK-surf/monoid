@@ -27,6 +27,8 @@ pub struct ChatNamed {
   pub thread : Option[Int]
   pub archived : Bool
   pub mine : Bool
+  /// Its record's `creator` as the column gives it (`json_extract`), read by the jobs' reads alone (none elsewhere).
+  pub creator : Option[String]
 }
 
 /// Link candidates including thread and archive mark, by id and session. Each arm names what was asked by the column
@@ -37,9 +39,10 @@ pub fn sql_chat_named_many() -> String {
   "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
 }
 
-/// Job candidates only. An id that is also its own session was already found by the first arm.
+/// Job candidates only, each with its record's `creator` (whose the chat is, apart from who took part in it). An id
+/// that is also its own session was already found by the first arm.
 pub fn sql_chat_job_many() -> String {
-  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
+  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, json_extract(c.json, '$.creator') FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, json_extract(c.json, '$.creator') FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
 }
 
 /// The records of chats by their keys, `?1` the keys `[[station, archived, id], …]` as JSON.
@@ -364,6 +367,7 @@ struct NamedCandidate {
   title : Option[String]
   thread : Option[Int]
   mine : Bool
+  creator : Option[String]
 }
 
 /// `namedBefore`: listed before archived, the one by the id asked before one by its session, by its place, by its id.
@@ -487,6 +491,7 @@ fn named_read(
       title: r.col_opt_text(5),
       thread: if jobs { None } else { named_thread(r, 6) },
       mine: r.col_int(if jobs { 6 } else { 8 }) != 0,
+      creator: if jobs { r.col_opt_text(7) } else { None },
     }
     let req = r.col_text(3)
     let k = c.station + "\u{1}" + req
@@ -552,10 +557,10 @@ fn named_record_key(f : NamedCandidate) -> String {
 /// A target's first candidate as `chatNamedMany` gives it: none where its record was to be read and is gone.
 fn named_of(f : NamedCandidate, records : Map[String, String], archived_records : Bool, columns_only : Bool) -> Option[ChatNamed] {
   if columns_only || (f.archived && !archived_records) {
-    return Some(ChatNamed::{ id: f.id, marked: f.marked, json: None, title: f.title, thread: f.thread, archived: f.archived, mine: f.mine })
+    return Some(ChatNamed::{ id: f.id, marked: f.marked, json: None, title: f.title, thread: f.thread, archived: f.archived, mine: f.mine, creator: f.creator })
   }
   match records.get(named_record_key(f)) {
-    Some(j) => Some(ChatNamed::{ id: f.id, marked: f.marked, json: Some(j), title: f.title, thread: f.thread, archived: f.archived, mine: f.mine })
+    Some(j) => Some(ChatNamed::{ id: f.id, marked: f.marked, json: Some(j), title: f.title, thread: f.thread, archived: f.archived, mine: f.mine, creator: f.creator })
     None => None
   }
 }
@@ -622,6 +627,7 @@ fn read_opened_named(
           thread: named_thread(r, 6),
           archived: r.col_int(3) != 0,
           mine: r.col_int(8) != 0,
+          creator: None,
         })
       } else {
         None
@@ -693,11 +699,12 @@ fn read_opened_named(
 }
 
 /// `agent`'s statement for many sessions at once, `?1` the pairs `[[station, session], …]` as JSON: every listed chat
-/// each is among the agents of (`chat_agent`), with its place, title and `mine`, of `chat_named_id`'s columns.
+/// each is among the agents of (`chat_agent`), with its place, title and `mine`, of `chat_named_id`'s columns, and its
+/// record's `creator`.
 /// `c.archived IN (0, 0)` (equivalent to `c.archived = a.archived` since `a.archived = 0`) makes SQLite without
-/// `ANALYZE` pick the covering index `chat_named_id` rather than looking up `chat` via its primary key.
+/// `ANALYZE` find each chat by `chat_named_id`'s key; its `creator` is then read of that one record.
 pub fn sql_chat_agent_many() -> String {
-  "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c WHERE a.station = json_extract(k.value, '$[0]') AND a.session = json_extract(k.value, '$[1]') AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id"
+  "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine, json_extract(c.json, '$.creator') FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c WHERE a.station = json_extract(k.value, '$[0]') AND a.session = json_extract(k.value, '$[1]') AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id"
 }
 
 /// The listed chat each `(station, session)` is among the agents of, the first by its place and then its id, as
@@ -729,7 +736,7 @@ pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)]) -> sql:
     }
     if first {
       places.set(k, ord)
-      out.set(k, ChatNamed::{ id, marked: false, json: None, title: r.col_opt_text(4), thread: None, archived: false, mine: r.col_int(5) != 0 })
+      out.set(k, ChatNamed::{ id, marked: false, json: None, title: r.col_opt_text(4), thread: None, archived: false, mine: r.col_int(5) != 0, creator: r.col_opt_text(6) })
     }
     true
   }) {
