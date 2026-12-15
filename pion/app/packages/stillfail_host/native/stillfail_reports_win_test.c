@@ -532,6 +532,19 @@ static void test_pion_panic(void) {
   sf_win_take_last_panic(got, sizeof got);
   check_eq("hook: an address and a path from the root left out", got, "proj/src/main.pion");
   check("hook: no space, = or , in it", strpbrk(got, " =,\n") == NULL);
+  // a home's name beside `src/`, a relative path, a phone number, an address: none said
+  sf_win_pion_panic_hook("open Documents/notes.txt for +12025550123 at https://example.com/alex ~/x id 123456", "/Users/alex/src/a.pion", 7);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a home's name, a relative path, a phone number and an address left out", got, "src/a.pion:7:open_for_at_id_123456");
+  sf_win_pion_panic_hook("x", "C:\\Users\\alex\\src\\a.pion", 1);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a Windows home's name beside src", got, "src/a.pion:1:x");
+  sf_win_pion_panic_hook("x", "/home/alex/src/a.pion", 1);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a Linux home's name beside src", got, "src/a.pion:1:x");
+  sf_win_pion_panic_hook("index 1234 out of bounds len 5678", "/home/alex/work/sfbase/src/a.pion", 2);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a package under a home, short numbers kept", got, "sfbase/src/a.pion:2:index_1234_out_of_bounds_len_5678");
   sf_win_pion_panic_hook(NULL, NULL, 0);
   check("hook: nothing said, nothing kept", sf_win_take_last_panic(got, sizeof got) == 0);
 
@@ -550,9 +563,11 @@ static void test_pion_panic(void) {
   const char *want_head = "exc=SIGABRT(0xe05f0001) panic=sfbase/src/chat_view.pion:120:unwrap_on_None frames=";
   check("panic detail: panic= before frames=", strncmp(out, want_head, strlen(want_head)) == 0);
   // a panic as long as one may be, with the frames: still said whole
-  char longest[SF_PANIC_MAX + 1];
-  memset(longest, 'p', SF_PANIC_MAX);
-  longest[SF_PANIC_MAX] = '\0';
+  char longest[SF_PANIC_MAX + 1], words[400], file[200];
+  memset(words, 'w', sizeof words - 1);
+  words[sizeof words - 1] = '\0';
+  snprintf(file, sizeof file, "/a/b/%s/src/main.pion", "a-package-name-long-enough-to-fill-the-file-part-whole");
+  check("longest panic made", sf_panic_format(words, file, 1234567, longest, sizeof longest) == SF_PANIC_MAX);
   snprintf(back.panic, sizeof back.panic, "%s", longest);
   sf_win_format_trace_detail(&back, out, sizeof out);
   const char *said = strstr(out, longest), *frames = strstr(out, " frames=");
@@ -560,7 +575,23 @@ static void test_pion_panic(void) {
   // a kept file someone changed: held to the value's bytes again
   snprintf(back.panic, sizeof back.panic, "%s", "a b=c,d\nmail@x");
   sf_win_format_trace_detail(&back, out, sizeof out);
-  check("a changed panic held to its bytes", strstr(out, "panic=a_b_c_d_mail_x ") != NULL);
+  check("a changed panic made again by the same rules", strstr(out, "panic=a_b_c_d ") != NULL);
+  // what a changed file could say of a person: made again, none of it is said
+  const char *changed[][2] = {
+      {"/Users/alex/file", "panic=file "},
+      {"alex@example.com:3:x", "panic=:3:x "},
+      {"~/notes.txt", "panic=notes.txt "},
+      {"https://example.com/alex", "panic=https "},
+      {"C:\\Users\\alex\\notes.txt", "panic=C "},
+      {"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now", "panic=sfbase/src/a.pion:12:call_at_now "},
+      {"/Users/alex/src/a.pion:3:open_Documents/notes.txt", "panic=src/a.pion:3:open "},
+  };
+  for (size_t i = 0; i < sizeof changed / sizeof changed[0]; i++) {
+    snprintf(back.panic, sizeof back.panic, "%s", changed[i][0]);
+    sf_win_format_trace_detail(&back, out, sizeof out);
+    check(changed[i][0], strstr(out, changed[i][1]) != NULL && strstr(out, "alex") == NULL && strstr(out, "example") == NULL &&
+                             strstr(out, "12025550123") == NULL);
+  }
   // no panic: nothing of it in the JSON or the detail
   sf_test_crash(&r, SF_WIN_CODE_SIGABRT, NULL, 0);
   jl = sf_win_write_crash_json_buf(&r, json, sizeof json);

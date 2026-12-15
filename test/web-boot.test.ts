@@ -9,6 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
+import { isNoise, thrownText, WEB_FATAL } from "../web/src/mbui/client-error.ts";
 
 const APP_JS = readFileSync(new URL("../pion/app/web/app.js", import.meta.url), "utf8");
 const CORE_TS = readFileSync(new URL("../web/src/mbui/core.ts", import.meta.url), "utf8");
@@ -294,8 +295,10 @@ function startPage(standalone = false) {
   const font = Promise.withResolvers<void>(), accounts = Promise.withResolvers<void>(), fade = Promise.withResolvers<void>();
   const calls: string[] = [];
   const hooks: { __mbBeforeRun?: () => Promise<void>; __mbappBoot?: (p: Promise<unknown>) => void } = {};
+  const reports: [string, string][] = [];
   const boot = vm.runInNewContext(stripTypeScriptTypes(`(async () => { ${CORE_TS.slice(start, end)} })()`), {
     globalThis: hooks, interLatin: "font", fetchCarried: () => font.promise, appFile: (name: string) => name,
+    thrownText, isNoise, WEB_FATAL, reportClientError: (source: string, message: string) => reports.push([source, message]),
     host: () => ({}), bootGoesWithFirstFrame() {}, PREVIEW_ORIGIN: "", takeShare() {},
     cores: { get handOver() { calls.push("accounts"); return accounts.promise; } },
     referral: { want() { calls.push("claim"); } },
@@ -309,7 +312,7 @@ function startPage(standalone = false) {
       hooks.__mbappBoot!(before.then(() => calls.push("main")));
     },
   }) as Promise<void>;
-  return { font, accounts, fade, calls, boot, hooks };
+  return { font, accounts, fade, calls, boot, hooks, reports };
 }
 
 test("the app starts to load before the font and accounts arrive, but main waits for both and the mark", async () => {
@@ -328,6 +331,7 @@ test("the app starts to load before the font and accounts arrive, but main waits
     await page.boot;
     assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "claim", "fade", "wait", ...(standalone ? [] : ["main"])]);
     assert.deepEqual(page.hooks, {});
+    assert.deepEqual(page.reports, []);
   }
 });
 
@@ -338,5 +342,7 @@ test("a failed handover rejects boot and removes the hooks before main", async (
   page.accounts.reject(new Error("handover failed"));
   await assert.rejects(page.boot, /handover failed/);
   assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
+  // (the failed boot said as the app's end, as the page's error reports say it)
+  assert.deepEqual(page.reports, [["web_fatal", "Error: handover failed"]]);
   assert.deepEqual(page.hooks, {});
 });

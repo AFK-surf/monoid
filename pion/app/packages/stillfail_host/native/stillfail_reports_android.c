@@ -209,22 +209,23 @@ static int panic_prepare(void) {
   return 1;
 }
 
-// The kept panic, read once a process as the start asks `crash_pending` (reporting on): kept for the detail, its file
-// gone; 1 when there was one.
+// The kept panic, read once a process as the start asks `crash_pending` (reporting on): kept for the detail, 1 when
+// there was one. Its file goes once the detail is taken (`pion_sf_android_detail`, which the app asks at once): a
+// start that ends before then says it the next time. One that says nothing goes now.
 static int panic_take_kept(void) {
   if (atomic_exchange(&panic_read, 1) != 0 || !panic_prepare()) return 0;
   char raw[256];
   ssize_t got = -1;
   int fd = open(panic_path, O_RDONLY | O_CLOEXEC);
-  if (fd >= 0) {
-    got = read(fd, raw, sizeof raw - 1);
-    close(fd);
-    unlink(panic_path);
-  }
-  if (got <= 0) return 0;
-  raw[got] = '\0';
+  if (fd < 0) return 0;
+  got = read(fd, raw, sizeof raw - 1);
+  close(fd);
   char value[SF_PANIC_MAX + 1];
-  if (sf_panic_clean(raw, value, sizeof value) == 0) return 0;
+  if (got > 0) raw[got] = '\0';
+  if (got <= 0 || sf_panic_clean(raw, value, sizeof value) == 0) {
+    unlink(panic_path);
+    return 0;
+  }
   pthread_mutex_lock(&panic_lock);
   snprintf(panic_detail, sizeof panic_detail, "panic=%s", value);
   pthread_mutex_unlock(&panic_lock);
@@ -279,7 +280,10 @@ char *pion_sf_android_detail(const void *what_ptr, int64_t what_len) {
   pthread_mutex_lock(&panic_lock);
   if (panic_detail[0]) {
     out = strdup(panic_detail);
-    if (out) panic_detail[0] = '\0';
+    if (out) {
+      panic_detail[0] = '\0';
+      unlink(panic_path);
+    }
   }
   pthread_mutex_unlock(&panic_lock);
   return out;

@@ -807,7 +807,8 @@ static const NSUInteger SF_MIRRORED = 200;
 @implementation SFPendingScan
 @end
 
-/// Return each new report once, with the latest detail of each kind.
+/// Return each new report once, with the latest detail of each kind (of a crash, the latest that says a Pion panic's
+/// words over any that does not).
 static SFPendingScan *sf_pending_scan(NSArray *reports, id mirrored) {
   SFPendingScan *out = [SFPendingScan new];
   NSMutableSet *seen = [NSMutableSet setWithArray:sf_array(mirrored) ?: @[]];
@@ -826,12 +827,19 @@ static SFPendingScan *sf_pending_scan(NSArray *reports, id mirrored) {
     return ax < by ? NSOrderedAscending : ax > by ? NSOrderedDescending : NSOrderedSame;
   }];
   NSMutableArray<NSString *> *ids = [NSMutableArray array];
+  // (a crash whose detail says a Pion panic's words is said over any that does not, whichever was kept later: the same
+  // abort's MetricKit report, delivered after, says nothing of why)
+  BOOL panicSaid = NO;
   for (NSDictionary *r in fresh) {
     int32_t bit = sf_kept_bit(r[@"kept"]);
     out->mask |= bit;
     [ids addObject:r[@"id"]];
     NSString *detail = bit == 1 ? sf_crash_trace_detail(r[@"kept"]) : bit == 2 ? sf_watchdog_trace_detail(r[@"kept"]) : nil;
-    if (detail.length && bit == 1) out->crashDetail = detail;
+    if (detail.length && bit == 1) {
+      BOOL panic = sf_detail_panic(r[@"kept"][@"pionPanic"] ?: r[@"kept"][@"panic"]) != nil;
+      if (panic || !panicSaid) out->crashDetail = detail;
+      if (panic) panicSaid = YES;
+    }
     if (detail.length && bit == 2) out->hangDetail = detail;
   }
   out->fresh = ids;

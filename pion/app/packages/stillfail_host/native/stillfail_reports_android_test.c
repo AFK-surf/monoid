@@ -263,8 +263,9 @@ static void test_pion_panic(void) {
   // the next start: Java's ANR, and the panic counted as a native crash
   J.answer = 2;
   check("crash_pending: Java's bits and a native crash", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
-  check("crash_pending: the panic's file gone", read_file(kept, got, sizeof got) == (size_t)-1);
+  check("crash_pending: the panic's file kept until its detail is taken", read_file(kept, got, sizeof got) != (size_t)-1);
   check("native_crash detail: the panic", is_detail("panic=sfbase/src/a.pion:9:index_7_out_of_bounds_len_3_in_for"));
+  check("native_crash detail taken: the panic's file gone", read_file(kept, got, sizeof got) == (size_t)-1);
   check("native_crash detail: once", is_detail(NULL));
   char *hang = pion_sf_android_detail("watchdog_hang", 13);
   check("no watchdog_hang detail", hang == NULL);
@@ -273,11 +274,43 @@ static void test_pion_panic(void) {
 
   // a kept file someone changed: held to the value's bytes again (read as a later process would)
   FILE *f = fopen(kept, "wb");
-  fputs("a b=c,d mail@x\n", f);
+  fputs("a b=c,d\nmail@x\n", f);
   fclose(f);
   atomic_store(&panic_read, 0);
   check("a changed panic still counted", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
-  check("a changed panic held to its bytes", is_detail("panic=a_b_c_d_mail_x"));
+  check("a changed panic made again by the same rules", is_detail("panic=a_b_c_d"));
+  // what a changed file could say of a person: made again, none of it is said
+  const char *changed[][2] = {
+      {"/Users/alex/file\n", "panic=file"},
+      {"alex@example.com:3:x\n", "panic=:3:x"},
+      {"https://example.com/alex\n", "panic=https"},
+      {"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now\n", "panic=sfbase/src/a.pion:12:call_at_now"},
+      {"/Users/alex/src/a.pion:3:open_Documents/notes.txt\n", "panic=src/a.pion:3:open"},
+  };
+  for (size_t i = 0; i < sizeof changed / sizeof changed[0]; i++) {
+    f = fopen(kept, "wb");
+    fputs(changed[i][0], f);
+    fclose(f);
+    atomic_store(&panic_read, 0);
+    tell("crash_pending", 13, "", 0, "", 0, 0, 0);
+    check(changed[i][0], is_detail(changed[i][1]));
+  }
+  // a file that says nothing goes at once, with no crash counted
+  f = fopen(kept, "wb");
+  fclose(f);
+  atomic_store(&panic_read, 0);
+  check("an empty panic file counts nothing", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == 2);
+  check("an empty panic file goes at once", read_file(kept, got, sizeof got) == (size_t)-1);
+  // a start that ends before the detail is taken: the next start says it
+  sf_android_pion_panic_hook("boom", "x/src/y.pion", 4);
+  atomic_store(&panic_read, 0);
+  tell("crash_pending", 13, "", 0, "", 0, 0, 0);
+  pthread_mutex_lock(&panic_lock);
+  panic_detail[0] = '\0';  // (the process ended here)
+  pthread_mutex_unlock(&panic_lock);
+  atomic_store(&panic_read, 0);
+  check("not taken: counted again the next start", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
+  check("not taken: said the next start", is_detail("panic=x/src/y.pion:4:boom"));
 
   // reporting off: nothing kept, what was kept let go
   f = fopen(kept, "wb");

@@ -401,9 +401,12 @@ static void test_pion_panic(void) {
   check_eq(sf_crash_trace_detail(panic_kept("pion_rt.c:index_5_out_of_bounds_len_2", NULL, 0)),
            @"sig=SIGABRT panic=pion_rt.c:index_5_out_of_bounds_len_2 app=0.1.163(163)", "panic detail without frames");
   // the longest panic and frames past the limit: the panic whole, frames left out whole
-  char longest[SF_PANIC_MAX + 1];
-  memset(longest, 'p', SF_PANIC_MAX);
-  longest[SF_PANIC_MAX] = '\0';
+  char longest[SF_PANIC_MAX + 1], words[400];
+  memset(words, 'w', sizeof words - 1);
+  words[sizeof words - 1] = '\0';
+  check(sf_panic_format(words, "/a/b/a-package-name-long-enough-to-fill-the-file-part-whole/src/main.pion", 1234567, longest,
+                        sizeof longest) == SF_PANIC_MAX,
+        "longest panic made");
   sf_apple_panic_frame many[16];
   for (int i = 0; i < 16; i++) {
     snprintf(many[i].binary, sizeof many[i].binary, "a-module-with-a-rather-long-name-%02d.dylib", i);
@@ -417,7 +420,20 @@ static void test_pion_panic(void) {
         "frames still said as they fit");
   // a kept file changed on the device: held to the value's bytes again
   NSString *odd = sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @"a b=c,d\nmail@x"});
-  check_eq(odd, @"sig=SIGABRT panic=a_b_c_d_mail_x", "a changed panic held to its bytes");
+  check_eq(odd, @"sig=SIGABRT panic=a_b_c_d", "a changed panic made again by the same rules");
+  // what a changed file could say of a person: made again, none of it is said
+  NSDictionary<NSString *, NSString *> *changed = @{
+    @"/Users/alex/file" : @"sig=SIGABRT panic=file",
+    @"https://example.com/alex" : @"sig=SIGABRT panic=https",
+    @"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now" : @"sig=SIGABRT panic=sfbase/src/a.pion:12:call_at_now",
+    @"/Users/alex/src/a.pion:3:open_Documents/notes.txt" : @"sig=SIGABRT panic=src/a.pion:3:open",
+  };
+  for (NSString *k in changed)
+    check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : k}), changed[k], k.UTF8String);
+  // the hook's own words: a home's name beside `src/`, a relative path, a phone number, an address, none said
+  sf_panic_format("open Documents/notes.txt for +12025550123 at https://example.com/alex", "/Users/alex/src/a.pion", 7, value,
+                  sizeof value);
+  check_eq(@(value), @"src/a.pion:7:open_for_at", "panic words: a home, a relative path, a phone number, an address");
   check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @""}), nil, "an empty panic says nothing");
   check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @[]}), nil, "an odd panic says nothing");
   // MetricKit's report beside a panic's words: both said, the panic before the frames
@@ -435,6 +451,22 @@ static void test_pion_panic(void) {
   check_eq(s1->crashDetail, sf_crash_trace_detail(k), "pending scan: the panic's detail");
   check(s1->fresh.count == 1, "pending scan: told");
   check(sf_pending_scan(files, s1->fresh)->mask == 0, "pending scan: not again once remembered");
+
+  // the same abort's MetricKit report beside the panic's, kept before or after it: the panic's words are said
+  NSDictionary *panicAt = [k mutableCopy];
+  for (NSNumber *mkAt in @[ @1797330000000ULL, @1797330999999ULL ]) {
+    NSDictionary *metric = crash_kept(@{@"signal" : @6}, @[ @[ @"stillfail", @0x20 ] ], mkAt.doubleValue);
+    NSArray *both = @[ @{@"id" : @"mk", @"kept" : metric}, @{@"id" : @"pion-panic-1797330000123", @"kept" : panicAt} ];
+    SFPendingScan *s = sf_pending_scan(both, nil);
+    check(s->mask == 1 && s->fresh.count == 2, "panic and MetricKit: one crash, both told");
+    check_eq(s->crashDetail, sf_crash_trace_detail(panicAt),
+             mkAt.doubleValue > 1797330000123.0 ? "MetricKit kept later: the panic's detail" : "MetricKit kept earlier: the panic's detail");
+    check(sf_pending_scan(both, s->fresh)->mask == 0, "panic and MetricKit: not again");
+  }
+  // two crashes without a panic: the latest's, as before
+  NSDictionary *older = crash_kept(@{@"signal" : @11}, @[], 1), *newer = crash_kept(@{@"signal" : @6}, @[], 2);
+  check_eq(sf_pending_scan(@[ @{@"id" : @"b", @"kept" : newer}, @{@"id" : @"a", @"kept" : older} ], nil)->crashDetail, @"sig=SIGABRT",
+           "no panic: the latest crash's detail");
 }
 
 static void test_watchdog_detail(void) {

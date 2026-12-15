@@ -5,12 +5,17 @@
 //
 //   panic=sfbase/src/chat_view.pion:120:index_7_out_of_bounds_len_3
 //
-// What leaves the device: the file from the component before its last `src/` (a package's `<pkg>/src/<file>.pion`),
-// else its base name, so no folder above the package (a home, a user name) gets out, of `[A-Za-z0-9._/-]` alone, its
-// last SF_PANIC_FILE_MAX bytes; the line only when positive; the message's words joined by `_`, of
-// `[A-Za-z0-9._:/+-]` alone, a word naming an address, a mail or a path from its root (`@`, `\`, `://`, a `/` not
-// after a name's letter: `/Users/…`, `C:/…`, `~/…`) said as `_`, runs of `_` made one; at most SF_PANIC_MAX bytes in
-// all. No space, `=` or `,` is in it, so it stays one word. Only static and stack memory: the hook runs as the
+// What leaves the device:
+// - the file from the component before its last `src/` (a package's `<pkg>/src/<file>.pion`), or from `src/` itself
+//   where that component sits in a home (`Users/<name>/src/…`, `home/<name>/src/…`), else its base name: no folder
+//   above the package (a home, a user name) gets out. Of `[A-Za-z0-9._/-]` alone, its last SF_PANIC_FILE_MAX bytes,
+//   none where they hold `@`, `~` or a component of 7 digits or more;
+// - the line, only when positive;
+// - the message's words joined by `_`, of `[A-Za-z0-9._:+-]` alone. A word with `/`, `\`, `@` or `~` (a path, an
+//   address, a mail) or with 7 digits or more (a phone number, an account's or a time's number) is said as `_`. Runs
+//   of `_` are made one.
+// At most SF_PANIC_MAX bytes in all, with no space, `=` or `,`, so it stays one word. A value read back from where a
+// host kept it is made again by the same rules (`sf_panic_clean`). Only static and stack memory: the hook runs as the
 // process is about to abort, with a heap that may be what failed.
 #ifndef STILLFAIL_PANIC_H
 #define STILLFAIL_PANIC_H
@@ -21,7 +26,6 @@
 #define SF_PANIC_MAX 160
 #define SF_PANIC_FILE_MAX 64
 
-/// The hook Pion's runtime takes (`PionPanicHook`).
 // (inline: each host uses only some of these, and none may warn as unused)
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SF_PANIC_FN static __inline
@@ -29,16 +33,17 @@
 #define SF_PANIC_FN static inline
 #endif
 
+/// The hook Pion's runtime takes (`PionPanicHook`).
 typedef void (*sf_pion_panic_hook_fn)(const char *msg, const char *file, int32_t line);
 
 SF_PANIC_FN int sf_panic_name_char(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
 }
 
-/// A byte of the value as it may stay (`[A-Za-z0-9._:/+-]`), else 0.
-SF_PANIC_FN char sf_panic_value_char(char c) {
-  return (sf_panic_name_char(c) || c == ':' || c == '/' || c == '+') ? c : 0;
-}
+SF_PANIC_FN int sf_panic_sep(char c) { return c == '/' || c == '\\'; }
+
+/// A byte of the message as it may stay (`[A-Za-z0-9._:+-]`), else 0.
+SF_PANIC_FN char sf_panic_word_char(char c) { return (sf_panic_name_char(c) || c == ':' || c == '+') ? c : 0; }
 
 /// `c` written at `out[*o]` unless it would make a second `_` in a row or pass `lim`.
 SF_PANIC_FN void sf_panic_put(char *out, size_t lim, size_t *o, char c) {
@@ -47,65 +52,132 @@ SF_PANIC_FN void sf_panic_put(char *out, size_t lim, size_t *o, char c) {
   out[(*o)++] = c;
 }
 
-/// The file as the value says it, into `out` (`cap` bytes, NUL-ended): its length.
-SF_PANIC_FN size_t sf_panic_file(const char *file, char *out, size_t cap) {
+/// Whether `file[a..b)` is `w` (ASCII, any case).
+SF_PANIC_FN int sf_panic_is(const char *file, size_t a, size_t b, const char *w) {
+  size_t i = 0;
+  for (; a + i < b && w[i]; i++) {
+    char c = file[a + i];
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    if (c != w[i]) return 0;
+  }
+  return a + i == b && !w[i];
+}
+
+/// The file `file[0..n)` as the value says it, into `out` (`cap` bytes, NUL-ended): its length.
+SF_PANIC_FN size_t sf_panic_file_n(const char *file, size_t n, char *out, size_t cap) {
   if (!out || cap == 0) return 0;
   out[0] = '\0';
-  if (!file || !*file) return 0;
-  size_t n = 0;
-  while (file[n] && n < 4096) n++;
+  if (!file || n == 0) return 0;
   // (from the component before the last `src/`, else after the last separator)
   size_t base = 0, from = (size_t)-1;
   for (size_t i = 0; i < n; i++) {
-    char c = file[i];
-    if (c != '/' && c != '\\') continue;
+    if (!sf_panic_sep(file[i])) continue;
     base = i + 1;
-    if (i >= 3 && (file[i - 1] == 'c') && file[i - 2] == 'r' && file[i - 3] == 's' &&
-        (i == 3 || file[i - 4] == '/' || file[i - 4] == '\\')) {
-      size_t s = i - 3;
-      // the package's component, before `src/`
-      size_t p = s >= 1 ? s - 1 : 0;
-      size_t start = p;
-      while (start > 0 && file[start - 1] != '/' && file[start - 1] != '\\') start--;
-      from = s >= 1 ? start : s;
+    if (i < 3 || !sf_panic_is(file, i - 3, i, "src") || (i > 3 && !sf_panic_sep(file[i - 4]))) continue;
+    size_t s = i - 3;  // where `src` starts
+    if (s == 0) {
+      from = 0;
+      continue;
+    }
+    // the package's component, `file[p..s-1)`
+    size_t p = s - 1;
+    while (p > 0 && !sf_panic_sep(file[p - 1])) p--;
+    from = p;
+    // one in a home (`Users/<name>/src`, `home/<name>/src`) is a person's name, not a package's
+    if (p >= 2) {
+      size_t q = p - 1;
+      while (q > 0 && !sf_panic_sep(file[q - 1])) q--;
+      if (sf_panic_is(file, q, p - 1, "users") || sf_panic_is(file, q, p - 1, "home")) from = s;
     }
   }
   size_t begin = from != (size_t)-1 ? from : base;
-  // (a `..` or `.` component left at the head says nothing)
+  // (a separator, `..` or `.` left at the head says nothing)
   for (;;) {
-    if (file[begin] == '/' || file[begin] == '\\') begin += 1;
-    else if (file[begin] == '.' && file[begin + 1] == '.' && (file[begin + 2] == '/' || file[begin + 2] == '\\')) begin += 3;
-    else if (file[begin] == '.' && (file[begin + 1] == '/' || file[begin + 1] == '\\')) begin += 2;
+    if (begin < n && sf_panic_sep(file[begin])) begin += 1;
+    else if (begin + 2 < n && file[begin] == '.' && file[begin + 1] == '.' && sf_panic_sep(file[begin + 2])) begin += 3;
+    else if (begin + 1 < n && file[begin] == '.' && sf_panic_sep(file[begin + 1])) begin += 2;
     else break;
   }
   size_t lim = cap - 1 < SF_PANIC_FILE_MAX ? cap - 1 : SF_PANIC_FILE_MAX;
   if (n - begin > lim) begin = n - lim;
+  // (a mail, a home's `~` or a component of 7 digits or more is no source file's: nothing said of it)
+  size_t digits = 0;
+  for (size_t i = begin; i < n; i++) {
+    char c = file[i];
+    if (c == '@' || c == '~') return 0;
+    if (sf_panic_sep(c)) digits = 0;
+    else if (c >= '0' && c <= '9' && ++digits >= 7) return 0;
+  }
   size_t o = 0;
   for (size_t i = begin; i < n && o < lim; i++) {
-    char c = file[i] == '\\' ? '/' : file[i];
+    char c = sf_panic_sep(file[i]) ? '/' : file[i];
     out[o++] = (sf_panic_name_char(c) || c == '/') ? c : '_';
   }
   out[o] = '\0';
   return o;
 }
 
-/// Whether the word `w` (`n` bytes) names an address, a mail or a path from its root.
+SF_PANIC_FN size_t sf_panic_file(const char *file, char *out, size_t cap) {
+  size_t n = 0;
+  while (file && file[n] && n < 4096) n++;
+  return sf_panic_file_n(file, n, out, cap);
+}
+
+/// Whether the word `w` (`n` bytes) may name a person's thing: a path, an address or a mail (`/`, `\`, `@`, `~`), or
+/// a number of 7 digits or more.
 SF_PANIC_FN int sf_panic_word_private(const char *w, size_t n) {
+  size_t digits = 0;
   for (size_t i = 0; i < n; i++) {
     char c = w[i];
-    if (c == '@' || c == '\\') return 1;
-    if (c == '/' && (i == 0 || !sf_panic_name_char(w[i - 1]))) return 1;
+    if (c == '/' || c == '\\' || c == '@' || c == '~') return 1;
+    if (c >= '0' && c <= '9' && ++digits >= 7) return 1;
   }
   return 0;
 }
 
-/// A Pion panic's value (no `panic=`), into `out` (`cap` bytes, NUL-ended): its length, 0 for nothing to say.
-SF_PANIC_FN size_t sf_panic_format(const char *msg, const char *file, int32_t line, char *out, size_t cap) {
+/// The message's words (split by space and control bytes, and by `_` too with `underscores`) into `out` from `*o`,
+/// up to `lim`.
+SF_PANIC_FN void sf_panic_words(const char *msg, int underscores, char *out, size_t lim, size_t *o) {
+  size_t at = *o;
+  const char *p = msg;
+  size_t seen = 0;
+  while (*p && seen < 4096 && *o < lim) {
+    while (*p && seen < 4096 && ((unsigned char)*p <= 0x20 || (underscores && *p == '_'))) p++, seen++;
+    const char *w = p;
+    while (*p && seen < 4096 && (unsigned char)*p > 0x20 && (unsigned char)*p != 0x7f && !(underscores && *p == '_'))
+      p++, seen++;
+    size_t wn = (size_t)(p - w);
+    if (wn == 0) {
+      if (*p) p++, seen++;
+      continue;
+    }
+    if (*o > at) sf_panic_put(out, lim, o, '_');
+    if (sf_panic_word_private(w, wn)) {
+      sf_panic_put(out, lim, o, '_');
+      continue;
+    }
+    for (size_t i = 0; i < wn; i++) {
+      char c = sf_panic_word_char(w[i]);
+      sf_panic_put(out, lim, o, c ? c : '_');
+    }
+  }
+  // (no `_` at either end)
+  while (*o > at && out[*o - 1] == '_') (*o)--;
+  size_t lead = at;
+  while (lead < *o && out[lead] == '_') lead++;
+  if (lead > at) {
+    for (size_t i = lead; i < *o; i++) out[at + i - lead] = out[i];
+    *o -= lead - at;
+  }
+}
+
+SF_PANIC_FN size_t sf_panic_make(const char *msg, int underscores, const char *file, size_t file_len, int32_t line,
+                                 char *out, size_t cap) {
   if (!out || cap == 0) return 0;
   out[0] = '\0';
   size_t lim = cap - 1 < SF_PANIC_MAX ? cap - 1 : SF_PANIC_MAX;
   char f[SF_PANIC_FILE_MAX + 1];
-  size_t fl = sf_panic_file(file, f, sizeof f);
+  size_t fl = sf_panic_file_n(file, file_len, f, sizeof f);
   size_t o = 0;
   for (size_t i = 0; i < fl && o < lim; i++) out[o++] = f[i];
   if (line > 0) {
@@ -125,59 +197,45 @@ SF_PANIC_FN size_t sf_panic_format(const char *msg, const char *file, int32_t li
     size_t head = o;
     out[o++] = ':';
     size_t at = o;
-    const char *p = msg;
-    size_t seen = 0;
-    while (*p && seen < 4096 && o < lim) {
-      // one word: what lies between bytes of space or control
-      while (*p && (unsigned char)*p <= 0x20 && seen < 4096) p++, seen++;
-      const char *w = p;
-      while (*p && (unsigned char)*p > 0x20 && (unsigned char)*p != 0x7f && seen < 4096) p++, seen++;
-      size_t wn = (size_t)(p - w);
-      if (wn == 0) {
-        if (*p) p++, seen++;
-        continue;
-      }
-      if (o > at) sf_panic_put(out, lim, &o, '_');
-      if (sf_panic_word_private(w, wn)) {
-        sf_panic_put(out, lim, &o, '_');
-        continue;
-      }
-      for (size_t i = 0; i < wn; i++) {
-        char c = sf_panic_value_char(w[i]);
-        sf_panic_put(out, lim, &o, c ? c : '_');
-      }
-    }
-    while (o > at && out[o - 1] == '_') o--;
-    size_t lead = at;
-    while (lead < o && out[lead] == '_') lead++;
-    if (lead > at) {
-      for (size_t i = lead; i < o; i++) out[at + i - lead] = out[i];
-      o -= lead - at;
-    }
+    sf_panic_words(msg, underscores, out, lim, &o);
     if (o == at) o = head;
   }
-  if (o == 0 && msg && *msg) {
-    // (a message with nothing left of it still says there was a panic)
-    out[o++] = '_';
-  }
+  // (a message with nothing left of it still says there was a panic)
+  if (o == 0 && msg && *msg) out[o++] = '_';
   out[o] = '\0';
   return o;
 }
 
-/// A value read back from where a host kept it (its own file, which anything on the device could have changed): held
-/// to the value's bytes again, into `out` (`cap` bytes, NUL-ended), its length.
+/// A Pion panic's value (no `panic=`), into `out` (`cap` bytes, NUL-ended): its length, 0 for nothing to say.
+SF_PANIC_FN size_t sf_panic_format(const char *msg, const char *file, int32_t line, char *out, size_t cap) {
+  size_t n = 0;
+  while (file && file[n] && n < 4096) n++;
+  return sf_panic_make(msg, 0, file, n, line, out, cap);
+}
+
+/// A value read back from where a host kept it (its own file, which anything on the device could have changed),
+/// made again by the same rules (`file[:line][:words]`, its words split at `_` too), into `out` (`cap` bytes,
+/// NUL-ended): its length. A value this made is made the same again.
 SF_PANIC_FN size_t sf_panic_clean(const char *kept, char *out, size_t cap) {
   if (!out || cap == 0) return 0;
   out[0] = '\0';
   if (!kept) return 0;
-  size_t lim = cap - 1 < SF_PANIC_MAX ? cap - 1 : SF_PANIC_MAX, o = 0;
-  for (const char *p = kept; *p && o < lim; p++) {
-    char c = sf_panic_value_char(*p);
-    out[o++] = c ? c : '_';
+  char raw[SF_PANIC_MAX + 1];
+  size_t n = 0;
+  while (kept[n] && n < SF_PANIC_MAX && kept[n] != '\n' && kept[n] != '\r') {
+    raw[n] = kept[n];
+    n++;
   }
-  while (o > 0 && (out[o - 1] == '_' || out[o - 1] == '\n')) o--;
-  out[o] = '\0';
-  return o;
+  raw[n] = '\0';
+  size_t f = 0;
+  while (f < n && raw[f] != ':') f++;
+  const char *rest = f < n ? raw + f + 1 : raw + n;
+  int32_t line = 0;
+  size_t d = 0;
+  while (rest[d] >= '0' && rest[d] <= '9' && d < 9) line = line * 10 + (rest[d] - '0'), d++;
+  if (d > 0 && (rest[d] == ':' || rest[d] == '\0')) rest += rest[d] == ':' ? d + 1 : d;
+  else line = 0;
+  return sf_panic_make(rest, 1, raw, f, line, out, cap);
 }
 
 #endif
