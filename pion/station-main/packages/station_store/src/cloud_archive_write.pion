@@ -226,11 +226,14 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
     let mut unarchived = false
     let mut any_running = false
     let mut multi_ws = false
+    let mut retired = false
     let first_ws = members[0].ws
     for m in members {
       if m.archived_at.is_none() { unarchived = true }
       if m.running { any_running = true }
       if m.ws != first_ws { multi_ws = true }
+      // A workspace this station left (`retired:<id>`) has no fence to seal into (S3Fence takes workspaces alone).
+      match m.ws { Some(w) if w.starts_with("retired:") => retired = true; _ => () }
     }
     if unarchived {
       blocked = Some("not archived")
@@ -238,6 +241,8 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
       blocked = Some("running")
     } else if multi_ws {
       blocked = Some("several workspaces")
+    } else if retired {
+      blocked = Some("retired")
     } else if db.first(
       "SELECT 1 AS x FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1)) AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",
       [ids_j, keys_j],

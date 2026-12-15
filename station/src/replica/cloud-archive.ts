@@ -3,7 +3,7 @@
 import { ArchiveWriter } from "./archive-write.ts";
 import { Catalog } from "./catalog.ts";
 import { archiveManifest } from "./catalog-bundles.ts";
-import { assertDeleteTarget, assertReceiptTarget, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, receiptTargetScope } from "./catalog-access.ts";
+import { assertDeleteTarget, assertReceiptTarget, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, receiptTargetScope, withCatalogWriteLock } from "./catalog-access.ts";
 import { deleteChain, markArchives } from "./archive-gc.ts";
 import { ArchiveRead, archiveBase, checkLegacyPaths } from "./archive-read.ts";
 import { type FileMeta, STATION } from "./format.ts";
@@ -259,6 +259,9 @@ export class CloudArchive {
 
   #running: Promise<void> | null = null;
   #stopping = false;
+  /// Aborted as the station stops: a writer waiting for a catalog another holds (catalog-access.ts
+  /// `withCatalogWriteLock`) gives up at once rather than hold up the stop.
+  readonly #stop = new AbortController();
 
   /// Starts rounds of `upkeep` unless they run (archive upkeep's beat, lifecycle.ts `runArchiveUpkeepIfDue`): never
   /// waited on there, so a first upload of gigabytes at the backup's pace holds up no other upkeep. Round after round
@@ -302,6 +305,7 @@ export class CloudArchive {
   /// No round starts from now; the one under way stops at its next conversation, waited for.
   async stop(): Promise<void> {
     this.#stopping = true;
+    this.#stop.abort();
     await this.#running;
   }
 
@@ -515,6 +519,11 @@ export class CloudArchive {
     return true;
   }
 
+  /// `fn` alone writes the fence of (`target`, `ws`, `origin`) in this process while it runs (live-publish.ts too).
+  #writing<T>(target: Target, ws: string, origin: string, fn: () => Promise<T>): Promise<T> {
+    return withCatalogWriteLock(target.t, ws, origin, fn, this.#stop.signal);
+  }
+
   async #catalog(target: Target, ws: string, origin: string, write = false) {
     const d = this.#d;
     const access = write ? catalogAccess(d.store, target.t, ws, origin, d.origin(), d.formerly?.() ?? [], d.backup) : null;
@@ -524,7 +533,10 @@ export class CloudArchive {
   async seal(anchor: string, targetId: string): Promise<CloudReceipt> {
     const target = this.#targets(true).find((t) => t.t.id === targetId);
     if (!target) throw new Error("No archive target");
-    const ws = this.#wsOf(this.#d.store.cloudConversation(anchor));
+    const conv = this.#d.store.cloudConversation(anchor);
+    // (one held, a retired workspace's among them, is never sealed: no fence takes that workspace)
+    if (conv.blocked || conv.evicted) throw new Error("The conversation changed during seal");
+    const ws = this.#wsOf(conv);
     if (!ws) throw new Error("No workspace");
     const receipts = await this.#batch(target, ws, [anchor]);
     if (!receipts.length) throw new Error("The conversation changed during seal");
@@ -539,13 +551,18 @@ export class CloudArchive {
       if (!this.#active.has(a)) this.#active.set(a, new Set());
       this.#active.get(a)!.add(cancel);
     }
-    let cat: Catalog | undefined;
     try {
-      cat = await this.#catalog(target, ws, this.#d.origin(), true);
-      cat.trackUnpublished();
-      return await this.#stageBatch(cat, target, ws, anchors, () => cancelled, took);
+      return await this.#writing(target, ws, this.#d.origin(), async () => {
+        let cat: Catalog | undefined;
+        try {
+          cat = await this.#catalog(target, ws, this.#d.origin(), true);
+          cat.trackUnpublished();
+          return await this.#stageBatch(cat, target, ws, anchors, () => cancelled, took);
+        } finally {
+          await cat?.discardUnpublished().catch(() => {});
+        }
+      });
     } finally {
-      await cat?.discardUnpublished().catch(() => {});
       for (const a of anchors) {
         const jobs = this.#active.get(a)!;
         jobs.delete(cancel);
@@ -1564,9 +1581,11 @@ export class CloudArchive {
         const deferShared = this.#hasUnverifiedRecovery(target);
         if (deferShared && this.#hasUnverifiedRecovery(target, true)) throw new Error("Archive recovery is incomplete");
         const origin = first.origin || this.#d.origin();
-        const cat = await this.#catalog(target, first.ws, origin, true);
-        this.#preview = undefined;
-        const failed = await markArchives(cat, store, batch, undefined, undefined, deferShared);
+        const { cat, failed } = await this.#writing(target, first.ws, origin, async () => {
+          const cat = await this.#catalog(target, first.ws, origin, true);
+          this.#preview = undefined;
+          return { cat, failed: await markArchives(cat, store, batch, undefined, undefined, deferShared) };
+        });
         const blocked = new Map<string, string>();
         let done = 0;
         for (const item of batch) {
@@ -1581,9 +1600,11 @@ export class CloudArchive {
           }
         }
         if (!done || !await cat.bundles.due(this.#d.now(), false)) return done;
-        const next = await this.#catalog(target, first.ws, origin, true);
-        await next.bundles.compact(this.#d.now(), false);
-        if (next.changed) await next.commit([], this.#d.now());
+        await this.#writing(target, first.ws, origin, async () => {
+          const next = await this.#catalog(target, first.ws, origin, true);
+          await next.bundles.compact(this.#d.now(), false);
+          if (next.changed) await next.commit([], this.#d.now());
+        });
         return done;
       } catch (error) {
         for (const item of batch) store.cloudDeleteQueueFail(item.id, (error as Error).message);
@@ -1624,20 +1645,22 @@ export class CloudArchive {
           if (visited.has(key)) continue;
           visited.add(key);
           const db = this.#d.store.db;
-          const cat = await this.#catalog(target, ws, origin, true);
-          const { pending, swept } = catalogUpkeep(db, binding, ws, origin);
-          const sweep = !force && (swept === null || now < swept || now - swept >= DAY_MS);
-          if (!sweep && !pending && !await cat.bundles.due(now, force)) continue;
-          const cursor = this.#legacyCursor.get(key) ?? { next: 0 };
-          if (pending) this.#legacyCursor.set(key, cursor);
-          await markArchives(cat, this.#d.store, [], sweep ? now : undefined, cursor);
-          if (force && this.#stopping) throw new Error("Backup cleanup stopped");
-          await cat.bundles.compact(now, force);
-          const remains = await cat.get("v:pending") === "1";
-          if (cat.changed) await cat.commit([], now);
-          const hash = cat.committedHash ?? cat.revisionHash;
-          if (!remains) this.#legacyCursor.delete(key);
-          if (hash && sweep) saveCatalogUpkeep(db, binding, ws, origin, target.t.id, hash, { sweptAt: now });
+          await this.#writing(target, ws, origin, async () => {
+            const cat = await this.#catalog(target, ws, origin, true);
+            const { pending, swept } = catalogUpkeep(db, binding, ws, origin);
+            const sweep = !force && (swept === null || now < swept || now - swept >= DAY_MS);
+            if (!sweep && !pending && !await cat.bundles.due(now, force)) return;
+            const cursor = this.#legacyCursor.get(key) ?? { next: 0 };
+            if (pending) this.#legacyCursor.set(key, cursor);
+            await markArchives(cat, this.#d.store, [], sweep ? now : undefined, cursor);
+            if (force && this.#stopping) throw new Error("Backup cleanup stopped");
+            await cat.bundles.compact(now, force);
+            const remains = await cat.get("v:pending") === "1";
+            if (cat.changed) await cat.commit([], now);
+            const hash = cat.committedHash ?? cat.revisionHash;
+            if (!remains) this.#legacyCursor.delete(key);
+            if (hash && sweep) saveCatalogUpkeep(db, binding, ws, origin, target.t.id, hash, { sweptAt: now });
+          });
         } catch (error) {
           // An unavailable bucket must not postpone another bucket's deadline.
           failure ??= error;

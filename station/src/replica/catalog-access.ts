@@ -30,6 +30,45 @@ export function deleteTargetScope(t: NormalizedS3Target): string {
   return digest(t.endpoint, t.bucket, t.prefix, t.encryptionKey);
 }
 
+// One writer at a time per physical fence in this process. A commit deletes the root and leaves the
+// previous revision named, so a second writer opened before it would read a deleted page (404) or lose the CAS (412).
+// FIFO; a writer that would wait while its signal is aborted (a stop) leaves the queue at once, so no stop or handover
+// waits on another's upload. One that finds the fence free goes on, as a deletion drained while stopping does.
+const catalogWriters = new Map<string, Array<() => void>>();
+
+export async function withCatalogWriteLock<T>(target: NormalizedS3Target, ws: string, origin: string,
+    fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const key = deleteTargetScope(target) + "\n" + ws + "\n" + origin;
+  const queue = catalogWriters.get(key);
+  if (!queue) catalogWriters.set(key, []);
+  else {
+    if (signal?.aborted) throw new Error("Backup catalog wait cancelled");
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        const at = queue.indexOf(go);
+        if (at >= 0) queue.splice(at, 1);
+        reject(new Error("Backup catalog wait cancelled"));
+      };
+      const go = () => { signal?.removeEventListener("abort", abort); resolve(); };
+      queue.push(go);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
+  try {
+    return await fn();
+  } finally {
+    const waiting = catalogWriters.get(key)!;
+    const next = waiting.shift();
+    if (next) next();
+    else catalogWriters.delete(key);
+  }
+}
+
+/// Keys of fences a writer holds or waits for (tests: none is left behind).
+export function catalogWriteLocksHeld(): number {
+  return catalogWriters.size;
+}
+
 export function deleteRoutes(backup: NormalizedBackupConfig, owner: string, formerly: readonly string[], home: string | null): DeleteRoutes {
   return { owner, home: home ?? "", origins: [...new Set([owner, ...formerly])], targets: backup.s3.map(t => [t.id, deleteTargetScope(t)]) };
 }

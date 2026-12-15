@@ -5,14 +5,14 @@ import { log } from "../ops/log.ts";
 import type { Store } from "../store/store.ts";
 import type { NormalizedBackupConfig } from "./backup-config.ts";
 import { Catalog } from "./catalog.ts";
-import { catalogAccess, deleteTargetScope } from "./catalog-access.ts";
+import { catalogAccess, deleteTargetScope, withCatalogWriteLock } from "./catalog-access.ts";
 import { GEN, HASH, STATION, genMade } from "./format.ts";
 import { collectLiveRefs, liveObjectsOf, LiveView } from "./live-roots.ts";
 import type { LiveRestoreSource } from "./restore.ts";
 import type { S3Client } from "./s3.ts";
 
 export async function retireFormerLive(client: S3Client, store: Store, data: string, ws: string, owner: string,
-    formerly: readonly string[], backup: () => NormalizedBackupConfig, source: LiveRestoreSource) {
+    formerly: readonly string[], backup: () => NormalizedBackupConfig, source: LiveRestoreSource, signal?: AbortSignal) {
   const { target } = client;
   const { origin, gen, key, digest } = source;
   if (!STATION.test(origin) || origin === owner || source.owner !== owner || !formerly.includes(origin) ||
@@ -24,21 +24,29 @@ export async function retireFormerLive(client: S3Client, store: Store, data: str
     const last = await readFile(marker, "utf8").catch(() => "");
     if (last === done) return;
 
+    // The former origin's fence: one writer of it at a time in this process (catalog-access.ts).
+    const retired = await withCatalogWriteLock(target, ws, origin, () => retireUnder(), signal);
+    if (retired) await writeFile(marker, done, { mode: 0o600 });
+  } catch (error) {
+    log.warn("copies", "former Live backup cleanup deferred", { origin, ws, target: target.id, error: (error as Error).message });
+  }
+
+  async function retireUnder(): Promise<boolean> {
     const access = catalogAccess(store, target, ws, origin, owner, formerly, backup);
-    if (access.pin?.owner !== owner) return;
+    if (access.pin?.owner !== owner) return false;
     // This operation cannot claim an origin. It needs the already installed fence.
     const cat = await Catalog.open(client, ws, origin, { ...access, formerly: false });
     const view = new LiveView(client, ws, origin, cat);
     const heads = await view.all();
-    if ([...heads.keys()].some(g => g !== gen && genMade(g) >= genMade(gen))) return;
+    if ([...heads.keys()].some(g => g !== gen && genMade(g) >= genMade(gen))) return false;
     const restored = heads.get(gen);
     if (!restored) {
-      if (await cat.get("h:" + gen) !== "-") return;
+      if (await cat.get("h:" + gen) !== "-") return false;
       // Retry physical deletes authorized by a prior commit.
       await cat.commit([]);
     } else {
       if (restored.key !== key || restored.digest !== digest ||
-          (!target.includeTranscripts && [...heads.values()].some(h => h.chunks.size))) return;
+          (!target.includeTranscripts && [...heads.values()].some(h => h.chunks.size))) return false;
       const refs = collectLiveRefs(view, heads.values());
       for (const hash of refs.stored) {
         if (!await cat.get("f:" + hash) || !await cat.get("c:" + hash)) throw new Error("Incomplete S3 copy index");
@@ -67,8 +75,6 @@ export async function retireFormerLive(client: S3Client, store: Store, data: str
       } : undefined;
       await cat.commit([], undefined, checkLegacy);
     }
-    await writeFile(marker, done, { mode: 0o600 });
-  } catch (error) {
-    log.warn("copies", "former Live backup cleanup deferred", { origin, ws, target: target.id, error: (error as Error).message });
+    return true;
   }
 }

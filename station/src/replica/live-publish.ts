@@ -7,6 +7,7 @@ import { importLegacyFile, liveExists, liveInventory, MissingLocalFile, sendLive
 import { LiveView, collectLiveRefs, liveKey, liveObjectsOf, type LiveHead } from "./live-roots.ts";
 import { CHUNK_SOURCE_BATCH, behind, type Known, type Levelled, type Own } from "./places.ts";
 import { S3HttpError, type S3Client } from "./s3.ts";
+import { withCatalogWriteLock } from "./catalog-access.ts";
 
 export { CHUNK_SOURCE_BATCH };
 
@@ -121,7 +122,8 @@ function canAdvance(base: LiveHead, head: Head, tf: Record<string, number>): boo
 }
 
 export async function levelLive(client: S3Client, own: Own, open: () => Promise<Catalog>, retire: boolean,
-    progress: (to: number) => void | Promise<void>, known: Known | null = null, watermark: number | null = 0, complete?: () => Promise<void>): Promise<Levelled> {
+    progress: (to: number) => void | Promise<void>, known: Known | null = null, watermark: number | null = 0, complete?: () => Promise<void>,
+    signal?: AbortSignal): Promise<Levelled> {
   const receipt = known && known.gen === own.head.gen ? receipts.get(known) : undefined;
   if (known) receipts.delete(known);
   const { head } = own;
@@ -134,7 +136,32 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
   // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
   if (files.some((hash) => Object.hasOwn(tf, hash) && head.files[hash] !== tf[hash])) throw new Error("Missing local transcript chunk");
   for (let pass = 0; ; pass++) {
+    // One writer of this fence at a time here (cloud-archive.ts seals into the same catalog), let go before
+    // `progress` and `complete` (which retires a former root under its own fence).
+    const done = await withCatalogWriteLock(client.target, ws, origin, () => levelPass(pass), signal);
+    if (done === "again") continue;
+    if (done.behind) return { behind: true };
+    const { cat, heads, missing, partial, single } = done;
+    if (partial) {
+      await progress(head.to);
+      continue;
+    }
+    const next: Known = {
+      gen, to: head.to, made: head.made, files: new Set(), batches: new Set(), others: new Set(), hasOlderGens: heads.size > 1,
+    };
+    if (single && !retire && !missing && !head.partial && !cat.replayed && watermark !== null && cat.committedHash && cat.owner === origin) {
+      receipts.set(next, { client, pin: cat.committedHash, key: heads.get(gen)!.key, watermark });
+    }
+    if (!missing && !head.partial) await complete?.();
+    return { behind: false, missing, to: head.to, known: next };
+  }
+
+  type Pass = "again" | { behind: true } |
+    { behind: false; cat: Catalog; heads: Map<string, LiveHead>; missing: number; partial: boolean; single: boolean };
+  async function levelPass(pass: number): Promise<Pass> {
     const cat = await open();
+    // (the lock is this fence's: a catalog of another workspace or origin is not under it)
+    if (cat.ws !== ws || cat.origin !== origin) throw new Error("Invalid live backup workspace");
     const view = new LiveView(client, ws, origin, cat);
     const previous = !retire && !pass ? await previousHead(view, head, receipt, watermark) : undefined;
     const base = previous && canAdvance(previous, head, tf) ? previous : undefined;
@@ -194,7 +221,7 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     // A missing attachment invalidates the receipt. Recheck the entire inventory once.
     if (base && missing) {
       await cat.discardUnpublished();
-      continue;
+      return "again";
     }
     if (inventory.written) await verifyLegacyReuse(view, legacy, meta, inventory.written);
     if (!partial) {
@@ -221,17 +248,6 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     const { transcriptManifest: _, ...rest } = head;
     const wire: Head = { ...rest, fileMeta: meta, transcriptFiles, ...(partial ? { partial: true } : {}) };
     await publish(view, heads, own, wire, retire && !partial && !missing && !head.partial, !!base);
-    if (partial) {
-      await progress(head.to);
-      continue;
-    }
-    const next: Known = {
-      gen, to: head.to, made: head.made, files: new Set(), batches: new Set(), others: new Set(), hasOlderGens: heads.size > 1,
-    };
-    if (single && !retire && !missing && !head.partial && !cat.replayed && watermark !== null && cat.committedHash && cat.owner === origin) {
-      receipts.set(next, { client, pin: cat.committedHash, key: heads.get(gen)!.key, watermark });
-    }
-    if (!missing && !head.partial) await complete?.();
-    return { behind: false, missing, to: head.to, known: next };
+    return { behind: false, cat, heads, missing, partial, single };
   }
 }

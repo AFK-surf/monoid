@@ -260,6 +260,8 @@ export function cloudConversation(db: DatabaseSync, anchor: string): CloudConver
     if (members.some((m) => m.archivedAt === null)) return "not archived";
     if (members.some((m) => m.running)) return "running";
     if (new Set(members.map((m) => m.ws)).size > 1) return "several workspaces";
+    // A workspace this station left (`retired:<id>`) has no fence to seal into (S3Fence takes workspaces alone).
+    if (members.some((m) => m.ws !== null && m.ws.startsWith("retired:"))) return "retired";
     // A thread another conversation's session is (or was) in is not this conversation's alone to put away.
     if (one(db, `SELECT 1 FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1))
       AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1`, ids, keys) !== undefined) return "shared thread";

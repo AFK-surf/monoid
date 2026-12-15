@@ -2031,7 +2031,8 @@ export class Copies {
               keeping.partial = true;
               this.#changed(0);
             }, known, stamp && !store.cloudDeletePending([target.id]) ? stamp.watermark : null, former &&
-              (() => retireFormerLive(place.client, store, this.#d.data, ws, h.origin, this.#was, () => this.#backup(), former)));
+              (() => retireFormerLive(place.client, store, this.#d.data, ws, h.origin, this.#was, () => this.#backup(), former, this.#s3Stop.signal)),
+            this.#s3Stop.signal);
         };
         let { head: syncedHead, done } = await levelNewest(
           head,

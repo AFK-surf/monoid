@@ -156,6 +156,26 @@ test("archived under 15 days: sealed into its cloud archive, nothing let go; pas
   await r.close();
 });
 
+test("a conversation of a workspace this station left is held, never sealed into a fence", async (t) => {
+  // (a station that left a workspace keeps its archived sessions as `retired:<id>`, which no fence takes)
+  const { r, bucket, cloud } = rig();
+  const { key, transcript } = await archivedSession(r);
+  r.store.db.prepare("UPDATE sessions SET ws = 'retired:01M3HNG540559HJG7H4RCWW0TE' WHERE key = ?").run(key);
+  const anchor = r.store.conversationOf(key);
+  assert.equal(r.store.cloudConversation(anchor).blocked, "retired");
+  const warned: string[] = [];
+  t.mock.method(log, "warn", (_part: string, what: string) => { warned.push(what); });
+  const archivedAt = r.session(key).archivedAt!;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.equal(bucket.puts, 0, "nothing sent");
+  assert.ok(!warned.includes("archive batch deferred"), "no fence was tried");
+  await assert.rejects(cloud.seal(anchor, readBackupConfig(targetConfig()).s3[0]!.id), /The conversation changed during seal/);
+  assert.equal(bucket.puts, 0);
+  assert.deepEqual(receipts(r, key), []);
+  assert.ok(onDisk(transcript));
+  await r.close();
+});
+
 test("a failed upload or fence update writes no receipt and lets nothing go", async () => {
   const { r, bucket, cloud } = rig();
   const { key, transcript, thread } = await archivedSession(r);

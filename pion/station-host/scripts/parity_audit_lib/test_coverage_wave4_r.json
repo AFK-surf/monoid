@@ -105,7 +105,7 @@
         {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: only administrators can submit an empty cleanup request for their workspace"},
         {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: dropping an import does not retire backups"},
         {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: replay queues only the offline backup and waits for session cleanup"},
-        {"file": "pion/station-host/host_upkeep/src/cloud_deletes_test.pion", "test": "backup removal: a wake advances another deletion while the first request waits"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_deletes_test.pion", "test": "backup removal: a wake queues another deletion behind the first request's fence"},
         {"file": "pion/station-host/host_upkeep/src/archive_legacy_gc_test.pion", "test": "legacy cleanup retains the queue on lost publication and never lets an old pin clear pending work"},
         {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: rollback, forks, missing pages and replay errors do not return a pin"}
       ],
@@ -169,7 +169,7 @@
         {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: one upkeep publishes twelve chats and restores one from bounded ranges"},
         {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: a reader verifies the new pin after compaction and rejects a deleted member"},
         {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: replace a root, a leaf, or a stream while reading a surviving upload"},
-        {"file": "pion/station-host/host_upkeep/src/cloud_deletes_test.pion", "test": "backup removal: a wake advances another deletion while the first request waits"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_deletes_test.pion", "test": "backup removal: a wake queues another deletion behind the first request's fence"},
         {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: drain 513 queued deletions in two bounded passes over live archives"},
         {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: an admin request waits for deletion, retirement and receipt recovery"}
       ],
@@ -252,6 +252,19 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Check publication, cold reads, compaction, retirement and eviction proofs. The shared bundle test uses ca_published and ca_archived_object from cloud_archive_catalog_test.pion."
+    },
+    {
+      "ts_file": "station/test/replica-catalog-write-lock.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/catalog_write_lock_test.pion", "test": "catalog write lock: a second writer of one fence waits, another fence does not, and a stop leaves the queue"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_write_lock_test.pion", "test": "catalog write lock: the fence goes to waiters in the order they came"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_write_lock_test.pion", "test": "catalog reader: a root a newer commit deleted is read again at the newer revision, once"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_write_lock_test.pion", "test": "catalog reader: a missing root at the same revision stays missing, and a writer never reopens"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check one writer per fence in a process, FIFO hand-over, a stop leaving the queue, and a reader's single reopen at a newer revision. The Pion lock is single-threaded in tests (a test block has no World): queued waiters are put in its queue by hand."
     },
     {
       "ts_file": "station/test/replica-s3-fence.test.ts",

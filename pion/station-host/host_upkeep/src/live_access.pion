@@ -188,7 +188,7 @@ fn live_sync_with(
     let missing = live_publish(level,real,head,open_catalog,sources,published,watermark > 0L,fn(gen : String) -> Unit { if gen_made(gen) > after { after = gen_made(gen) } },
       if clean { prior } else { None },if clean { stamp } else { "" },remember,complete=fn() {
         if host_runtime::cancelled(level.stop) { return }
-        match retire_former_live(db,real,level.client,ws,head.origin,backup) {
+        match retire_former_live(db,real,level.client,ws,head.origin,backup,is_stopping=fn() { host_runtime::cancelled(level.stop) }) {
           Ok(_) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
