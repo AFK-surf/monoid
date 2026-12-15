@@ -192,8 +192,8 @@ fn fold_goes_new() -> FoldGoes {
     glass: motion::Way::new(0.0),
     from: Option::None,
     to: Option::None,
+    room: Option::None,
     was: Option::None,
-    shift: 0.0,
     said: signals::signal(0),
     left_tape: Option::None,
     node: Option::None,
@@ -201,11 +201,11 @@ fn fold_goes_new() -> FoldGoes {
     page_id: 0,
     made: collections::ordered_map_new(),
     shown: [],
+    shown_head: signals::signal(Option::None, same=fn(a, b) { a == b }),
     ready: fn(_) { true },
     most: 0.0,
     press_laid_w: Option::None,
     shown_look: Option::None,
-    measuring: Option::None,
   }
 }
 
@@ -236,13 +236,13 @@ fn tape_goes_new() -> TapeGoes {
 ///|
 fn fold_goes_put(from : FoldGoes) -> Unit {
   // (every field: the literal names them all, so a field added to FoldGoes fails to build here till it is put too)
-  let all = FoldGoes::{ way: from.way, glass: from.glass, from: from.from, to: from.to, was: from.was, shift: from.shift, said: from.said, left_tape: from.left_tape, node: from.node, parts: from.parts, page_id: from.page_id, made: from.made, shown: from.shown, ready: from.ready, most: from.most, press_laid_w: from.press_laid_w, shown_look: from.shown_look, measuring: from.measuring }
+  let all = FoldGoes::{ way: from.way, glass: from.glass, from: from.from, to: from.to, room: from.room, was: from.was, said: from.said, left_tape: from.left_tape, node: from.node, parts: from.parts, page_id: from.page_id, made: from.made, shown: from.shown, shown_head: from.shown_head, ready: from.ready, most: from.most, press_laid_w: from.press_laid_w, shown_look: from.shown_look }
   fold_goes.way = all.way
   fold_goes.glass = all.glass
   fold_goes.from = all.from
   fold_goes.to = all.to
+  fold_goes.room = all.room
   fold_goes.was = all.was
-  fold_goes.shift = all.shift
   fold_goes.said = all.said
   fold_goes.left_tape = all.left_tape
   fold_goes.node = all.node
@@ -250,11 +250,11 @@ fn fold_goes_put(from : FoldGoes) -> Unit {
   fold_goes.page_id = all.page_id
   fold_goes.made = all.made
   fold_goes.shown = all.shown
+  fold_goes.shown_head = all.shown_head
   fold_goes.ready = all.ready
   fold_goes.most = all.most
   fold_goes.press_laid_w = all.press_laid_w
   fold_goes.shown_look = all.shown_look
-  fold_goes.measuring = all.measuring
 }
 
 ///|

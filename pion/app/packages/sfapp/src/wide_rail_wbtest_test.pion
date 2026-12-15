@@ -748,6 +748,51 @@ test "wide: repeated rail-tab float toggles, hover peeks, and mid-flight reversa
   t.run_for(ui::move_most_ms)
   let mid_open = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
   if !((mid_open - want_words).abs() <= 1.0) { panic("mid-flight peek->open->peek drifted: got \{dmath::format_double_shortest(mid_open)}, want \{dmath::format_double_shortest(want_words)}") }
+  // Rapid multi-tap genuinely inside a single 7 FPS frame (4 x 10 ms < 142.8 ms): Peek -> Open -> Peek -> Open -> Peek.
+  let orig_period = t.frame_period()
+  t.set_frame_period(1000.0 / 7.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.set_frame_period(orig_period)
+  t.run_for(ui::move_most_ms)
+  let rapid_mid = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+  if !((rapid_mid - want_words).abs() <= 1.0) { panic("rapid multi-tap reversal drifted: got \{dmath::format_double_shortest(rapid_mid)}, want \{dmath::format_double_shortest(want_words)}") }
+
+  // Switching through 看板 (bare place, r.peek == false) and back to 对话 while `wide.peeking` remains true must
+  // re-measure peek shift instead of dropping shift to 0 and covering the chat body.
+  let (t_board, _) = board_at("board", 1280.0, 800.0)
+  board_rail_press(t_board, "对话")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t_board.run_for(ui::move_most_ms)
+  let (bdx, bdy, bdw, bdh) = match board_rail_rect(t_board, "对话") {
+    Some(r) => r
+    Option::None => panic("board detour: missing 对话 button")
+  }
+  t_board.move_to(bdx + bdw / 2.0, bdy + bdh / 2.0)
+  t_board.tap(bdx + bdw / 2.0, bdy + bdh / 2.0)
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected folded+peeking on chat") }
+  let want_board_chat = match t_board.rect_of("高度先按 90 估") {
+    Some(r) => r.0
+    Option::None => panic("board detour: missing chat text before board switch")
+  }
+  if !(want_board_chat >= least - 1.0) { panic("board detour: expected initial peek shift to clear sidebar edge: got \{dmath::format_double_shortest(want_board_chat)}, least \{dmath::format_double_shortest(least)}") }
+  board_rail_press(t_board, "看板")
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected wide.peeking to stay true on 看板") }
+  board_rail_press(t_board, "对话")
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected folded+peeking after returning to 对话") }
+  let got_board_chat = match t_board.rect_of("高度先按 90 估") {
+    Some(r) => r.0
+    Option::None => panic("board detour: missing chat text after returning from 看板")
+  }
+  if !((got_board_chat - want_board_chat).abs() <= 1.0) { panic("peek->board->chat lost peek shift: got \{dmath::format_double_shortest(got_board_chat)}, want \{dmath::format_double_shortest(want_board_chat)}") }
 
   // Mid-flight reversal while the chat's right side panel is actively sliding (`side_active == true`) must stay
   // bounded between the no-panel and settled-panel peek positions, and settled-panel toggles must not drift.
@@ -781,6 +826,30 @@ test "wide: repeated rail-tab float toggles, hover peeks, and mid-flight reversa
     let again_panel = collections::opt_unwrap(t_panel.rect_of("高度先按 90 估")).0
     if !((again_panel - want_panel).abs() <= 1.0) { panic("settled side-panel repeated toggle drifted: got \{dmath::format_double_shortest(again_panel)}, want \{dmath::format_double_shortest(want_panel)}") }
     if !(got_sliding >= want_panel - 1.0 && got_sliding <= want_words + 1.0) { panic("sliding side-panel mid-flight reversal out of bounds: got \{dmath::format_double_shortest(got_sliding)}, bounds [\{dmath::format_double_shortest(want_panel)}, \{dmath::format_double_shortest(want_words)}]") }
+    // Hovering the folded rail while the right side panel is sliding at 7 FPS (fold itself at rest) must measure
+    // the exact at-time layout rather than stale pre-frame placement (t=0 would yield shift=want_words-folded_words).
+    let t_slide = wide_tester([], mode="chat")
+    t_slide.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+    t_slide.move_to(1000.0, 400.0)
+    t_slide.run_for(ui::move_most_ms)
+    let (srx, sry, srw, srh) = collections::opt_unwrap(t_slide.query(.Button, label="文件")).rect
+    let (spx, spy, spw, sph) = collections::opt_unwrap(t_slide.query(.Button, label="打开侧栏")).rect
+    // Start right side panel sliding open, then place pointer on rail and let hover-peek fire mid-slide at 7 FPS.
+    let orig_slide_period = t_slide.frame_period()
+    t_slide.set_frame_period(1000.0 / 7.0)
+    t_slide.tap(spx + spw / 2.0, spy + sph / 2.0)
+    t_slide.move_to(srx + srw / 2.0, sry + srh / 2.0)
+    t_slide.run_for(sfdesk::peek_enter_ms + 50.0)
+    t_slide.set_frame_period(orig_slide_period)
+    t_slide.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("7 FPS sliding side-panel hover-peek: expected folded+peeking") }
+    if !(t_slide.query(.Button, label="收起侧栏") is Some(_)) { panic("7 FPS sliding side-panel hover-peek: expected right side panel open") }
+    let got_hover_sliding = match t_slide.rect_of("高度先按 90 估") {
+      Some(r) => r.0
+      Option::None => panic("7 FPS sliding side-panel hover-peek: missing chat text")
+    }
+    // Folded hover-peek with the right panel open clears the sidebar edge (`want_words`); a stale t=0 measurement would under-shift to ~164.
+    if !((got_hover_sliding - want_words).abs() <= 1.0) { panic("7 FPS sliding side-panel hover-peek drifted: got \{dmath::format_double_shortest(got_hover_sliding)}, want \{dmath::format_double_shortest(want_words)}") }
   }
 
   // Mid-flight reversal on NewChat (`pane_entry_locks` == false) keeps the composer steady across toggles.
