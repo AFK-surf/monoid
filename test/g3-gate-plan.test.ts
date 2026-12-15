@@ -1384,4 +1384,48 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(pr.check_base, "true", `PR check_base must stay true after indirect tiering for ${p}`);
   }
+
+  // 8. Non-shipped Pion test/bench/CLI packages skip beta releases, tui, and cold_start while preserving shipped packages and parity_cli's pion_scale.
+  for (const p of [
+    "pion/client-core/packages/parity_cli/src/main.pion",
+    "pion/client-core/packages/alloc_gate/src/main.pion",
+    "pion/app/packages/sfrealsize/src/a.pion",
+    "pion/app/packages/sfstorybook/src/a.pion",
+    "pion/app/packages/sfreplay_flows/src/a.pion",
+  ]) {
+    const onMain = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.ok(!onMain.parts!.split(" ").includes("web-beta"), `web-beta skipped for non-shipped ${p}`);
+    assert.equal(onMain.android_beta, "false", `android_beta skipped for non-shipped ${p}`);
+    assert.equal(onMain.mac_beta, "false", `mac_beta skipped for non-shipped ${p}`);
+    assert.equal(onMain.win_beta, "false", `win_beta skipped for non-shipped ${p}`);
+    assert.equal(onMain.tui, "false", `tui skipped for non-shipped ${p}`);
+    assert.equal(runPlan([p]).cold_start, "false", `merge_group cold_start false for non-shipped ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).cold_start, "false", `PR cold_start false for non-shipped ${p}`);
+  }
+  assert.equal(runPlan(["pion/client-core/packages/parity_cli/src/main.pion"]).pion_scale, "true", "merge_group pion_scale true for parity_cli");
+  assert.equal(
+    runPlan(["pion/client-core/packages/parity_cli/src/main.pion"], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale,
+    "true",
+    "PR pion_scale true for parity_cli",
+  );
+  for (const p of [
+    "pion/client-core/packages/alloc_gate/src/main.pion",
+    "pion/client-core/packages/live_shell_smoke/src/main.pion",
+    "pion/client-core/packages/sqlite_shell/src/main.pion",
+  ]) {
+    assert.equal(runPlan([p]).pion_scale, "false", `merge_group pion_scale false for ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale, "false", `PR pion_scale false for ${p}`);
+  }
+  for (const p of [
+    "pion/app/packages/gallery/src/gallery.pion",
+    "pion/app/packages/sfapp/src/app.pion",
+    "pion/client-core/packages/views/src/format_view.pion",
+  ]) {
+    const onMain = runPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.ok(onMain.parts!.split(" ").includes("web-beta"), `web-beta enabled for shipped ${p}`);
+    assert.equal(onMain.android_beta, "true", `android_beta enabled for shipped ${p}`);
+    assert.equal(onMain.mac_beta, "true", `mac_beta enabled for shipped ${p}`);
+    assert.equal(onMain.win_beta, "true", `win_beta enabled for shipped ${p}`);
+    assert.equal(runPlan([p]).cold_start, "true", `merge_group cold_start true for shipped ${p}`);
+  }
 });

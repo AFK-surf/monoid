@@ -3436,7 +3436,7 @@ jobs:
         id: cas-key
         run: |
           set -euo pipefail
-          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}"
+          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**', '!pion/client-core/**/*.md', '!pion/base/**/*.md', '!pion/rules/**/*.md', '!pion/plugin_sdk/packages/plugin_proto/**/*.md', '!pion/plugin_registry/packages/plugin_registry/**/*.md', '!pion/station/packages/sqlite_ffi/**/*.md') }}"
           pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"
@@ -3901,7 +3901,7 @@ jobs:
         id: cas-key
         run: |
           set -euo pipefail
-          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}"
+          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**', '!pion/client-core/**/*.md', '!pion/base/**/*.md', '!pion/rules/**/*.md', '!pion/plugin_sdk/packages/plugin_proto/**/*.md', '!pion/plugin_registry/packages/plugin_registry/**/*.md', '!pion/station/packages/sqlite_ffi/**/*.md') }}"
           pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"

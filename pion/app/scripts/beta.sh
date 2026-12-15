@@ -90,7 +90,27 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts
   shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json
   ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_wbtest.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
-  ':(exclude,glob)**/*.md')
+  ':(exclude,glob)**/*.md'
+  ':(exclude,glob)pion/app/packages/app_state/**'
+  ':(exclude,glob)pion/app/packages/sf_smoke/**'
+  ':(exclude,glob)pion/app/packages/sfapp_pages_test/**'
+  ':(exclude,glob)pion/app/packages/sfapp_realsize/**'
+  ':(exclude,glob)pion/app/packages/sfapptest/**'
+  ':(exclude,glob)pion/app/packages/sfbench/**'
+  ':(exclude,glob)pion/app/packages/sffilm/**'
+  ':(exclude,glob)pion/app/packages/sffixture/**'
+  ':(exclude,glob)pion/app/packages/sfkept/**'
+  ':(exclude,glob)pion/app/packages/sfplugin_fixture/**'
+  ':(exclude,glob)pion/app/packages/sfrealsize/**'
+  ':(exclude,glob)pion/app/packages/sfreplay/**'
+  ':(exclude,glob)pion/app/packages/sfreplay_flows/**'
+  ':(exclude,glob)pion/app/packages/sfscreens/**'
+  ':(exclude,glob)pion/app/packages/sfstorybook/**'
+  ':(exclude,glob)pion/app/packages/stillfail_host_rerecord/**'
+  ':(exclude,glob)pion/client-core/packages/alloc_gate/**'
+  ':(exclude,glob)pion/client-core/packages/live_shell_smoke/**'
+  ':(exclude,glob)pion/client-core/packages/parity_cli/**'
+  ':(exclude,glob)pion/client-core/packages/sqlite_shell/**')
 # Build and packaging scripts under pion/app/scripts invoked by preview.yml and release builds
 # (excludes CI planners, test runners, and weight files).
 APP_BUILD_SCRIPTS=(
