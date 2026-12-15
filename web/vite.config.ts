@@ -46,7 +46,10 @@ export default defineConfig(({ command, mode }) => {
         name: "stillfail-build",
         apply: "build",
         generateBundle() {
-          if (!consoleBuild && build) this.emitFile({ type: "asset", fileName: "build.json", source: `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision })}\n` });
+          if (!consoleBuild && build) {
+            const wasmHashes = app?.wasmHashes && Object.keys(app.wasmHashes).length > 0 ? { wasmHashes: app.wasmHashes } : {};
+            this.emitFile({ type: "asset", fileName: "build.json", source: `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision, ...wasmHashes })}\n` });
+          }
         },
       },
       // The app's page is the built index.html, what every page of the app's answers with (the Worker's
@@ -72,6 +75,7 @@ export default defineConfig(({ command, mode }) => {
       // When this build was made: the core's worker of a newer build takes over from an older one (src/core/worker.ts).
       __BUILT_AT__: JSON.stringify(builtAt),
       __MBUI_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
+      __MBUI_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
       // Which build it is, as the app a message was sent from (src/mbui/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.

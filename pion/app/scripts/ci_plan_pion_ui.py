@@ -952,6 +952,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/undone.sh",
     "scripts/undone_test.sh",
     "scripts/wait-shell.sh",
+    "scripts/web-deltas.ts",
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
     "scripts/with-timeout-test.sh",

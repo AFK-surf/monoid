@@ -146,12 +146,31 @@ export async function fetchWithProgress(
   };
 
   arm();
+  let progressBc: BroadcastChannel | null = null;
+  try {
+    const targetUrl = new URL(urlStr, globalThis.location?.href ?? "https://local.invalid");
+    if (!targetUrl.searchParams.has("r") && typeof BroadcastChannel === "function") {
+      let lastSwLoaded = 0;
+      progressBc = new BroadcastChannel("stillfail-boot-progress");
+      progressBc.onmessage = (event: MessageEvent) => {
+        const data = event.data as { url?: unknown; loaded?: unknown } | null;
+        if (data && data.url === targetUrl.href && typeof data.loaded === "number" && data.loaded > lastSwLoaded) {
+          lastSwLoaded = data.loaded;
+          arm();
+        }
+      };
+    }
+  } catch {
+    progressBc = null;
+  }
   let response: Response;
   try {
     response = await fetchFn(url, { ...opts.init, signal: controller.signal });
   } catch (error) {
     disarm();
     throw error;
+  } finally {
+    try { progressBc?.close(); } catch {}
   }
 
   if (!response.ok) {

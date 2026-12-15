@@ -18,7 +18,7 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
@@ -249,6 +249,7 @@ function load(src: string): Promise<void> {
 const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 hearErrors();
 startWorker();
+(globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = appWasmHash("stillfail_web.wasm") ?? undefined;
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
 /// signed in: the app waits for that (`handOver`, below).
@@ -310,10 +311,19 @@ try {
   delete bootGlobal.__mbappBoot;
   delete bootGlobal.__mbBeforeRun;
 }
-void navigator.serviceWorker?.register("/sw.js").then((reg) => {
+void navigator.serviceWorker?.register("/sw.js").then(async (reg) => {
   const version = appVersion();
   if (!version) return;
-  (navigator.serviceWorker.controller ?? reg?.active)?.postMessage({ stillfailBuild: version });
+  const payload = {
+    stillfailBuild: version,
+    warmUrls: [appFile("stillfail_web.wasm"), appFile("core.wasm")],
+  };
+  let target = navigator.serviceWorker.controller ?? reg?.active ?? null;
+  if (!target && navigator.serviceWorker.ready) {
+    const readyReg = await navigator.serviceWorker.ready;
+    target = navigator.serviceWorker.controller ?? readyReg?.active ?? null;
+  }
+  target?.postMessage(payload);
 }).catch(() => undefined);
 for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
   void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());

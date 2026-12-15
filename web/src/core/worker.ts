@@ -20,6 +20,8 @@ import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker
 declare const __BUILD__: string | null;
 /// Content hash of `/mbui/` assets (`web/vite.config.ts`, `web/build-assets.ts`).
 declare const __MBUI_VERSION__: string;
+/// SHA-256 digests of delta-capable WASM assets (`web/vite.config.ts`, `web/build-assets.ts`).
+declare const __MBUI_WASM_HASHES__: Record<string, string> | undefined;
 
 // Typed by hand: the web tsconfig has the DOM lib, not the worker's.
 interface Port {
@@ -469,8 +471,10 @@ type PionBootConfig = PionCoreUrls & { dir?: string; origin?: string };
 
 function defaultPionUrls(): PionCoreUrls {
   const version = typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : String(BUILT_AT);
+  const rawHash = typeof __MBUI_WASM_HASHES__ === "object" && __MBUI_WASM_HASHES__ !== null ? __MBUI_WASM_HASHES__["core.wasm"] : undefined;
+  const coreHash = typeof rawHash === "string" && /^[0-9a-f]{64}$/.test(rawHash) ? rawHash : null;
   return {
-    wasmUrl: `/mbui/core.wasm?b=${version}`,
+    wasmUrl: coreHash !== null ? `/mbui/core.wasm?b=${version}&h=${coreHash}` : `/mbui/core.wasm?b=${version}`,
     rtUrl: `/mbui/pion_wasm_rt.mjs?b=${version}`,
   };
 }
