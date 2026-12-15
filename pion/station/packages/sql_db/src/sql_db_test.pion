@@ -330,3 +330,32 @@ test "cpu_ms_of_ns keeps 0.1 ms, clamps a negative span, and with_cpu_ms appends
     _ => expect(false, "a non-object answer is left as it is")
   }
 }
+
+test "outflowChats tracks only writes outside the audited tables until commit" {
+  let db = Db::mock_for_test(1L)
+  let gen = outflow_chats_write_gen()
+  for table in [
+    "jobs", "job_ends", "job_notices", "remote_runs",
+    "usage", "usage_15m", "usage_15m_meta", "usage_scope_totals",
+    "usage_span", "usage_files", "usage_cache_dirty", "usage_cache_15m",
+    "usage_cache_fill", "usage_counter", "profile_status", "profile_quota_hours",
+    "profiles", "transcript_lengths", "mesh_announcements", "outbox",
+    "session_recover_waits", "session_recover_turn_stage", "turn_workload_by_id",
+  ] {
+    for sql in ["INSERT INTO " + table + " VALUES(1)", "UPDATE " + table + " SET x=1", "DELETE FROM " + table] {
+      db.note_table_write(sql, false)
+      expect(!db.pending_outflow_chats_write && outflow_chats_write_gen() == gen, sql)
+    }
+  }
+  for sql in [
+    "UPDATE threads SET x=1", "UPDATE sessions SET x=1", "UPDATE turns SET x=1", "UPDATE entries SET x=1",
+    "UPDATE reads SET x=1", "DELETE FROM closed_cards", "DELETE FROM pending_system_cards", "DELETE FROM outflow_chat_order",
+    "UPDATE jobs SET x=1; DELETE FROM usage", "CREATE TABLE x(y)", "DELETE FROM unknown_table",
+    "DELETE FROM main.jobs", "DELETE FROM [jobs]", "WITH c AS (SELECT 1) DELETE FROM jobs", "PRAGMA user_version=1",
+  ] {
+    let writer = Db::mock_for_test(2L)
+    writer.note_table_write(sql, false)
+    writer.note_table_write("DELETE FROM jobs", false)
+    expect(writer.pending_outflow_chats_write && outflow_chats_write_gen() == gen, sql)
+  }
+}

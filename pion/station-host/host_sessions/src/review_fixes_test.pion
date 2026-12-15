@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
@@ -153,4 +154,42 @@ test "JobSchedule::delay notifies on_adopted_ended and on_remote_changed when an
   debug_assert(remote_changed.length() == 1 && remote_changed[0] == "remote_canary", "on_remote_changed fired for adopted remote job")
   debug_assert(wait2 == 5000L, "returns caller warm wait when no adopted jobs remain")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths checks the next page, aliases, missing paths and cancellation" {
+  let base = scratch("exclusive-pages")
+  let dir = station_sys::realpath(base).unwrap_or(base)
+  let ws = dir + "/room/workspace"
+  debug_assert(station_sys::mkdir_p(ws), "workspace")
+  let room = archive_path_name(station_sys::realpath(dir + "/room").unwrap_or(""))
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT, cwd TEXT)").is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions VALUES('self',?1,'')", [base_codec::json_str(ws)]).is_ok(), "self")
+  debug_assert(db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<256) INSERT INTO sessions SELECT i,'','' FROM n").is_ok(), "first page")
+  let check = fn(workspace : String, cwd : String, normal : Bool, archive : Bool) -> Unit {
+    debug_assert(db.run("INSERT OR REPLACE INTO sessions VALUES('z',?1,?2)", [base_codec::json_str(workspace), base_codec::json_str(cwd)]).is_ok(), "second page")
+    debug_assert(exclusive_paths(db, "self") == normal, "normal " + workspace + " " + cwd)
+    debug_assert(exclusive_paths(db, "self", archive_room=Some(room)) == archive, "archive " + workspace + " " + cwd)
+  }
+  check(ws, "", false, false)
+  check("", ws, false, false)
+  check("", "", true, true)
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  debug_assert(!exclusive_paths(db, "self", stop=Some(stop)), "cancelled")
+  if station_sys::os_name() != "win32" {
+    let missing = dir + "/missing"
+    check(missing, "", true, true)
+    check(missing, missing, true, false)
+    let alias = dir + "/alias"
+    debug_assert(station_sys::symlink(ws, alias, is_dir=true), "alias")
+    check(alias, "", false, false)
+    check("", alias, false, false)
+    debug_assert(station_sys::unlink(alias), "unlink")
+    debug_assert(station_sys::symlink(missing, alias, is_dir=true), "dangling")
+    check(alias, "", true, false)
+    debug_assert(station_sys::unlink(alias), "unlink dangling")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(base)
 }
