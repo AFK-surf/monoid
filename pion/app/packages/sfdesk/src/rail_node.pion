@@ -627,24 +627,40 @@ fn rail_blue_dot_node(ring : view::View) -> Unit {
 }
 
 ///|
+/// How far `rail_count_hung_node`'s ring (20pt tall: 16pt count badge + 2pt ring padding each side) reaches past `sq`'s
+/// top-right corner. Clamped to the rail's 6pt outer clearance (`rail_closed_ground_in`) so `side_node`'s opaque band
+/// (open/tape) and `dock_node`'s clipped edge (closed bar) never clip the badge in Comma look (6pt square corners) or
+/// windowed still.fail look; in the closed bar, also kept 1pt inside `dock_node`'s rounded top-right corner arc.
+fn rail_count_hung_out(bar : Bool, roots : paint::CornerRoots) -> Double {
+  let corner = match rail_round_of(bar, roots) {
+    .Linked(link) => link.radius(roots)
+    r => ui::tree_theme().corner(r)
+  }
+  let raw = sf::on_corner(corner, rail_hung_side, room=rail_sq_side / 2.0) + rail_count_out
+  let mut cap = rail_closed_ground_in
+  if bar {
+    let bar_r = sf::closed_bar_of(rail_closed_ground_in).radius(roots)
+    let corner_cap = rail_closed_ground_in + 10.0 - bar_r + (bar_r - 9.0) * 0.7071067811865475
+    cap = sf::dmin(cap, corner_cap)
+  }
+  sf::dmin(raw, cap)
+}
+
+///|
 /// 待处理's count hung on the bell's top right corner (`sq`, its 30 square), as rail_hung_node hangs a dot but as wide as
 /// its figures: red where something went wrong (`tone` alert), amber where something waits on them (wait), how many
-/// (`n`, 99+ past 99), on a disc of what the rail stands on 2 round it, its middle on the corner as the dot's is.
+/// (`n`, 99+ past 99), on a disc of what the rail stands on 2 round it, clamped to the rail's outer room and closed bar.
 fn rail_count_hung_node(sq : view::View, at : () -> RailAt, tone : () -> String, n : () -> Int, under? : () -> Int64, glass? : () -> Double) -> Unit {
-  let reach = fn() {
-    let roots = ui::tree_corner_roots_now()
-    let corner = match rail_round_of(at().bar, roots) {
-      .Linked(link) => link.radius(roots)
-      r => ui::tree_theme().corner(r)
-    }
-    sf::on_corner(corner, rail_hung_side, room=rail_sq_side / 2.0)
-  }
   sq.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail").row(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfdesk/rail_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     o.box(fn(ring) {
       sf::style_node(ring, fn() { rail_hung_ring() }, loc="src/sfdesk/rail_node.pion@stillfail")
-      // (its middle where the dot's is: the corner's, half the 16 high count past it each way, 2 of ring round it)
-      ring.offset(.By(fn() { (reach() + rail_count_out, -reach() - rail_count_out) }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      ring.shrink(.Is(0.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      // (its middle where the dot's is, clamped to the rail's outer clearance and closed bar corner)
+      ring.offset(.By(fn() {
+        let out = rail_count_hung_out(at().bar, ui::tree_corner_roots_now())
+        (out, -out)
+      }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       ring.ground(.By(fn() { rail_ground_under(ring, at, under, glass) }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       ring.pick(fn() { tone() }, fn(slot, t) {
         // (a row with room before it, so the count widening as it grows takes its way: count_badge_node's resizes)

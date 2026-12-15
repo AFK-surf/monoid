@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "settings"
+import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -923,4 +924,143 @@ test "attention_inbox: a chat's second card opened after another row (1 → 4, 2
       if !(t.find("选一个发布的时间") is Some(_)) { panic(first + "/" + way + ": the second card gone from the list") }
     }
   }
+}
+
+///|
+test "attention_inbox: answering a decision card beside desktop inbox stays on the chat instead of auto-advancing" {
+  new_run()
+  let base = sffixture::fixture("triage-place")
+  let answered = signals::signal(false)
+  let filtered_marks = fn(v : Option[codec::Json]) -> Option[codec::Json] {
+    if !answered.get() {
+      return v
+    }
+    match settings::field(v, "workspaces") {
+      Some(codec::Json::Object(ws_map)) => {
+        let out_ws = collections::ordered_map_new()
+        let it = collections::ordered_map_iter_lazy(ws_map)
+        while true {
+          match (it.next)() {
+            Some((k, wv)) => {
+              let kept = collections::arr_filter(settings::items(Some(wv), "items"), fn(item) {
+                !(settings::text(Some(item), "kind") == "wait" && settings::text(Some(item), "session") == "s-c1")
+              })
+              match wv {
+                codec::Json::Object(m) => {
+                  let nm = collections::ordered_map_new()
+                  let mi = collections::ordered_map_iter_lazy(m)
+                  while true {
+                    match (mi.next)() {
+                      Some((mk, mv)) => nm.set(mk, if mk == "items" { codec::Json::Array(kept) } else { mv })
+                      Option::None => break
+                    }
+                  }
+                  out_ws.set(k, codec::Json::Object(nm))
+                }
+                _ => out_ws.set(k, wv)
+              }
+            }
+            Option::None => break
+          }
+        }
+        Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(out_ws))])))
+      }
+      _ => v
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let r = (base.topic_read)(name, params)
+      if name == "workspaceMarks" {
+        sfbase::Topic::{ ..r, value: filtered_marks(r.value), version: r.version + (if answered.get() { 1 } else { 0 }) }
+      } else {
+        r
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  // Open wait chat s-c1 (整理发布清单).
+  t.tap_text("要不要把旧的截图也一起换掉？")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.session == "s-c1" => ()
+    _ => panic("expected s-c1 open before answering")
+  }
+  // Simulate decision answered: wait rows for s-c1 disappear from workspaceMarks.
+  answered.set(true)
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.session == "s-c1" => ()
+    .Chat(r) => panic("answering a decision card must NOT auto-advance away from s-c1, jumped to " + r.session)
+    _ => panic("answering a decision card must NOT close s-c1")
+  }
+}
+
+///|
+test "attention_inbox: Comma rail bell count badge stays inside rail width and renders 99+ unclipped" {
+  new_run()
+  let base = sffixture::fixture("triage-linear")
+  let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
+  let many = signals::signal(false)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let r = (base.topic_read)(name, params)
+      if name == "workspaceMarks" && many.get() {
+        let items : Array[codec::Json] = []
+        for i in 0..<105 {
+          items.push(codec::Json::Object(collections::ordered_map_from_array([
+            ("kind", codec::Json::String("wait")),
+            ("workspace", codec::Json::String("ws1")),
+            ("station", codec::Json::String("ws1/st1")),
+            ("title", codec::Json::String("审批 \{i}")),
+            ("what", codec::Json::String("请确认")),
+            ("thread", n((i + 1).to_double())),
+            ("session", codec::Json::String("s-\{i}")),
+            ("seq", n(1.0)),
+          ])))
+        }
+        let marks = codec::Json::Object(collections::ordered_map_from_array([
+          ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
+            ("ws1", codec::Json::Object(collections::ordered_map_from_array([
+              ("workspaceName", codec::Json::String("家里")),
+              ("wait", n(105.0)),
+              ("items", codec::Json::Array(items)),
+            ]))),
+          ]))),
+        ]))
+        sfbase::Topic::{ ..r, value: Some(marks), version: r.version + 1 }
+      } else {
+        r
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
+    sf::set_comma_look(true)
+    app_tree(src)(root)
+  }, w=1280.0, h=800.0, platform=0, window_corner=22.0, loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+  // Bell count badge ("6") must sit inside the 48pt rail (leaving 2pt ring clearance before side_node's band at x=48).
+  let b6 = collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "6" && w.1 < 60.0 && w.2 < 80.0 })
+  match b6 {
+    Some((_, x, _, w, _, _)) => if x + w > 46.0 { panic("Comma bell badge '6' overflows rail: x=\{x} w=\{w}") }
+    None => panic("expected bell badge '6' in Comma look")
+  }
+  // 105 items -> "99+" must render intact without truncation or fixed_outgrown.
+  many.set(true)
+  t.run_for(ui::move_most_ms)
+  let b99 = collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "99+" && w.1 < 60.0 && w.2 < 80.0 })
+  match b99 {
+    Some((_, x, _, w, _, _)) => if x < 0.0 || x + w > 46.0 { panic("Comma bell badge '99+' out of rail bounds: x=\{x} w=\{w}") }
+    None => panic("expected bell badge '99+' unclipped in Comma look")
+  }
+  if !(t.fixed_outgrown() == []) { panic("expected zero fixed_outgrown for 99+ rail badge: " + t.fixed_outgrown().join(", ")) }
+  sf::set_comma_look(false)
 }
