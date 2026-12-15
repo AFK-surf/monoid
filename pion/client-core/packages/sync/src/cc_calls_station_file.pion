@@ -245,7 +245,7 @@ fn ClientCore::station_file_whole(
           }
           None => ()
         }
-        if c.thumb {
+        if c.thumb && file_kept_fits(bytes.length()) {
           self.keep_file(c.st, c.key, c.name, "thumb", type_, file_base64(bytes))
         }
         k(Ok((type_, bytes)))

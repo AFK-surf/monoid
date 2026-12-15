@@ -31,6 +31,7 @@ pub enum MaintJob {
   LogRecount
   LogBytes
   Prune
+  FileTrim
   Vacuum
   VacuumAgain(Bool)
   Trim
@@ -275,6 +276,13 @@ pub fn ClientCore::maint_prune(self : ClientCore) -> Unit {
   self.maint_add(maint_task("jobs.prune", MaintJob::Prune))
 }
 
+/// A thumbnail burst shares one task. Its next step reads the current weight.
+pub fn ClientCore::maint_file_trim(self : ClientCore) -> Unit {
+  if !self.db.is_closed() && !self.db.is_read_only() && !self.maint_has("files.trim") {
+    self.maint_add(maint_task("files.trim", MaintJob::FileTrim))
+  }
+}
+
 /// The logs not counted yet counted (`log.bytes`: `cache.usage`, the room), where any is left.
 pub fn ClientCore::maint_count_logs(self : ClientCore) -> Unit {
   if store::logs_to_count(self.db) {
@@ -460,15 +468,11 @@ fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
   }
   self.maint.pending = left
   self.maint.sizes.remove(t.name)
-  match t.job {
-    // (the jobs let go of: the room they took given back after)
-    MaintJob::Prune => {
-      self.jobs_kept.pruning = false
-      if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
-        self.maint_add(maint_task("room.trim", MaintJob::Trim, least=store::ROOM_BACK_PAGES.to_int64()))
-      }
+  if t.job is MaintJob::Prune { self.jobs_kept.pruning = false }
+  if t.job is MaintJob::Prune || t.job is MaintJob::FileTrim {
+    if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
+      self.maint_add_trim(store::ROOM_BACK_PAGES.to_int64())
     }
-    _ => ()
   }
 }
 
@@ -572,7 +576,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   if self.maint.pending.length() == 0 || !self.maint.begun {
     return None
   }
-  if self.db.is_read_only() || self.membership.is_unauthenticated() {
+  if self.db.is_closed() || self.db.is_read_only() || self.membership.is_unauthenticated() {
     self.maint.pending = []
     return None
   }
@@ -841,6 +845,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       result
     }
     MaintJob::LogBytes => store::maint_log_bytes(db, b, n)
+    MaintJob::FileTrim => self.file_kept_trim_step(b, n)
     MaintJob::Prune => {
       // (counted again from its first step on, as it begins: `pruneTask`)
       if !t.begun {

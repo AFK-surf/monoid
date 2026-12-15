@@ -250,7 +250,7 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
       Ok(reply) =>
       if reply.status == 200 {
         // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
-        if self.file_fence_holds(epoch, gen, st) {
+        if self.file_fence_holds(epoch, gen, st) && file_kept_fits(reply.body.length()) {
           self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
         }
         protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
