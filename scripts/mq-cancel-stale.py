@@ -2,20 +2,25 @@
 """Cancel stale `merge_group` workflow runs that can no longer merge.
 
 Triggered by `.github/workflows/mq-cancel-stale.yml` when a required gate
-workflow fails/times out on a `merge_group` commit or when `main` advances.
+workflow fails/times out on a `merge_group` commit, when a new `merge_group`
+requests checks (`checks_requested`), or when `main` advances.
 
 Safety invariants (fail-safe):
 - Never cancel any non-`merge_group` run (`push`, `pull_request`, `schedule`,
-  `workflow_dispatch`), never cancel the triggering run, and never cancel
-  `mq-cancel-stale.yml` itself.
+  `workflow_dispatch`), never cancel the triggering run, never cancel
+  `mq-cancel-stale.yml` itself, and on `merge_group` triggers never
+  absence-cancel the triggering `TRIGGER_HEAD_SHA`.
 - Only cancel a `merge_group` run when:
   (A) its `head_sha` matches a failed/timed-out triggering `merge_group` run
       whose required gate job (`gate`, `pion-ui-gate`, `pion-station-gate`, or
       `pion-station-main-gate`) itself completed with `failure`, `cancelled`,
       or `timed_out` (preventing non-gate jobs like `check-side-core` from
       cancelling healthy siblings), or
-  (B) its `head_sha` is absent from the live `main` merge queue AND the run is
-      at least 45 seconds old (grace period against enqueue GraphQL races).
+  (B) its `head_sha` is absent from the live `main` merge queue (and is not the
+      protected `merge_group` trigger SHA) AND the run is at least 25 seconds
+      old (grace period against enqueue GraphQL races; young unlisted runs are
+      rechecked once after waiting up to the remaining grace period when
+      wall-clock budget allows).
 - If the GraphQL merge-queue query errors, returns `mergeQueue: null`, is
   truncated (`hasNextPage: true`), or contains any non-`QUEUED` entry with a
   missing/invalid `headCommit.oid`, absence-based cancellation is disabled
@@ -47,10 +52,10 @@ GATE_JOB_BY_WORKFLOW = {
     ".github/workflows/pion-station-main.yml": "pion-station-main-gate",
 }
 SELF_WORKFLOW_PATH = ".github/workflows/mq-cancel-stale.yml"
-ACTIVE_STATUSES = frozenset({"queued", "in_progress", "waiting", "pending"})
+ACTIVE_STATUSES = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
 FAIL_CONCLUSIONS = frozenset({"failure", "timed_out"})
 GATE_FAIL_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out"})
-GRACE_SECONDS = 45.0
+GRACE_SECONDS = 25.0
 BUDGET_SECONDS = 30.0
 SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
 
@@ -257,6 +262,7 @@ def cancel_stale_runs(
     env: dict[str, str] | None = None,
     now_epoch: float | None = None,
     monotonic_fn=None,
+    sleep_fn=None,
     graphql_fn=None,
     list_runs_fn=None,
     list_run_jobs_fn=None,
@@ -293,6 +299,7 @@ def cancel_stale_runs(
         "already_finished": [],
         "live_shas": None,
         "failed_sha": None,
+        "protected_sha": None,
         "budget_exceeded": False,
     }
 
@@ -301,6 +308,11 @@ def cancel_stale_runs(
         return result
 
     owner, name = repo.split("/", 1)
+
+    protected_sha: str | None = None
+    if event_name == "merge_group" and SHA_RE.fullmatch(trigger_head_sha):
+        protected_sha = trigger_head_sha.lower()
+    result["protected_sha"] = protected_sha
 
     failed_sha: str | None = None
     if (
@@ -347,6 +359,21 @@ def cancel_stale_runs(
     do_cancel = cancel_run_fn or _default_cancel_run
     cancelled: list[int] = []
     already_finished: list[int] = []
+    young_unlisted: list[tuple[str, int, str, float]] = []
+
+    def _cancel_candidate(workflow: str, run_id: int, head_sha: str, reason: str, rem_budget: float) -> None:
+        try:
+            status_code = do_cancel(api_url, repo, run_id, token, min(10.0, rem_budget))
+        except Exception as exc:
+            _log(f"warning: failed to cancel run {run_id} ({workflow}, {reason}): {type(exc).__name__}: {exc}")
+            return
+
+        if status_code in (404, 409):
+            already_finished.append(run_id)
+            _log(f"run {run_id} ({workflow}, {head_sha[:12]}, {reason}) already finished (HTTP {status_code})")
+        else:
+            cancelled.append(run_id)
+            _log(f"cancelled run {run_id} ({workflow}, {head_sha[:12]}, {reason}, HTTP {status_code})")
 
     for workflow in TARGET_WORKFLOWS:
         rem = deadline - mono()
@@ -388,29 +415,61 @@ def cancel_stale_runs(
             reason: str | None = None
             if failed_sha is not None and head_sha == failed_sha:
                 reason = "failed-sibling"
-            elif live_shas is not None and head_sha not in live_shas:
+            elif live_shas is not None and head_sha not in live_shas and head_sha != protected_sha:
                 created_epoch = _parse_iso_epoch(run.get("created_at"))
-                if created_epoch is not None and (wall_now - created_epoch) >= GRACE_SECONDS:
-                    reason = "absent-from-merge-queue"
+                if created_epoch is not None:
+                    age_s = wall_now - created_epoch
+                    if age_s >= GRACE_SECONDS:
+                        reason = "absent-from-merge-queue"
+                    elif age_s >= 0.0:
+                        young_unlisted.append((workflow, run_id, head_sha, created_epoch))
 
             if reason is None:
                 continue
 
-            try:
-                status_code = do_cancel(api_url, repo, run_id, token, min(10.0, rem))
-            except Exception as exc:
-                _log(f"warning: failed to cancel run {run_id} ({workflow}, {reason}): {type(exc).__name__}: {exc}")
-                continue
-
-            if status_code in (404, 409):
-                already_finished.append(run_id)
-                _log(f"run {run_id} ({workflow}, {head_sha[:12]}, {reason}) already finished (HTTP {status_code})")
-            else:
-                cancelled.append(run_id)
-                _log(f"cancelled run {run_id} ({workflow}, {head_sha[:12]}, {reason}, HTTP {status_code})")
+            _cancel_candidate(workflow, run_id, head_sha, reason, rem)
 
         if result["budget_exceeded"]:
             break
+
+    if young_unlisted and not result["budget_exceeded"]:
+        rem = deadline - mono()
+        eligible_needs = [
+            max(0.0, GRACE_SECONDS - (wall_now - ce))
+            for _wf, _rid, _sha, ce in young_unlisted
+            if max(0.0, GRACE_SECONDS - (wall_now - ce)) <= rem - 4.0
+        ]
+        if eligible_needs:
+            wait_s = min(GRACE_SECONDS, max(eligible_needs))
+            (sleep_fn or time.sleep)(wait_s)
+            wall_now = (wall_now + wait_s) if now_epoch is not None else time.time()
+            rem = deadline - mono()
+            if rem <= 0:
+                _log("warning: 30s wall-clock budget exceeded after grace wait; skipping recheck")
+                result["budget_exceeded"] = True
+            else:
+                recheck_live_shas = fetch_live_merge_queue_shas(
+                    graphql_url,
+                    owner,
+                    name,
+                    token,
+                    timeout=min(10.0, rem),
+                    graphql_fn=graphql_fn,
+                    log=_log,
+                )
+                if recheck_live_shas is not None:
+                    result["live_shas"] = recheck_live_shas
+                    for workflow, run_id, head_sha, created_epoch in young_unlisted:
+                        rem = deadline - mono()
+                        if rem <= 0:
+                            _log("warning: 30s wall-clock budget exceeded; stopping recheck cancellations")
+                            result["budget_exceeded"] = True
+                            break
+                        if head_sha in recheck_live_shas or head_sha == protected_sha:
+                            continue
+                        if (wall_now - created_epoch) < GRACE_SECONDS:
+                            continue
+                        _cancel_candidate(workflow, run_id, head_sha, "absent-from-merge-queue", rem)
 
     result["cancelled"] = cancelled
     result["already_finished"] = already_finished
