@@ -343,6 +343,19 @@ fn client_allowed_mesh_cause(cause : String) -> Bool {
   }
 }
 
+/// The bounded cause a failed opening says beside its `error.type` (`stillfail.cause` of `station.connect`,
+/// `station.reconnect`): `mesh`'s `connect_cause_of` of the first that failed, kept only where
+/// `client_allowed_mesh_cause` allows it; None of free text or anything else.
+fn client_mesh_cause_of(e : effect::EffectError) -> Option[String] {
+  if e is effect::EffectError::BothFailed(a, _) {
+    return client_mesh_cause_of(a)
+  }
+  match mesh::connect_cause_of(e) {
+    Some(c) if client_allowed_mesh_cause(c) => Some(c)
+    _ => None
+  }
+}
+
 pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
   let reports = self.client_reports
   if !reports.enabled { return mesh::Trace::none() }

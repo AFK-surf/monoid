@@ -112,8 +112,9 @@ enum OpenFailure {
   StreamOpenFailed
   // its transport let it go unasked (a new one opening in the place of one open)
   Interrupted
-  // its transport failed it with one of `client_allowed_error_type`'s codes (`link.ts`: `error.type` is its code)
-  Coded(String)
+  // its transport failed it with one of `client_allowed_error_type`'s codes (`link.ts`: `error.type` is its code), and
+  // where it said one, the bounded cause it failed with (`client_mesh_cause_of`), said as `stillfail.cause`
+  Coded(String, Option[String])
 }
 
 fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
@@ -123,9 +124,14 @@ fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
     OpenFailure::StationTooOld => "station_too_old"
     OpenFailure::StreamOpenFailed => "stream_open_failed"
     OpenFailure::Interrupted => "interrupted"
-    OpenFailure::Coded(code) => code
+    OpenFailure::Coded(code, _) => code
   }
   t.put("error.type", base_codec::json_str(code))
+  match self {
+    OpenFailure::Coded(_, Some(cause)) if client_allowed_mesh_cause(cause) =>
+    t.put("stillfail.cause", base_codec::json_str(cause))
+    _ => ()
+  }
 }
 
 /// What failed an opening its transport failed: a station too old as the transports themselves say it, before any head
@@ -136,7 +142,7 @@ fn open_failed_of(e : effect::EffectError) -> OpenFailure {
     return OpenFailure::StationTooOld
   }
   match client_error_type_of(e) {
-    Some(code) => OpenFailure::Coded(code)
+    Some(code) => OpenFailure::Coded(code, client_mesh_cause_of(e))
     None => OpenFailure::StreamOpenFailed
   }
 }
