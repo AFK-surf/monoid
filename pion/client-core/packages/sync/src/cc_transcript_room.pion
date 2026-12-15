@@ -5,6 +5,8 @@
 // alone (`store`'s `transcript_room.pion`), past it those no page shows let go of, least recently used first, one a turn,
 // down to `KEPT_TO` of it; a transcript shown or read never.
 
+import "sql"
+
 /// The most the transcripts may take on a phone, and elsewhere (`TRANSCRIPTS_KEPT_PHONE`, `TRANSCRIPTS_KEPT_DESKTOP`).
 pub let TRANSCRIPTS_KEPT_PHONE : Int64 = 268435456L
 
@@ -138,7 +140,10 @@ pub fn ClientCore::transcript_room_opened(self : ClientCore, st : String, key : 
   }
   self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.remove(k)
-  store::transcript_note_opened(self.db, st, key, self.choose_now())
+  let at = self.choose_now()
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::transcript_note_opened_in_burst(b, st, key, at)
+  })
 }
 
 /// A transcript written: the room looked at (`#committed`): a database owed a reading again told once it has room
