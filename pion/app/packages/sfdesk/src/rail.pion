@@ -324,11 +324,12 @@ fn rail_top_h(bar : Bool) -> Double {
 }
 
 ///|
-/// Whether the rail and the sidebar stand under the window bar's band, off the tape (Comma's look: its WindowBar runs
-/// over its LeftRail on every platform, the Mac's buttons in that band too, centred on its keys' line by
-/// window_buttons_base; not beside the system's tabs).
+/// Whether the rail and the sidebar stand under the window bar's band, off the tape (Comma's look, only where the
+/// system's window buttons sit at the window's top left, i.e. macOS with inset titlebar, centred on the bar's keys'
+/// line by window_buttons_base; not beside the system's tabs, and not on Windows/Linux/web where nothing occupies that
+/// top-left band).
 fn comma_under_band() -> Bool {
-  sf::comma_look_now() && !sf::native_on() && !wide.tape.get()
+  sf::comma_look_now() && !sf::native_on() && !wide.tape.get() && ui::window_keys_left_now()
 }
 
 ///|
