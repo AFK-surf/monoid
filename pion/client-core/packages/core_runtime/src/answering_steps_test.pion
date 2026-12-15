@@ -111,3 +111,41 @@ test "answering steps: an answer told in a short step names no longer step of an
   ast_must(own, "the task said as itself")
   stop_runtime_session(sess)
 }
+
+test "answering steps: each event a chunk writes is said by its kind inside sse:apply, never counted twice" {
+  let h = Harness::new()
+  let st = SrpStation::{ chunks: [] }
+  let sess = ast_session(h, st)
+  // (each clock read 2 ms on: an event's own span 2 ms, `sse:apply` around three of them 14 ms, 8 its own; a chunk
+  // small enough to be written at once, as one needing slices goes to `sse-burst`, where its kinds are said the same)
+  let steps = sess.telemetry.steps
+  let now = fn() -> Int64 {
+    let t = pion_core_mono_us() + 2000L
+    pion_rt_test_set_mono_us(t)
+    t
+  }
+  sess.core.set_stream_parts(Some(sync::StreamParts::new(now, fn(name : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse", name, from, to) }, note_apply_kind=Some(fn(kind : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse_apply", kind, from, to) }))))
+  let chunk = st.chunks[0]
+  let _ = h.rt.fork_named("race a", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    chunk(("id: abcdef.4\nevent: thread-removed\ndata: {\"id\":9}\n\n" + "id: abcdef.5\nevent: chat-shared\ndata: {\"id\":\"c1\",\"thread\":1,\"lastActiveAt\":1}\n\n" + "id: abcdef.6\nevent: job-removed\ndata: {\"id\":\"j1\"}\n\n").to_bytes())
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = pion_core_runtime_on_wake()
+  pion_rt_test_set_mono_us(0L)
+  let turn = ast_turn(sess)
+  let names = turn.keys()
+  for part in ["sse_apply:thread", "sse_apply:chat", "sse_apply:job"] {
+    ast_must(turn.get(part) == Some(2L), part + " 2 ms: " + names.join(", ") + " " + turn.get(part).unwrap_or(-1L).to_string())
+  }
+  ast_must(turn.get("sse:apply") == Some(8L), "sse:apply its own time alone: " + turn.get("sse:apply").unwrap_or(-1L).to_string())
+  for n in names {
+    ast_must(!n.starts_with("sse_apply:") || n == "sse_apply:thread" || n == "sse_apply:chat" || n == "sse_apply:job", "no other kind: " + n)
+  }
+  stop_runtime_session(sess)
+}
+
+test "answering steps: the kinds of sse:apply are a few fixed names" {
+  for pair in [("overview", "overview"), ("overview-patch", "overview_patch"), ("chat-changed", "chat"), ("chat-shared", "chat"), ("chat-shared-removed", "chat"), ("pin", "mark"), ("read", "mark"), ("thread", "thread"), ("session-removed", "session"), ("job", "job"), ("ws/a/secret-name", "other"), ("lock", "other")] {
+    ast_must(sync::sse_apply_kind_label(pair.0) == pair.1, pair.0 + " -> " + sync::sse_apply_kind_label(pair.0))
+  }
+}

@@ -303,7 +303,16 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
   }
   let transport = if is_loopback_http_url(dev.origin) { sync::shell_http_transport(dev.sh, dev.origin) } else { offline_transport() }
   // (one connection, one generation space: what goes out of any account's core said under the same `authGen`s)
-  let core = sync::ClientCore::new("", "", dev.core.rt, db, transport, fn() -> Unit {}, shared_auth=Some(dev.core.auth))
+  // (an account's own database begins in the device's language, as it is mounted (`install_staged_account_db`), never
+  // in its copy's first: the rows are worded once; where the device's prefs say none, what a signed-out one says)
+  let lang = match account_db {
+    Some(_) if !dev.prefs_unread[0] => Some(match dev.prefs.get("lang") {
+      Some(base_codec::Json::Str(l)) => l
+      _ => ""
+    })
+    _ => None
+  }
+  let core = sync::ClientCore::new("", "", dev.core.rt, db, transport, fn() -> Unit {}, shared_auth=Some(dev.core.auth), lang~)
   core.set_maint_web(runtime_web())
   core.defer_station_wants()
   core.utc_offset_min = dev.core.utc_offset_min
@@ -314,16 +323,9 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
       let account_prefs = if dev.prefs_unread[0] { seed_core_prefs(db, dev.prefs, core, prefs_read=StorageRead::ReadError("unread"), prefs_unread=true) } else { sync_device_prefs_into_account_db(db, dev.prefs, core_opt=Some(core), preserve_unmentioned_ws=true) }
       core.asks_follow_app(startup_own_app(dev.prefs, db, cached=Some(account_prefs)))
     }
-    // (the device's prefs put over the account's own as it is mounted, its language taken of them there
-    // (`install_staged_account_db`); till then what a signed-out one says: never the language of the account's own
-    // copy where the device's say none, nor whether the app is the product's own read of it)
+    // (the device's prefs put over the account's own as it is mounted (`install_staged_account_db`); till then never
+    // whether the app is the product's own read of the account's copy)
     Some(_) => {
-      if !dev.prefs_unread[0] && core.lang != i18n::normalize_lang("") {
-        match dev.prefs.get("lang") {
-          Some(base_codec::Json::Str(_)) => ()
-          _ => core.set_row_language(i18n::normalize_lang(""))
-        }
-      }
       core.asks_follow_app(startup_own_app(dev.prefs, db, cached=Some(base_codec::json_obj([]))))
     }
   }

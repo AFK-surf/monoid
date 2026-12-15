@@ -555,7 +555,7 @@ fn StationEvents::apply_sse_job(
   sql::SqlResult::Ok(1)
 }
 
-fn StationEvents::apply_one_sse_event(
+fn StationEvents::apply_one_sse_event_untimed(
   self : StationEvents,
   b : sql::Burst,
   ev_name : String,

@@ -65,10 +65,13 @@ pub struct StationReadings {
   hot_sessions : HotSessionRows
   marks_memo : SharedMarksMemo
   mut shared_tag_gone : Option[(Int, Int64, Int64)]
+  // The database, its `meta` generation and what `SHARED_ROWS_LANG_META_KEY` said at it ('' for none), as last read or
+  // written here (`station_shared_row.pion`): a rollback or any write to `meta` moves the generation, so it is read again.
+  mut shared_rows_lang : Option[(Int, Int64, String)]
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_profiles_part: None, baselines_of: None, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None }
+  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_profiles_part: None, baselines_of: None, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).

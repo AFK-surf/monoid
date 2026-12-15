@@ -1056,11 +1056,12 @@ fn mount_startup_account(
 fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   let core = sess.core
   core.set_frame_driven(fn() -> Bool { sess.live_sync_enabled })
-  // (what a station stream's chunk took said inside the step that hands it on: `sse:feed`, `sse:parse`, `sse:apply`)
+  // (what a station stream's chunk took said inside the step that hands it on: `sse:feed`, `sse:parse`, `sse:apply`, and
+  // each event of the last by its kind, `sse_apply:<kind>`, taken off the `sse:apply` around it)
   let steps = sess.telemetry.steps
   core.set_stream_parts(Some(sync::StreamParts::new(fn() -> Int64 { pion_core_mono_us() }, fn(name : String, from : Int64, to : Int64) -> Unit {
     steps.note_part("sse", name, from, to)
-  })))
+  }, note_apply_kind=Some(fn(kind : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse_apply", kind, from, to) }))))
   // (a model's choice reads the stations' links and the wall clock as the runtime has them)
   core.set_choose_host(fn(addr : String) -> Bool { is_station_online(sess, addr) }, fn() -> Int64 { pion_core_wall_now_ms() })
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
