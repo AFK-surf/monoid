@@ -331,16 +331,17 @@ pub fn reordered(
       }
     }
     if base.length() >= most && !pruned { reorder_prune(base, ask.folder, live) }
-    let before_at = match ask.before { Some(b) => base.index_of(b).unwrap_or(-1); None => -1 }
-    let after_at = match ask.after { Some(a) => base.index_of(a).unwrap_or(-1); None => -1 }
+    let before_at = match ask.before { Some(b) => arr_index_of(base, b); None => -1 }
+    let after_at = match ask.after { Some(a) => arr_index_of(base, a); None => -1 }
     if anchors.length() > 0 && !ask.at_first && before_at < 0 && after_at < 0 { return Err("anchor") }
     // (a folder of as many as are kept, the chat none of them: put in, one of them would be let go of)
     if base.length() >= most { return Err("folder") }
     let at = if before_at >= 0 { before_at } else if after_at >= 0 { after_at + 1 } else { 0 }
     if at >= most { return Err("folder") }
-    base.insert(at, ask.moved)
     let kept : Array[String] = []
-    for i in 0..<base.length() { if i < most { kept.push(base[i]) } }
+    for i in 0..<at { kept.push(base[i]) }
+    kept.push(ask.moved)
+    for i in at..<base.length() { kept.push(base[i]) }
     out.set(ask.folder, kept)
   }
   Ok((out, prev))
@@ -370,4 +371,9 @@ pub fn folder_order_dropped(orders : FolderOrders, name : String) -> Option[Fold
   let out = orders.copy()
   out.remove(name)
   Some(out)
+}
+
+fn arr_index_of(xs : Array[String], want : String) -> Int {
+  for i in 0..<xs.length() { if xs[i] == want { return i } }
+  -1
 }

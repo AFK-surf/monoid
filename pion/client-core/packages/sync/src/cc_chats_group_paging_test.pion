@@ -211,9 +211,10 @@ fn gp_groups(core : ClientCore, id : Int, extra : String) -> (String, Int) {
         let th = match base_codec::json_get(r, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
         gp_must(last < 0 || th < last, "a folder's chats by thread, newest first: " + id)
         last = th
-        ids.insert(0, id)
-      } else { ids.push(id) }
+      }
+      ids.push(id)
     }
+    if folder { ids.reverse() }
     if folder { gp_must(base_codec::json_get(g, "dayBreaks").is_none(), "a folder has no days") }
     parts.push(present::cj_string(g, "key").unwrap_or("?") + "=" + ids.join(","))
   }

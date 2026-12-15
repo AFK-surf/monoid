@@ -293,7 +293,7 @@ fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Ar
     let key = match keys[i] { Some(k) => k; None => continue }
     if m.prev_project.length() == 0 || m.prev_project == m.project { continue }
     let xs = orders.get(m.prev_project).unwrap_or([])
-    let idx = xs.index_of(key).unwrap_or(-1)
+    let idx = rs_index(xs, key)
     if idx < 0 { continue }
     let fs : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(key)), ("index", base_codec::json_int(idx))]
     if idx == 0 { fs.push(("at", base_codec::json_str("first"))) } else { fs.push(("after", base_codec::json_str(xs[idx - 1]))) }
@@ -342,7 +342,9 @@ fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Ar
         if by_before || by_after { at = i }
       }
       if at < 0 { at = 0 }
-      let (folder, r) = back.remove(at)
+      let (folder, r) = back[at]
+      for i in (at + 1)..<back.length() { back[i - 1] = back[i] }
+      let _ = back.pop()
       let ask = views::ReorderAsk::{ workspace: ws, moved: r.key, folder, at_first: true, before: r.before, after: r.after, remove_from: "", aliases: [], top: false }
       match views::reordered(orders, ask, fn(_f : String) -> Array[String] { [] }, live=fn(f : String, k : String) -> Bool { self.folder_order_live(seen, f, k) }) {
         Ok((next, _)) => {

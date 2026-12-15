@@ -403,10 +403,9 @@ fn ClientCore::arc_pinned(self : ClientCore, st : String, params : base_codec::J
 /// where it is as many as are kept.
 fn arc_put_back(list : Array[String], w : ArcPinWas) -> Option[Array[String]] {
   if list.length() >= views::ARC_TOP_MOST { return None }
-  let at = match (w.before, w.after) {
-    (Some(b), _) if list.contains(b) => list.index_of(b).unwrap_or(0)
-    (_, Some(a)) if list.contains(a) => list.index_of(a).unwrap_or(-1) + 1
-    _ => 0
+  let before_at = match w.before { Some(b) => rs_index(list, b); None => -1 }
+  let at = if before_at >= 0 { before_at } else {
+    match w.after { Some(a) => rs_index(list, a) + 1; None => 0 }
   }
   let out : Array[String] = []
   for i in 0..<list.length() {

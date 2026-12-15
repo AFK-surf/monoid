@@ -255,7 +255,9 @@ fn ClientCore::classify_in_turn(self : ClientCore, st : String, thread : Int64, 
       if self.account_epoch != epoch { return }
       q.place = None
       if q.waiting.length() > 0 {
-        let next = q.waiting.remove(0)
+        let next = q.waiting[0]
+        for i in 1..<q.waiting.length() { q.waiting[i - 1] = q.waiting[i] }
+        let _ = q.waiting.pop()
         next(q)
       } else {
         self.classify_queues.remove(key)
