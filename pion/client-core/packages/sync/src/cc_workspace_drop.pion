@@ -129,6 +129,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (what was kept of its pages let go of, a new chat's: `cc_new_chat_retained.pion`)
   self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { protocol::topic_workspace(t) == Some(ws) })
   self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
+  self.chat_gpus_kept.forget(ws, stations=stations)
   self.pc.forget_parsed(ws)
   self.pc.made.remove(ws)
   self.search_stamps.clear()
