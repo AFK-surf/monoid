@@ -128,7 +128,7 @@ fn kd_rows(n : Int, at : Int64) -> Array[base_codec::Json] {
   rows
 }
 
-test "a chat list answer of any number of rows reads its workspace's record and the rows it writes over once" {
+test "a chat list answer of any number of rows reads its workspace's record once and batches the rows it writes over" {
   let counted : Array[Array[Int]] = []
   for n in [50, 500] {
     let rt = effect::Runtime::new()
@@ -151,12 +151,11 @@ test "a chat list answer of any number of rows reads its workspace's record and 
       let one_by_one = co_ran(s, from, "WHERE c.station=? AND c.archived=? AND c.id=?") + co_ran(s, from, "WHERE station = ? AND archived = ? AND id = ?")
       let at_once = co_ran(s, from, "id IN (SELECT value FROM json_each(?2))")
       let parses = (core.station_searches.workspace_parses - parsed).to_int()
-      co_must(one_by_one == 0 && at_once == 1, n.to_string() + " rows, answer " + round.to_string() + ": the rows written over read at once: " + one_by_one.to_string() + " one by one, " + at_once.to_string())
+      co_must(one_by_one == 0 && at_once == (n + 199) / 200, n.to_string() + " rows, answer " + round.to_string() + ": the rows written over read in batches: " + one_by_one.to_string() + " one by one, " + at_once.to_string())
       co_must(ws_reads <= 1 && parses <= 1, n.to_string() + " rows, answer " + round.to_string() + ": the record read and parsed once at most: " + ws_reads.to_string() + ", " + parses.to_string())
       if round == 1 { co_must(ws_reads == 0 && parses == 0, n.to_string() + " rows: the next answer, its record not written: none: " + ws_reads.to_string() + ", " + parses.to_string()) }
       row.push(ws_reads)
       row.push(parses)
-      row.push(at_once)
     }
     counted.push(row)
   }

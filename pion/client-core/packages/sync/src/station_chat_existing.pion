@@ -93,7 +93,8 @@ fn count_shape(read : views::CountRead) -> Int {
     views::CountRead::Flags(check) => 1 + (if check { 1 } else { 0 })
     views::CountRead::Project(check) => 3 + (if check { 1 } else { 0 })
     views::CountRead::Window(check) => 5 + (if check { 1 } else { 0 })
-    views::CountRead::TagWindow => 6
+    // TagWindow checks copied columns and includes hidden and led tags.
+    views::CountRead::TagWindow => 7
   }
 }
 

@@ -251,16 +251,29 @@ test "sse apply session hot: what is held across bursts reads as SQLite, and ans
   p.at_most("fifty mixed", 0, 25 + 25)
   p.step("fifty mixed same", ssh_burst(mixed))
   p.at_most("fifty mixed same", 0, 0)
-  // (more than are held: read one at a time, as with none held, and within room)
+  // (more than are held: read in one batch and stay within room)
   let wide : Array[wire::Event] = []
-  for i in 0..<(HOT_SESSION_ROWS_MAX + 20) { wide.push(ssh_session("w" + i.to_string(), 30, "running")) }
+  for i in 0..<140 { wide.push(ssh_session("w" + i.to_string(), 30, "running")) }
   p.step("past room", ssh_burst(wide))
+  p.at_most("past room", 1, 140)
+  match p.counts.get("past room") {
+    Some(((1, 140), _)) => ()
+    _ => panic("expected one batch for 140 sessions")
+  }
+  ssh_must(p.hot.events.rd.hot_sessions.burst.length() == 0, "discard prefetched sessions")
   p.step("past room again", ssh_burst(wide))
+  let chunks : Array[wire::Event] = []
+  for i in 0..<201 { chunks.push(ssh_session("chunk" + i.to_string(), 31, "running")) }
+  p.step("past room in chunks", ssh_burst(chunks))
+  match p.counts.get("past room in chunks") {
+    Some(((2, 201), _)) => ()
+    _ => panic("expected two batches for 201 sessions")
+  }
   ssh_must(p.hot.events.rd.hot_sessions.rows.length() <= HOT_SESSION_ROWS_MAX, "past room: within room")
   ssh_must(p.rows_checked > 50, "rows checked " + p.rows_checked.to_string())
   let mut hot_reads = 0
   let mut cold_reads = 0
-  // (past room, each is read as with none held)
+  // Compare the smaller bursts separately.
   for name in p.counts.keys() {
     if name.starts_with("past room") {
       continue

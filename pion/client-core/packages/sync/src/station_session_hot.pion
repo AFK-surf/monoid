@@ -3,7 +3,7 @@
 // their least `ord`, and let go of with any write of `session` or `list` but their own, a rollback or a deferred commit
 // lost (`table_generation`, `soon_rollback_count`). Each is read where it is not held, as it is read with none held, so
 // a burst answers, tells and writes what it would of SQLite alone; a burst naming two or more rows not held reads them
-// in one statement first (`StationEvents::hot_sessions_burst_begin`).
+// in batches of up to 200 first (`StationEvents::hot_sessions_burst_begin`).
 
 import "base_codec"
 import "sql"
@@ -16,6 +16,7 @@ pub let HOT_SESSION_ROWS_MAX : Int = 128
 /// least `ord` listed (`least`) where known.
 struct HotSessionRows {
   rows : Map[String, Option[(Double, String, Int)]]
+  burst : Map[String, Option[(Double, String, Int)]]
   order : Array[String]
   // (the keys the burst under way tells: let go of for room after every other)
   told : Map[String, Bool]
@@ -31,10 +32,11 @@ struct HotSessionRows {
 }
 
 fn HotSessionRows::new() -> HotSessionRows {
-  HotSessionRows::{ rows: Map::new(), order: [], told: Map::new(), list_known: None, least: None, db: -1, session_gen: -1L, list_gen: -1L, losses: -1L, held: false }
+  HotSessionRows::{ rows: Map::new(), burst: Map::new(), order: [], told: Map::new(), list_known: None, least: None, db: -1, session_gen: -1L, list_gen: -1L, losses: -1L, held: false }
 }
 
 fn HotSessionRows::clear(self : HotSessionRows) -> Unit {
+  self.burst.clear()
   self.rows.clear()
   self.order.clear()
   self.told.clear()
@@ -72,6 +74,7 @@ fn HotSessionRows::mark(self : HotSessionRows, db : sql::Sql) -> Unit {
 /// `key`'s row held (none: not kept), the first held the burst does not tell let go of where `HOT_SESSION_ROWS_MAX`
 /// are; not held where the burst tells all held.
 fn HotSessionRows::put(self : HotSessionRows, key : String, row : Option[(Double, String, Int)]) -> Unit {
+  let _ = self.burst.remove(key)
   if !self.rows.contains(key) {
     if self.order.length() >= HOT_SESSION_ROWS_MAX {
       let mut at = -1
@@ -96,7 +99,7 @@ fn HotSessionRows::put(self : HotSessionRows, key : String, row : Option[(Double
 }
 
 /// A live burst's `session` and `session-pending` keys marked as told, and where two or more are not held, their rows
-/// read in one statement (and whether the sessions are listed, where not held) and held.
+/// read in batches of up to 200 (and whether the sessions are listed, where not held) and held.
 fn StationEvents::hot_sessions_burst_begin(self : StationEvents, b : sql::Burst, told : Array[Option[ParsedSseEvent]]) -> Unit {
   let db = b.db
   if db.is_read_only() {
@@ -121,23 +124,24 @@ fn StationEvents::hot_sessions_burst_begin(self : StationEvents, b : sql::Burst,
       _ => ()
     }
   }
-  // (a burst telling more rows than are held reads each as it comes, as it would with none held)
-  if cold.length() < 2 || hot.told.length() > HOT_SESSION_ROWS_MAX {
+  if cold.length() < 2 {
     return
   }
   let found : Map[String, (Double, String, Int)] = Map::new()
-  match b.query_each("SELECT key, ord, summary, listed FROM session WHERE station = ? AND key IN (SELECT value FROM json_each(?))", [
-    sql::SqlParam::Text(self.station),
-    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(cold))),
-  ], fn(r : sql::SqlRow) -> Bool {
-    found.set(r.col_text(0), (r.col_double(1), r.col_text(2), r.col_int(3)))
-    true
-  }) {
-    sql::SqlResult::Err(_) => {
-      hot.clear()
-      return
+  for chunk in burst_chunks(cold) {
+    match b.query_each("SELECT key, ord, summary, listed FROM session WHERE station = ? AND key IN (SELECT value FROM json_each(?))", [
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(chunk))),
+    ], fn(r : sql::SqlRow) -> Bool {
+      found.set(r.col_text(0), (r.col_double(1), r.col_text(2), r.col_int(3)))
+      true
+    }) {
+      sql::SqlResult::Err(_) => {
+        hot.clear()
+        return
+      }
+      sql::SqlResult::Ok(_) => ()
     }
-    sql::SqlResult::Ok(_) => ()
   }
   // (read before what is held is marked: an older database has its `list` row written here)
   if hot.list_known.is_none() {
@@ -151,7 +155,7 @@ fn StationEvents::hot_sessions_burst_begin(self : StationEvents, b : sql::Burst,
   }
   for c in cold {
     match c {
-      base_codec::Json::Str(k) => hot.put(k, found.get(k))
+      base_codec::Json::Str(k) => if hot.told.length() > HOT_SESSION_ROWS_MAX { hot.burst.set(k, found.get(k)) } else { hot.put(k, found.get(k)) }
       _ => ()
     }
   }
@@ -162,6 +166,10 @@ fn StationEvents::hot_sessions_burst_begin(self : StationEvents, b : sql::Burst,
 fn StationEvents::read_hot_session_in_burst(self : StationEvents, b : sql::Burst, key : String) -> sql::SqlResult[Option[(Double, String, Int)]] {
   let hot = self.rd.hot_sessions
   if hot.stands(b.db) {
+    match hot.burst.get(key) {
+      Some(row) => return sql::SqlResult::Ok(row)
+      None => ()
+    }
     match hot.rows.get(key) {
       Some(row) => return sql::SqlResult::Ok(row)
       None => ()

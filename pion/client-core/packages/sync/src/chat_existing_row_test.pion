@@ -124,7 +124,12 @@ test "chat existing row: read where it stands, each column answers as its JSON r
         cer_must(got.kept_key == Some(sql::col_text(row, 9)), "kept key")
         cer_must(cer_same_count(got.old_count(read), cer_old_count(row, "x", read)), "old count of its read")
         for other in reads {
-          cer_must(cer_same_count(got.old_count(other), cer_old_count(row, "x", other)), "old count of another read")
+          // The two six-column reads have different tag filters.
+          let want = match (read, other) {
+            (views::CountRead::Window(true), views::CountRead::TagWindow) | (views::CountRead::TagWindow, views::CountRead::Window(true)) => None
+            _ => cer_old_count(row, "x", other)
+          }
+          cer_must(cer_same_count(got.old_count(other), want), "old count of another read")
         }
         match got.target {
           None => cer_must(n < 27, "target where 27 are read")
