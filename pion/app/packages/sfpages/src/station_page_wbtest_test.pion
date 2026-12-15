@@ -2245,6 +2245,8 @@ test "the GPU dials follow the CPU dial between idle and busy, and pressing a pe
 
 ///|
 test "single GPU uses GPU label without index while VRAM-only and unmeasured GPUs do not turn" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
   let pct_gpu = settings::obj([("big", codec::Json::String("79")), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(79.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("16 核")), ("model", codec::Json::String("Apple M1 Pro"))])
   let vram_gpu = settings::obj([("big", codec::Json::String("20.0")), ("unit", codec::Json::String("GB")), ("left", codec::Json::Number(83.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 可用显存")), ("titleShort", codec::Json::String("可用显存")), ("total", codec::Json::String("总显存 24 GB")), ("model", codec::Json::String("RTX 4090"))])
   let dash_gpu = settings::obj([("big", codec::Json::String("—")), ("unit", codec::Json::String("")), ("left", codec::Json::Number(100.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("显存 16G")), ("model", codec::Json::String("AMD Radeon"))])
@@ -2292,6 +2294,12 @@ test "the backup history says each run of syncs that went well to one place once
 
 ///|
 test "screens and terminals kept state (version < 0) show read-only list but disable actions until fresh (version >= 0)" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
   let prev_terminals_here = terminals_here_kept.v
   let cleanup = fn() -> Unit {
     { terminals_here_kept.v = prev_terminals_here }

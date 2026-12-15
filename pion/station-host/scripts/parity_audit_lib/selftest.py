@@ -758,7 +758,15 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     )
     got_pion = part_b._find_declared_test_names(pion_sample, is_ts=False)
     _check(got_pion == {"real_pion"}, f"Pion test scan ignores comments/strings/raw, got {got_pion}", failures)
-    n += 5
+    # read_text stat-keyed cache must observe file edits immediately and never serve stale content.
+    with tempfile.TemporaryDirectory() as rt_dir:
+        p = Path(rt_dir) / "sample.txt"
+        p.write_text("v1", encoding="utf-8")
+        v1 = common.read_text(p)
+        p.write_text("v2-updated", encoding="utf-8")
+        v2 = common.read_text(p)
+        _check(v1 == "v1" and v2 == "v2-updated", f"read_text cache invalidates on file change, got {v1!r} -> {v2!r}", failures)
+    n += 6
     return n
 
 

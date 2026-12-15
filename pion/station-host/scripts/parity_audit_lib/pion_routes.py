@@ -587,8 +587,14 @@ def _returns(block: str) -> bool:
     return last.startswith("return")
 
 
+_ARM_END_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)|[()\[\]{}\n;]', re.S)
+_FIND_TOP_PAT: dict[str, re.Pattern[str]] = {}
+
+
 def _arms(body: str) -> list[tuple[str, str | None, str, int]]:
     """A match's arms: (pattern, guard, body, offset of body)."""
+    if "=>" not in body:
+        return []
     out = []
     i, n = 0, len(body)
     while i < n:
@@ -610,20 +616,19 @@ def _arms(body: str) -> list[tuple[str, str | None, str, int]]:
             arm, off = body[j + 1:end - 1], j + 1
             i = end
         else:
-            k, depth = j, 0
-            while k < n:
-                ch = body[k]
+            k, depth = n, 0
+            for m in _ARM_END_RE.finditer(body, j):
+                s = m.start()
+                ch = body[s]
                 if ch == '"':
-                    k += 1
-                    while k < n and body[k] != '"':
-                        k += 2 if body[k] == "\\" else 1
-                elif ch in "([{":
+                    continue
+                if ch in "([{":
                     depth += 1
                 elif ch in ")]}":
                     depth -= 1
-                elif ch in "\n;" and depth <= 0:
+                elif depth <= 0:
+                    k = s
                     break
-                k += 1
             arm, off = body[j:k], j
             i = k + 1
         out.append((pat.strip(), guard, arm, off))
@@ -631,20 +636,24 @@ def _arms(body: str) -> list[tuple[str, str | None, str, int]]:
 
 
 def _find_top(s: str, tok: str, start: int) -> int:
-    depth, i = 0, start
-    while i < len(s):
-        ch = s[i]
+    if tok not in s:
+        return -1
+    pat = _FIND_TOP_PAT.get(tok)
+    if pat is None:
+        pat = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)|[()\[\]{}]|' + re.escape(tok), re.S)
+        _FIND_TOP_PAT[tok] = pat
+    depth = 0
+    for m in pat.finditer(s, start):
+        pos = m.start()
+        ch = s[pos]
         if ch == '"':
-            i += 1
-            while i < len(s) and s[i] != '"':
-                i += 2 if s[i] == "\\" else 1
-        elif ch in "([{":
+            continue
+        if ch in "([{":
             depth += 1
         elif ch in ")]}":
             depth -= 1
-        elif depth == 0 and s.startswith(tok, i):
-            return i
-        i += 1
+        elif depth == 0:
+            return pos
     return -1
 
 
@@ -757,6 +766,7 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
 
 
 _GUARD_IF = re.compile(r"^[ \t]*if\s+(.+?)\s*\{", re.M)
+_GUARD_COND = re.compile(r'\b(?:path|api|route)\s*==\s*"/|\.starts_with\(\s*"/')
 _CALLED = re.compile(r"(?:\.|(?<![\w:]))(\w+)\(")
 
 
@@ -769,9 +779,11 @@ def _guarded_calls(by_file: dict[str, list[PionFn]]) -> dict[str, str]:
         if not fns:
             continue
         clean = fns[0]._clean
+        if '"/' not in clean:
+            continue
         for m in _GUARD_IF.finditer(clean):
             cond = m.group(1)
-            if not re.search(r"\b(?:path|api|route)\s*==\s*\"/|\.starts_with\(\s*\"/", cond):
+            if '"/' not in cond or not _GUARD_COND.search(cond):
                 continue
             brace = m.end() - 1
             block = clean[brace:min(match_close(clean, brace), brace + 600)]
