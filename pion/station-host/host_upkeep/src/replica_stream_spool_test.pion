@@ -13,7 +13,7 @@ import "station_store"
 import "station_sys"
 
 fn rss_tmp_dir(tag : String) -> String {
-  let dir = "/tmp/upkeep-spool-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/upkeep-spool-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   if !station_sys::mkdir_p(dir) {
     panic("mkdir_p failed: " + dir)
   }
@@ -196,7 +196,7 @@ test "replica export OutSpool round-trips >256 KiB Chinese UTF-8 across 256 KiB 
     }
   }
   host_native::release_shell()
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "replica export OutSpool fails closed when replica directory is read-only (spool open error)" {
@@ -275,7 +275,7 @@ test "replica export OutSpool fails closed when replica directory is read-only (
   let _ = station_sys::chmod(src + "/replica", 493) // 0755
   exp.close()
   host_native::release_shell()
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
   match pass_res {
     Ok(_) => panic("expected pass to fail-closed when spool file cannot be opened")
     Err(msg) => {

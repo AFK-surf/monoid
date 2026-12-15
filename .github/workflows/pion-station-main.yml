@@ -55,6 +55,7 @@ on:
       - "station/test/mb-fault-lock-and-mesh.test.ts"
       - "station/test/mb-fault-net-and-backpressure.test.ts"
       - "pion/client-core/test/fixtures/hub-open.json"
+      - "pion/client-core/test/ci-node-tmp.sh"
       - "station/side/login-peer-e2e.ts"
       - "station/side/claude-token-e2e.ts"
       - "station/side/multi-workspace-lock-e2e.ts"
@@ -265,7 +266,9 @@ jobs:
           fi
           p_pnpm="" p_shell="" p_other="" p_codec="" p_fmt="" p_test="" p_bin="" p_rss=""
           unit_tmp=""
-          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} 2>/dev/null || true; [ -z "$unit_tmp" ] || rm -rf "$unit_tmp"' EXIT
+          # The way out stops what is still running with what it started, and removes unit_tmp once none is left to
+          # write in it (pion/client-core/test/ci-node-tmp.sh --leave).
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-}' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # Phase 1 (fmt, codecgen, slab RSS, the workspace unit tests it runs, host_main's build) reads none of
           # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so they are acquired and
@@ -517,18 +520,10 @@ jobs:
           fi
           p_shell="" p_other="" p_bhr="" p_bup="" p_mesh="" p_shards="" p_contracts="" p_up=""
           # On the way out, each job still tracked is stopped with what it started (its pipelines' sed, a build's pionc), the
-          # deepest first, by exact PID read from /proc: never by name, never a PID below 2. Nothing is waited for after:
-          # the runner reaps what is left as the step ends.
-          kill_tree() {
-            local p c
-            for p in "$@"; do
-              [ "$p" -gt 1 ] 2>/dev/null || continue
-              for c in $(cat /proc/"$p"/task/*/children 2>/dev/null); do kill_tree "$c"; done
-              kill "$p" 2>/dev/null || true
-            done
-          }
+          # deepest first, by exact PID read from /proc: never by name, never a PID below 2; unit_tmp is removed once none
+          # of them is left to write in it (pion/client-core/test/ci-node-tmp.sh --leave).
           lane_ev="" unit_tmp=""
-          trap 'kill_tree ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"; [ -z "$unit_tmp" ] || rm -rf "$unit_tmp"' EXIT
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # Each lane run_lanes counts says it ended, with its status, on one FIFO the step holds open for reading and
           # writing (fd 9), so a line written before anyone reads stays in it and a read never sees an end of file.
@@ -1325,7 +1320,9 @@ jobs:
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
           p_shell="" p_other="" p_bhc="" p_hc="" p_unit="" unit_tmp=""
-          trap 'kill ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-} 2>/dev/null || true; [ -z "$unit_tmp" ] || rm -rf "$unit_tmp"' EXIT
+          # The way out stops what is still running with what it started, and removes unit_tmp once none is left to
+          # write in it (pion/client-core/test/ci-node-tmp.sh --leave).
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-}' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # The host_connects tests' build links shell-station alone: runner and archive-rs are the runs' and the unit
           # tests' (cold_compat's interop reads ARCHIVE_RS), so they are acquired and ensured from an inbox of their own
@@ -1460,11 +1457,13 @@ jobs:
               exit "$rc_hc"
             ) & p_hc=$!
             wait "$p_hc" || rc=1
+            p_hc=""
           else
             p_bhc=""
             rc=1
           fi
           wait "$p_unit" || rc=1
+          p_unit=""
           rm -f "$hc_bin"
           at "host_upkeep and host_connects unit tests and connects contract ended"
           exit "$rc"

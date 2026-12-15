@@ -107,7 +107,7 @@ test "memory-follow parity: memory_followed and followed_dirs skip builtins, .gi
   debug_assert(!memory_followed("repos/my-clone"), "arbitrary clone dir not followed")
   debug_assert(!memory_followed("workspaces/../escape"), "traversal workspace id rejected")
 
-  let dir = "/tmp/sf-mem-follow-" + station_sys::random_hex(6).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-mem-follow-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(dir + "/skills/alpha/sub"), "mkdir alpha")
   debug_assert(station_sys::mkdir_p(dir + "/skills/alpha/node_modules/pkg"), "mkdir node_modules")
   debug_assert(station_sys::mkdir_p(dir + "/skills/alpha/.git/objects"), "mkdir .git")
@@ -146,8 +146,8 @@ test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_mem
   debug_assert(!is_empty_memory("# still.fail memory\n- rule 1\n"), "content is not empty memory")
 
   // is_link_or_not_dir rejects symlinked workspace directory while accepting real directory
-  let dir = "/tmp/sf-mem-link-" + station_sys::random_hex(6).unwrap_or("x")
-  let target = "/tmp/sf-mem-link-target-" + station_sys::random_hex(6).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-mem-link-" + station_sys::random_hex(6).unwrap_or("x")
+  let target = station_sys::tmpdir() + "/sf-mem-link-target-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(dir + "/workspaces"), "mkdir workspaces")
   debug_assert(station_sys::mkdir_p(target), "mkdir target")
   debug_assert(!is_link_or_not_dir(dir + "/workspaces"), "real dir allowed")
