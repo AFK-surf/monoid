@@ -79,7 +79,9 @@ test "desktop notice window leaves the current stack, panel, scroll position and
   if sent.length() != 1 { panic("expected one reply") }
   let params = Some(sent[0].params)
   if settings::text(params, "text") != "独立窗口里的回复" || settings::text(params, "station") != "ws1/st1" ||
-  settings::number(params, "thread") != 8.0 { panic("reply went to the wrong chat: " + sent[0].params.stringify()) }
+  settings::text(params, "session") != "s-c2" || settings::field(params, "thread") is Some(_) {
+    panic("reply went to the wrong chat: " + sent[0].params.stringify())
+  }
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
   unchanged()
