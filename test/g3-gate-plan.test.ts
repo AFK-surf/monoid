@@ -1243,13 +1243,14 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
   // Counterexamples that must keep check_base and/or check_linux enabled.
   for (const p of [
-    "pion/base/pion.toml",
     "pion/base/packages/base_codec/src/codec.pion",
     "pion/base/packages/base_codec/pion.toml",
     "pion/base/packages/wire/src/wire.pion",
     "pion/base/packages/wire/pion.toml",
     "pion/station-main/packages/station_cli/src/release_keys.pion",
     "pion/client-core/test/chat-counts-scale.ts",
+    "cloud/package.json",
+    "cloud/pnpm-lock.yaml",
     "cloud/README.md",
     "web/README.md",
     "client/README.md",
@@ -1263,6 +1264,10 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/base/README.md",
     "pion/client-core/README.md",
     "pion/station-host/tests/steady/README.md",
+    "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+    "pion/station-host/tests/steady/handover.test.ts",
+    "scripts/mq-cancel-stale.py",
+    "scripts/test-mq-cancel-stale.py",
     "pion/client-core/scripts/maint-sql.mjs",
     "pion/client-core/scripts/core-perf-bench.mjs",
     "pion/client-core/scripts/write-classes.json",
@@ -1275,6 +1280,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     }
   }
   for (const p of [
+    "pion/base/pion.toml",
     "pion/station-host/host_main/native/lifecycle.c",
     "pion/station-host/host_connects/native/connects_net.c",
   ]) {
@@ -1283,6 +1289,19 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
       assert.equal(out.check_base, "true", `${ev} check_base must stay true (G3) for ${p}`);
       assert.equal(out.check_base_g3, "true", `${ev} check_base_g3 must stay true for ${p}`);
       assert.equal(out.check_linux, "false", `${ev} check_linux false for ${p}`);
+    }
+  }
+  for (const p of [
+    "station/test/runner.test.ts",
+    "station/test/setup-env.mjs",
+    "station/test/run-files.mjs",
+    "station/test/pion-station-hygiene.test.ts",
+    "station/test/sessions-host-ops.json",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan([p], { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "true", `${ev} check_base must stay true (station typecheck) for ${p}`);
+      assert.equal(out.check_linux, "false", `${ev} check_linux false (0-prep in part ts) for ${p}`);
     }
   }
   for (const p of [
