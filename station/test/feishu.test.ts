@@ -194,6 +194,45 @@ test("registration: the link carries what the app is to get; asked until its id 
   }
 });
 
+test("registration: Feishu's accounts begin a Lark scan, asked for the tenant's brand; an app given with Lark's brand at once is Lark's", async () => {
+  const t = testClock();
+  const posts: Json[] = [];
+  const reg = new Registrations({
+    clock: t.clock,
+    post: async (domain, form) => {
+      posts.push([domain, form]);
+      if (form.action === "init") return { supported_auth_methods: ["client_secret"] };
+      if (form.action === "begin") return { device_code: "dc", user_code: "LK-1", verification_uri_complete: "https://open.feishu.cn/page/launcher?user_code=LK-1&lpv=1", interval: 5, expires_in: 600 };
+      return { client_id: "cli_lark", client_secret: "sec", user_info: { open_id: "ou_me", tenant_brand: "lark" } };
+    },
+  });
+  try {
+    const r = await reg.begin("a@x.test", "lark", null);
+    assert.deepEqual(posts.map(([domain, form]) => [domain, form.action]), [["feishu", "init"], ["feishu", "begin"]], "a scan begins on Feishu's accounts");
+    assert.equal(posts[1][1].request_user_info, "open_id tenant_brand");
+    const url = new URL(r.url);
+    assert.equal(url.origin + url.pathname, "https://open.larksuite.com/page/cli", "Lark's people confirm on Lark's page");
+    assert.deepEqual([url.searchParams.get("user_code"), url.searchParams.get("lpv")], ["LK-1", "1"]);
+    assert.equal(r.domain, "feishu", "Lark is known only once the tenant says it");
+    const feishu = await reg.begin("a@x.test", "feishu", null);
+    const furl = new URL(feishu.url);
+    assert.equal(furl.origin + furl.pathname, "https://open.feishu.cn/page/cli");
+    await reg.cancel(feishu.id, "a@x.test");
+    await t.adjust(5000);
+    await settle();
+    assert.equal(reg.get(r.id)!.state, "done");
+    assert.equal(reg.get(r.id)!.domain, "lark", "the brand given with the app itself counts");
+    assert.deepEqual(posts.filter(([, form]) => form.action === "poll").map(([domain]) => domain)[0], "feishu");
+    assert.equal(await reg.complete(r.id, "a@x.test", "", async (made) => {
+      assert.equal(made.domain, "lark", "its connect speaks to Lark");
+      return "saved";
+    }), "saved");
+  } finally {
+    await reg.close();
+    await t.close();
+  }
+});
+
 test("registration: a temporary save failure is retried with the same app while the station stays up", async () => {
   const t = testClock();
   let attempts = 0;
