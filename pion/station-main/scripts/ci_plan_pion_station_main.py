@@ -811,7 +811,8 @@ MAIN_SOFT_CACHE_SEED_INPUTS = {
     for k in MAIN_CACHE_GROUPS
 }
 MAIN_SOFT_CACHE_EXCLUDED_PREFIXES = (
-    "pion/station-host/tests/", "pion/station-main/scripts/", "pion/station/scripts/", "pion/station/docs/",
+    "pion/station-host/tests/e2e/", "pion/station-host/tests/steady/",
+    "pion/station-main/scripts/", "pion/station/scripts/", "pion/station/docs/",
     "pion/rules/proofs/", "pion/rules/protocol/", "pion/rules/scripts/", "pion/rules/test/",
 )
 
@@ -1574,6 +1575,7 @@ def _fresh_main_cache_groups(
                 continue
             soft = next((p for p in paths if p.startswith(MAIN_SOFT_CACHE_SEED_INPUTS[k])
                          and not p.startswith(MAIN_SOFT_CACHE_EXCLUDED_PREFIXES)
+                         and not (p.startswith("pion/station-host/tests/") and p.endswith((".ts", ".mjs", ".json")))
                          and not is_test_source(p) and not is_doc_only(p) and not p.endswith(".md")), None)
             if soft:
                 reason = f"shared source {soft!r} changed since main run {rid} {int(age)}s ago"
