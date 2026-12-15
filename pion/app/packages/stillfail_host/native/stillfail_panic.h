@@ -9,7 +9,8 @@
 // - the file from the component before its last `src/` (a package's `<pkg>/src/<file>.pion`), or from `src/` itself
 //   where that component sits in a home (`Users/<name>/src/…`, `home/<name>/src/…`), else its base name: no folder
 //   above the package (a home, a user name) gets out. Of `[A-Za-z0-9._/-]` alone, its last SF_PANIC_FILE_MAX bytes,
-//   none where they hold `@`, `~` or a component of 7 digits or more;
+//   none where they hold `@`, `~` or a component of 7 digits or more, or end in no source file's suffix
+//   (`.pion`, `.c`, `.h`, `.m`, `.mm`);
 // - the line, only when positive;
 // - the message's words joined by `_`, of `[A-Za-z0-9._:+-]` alone. A word with `/`, `\`, `@` or `~` (a path, an
 //   address, a mail) or with 7 digits or more (a phone number, an account's or a time's number) is said as `_`. Runs
@@ -114,6 +115,18 @@ SF_PANIC_FN size_t sf_panic_file_n(const char *file, size_t n, char *out, size_t
     out[o++] = (sf_panic_name_char(c) || c == '/') ? c : '_';
   }
   out[o] = '\0';
+  // (only a source file's name, by its suffix, is said as one: any other word is not taken for it)
+  static const char *const kinds[] = {".pion", ".c", ".h", ".m", ".mm"};
+  int source = 0;
+  for (size_t k = 0; k < sizeof kinds / sizeof kinds[0] && !source; k++) {
+    size_t kl = 0;
+    while (kinds[k][kl]) kl++;
+    if (o > kl && sf_panic_is(out, o - kl, o, kinds[k])) source = 1;
+  }
+  if (!source) {
+    out[0] = '\0';
+    return 0;
+  }
   return o;
 }
 
@@ -200,8 +213,8 @@ SF_PANIC_FN size_t sf_panic_make(const char *msg, int underscores, const char *f
     sf_panic_words(msg, underscores, out, lim, &o);
     if (o == at) o = head;
   }
-  // (a message with nothing left of it still says there was a panic)
-  if (o == 0 && msg && *msg) out[o++] = '_';
+  // (a message with nothing left of it still says there was a panic, as the hook makes it; read back, only `_` itself)
+  if (o == 0 && msg && *msg && !underscores) out[o++] = '_';
   out[o] = '\0';
   return o;
 }
@@ -235,6 +248,11 @@ SF_PANIC_FN size_t sf_panic_clean(const char *kept, char *out, size_t cap) {
   while (rest[d] >= '0' && rest[d] <= '9' && d < 9) line = line * 10 + (rest[d] - '0'), d++;
   if (d > 0 && (rest[d] == ':' || rest[d] == '\0')) rest += rest[d] == ':' ? d + 1 : d;
   else line = 0;
+  if (n == 1 && raw[0] == '_' && cap > 1) {
+    out[0] = '_';
+    out[1] = '\0';
+    return 1;
+  }
   return sf_panic_make(rest, 1, raw, f, line, out, cap);
 }
 

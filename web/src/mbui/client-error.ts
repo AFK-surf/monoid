@@ -2,10 +2,14 @@
 // pages could carry (an address's query or fragment, a stack's files) left out, and an error repeating in a loop sent
 // once a minute.
 
-/// What of an error's text leaves the page: its first line, no address's query or fragment, at most 300 characters.
+/// What of an error's text leaves the page: its first line, no address's query or fragment, no mail and no home
+/// directory's name (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`), at most 300 characters.
 export function errorSummary(message: string): string {
   const firstLine = message.split("\n")[0] ?? "";
-  const bare = firstLine.replace(/\b(https?:\/\/[^\s?#"'`<>]*)[?#][^\s"'`<>]*/g, "$1");
+  const bare = firstLine
+    .replace(/\b(https?:\/\/[^\s?#"'`<>]*)[?#][^\s"'`<>]*/g, "$1")
+    .replace(/[^\s@"'`<>()]+@[^\s@"'`<>()]+/g, "<email>")
+    .replace(/\/(?:Users|home)\/[^\s/"'`<>()]+|\b[A-Za-z]:\\Users\\[^\s\\"'`<>()]+/gi, "<home>");
   return [...bare.trim()].slice(0, 300).join("");
 }
 

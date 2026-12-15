@@ -575,22 +575,24 @@ static void test_pion_panic(void) {
   // a kept file someone changed: held to the value's bytes again
   snprintf(back.panic, sizeof back.panic, "%s", "a b=c,d\nmail@x");
   sf_win_format_trace_detail(&back, out, sizeof out);
-  check("a changed panic made again by the same rules", strstr(out, "panic=a_b_c_d ") != NULL);
+  check("a changed panic made again by the same rules: no file of it, nothing said", strstr(out, "panic=") == NULL);
   // what a changed file could say of a person: made again, none of it is said
   const char *changed[][2] = {
-      {"/Users/alex/file", "panic=file "},
+      {"/Users/alex/file", NULL},
+      {"/Users/alex/PrivateNotes.txt", NULL},
       {"alex@example.com:3:x", "panic=:3:x "},
-      {"~/notes.txt", "panic=notes.txt "},
-      {"https://example.com/alex", "panic=https "},
-      {"C:\\Users\\alex\\notes.txt", "panic=C "},
+      {"~/notes.txt", NULL},
+      {"https://example.com/alex", NULL},
+      {"C:\\Users\\alex\\notes.txt", NULL},
       {"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now", "panic=sfbase/src/a.pion:12:call_at_now "},
       {"/Users/alex/src/a.pion:3:open_Documents/notes.txt", "panic=src/a.pion:3:open "},
   };
   for (size_t i = 0; i < sizeof changed / sizeof changed[0]; i++) {
     snprintf(back.panic, sizeof back.panic, "%s", changed[i][0]);
     sf_win_format_trace_detail(&back, out, sizeof out);
-    check(changed[i][0], strstr(out, changed[i][1]) != NULL && strstr(out, "alex") == NULL && strstr(out, "example") == NULL &&
-                             strstr(out, "12025550123") == NULL);
+    check(changed[i][0], (changed[i][1] ? strstr(out, changed[i][1]) != NULL : strstr(out, "panic=") == NULL) &&
+                             strstr(out, "alex") == NULL && strstr(out, "example") == NULL && strstr(out, "12025550123") == NULL &&
+                             strstr(out, "Notes") == NULL && strstr(out, "https") == NULL);
   }
   // no panic: nothing of it in the JSON or the detail
   sf_test_crash(&r, SF_WIN_CODE_SIGABRT, NULL, 0);

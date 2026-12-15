@@ -420,16 +420,18 @@ static void test_pion_panic(void) {
         "frames still said as they fit");
   // a kept file changed on the device: held to the value's bytes again
   NSString *odd = sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @"a b=c,d\nmail@x"});
-  check_eq(odd, @"sig=SIGABRT panic=a_b_c_d", "a changed panic made again by the same rules");
+  check_eq(odd, nil, "a changed panic that names no source file says nothing");
   // what a changed file could say of a person: made again, none of it is said
   NSDictionary<NSString *, NSString *> *changed = @{
-    @"/Users/alex/file" : @"sig=SIGABRT panic=file",
-    @"https://example.com/alex" : @"sig=SIGABRT panic=https",
+    @"alex@example.com:3:x" : @"sig=SIGABRT panic=:3:x",
     @"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now" : @"sig=SIGABRT panic=sfbase/src/a.pion:12:call_at_now",
     @"/Users/alex/src/a.pion:3:open_Documents/notes.txt" : @"sig=SIGABRT panic=src/a.pion:3:open",
   };
   for (NSString *k in changed)
     check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : k}), changed[k], k.UTF8String);
+  for (NSString *k in @[ @"/Users/alex/file", @"/Users/alex/PrivateNotes.txt", @"https://example.com/alex", @"~/notes.txt",
+                         @"C:\\Users\\alex\\notes.txt" ])
+    check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : k}), nil, k.UTF8String);
   // the hook's own words: a home's name beside `src/`, a relative path, a phone number, an address, none said
   sf_panic_format("open Documents/notes.txt for +12025550123 at https://example.com/alex", "/Users/alex/src/a.pion", 7, value,
                   sizeof value);

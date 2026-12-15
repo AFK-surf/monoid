@@ -277,13 +277,14 @@ static void test_pion_panic(void) {
   fputs("a b=c,d\nmail@x\n", f);
   fclose(f);
   atomic_store(&panic_read, 0);
-  check("a changed panic still counted", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
-  check("a changed panic made again by the same rules", is_detail("panic=a_b_c_d"));
+  check("a changed panic that names no source file: not counted", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == 2);
+  check("a changed panic that names no source file: nothing said", is_detail(NULL));
   // what a changed file could say of a person: made again, none of it is said
   const char *changed[][2] = {
-      {"/Users/alex/file\n", "panic=file"},
+      {"/Users/alex/file\n", NULL},
+      {"/Users/alex/PrivateNotes.txt\n", NULL},
       {"alex@example.com:3:x\n", "panic=:3:x"},
-      {"https://example.com/alex\n", "panic=https"},
+      {"https://example.com/alex\n", NULL},
       {"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now\n", "panic=sfbase/src/a.pion:12:call_at_now"},
       {"/Users/alex/src/a.pion:3:open_Documents/notes.txt\n", "panic=src/a.pion:3:open"},
   };
@@ -292,8 +293,8 @@ static void test_pion_panic(void) {
     fputs(changed[i][0], f);
     fclose(f);
     atomic_store(&panic_read, 0);
-    tell("crash_pending", 13, "", 0, "", 0, 0, 0);
-    check(changed[i][0], is_detail(changed[i][1]));
+    int64_t mask = tell("crash_pending", 13, "", 0, "", 0, 0, 0);
+    check(changed[i][0], is_detail(changed[i][1]) && mask == (changed[i][1] ? (2 | 1 | 32) : 2));
   }
   // a file that says nothing goes at once, with no crash counted
   f = fopen(kept, "wb");

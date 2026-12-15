@@ -89,3 +89,23 @@ test("an end before the core's worker runs is kept, the latest alone, and sent o
   errors.report(post, WEB_FATAL, "Error: pion panic at a.pion:1: boom");
   assert.equal(sent.length, 1);
 });
+
+test("a mail and a home directory's name leave no entry: the page's errors, the app's end and a failed boot alike", () => {
+  assert.equal(
+    errorSummary("Error: no access for lin@example.com to /Users/lin/Documents/a.txt or C:\\Users\\lin\\b.txt or /home/lin/c"),
+    "Error: no access for <email> to <home>/Documents/a.txt or <home>\\b.txt or <home>/c",
+  );
+  const sent: [string, string][] = [];
+  const errors = new ClientErrors(new ErrorGate(), () => 0);
+  const post = (source: string, summary: string) => { sent.push([source, summary]); };
+  // (invar:fatal)
+  errors.report(post, WEB_FATAL, fatalText(fatal(new Error("pion panic at /Users/lin/.pion/cas/x.pion:1: lin@example.com")))!);
+  // (the boot's catch: what was thrown, as core.ts says it)
+  errors.report(post, WEB_FATAL, thrownText(new TypeError("cannot read /home/lin/app for lin@example.com")));
+  assert.deepEqual(sent, [
+    ["web_fatal", "Error: pion panic at <home>/.pion/cas/x.pion:1: <email>"],
+    ["web_fatal", "TypeError: cannot read <home>/app for <email>"],
+  ]);
+  // (an address keeps its host: no mail in it)
+  assert.equal(errorSummary("Error: at https://app.example/o/1?x=lin@example.com"), "Error: at https://app.example/o/1");
+});
