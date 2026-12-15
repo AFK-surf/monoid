@@ -6,6 +6,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "protocol"
 import "shell"
 import "sql"
 import "store"
@@ -476,6 +477,17 @@ test "send after handover: the open page sends and retries on the destination al
   }
   let (ck, answer) = held.posts[0]
   let id = core.local_outbox.queued_messages.values()[0].id
+  let topic = protocol::Topic::{ name: "chat", params: [
+    ("station", base_codec::json_str("ws/s1")), ("session", base_codec::json_str("chat")),
+  ] }
+  match core.evaluate_view_topic(99L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      if !(base_codec::json_get(v, "threadMoved") is Some(base_codec::Json::Bool(true))) {
+        panic("the source page must know that the thread belongs to another station")
+      }
+    }
+    _ => panic("expected the moved chat")
+  }
   answer(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: "{\"error\":\"moving\",\"errorCode\":{\"key\":\"station.refused.chat.moving\"}}".to_bytes() }))
   chaos_pages_pump(core, rt, 500)
   match store::get_outbox(core.db, "ws/s2", 42) {

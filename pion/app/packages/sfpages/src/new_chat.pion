@@ -277,7 +277,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     match taken.v {
       Some(t) if made.v && sending.v => {
         sending.v = false
-        send_taken(src, station, key, t, fn(said) {
+        send_taken(src, station, SendTo::ToSession(key), t, fn(said) {
           match said {
             // (not taken into the chat's outbox: back in its composer, as send_in_chat's)
             // (not taken into the chat's outbox: back in its composer, as send_in_chat's)

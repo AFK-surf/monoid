@@ -26,6 +26,8 @@ pub struct SchField {
   ty : SchTy
   dflt : Bool
   skip_none : Bool
+  // Cache this once so an absent optional field costs no reference to its type on each page.
+  omit_missing : Bool
 }
 
 /// A shape: a struct (its fields, and whether every field has a default), a closed or open set of words (its words,
@@ -90,7 +92,8 @@ fn sh_tuple(ts : Array[SchTy]) -> SchTy {
 }
 
 fn sh_field(name : String, ty : SchTy, dflt : Bool, skip_none : Bool) -> SchField {
-  SchField::{ name, ty, dflt, skip_none }
+  let omit_missing = skip_none && !dflt && ty is SchTy::Opt(_)
+  SchField::{ name, ty, dflt, skip_none, omit_missing }
 }
 
 /// `sh_find`'s answer as each of its lines gives it: `s` where `name` is the shape's own (`want`), or is empty (an id
@@ -592,12 +595,7 @@ fn sh_walk_struct_any(fs : Array[(String, base_codec::Json)], fields : Array[Sch
       Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
       Some(y) => out.push((fields[j].name, y))
       None => {
-        if fields[j].skip_none && !fields[j].dflt && !all_default {
-          match fields[j].ty {
-            SchTy::Opt(_) => continue
-            _ => return sh_wrong(ctx)
-          }
-        }
+        if fields[j].omit_missing && !all_default { continue }
         let value = if fields[j].dflt || all_default {
           sch_default(fields[j].ty)
         } else {
@@ -653,7 +651,7 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
       p += 1
     } else {
       // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
-      if !fields[j].dflt && !all_default && fields[j].skip_none && fields[j].ty is SchTy::Opt(_) {
+      if fields[j].omit_missing && !all_default {
         continue
       }
       if failed != 0 || missing {

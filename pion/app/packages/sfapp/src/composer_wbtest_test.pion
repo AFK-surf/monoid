@@ -120,7 +120,7 @@ fn tap_send(t : ui::Tester) -> Unit {
 }
 
 ///|
-test "words typed go with send: by the chat's session, the field emptied, Enter a new line" {
+test "words typed go with send: by the chat's thread, the field emptied, Enter a new line" {
   both_pages(fn() {
     let calls : Array[Made] = []
     let t = fake_core(calls)
@@ -146,7 +146,7 @@ test "words typed go with send: by the chat's session, the field emptied, Enter 
     let p = Some(sent[0].params)
     if !(settings::text(p, "text") == "第一行\n第二行") { panic("assert_eq failed at composer_wbtest.mbt:139") }
     if !(settings::text(p, "station") == "ws1/st1") { panic("assert_eq failed at composer_wbtest.mbt:140") }
-    if settings::text(p, "session") != "s-c1" || settings::field(p, "thread") is Some(_) { panic("send must use the chat session") }
+    if !(match settings::field(p, "thread") { Some(codec::Json::Number(n, _)) if n == 7.0 => true, _ => false }) { panic("assertion failed at composer_wbtest.mbt:141: expected true") }
     let (_, after, _, _) = t.ime()
     if !(after == "") { panic("assert_eq failed at composer_wbtest.mbt:143") }
     // what was written taken from the draft the core keeps (composer.take), which it empties

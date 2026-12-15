@@ -9,6 +9,24 @@ import "sfbase"
 // the composer unless something new is written there), or kept in its outbox to go once its station is reached.
 
 ///|
+/// Where a message goes in its chat: the thread the chat's view names, or, before it names one (a new chat's, an agent's
+/// session not threaded yet), its session.
+enum SendTo {
+  ToThread(Double)
+  ToSession(String)
+}
+
+///|
+/// Only a thread local to the page's station can be paired with it. After a move the core
+/// follows the original session to the current station for sends, retries and discards.
+fn message_target(v : sfbase::ChatView, session : String) -> SendTo {
+  match v.thread {
+    Some(th) if !v.thread_moved => ToThread(th)
+    _ => ToSession(session)
+  }
+}
+
+///|
 /// What the core said of a message sent (`chat.send`): taken; refused before its chat's outbox had it (`why`: the core's
 /// words; `@sfbase.send_refused_code`: invalid_params, core_restarted, closed, auth_stale, storage_failed, bad_message);
 /// kept in the outbox, which says it did not go yet and sends it once its station is reached (`why`).
@@ -20,13 +38,17 @@ enum SendAnswer {
 
 ///|
 /// What the core took (`taken`: composer.take's answer, its words with the links and paths named after them, the files
-/// that are up, the quotes, those still going up) sent by the same station and session the chat was opened with (`chat.send`), `done` told what it said.
-fn send_taken(src : sfbase::Source, station : String, session : String, taken : codec::Json, done : (SendAnswer) -> Unit) -> Unit {
+/// that are up, the quotes, those still going up) sent to `to` on `station` (`chat.send`), `done` told what it said.
+fn send_taken(src : sfbase::Source, station : String, to : SendTo, taken : codec::Json, done : (SendAnswer) -> Unit) -> Unit {
   let t = Some(taken)
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("session", codec::Json::String(session)), ("text", codec::Json::String(settings::text(t, "text"))), ("serialized", codec::Json::True), ("attachments", codec::Json::Array(settings::items(t, "attachments"))), ("quotes", codec::Json::Array(settings::items(t, "quotes")))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("text", codec::Json::String(settings::text(t, "text"))), ("serialized", codec::Json::True), ("attachments", codec::Json::Array(settings::items(t, "attachments"))), ("quotes", codec::Json::Array(settings::items(t, "quotes")))])
   let going = settings::items(t, "uploads")
   if going.length() > 0 {
     params.set("uploads", codec::Json::Array(going))
+  }
+  match to {
+    .ToThread(th) => params.set("thread", codec::Json::Number(th, Option::None))
+    .ToSession(s) => params.set("session", codec::Json::String(s))
   }
   (src.call)("chat.send", codec::Json::Object(params), fn(res) {
     match res {
