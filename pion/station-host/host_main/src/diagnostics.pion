@@ -44,6 +44,9 @@ fn zero_allocator_stats() -> os::AllocatorStats {
     med_cached_bytes: 0L,
     tls_thread_count: 0L,
     trim_epoch: 0L,
+    slab_advised_bytes: 0L,
+    slab_live_bytes: 0L,
+    slab_live_objects: 0L,
   }
 }
 
@@ -61,6 +64,8 @@ fn heap_request_at(
   sample_c_heap : () -> host_shim::MallocStats = zero_malloc_stats,
   // What the long-lived containers hold (host_runtime live_counts.pion): atomics their owners told, read with no lock.
   sample_containers : () -> String = host_runtime::live_counts_json,
+  // Each slab size class (`os::allocator_slab_class_stats`): read as it stands, with no trim of its own.
+  sample_slab_classes : () -> Array[os::SlabClassStats] = fn() -> Array[os::SlabClassStats] { [] },
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
@@ -72,6 +77,7 @@ fn heap_request_at(
   let sq = sample_sqlite()
   let ch = sample_c_heap()
   let containers = sample_containers()
+  let slab_classes = sample_slab_classes()
   let started = now_ms()
   let file_name = "heap-" + started.to_string() + ".pion-heap.json"
   let path = dir + "/" + file_name
@@ -91,7 +97,25 @@ fn heap_request_at(
   + alloc.tls_thread_count.to_string()
   + ",\"trimEpoch\":"
   + alloc.trim_epoch.to_string()
+  + ",\"slabAdvisedBytes\":"
+  + alloc.slab_advised_bytes.to_string()
+  + ",\"slabLiveBytes\":"
+  + alloc.slab_live_bytes.to_string()
+  + ",\"slabLiveObjects\":"
+  + alloc.slab_live_objects.to_string()
   + "}"
+  let classes_sb = StringBuilder()
+  classes_sb.write_string("[")
+  for k in 0..<slab_classes.length() {
+    let c = slab_classes[k]
+    if k > 0 { classes_sb.write_string(",") }
+    classes_sb.write_string("{\"classBytes\":" + c.class_bytes.to_string())
+    classes_sb.write_string(",\"mappedPages\":" + c.mapped_pages.to_string())
+    classes_sb.write_string(",\"advisedBytes\":" + c.advised_bytes.to_string())
+    classes_sb.write_string(",\"liveObjects\":" + c.live_objects.to_string())
+    classes_sb.write_string(",\"liveBytes\":" + c.live_bytes.to_string() + "}")
+  }
+  classes_sb.write_string("]")
   let snapshot = "{\"format\":\"pion-diag-v1\",\"runtime\":\"pion\",\"pid\":"
   + pid_str
   + ",\"rssBytes\":"
@@ -130,6 +154,8 @@ fn heap_request_at(
   + memory_trend()
   + ",\"containers\":"
   + containers
+  + ",\"slabClasses\":"
+  + classes_sb.to_string()
   + "}"
   let snap_bytes = snapshot.to_bytes()
   let answer = match write_snapshot(path, snap_bytes) {
@@ -169,6 +195,7 @@ fn heap_request(w : World, dir : String) -> Unit {
     memory_trend=fn() -> String { memory_trend_summary_text(dir, getpid()) },
     sample_sqlite=sqlite_memory_now,
     sample_c_heap=host_shim::malloc_stats,
+    sample_slab_classes=fn() -> Array[os::SlabClassStats] { os::allocator_slab_class_stats(w) },
   )
 }
 
