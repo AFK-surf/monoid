@@ -30,6 +30,19 @@ struct StationRows {
   chats : Array[base_codec::Json]
 }
 
+// What a build keeps of one station's answer: its Stats and Task rows, made as the answer comes, so the answer's parsed
+// tree (several times its text) is let go before the next station's is read, never every station's held at once.
+struct StationIndexRows {
+  station : Option[String]
+  spent : Bool
+  stats : Array[(String, String, String)]
+  tasks : Array[(String, String, String)]
+}
+
+fn StationRows::index_rows(self : StationRows, from_day : String) -> StationIndexRows {
+  StationIndexRows::{ station: self.station, spent: self.usage is Some(_), stats: comma_stats_rows_of(self, from_day), tasks: comma_task_rows_of(self) }
+}
+
 // The first `max` characters (code points) of a non-empty string, else None (stats.ts `cut`).
 fn comma_cut(v : base_codec::Json, max : Int) -> Option[String] {
   let s = match v { Str(s) if s != "" => s; _ => return None }

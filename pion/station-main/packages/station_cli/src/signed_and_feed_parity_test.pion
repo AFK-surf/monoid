@@ -517,15 +517,22 @@ test "parity(release-feed-again): feed retries, 3-retry exhaustion, 403/404/500 
   )
   let base_fs8 = p8_base.fs
   let wrapped_fs8 = station_ops::OpsFs::{
-    read_bytes: fn(path : String) -> Result[Bytes, station_ops::FsErr] {
-      if path == "/app/bin.txt" { clock8 = clock8 + 2000L }
-      (base_fs8.read_bytes)(path)
-    },
+    read_bytes: base_fs8.read_bytes,
     write_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
       if path.ends_with("stillfail.tar.gz") || path.ends_with("stillfail.zip") {
         archive_writes8 = archive_writes8 + 1
       }
       (base_fs8.write_bytes)(path, data, mode)
+    },
+    read_range: fn(path : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] {
+      if path == "/app/bin.txt" { clock8 = clock8 + 2000L }
+      (base_fs8.read_range)(path, at, len)
+    },
+    append_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if path.ends_with("stillfail.tar.gz") || path.ends_with("stillfail.zip") {
+        archive_writes8 = archive_writes8 + 1
+      }
+      (base_fs8.append_bytes)(path, data, mode)
     },
     stat: base_fs8.stat,
     lstat: base_fs8.lstat,

@@ -553,6 +553,8 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
   match keep_job_asks(self.db,self.jobs.asks,id,queue) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match insert_job_with_sandbox(self.db, j, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match sandbox_arg { Some(obj) => self.job_sandboxes.set(id, obj); None => () }
+  // (as each task comes, those that ended long ago are let go: they are the store's to tell, `known_job`)
+  let _ = self.jobs.forget_ended(now)
   let _ = self.jobs.load_from_store(j)
   reply(Ok(job_row_with(j, sandbox_arg)))
 }

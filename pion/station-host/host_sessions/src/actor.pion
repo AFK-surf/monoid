@@ -1104,7 +1104,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   ListJobs => admin_list_jobs(w,db,jobs)
                   GetJob(id) => match admin_get_job_async(w,db,jobs,waits,id,done) { Some(r) => r; None => continue }
-                  JobLog(id,lines) => match admin_job_log_async(jobs,waits,id,lines,done) { Some(r) => r; None => continue }
+                  JobLog(id,lines) => match admin_job_log_async(jobs,waits,id,lines,done,db=Some(db)) { Some(r) => r; None => continue }
                   ListChats => {
                     record_owner_active(owner, "local", clock_now_ms(w))
                     match admin_list_chats_async(db,jobs,waits,done) { Some(r) => r; None => continue }

@@ -31,6 +31,12 @@ let BUILD_SPAN_MS : Int64 = 2678400000L
 let SETTLE_MS : Int64 = 60000L
 let FAST_SETTLE_MS : Int64 = 1000L
 let EVERY_MS : Int64 = 3600000L
+// How long after a process starts following a workspace whose indexes were built before its whole build waits: the
+// start's own reading (the usage counter's first sweep, members' first reads) goes first, while Comma is served from
+// what the indexes kept. Indexes never built are built at once.
+let FIRST_BUILD_SETTLE_MS : Int64 = 120000L
+// Builds at once (`run_comma_indexes`).
+let COMMA_BUILDERS : Int = 1
 let UNREAD_RETRY_MS : Int64 = 5000L
 let UNREAD_RETRY_MAX_MS : Int64 = 60000L
 let UNREAD_RETRY_MAX_ATTEMPTS : Int = 6
@@ -487,13 +493,30 @@ fn comma_apply_rows(
   sleep_retry : (Int64) -> Unit = fn(_ms : Int64) -> Unit { () },
   task_drop : Option[CommaTaskDrop] = None,
 ) -> Result[(Int, Int), String] {
+  let rows : Array[StationIndexRows] = []
+  for s in stations { rows.push(s.index_rows(from_day)) }
+  comma_apply_index_rows(idb, rows, unread, from_day, usage, valid=valid, yield_step=yield_step, sleep_retry=sleep_retry, task_drop=task_drop)
+}
+
+// `comma_apply_rows` of the rows each station's answer was made into as it came (`StationRows::index_rows`).
+fn comma_apply_index_rows(
+  idb : sql_db::Db,
+  stations : Array[StationIndexRows],
+  unread : Array[String],
+  from_day : String,
+  usage : Bool,
+  valid : () -> Bool = fn() -> Bool { true },
+  yield_step : () -> Unit = fn() -> Unit { () },
+  sleep_retry : (Int64) -> Unit = fn(_ms : Int64) -> Unit { () },
+  task_drop : Option[CommaTaskDrop] = None,
+) -> Result[(Int, Int), String] {
   let stats_rows : Array[(String, String, String)] = []
   let task_rows : Array[(String, String, String)] = []
   let spent_by : Array[String] = []
   for s in stations {
-    for r in comma_stats_rows_of(s, from_day) { stats_rows.push(r) }
-    for r in comma_task_rows_of(s) { task_rows.push(r) }
-    if s.usage is Some(_) { spent_by.push(s.station.unwrap_or("")) }
+    for r in s.stats { stats_rows.push(r) }
+    for r in s.tasks { task_rows.push(r) }
+    if s.spent { spent_by.push(s.station.unwrap_or("")) }
   }
   let stats = RevIndex::open(idb, "stats_index")?
   let tasks = RevIndex::open(idb, "task_index")?
@@ -531,7 +554,8 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
     comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
   }, None, from, now, usage || spent_has(spent, ""), usage_from=Some(usage_from))
   rdb.close()
-  let stations = [mine?]
+  let from_day = comma_day_of(usage_from)
+  let stations = [mine?.index_rows(from_day)]
   let unread : Array[String] = []
   match plane {
     Some(p) => {
@@ -550,20 +574,19 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
         _ => ()
       }
       if peer_ids.length() > 0 {
-        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), pool=pool, usage_from=Some(usage_from))
+        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, pool=pool, usage_from=Some(usage_from))
         for r in peer_rows { stations.push(r) }
         for u in peer_unread { unread.push(u); unread_ids.push(u) }
       }
     }
     None => ()
   }
-  let from_day = comma_day_of(usage_from)
   if !still_valid() {
     return Ok((0, 0, 0))
   }
   comma_indexes_dir(data)
   let idb = ix(sql_db::Db::create(comma_index_path(data, ws), wait_ms=busy_ms))?
-  let changed = comma_apply_rows(
+  let changed = comma_apply_index_rows(
     idb,
     stations,
     unread,
@@ -604,7 +627,8 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   let from = comma_build_from(now, BUILD_SPAN_MS)
   let usage_from = comma_spent_usage_from(now, from, spent, usage_full)
   let keys_of = fn(m : base_codec::Json) -> Option[base_codec::Json] { if prop(m, "whole") is Bool(true) { None } else { Some(m) } }
-  let stations : Array[StationRows] = []
+  let from_day = comma_day_of(usage_from)
+  let stations : Array[StationIndexRows] = []
   let gone : Array[(String, Option[Array[base_codec::Json]])] = []
   let unread : Array[String] = []
   let peers : Array[String] = []
@@ -619,7 +643,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
       }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_), usage_from=Some(usage_from))
       rdb.close()
       let (rows, g) = mine?
-      stations.push(rows)
+      stations.push(rows.index_rows(from_day))
       gone.push(("", g))
     } else if at != here {
       peers.push(at)
@@ -636,7 +660,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
         if prop(roster, "stations") is Arr(sts) { for st in sts { ids.set(field(st, "id"), true) } }
         let wanted : Array[String] = []
         for id in peers { if ids.contains(id) { wanted.push(id) } }
-        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), moved=Some(changes), gone=gone, pool=pool, usage_from=Some(usage_from))
+        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, moved=Some(changes), gone=gone, pool=pool, usage_from=Some(usage_from))
         for r in rows { stations.push(r) }
         for id in missing { unread.push(id); unread_ids.push(id) }
       }
@@ -648,11 +672,11 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   }
   comma_indexes_dir(data)
   let idb = ix(sql_db::Db::create(comma_index_path(data, ws), wait_ms=busy_ms))?
-  let changed = comma_apply_rows(
+  let changed = comma_apply_index_rows(
     idb,
     stations,
     unread,
-    comma_day_of(usage_from),
+    from_day,
     false,
     valid=still_valid,
     sleep_retry=fn(ms : Int64) -> Unit {
@@ -919,10 +943,10 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   let current = AtomicInt::new(0)
   let mailbox : Mutex[NotifyMailbox] = Mutex::new(NotifyMailbox::new())
   let readers : Array[host_runtime::WorkerPool[IndexPeerRead]] = []
-  if plane.is_some() { for _ in 0..<2 { readers.push(index_peer_pool(s)) } }
-  // Two builders, one running and one waiting build per builder. All further
-  // changes stay merged by workspace on the keeper until their next try.
-  let builds : host_runtime::WorkerPool[IndexBuild] = host_runtime::WorkerPool::start(s, 2, 4,
+  if plane.is_some() { for _ in 0..<COMMA_BUILDERS { readers.push(index_peer_pool(s)) } }
+  // One builder, one running and one waiting build: a build holds every station's rows of the workspace, so two at
+  // once hold two. All further changes stay merged by workspace on the keeper until their next try.
+  let builds : host_runtime::WorkerPool[IndexBuild] = host_runtime::WorkerPool::start(s, COMMA_BUILDERS, 2 * COMMA_BUILDERS,
     fn(i : Int) -> (IndexBuild, host_runtime::CancelToken) -> Unit {
       let pool = if plane.is_some() { Some(readers[i]) } else { None }
       fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
@@ -984,7 +1008,16 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
       if cancelled.load() != 0 { return }
       match self.open(ws) {
         Ok(x) => {
-          if !x.started { x.started = true; x.hourly_at = now + EVERY_MS; self.build(ws, x, true) } // timer: fallback periodic sync
+          if !x.started {
+            x.started = true
+            if x.stats.rev() == 0L && x.tasks.rev() == 0L {
+              x.hourly_at = now + EVERY_MS // timer: fallback periodic sync
+              self.build(ws, x, true)
+            } else {
+              // (built before: the whole build is the first hourly one, after the start's own reading)
+              x.hourly_at = now + FIRST_BUILD_SETTLE_MS // timer: deadline of the deferred first build
+            }
+          }
           else if x.has_unread { x.attempts = 0; x.retry_at = 0L; self.build_unread(ws, x) }
           if cancelled.load() != 0 { return }
           if method == "stats.index" {
