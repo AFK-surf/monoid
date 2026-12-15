@@ -511,6 +511,26 @@ test("a database from before the index on turns gets it as it is opened", () => 
   db.close();
 });
 
+test("a notice finds the last turn with a thread on new and upgraded stores", () => {
+  const path = join(tempdir(), "notice.db");
+  open(path).close();
+  const before = new DatabaseSync(path);
+  before.exec(`
+    DROP INDEX turns_by_session_thread;
+    INSERT INTO turns(id, session_key, kind, started_at, thread)
+      VALUES ('a', 'k', 'run', 1, 99), ('b', 'k', 'run', 1, 42), ('c', 'k', 'run', 2, NULL);
+  `);
+  before.close();
+  open(path).close();
+  const db = new DatabaseSync(path, { readOnly: true });
+  const sql = "SELECT thread FROM turns WHERE session_key=? AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1";
+  const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all("k").map((row) => row.detail).join(" | ");
+  assert.ok(plan.includes("SEARCH turns USING INDEX turns_by_session_thread (session_key=?)"), plan);
+  assert.doesNotMatch(plan, /SCAN|TEMP B-TREE/);
+  assert.equal(db.prepare(sql).get("k")?.thread, 42);
+  db.close();
+});
+
 test("counting people for a title stops at the threshold even in a long conversation", () => {
   const store = memory();
   const thread = store.openThread("chat", "CHAT", "many", null, null).id;

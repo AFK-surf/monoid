@@ -1671,6 +1671,8 @@ export function addPendingSystemCards(db: DatabaseSync): void {
 ///   it had was read.
 /// - turns_by_end: a session's turns by when they ended (`TOLD_BLOCKED`, whether a blocked ask was told already): by
 ///   when they started, every turn the session had was read.
+/// - turns_by_session_thread: skip turns without a thread when routing a notice. Keep rowid directly after started_at
+///   so the last row wins a tie without a sort.
 /// - turns_waiting: the turns that ended asking for a person, by when: by turns_ended, every turn of the week was looked
 ///   at, 0.4-1.1 s at a time on a busy station (mm2, 2026-11-23). store.ts WAITING_FOR_PEOPLE reads by sessions_live
 ///   now; the index stays, as an older station handed this database reads by it.
@@ -1680,6 +1682,7 @@ export function addTellIndexes(db: DatabaseSync): void {
   addSaidIndex(db);
   addAgentIndex(db);
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at)");
+  db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision')");
   // The archive's, a page at a time by
   // when each was archived (ARCHIVED_PAGE): its whole list was made at once, 60 s on a station (2026-11-03).
