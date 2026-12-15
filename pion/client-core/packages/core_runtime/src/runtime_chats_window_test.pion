@@ -388,3 +388,34 @@ test "runtime: prefs badgeKinds, jobsSeen and failsGone update the bell and the 
   r7w_must(gone.reads.contains(("window", 1)) && gone.told.contains(40) && protocol::json_equal(r7w_field(ws_mark(marks), "alert"), base_codec::json_int(0)) &&
     !base_codec::json_stringify(ws_mark(marks)).contains(failure), "failure dismissed: " + emitted_text())
 }
+
+test "window growth: the runtime evaluates only the union of the grown lists and grouped workspaces" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 90)
+  let params = ["", ",\"mine\":false", ",\"mine\":true", ",\"groupBy\":\"project\"", ",\"unread\":true"]
+  for i in 0..<params.length() {
+    send(h, sess, "{\"id\":" + (30 + i).to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"" + params[i] + "}}")
+  }
+  let _ = drain_and_emit(sess)
+  let sub = fn(i : Int) -> RuntimeSub {
+    match sess.runtime_subs.get(i.to_int64()) { Some(s) => s; None => panic("missing reader") }
+  }
+  // An evaluation must fill an empty last value, even when a normal refresh would send no delta.
+  let clear = fn() -> Unit { for i in 30..<35 { sub(i).last_val = None } }
+  let check = fn(want : Array[Int]) -> Unit {
+    let _ = drain_and_emit(sess)
+    for i in 30..<35 { r7w_must(sub(i).last_val.is_some() == want.contains(i), "reader " + i.to_string()) }
+  }
+  clear()
+  sess.core.set_chats_window(sub(30).topic, 55)
+  check([30, 31])
+  clear()
+  sess.core.set_chats_window(sub(30).topic, 60)
+  sess.core.set_chats_window(sub(32).topic, 65)
+  sess.core.touch_grouped_chats(IT_WS1)
+  check([30, 31, 32, 33])
+  clear()
+  sess.core.set_chats_window(sub(32).topic, 70)
+  sess.core.device_touch("chats")
+  check([30, 31, 32, 33, 34])
+}

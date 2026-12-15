@@ -449,7 +449,7 @@ fn ClientCore::wire_station_hooks(
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
-    self.rows_memo.count_commit(Some(span))
+    self.rows_memo.count_commit(Some(span), rows_complete=!archived.touched)
     for row in rows {
       self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
     }
@@ -457,7 +457,7 @@ fn ClientCore::wire_station_hooks(
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
-    self.rows_memo.count_commit(span)
+    self.rows_memo.count_commit(span, rows_complete=false)
     self.rows_memo.invalidate_station(st)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names
     // where the rest changed only their `unread` and `tone`)

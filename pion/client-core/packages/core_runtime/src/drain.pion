@@ -661,8 +661,15 @@ fn drain_slot_frame(
   // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
   let touched = sess.core.take_device_touched()
   for name in touched { refresh_later(sess, name) }
-  if sess.core.take_grouped_chats() is Some(only) && !touched.contains("chats") {
-    refresh_later(sess, "chats", only=Some(only))
+  let grouped = sess.core.take_grouped_chats()
+  let windows = sess.core.take_chat_windows()
+  if !touched.contains("chats") {
+    let only = match (grouped, windows) {
+      (Some(g), Some(w)) => Some(fn(t : protocol::Topic) -> Bool { g(t) || w(t) })
+      (Some(_), _) => grouped
+      _ => windows
+    }
+    if only.is_some() { refresh_later(sess, "chats", only=only) }
   }
   // the stations whose down cause moved as the cloud's socket went or came (`recause_station_links`): their pages told
   // as a link moving tells them, so none goes on blaming the station or its relays while it is this device that is

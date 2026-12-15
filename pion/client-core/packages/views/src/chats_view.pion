@@ -164,6 +164,10 @@ pub struct RowsMemo {
   pub mut whole : String
   scope_wholes : Map[String, String]
   rows : Map[String, MemoEntry]
+  mut row_db : Option[sql::Sql]
+  mut row_gen_from : Int64
+  mut row_gen_to : Int64
+  row_touched : Map[String, Int64]
   pending_listed : Map[String, base_codec::Json]
   lru_keys : Array[String]
   pub mut rows_made : Int
@@ -181,6 +185,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
+    row_db: None, row_gen_from: -1L, row_gen_to: -1L, row_touched: Map::new(),
     pending_listed: Map::new(),
     lru_keys: [],
     rows_made: 0,
@@ -750,8 +755,11 @@ pub fn project_chats(
     list.drop_reads()
     list.db_id = db.id
   }
-  list.shape_for(window_limit, match paging { Some(pg) => pg.key; None => "" })
   let gen = db.table_generation("chat")
+  let prefix = if changed_keys.is_none() && !filter.group_by_project {
+    list.growing_window(db, gen, station_addrs, mine_only, window_limit)
+  } else { None }
+  list.shape_for(window_limit, match paging { Some(pg) => pg.key; None => "" })
   let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
@@ -780,6 +788,7 @@ pub fn project_chats(
   // (what this read is made of, held with what it makes: `chat_list_reuse.pion`)
   let trusted = reuse_trusted(db)
   let row_gen = if trusted { gen } else { -1L }
+  memo.observe_rows(db, row_gen)
   let made_gens = if trusted { body_gens(db) } else { [] }
   let made_rows : Array[(String, String, Option[Int])] = []
   let prev_scope_whole = match memo.scope_wholes.get(workspace) {
@@ -921,7 +930,8 @@ pub fn project_chats(
         }
       }
     }
-    None => match list.window_rows(db, wq, store_filter, total) {
+    None => match list.window_rows(db, wq, store_filter, total,
+      if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && moved_set.length() == 0 { prefix } else { None }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => {
         for i in 0..<rs.length() {
@@ -977,7 +987,7 @@ pub fn project_chats(
     }
     let idx_fp = wr.archived.to_string() + "|" + pin + "|" + wr.last_active.to_string() + "|" + wr.ord.to_string()
     selected.push((wr, apart, idx_fp))
-    // Without explicit dirty keys, read current JSON and unread even if the index fields match.
+    // Matching index fields alone cannot prove the JSON and unread are current.
     let mk = scoped_memo_key(workspace, wr.station, wr.id)
     if dirty_set.contains(dk) {
       match list.told.get(dk) {
@@ -990,7 +1000,7 @@ pub fn project_chats(
       }
     }
     match memo.rows.get(mk) {
-      Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo_fresh(prev, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
+      Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
         if memo_fresh(prev, db, trusted, row_gen) { fresh_rows.set(dk, true) }
         payloads.set(dk, (prev.raw_json, prev.db_unread))

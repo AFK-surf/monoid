@@ -466,7 +466,12 @@ fn resume_tie(db : sql::Sql, q : ChatWindowQuery, stations : Array[String], last
   sql::SqlResult::Ok(())
 }
 
-fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]]) -> sql::SqlResult[Array[ChatWindowRow]] {
+// Both mine streams use the same cursor. After the last pin the index can seek to the boundary time.
+// The last two comparisons break ties in the station's own order.
+let visible_after : String = visible_at +
+"AND pinned_at IS NULL AND last_active <= ?2 AND (last_active < ?2 OR ord > ?3 OR (ord = ?3 AND id > ?4)) AND (mine = 1) = "
+
+fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], prefix : Option[Array[ChatWindowRow]]) -> sql::SqlResult[Array[ChatWindowRow]] {
   let place : Map[String, Int] = Map::new()
   let stations : Array[String] = []
   let mut total = 0
@@ -487,6 +492,16 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   if stations.length() == 0 { return sql::SqlResult::Ok([]) }
   let n = q.limit
   let plain = stations.length() > 1 && q.apart_threads.length() == 0 && q.apart_sessions.length() == 0
+  match prefix {
+    Some(rows) if complete && q.apart_threads.length() == 0 && q.apart_sessions.length() == 0 &&
+    rows.length() > 0 && rows.length() < n && rows.length() < total && stations.length() <= n - rows.length() => {
+      match merge_visible(db, q, counts, stations, place, rows) {
+        sql::SqlResult::Ok(out) if out.length() == (if total < n { total } else { n }) => return sql::SqlResult::Ok(out)
+        _ => ()
+      }
+    }
+    _ => ()
+  }
   // With exact counts, the input to this sort is already bounded by the window.
   if plain && complete && total <= n {
     let stmt = "SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible " +
@@ -543,34 +558,61 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
       }
     }
   }
-  // Evenly interleaved stations need one page each. A refill reads no more than that station already
-  // contributed. The offsets double, so the sum of every page and offset is O(n + stations).
+  merge_visible(db, q, counts, stations, place, [])
+}
+
+// A prefix of the merged order contains a prefix of each station. Resume each at its own last row.
+// A pinned cursor still uses the station offset so that the page can cross into unpinned rows.
+fn merge_visible(
+  db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]],
+  stations : Array[String], place : Map[String, Int], prefix : Array[ChatWindowRow],
+) -> sql::SqlResult[Array[ChatWindowRow]] {
+  let n = q.limit
+  let more = n - prefix.length()
+  let cursors : Map[String, (Int, ChatWindowRow)] = Map::new()
+  for row in prefix {
+    let used = match cursors.get(row.station) { Some((i, _)) => i; None => 0 }
+    cursors.set(row.station, (used + 1, row))
+  }
+  let seek = (if q.mine { "" } else { visible_after + "0 UNION ALL " }) +
+  visible_after + "1 ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT ?5"
   let stmt = (if q.mine { "" } else { visible_station + "0 UNION ALL " }) +
   visible_station + "1 ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT ?4 OFFSET ?5"
   let kt = sql::SqlParam::Text(keyed_apart(q.apart_threads))
   let ks = sql::SqlParam::Text(keyed_apart(q.apart_sessions))
-  let first = if stations.length() == 1 { n } else { n / stations.length() + 1 }
-  let page = fn(station : String, offset : Int) -> sql::SqlResult[WindowPage] {
-    let want = if offset == 0 { first } else { offset }
-    let size = if want < n - offset { want } else { n - offset }
+  let first = if stations.length() == 1 { more } else { more / stations.length() + 1 }
+  let page = fn(station : String, offset : Int, last : Option[ChatWindowRow]) -> sql::SqlResult[WindowPage] {
+    let start = match cursors.get(station) { Some((i, _)) => i; None => 0 }
+    let read = offset - start
+    let want = if read == 0 { first } else { read }
+    let size = if want < more - read { want } else { more - read }
     let rows : Array[ChatWindowRow] = []
-    match read_window(db, stmt, [sql::SqlParam::Text(station), kt, ks, sql::SqlParam::Int(size), sql::SqlParam::Int(offset)], rows) {
+    let got = match last {
+      Some(r) if r.pinned_at.is_none() && prefix.length() > 0 =>
+      read_window(db, seek, [sql::SqlParam::Text(station), sql::SqlParam::Int64(r.last_active),
+        sql::SqlParam::Double(r.ord), sql::SqlParam::Text(r.id), sql::SqlParam::Int(size)], rows)
+      _ => read_window(db, stmt, [sql::SqlParam::Text(station), kt, ks, sql::SqlParam::Int(size), sql::SqlParam::Int(offset)], rows)
+    }
+    match got {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
     let end = offset + rows.length()
     let count = match counts { Some(ns) => ns.get(station).unwrap_or((n, 0)).0; None => n }
-    let next = if rows.length() == size && end < n && end < count { end } else { 0 }
+    let next = if rows.length() == size && end - start < more && end < count { end } else { 0 }
     sql::SqlResult::Ok(WindowPage::{ rows: rows, at: 0, next: next })
   }
   let heap : Array[WindowPage] = []
   for station in stations {
-    match page(station, 0) {
+    let cursor = cursors.get(station)
+    let (offset, last) = match cursor { Some((i, row)) => (i, Some(row)); None => (0, None) }
+    if counts is Some(ns) && ns.get(station) is Some((count, _)) && offset >= count { continue }
+    match page(station, offset, last) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(p) => if p.rows.length() > 0 { heap.push(p) }
     }
   }
-  let out : Array[ChatWindowRow] = []
+  let out = prefix.copy()
   let mut size = heap.length()
   for i in 0..<(size / 2) { window_down(heap, place, size / 2 - 1 - i, size) }
   while size > 0 {
@@ -581,7 +623,7 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     p.at += 1
     if p.at == p.rows.length() {
       if p.next > 0 {
-        match page(row.station, p.next) {
+        match page(row.station, p.next, Some(row)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(next) => heap[0] = next
         }
@@ -625,14 +667,14 @@ pub fn query_chat_window_tail(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlRes
 
 /// The first `q.limit` rows of the list `f` filters, in its order (`views.ts` `#window`'s `found`, sorted and cut):
 /// read by the one declaration its filter names, the unclassified of both their columns (no project, and `""`).
-pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts~ : Option[Map[String, (Int, Int)]] = None) -> sql::SqlResult[Array[ChatWindowRow]] {
+pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts~ : Option[Map[String, (Int, Int)]] = None, prefix~ : Option[Array[ChatWindowRow]] = None) -> sql::SqlResult[Array[ChatWindowRow]] {
   let found : Array[ChatWindowRow] = []
   if q.stations.length() == 0 || q.limit <= 0 {
     return sql::SqlResult::Ok(found)
   }
   if q.hidden == 0 && !q.watching && !f.unread && f.tag.is_none() && f.project_mode == 0 &&
   db.verified_tables.contains("chat_visible") && !db.indexes_later.contains("chat_visible") {
-    return visible_window(db, q, counts)
+    return visible_window(db, q, counts, prefix)
   }
   let st = sql::SqlParam::Text(in_order(q.stations))
   let mine = b01(q.mine)

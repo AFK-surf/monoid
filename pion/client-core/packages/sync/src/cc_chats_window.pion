@@ -172,7 +172,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
   if !self.chats_window_held(key) {
     return
   }
-  self.device_touch("chats")
+  if !self.device_pages.touched.contains("chats") { self.device_pages.window_keys.set(key, true) }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" && chats_window_key(t) == key })
 }
 
@@ -277,7 +277,21 @@ fn grouped_lists(workspaces : Array[String]) -> (protocol::Topic) -> Bool {
   }
 }
 
+fn DevicePages::clear_list_touches(self : DevicePages) -> Unit {
+  self.grouped_workspaces.clear()
+  self.window_keys.clear()
+}
+
+/// A refresh can run after the next drain. Give it the keys of this drain alone.
+pub fn ClientCore::take_chat_windows(self : ClientCore) -> Option[(protocol::Topic) -> Bool] {
+  let keys = self.device_pages.window_keys
+  if keys.length() == 0 { return None }
+  self.device_pages.window_keys = Map::new()
+  Some(fn(t : protocol::Topic) -> Bool { t.name == "chats" && keys.contains(chats_window_key(t)) })
+}
+
 pub fn ClientCore::touch_grouped_chats(self : ClientCore, ws : String) -> Unit {
+  if self.device_pages.touched.contains("chats") { return }
   let pending = self.device_pages.grouped_workspaces
   if !pending.contains(ws) { pending.push(ws) }
 }

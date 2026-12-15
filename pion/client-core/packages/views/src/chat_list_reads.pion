@@ -105,6 +105,21 @@ fn ListReads::new() -> ListReads {
   }
 }
 
+/// Take the old prefix before shape_for drops it. Keep it local to this read, even on a SQL error.
+fn ListReads::growing_window(self : ListReads, db : sql::Sql, gen : Int64, stations : Array[String], mine : Bool, limit : Int) -> Option[Array[store::ChatWindowRow]] {
+  if limit <= self.shape_limit || self.shape_limit <= 0 || self.shape_paging != Some("") ||
+  gen < 0L || self.window_gen != gen || self.count_gen != gen || self.refill.is_some() ||
+  self.told_seen.length() > 0 || self.told_overflow || self.has_changing || self.has_pending ||
+  self.had_outbox || self.moved.length() > 0 || !reuse_trusted(db) { return None }
+  match (self.query, self.made, self.window) {
+    (Some(q), Some(m), Some(rows)) if physical_equal(m.db, db) && rows.length() == self.shape_limit &&
+    q.limit == self.shape_limit && q.mine == mine && !q.watching && q.hidden == 0 &&
+    q.apart_threads.length() == 0 && q.apart_sessions.length() == 0 && !self.filter.unread &&
+    self.filter.project_mode == 0 && self.filter.tag.is_none() && same_list_args(stations, q.stations) => Some(rows)
+    _ => None
+  }
+}
+
 /// The list read again showing `window_limit` rows, paged as `paging_key` says (`GroupPaging::key`, `""` none): what it
 /// counts (`counts`, `group_sums`, the tag check) is kept, being of its filter alone; a window or body made for other
 /// rows is let go of. A list's window is its first rows in its order, so one of fewer rows unpaged is the first of those
@@ -289,6 +304,7 @@ fn RowsMemo::list_count_read(self : RowsMemo, station : String, tag_index : Bool
 
 /// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves.
 pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
+  self.break_row_span()
   self.fleet.drop(station)
   match self.projects { Some(c) => c.drop(station); None => () }
   self.archive_filters.remove(station)
@@ -321,6 +337,7 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
 
 /// Drop cached list bodies that display resolved opener titles (e.g. when an archived opener row changes).
 pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
+  self.break_row_span()
   for key in self.list_keys {
     match self.lists.get(key) {
       Some(list) if list.opener_keys.length() > 0 => list.body = None
@@ -358,9 +375,40 @@ fn ListReads::drop_counts(self : ListReads) -> Unit {
   self.group_indexes.clear()
 }
 
+// Start a new interval only at a trusted read. Never bridge an unknown write or a change of handle.
+fn RowsMemo::break_row_span(self : RowsMemo) -> Unit {
+  self.row_db = None
+  self.row_gen_from = -1L
+  self.row_gen_to = -1L
+  self.row_touched.clear()
+}
+
+fn RowsMemo::observe_rows(self : RowsMemo, db : sql::Sql, gen : Int64) -> Unit {
+  if gen >= 0L && self.row_gen_to == gen && self.row_db is Some(d) && physical_equal(d, db) { return }
+  self.break_row_span()
+  if gen >= 0L {
+    self.row_db = Some(db)
+    self.row_gen_from = gen
+    self.row_gen_to = gen
+  }
+}
+
+fn RowsMemo::record_current(self : RowsMemo, prev : MemoEntry, key : String, db : sql::Sql, trusted : Bool, gen : Int64) -> Bool {
+  if memo_fresh(prev, db, trusted, gen) { return true }
+  trusted && gen >= 0L && gen == self.row_gen_to && prev.chat_gen >= self.row_gen_from &&
+  prev.chat_gen < gen && prev.db is Some(d) && physical_equal(d, db) &&
+  self.row_db is Some(handle) && physical_equal(handle, db) &&
+  self.row_touched.get(key).unwrap_or(-1L) <= prev.chat_gen
+}
+
 // One generation interval per commit, even when it changed only archived rows.
 // Dirty keys describe this burst, not any writes missing before it.
-pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)]) -> Unit {
+pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)], rows_complete~ : Bool = true) -> Unit {
+  // Archived writes can omit keys. Break the interval before any reader sees the new counts.
+  match span {
+    Some((start, end)) if rows_complete && start >= 0L && start == self.row_gen_to && end > start => self.row_gen_to = end
+    _ => self.break_row_span()
+  }
   self.fleet.commit(span)
   self.commit_projects(span)
   for key in self.list_keys {
@@ -376,6 +424,14 @@ pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)]) ->
 }
 
 pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta] = None) -> Unit {
+  if self.row_gen_to >= 0L {
+    let key = memo_key(station, id)
+    if self.row_touched.length() >= memo_max_entries && !self.row_touched.contains(key) {
+      self.break_row_span()
+    } else {
+      self.row_touched.set(key, self.row_gen_to)
+    }
+  }
   self.fleet.told(station, id, before, after, counts)
   match self.projects { Some(c) => c.told(station, before, after, counts); None => () }
   let (projects_changed, tags_changed) = archive_filter_delta(before, after)
@@ -860,7 +916,7 @@ fn ListReads::leave_slot(self : ListReads, q : store::ChatWindowQuery, win : Arr
   self.refill = Some((win, i))
 }
 
-fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, total : Int) -> sql::SqlResult[Array[store::ChatWindowRow]] {
+fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, total : Int, prefix : Option[Array[store::ChatWindowRow]]) -> sql::SqlResult[Array[store::ChatWindowRow]] {
   match self.window {
     Some(v) => { self.window_gen = self.count_gen; return sql::SqlResult::Ok(v) }
     None => ()
@@ -884,7 +940,7 @@ fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindow
     }
     _ => ()
   }
-  match store::query_chat_window_filtered(db,q,f,counts=Some(self.counts)) {
+  match store::query_chat_window_filtered(db,q,f,counts=Some(self.counts),prefix~) {
     sql::SqlResult::Ok(v) => { self.window = Some(v); self.window_gen = self.count_gen; sql::SqlResult::Ok(v) }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }

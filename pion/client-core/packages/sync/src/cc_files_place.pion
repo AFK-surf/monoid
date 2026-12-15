@@ -25,6 +25,7 @@ struct DevicePages {
   mut on_places_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   touched : Array[String]
   grouped_workspaces : Array[String]
+  mut window_keys : Map[String, Bool]
   focus_chats : Array[(String, Option[Int], Option[String])]
   /// The stations whose update's notice a page holds open (`views.ts` `#updateNoticesOpen`, `station.updateNotice`).
   notices_open : Map[String, Bool]
@@ -42,11 +43,12 @@ struct DevicePages {
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], grouped_workspaces: [], focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
+  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
 }
 
 /// A topic of the device's pages told again.
 pub fn ClientCore::device_touch(self : ClientCore, name : String) -> Unit {
+  if name == "chats" { self.device_pages.clear_list_touches() }
   for t in self.device_pages.touched {
     if t == name {
       return
