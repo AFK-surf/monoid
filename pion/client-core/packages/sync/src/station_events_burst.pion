@@ -162,21 +162,21 @@ let chat_target_columns : String = ", made, thread, session, client_key, last_ac
 
 let chat_target_columns_c : String = ",c.made,c.thread,c.session,c.client_key,c.last_active,c.state,c.watched,c.waiting,c.hidden,c.led,c.title,c.archived_mark,c.archived_at,c.project,c.origin_thread,c.tags_json,c.agents_json"
 
-let sql_chat_update_json : String = "UPDATE chat SET json = ?1, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?2 AND archived = ?3 AND id = ?4 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?2 AND session = ?5)"
+let sql_chat_update_json : String = "UPDATE chat SET json = ?1, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?2 AND archived = ?3 AND id = ?4 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?2 AND session = ?5)"
 
-let sql_chat_update_json_active : String = "UPDATE chat SET json = ?1, last_active = ?2, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?3 AND archived = ?4 AND id = ?5 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?3 AND session = ?6)"
+let sql_chat_update_json_active : String = "UPDATE chat SET json = ?1, last_active = ?2, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?3 AND archived = ?4 AND id = ?5 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?3 AND session = ?6)"
 
-let sql_chat_update_json_status : String = "UPDATE chat SET json = ?1, state = ?2, running = ?3, waiting = ?4, tone = ?5, asks = ?6, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?7 AND archived = ?8 AND id = ?9 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?7 AND session = ?10)"
+let sql_chat_update_json_status : String = "UPDATE chat SET json = ?1, state = ?2, running = ?3, waiting = ?4, tone = ?5, asks = ?6, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?7 AND archived = ?8 AND id = ?9 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?7 AND session = ?10)"
 
-let sql_chat_update_json_status_unread : String = "UPDATE chat SET json = ?1, state = ?2, running = ?3, waiting = ?4, tone = ?5, asks = ?6, unread = ?7, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?8 AND archived = ?9 AND id = ?10 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?8 AND session = ?11)"
+let sql_chat_update_json_status_unread : String = "UPDATE chat SET json = ?1, state = ?2, running = ?3, waiting = ?4, tone = ?5, asks = ?6, unread = ?7, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?8 AND archived = ?9 AND id = ?10 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?8 AND session = ?11)"
 
-let sql_chat_update_json_active_status : String = "UPDATE chat SET json = ?1, last_active = ?2, state = ?3, running = ?4, waiting = ?5, tone = ?6, asks = ?7, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?8 AND archived = ?9 AND id = ?10 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?8 AND session = ?11)"
+let sql_chat_update_json_active_status : String = "UPDATE chat SET json = ?1, last_active = ?2, state = ?3, running = ?4, waiting = ?5, tone = ?6, asks = ?7, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?8 AND archived = ?9 AND id = ?10 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?8 AND session = ?11)"
 
-let sql_chat_update_json_active_status_unread : String = "UPDATE chat SET json = ?1, last_active = ?2, state = ?3, running = ?4, waiting = ?5, tone = ?6, asks = ?7, unread = ?8, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?9 AND archived = ?10 AND id = ?11 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?9 AND session = ?12)"
+let sql_chat_update_json_active_status_unread : String = "UPDATE chat SET json = ?1, last_active = ?2, state = ?3, running = ?4, waiting = ?5, tone = ?6, asks = ?7, unread = ?8, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?9 AND archived = ?10 AND id = ?11 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?9 AND session = ?12)"
 
-let sql_chat_update_json_unread : String = "UPDATE chat SET json = ?1, unread = ?2, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?3 AND archived = ?4 AND id = ?5 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?3 AND session = ?6)"
+let sql_chat_update_json_unread : String = "UPDATE chat SET json = ?1, unread = ?2, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?3 AND archived = ?4 AND id = ?5 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?3 AND session = ?6)"
 
-let sql_chat_update_json_active_unread : String = "UPDATE chat SET json = ?1, last_active = ?2, unread = ?3, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?4 AND archived = ?5 AND id = ?6 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?4 AND session = ?7)"
+let sql_chat_update_json_active_unread : String = "UPDATE chat SET json = ?1, last_active = ?2, unread = ?3, made = CASE made WHEN 7 THEN -7 ELSE 7 END WHERE station = ?4 AND archived = ?5 AND id = ?6 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?4 AND session = ?7)"
 
 fn pick_targeted_chat_update(
   existing : Option[ChatExistingRow],
@@ -203,14 +203,14 @@ fn pick_targeted_chat_update(
 ) -> Option[(String, Array[sql::SqlParam])] {
   let t = match existing {
     Some(row) => match row.target {
-      Some(t) => t
-      None => return None
+      Some(t) if row.creator_unchanged(merged) => t
+      _ => return None
     }
     None => return None
   }
-  // Gate: only rows already derived by this core (`made IN (6, -6)`, `store::CHAT_MADE`) may take targeted UPDATE.
+  // Gate: only rows already derived by this core (`made IN (7, -7)`, `store::CHAT_MADE`) may take targeted UPDATE.
   match t.made {
-    Some(Some(m)) if m == 6L || m == -6L => ()
+    Some(Some(m)) if m == 7L || m == -7L => ()
     _ => return None
   }
   // 1:1 mirror of `store::chat_columns`.

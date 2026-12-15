@@ -220,7 +220,7 @@ test "targeted chat UPDATE: original 6 templates match full sql_chat_upsert 100%
   ctu_must(!ctu_has_insert_chat(stmts1), "template 1 must not INSERT INTO chat")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "template 1 parity")
 
-  // Template 2: json + last_active (also verifies made flips -6 -> 6).
+  // Template 2: json + last_active (also verifies made flips -7 -> 7).
   let p2 = ctu_base_payload(last_active=2000L, preview="active bumped", tags=["red", "blue"], agents=[idle_agent])
   let from2 = s_fast.ran.length()
   let _ = ctu_upsert(c_fast, st, p2)
@@ -282,7 +282,7 @@ test "targeted chat UPDATE: original 6 templates match full sql_chat_upsert 100%
   s_full.dispose()
 }
 
-test "targeted chat UPDATE: status+unread and fallbacks (made!=6/-6, moved, and all 17 stable columns)" {
+test "targeted chat UPDATE: status+unread and fallbacks (made!=7/-7, moved, and all 17 stable columns)" {
   let rt = effect::Runtime::new()
   let s_fast = sqlite_shell::SqliteShell::new(rt)
   let s_full = sqlite_shell::SqliteShell::new(rt)
@@ -294,7 +294,7 @@ test "targeted chat UPDATE: status+unread and fallbacks (made!=6/-6, moved, and 
   let _ = ctu_upsert(c_fast, st, base)
   let _ = ctu_force_full_upsert(c_full, st, base)
 
-  // 1) Legacy row with made = 0 must fall back to INSERT INTO chat and upgrade made -> 6.
+  // 1) Legacy row with made = 0 must fall back to INSERT INTO chat and upgrade made -> 7.
   let _ = c_fast.db.run("UPDATE chat SET made = 0 WHERE station = ? AND archived = 0 AND id = 'c-1'", params=[base_codec::json_str(st)])
   let _ = c_full.db.run("UPDATE chat SET made = 0 WHERE station = ? AND archived = 0 AND id = 'c-1'", params=[base_codec::json_str(st)])
   let from_leg = s_fast.ran.length()

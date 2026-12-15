@@ -246,6 +246,8 @@ fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::Cha
   if c.gen_after - c.gen_before != c.writes { return }
   let station = if c.legacy > 0 { st } else { "" }
   let keys : Map[String, Bool] = Map::new()
+  let agent = self.db.table_generation("chat_agent")
+  self.job_chats_memo.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, agent, agent, drop_station_all=c.legacy > 0)
   self.opened_meta.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
   self.advance_opened_lists(station, keys, c.legacy > 0, (c.gen_before, c.gen_after), (before, self.chat_gen_now()), c.writes)
 }
@@ -271,6 +273,8 @@ fn ClientCore::opened_chats_committed(
       touched_keys.set(k, true)
     }
   }
+  let agent = self.db.table_generation("chat_agent")
+  self.job_chats_memo.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, agent, agent, rows=rows, drop_station_all=archived_all, archived=archived.touched)
   // (`chat_opened_named`'s fills held of `chat` as `span` began: carried where these rows name none of them)
   if archived_all {
     self.opened_meta.advance_over_chat_writes(self.db, station, Map::new(), span.0, span.1, drop_station_all=true)

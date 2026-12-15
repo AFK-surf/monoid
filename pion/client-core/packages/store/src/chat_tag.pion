@@ -30,13 +30,14 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
       "(CASE json_type(" + j + ", '$.agents') WHEN 'array' THEN (SELECT CASE WHEN count(*) > 0 THEN json_group_array(json_extract(ja.value, '$.key')) END\n" +
       "    FROM json_each(" + j + ", '$.agents') AS ja WHERE ja.type = 'object' AND json_type(ja.value, '$.key') = 'text') END)",
     ),
+    ("creator", "(json_extract(" + j + ", '$.creator'))"),
   ]
 }
 
-/// The version of what this core makes of a chat's record (`made` 6 or -6, `meta` `chat_made` "6"): a row so made
+/// The version of what this core makes of a chat's record (`made` 7 or -7, `meta` `chat_made` "7"): a row so made
 /// holds every column of `chat_columns` as its JSON says, its `chat_tag` and `chat_agent` rows as `tags_json` and
 /// `agents_json` say. 5 was the version before `tags_json` and `agents_json`.
-pub let CHAT_MADE : String = "6"
+pub let CHAT_MADE : String = "7"
 
 /// `chat_columns`' expression of `name` of the JSON `j`.
 fn chat_column_of(name : String, j : String) -> String {
@@ -51,7 +52,7 @@ fn chat_columns_v5_set(j : String) -> String {
   let cols = chat_columns(j)
   let parts : Array[String] = []
   for i in 0..<cols.length() {
-    if cols[i].0 != "tags_json" && cols[i].0 != "agents_json" {
+    if cols[i].0 != "tags_json" && cols[i].0 != "agents_json" && cols[i].0 != "creator" {
       parts.push(cols[i].0 + " = " + cols[i].1)
     }
   }
@@ -83,7 +84,7 @@ pub fn chat_columns_set(j : String) -> String {
 /// to derive again at the next open (a row not derived by this core yet stays as it was: still derived then). Only for
 /// a change that leaves its `agents` (what `state`, `watched` and `waiting` are made of) as they were.
 pub fn sql_chat_json_put(extra : String, where_ : String) -> String {
-  "UPDATE chat SET json = ?1, " + chat_columns_set("?1") + extra + ", made = CASE made WHEN 6 THEN -6 WHEN -6 THEN 6 ELSE made END WHERE " + where_
+  "UPDATE chat SET json = ?1, " + chat_columns_set("?1") + extra + ", made = CASE made WHEN 7 THEN -7 WHEN -7 THEN 7 ELSE made END WHERE " + where_
 }
 
 fn chat_tag_columns() -> String {
@@ -286,7 +287,7 @@ pub fn chat_tag_triggers_v5() -> Array[(String, String)] {
 // Whether `row` was made by this core as it makes a record now (`CHAT_MADE`): its `tags_json` and `agents_json` as its
 // JSON says, its `chat_tag` and `chat_agent` rows as they say.
 fn chat_fresh(row : String) -> String {
-  "coalesce(" + row + ".made, 0) IN (6, -6)"
+  "coalesce(" + row + ".made, 0) IN (7, -7)"
 }
 
 // The tags of `row` as `tags_json` says them where it is made so (`chat_fresh`), else its JSON's `tags` array as it
@@ -325,6 +326,13 @@ fn chat_json_moved(field : String) -> String {
 /// none of their statements; one made otherwise is read of its JSON, as `chat_tag_triggers_v5` reads every one.
 pub fn chat_tag_triggers() -> Array[(String, String)] {
   [
+    // A legacy insert can arrive after the last derive page.
+    (
+      "chat_creator_put",
+      "CREATE TRIGGER chat_creator_put AFTER INSERT ON chat WHEN NOT " + chat_fresh("new") +
+      " AND json_type(new.json, '$.creator') IS NOT NULL BEGIN UPDATE chat SET creator = " +
+      chat_column_of("creator", "new.json") + " WHERE rowid = new.rowid; END",
+    ),
     (
       "chat_agent_put",
       "CREATE TRIGGER chat_agent_put AFTER INSERT ON chat\n" +
@@ -405,6 +413,9 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 /// `chat_tag_set` and `chat_made_set` as they were before (schema.ts `oldChatTagSetBody`, `CHAT_MADE_OLD`).
 fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, Bool) {
   let w = spaced(was)
+  // Version 6 kept the same tags, agents and counts. Only the creator column is new.
+  let v6 = stmt.replace("IN (7, -7)", "IN (6, -6)").replace(", creator = " + chat_column_of("creator", "new.json"), "")
+  if w == spaced(v6) { return (true, true) }
   let mut v5 = stmt
   for t in chat_tag_triggers_v5() {
     if t.0 == name { v5 = t.1 }
@@ -443,8 +454,8 @@ pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;\n" +
   "DROP INDEX IF EXISTS chat_running;\n" +
   "DROP INDEX IF EXISTS chat_desk;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark);\n" +
-  "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark, creator);\n" +
   "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL;\n" +
   "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
@@ -503,8 +514,8 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_listed", "chat", "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0"),
     ("chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"),
     ("chat_origin_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"),
-    ("chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark)"),
-    ("chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark)"),
+    ("chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator)"),
+    ("chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark, creator)"),
     ("chat_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"),
     ("chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"),
     ("chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"),
@@ -612,6 +623,7 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
     "chat_project_active" => ddl.contains("mine = 1 AND unread = 1")
     "chat_tag_active" => ddl.contains("mine = 1 AND unread = 1")
     "chat_unmade" => spaced(ddl).ends_with("WHERE " + sql_chat_unmade())
+    "chat_named_id" => chat_index_covers(Some(ddl), CHAT_SESSION_COVERS)
     "chat_session" => chat_index_covers(Some(ddl), CHAT_SESSION_COVERS) && chat_session_ordered(ddl)
     "chat_thread" => chat_index_covers(Some(ddl), CHAT_THREAD_COVERS)
     "chat_archive" => chat_index_covers(Some(ddl), ["station"])
@@ -746,7 +758,7 @@ pub fn sql_chat_unmade() -> String {
 
 /// Combined single-row UPDATE writing both SQL-derived `chat_columns` and core-derived `(state, watched, waiting, made)`.
 pub fn sql_chat_derive_row() -> String {
-  "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 6 WHERE rowid = ?"
+  "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 7 WHERE rowid = ?"
 }
 
 /// Derive `chat_columns` of every row not derived yet (legacy helper; production uses `derive_chat_step_in`).
@@ -785,7 +797,7 @@ fn chat_indexes_legacy() -> Array[String] {
 
 /// What `chat_session` and `chat_thread` cover (schema.ts `SESSION_COVERS`, `THREAD_COVERS`): a link's chat found by its
 /// session, id or thread reads no row of the table for its title.
-let CHAT_SESSION_COVERS : Array[String] = ["archived", "id", "ord", "title", "thread", "mine", "archived_mark"]
+let CHAT_SESSION_COVERS : Array[String] = ["archived", "id", "ord", "title", "thread", "mine", "archived_mark", "creator"]
 let CHAT_THREAD_COVERS : Array[String] = ["archived", "ord", "id"]
 
 /// Whether an index's statement names each of `columns` as one of its columns (schema.ts `covers`).
@@ -909,6 +921,7 @@ pub struct ChatTagMade {
 /// `chat_agent` and `chat_tag` made again (`CHAT_REMAKE` marked in `meta` in this transaction): both made after the
 /// first views (`ensure_chat_later_step`).
 pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : Option[String] = None) -> sql::SqlResult[ChatTagMade] {
+  db.verified_tables.remove("chat_creator")
   let has = match db.all("PRAGMA table_info(chat)") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => column_names(rows)
@@ -953,6 +966,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   // link's chat found by them reads, `chat_named_id` beside the primary key, as schema.ts does)
   // (and as it was made before it kept a session's chats in their order, `id` before `ord`: made again so ordered, the
   // one index a chat found by its session reads, as schema.ts `sessionOrdered`)
+  let named_old = had.contains("chat_named_id") && !chat_index_covers(had.get("chat_named_id"), CHAT_SESSION_COVERS)
   let session_old = had.get("chat_session").is_some() && (!chat_index_covers(had.get("chat_session"), CHAT_SESSION_COVERS) || !chat_session_ordered(had.get("chat_session").unwrap_or("")))
   let thread_old = had.get("chat_thread").is_some() && !chat_index_covers(had.get("chat_thread"), CHAT_THREAD_COVERS)
   let archive_old = had.get("chat_archive").is_some() && !chat_index_covers(had.get("chat_archive"), ["station"])
@@ -969,11 +983,11 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       None => (false, false)
     }
     if (name.starts_with("chat_counts_") || name == "chat_made_set") && !same_counts { counts_changed = true }
-    if !name.starts_with("chat_counts_") && !same_tags {
+    if name != "chat_creator_put" && !name.starts_with("chat_counts_") && !same_tags {
       tags_changed = true
     }
   }
-  let mut idx_ok = !listed_old && !group_old && !proj_active_old && !tag_active_old && !unmade_old && !session_old && !thread_old && !archive_old && !tag_archive_old
+  let mut idx_ok = !listed_old && !group_old && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !archive_old && !tag_archive_old
   for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
   let read_chat_made = fn() -> Option[String] {
@@ -993,6 +1007,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() == 0 {
         if !pending { db.verified_tables.set("chat_counts", true) }
+        db.verified_tables.set("chat_creator", true)
         return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
       }
     }
@@ -1002,12 +1017,13 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   let mut derive = false
   for i in 0..<made_of_json.length() {
     // (`tags_json` and `agents_json` are of no `chat_tag` row: the triggers read the JSON where a row has none yet)
-    let own = made_of_json[i].0 == "tags_json" || made_of_json[i].0 == "agents_json"
+    let own = made_of_json[i].0 == "tags_json" || made_of_json[i].0 == "agents_json" || made_of_json[i].0 == "creator"
     if !own && has_name(missing, made_of_json[i].0) {
       derive = true
     }
   }
   let burst = sql::Burst::new(db)
+  let mut ready = false
   let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatTagMade] {
     for i in 0..<missing.length() {
       match b.exec("ALTER TABLE chat ADD COLUMN " + missing[i]) {
@@ -1081,6 +1097,9 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       if tag_active_old {
         match b.exec("DROP INDEX chat_tag_active") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
+      if named_old {
+        match b.exec("DROP INDEX chat_named_id") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
       if session_old {
         match b.exec("DROP INDEX chat_session") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
@@ -1105,6 +1124,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       if group_old { outdated.set("chat_group", true) }
       if proj_active_old { outdated.set("chat_project_active", true) }
       if tag_active_old { outdated.set("chat_tag_active", true) }
+      if named_old { outdated.set("chat_named_id", true) }
       if session_old { outdated.set("chat_session", true) }
       if thread_old { outdated.set("chat_thread", true) }
       if archive_old { outdated.set("chat_archive", true) }
@@ -1137,9 +1157,9 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       sql::SqlResult::Ok(empty) => empty
     }
     let made_val = if unmade_old { None } else { read_chat_made() }
-    // (rows of `CHAT_MADE` 5 differ from this core's only by `tags_json` and `agents_json`, which no count reads and the
+    // (versions 5 and 6 lack only tags, agents or creator columns, which no count reads and the
     // triggers read the JSON for till they are made: `chat.derive` makes them after the first views)
-    let made_known = made_val == Some(CHAT_MADE) || made_val == Some("5")
+    let made_known = made_val == Some(CHAT_MADE) || made_val == Some("5") || made_val == Some("6") || match made_val { Some(v) => v.starts_with("7:"); None => false }
     // (rows not derived at all, `made` NULL: an older writer's, whose counts may be off)
     let unmade_seen = if chat_empty || !made_known || db.indexes_later.contains("chat_unmade") {
       !chat_empty
@@ -1166,11 +1186,12 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       // Cold open: derive at most one page (O(1)) before first views; `chat.derive` finishes any remainder.
       match derive_chat_step_burst(b, 256) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok((n, _)) => n
+        sql::SqlResult::Ok((n, more)) => { ready = !more; n }
       }
     } else {
       0
     }
+    ready = ready || chat_empty || !later || (made_val == Some(CHAT_MADE) && !unmade_seen)
     // A legacy REPLACE can skip the DELETE trigger. Reuse the derive probe and refill after chat.derive.
     if !chat_empty && (counts_changed || (derived > 0 && unmade_seen) || db.indexes_later.contains("chat_unmade")) {
       if waits {
@@ -1219,7 +1240,10 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
     sql::SqlResult::Ok(ChatTagMade::{ added: missing.length(), derived: derived, triggers: remake.length(), refilled: refill })
   })
   match result {
-    sql::SqlResult::Ok(_) => if !pending { db.verified_tables.set("chat_counts", true) }
+    sql::SqlResult::Ok(_) => {
+      if ready { db.verified_tables.set("chat_creator", true) }
+      if !pending { db.verified_tables.set("chat_counts", true) }
+    }
     _ => ()
   }
   result
@@ -1284,7 +1308,8 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     }
     return sql::SqlResult::Ok((rows.length(), rows.length() == n))
   }
-  let cursor = match made_val { Some(raw) => parse_chat_cursor(raw); None => None }
+  // A cursor left by version 6 skipped rows which still need their creator.
+  let cursor = match made_val { Some(raw) if raw.starts_with("7:") => parse_chat_cursor(raw.slice(2, raw.length())); _ => None }
   let rows = match cursor {
     None =>
     match b.all("SELECT rowid, station, archived, id, made, json_extract(json, '$.agents') FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?", params=[base_codec::json_int(n)]) {
@@ -1300,7 +1325,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
   let mut updated = 0
   for row in rows {
     let made_ok = match row[4] {
-      base_codec::Json::Num(v, _) => v == 6.0 || v == -6.0
+      base_codec::Json::Num(v, _) => v == 7.0 || v == -7.0
       _ => false
     }
     if made_ok { continue }
@@ -1325,7 +1350,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     return sql::SqlResult::Ok((updated, false))
   }
   let last = rows[rows.length() - 1]
-  let next_cur = chat_cursor_json(sql::col_text(last, 1), sql::col_int(last, 2), sql::col_text(last, 3))
+  let next_cur = "7:" + chat_cursor_json(sql::col_text(last, 1), sql::col_int(last, 2), sql::col_text(last, 3))
   match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(next_cur)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()

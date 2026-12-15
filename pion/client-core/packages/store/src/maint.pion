@@ -543,10 +543,12 @@ pub fn maint_chat_derive_needed(db : sql::Sql) -> Bool {
 
 /// One paginated step of `chat.derive` (`schema.ts` `deriveChatStep`).
 pub fn maint_chat_derive(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
-  maint_stepped_of(
+  let step = maint_stepped_of(
     maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { derive_chat_step_in(d, n) }),
     fn(more : Bool) -> Bool { more },
   )
+  if step is MaintStepped::More(false) { db.verified_tables.set("chat_creator", true) }
+  step
 }
 
 /// Whether `said.fill` is pending (`meta['said_fill']` present).

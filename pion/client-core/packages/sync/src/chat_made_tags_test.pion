@@ -1,4 +1,4 @@
-// `chat`'s `tags_json` and `agents_json` (`store::CHAT_MADE` 6) on real SQLite: what keeps `chat_tag` and `chat_agent`
+// `chat`'s `tags_json` and `agents_json` (`store::CHAT_MADE` 7) on real SQLite: what keeps `chat_tag` and `chat_agent`
 // reads them alone for a record this core made, runs nothing for one with neither, reads the JSON for one made otherwise
 // (a database of `CHAT_MADE` 5 till `chat.derive` makes it, an older core's write in place), and a database of 5 takes
 // the triggers at its open without making anything again. And `chat_find_gram`'s two kinds never hold one gram of a row
@@ -55,8 +55,8 @@ fn cmt_check(db : sql::Sql, what : String, made_cols : Bool = true) -> Unit {
     if c.0 == "tags_json" { tags_expr = c.1 }
     if c.0 == "agents_json" { agents_expr = c.1 }
   }
-  let stale = cmt_count(db, "SELECT count(*) FROM chat WHERE made IN (6, -6) AND (tags_json IS NOT " + tags_expr + " OR agents_json IS NOT " + agents_expr + ")")
-  cmt_must(stale == 0, what + ": " + stale.to_string() + " rows made 6 whose tags_json or agents_json is not their JSON's")
+  let stale = cmt_count(db, "SELECT count(*) FROM chat WHERE made IN (7, -7) AND (tags_json IS NOT " + tags_expr + " OR agents_json IS NOT " + agents_expr + ")")
+  cmt_must(stale == 0, what + ": " + stale.to_string() + " rows made 7 whose tags_json or agents_json is not their JSON's")
 }
 
 fn cmt_payload(id : String, tags : Array[String], agents : Array[String], last_active : Int64 = 1000L, preview : String = "p", unread : Bool = false) -> base_codec::Json {
@@ -72,7 +72,7 @@ fn cmt_steps(s : sqlite_shell::SqliteShell, has : String) -> Int64 {
   steps
 }
 
-test "chat made 6: a chat with no tags and no agents takes its targeted UPDATE without chat_tag's or chat_agent's statements" {
+test "chat made 7: a chat with no tags and no agents takes its targeted UPDATE without chat_tag's or chat_agent's statements" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ctu_core(rt, s, "cmt-none")
@@ -109,7 +109,7 @@ test "chat made 6: a chat with no tags and no agents takes its targeted UPDATE w
   s.dispose()
 }
 
-test "chat made 6: tags and agents added, moved, removed, a chat archived and gone: chat_tag and chat_agent as the JSON says" {
+test "chat made 7: tags and agents added, moved, removed, a chat archived and gone: chat_tag and chat_agent as the JSON says" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ctu_core(rt, s, "cmt-moves")
@@ -145,7 +145,7 @@ test "chat made 6: tags and agents added, moved, removed, a chat archived and go
   s.dispose()
 }
 
-test "chat made 6: a database of CHAT_MADE 5 takes the triggers at its open, nothing made again, its rows read by their JSON till derived" {
+test "chat made 7: a database of CHAT_MADE 5 takes the triggers at its open, nothing made again, its rows read by their JSON till derived" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ctu_core(rt, s, "cmt-upgrade")
@@ -156,7 +156,7 @@ test "chat made 6: a database of CHAT_MADE 5 takes the triggers at its open, not
     let agents = if i % 5 == 0 { ["k" + i.to_string()] } else { [] }
     let _ = ctu_upsert(core, st, cmt_payload("c-" + i.to_string(), tags, agents, last_active=1000L + i.to_int64()))
   }
-  cmt_check(db, "made 6")
+  cmt_check(db, "made 7")
   // (what CHAT_MADE 5 left: its triggers, its rows made 5, no tags_json or agents_json, meta at 5)
   for t in store::chat_tag_triggers_v5() {
     cmt_exec(db, "DROP TRIGGER " + t.0)
@@ -193,10 +193,10 @@ test "chat made 6: a database of CHAT_MADE 5 takes the triggers at its open, not
   cmt_check(db, "an older core's targeted write")
   cmt_exec(db, "UPDATE chat SET json = json_set(json, '$.agents', json('[{\"key\":\"k-new\"}]'), '$.tags', json('[]')) WHERE id = 'c-8'")
   cmt_check(db, "an older core's write in place")
-  // (this core's full put of a row of 5 makes it 6)
+  // (this core's full put of a row of 5 makes it 7)
   let _ = ctu_upsert(core, st, cmt_payload("c-12", ["t0", "new"], ["k12", "k-b"], last_active=6000L))
   cmt_check(db, "put whole")
-  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE id = 'c-12' AND made IN (6, -6)") == 1, "made 6 by its put")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE id = 'c-12' AND made IN (7, -7)") == 1, "made 7 by its put")
   // (chat.derive, a page a step)
   let mut pages = 0
   while true {
@@ -208,12 +208,12 @@ test "chat made 6: a database of CHAT_MADE 5 takes the triggers at its open, not
     cmt_check(db, "derive page " + pages.to_string())
   }
   cmt_must(pages >= 5, "paged: " + pages.to_string())
-  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IN (6, -6)") == 40, "every row made 6")
-  cmt_must(cmt_text(db, "SELECT value FROM meta WHERE key = 'chat_made'") == Some(store::CHAT_MADE), "meta at 6")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE made IN (7, -7)") == 40, "every row made 7")
+  cmt_must(cmt_text(db, "SELECT value FROM meta WHERE key = 'chat_made'") == Some(store::CHAT_MADE), "meta at 7")
   cmt_must(!store::maint_chat_derive_needed(db), "chat.derive done")
-  // (made 6: an older core's write in place still keeps both tables, and the targeted UPDATE runs)
+  // (made 7: an older core's write in place still keeps both tables, and the targeted UPDATE runs)
   cmt_exec(db, "UPDATE chat SET json = json_set(json, '$.tags', json('[\"w\", \"all\"]'), '$.agents', json('[]')) WHERE id = 'c-0'")
-  cmt_check(db, "an older core's write in place of a row of 6")
+  cmt_check(db, "an older core's write in place of a row of 7")
   let _ = ctu_upsert(core, st, cmt_payload("c-1", [], [], last_active=7000L))
   let from2 = s.ran.length()
   let _ = ctu_upsert(core, st, cmt_payload("c-1", [], [], last_active=7001L, preview="next"))
@@ -222,14 +222,14 @@ test "chat made 6: a database of CHAT_MADE 5 takes the triggers at its open, not
   s.dispose()
 }
 
-test "chat made 6: a write in place of a row made 6 changing its agents keeps chat_agent, agents_json and made" {
+test "chat made 7: a write in place of a row made 7 changing its agents keeps chat_agent, agents_json and made" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ctu_core(rt, s, "cmt-in-place")
   let db = core.db
   let _ = ctu_upsert(core, TS_ST, cmt_payload("c-a", ["t"], ["a1"]))
   cmt_must(cmt_text(db, "SELECT agents_json FROM chat WHERE id = 'c-a'") == Some("[\"a1\"]"), "agents_json a1")
-  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE id = 'c-a' AND made IN (6, -6)") == 1, "made 6")
+  cmt_must(cmt_count(db, "SELECT count(*) FROM chat WHERE id = 'c-a' AND made IN (7, -7)") == 1, "made 7")
   // (an older core's or a bare write of the JSON alone: neither `made` nor `agents_json` moved, so `chat_agent_set`
   // passes it over; `chat_made_set`'s UPDATE of `agents_json` fires it, as `recursive_triggers` off keeps a trigger
   // from firing itself alone)
