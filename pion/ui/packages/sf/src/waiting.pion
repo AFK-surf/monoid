@@ -8,7 +8,7 @@ import "view"
 // 「等待」; Android's ui/Waiting.kt the same), the phone's pages and the desktop's alike. Three kinds:
 // - a page or a list read for the first time: `waiting`, what will come drawn as it will be, of made-up words, in its
 //   bones (`bones`: its words bars, its pictures and icons shapes, its outline its own), breathing, no words; what
-//   could not be read said over them in red;
+//   failed is shown in red above any remaining reads, or alone when nothing is still loading;
 // - a row or a button at work: `spinner` in its place, in one of two sizes (14, 12 in a line of small text);
 // - what has a size on its way: `progress`; in a spinner's place (a line saying how far, a picture going up),
 //   `progress_spinner`.
@@ -240,8 +240,9 @@ fn wait_words_line() -> Double {
 /// A page's or a list's content while it is read the first time, as nodes (waiting's): what will come in its bones
 /// (`sample`: what it will show, made of made-up words by the parts that draw it when it comes, in a node of its own
 /// drawn as its bones, View::bones), breathing as waiting's do (breathe's: whole to 0.5 and back in breath_ms, from
-/// moment 0 on); still and whole as what it waits on failed. Over them in red what could not be read (`error`, `note`'s
-/// failing), each in a pill, at once; what it waits on (`note`'s words, where it says any) said only to a screen reader,
+/// moment 0 on). A paused read keeps its bones still. Failures appear at once in red pills above any ongoing read.
+/// When nothing is left to read, the pills replace the bones and sit in the middle of a full page.
+/// A screen reader also gets the status text from `note`
 /// while it is read. `fill`: it takes the room left (a page's body). `fits`: in a row that fits what it holds to its
 /// room (View::fits), its sample laid out as narrow as that leaves it, what it drops to fit dropped (a chooser's model
 /// read in a narrow row), a column again while what failed is said over it. Made inside what is in its bones already:
@@ -263,6 +264,7 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
     collections::arr_concat(out, note().failing)
   }
   let reading = fn() { error() == "" && note().reading }
+  let show_bones = fn() { failing().is_empty() || reading() }
   parent.box(made_for=loc, fn(w) {
     w.min_width(.Is(Some(0.0)), loc="src/controls/waiting.pion@ui") |> ignore
     // (`fits`: in a row that fits what it holds to its room (View::fits), its sample as narrow as that leaves it, what
@@ -272,6 +274,7 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
     }
     if fill {
       w.grow(.Is(1.0), loc="src/controls/waiting.pion@ui") |> ignore
+      w.lies_along(.By(fn() { if show_bones() { .Start } else { .Middle } }), loc="src/controls/waiting.pion@ui") |> ignore
     }
     w.says(.By(fn() {
       if reading() && note().text != "" {
@@ -289,7 +292,7 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
       |> ignore
       p.each(failing, fn(f) { f }, fn(pill, f) { wait_pill_node(pill, fn() { f.get() }, loc="src/controls/waiting.pion@ui") }, loc="src/controls/waiting.pion@ui")
     }, loc="src/controls/waiting.pion@ui")
-    w.box(fn(b) {
+    w.show(show_bones, fn(b) {
       // (as narrow as `w` comes to, what it holds laid out in that)
       b.min_width(.Is(Some(0.0)), loc="src/controls/waiting.pion@ui") |> ignore
       if fits {
@@ -312,7 +315,6 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
       |> ignore
       sample(b)
     }, loc="src/controls/waiting.pion@ui")
-    |> ignore
   }, loc="src/controls/waiting.pion@ui")
   |> ignore
 }

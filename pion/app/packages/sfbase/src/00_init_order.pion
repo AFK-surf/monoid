@@ -5476,6 +5476,9 @@ pub let answer_unread : (Result[codec::Json, codec::Json]) -> Unit = settings::a
 let live_watch_state : signals::Signal[LiveWatchState] = signals::signal(live_watch_empty())
 let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
 
+// monoid-process-global: the native worker serves every window in this process.
+pub let core_stalled : signals::Signal[Bool] = signals::signal(false)
+
 // origin: app_frame.mbt:510:1:9:41
 let init_app_frame : Unit = {
   ui::on_message(hostapi::system_channel, fn(json, _) { system_said(json) })
@@ -5491,6 +5494,7 @@ let init_app_frame : Unit = {
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
   ui::on_message("native:watch.state", fn(json, _) { live_watch_said(json) })
+  ui::on_message("core_stalled", fn(text, _) { core_stalled.set(text == "true") })
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
   // own and posts only a change): what it says now heard, so every page that shows it reads it anew
   ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
@@ -5566,6 +5570,7 @@ let words_keys : String =
 "android-chat.attach.recent.allow\u{1e}" +
 "android-chat.attach.recent.more\u{1e}" +
 "android-chat.attach.title\u{1e}" +
+"android-chat.chat.coreStalled\u{1e}" +
 "android-chat.chat.delete.verb\u{1e}" +
 "android-chat.chat.empty\u{1e}" +
 "android-chat.chat.latest\u{1e}" +
@@ -10937,6 +10942,7 @@ let en_packed : String =
 "Show recent photos\u{1e}" +
 "Select more photos\u{1e}" +
 "Attach\u{1e}" +
+"App unresponsive. Close and reopen it.\u{1e}" +
 "delete\u{1e}" +
 "Send a message here; agents in this chat reply here\u{1e}" +
 "Jump to latest\u{1e}" +
@@ -16296,6 +16302,7 @@ let ja_packed : String =
 "最近の写真を表示\u{1e}" +
 "さらに写真を選択\u{1e}" +
 "メッセージに追加\u{1e}" +
+"画面が応答しません。アプリを開き直してください。\u{1e}" +
 "削除\u{1e}" +
 "ここにメッセージを送信すると、このチャットの agent がここに返信します\u{1e}" +
 "最新へ移動\u{1e}" +
@@ -21655,6 +21662,7 @@ let ko_packed : String =
 "최근 사진 표시\u{1e}" +
 "사진 더 선택\u{1e}" +
 "메시지에 추가\u{1e}" +
+"화면이 응답하지 않습니다. 앱을 닫고 다시 여세요.\u{1e}" +
 "삭제\u{1e}" +
 "여기에 메시지를 보내면 이 대화의 agent가 이곳에 답장합니다\u{1e}" +
 "최신으로 이동\u{1e}" +
@@ -27014,6 +27022,7 @@ let zh_packed : String =
 "显示最近照片\u{1e}" +
 "选择更多照片\u{1e}" +
 "添加到消息\u{1e}" +
+"页面无响应，请关闭并重新打开应用\u{1e}" +
 "删除\u{1e}" +
 "在此发送消息，此对话中的 agent 会在这里回复\u{1e}" +
 "跳到最新\u{1e}" +
@@ -32373,6 +32382,7 @@ let zh_tw_packed : String =
 "顯示最近照片\u{1e}" +
 "選擇更多照片\u{1e}" +
 "加入至訊息\u{1e}" +
+"頁面沒有回應，請關閉並重新開啟 App\u{1e}" +
 "刪除\u{1e}" +
 "在此傳送訊息，此對話中的 agent 會在這裡回覆\u{1e}" +
 "跳到最新\u{1e}" +
