@@ -1,0 +1,42 @@
+// What `parse_md_ast` reads run after run (a code block's lines, a picture's words, a link's, a paragraph's) is built in
+// one buffer each: the tree is the same, and a long one is read in time linear in its length.
+
+fn md_buf_cases() -> Array[(String, String)] {
+  [
+    ("```\na\nb\n\nc\n```", "[[\"pre\",{\"code\":[4,10]}]]"),
+    ("    a\n    b\n\n    c", "[[\"pre\",{\"code\":\"a\\nb\\n\\nc\"}]]"),
+    ("```ts\nconst x = 1\n// $a$\n```\n\nafter", "[[\"pre\",{\"code\":[6,24],\"lang\":\"ts\",\"ink\":\"h6j2c2f2b6\"}],[\"p\",[[30,35]]]]"),
+    ("![a `b` c\nd  \ne *f* ~~g~~](u.png \"t\")", "[[\"p\",[[\"img\",{\"src\":\"u.png\",\"alt\":\"a b c\\nd\\ne f g\",\"title\":\"t\"}]]]]"),
+    ("![](u.png)", "[[\"p\",[[\"img\",{\"src\":\"u.png\"}]]]]"),
+    ("[a `b`\nc](https://x.y/p)", "[[\"p\",[[\"a\",[[1,3],[\"code\",{\"content\":[4,5]}],[6,8]],{\"href\":\"https://x.y/p\"}]]]]"),
+    ("[https://x.y/p](https://x.y/p)", "[[\"p\",[[\"a\",[[1,14]],{\"href\":\"https://x.y/p\",\"bare\":true}]]]]"),
+    ("[`https://x.y/p`](https://x.y/p)", "[[\"p\",[[\"a\",[[\"code\",{\"content\":[2,15]}]],{\"href\":\"https://x.y/p\",\"bare\":true}]]]]"),
+    ("[ https://x.y/p\n](https://x.y/p)", "[[\"p\",[[\"a\",[[1,16]],{\"href\":\"https://x.y/p\",\"bare\":true}]]]]"),
+    ("[![a\nb](i.png) c](https://x.y/h)", "[[\"p\",[[\"a\",[[\"img\",{\"src\":\"i.png\",\"alt\":\"a\\nb\"}],[14,16]],{\"href\":\"https://x.y/h\"}]]]]"),
+    ("[*a* **b**](src/a.ts)", "[[\"p\",[[\"a\",[[\"i\",[[2,3]]],[4,5],[\"b\",[[7,8]]]],{\"href\":\"src/a.ts\",\"path\":\"src/a.ts\"}]]]]"),
+    ("x\ny\n\n[a](b) z https://x.y/q\nw", "[[\"p\",[[0,3]]],[\"p\",[[\"a\",[[6,7]],{\"href\":\"b\"}],[11,14],[\"a\",[[14,27]],{\"href\":\"https://x.y/q\",\"bare\":true}],[27,29]]]]"),
+    ("- [ ] a\n  b\n- [x] [c](d)\n", "[[\"list\",[[\"li\",[\"a\\nb\"],{\"checked\":false}],[\"li\",[[\"a\",[[19,20]],{\"href\":\"d\"}]],{\"checked\":true}]]]]"),
+  ]
+}
+
+test "parse_md_ast builds a code block's, a picture's and a link's words as it did one run at a time" {
+  for c in md_buf_cases() {
+    let (text, want) = c
+    md_must(text, want)
+  }
+}
+
+test "parse_md_ast reads a long code block, picture or link once" {
+  // (each a JSON array whole: rebuilt run by run they were some gigabytes copied)
+  for text in [
+    "```\n" + rep("a\n", 100000) + "```",
+    "![" + rep("a `b`\n", 30000) + "](u.png)",
+    "[" + rep("a `b`\n", 30000) + "](https://x.y/p)",
+    rep("a\n", 100000),
+  ] {
+    match parse_md_ast(text) {
+      base_codec::Json::Arr(_) => ()
+      _ => panic("parse_md_ast gave no tree")
+    }
+  }
+}
