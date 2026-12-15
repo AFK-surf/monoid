@@ -375,10 +375,10 @@ fn kept_stations_for_profiles(
     }
     let profs = j_arr(parse_json_or_null(sql::col_text(r,4)), "profiles")
     if profs.length() == 0 { continue }
-    let (items, texts) = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, None)
+    let (items, texts, digests, _) = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, None)
     if !db.is_read_only() {
       let rows_json = rows_text_of(texts)
-      let digest = crypto::sha256_hex(rows_json.to_bytes())
+      let digest = rows_digest_of(digests)
       pending_inserts.push((address, rows_json, digest, r[5], items))
     }
     prepared.set(address, items)
@@ -519,6 +519,10 @@ pub struct PreparedProfiles {
   /// Each of `items` as `base_codec::json_stringify` writes it, kept so a profile that came back the same is not
   /// written out again: `rows_text_of` joins them into the text `json_stringify(json_arr(items))` writes.
   item_texts : Array[String]
+  /// Each of `item_texts`' SHA-256 (32 bytes), kept so a profile that came back the same is not hashed again.
+  item_digests : Array[Bytes]
+  /// The rows' digest written (`rows_digest_of(item_digests)`), taken as it is where every profile came back the same.
+  rows_digest : String
 }
 
 pub fn rewrite_kept_profiles_parsed(
@@ -527,34 +531,68 @@ pub fn rewrite_kept_profiles_parsed(
   served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json,
 ) -> sql::SqlResult[Option[PreparedProfiles]] {
   if key != profile_rows_key(lang) || profiles.length() == 0 { return sql::SqlResult::Ok(None) }
-  let (items, item_texts, written) = keep_prepared_profiles(db,address,profiles,lang,key,sql::SqlParam::Int64(revision),served,decorate,previous=previous)
+  let (items, item_texts, item_digests, rows_digest, written) = keep_prepared_profiles(db,address,profiles,lang,key,sql::SqlParam::Int64(revision),served,decorate,previous=previous)
   match written {
-    sql::SqlResult::Ok(n) if n > 0 => sql::SqlResult::Ok(Some(PreparedProfiles::{ db_id: db.id,address,key,profiles,items,item_texts }))
+    // (its own copy of the profiles: one the caller put another profile in, in place, is never taken as the same)
+    sql::SqlResult::Ok(n) if n > 0 => sql::SqlResult::Ok(Some(PreparedProfiles::{ db_id: db.id,address,key,profiles: profiles.copy(),items,item_texts,item_digests,rows_digest }))
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-// Each profile prepared, and its text: those of `previous` taken where the profile is the very one it was made of
-// (no `prepare_profile` and no `json_stringify` of it again), each other made and written out once.
-fn prepare_profile_items(db_id : Int, address : String, profs : Array[base_codec::Json], lang : String, key : String, served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json, previous : Option[PreparedProfiles]) -> (Array[base_codec::Json], Array[String]) {
+// Each profile prepared, its text and its text's digest: those of `previous` taken where the profile is the very one
+// it was made of (no `prepare_profile`, `json_stringify` or SHA-256 of it again), each other made, written out and
+// hashed once; and whether every one was taken.
+fn prepare_profile_items(db_id : Int, address : String, profs : Array[base_codec::Json], lang : String, key : String, served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json, previous : Option[PreparedProfiles]) -> (Array[base_codec::Json], Array[String], Array[Bytes], Bool) {
   let items : Array[base_codec::Json] = Array::with_capacity(profs.length())
   let texts : Array[String] = Array::with_capacity(profs.length())
+  let digests : Array[Bytes] = Array::with_capacity(profs.length())
+  let mut all_taken = true
   for i in 0..<profs.length() {
     let p = profs[i]
     match previous {
-      Some(old) if old.db_id == db_id && old.address == address && old.key == key && i < old.profiles.length() && i < old.items.length() && i < old.item_texts.length() && physical_equal(old.profiles[i], p) => {
+      Some(old) if old.db_id == db_id && old.address == address && old.key == key && i < old.profiles.length() && i < old.items.length() && i < old.item_texts.length() && i < old.item_digests.length() && physical_equal(old.profiles[i], p) => {
         items.push(old.items[i])
         texts.push(old.item_texts[i])
+        digests.push(old.item_digests[i])
       }
       _ => {
         let item = prepare_profile(address, decorate(p), lang, served)
+        let text = base_codec::json_stringify(item)
         items.push(item)
-        texts.push(base_codec::json_stringify(item))
+        texts.push(text)
+        digests.push(crypto::sha256(text.to_bytes()))
+        all_taken = false
       }
     }
   }
-  (items, texts)
+  (items, texts, digests, all_taken)
+}
+
+/// The rows' digest kept beside them (`profile_row.profiled`): SHA-256, as 64 hex digits, of `m1` and a NUL, then each
+/// item's text's SHA-256 (32 bytes each) in order. It moves as any item's text moves, as one comes or goes and as two
+/// change places, and is never a digest of rows' text whole (that begins with `[`): one an older core wrote only misses
+/// the memo once. A profile that came back the same is not hashed again, nor are the rows whole.
+fn rows_digest_of(digests : Array[Bytes]) -> String {
+  let h = crypto::Sha256::new()
+  h.update(ROWS_DIGEST_HEAD)
+  for d in digests { h.update(d) }
+  h.finalize_hex()
+}
+
+let ROWS_DIGEST_HEAD : Bytes = "m1\u{0}".to_bytes()
+
+/// The rows' digest `rows_digest_of` makes, of rows' text as kept (each item written out again as `json_stringify`
+/// writes it, the text it was kept of): what a test checks a row's `profiled` against. None of rows not an array.
+pub fn profile_rows_digest(rows : String) -> Option[String] {
+  match base_codec::json_parse(rows) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+      let digests : Array[Bytes] = Array::with_capacity(items.length())
+      for item in items { digests.push(crypto::sha256(base_codec::json_stringify(item).to_bytes())) }
+      Some(rows_digest_of(digests))
+    }
+    _ => None
+  }
 }
 
 /// The text `base_codec::json_stringify(base_codec::json_arr(items))` writes, of each item's own text: the same bytes.
@@ -573,14 +611,18 @@ fn rows_text_of(texts : Array[String]) -> String {
 
 // (the row is always written, even where its text came out the same: a write to `station_part_profiles` may have
 // dropped it by its trigger)
-fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : sql::SqlParam,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json,previous : Option[PreparedProfiles] = None) -> (Array[base_codec::Json], Array[String], sql::SqlResult[Int]) {
-  let (items, texts) = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, previous)
-  if db.is_read_only() { return (items, texts, sql::SqlResult::Ok(0)) }
+fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : sql::SqlParam,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json,previous : Option[PreparedProfiles] = None) -> (Array[base_codec::Json], Array[String], Array[Bytes], String, sql::SqlResult[Int]) {
+  let (items, texts, digests, all_taken) = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, previous)
+  if db.is_read_only() { return (items, texts, digests, "", sql::SqlResult::Ok(0)) }
   let rows_json = rows_text_of(texts)
-  let digest = crypto::sha256_hex(rows_json.to_bytes())
+  // (every profile the very one it was made of, and as many: the same rows, so the same digest)
+  let digest = match previous {
+    Some(old) if all_taken && profs.length() > 0 && old.profiles.length() == profs.length() && old.rows_digest.length() == 64 => old.rows_digest
+    _ => rows_digest_of(digests)
+  }
   let result = db.run_typed(SQL_UPSERT_PROFILE_ROW,
     params=[sql::SqlParam::Text(key),sql::SqlParam::Text(digest),sql::SqlParam::Text(rows_json),sql::SqlParam::Text(address),revision])
-  (items, texts, result)
+  (items, texts, digests, digest, result)
 }
 
 pub fn rewrite_kept_profiles(db : sql::Sql,address : String,key : String,lang : String,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> sql::SqlResult[Int] {
@@ -589,7 +631,7 @@ pub fn rewrite_kept_profiles(db : sql::Sql,address : String,key : String,lang : 
   match store::rows_typed(db,"SELECT profiled,profiled_rev FROM station_part_profiles WHERE address=?",[sql::SqlParam::Text(address)],fn(r : sql::SqlRow) -> (String, sql::SqlParam) { (r.col_text(0), store::param_as_read(r,1)) }) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => {
       let profs = j_arr(parse_json_or_null(rs[0].0),"profiles")
-      if profs.length() > 0 { return keep_prepared_profiles(db,address,profs,lang,key,rs[0].1,served,decorate).2 }
+      if profs.length() > 0 { return keep_prepared_profiles(db,address,profs,lang,key,rs[0].1,served,decorate).4 }
     }
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()

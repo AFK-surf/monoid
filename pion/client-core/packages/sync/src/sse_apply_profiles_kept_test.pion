@@ -78,7 +78,7 @@ fn sap_step(core : ClientCore, refdb : sql::Sql, sh : sqlite_shell::SqliteShell,
   match (sap_rows(core.db, OR_ST), sap_rows(refdb, "ws/a")) {
     (Some(mine), Some(theirs)) => {
       sab_must(mine.0 == theirs.0, what + ": the accounts' rows byte for byte")
-      sab_must(mine.1 == theirs.1 && mine.1 == crypto::sha256_hex(mine.0.to_bytes()), what + ": the accounts' rows' digest")
+      sab_must(mine.1 == theirs.1 && Some(mine.1) == views::profile_rows_digest(mine.0), what + ": the accounts' rows' digest")
     }
     // (none kept here: what is profiled moved while none was kept, as `none` drops it, and nothing read them since;
     // the reference makes its own each step)
