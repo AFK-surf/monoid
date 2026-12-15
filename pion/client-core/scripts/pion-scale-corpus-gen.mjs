@@ -2,7 +2,7 @@
 // Pion core alone: the workspace at the size of the worker thread it runs in (`test/scale/real-size.ts`, its
 // `workerData.realSize`), nothing of `client/core-ts`.
 //
-// - Each run's account database (`<run>.sqlite.br`), as this core leaves it: `parity_cli` (`test/real-size-replay.mjs`
+// - Each run's account database (`<run>.sqlite.br`), as this core leaves it: `core_gate` (`test/real-size-replay.mjs`
 //   `Replay`, its in-process SQLite) opens an empty one and is told what the stations and the cloud say as they are
 //   first reached, nothing heard before (`seedSteps`); what the device kept that no station says again is written as the
 //   device keeps it (`kept`); each way the app asks is subscribed and let go once, the clock brought to when the pages
@@ -12,15 +12,14 @@
 //
 //   node pion/client-core/scripts/pion-scale-corpus-gen.mjs --to <dir>     (in a worker thread given `realSize`)
 //
-// `PION_PARITY_BIN`: the `parity_cli` it runs (else built once for both runs, `--release`).
+// `PION_CORE_GATE_BIN`: the `core_gate` it runs (else built once for both runs, `--release`).
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { brotliCompressSync, constants } from "node:zlib";
-import { buildPion } from "../test/parity-b6d2-budgets-support.mjs";
-import { parityBin } from "../test/pion-scale-corpus.mjs";
+import { buildCoreGate, Pion } from "../test/scale-rpc-support.mjs";
 import { CORPUS_VERSION, Replay } from "../test/real-size-replay.mjs";
 import { ASKED, LONG, WINDOWS } from "../test/scale/asked.ts";
 import {
@@ -429,8 +428,6 @@ if (process.argv[2] === "--to" && process.argv[3]) {
   const corpus = corpusOf();
   fs.writeFileSync(path.join(to, "corpus.json.br"), pack(Buffer.from(JSON.stringify(corpus))));
   if (process.env.PION_SCALE_SEEDLESS !== "1") {
-    // (one `parity_cli` for both runs: `PION_PARITY_BIN`, else built once here, its directory removed as this ends)
-    process.env.PION_PARITY_BIN = parityBin();
     for (const [run, long] of Object.entries(RUNS)) fs.writeFileSync(path.join(to, `${run}.sqlite.br`), pack(await seedOf(run, long)));
   }
 }
@@ -460,7 +457,7 @@ function keptRows() {
 /// subscribed and let go once at `ASKED_AT`, and each up station's last contact then.
 async function seedOf(run, long) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-scale-seed-"));
-  const pion = buildPion(dir);
+  const pion = new Pion(buildCoreGate());
   const file = path.join(dir, "seed.sqlite");
   const rp = new Replay(pion, file);
   try {
@@ -503,7 +500,7 @@ async function seedOf(run, long) {
       await rp.step({ op: "sql.run", args: { sql: "INSERT OR REPLACE INTO station (address, kind, json, confirmed, made) VALUES (?, ?, ?, NULL, NULL)", params: [station, `memory\n${LAST_SEEN}`, JSON.stringify(Math.floor(ASKED_AT / 1000))] } });
     }
     await rp.drained();
-    if (process.env.PION_SCALE_SEED_MISSES === "1") process.stderr.write(`${run} unanswered: ${JSON.stringify((await pion.call(null, "budget.unanswered", {}, false)).ok)}\n`);
+    if (process.env.PION_SCALE_SEED_MISSES === "1") process.stderr.write(`${run} unanswered: ${JSON.stringify((await pion.call(null, "budget.unanswered", {})).ok)}\n`);
     await rp.step({ op: "budget.close", args: {} });
   } finally {
     rp.close();

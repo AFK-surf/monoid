@@ -1,15 +1,15 @@
 // The corpus the Pion core's scale gate replays (pion-scale-gate.test.mjs): the workspace at each size it measures, made
 // by the Pion core alone (scripts/pion-scale-corpus-gen.mjs `--to`, a worker thread a size: test/scale/real-size.ts
-// makes its exports of its size as it loads; `parity_cli` makes each run's database), kept in a directory of corpora by
+// makes its exports of its size as it loads; `core_gate` makes each run's database), kept in a directory of corpora by
 // what each is made of (`corpusKey`).
 //
 //   node pion/client-core/test/pion-scale-corpus.mjs --key          what every size's corpus is made of, one key (CI's cache)
 //   node pion/client-core/test/pion-scale-corpus.mjs --make <dir>   each size's made in <dir>, two at a time
 //
-// `PION_PARITY_BIN`: the `parity_cli` that makes them (else built once, `--release`). Needs the root's packages
+// `PION_CORE_GATE_BIN`: the `core_gate` that makes them (else built once, `--release`). Needs the root's packages
 // (`pnpm install` there: `@noble/*`, as the workspace's records are signed and sealed), no TypeScript core.
 
-import { execFileSync } from "node:child_process";
+import { buildCoreGate } from "./scale-rpc-support.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -27,10 +27,10 @@ export const FACTOR = Number(process.env.SCALE_FACTOR ?? "3");
 export const KNOBS = { chats: { chats: FACTOR }, messages: { messages: FACTOR }, profiles: { profiles: FACTOR }, people: { people: FACTOR }, stations: { stations: FACTOR } };
 export const SIZES = [["k = 1", {}], ...Object.entries(KNOBS)];
 
-/// The packages `parity_cli` is built of, each a directory of the repository: its own and every one it depends on, as
+/// The packages `core_gate` is built of, each a directory of the repository: its own and every one it depends on, as
 /// far as their `pion.toml` go (`path` and `workspace = true` dependencies; those of git are pinned by the workspace's
 /// `pion.lock`).
-function parityPackages() {
+function gatePackages() {
   const named = new Map();
   for (const [name, value] of tomlEntries("pion/client-core/pion.toml", "workspace.dependencies")) {
     const at = value.match(/\bpath\s*=\s*"([^"]+)"/)?.[1];
@@ -46,7 +46,7 @@ function parityPackages() {
       else if (/\bworkspace\s*=\s*true\b/.test(value) && named.has(name)) walk(path.normalize(named.get(name)));
     }
   };
-  walk("pion/client-core/packages/parity_cli");
+  walk("pion/client-core/packages/core_gate");
   return [...seen].sort();
 }
 
@@ -70,20 +70,20 @@ function tomlEntries(file, table) {
 
 /// What every corpus is made of, held to it by pion-scale-corpus.test.mjs (each file the corpus script imports, as far
 /// as its imports go, is in one of them): the corpus script and this file (how it is made), the workspace it is made
-/// of (`test/scale/`), the replay it is told through, `parity_cli` whole (each package it is built of: its sources,
+/// of (`test/scale/`), the replay it is told through, `core_gate` whole (each package it is built of: its sources,
 /// natives and manifest; the workspace's manifest and lockfile, the pinned toolchain), the Node it runs on and the
 /// root's packages (the records' cryptography).
 export const MADE_OF = {
   dirs: [
     "pion/client-core/test/scale",
-    ...parityPackages().flatMap((dir) => ["src", "native"].map((sub) => `${dir}/${sub}`).filter((d) => fs.existsSync(path.join(repoRoot, d)))),
+    ...gatePackages().flatMap((dir) => ["src", "native"].map((sub) => `${dir}/${sub}`).filter((d) => fs.existsSync(path.join(repoRoot, d)))),
   ],
   files: [
     "pion/client-core/scripts/pion-scale-corpus-gen.mjs",
     "pion/client-core/test/pion-scale-corpus.mjs",
     "pion/client-core/test/real-size-replay.mjs",
-    "pion/client-core/test/parity-b6d2-budgets-support.mjs",
-    ...parityPackages().map((dir) => `${dir}/pion.toml`),
+    "pion/client-core/test/scale-rpc-support.mjs",
+    ...gatePackages().map((dir) => `${dir}/pion.toml`),
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
     "pion/app/TOOLCHAIN",
@@ -118,35 +118,14 @@ export function corpusKey(realSize, files = madeOf()) {
 /// Where corpora are kept: `PION_SCALE_CORPUS_DIR` (CI's cache), else the machine's temp directory.
 export const corpusDir = () => process.env.PION_SCALE_CORPUS_DIR ?? path.join(os.tmpdir(), "stillfail-scale-corpus");
 
-function pionc() {
-  const real = process.env.PION_CI_COMPILER ?? process.env.PIONC;
-  if (real) return real;
-  const pin = fs.readFileSync(path.join(repoRoot, "pion/app/TOOLCHAIN"), "utf8").trim();
-  const pinned = path.join(os.homedir(), ".cache/pion-ui-toolchain", pin, "bin/pionc");
-  return fs.existsSync(pinned) ? pinned : path.join(os.homedir(), ".pion/bin/pionc");
-}
-
-let built;
-/// The `parity_cli` the corpora are made with: `PION_PARITY_BIN`, else one built `--release` once a process, in a
-/// directory of its own removed as the process (or the worker thread) ends.
-export function parityBin() {
-  if (process.env.PION_PARITY_BIN) return process.env.PION_PARITY_BIN;
-  if (built) return built;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-scale-parity-"));
-  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
-  const bin = path.join(dir, "parity_cli");
-  execFileSync(pionc(), ["build", "--release", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
-  return (built = bin);
-}
-
-/// The corpus at `realSize`, made in `dir` where none of the same is there (by `bin`'s `parity_cli`); its directory.
-export async function corpusIn(dir, realSize, bin = parityBin()) {
+/// The corpus at `realSize`, made in `dir` where none of the same is there (by `bin`'s `core_gate`); its directory.
+export async function corpusIn(dir, realSize, bin = buildCoreGate()) {
   const at = path.join(dir, corpusKey(realSize));
   if (fs.existsSync(path.join(at, "done"))) return at;
   const making = `${at}.${process.pid}.making`;
   fs.rmSync(making, { recursive: true, force: true });
   await new Promise((resolve, reject) => {
-    const w = new Worker(CORPUS, { workerData: { realSize }, argv: ["--to", making], env: { ...process.env, PION_PARITY_BIN: bin } });
+    const w = new Worker(CORPUS, { workerData: { realSize }, argv: ["--to", making], env: { ...process.env, PION_CORE_GATE_BIN: bin } });
     w.once("error", reject);
     w.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`the corpus at ${JSON.stringify(realSize)}: its worker exited ${code}`))));
   });
@@ -274,8 +253,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const [, size] of SIZES) h.update(corpusKey(size));
     console.log(h.digest("hex").slice(0, 24));
   } else if (mode === "--make" && dir) {
-    // (two at a time, the costliest first: a runner's two cores, each size's `parity_cli` a process of its own)
-    const bin = parityBin();
+    // (two at a time, the costliest first: a runner's two cores, each size's `core_gate` a process of its own)
+    const bin = buildCoreGate();
     const t0 = Date.now();
     const queue = [...SIZES].reverse();
     const one = async () => {

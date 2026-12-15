@@ -49,8 +49,8 @@ jobs:
           t0=$(date +%s)
           case "${{ matrix.part }}" in
             pion)
-              "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli
-              SCALE_FACTOR=10 PION_SCALE_CORPUS_DIR="$RUNNER_TEMP/corpus" PION_PARITY_BIN="$RUNNER_TEMP/parity_cli" PION_SCALE_PRINT=1 node --test pion/client-core/test/pion-scale-gate.test.mjs ;;
+              "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
+              SCALE_FACTOR=10 PION_SCALE_CORPUS_DIR="$RUNNER_TEMP/corpus" PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate" PION_SCALE_PRINT=1 node --test pion/client-core/test/pion-scale-gate.test.mjs ;;
             station) cd station && SCALE_BIG=ten SCALE_READS_PRINT=1 SCALE_PROPAGATE_PRINT=1 node ../scripts/native.ts run pion-reader -- node --import ./test/setup-env.mjs --test test/scale-reads.test.ts test/scale-propagate.test.ts ;;
           esac
           echo "[timing] scale-daily ${{ matrix.part }}: $(( $(date +%s) - t0 )) s"

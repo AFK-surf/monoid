@@ -12,8 +12,8 @@
 //   each key is `station_codes_gen.pion` beside the catalog (`notice_code_class`). Every key a `tr(lang, "<key>", …)` / `tr_branded(lang, "<key>", …)` call names
 //   must be in the catalog, and a key built by concatenation in such a call is refused: name each key whole (a table
 //   or a `match`), so scanning the sources finds every key said. A key whose words name still.fail (or `stillfail`)
-//   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `parity_cli` (the
-//   parity harness) names no keys.
+//   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `core_gate` (the
+//   gate driver) names no keys.
 //
 // Neither flag: both. `--check`: exit 1 when a target is missing or differs from what would be generated.
 
@@ -278,14 +278,14 @@ function walk(dir, out = []) {
 }
 
 /// The client core's Pion sources: production files name the keys generated; tests may only say keys they name. The
-/// parity harness (`parity_cli`, driven by `pion/client-core/test/parity-*.test.mjs`) ships in no app, so it names none.
+/// gate driver (`core_gate`) ships in no app, so it names none.
 export function clientCoreSources(root = ROOT) {
   const base = join(root, CLIENT_CORE_PACKAGES);
   // (none of what this writes is read back as a source: a key it named would keep itself in the catalog one run more)
   const made = (p) => isClientCoreCatalog(basename(p)) || relative(root, p).split(/[\\/]/).join("/") === CLIENT_CORE_STATION_CODES_OUT;
   return walk(base)
     .filter((p) => p.endsWith(".pion") && relative(base, p).split(/[\\/]/).includes("src") && !made(p))
-    .filter((p) => { const parts = relative(base, p).split(/[\\/]/); return !parts.includes("parity_cli") && !parts.includes("core_gate") && !parts.includes("gate_frame"); })
+    .filter((p) => { const parts = relative(base, p).split(/[\\/]/); return !parts.includes("core_gate"); })
     .map((p) => ({ path: relative(root, p), src: readFileSync(p, "utf8"), test: p.endsWith("_test.pion") }));
 }
 

@@ -315,7 +315,7 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
 })
 
 
-CORE_TEST_INPUTS = ("pion/client-core/test/", "pion/client-core/packages/core_gate/", "pion/client-core/packages/gate_frame/")
+CORE_TEST_INPUTS = ("pion/client-core/test/", "pion/client-core/packages/core_gate/")
 
 # Packages of the core the web's core.wasm (core_runtime's [dependencies]) never links: the native hosts' SQLite driver
 # and the engine that links it, the real SQLite its tests run on, and test drivers (test_ci_plan_pion_ui.py holds them
@@ -602,19 +602,15 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             if p.startswith(APP_RECORDINGS):
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
-        elif p.startswith("pion/client-core/packages/parity_cli/"):
-            # Only the budget tests run the JSONL driver.
-            out["client_core_test"] = True
-            handled_narrow = True
         elif p.startswith(CORE_TEST_INPUTS):
             # (`core_gate`: the gates' own driver, run by pion-client-core-test (`perf`) and the contract job
-            # (`sfreplay-rpc`, `view-work`, `pc-scale`) alone, linked by no app)
+            # (`sfreplay-rpc`, `view-work`, `pc-scale`) and the scale gate, linked by no app)
             out["client_core_test"] = True
             out["client_core_contract"] = True
             if p == "pion/client-core/test/shell-contract-parity.test.mjs":
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
-            # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate, parity_cli and
+            # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate and
             # sqlite_shell in client_core_test/client_core_contract, and by pion/fullstack; the web's core.wasm reads
             # the page's SQLite, sqlite_shell being core_runtime's dev-dependency alone)
             out["ui_check"] = True

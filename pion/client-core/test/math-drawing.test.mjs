@@ -1,19 +1,17 @@
-// A formula's drawing (`views`' `math_drawing.pion`, through `parity_cli`'s `math.drawing`) end to end: every glyph an
+// A formula's drawing (`views`' `math_drawing.pion`, through `core_gate`'s `math.drawing`) end to end: every glyph an
 // outline the UIs hold (`pion/ui/packages/sf_assets_data/src/math_glyphs.pion`, the table `sf`'s `math_inline` reads:
 // one it lacks draws the whole formula as its source), each outline (`client/math/font.json`, the same outlines) drawn
 // upright and inside the drawing.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
+import { buildCoreGate } from "./scale-rpc-support.mjs";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc");
-
 const FORMULAS = [
   ["x^2 + y^2 = z^2", false],
   ["x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", true],
@@ -63,16 +61,12 @@ function extentOf(d) {
   return box;
 }
 
-let bin;
 let drawings;
 before(() => {
-  bin = path.join(os.tmpdir(), `pion-client-core-math-${process.pid}`);
-  execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "pipe" });
   const input = FORMULAS.map(([source, display]) => JSON.stringify({ op: "math.drawing", args: { source, display } })).join("\n") + "\n";
-  drawings = execFileSync(bin, { input }).toString().trim().split("\n").map((line) => JSON.parse(line).ok);
+  drawings = execFileSync(buildCoreGate(), ["math-drawing"], { input }).toString().trim().split("\n").map((line) => JSON.parse(line).ok);
   assert.equal(drawings.length, FORMULAS.length);
 });
-after(() => { if (bin && fs.existsSync(bin)) fs.unlinkSync(bin); });
 
 test("every formula is drawn, each glyph an outline the UIs hold, upright and inside its drawing", () => {
   const held = uiOutlineIds();

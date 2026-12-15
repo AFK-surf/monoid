@@ -1,6 +1,6 @@
 // A gate's SQLite (one file, one connection) shared by the gate itself and the core it drives, every `sql.*` the core
 // asks answered here and, while a step is measured, counted as the TypeScript gates' `node:sqlite` host counted them
-// (`parity-b6d2-budgets-support.mjs` `nodeSql`/`Pion#answer`): statements; `transactions`, those that begin with
+// in the budget tests: statements; `transactions`, those that begin with
 // `BEGIN`; `writes`, those that write (`INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `CREATE`, `DROP`, `ALTER`) and the
 // UTF-8 bytes of their text parameters (`written_bytes`); rows a read returned and the bytes of their text and blobs;
 // the rows and text of the chat list's ranked search and of reads of `chat`'s JSON apart. What a step asked may be

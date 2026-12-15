@@ -460,8 +460,8 @@ fn B6aCore::open(
   self.flushed()
 }
 
-/// The account's deferred transaction committed as each `budget.*` answer is (`parity_cli` `main.pion`
-/// `handle_op`: `flush_soon` before it returns), so a turn after counts only its own writes.
+/// The account's deferred transaction committed as each `budget.*` answer is (`core_gate` `scale_rpc.pion`
+/// `ScaleRpc::call`: `flush_soon` before it returns), so a turn after counts only its own writes.
 fn B6aCore::flushed(self : B6aCore) -> Unit {
   if !self.db.is_closed() {
     let _ = self.db.flush_soon()

@@ -2104,15 +2104,15 @@ jobs:
         with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: The root's packages (its lockfile alone, for the corpus's cryptography and the WASM SQLite the gate counts on)
         run: pnpm install --frozen-lockfile --prefer-offline
-      # (parity_cli built once, then, where main kept none of this key, the corpus made by it: the corpus is made by the
+      # (core_gate built once, then, where main kept none of this key, the corpus made by it: the corpus is made by the
       # Pion core, so it waits on the build)
       - name: The build, and the corpus where main kept none
         run: |
           t0=$(date +%s)
-          "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli > "$RUNNER_TEMP/parity_cli.log" 2>&1 || { cat "$RUNNER_TEMP/parity_cli.log"; exit 1; }
+          "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate > "$RUNNER_TEMP/core_gate.log" 2>&1 || { cat "$RUNNER_TEMP/core_gate.log"; exit 1; }
           echo "[timing] pion-scale-gate build: $(( $(date +%s) - t0 )) s"
           if [ '${{ steps.kept.outputs.cache-hit }}' != 'true' ]; then
-            PION_PARITY_BIN="$RUNNER_TEMP/parity_cli" node pion/client-core/test/pion-scale-corpus.mjs --make "$PION_SCALE_CORPUS_DIR"
+            PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate" node pion/client-core/test/pion-scale-corpus.mjs --make "$PION_SCALE_CORPUS_DIR"
             echo "[timing] pion-scale-gate corpus: $(( $(date +%s) - t0 )) s"
           else
             echo "[timing] pion-scale-gate corpus: 0 s (main's, of this key)"
@@ -2120,7 +2120,7 @@ jobs:
       - name: The gate
         run: |
           t0=$(date +%s)
-          PION_PARITY_BIN="$RUNNER_TEMP/parity_cli" PION_SCALE_PRINT=1 node --test pion/client-core/test/pion-scale-corpus.test.mjs pion/client-core/test/pion-scale-gate.test.mjs
+          PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate" PION_SCALE_PRINT=1 node --test pion/client-core/test/pion-scale-corpus.test.mjs pion/client-core/test/pion-scale-gate.test.mjs
           echo "[timing] pion-scale-gate replay: $(( $(date +%s) - t0 )) s"
 
   # A branch: what main would deploy, built and bundled beside the check (not after it: the build is most of the run);

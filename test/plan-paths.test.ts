@@ -177,7 +177,7 @@ test("shared client helpers cold start the app only on branches and do not selec
 const parts = (p: Record<string, string>) => (p.parts ?? "").split(" ").filter(Boolean);
 
 test("the shared gate driver runs the scale gate without shipping an app or the TUI", () => {
-  const p = plan("pion/client-core/packages/gate_frame/src/frame_told.pion");
+  const p = plan("pion/client-core/packages/core_gate/src/frame_told.pion");
   assert.equal(p.pion_scale, "true");
   assert.ok(!parts(p).includes("web-beta"));
   for (const flag of ["android_beta", "mac_beta", "win_beta", "tui", "cold_start"]) assert.equal(p[flag], "false", flag);

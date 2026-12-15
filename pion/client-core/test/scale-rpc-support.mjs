@@ -8,20 +8,25 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 function pionc() {
-  if (process.env.PIONC) return process.env.PIONC;
+  const real = process.env.PION_CI_COMPILER ?? process.env.PIONC;
+  if (real) return real;
   const pin = fs.readFileSync(path.join(repoRoot, "pion/app/TOOLCHAIN"), "utf8").trim();
   const pinned = path.join(os.homedir(), ".cache/pion-ui-toolchain", pin, "bin/pionc");
   return fs.existsSync(pinned) ? pinned : path.join(os.homedir(), ".pion/bin/pionc");
 }
 
-export function buildPion(dir) {
-  if (process.env.PION_PARITY_BIN) return new Pion(process.env.PION_PARITY_BIN);
-  const bin = path.join(dir, "parity_cli");
-  execFileSync(pionc(), ["build", "--release", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
-  return new Pion(bin);
+let built;
+/// The shared gate binary: `PION_CORE_GATE_BIN`, else one built `--release` once a process, in a
+/// directory of its own removed as the process (or the worker thread) ends.
+export function buildCoreGate() {
+  if (process.env.PION_CORE_GATE_BIN) return process.env.PION_CORE_GATE_BIN;
+  if (built) return built;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-core-gate-"));
+  process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, "core_gate");
+  execFileSync(pionc(), ["build", "--release", "-o", bin, "pion/client-core/packages/core_gate"], { cwd: repoRoot, stdio: "inherit" });
+  return (built = bin);
 }
-
-export const spaced = (s) => s.replace(/\s+/g, " ").trim();
 
 /// Statements a `nodeSql` handle keeps prepared at most, by their text: a fixture's inserts are prepared once, not once
 /// a row. SQLite prepares a kept statement again itself where the schema moved since (`sqlite3_prepare_v2`), and every
@@ -53,20 +58,14 @@ export function nodeSql(file) {
   };
 }
 
-const textBytes = (v) => (typeof v === "string" ? Buffer.byteLength(v) : v instanceof Uint8Array ? v.byteLength : 0);
-const writes = (sql) => /^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(sql);
-
-/// `parity_cli`, its `sql.*` asks answered by the database of the call, each counted: statements, rows returned, bytes
-/// of text in them, statements that write, transactions begun; every statement seen kept for its plan.
+/// The host answers SQL during replay. The WASM meter records the cost of each statement.
 export class Pion {
   /// (`env`: the process's environment, the bench's own when none is given)
   constructor(bin, env = undefined) {
-    this.proc = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"], env });
+    this.proc = spawn(bin, ["scale-rpc"], { stdio: ["pipe", "pipe", "pipe"], env });
     this.buf = "";
     this.waiting = [];
     this.sql = null;
-    this.count = null;
-    this.seen = new Map();
     this.log = null;
     this.stderr = "";
     this.dead = null;
@@ -74,10 +73,10 @@ export class Pion {
     this.proc.stderr.on("data", (chunk) => {
       this.stderr = (this.stderr + chunk.toString("utf8")).slice(-4000);
     });
-    // (a `parity_cli` that dies or cannot start fails every call waiting on it, and every later one, with what it said)
+    // (a `core_gate` that dies or cannot start fails every call waiting on it, and every later one, with what it said)
     const die = (why) => {
       if (this.dead) return;
-      this.dead = new Error(`parity_cli ${why}${this.stderr ? `: ${this.stderr.trim()}` : ""}`);
+      this.dead = new Error(`core_gate ${why}${this.stderr ? `: ${this.stderr.trim()}` : ""}`);
       for (const w of this.waiting.splice(0)) w.reject(this.dead);
     };
     this.proc.on("error", (e) => die(`failed: ${e.message}`));
@@ -111,21 +110,9 @@ export class Pion {
         if (this.sql.raw.isTransaction) this.sql.raw.exec(args.commit ? "COMMIT" : "ROLLBACK");
         return reply({ ok: null });
       }
-      const c = this.count;
       const sql = args.sql;
       // (every statement asked, in order, with what it was given: for a test that runs them again, `log` set)
       if (this.log) this.log.push({ op, sql, params: args.params ?? [] });
-      if (c) {
-        c.statements++;
-        if (/^\s*BEGIN\b/i.test(sql)) c.transactions++;
-        else if (writes(sql)) {
-          c.writes++;
-          for (const v of args.params ?? []) c.writtenBytes += textBytes(v);
-        }
-        if (!this.seen.has(sql)) this.seen.set(sql, c.op);
-        const k = spaced(sql).slice(0, 90);
-        c.by[k] = (c.by[k] ?? 0) + 1;
-      }
       if (op === "sql.exec") {
         const prev = this.sql.extState?.dirty;
         this.sql.exec(sql);
@@ -140,10 +127,6 @@ export class Pion {
       }
       if (op === "sql.all") {
         const rows = this.sql.all(sql, args.params ?? []);
-        if (c) {
-          c.rows += rows.length;
-          for (const r of rows) for (const v of r) c.bytes += textBytes(v);
-        }
         return reply({ ok: rows });
       }
       reply({ err: `unsupported ${op}` });
@@ -152,16 +135,15 @@ export class Pion {
     }
   }
 
-  /// `op` on `sql`, counted: its answer and what it asked of the database.
-  async call(sql, op, args, counted = true) {
+  /// Answer one request, routing nested SQL calls to its database.
+  async call(sql, op, args) {
     if (sql && sql.extState && sql.extState.dirty) {
       sql.extState.dirty = false;
       if (op !== "budget.open" && op !== "budget.clearRowCaches") {
-        await this.call(sql, "budget.clearRowCaches", {}, false);
+        await this.call(sql, "budget.clearRowCaches", {});
       }
     }
     this.sql = sql;
-    this.count = counted ? { op, statements: 0, rows: 0, bytes: 0, writes: 0, writtenBytes: 0, transactions: 0, by: {} } : null;
     const resp = await new Promise((resolve, reject) => {
       if (this.dead) return reject(this.dead);
       this.waiting.push({ resolve, reject });
@@ -169,10 +151,8 @@ export class Pion {
     }).finally(() => {
       this.sql = null;
     });
-    const count = resp.sqlCount ?? this.count;
-    this.count = null;
     if ("err" in resp) throw new Error(`${op}: ${resp.err}`);
-    return { ok: resp.ok, count };
+    return resp;
   }
 
   close() {

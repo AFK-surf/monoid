@@ -35,7 +35,7 @@ decide() {
   # Part by part.
   static=()
   local pion_nonshipped_app='^pion/app/packages/(app_state|sf_smoke|sfapp_pages_test|sfapp_realsize|sfapptest|sfbench|sffilm|sffixture|sfkept|sfplugin_fixture|sfrealsize|sfreplay|sfreplay_flows|sfscreens|sfstorybook|stillfail_host_rerecord)/'
-  local pion_nonshipped_core='^pion/client-core/packages/(alloc_gate|core_gate|gate_frame|live_shell_smoke|parity_cli|sqlite_shell)/'
+  local pion_nonshipped_core='^pion/client-core/packages/(alloc_gate|core_gate|live_shell_smoke|sqlite_shell)/'
   local pion_beta_excl='(_test\.(pion|c)$|/test_[^/]+\.py$|/ci_plan_[^/]+\.py$|/README\.md$|'"${pion_nonshipped_app}|${pion_nonshipped_core}"')'
   # A reviewed stable release gets a fresh, pinned web artifact even when only its notes changed.
   if has '^docs/releases/'; then static+=(web-beta); fi
@@ -132,7 +132,7 @@ decide() {
   # corpus is made by (test/scale, by the Pion core alone), or to how it runs.
   pion_scale=false
   local pion_scale_excl='(_test\.pion$|_wbtest_test\.pion$|/(README|AGENTS|CLAUDE)\.md$|^pion/client-core/packages/(alloc_gate|live_shell_smoke|sqlite_shell)/)'
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(pion/client-core/(pion\.(toml|lock)$|scripts/(maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|pion/(base|rules|sched)/pion\.(toml|lock)$|web/src/core/(sql-meter|wasm-sql)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$|\.github/actions/pion-ui/)' || has_but '^(pion/(client-core|base|rules|sched)/packages/|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/)' "$pion_scale_excl"; }; then pion_scale=true; fi
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(pion/client-core/(pion\.(toml|lock)$|scripts/(maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|scale-rpc-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|pion/(base|rules|sched)/pion\.(toml|lock)$|web/src/core/(sql-meter|wasm-sql)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$|\.github/actions/pion-ui/)' || has_but '^(pion/(client-core|base|rules|sched)/packages/|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/)' "$pion_scale_excl"; }; then pion_scale=true; fi
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
@@ -288,7 +288,7 @@ decide() {
       bundle=false
     fi
     if [ "$pion_scale" = true ]; then
-      if ! has '^(pion/client-core/(scripts/(maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|web/src/core/(sql-meter|wasm-sql)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$|\.github/actions/pion-ui/)'; then
+      if ! has '^(pion/client-core/(scripts/(maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|scale-rpc-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|web/src/core/(sql-meter|wasm-sql)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$|\.github/actions/pion-ui/)'; then
         pion_scale=false
       fi
     fi

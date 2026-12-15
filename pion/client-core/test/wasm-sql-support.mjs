@@ -1,4 +1,4 @@
-// An account's database for `parity_cli`'s `sql.*` asks (`Pion#answer`, parity-b6d2-budgets-support.mjs) in SQLite's WASM
+// An account's database for `core_gate`'s `sql.*` asks (`Pion#answer`, scale-rpc-support.mjs) in SQLite's WASM
 // build with the statement kernel's meter (web/src/core/wasm-sql.ts, the web's host): what each statement
 // cost, by its fingerprint, as the TypeScript core's rig counts it (topic-work-measure.ts), the same build both. Shaped
 // as `nodeSql` is (`raw.isTransaction`, `raw.serialize`, `exec`, `run`, `all`, `close`).

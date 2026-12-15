@@ -1146,7 +1146,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/plugin_sdk/packages/plugin_proto/src/wire_test.pion",
     "pion/plugin_registry/packages/plugin_registry/src/approval_test.pion",
     "pion/client-core/test/core-alloc-budget.txt",
-    "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+    "pion/client-core/test/scale-rpc-support.mjs",
     "pion/client-core/test/pion-scale-known.mjs",
     ".github/workflows/pion-ui.yml",
     ".github/workflows/pion-station.yml",
@@ -1167,7 +1167,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
   for (const p of [
     "pion/client-core/test/core-alloc-budget.txt",
-    "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+    "pion/client-core/test/scale-rpc-support.mjs",
     "pion/client-core/packages/sql_native/native/sql_native_os.c",
     "pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json",
     "pion/station/scripts/ci_plan_pion_station.py",
@@ -1630,9 +1630,9 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(pr.check_base, "true", `PR check_base must stay true after indirect tiering for ${p}`);
   }
 
-  // 8. Non-shipped Pion test/bench/CLI packages skip beta releases, tui, and cold_start while preserving shipped packages and parity_cli's pion_scale.
+  // 8. Non-shipped Pion test/bench/CLI packages skip beta releases, tui, and cold_start while preserving shipped packages and core_gate's pion_scale.
   for (const p of [
-    "pion/client-core/packages/parity_cli/src/main.pion",
+    "pion/client-core/packages/core_gate/src/main.pion",
     "pion/client-core/packages/alloc_gate/src/main.pion",
     "pion/app/packages/sfrealsize/src/a.pion",
     "pion/app/packages/sfstorybook/src/a.pion",
@@ -1647,11 +1647,11 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(runPlan([p]).cold_start, "false", `merge_group cold_start false for non-shipped ${p}`);
     assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).cold_start, "false", `PR cold_start false for non-shipped ${p}`);
   }
-  assert.equal(runPlan(["pion/client-core/packages/parity_cli/src/main.pion"]).pion_scale, "true", "merge_group pion_scale true for parity_cli");
+  assert.equal(runPlan(["pion/client-core/packages/core_gate/src/main.pion"]).pion_scale, "true", "merge_group pion_scale true for core_gate");
   assert.equal(
-    runPlan(["pion/client-core/packages/parity_cli/src/main.pion"], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale,
+    runPlan(["pion/client-core/packages/core_gate/src/main.pion"], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale,
     "false",
-    "PR pion_scale deferred to merge_group for parity_cli",
+    "PR pion_scale deferred to merge_group for core_gate",
   );
   for (const p of [
     "pion/client-core/packages/alloc_gate/src/main.pion",
