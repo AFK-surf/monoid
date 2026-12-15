@@ -562,47 +562,45 @@ fn remote_meta_cache_get_user_name(local : String, user : String) -> Option[Stri
 }
 
 /// Non-blocking off-actor preparation for remote connect `userName` lookups in `deliver_pending`.
-/// Zero actor-thread disk I/O (never reads remote-connects.json or NameBook on the actor): checks SQLite
-/// untold card_choices first, deduplicates viewers per batch, checks in-memory cache, and offloads misses
-/// to `WaitPool` (`Job::RemoteMetaLookup`). Batch-level settled consumption ensures multiple untold choices
-/// by the same viewer (or mixed viewers) never re-trigger infinite defer loops when the peer is offline.
-fn remote_meta_prepare_choices(
-  db : sql_db::Db,
-  key : base_codec::Json,
+/// Zero actor-thread disk I/O (never reads remote-connects.json or NameBook on the actor): deduplicates
+/// `(connect, user)` pairs across deliveries and card choices, checks in-memory cache, and offloads misses
+/// to `WaitPool` (`Job::RemoteMetaLookup`). Batch-level settled consumption ensures repeated references to
+/// the same user (across deliveries and/or card choices) never re-trigger infinite defer loops when offline.
+fn remote_meta_prepare_user_names(
   stop : host_runtime::CancelToken,
   data : String,
   ws : String,
-  connect : String,
+  pairs : Array[(String, String)],
   box : host_runtime::Mailbox[Request],
 ) -> Bool {
-  if data == "" || ws == "" || connect == "" || !remote_meta_is_known_route(data, connect) { return false }
+  if data == "" || ws == "" || pairs.length() == 0 { return false }
   let rt = match remote_meta_runtime_of(data) {
     Some(r) => r
     None => return false
   }
   if rt.plane.is_none() { return false }
-  let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
-  let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
-  let rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(_) => return false }
-  if rows.length() == 0 { return false }
 
-  let unique_viewers : Array[String] = []
+  let unique : Array[(String, String)] = []
   let seen : Map[String, Bool] = Map::new()
-  for row in rows {
-    let viewer = text_column(row, "viewer")
-    if viewer != "" && !seen.contains(viewer) {
-      seen.set(viewer, true)
-      unique_viewers.push(viewer)
+  for pair in pairs {
+    let (connect, user) = pair
+    if connect == "" || user == "" || connect == "chat" || connect == "channel" || !remote_meta_is_known_route(data, connect) {
+      continue
+    }
+    let dk = connect + "\u{0}" + user
+    if !seen.contains(dk) {
+      seen.set(dk, true)
+      unique.push((connect, user))
     }
   }
-  if unique_viewers.length() == 0 { return false }
+  if unique.length() == 0 { return false }
 
-  let gen = remote_meta_generation_of(connect)
   let settled_keys : Array[String] = []
   let mut deferred = false
-  for viewer in unique_viewers {
-    if remote_meta_cache_get_user_name(connect, viewer).is_some() { continue }
-    let fk = remote_meta_flight_key(connect, "userName", viewer)
+  for pair in unique {
+    let (connect, user) = pair
+    if remote_meta_cache_get_user_name(connect, user).is_some() { continue }
+    let fk = remote_meta_flight_key(connect, "userName", user)
     let sm = REMOTE_META_SETTLED.lock()
     let is_settled = sm.contains(fk)
     REMOTE_META_SETTLED.unlock()
@@ -618,6 +616,7 @@ fn remote_meta_prepare_choices(
       deferred = true
       continue
     }
+    let gen = remote_meta_generation_of(connect)
     let job = RemoteMetaLookupJob::{
       stop: stop,
       plane: rt.plane,
@@ -625,14 +624,14 @@ fn remote_meta_prepare_choices(
       ws: ws,
       connect: connect,
       op: "userName",
-      arg: viewer,
+      arg: user,
       gen: gen,
       box: box,
     }
     if rt.pool.submit(Job::RemoteMetaLookup(job)) {
       deferred = true
     } else {
-      remote_meta_finish_inflight(data, connect, "userName", viewer, gen, false, None)
+      remote_meta_finish_inflight(data, connect, "userName", user, gen, false, None)
     }
   }
   if !deferred && settled_keys.length() > 0 {
@@ -641,6 +640,41 @@ fn remote_meta_prepare_choices(
     REMOTE_META_SETTLED.unlock()
   }
   deferred
+}
+
+/// Non-blocking off-actor preparation for remote connect `userName` lookups in `deliver_pending`,
+/// covering both untold `card_choices` viewers and any unresolved remote delivery authors in one batch.
+fn remote_meta_prepare_choices(
+  db : sql_db::Db,
+  key : base_codec::Json,
+  stop : host_runtime::CancelToken,
+  data : String,
+  ws : String,
+  connect : String,
+  box : host_runtime::Mailbox[Request],
+  extra_users~ : Array[(String, String)] = [],
+) -> Bool {
+  if data == "" || ws == "" { return false }
+  let has_choice_route = connect != "" && remote_meta_is_known_route(data, connect)
+  if !has_choice_route && extra_users.length() == 0 { return false }
+  let rt = match remote_meta_runtime_of(data) {
+    Some(r) => r
+    None => return false
+  }
+  if rt.plane.is_none() { return false }
+
+  let pairs : Array[(String, String)] = []
+  for u in extra_users { pairs.push(u) }
+  if has_choice_route {
+    let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
+    let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
+    let rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(_) => [] }
+    for row in rows {
+      let viewer = text_column(row, "viewer")
+      if viewer != "" { pairs.push((connect, viewer)) }
+    }
+  }
+  remote_meta_prepare_user_names(stop, data, ws, pairs, box)
 }
 
 /// Non-blocking off-actor WaitPool enqueue for remote connect `userEmail`, `userOf`, or `channelName` metadata.
