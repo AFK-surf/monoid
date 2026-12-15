@@ -196,7 +196,7 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
     .max_width(.Is(Some(toast_max)), loc="src/controls/toast_node.pion@ui")
     |> ignore
     let shell = if comma {
-      comma_surface_decorate(tb, comma_tokens::radius_xl, ground=fn() { comma_ui::colors().bg_popup_primary }, light=comma_tokens::shadow_lg, dark=comma_tokens::shadow_dark_lg)
+      comma_ui::host_surface_decorate(tb, radius=comma_tokens::radius_xl, ground=fn() { comma_ui::colors().bg_popup_primary }, level=.Lg)
     } else { glass::liquid_toast_surface_decorate(tb, radius=toast_r, shadow=glass_overlay_shadow) }
     shell
     .alpha(.By(ground), loc="src/controls/toast_node.pion@ui")

@@ -70,7 +70,7 @@ pub fn choice_cards_node(parent : view::View, items : () -> Array[(String, Strin
           // (as tall at least: taller with the system's words larger)
           .min_height(view::Live::Is(Some(choice_card_h)), loc="src/controls/choice_cards_node.pion@ui")
           .padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)), loc="src/controls/choice_cards_node.pion@ui")
-          .radius(view::Live::Is(row_corner), loc="src/controls/choice_cards_node.pion@ui")
+          .radius(view::Live::Is(look_corner(row_corner)), loc="src/controls/choice_cards_node.pion@ui")
           .lines_up(view::Live::Is(Some(.Middle)), loc="src/controls/choice_cards_node.pion@ui")
           .lies_along(view::Live::Is(.Middle), loc="src/controls/choice_cards_node.pion@ui")
           .gap(view::Live::Is(choice_card_icon_gap), loc="src/controls/choice_cards_node.pion@ui")
@@ -98,7 +98,7 @@ pub fn choice_cards_node(parent : view::View, items : () -> Array[(String, Strin
           c.box(fn(pill) {
             pill
             .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/choice_cards_node.pion@ui")
-            .radius(view::Live::Is(row_corner), loc="src/controls/choice_cards_node.pion@ui")
+            .radius(view::Live::Is(look_corner(row_corner)), loc="src/controls/choice_cards_node.pion@ui")
             .ground(view::Live::By(fn() { if on() { ui::tree_theme().lifted } else { 0L } }), loc="src/controls/choice_cards_node.pion@ui")
             .edge(view::Live::By(fn() {
               if on() && !item.focus_shown() {

@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "motion"
 import "paint"
@@ -820,6 +821,11 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
   }
   let r = look_corner(r_menu)
   match pill_morph_of(p) {
+    Option::None if comma_look_set.untracked() =>
+    comma_ui::host_surface_decorate(p, level=.Md, ground=panel_ground, edge_w=surface_edge_w(), radius=r, clips=true)
+    .group_alpha(.By(fn() { look().alpha }))
+    .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift)
+    |> ignore
     _ if solid_panel =>
     solid_panel_surface(p)
     .radius(.Is(r), loc="src/controls/popover_shell_node.pion@ui")

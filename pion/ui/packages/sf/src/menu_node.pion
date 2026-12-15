@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "headless"
 import "motion"
@@ -80,7 +81,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
   let sub_levels = match sub_levels { Some(v2) => v2, None => fn() { [] } }
   let level_back = match level_back { Some(v2) => v2, None => fn() { false } }
   let cascade_levels = match cascade_levels { Some(v2) => v2, None => true }
-  let cascade = cascade_levels && comma_look_set.untracked() && !more_held() && !(layout(parent.window_w()) is Layout::Small)
+  let cascade = cascade_levels && comma_look_set.untracked() && signals::untracked(fn() { !more_held() && !(layout(parent.window_w()) is Layout::Small) })
 
   // (no line at either end, none twice: menu_clean_items)
   let content = fn() { menu_clean_items(content()) }
@@ -1299,23 +1300,28 @@ fn menu_quick_tile_node(b : view::View, menu : headless::Menu, item : () -> Menu
   let label = fn() { item().label }
   let act = fn(_ : view::View) { go() }
   let look = fn(r : view::View, _ : headless::MenuItem) {
-    r
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/menu_node.pion@ui")
-    .gap(.Is(2.0), loc="src/controls/menu_node.pion@ui")
-    .padding(.Is((6.0, 5.0, 6.0, 4.0)), loc="src/controls/menu_node.pion@ui")
-    .corners(.By(fn() { Some(menu_quick_corners(idx, count(), menu_item_corner())) }), loc="src/controls/menu_node.pion@ui")
-    // det-ok(raw-hover-ground): roving menu active tile moves at once without trailing fade
-    .ground(.By(fn() {
+    let ground = fn() {
       let lit = (drag is Some(d) && d.over.get() == Some(r.id())) ||
       (scrub is Some(s) && s.over.get() == Some(r.id())) ||
       (r.focused() && (r.focus_shown() || r.pointed()))
       if lit {
         ui::tree_theme().color(.A(.Fg, .Exact(0.14)))
       } else {
-        ui::tree_theme().color(.A(.Fg, .O5))
+        if comma_look_now() { theme().p.card } else { ui::tree_theme().color(.A(.Fg, .O5)) }
       }
-    }), loc="src/controls/menu_node.pion@ui")
+    }
+    if comma_look_set.untracked() {
+      comma_ui::card_tile_decorate(r, ground=ground, edge_color=fn() { theme().p.line }) |> ignore
+    } else {
+      // det-ok(raw-hover-ground): roving menu active tile moves at once without trailing fade
+      r.ground(.By(ground)) |> ignore
+    }
+    r
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/menu_node.pion@ui")
+    .gap(.Is(2.0), loc="src/controls/menu_node.pion@ui")
+    .padding(.Is((6.0, 5.0, 6.0, 4.0)), loc="src/controls/menu_node.pion@ui")
+    .corners(.By(fn() { Some(menu_quick_corners(idx, count(), menu_item_corner())) }), loc="src/controls/menu_node.pion@ui")
     |> ignore
     r.on_pointer_moved(fn() {
       if !signals::untracked(off) {
@@ -2015,6 +2021,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
           match snap_items[qi] {
             Some(item) =>
             bar.box(fn(tile) {
+              if comma_look_set.untracked() { comma_ui::card_tile_decorate(tile, ground=fn() { theme().p.card }, edge_color=fn() { theme().p.line }) |> ignore } else { tile.ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O5)) })) |> ignore }
               tile
               .grow(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui")
               .shrink(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui")
@@ -2025,7 +2032,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
               .gap(view::Live::Is(2.0), loc="src/controls/menu_node.pion@ui")
               .padding(view::Live::Is((6.0, 5.0, 6.0, 4.0)), loc="src/controls/menu_node.pion@ui")
               .corners(.Is(Some(menu_quick_corners(qi, qn, menu_item_corner()))), loc="src/controls/menu_node.pion@ui")
-              .ground(view::Live::By(fn() { ui::tree_theme().color(.A(.Fg, .O5)) }), loc="src/controls/menu_node.pion@ui")
+
               |> ignore
               if item.icon != "" {
                 icon_node(tile, item.icon, 14.0, view::Live::By(fn() { if item.disabled { library_theme().p.subtle } else if item.danger { menu_danger_ink() } else { library_theme().p.text } }), loc="src/controls/menu_node.pion@ui") |> ignore

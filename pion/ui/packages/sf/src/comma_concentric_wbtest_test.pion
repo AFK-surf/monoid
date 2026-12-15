@@ -358,3 +358,21 @@ test "an options card keeps its rows eight points inside its corners in Comma" {
     panic("expected a 16pt card around an inset 8pt row: " + faults.join(", "))
   }
 }
+
+///|
+test "dialog and confirm facts cards use the dialog group corner in both looks" {
+  for comma in [false, true] {
+    let (t, _) = ccx_groups(comma, fn(page) {
+      let facts = [("Station", "test")]
+      dialog_facts_card_node(page, facts, inset_out=false)
+      confirm_facts_card_node(page, facts, 0.0, dialog_card_corner, fn() { 1.0 })
+      []
+    })
+    let expected = if comma { 12.0 } else { 22.0 }
+    let cards = collections::arr_filter(t.drawn_rect_corners(), fn(r) {
+      r.4 != 0L && r.5 == (expected, expected, expected, expected)
+    })
+    set_comma_look(false)
+    if cards.length() != 2 { panic("expected both facts cards to have the dialog group corner") }
+  }
+}

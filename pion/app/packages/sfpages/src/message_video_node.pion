@@ -54,7 +54,7 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
     // in from the moment it lands, as its flight says (View::flying_now: as long as it goes))
     match flies_from {
       Some(from) => {
-        fly.flies_in(f.radius(view::Live::Is(corner), loc="src/sfpages/message_video_node.pion@stillfail"), part, fn(_) { Some(from) }, particle=true)
+        fly.flies_in(f.radius(view::Live::Is(sf::look_corner(corner)), loc="src/sfpages/message_video_node.pion@stillfail"), part, fn(_) { Some(from) }, particle=true)
         marks.put(0.0, loc="src/sfpages/message_video_node.pion@stillfail")
         f.reacts(fn() { f.flying_now() }, fn(on) { if !on { marks.go(1.0, motion::tween(sf::dur_ms, ease=ui::Ease::Out), at=f.cause_at(), loc="src/sfpages/message_video_node.pion@stillfail") } }, at_start=false)
       }
@@ -184,8 +184,22 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       (key, ready, gallery::thumbhash_image(hash, ground=th.color(.Neutral), under=th.color(.Bg)).unwrap_or(""))
     }, loc="src/sfpages/message_video_node.pion@stillfail")
     let waiting = fn() { !going_up() && !picture.get().1 }
+    let waits = fn() { waiting() && picture.get().0 != "!" }
+    let (shown, _) = media_coming_fade(f, fn() { if waits() { 1 } else { 0 } }, fn(mode, now) {
+      let id = signals::untracked(poster_id)
+      if mode == 1 {
+        Some(src.images.coming_since(id, now))
+      } else {
+        src.images.coming_let_go(id)
+        Option::None
+      }
+    })
     let share = fn() { picture_share(a(), video_least) }
     f.box(fn(s) {
+      sf::breathe_node(s, waits=waits, low=image_breath_low, loc="src/sfpages/message_video_node.pion@stillfail")
+      if sf::comma_look_now() {
+        s.radius(.Is(sf::look_corner(corner))).edge(.By(fn() { sf::surface_outline() })) |> ignore
+      }
       s
       .width(.By(fn() { Some(w()) }), loc="src/sfpages/message_video_node.pion@stillfail")
       .height(.By(fn() { Some(h()) }), loc="src/sfpages/message_video_node.pion@stillfail")
@@ -243,42 +257,29 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           } }
         }
       }
-      o.show(at_once=true, waiting, fn(room) {
+      o.show(at_once=true, fn() { waiting() && picture.get().0 == "!" }, fn(room) {
         room.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
         sf::style_node(room, fn() {
-          let side = if picture.get().0 == "!" { sf::button_height() } else { coming_pill_h }
-          ui::style(w=.Full, h=.Full, align=.AEnd, p=sf::capsule_fit_room(corner, side, coming_alone_in))
+          ui::style(w=.Full, h=.Full, align=.AEnd, p=sf::capsule_fit_room(sf::look_corner(corner), sf::button_height(), coming_alone_in))
         }, loc="src/sfpages/message_video_node.pion@stillfail")
-        room.pick(at_once=true, fn() { (picture.get().0 == "!", w() < 4.0 * sf::button_height()) }, fn(mark, state) {
+        room.pick(at_once=true, fn() { w() < 4.0 * sf::button_height() }, fn(mark, narrow) {
           mark.flight_mark(loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
-          let (failed, narrow) = state
-          if failed {
-            let label = fn() { sf::t("common.retry") }
-            let retry = fn() {
-              src.images.retry_poster(poster_id())
-            }
-            if narrow {
-              sf::style_node(mark, fn() { ui::style(radius=.Full, bg=sf::video_shade) }, loc="src/sfpages/message_video_node.pion@stillfail")
-              sf::icon_button_node(mark, "retry", label, retry, tips=tips, ink=fn() { sf::white }, loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
-            } else {
-              sf::button_node(mark, label, retry, icon="retry", loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
-            }
+          let label = fn() { sf::t("common.retry") }
+          let retry = fn() {
+            src.images.retry_poster(poster_id())
+          }
+          if narrow {
+            sf::style_node(mark, fn() { ui::style(radius=.Full, bg=sf::video_shade) }, loc="src/sfpages/message_video_node.pion@stillfail")
+            sf::icon_button_node(mark, "retry", label, retry, tips=tips, ink=fn() { sf::white }, loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
           } else {
-            sf::style_node(mark, fn() {
-              coming_pill().then(ui::style(w=.Fixed(coming_pill_h), pl=.S0, pr=.S0, justify=.JCenter))
-            }, loc="src/sfpages/message_video_node.pion@stillfail")
-            sf::spinner_node(mark, size=coming_ring, stroke=sf::media_badge_stroke, ring=fn() { 0L }, arc=fn() { sf::white }, loc="src/sfpages/message_video_node.pion@stillfail")
-            .radius(.Is(coming_ring / 2.0), loc="src/sfpages/message_video_node.pion@stillfail")
-            .edge(.Is((sf::media_badge_stroke, coming_track)), loc="src/sfpages/message_video_node.pion@stillfail")
-            .says(.By(fn() { Some(view::said(.ProgressBar, label=sf::t("web-main.projects.loading"))) }), loc="src/sfpages/message_video_node.pion@stillfail")
-            |> ignore
+            sf::button_node(mark, label, retry, icon="retry", loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
           }
         }, loc="src/sfpages/message_video_node.pion@stillfail")
       }, loc="src/sfpages/message_video_node.pion@stillfail")
       // (its length as its data says it now: one sent from here told it as the core's row takes it over)
       o.pick(at_once=true, fn() { a().duration }, fn(k, duration) {
         k.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
-        sf::video_capsule_node(k, duration, corner=corner, coming=coming, loc="src/sfpages/message_video_node.pion@stillfail")
+        sf::video_capsule_node(k, duration, corner=corner, coming=coming, waiting=fn() { waits() && shown.get() }, loc="src/sfpages/message_video_node.pion@stillfail")
       }, loc="src/sfpages/message_video_node.pion@stillfail")
     }, loc="src/sfpages/message_video_node.pion@stillfail")
     |> ignore

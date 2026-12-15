@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "flex"
@@ -1148,7 +1149,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           }
         }
         if !bare {
+          let comma_made = comma_look_set.untracked()
           sheet.lends(sheet_solid_ground_lent, fn() {
+            if comma_made { return Some(panel_ground()) }
             if top().x.solid_sheet && sheet_float_t(sheet) <= 0.001 {
               Some(sheet_solid_ground())
             } else {
@@ -1157,6 +1160,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           })
           |> ignore
           ground(fn(g) {
+            if comma_made {
+              comma_ui::host_surface_decorate(g, level=.Lg, ground=panel_ground, edge_w=comma_surface_edge_w) |> ignore
+              return
+            }
             glass::liquid_sheet_surface_decorate(g, active=fn() { !vanished() }, solid_panel=fn() { top().x.solid_sheet }, solid=sheet_solid_ground, shadow=glass_overlay_shadow)
             |> ignore
           })
@@ -2122,9 +2129,9 @@ impl Eq for SheetItem {
 
 fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side~ : Double, icon_size~ : Double, tab_stop? : Bool, loc~ : String = "") -> view::View {
   let tab_stop = match tab_stop { Some(v) => v, None => true }
-  let corner = control_corner_for(fn() { side / 2.0 })
-
-  bar_pill_group_node(loc=loc, parent, height=side, pad=0.0, gap=0.0, fn(pill) {
+  let nested = comma_look_set.untracked() && parent.lent(floating_host_lent) is Some(_)
+  let corner = if nested { comma_icon_key_corner } else { control_corner_for(fn() { side / 2.0 }) }
+  let body = fn(pill : view::View) {
     let btn = headless::button(made_for=loc, pill, label, fn(_) { press() }, fn(k, b) {
       k
       .width(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
@@ -2148,7 +2155,20 @@ fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String
     if !tab_stop {
       btn.tab_stop(.Is(false)) |> ignore
     }
-  })
+  }
+  if comma_look_set.untracked() {
+    parent.box(made_for=loc, fn(pill) {
+      pill.width(.Is(Some(side))).height(.Is(Some(side)))
+      .ground(.By(fn() { theme().p.raised }))
+      .edge(.By(fn() { (comma_control_edge_w, theme().p.line) }))
+      .shadow(.By(comma_shadow_xs)).shadow_outside(.Is(true)) |> ignore
+      pill.radius(.Is(corner)) |> ignore
+      corner_card_node(pill, fn() { corner }, inset=fn() { 0.0 })
+      body(pill)
+    })
+  } else {
+    bar_pill_group_node(loc=loc, parent, height=side, pad=0.0, gap=0.0, body)
+  }
 }
 
 ///|

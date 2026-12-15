@@ -1,3 +1,4 @@
+import "comma_ui"
 import "comma_tokens"
 import "glass"
 import "headless"
@@ -473,7 +474,7 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
   // other looks are)
   let comma = comma_look_set.untracked()
   let surface = if comma {
-    comma_surface_decorate(t, comma_control_corner, light=comma_tokens::shadow_xs, dark=comma_tokens::shadow_dark_xs)
+    comma_ui::host_surface_decorate(t, ground=panel_ground, radius=comma_control_corner, level=.Xs)
   } else {
     glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true).radius(.By(tip_r))
   }
