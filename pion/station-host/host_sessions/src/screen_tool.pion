@@ -45,9 +45,20 @@ fn screen_link(pages : Option[base_codec::Json], id : String) -> Option[String] 
   }
 }
 
-fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data : String, id : String) -> base_codec::Json {
+fn screen_pages_json(data : String, ws : Option[String], now_secs : Double) -> Option[base_codec::Json] {
+  match screen_pages_for_workspace(data, ws, now_secs) {
+    Some((origin, workspace, station)) => Some(base_codec::json_obj([
+      ("origin", base_codec::json_str(origin)),
+      ("workspace", base_codec::json_str(workspace)),
+      ("station", base_codec::json_str(station)),
+    ]))
+    None => None
+  }
+}
+
+fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data : String, id : String, ws~ : Option[String] = None) -> base_codec::Json {
   if id != "" && !ids.contains(id) { return text_result("no screen "+id+" on this station (it has: "+ids.join(", ")+")",true) }
-  let pages = comma_pages_of(data, None, host_shim::wall_ms().to_double() / 1000.0)
+  let pages = screen_pages_json(data, ws, host_shim::wall_ms().to_double() / 1000.0)
   let shown : Array[base_codec::Json] = []
   for screen in screens {
     let key = field(screen,"id")
@@ -88,9 +99,13 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
       Err(e) => if id != "" { return text_result(e,true) }
     }
   }
+  let caller_ws : Option[String] = match caller {
+    Some(Str(w)) => Some(w)
+    _ => None
+  }
   let ids : Array[String] = []
   for screen in screens { ids.push(field(screen,"id")) }
-  if action == "" || action == "list" { return screen_tool_list(screens,ids,data,id) }
+  if action == "" || action == "list" { return screen_tool_list(screens,ids,data,id,ws=caller_ws) }
   if id == "" { return text_result(action+" needs id, the screen",true) }
   if !ids.contains(id) { return text_result("This screen is no longer on this station",true) }
   if !["take_control","disconnect","watch_only","disconnect_all"].contains(action) {

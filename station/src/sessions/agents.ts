@@ -72,7 +72,9 @@ import { type Listing, McpEndpoint, UNBOUND_REFUSAL } from "../tools/mcp.ts";
 import { ManagedMcp } from "../tools/managed-mcp.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../tools/managed-mcp-tool.ts";
 import { Refused } from "../mesh/bus.ts";
-import { STILLFAIL_SURFACE } from "../store/rows.ts";
+import { STILLFAIL_SURFACE, type InWorkspace } from "../store/rows.ts";
+import { screenSeen } from "../api/seen.ts";
+import type { ScreenSource } from "../screens/source.ts";
 import { type CardHub, postCard } from "./card-place.ts";
 import { remoteTools } from "../tools/remote.ts";
 import { workspaceSizeTools } from "../tools/workspace-size.ts";
@@ -225,6 +227,9 @@ export type AgentsParts = {
   /// Where the session pages are (sessions/page.ts), in still.fail cloud only: for a read off this thread to link them.
   /// Those of workspace `ws` (the home one when none is named) are on the origin its lock says (page.ts `pageOrigin`).
   pages(ws?: string | null): PageBase | null;
+  /// This station's base URL in its control plane's pages (`<origin>/w/<workspace>/s/<station>`) for a session's
+  /// workspace (or the home workspace when omitted), using that workspace's lock origin.
+  stationBase(key?: string): string | null;
   /// Where the station is in its control plane while in a workspace.
   place(): { origin: string; workspace: string; station: string; name: string } | null;
   /// Where the station stands with its control plane: the workspaces it is in.
@@ -299,6 +304,22 @@ export const AgentsLive = (control: Control) =>
         if (ws === undefined || (ws !== place()?.workspace && cloud.membership(ws) === null)) return undefined;
         const s = pages(ws);
         return s ? sessionPage(s, ws, key) : undefined;
+      };
+      const stationBase = (key?: string): string | null => {
+        const home = place()?.workspace;
+        const ws = key === undefined ? home : (store.sessionWs(key) ?? home);
+        if (ws === undefined || (ws !== home && (ws === "" || cloud.membership(ws) === null))) return null;
+        const s = pages(ws);
+        return s ? `${s.origin}/w/${ws}/s/${s.station}` : null;
+      };
+      const screenVisible = (session: string, source: ScreenSource): boolean => {
+        const home = cloud.home();
+        const at = store.sessionWs(session);
+        if (at === "") return !source.openedBy?.() && source.workspace?.() === undefined;
+        const viewer: InWorkspace = at === null || at === undefined || (home !== null && at === home)
+          ? { workspace: home ?? "\0", home: true }
+          : { workspace: at, home: false };
+        return screenSeen(store, viewer, source);
       };
 
       // config.json as the hub reads it: the accounts' (each profile running the models its last check found besides
@@ -699,11 +720,9 @@ export const AgentsLive = (control: Control) =>
       // The agents' own hands on the screens: a session's view of one shows among its people as its chat.
       const computer = new Computer({
         hub: screens,
-        base: () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        },
+        base: stationBase,
         name: agentName,
+        visible: screenVisible,
       });
       // The profiles' homes elsewhere and the machine's runtime logins are the station's own too (ops/own.ts): never
       // reached through the drive, the device tools or a search.
@@ -714,15 +733,9 @@ export const AgentsLive = (control: Control) =>
         ...remoteTools(remote),
         ...workspaceSizeTools(workspaceWatch, remote),
         ...jobTools(jobs, (key) => store.getSession(key)?.workspace ?? null, hub.places),
-        ...screenTools(screens, () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        }, agentName),
+        ...screenTools(screens, stationBase, agentName, screenVisible),
         // What macOS lets still.fail Helper do here, and a grant asked of a person.
-        ...permissionTools(grants, () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        }),
+        ...permissionTools(grants, stationBase),
         ...computerTools(computer),
         ...forwardTools(forwards),
         // The relays of the chat's workspace of its own (mesh/ways.ts), added by the agents themselves.
@@ -1542,7 +1555,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, stationBase, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       fenceOf = () => self.connectsFence;
       directoryOf = (ws) => self.workspaceConnects?.directoryView(ws) ?? [];
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.

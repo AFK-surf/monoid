@@ -499,3 +499,18 @@ test("HelperGrants.fresh tracks TTL expiry, clock jumps, invalidation, failures,
     await s.end();
   }
 });
+
+test("permissions tool links the calling session's workspace desktop screen", async () => {
+  const s = station({ folders: true });
+  try {
+    const [tool] = permissionTools(
+      s.grants,
+      (session) => (session === "chat:joined" ? "https://app.monoid.build/w/w2/s/s1" : "https://app.still.fail/w/w1/s/s1"),
+    );
+    const out = await tool!.run("chat:joined", { request: "desktop" });
+    assert.match(out, /https:\/\/app\.monoid\.build\/w\/w2\/s\/s1\/screen\/desktop/);
+    assert.doesNotMatch(out, /\/w\/w1\//);
+  } finally {
+    await s.end();
+  }
+});
