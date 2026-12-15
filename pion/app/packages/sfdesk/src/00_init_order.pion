@@ -99,7 +99,7 @@ let att_dismiss_bleed : Double = 1.0
 
 // origin: attention.mbt:748:1:31:31
 fn att_dismiss() -> ui::Style {
-  style_kept("att_dismiss", fn() { ui::css("px=S1_5 radius=Full").then(sf::bleed_y(att_dismiss_bleed)) })
+  style_kept("att_dismiss", fn() { ui::css("px=S1_5").then(ui::style(radius=sf::word_key_radius())).then(sf::bleed_y(att_dismiss_bleed)) })
 }
 
 // origin: attention.mbt:755:1:34:34
@@ -918,7 +918,7 @@ fn job_actions() -> ui::Style {
 
 // origin: jobs.mbt:159:1:36:36
 fn job_action_style() -> ui::Style {
-  style_kept("job_action_style", fn() { ui::style(row=true, h=sf::job_action_h, px=.S2_5, gap=.S1_25, align=.ACenter, radius=.Full, hovered=ui::patch(bg=.Hover)) })
+  style_kept("job_action_style", fn() { ui::style(row=true, h=sf::job_action_h, px=.S2_5, gap=.S1_25, align=.ACenter, radius=sf::word_key_radius(), hovered=ui::patch(bg=.Hover)) })
 }
 
 // origin: jobs.mbt:171:1:40:40
@@ -1050,7 +1050,7 @@ fn job_detail_choice() -> ui::Style {
 
 // origin: jobs.mbt:332:1:35:35
 fn job_detail_stop() -> ui::Style {
-  css_kept("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}")
+  style_kept("job_detail_stop", fn() { ui::css("w=S7 h=S7 align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(radius=sf::icon_key_radius())) })
 }
 
 // origin: jobs.mbt:337:1:38:38

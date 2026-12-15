@@ -4075,11 +4075,14 @@ let lc_cancel_side : Double = 24.0
 let lc_cancel_off : Double = paint::capsule_in(sf::card_corner, lc_cancel_side) - sf::corner_inset
 
 // origin: login_step_card_node.mbt:501:5:36:36
-pub let login_cancel : ui::Style = ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(mt=sf::room_of(lc_cancel_off), mr=sf::room_of(lc_cancel_off)))
+pub fn login_cancel() -> ui::Style {
+  // (a key of an icon: in Comma's look rounded-sm)
+  style_kept("login_cancel", fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(radius=sf::icon_key_radius())).then(ui::style(mt=sf::room_of(lc_cancel_off), mr=sf::room_of(lc_cancel_off))) })
+}
 
 // origin: login_step_card_node.mbt:508:1:33:33
 fn lc_cancel_lit() -> ui::Style {
-  style_kept("lc_cancel_lit", fn() { login_cancel.then(ui::css("bg=Hover")) })
+  style_kept("lc_cancel_lit", fn() { login_cancel().then(ui::css("bg=Hover")) })
 }
 
 // origin: login_step_card_node.mbt:521:1:36:36
@@ -4666,7 +4669,7 @@ fn peek_file_foot() -> ui::Style {
 
 // origin: peek_cards_node.mbt:1109:1:33:33
 fn link_card_box() -> ui::Style {
-  style_kept("link_card_box", fn() { ui::style(row=true, w=sf::link_card_w, h=sf::file_capsule_h, pl=.S3_5, pr=sf::room_of(sf::file_capsule_words_end), gap=.S2, align=.ACenter, radius=.Full, bg=.Neutral) })
+  style_kept("link_card_box", fn() { ui::style(row=true, w=sf::link_card_w, h=sf::file_capsule_h, pl=.S3_5, pr=sf::room_of(sf::file_capsule_words_end), gap=.S2, align=.ACenter, radius=sf::word_key_radius(), bg=.Neutral) })
 }
 
 // origin: peek_cards_node.mbt:1124:1:38:38
@@ -5530,17 +5533,17 @@ let station_choice_chevron : Double = 12.0
 
 // origin: station_choice_node.mbt:119:1:38:38
 fn station_choice_box() -> ui::Style {
-  css_kept("row px=S1 py=S0_5 gap=S1_25 align=ACenter radius=Full")
+  style_kept("station_choice_box", fn() { ui::css("row px=S1 py=S0_5 gap=S1_25 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_choice_node.mbt:124:1:40:40
 fn station_choice_round() -> ui::Style {
-  css_kept("row px=S2 py=S0_5 gap=S1_25 align=ACenter radius=Full")
+  style_kept("station_choice_round", fn() { ui::css("row px=S2 py=S0_5 gap=S1_25 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_choice_node.mbt:130:1:42:42
 fn station_choice_chooser() -> ui::Style {
-  css_kept("row h=S7 px=S2 gap=S1_5 align=ACenter radius=Full")
+  style_kept("station_choice_chooser", fn() { ui::css("row h=S7 px=S2 gap=S1_5 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_choice_node.mbt:134:1:44:44

@@ -102,7 +102,7 @@ pub fn choice_cards_node(parent : view::View, items : () -> Array[(String, Strin
             .ground(view::Live::By(fn() { if on() { ui::tree_theme().lifted } else { 0L } }), loc="src/controls/choice_cards_node.pion@ui")
             .edge(view::Live::By(fn() {
               if on() && !item.focus_shown() {
-                (control_edge_w, theme().p.line)
+                (control_edge_now(), theme().p.line)
               } else {
                 (0.0, 0L)
               }

@@ -928,7 +928,7 @@ fn board_filter_key(bar : view::View, own : BoardOwn) -> Unit {
     .min_height(.Is(Some(sf::button_h)), loc="src/sfpages/board_node.pion@stillfail")
     .padding(.By(fn() { if active() { (10.0, 0.0, 12.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfpages/board_node.pion@stillfail")
     .radius(.By(fn() { ui::tree_theme().corner(ui::Radius::Md) }), loc="src/sfpages/board_node.pion@stillfail")
-    .edge(.By(fn() { if active() { (sf::control_edge_w, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/board_node.pion@stillfail")
+    .edge(.By(fn() { if active() { (sf::control_edge_now(), sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/board_node.pion@stillfail")
     .ground(.By(fn() {
       let t = sf::theme()
       if active() {

@@ -184,7 +184,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                 },
                 // (the new 远程's launchpad names itself in its own title at its top: under the window's own buttons'
                 // band where they are the app's, never under them)
-                top: if page() == sfbase::Page::Place("remote") && sfbase::remote_workspace_on_now() && ui::window_keys_own_now() { sf::window_keys_band } else { 0.0 },
+                top: if page() == sfbase::Page::Place("remote") && sfbase::remote_workspace_on_now() && ui::window_keys_own_now() { sf::window_keys_band_now() } else { 0.0 },
                 foot: 0.0,
                 named: false,
               }

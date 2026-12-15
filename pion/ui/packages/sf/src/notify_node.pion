@@ -521,7 +521,7 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
           .gap(.Is(1.0), loc="src/controls/notify_node.pion@ui")
           .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
-          .radius(.Is(notify_action_h / 2.0), loc="src/controls/notify_node.pion@ui")
+          .radius(.Is(word_key_corner(notify_action_h)), loc="src/controls/notify_node.pion@ui")
           .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
           |> ignore
           words_node(btn, action, fn() { notify_action_words }, loc="src/controls/notify_node.pion@ui") |> ignore

@@ -17,6 +17,13 @@ import "ui"
 // moved to 00_init_order.pion: window_keys_band
 
 ///|
+/// The band the window's buttons stand in over a Small layout as it is made: window_keys_band; in Comma's look a
+/// window bar's under its line, so its keys stand as far under its top as in from the window's side (bar_keys_top).
+pub fn window_keys_band_now() -> Double {
+  if comma_look_set.untracked() { wide_bar_h() - hairline_h } else { window_keys_band }
+}
+
+///|
 /// Extra top padding applied to wide top bars when the window draws its own buttons (Windows / Linux), shifting the
 /// 45pt bar's centerline from 22pt down to 27pt to align with the top-left rail and give the 36pt window-controls
 /// pill a symmetric 9pt top and right inset.

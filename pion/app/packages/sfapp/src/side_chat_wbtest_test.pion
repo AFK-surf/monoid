@@ -659,13 +659,13 @@ test "大屏: Comma look side chat keeps a full-height 1px divider painted above
         let mut divider_x = 0.0
         for i, r in rects {
           let (rx, ry, rw, rh, color) = r
-          if rx > 600.0 && ry <= 0.5 && (rw - 1.0).abs() < 0.01 && rh >= 799.0 && color == line_ink {
+          if rx > 600.0 && ry <= 0.5 && (rw - sf::comma_surface_edge_w).abs() < 0.01 && rh >= 799.0 && color == line_ink {
             divider_idx = i
             divider_x = rx
           }
         }
         if divider_idx < 0 {
-          fail = "\{mode} dark=\{dark}: missing full-height 1px Comma divider in side panel"
+          fail = "\{mode} dark=\{dark}: missing full-height hairline Comma divider in side panel"
         } else {
           for i in (divider_idx + 1)..<rects.length() {
             let (rx, ry, rw, rh, color) = rects[i]

@@ -824,7 +824,8 @@ fn archive_key_box(parent : view::View, inside : (view::View) -> Unit) -> Unit {
 fn archive_key_look(k : view::View, last : () -> Bool) -> () -> Double {
   let line = fn() { sf::node_sp(k, ui::tree_theme().text_size(.Body).1) }
   let grown = fn() { if last() { sf::row_end_key_grown(k) } else { 0.0 } }
-  let corner = fn() { if grown() > 0.0 { sf::small_corner } else { line() / 2.0 } }
+  // (a key of words: in Comma's look rounded-md)
+  let corner = fn() { if grown() > 0.0 { sf::look_corner(sf::small_corner) } else { sf::word_key_corner(line()) } }
   k
   .width(.By(fn() { Some(archive_key_w + grown()) }), loc="src/sfpages/archive_node.pion@stillfail")
   .height(.By(fn() { Some(line() + 2.0 * grown()) }), loc="src/sfpages/archive_node.pion@stillfail")

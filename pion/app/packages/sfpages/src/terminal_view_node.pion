@@ -354,7 +354,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
     sf::dmax(0.0, w - sf::native_clear())
   }
-  let base_cell = terminal_cell()
+  // (the cell as the pane is made: the faces read once, not followed)
+  let base_cell = signals::untracked(fn() { terminal_cell() })
   let full : signals::Signal[Bool] = signals::signal(false)
   let fit80 : signals::Signal[Bool] = signals::signal(false)
   let kb_up : signals::Signal[Bool] = signals::signal(asked == "kb")
@@ -939,7 +940,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       }
     }
   }
-  let combos : Array[(String, String)] = [(sf::t("web-pages.terminal.combo.interrupt"), "\u{03}"), (sf::t("web-pages.terminal.combo.eof"), "\u{04}"), (sf::t("web-pages.terminal.combo.suspend"), "\u{1a}"), (sf::t("web-pages.terminal.combo.clear"), "\u{0c}"), (sf::t("web-pages.terminal.combo.history"), "\u{12}"), (sf::t("web-pages.terminal.combo.killWord"), "\u{17}"), (sf::t("web-pages.terminal.combo.lineStart"), "\u{01}"), (sf::t("web-pages.terminal.combo.lineEnd"), "\u{05}"), (sf::t("web-pages.terminal.combo.killLine"), "\u{15}")]
+  // (their names as the pane is made: told once, not followed)
+  let combos : Array[(String, String)] = signals::untracked(fn() { [(sf::t("web-pages.terminal.combo.interrupt"), "\u{03}"), (sf::t("web-pages.terminal.combo.eof"), "\u{04}"), (sf::t("web-pages.terminal.combo.suspend"), "\u{1a}"), (sf::t("web-pages.terminal.combo.clear"), "\u{0c}"), (sf::t("web-pages.terminal.combo.history"), "\u{12}"), (sf::t("web-pages.terminal.combo.killWord"), "\u{17}"), (sf::t("web-pages.terminal.combo.lineStart"), "\u{01}"), (sf::t("web-pages.terminal.combo.lineEnd"), "\u{05}"), (sf::t("web-pages.terminal.combo.killLine"), "\u{15}")] })
   let nav_and_fn : Array[(String, () -> Unit)] = ({ let out : Array[(String, () -> Unit)] = []; out.push(("Home", fn() { tap("Home", "Home") })); out.push(("End", fn() { tap("End", "End") })); out.push(("PgUp", fn() { tap("PageUp", "PageUp") })); out.push(("PgDn", fn() { tap("PageDown", "PageDown") })); out.push(("Del", fn() { tap("Delete", "Delete") })); out.push(("⇧Tab", fn() { raw_send("\u{1b}[Z") })); for item in collections::arr_map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], fn(n) {
     let fn_name = "F" + n.to_string()
     (fn_name, fn() { tap(fn_name, fn_name) })

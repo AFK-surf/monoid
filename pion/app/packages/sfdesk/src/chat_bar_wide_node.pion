@@ -424,7 +424,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
           .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .radius(.Is(1.0e6), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .radius(.Is(sf::word_key_corner(1.0e6)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .max_width(.By(fn() { Some(seg_max()) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
           sf::hover_ground_node(b)
@@ -473,7 +473,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
           .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .radius(.Is(1.0e6), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .radius(.Is(sf::word_key_corner(1.0e6)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
           sf::hover_ground_node(b)
           sf::focus_ring_node(b)
@@ -611,7 +611,8 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
 ///|
 /// Unified iOS 27 single-layer liquid glass floating capsule (30pt) for composer-top controls on Medium/Large screens.
 fn wide_glass_capsule(b : view::View) -> Unit {
-  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(999.0), trigger=true, keep_radius=true)
+  // (in Comma's look a group of a bar's keys, rounded-md)
+  sf::glass_capsule_node(b, min_height=Some(30.0), radius=Some(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), trigger=true, keep_radius=true)
   .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -1298,7 +1299,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }
     }
     let seg_round = fn(btn : view::View) {
-      btn.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      btn.radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     right.box(fn(pill) {
       wide_glass_capsule(pill)

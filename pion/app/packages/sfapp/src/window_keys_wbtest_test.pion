@@ -1151,7 +1151,7 @@ test "in Comma's look the side panel's first tab stands as far in from the panel
     if !sf::comma_look_now() { fails.push("pf \{pf}: not in Comma's look") }
     let boxes = t.boxes_held()
     let tabs = collections::arr_filter(boxes, fn(b) { b.kind != "text" && b.y < sf::wide_bar_h() && b.h == sf::side_tab_side && b.radius == sf::comma_tab_corner && b.x > 600.0 })
-    let lines = collections::arr_filter(boxes, fn(b) { b.kind != "text" && b.w == sf::hairline_h && b.h >= 700.0 && b.y <= 0.5 && b.x > 600.0 })
+    let lines = collections::arr_filter(boxes, fn(b) { b.kind != "text" && b.w == sf::comma_surface_edge_w && b.h >= 700.0 && b.y <= 0.5 && b.x > 600.0 })
     if tabs.length() == 0 || lines.length() == 0 {
       fails.push("pf \{pf}: tab \{tabs.length()}, panel line \{lines.length()}")
     } else {
@@ -1212,4 +1212,29 @@ test "in Comma's look a viewer's floating bar's keys are a bar's keys: 28, radiu
     }
   }
   if fails.length() > 0 { panic("comma viewer bar: " + fails.join("; ")) }
+}
+
+///|
+test "in Comma's look on Windows laid out Small the window's buttons stand as far under the window's top as in from its side" {
+  let fails : Array[String] = []
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 { kept.push(fixture_app("home")) }
+    kept[0]
+  }
+  let w = 480.0
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1200@stillfail")
+  t.run_for(3000.0)
+  if !sf::comma_look_now() { fails.push("not in Comma's look") }
+  match named_at(t, "关闭窗口") {
+    Some((x, y, kw, _)) => {
+      let side = w - (x + kw)
+      if (side - y).abs() > 0.01 { fails.push("in from the side \{side}, under the top \{y}") }
+      if (y - sf::bar_keys_top()).abs() > 0.01 { fails.push("under the top \{y}, the bars' keys' \{sf::bar_keys_top()}") }
+    }
+    Option::None => fails.push("no 关闭窗口")
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic("comma small band: " + fails.join("; ")) }
 }

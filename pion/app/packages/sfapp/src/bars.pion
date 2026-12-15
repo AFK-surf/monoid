@@ -32,7 +32,7 @@ fn top_bar_h_at(width : Double) -> Double {
 /// app's, the zoom it is drawn at).
 fn window_band_now() -> Double {
   if ui::window_keys_own_now() {
-    sf::window_keys_band
+    sf::window_keys_band_now()
   } else {
     sf::dmax(window_band_mac, ui::window_points_to_content_now(window_band_mac))
   }

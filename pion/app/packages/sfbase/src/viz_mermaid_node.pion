@@ -128,8 +128,9 @@ fn mermaid_ways_node(v : view::View, open : () -> Unit, subtle : () -> Int64, ti
   v.box(fn(ways) {
     sf::style_node(ways, fn() { viz_ways }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
     ways.box(fn(k) {
-      sf::style_node(k, fn() { viz_way }, in_row=true, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
-      sf::rippled_node(k, open, 6.0, label, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
+      // (a key of an icon: round, in Comma's look rounded-sm; its press cut by the same corner)
+      sf::style_node(k, fn() { viz_way.then(ui::style(radius=sf::icon_key_radius())) }, in_row=true, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
+      sf::rippled_node(k, open, sf::icon_key_corner(1.0e6), label, loc="src/sfbase/viz_mermaid_node.pion@stillfail")
       sf::icon_node(k, "expand", 14.0, .By(subtle), loc="src/sfbase/viz_mermaid_node.pion@stillfail") |> ignore
       sf::tip_node(tips, k, label) |> ignore
     }, loc="src/sfbase/viz_mermaid_node.pion@stillfail")

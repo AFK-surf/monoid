@@ -889,7 +889,7 @@ fn player_wait_pill_node(w : view::View, pn : PlayerNode, ink : () -> MediaInk, 
     .row(.Is(true), loc="src/controls/player_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
     .padding(.Is((10.0, player_pill_pad_y, 10.0, player_pill_pad_y)), loc="src/controls/player_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/player_node.pion@ui")
+    .radius(.Is(word_key_corner(1.0e6)), loc="src/controls/player_node.pion@ui")
     |> ignore
     glass::liquid_capsule_decorate(inner, glass=fn(spot) { player_surface_glass(ink, spot) }, active=active, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=true)
     |> ignore
@@ -1146,7 +1146,7 @@ fn night_button_node(parent : view::View, label : () -> String, press : () -> Un
     .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
     .height(.Is(Some(h)), loc="src/controls/player_node.pion@ui")
     .padding(.Is((button_padx, 0.0, button_padx, 0.0)), loc="src/controls/player_node.pion@ui")
-    .radius(.Is(h / 2.0), loc="src/controls/player_node.pion@ui")
+    .radius(.Is(word_key_corner(h)), loc="src/controls/player_node.pion@ui")
     .focus_ring_theme(loc="src/controls/player_node.pion@ui")
     .ground(.By(fn() {
       let p = theme().p
@@ -1332,7 +1332,8 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
       .min_height(.Is(Some(media_rate_h)), loc="src/controls/player_node.pion@ui")
       .padding(.Is((ui::Space::S2.px(), 2.0, ui::Space::S2.px(), 2.0)), loc="src/controls/player_node.pion@ui")
       .margin(.Is((0.0, 0.0, paint::capsule_in(card_corner, media_rate_h) - media_bar_pad, 0.0)), loc="src/controls/player_node.pion@ui")
-      .radius(.Is(1.0e6), loc="src/controls/player_node.pion@ui")
+      // (a key of words: in Comma's look rounded-md)
+      .radius(.Is(word_key_corner(1.0e6)), loc="src/controls/player_node.pion@ui")
       .focus_ring_theme(loc="src/controls/player_node.pion@ui")
       .ground(.By(fn() { alpha(ink().text, media_rate_share) }), loc="src/controls/player_node.pion@ui")
       |> ignore
