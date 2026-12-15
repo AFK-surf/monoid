@@ -51,8 +51,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   after in one `Burst` transaction (`MdStore::flush_turn`). Replies read ahead are not read again on open.
 - A settings page opened first reads only the station parts it shows, its statements constant at 5× chat logs, but
   `cache.usage`'s pages (`cache_usage.pion`: one statement of at most `CACHE_ROWS_STEP` rows a turn). `cache.usage`
-  reads trigger-kept `log_bytes` and kept files' bytes, never summing raw rows. The room counts agents' transcripts
-  alone (`log_bytes`, characters of their JSON); letting one go drops only its own cached items.
+  reads trigger-kept `log_bytes` and kept files' bytes, never summing raw rows; the chats' files kept a page a turn down
+  `kept_read`, never sorted by SQLite whole. The room counts agents' transcripts alone (`log_bytes`, characters of
+  their JSON); letting one go drops only its own cached items.
 - An empty account database is made whole in one outer transaction, each install a savepoint of it so an optional one
   fails alone: no install begins a transaction of its own (a nested `BEGIN` fails).
 

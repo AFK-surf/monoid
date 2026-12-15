@@ -528,7 +528,7 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
-  if q == "SELECT coalesce(sum(p.length), 0) FROM part p JOIN kept k ON k.id = p.id WHERE k.kind != 'chat'" {
+  if q == KEPT_NOT_CHAT_BYTES {
     let mut sum = 0L
     let ids = self.kept.keys()
     for i in 0..<ids.length() {

@@ -91,15 +91,7 @@ fn ensure_kept_part_bytes(db : sql::Sql, had : Map[String, String]) -> Bool {
   }) is sql::SqlResult::Ok(_)
 }
 
-/// What all the files of the filtered kinds take together (`DriveKept.#allBytes`).
-fn DriveKept::sum_parts(self : DriveKept, db : sql::Sql, filter : String, params : Array[base_codec::Json]) -> Int64 {
-  match self.sum_parts_checked(db, filter, params) {
-    sql::SqlResult::Ok(n) => n
-    sql::SqlResult::Err(_) => 0L
-  }
-}
-
-/// Same as `sum_parts`, returning `sql::SqlResult` so callers can detect transient SQLite read errors.
+/// What all the files of the filtered kinds take together (`DriveKept.#allBytes`), or the error SQLite read.
 fn DriveKept::sum_parts_checked(self : DriveKept, db : sql::Sql, filter : String, params : Array[base_codec::Json]) -> sql::SqlResult[Int64] {
   let query = if self.part_bytes {
     "SELECT coalesce(sum(b.bytes), 0) FROM kept k JOIN part_bytes b ON b.id = k.id WHERE " + filter
@@ -109,5 +101,23 @@ fn DriveKept::sum_parts_checked(self : DriveKept, db : sql::Sql, filter : String
   match db.all(query, params) {
     sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { 0L } else { sql::col_int64(rows[0], 0) })
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// What the files of every kind but the chats' take (`usage`), of their parts or (`_COUNTED`) of `part_bytes`.
+pub let KEPT_NOT_CHAT_BYTES : String = "SELECT (SELECT coalesce(sum(p.length), 0) FROM kept k JOIN part p ON p.id = k.id WHERE k.kind < 'chat') + (SELECT coalesce(sum(p.length), 0) FROM kept k JOIN part p ON p.id = k.id WHERE k.kind > 'chat')"
+pub let KEPT_NOT_CHAT_BYTES_COUNTED : String = "SELECT (SELECT coalesce(sum(b.bytes), 0) FROM kept k JOIN part_bytes b ON b.id = k.id WHERE k.kind < 'chat') + (SELECT coalesce(sum(b.bytes), 0) FROM kept k JOIN part_bytes b ON b.id = k.id WHERE k.kind > 'chat')"
+
+/// What the files of every kind but the chats' take together (`usage`): the kinds before `'chat'` and after it each a
+/// range of `kept_read (kind, used)`, so no chat's row is read.
+fn DriveKept::sum_non_chat_parts_checked(self : DriveKept, db : sql::Sql) -> sql::SqlResult[Int64] {
+  let query = if self.part_bytes { KEPT_NOT_CHAT_BYTES_COUNTED } else { KEPT_NOT_CHAT_BYTES }
+  let total = [0L]
+  match db.query_each(query, [], fn(r : sql::SqlRow) -> Bool {
+    total[0] = r.col_int64(0)
+    false
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(total[0])
   }
 }
