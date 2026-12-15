@@ -304,8 +304,11 @@ pub struct OverviewCache {
   borrow_overviews : Map[String, base_codec::Json]
   /// Each station's model overview (`choose_model_overview`, before what is shown over it), kept across evaluations
   /// on a writable connection by what `borrow_accounted` accounts for, let go of as the lenders' are (`drop_borrow`,
-  /// `reset_borrow`, `drop_stations`).
-  model_overviews : Map[String, Option[base_codec::Json]]
+  /// `reset_borrow`, `drop_stations`), or as the least lately read past `kept_budget` of the text read cold for them.
+  model_overviews : Map[String, ModelKept]
+  /// The text `model_overviews` was read cold of, summed (`ModelKept::text`): one made of a station's stream's overview
+  /// in memory counts none, as it shares what it is made of.
+  pub mut model_text : Int
   /// Each station's profiled projection (`overview_profiled_raw`), kept across evaluations as `model_overviews` is.
   profiled_overviews : Map[String, Option[base_codec::Json]]
   fit_readable : Map[String, Option[Bool]]
@@ -333,6 +336,9 @@ pub struct OverviewCache {
   pub mut station_part_runs : Int
   pub mut agent_card_runs : Int
   pub mut overview_bytes_read : Int
+  /// The model overviews read cut by SQLite (`store::get_station_model_overview`), and their text: never parsed whole.
+  pub mut model_slim_reads : Int
+  pub mut model_slim_bytes : Int
   pub mut station_rows_made : Int
   pub mut stations_runs : Int
 }
@@ -361,6 +367,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     borrow_accounted: "",
     borrow_overviews: Map::new(),
     model_overviews: Map::new(),
+    model_text: 0,
     profiled_overviews: Map::new(),
     fit_readable: Map::new(),
     reading: None,
@@ -377,6 +384,8 @@ pub fn OverviewCache::new() -> OverviewCache {
     station_part_runs: 0,
     agent_card_runs: 0,
     overview_bytes_read: 0,
+    model_slim_reads: 0,
+    model_slim_bytes: 0,
     station_rows_made: 0,
     stations_runs: 0,
   }
@@ -423,6 +432,8 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
   self.station_part_runs = 0
   self.agent_card_runs = 0
   self.overview_bytes_read = 0
+  self.model_slim_reads = 0
+  self.model_slim_bytes = 0
   self.station_rows_made = 0
   self.stations_runs = 0
   self.station_rows.unaccounted = 0
@@ -456,7 +467,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
   for st in self.full_shown.keys() { if owns(st) { self.full_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
-  for st in self.model_overviews.keys() { if owns(st) { self.model_overviews.remove(st) } }
+  for st in self.model_overviews.keys() { if owns(st) { self.model_let_go(st) } }
   for st in self.profiled_overviews.keys() { if owns(st) { self.profiled_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
@@ -735,14 +746,14 @@ fn ClientCore::chat_overview_warm(self : ClientCore, station : String) -> Option
 
 fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
   self.borrow_overviews.remove(station)
-  self.model_overviews.remove(station)
+  self.model_let_go(station)
   self.profiled_overviews.remove(station)
   self.fit_readable.remove(station)
 }
 
 fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
   self.borrow_overviews.clear()
-  self.model_overviews.clear()
+  self.model_clear()
   self.profiled_overviews.clear()
   self.fit_readable.clear()
   self.borrow_accounted = tables
@@ -837,12 +848,15 @@ fn ClientCore::overview_profiled_or_null(self : ClientCore, station : String) ->
   }
 }
 
-/// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`), projected from cached full overview. On a writable
-/// connection it is kept across evaluations as the lenders' are (`model_overviews`, `sync_borrow_cache`): one known
-/// overview write lets go of its station alone, any other write to the stations' tables of every one, so an unchanged
-/// station's is read again with no statement and stays the same object (`choose_models_of` keeps its list by it).
-/// The readings held over an overview (`overview_readings.pion`: `machine`, `disk`, `processes`, `copies`) are none of
-/// its fields. What is shown over it (`overview_profiles_shown`) is put on as it is read, never kept.
+/// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`). On a writable connection it is kept across evaluations
+/// as the lenders' are (`model_overviews`, `sync_borrow_cache`): one known overview write lets go of its station alone,
+/// any other write to the stations' tables of every one, so an unchanged station's is read again with no statement and
+/// stays the same object (`choose_models_of` keeps its list by it). Where none is kept it is made of what the station's
+/// stream holds of its row while that is provably the row (`warm_overview_fields`: no statement, nothing parsed), else
+/// of the overview parsed whole where this evaluation or `kept` has it, else of the row cut by SQLite to these fields
+/// alone (`model_overview_read`). The readings held over an overview (`overview_readings.pion`: `machine`, `disk`,
+/// `processes`, `copies`) are none of its fields. What is shown over it (`overview_profiles_shown`) is put on as it
+/// is read, never kept.
 fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Option[base_codec::Json] {
   self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
@@ -854,39 +868,25 @@ fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Opt
   if verified || self.db.is_read_only() {
     self.sync_borrow_cache()
   } else if self.overview_cache.model_overviews.length() > 0 {
-    self.overview_cache.model_overviews.clear()
+    self.overview_cache.model_clear()
   }
   let kept = !self.db.is_read_only() && verified
-  let cached = match (if kept { self.overview_cache.model_overviews.get(station) } else { None }) {
-    Some(c) => {
-      match self.overview_cache.kept.get(station) {
-        Some(k) => {
-          self.overview_cache.kept_tick += 1L
-          k.used = self.overview_cache.kept_tick
-        }
-        None => ()
-      }
-      Some(c)
-    }
+  let cached = match (if kept { self.overview_cache.model_held(station) } else { None }) {
+    Some(c) => Some(c)
     None => if scoped { self.overview_cache.model.get(station) } else { None }
   }
   let raw = match cached {
     Some(c) => c
     None => {
-      let (full, read_ok) = self.overview_raw_cached_checked(station)
-      if !read_ok {
-        return None
-      }
-      let computed = match full {
-        Some(full_ov) => Some(project_model_overview(full_ov))
-        None => None
-      }
-      if kept && (computed.is_none() || self.overview_cache.kept.contains(station)) {
-        if self.overview_cache.model_overviews.length() >= 512 {
-          self.overview_cache.model_overviews.clear()
+      let (computed, text) = match self.warm_overview_fields(station) {
+        // (what the stream holds is the row: its fields shared, nothing more held)
+        Some((_, fs)) => (Some(project_model_overview(base_codec::json_obj(fs))), 0)
+        None => match self.model_overview_read(station) {
+          Some(read) => read
+          None => return None
         }
-        self.overview_cache.model_overviews.set(station, computed)
-      } else if scoped {
+      }
+      if !(kept && self.overview_cache.model_keep(station, computed, text)) && scoped {
         self.overview_cache.model.set(station, computed)
       }
       computed
@@ -905,7 +905,8 @@ fn ClientCore::choose_model_overview_or_null(self : ClientCore, station : String
   }
 }
 
-/// Non-volatile agent overview slice (`AGENT_OVERVIEW_FIELDS`), projected from cached full overview.
+/// Non-volatile agent overview slice (`AGENT_OVERVIEW_FIELDS`), projected from what the station's stream holds of its
+/// row where that is provably the row (`warm_overview_fields`), else from the cached full overview.
 fn ClientCore::choose_agent_overview_or_null(self : ClientCore, station : String) -> base_codec::Json {
   self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
@@ -916,9 +917,13 @@ fn ClientCore::choose_agent_overview_or_null(self : ClientCore, station : String
   let raw = match (if scoped { self.overview_cache.agent.get(station) } else { None }) {
     Some(cached) => cached
     None => {
-      let computed = match self.overview_raw_cached(station) {
-        Some(full_ov) => Some(project_agent_overview(full_ov))
-        None => None
+      let computed = match self.warm_overview_fields(station) {
+        // (what the stream holds is the row: its readings held over it, as `overview_from_read` puts them)
+        Some((_, fs)) => Some(project_agent_overview(base_codec::json_obj(overview_with_readings(fs, self.overview_readings.of(self.db.id, station)))))
+        None => match self.overview_raw_cached(station) {
+          Some(full_ov) => Some(project_agent_overview(full_ov))
+          None => None
+        }
       }
       if scoped {
         self.overview_cache.agent.set(station, computed)
@@ -1445,7 +1450,7 @@ fn OverviewCache::keep(self : OverviewCache, db_id : Int, station : String, read
 
 /// Let go of what `station`'s overview was kept as, and its text's count.
 fn OverviewCache::kept_let_go(self : OverviewCache, station : String) -> Unit {
-  self.model_overviews.remove(station)
+  self.model_let_go(station)
   match self.kept.get(station) {
     Some(k) => {
       self.kept_text -= k.text.length()

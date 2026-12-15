@@ -4722,7 +4722,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.equal(partWork.overviewsDecorated, 0, `cold stationPart must decorate 0 full overviews: ${JSON.stringify(partWork)}`);
     assert.equal(partWork.profiledPartsDecorated, 1, `profiles & machineLogins share 1 profiled decoration: ${JSON.stringify(partWork)}`);
 
-    // Cold pick (1x = 4 stations): <= 96 KB, only 1 full overview read (target station), others read overviewProfiled.
+    // Cold pick (1x = 4 stations): <= 96 KB, no full overview read: the target's model fields read cut by SQLite
+    // (`store::STATION_MODEL_OVERVIEW_SQL`), the others' overviewProfiled.
     await openCold(one.sql, one.ids, one.primary);
     const pick1x = await pion.call(one.sql, "core.wire", {
       msg: { id: 603, subscribe: { topic: "pick", station: one.primary, of: "new" } },
@@ -4730,7 +4731,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.ok((pick1x.ok.value?.options?.length ?? 0) >= 1 && pick1x.ok.value?.otherStations === false, JSON.stringify(pick1x.ok).slice(0, 300));
     assert.ok(pick1x.count.bytes <= 96 * 1024, `cold 1x pick read ${pick1x.count.bytes} > 98304 bytes`);
     const pick1xWork = (await pion.call(one.sql, "budget.overviewWork", {}, false)).ok;
-    assert.equal(pick1xWork.overviewsRead, 1, `cold 1x pick must read only target full overview: ${JSON.stringify(pick1xWork)}`);
+    assert.equal(pick1xWork.overviewsRead, 0, `cold 1x pick must read no full overview: ${JSON.stringify(pick1xWork)}`);
+    assert.equal(pick1xWork.modelOverviewsCut, 1, `cold 1x pick must read only the target's model overview cut: ${JSON.stringify(pick1xWork)}`);
 
     // In-memory overviewProfiled (when full overview is cached in read scope) runs 0 SQL queries and equals cold SQL overviewProfiled.
     const memProf = await pion.call(one.sql, "budget.overviewProfiled", { station: one.primary, fromMemory: true });
@@ -4808,7 +4810,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.ok((pickProf3x.ok.value?.options?.length ?? 0) >= 1 && pickProf3x.ok.value?.otherStations === false, JSON.stringify(pickProf3x.ok).slice(0, 300));
     assert.ok(pickProf3x.count.bytes <= 216 * 1024, `cold 3x-profiles pick read ${pickProf3x.count.bytes} > 221184 bytes`);
     const pickProf3xWork = (await pion.call(prof3x.sql, "budget.overviewWork", {}, false)).ok;
-    assert.equal(pickProf3xWork.overviewsRead, 1, `cold 3x-profiles pick must read only target full overview: ${JSON.stringify(pickProf3xWork)}`);
+    assert.equal(pickProf3xWork.overviewsRead, 0, `cold 3x-profiles pick must read no full overview: ${JSON.stringify(pickProf3xWork)}`);
+    assert.equal(pickProf3xWork.modelOverviewsCut, 1, `cold 3x-profiles pick must read only the target's model overview cut: ${JSON.stringify(pickProf3xWork)}`);
     if (process.env.CORE_PERF_PRINT) {
       console.log(JSON.stringify({ label: "cold.stationPart.machineLogins.profiles3x", bytes: logins3x.count.bytes, limit: 48 * 1024 }));
       console.log(JSON.stringify({ label: "cold.pick.profiles3x", bytes: pickProf3x.count.bytes, limit: 216 * 1024 }));
@@ -4817,7 +4820,7 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     prof3x.sql.close();
   }
 
-  // 3x stations workspace (12 stations): cold pick <= 240 KB, only 1 full overview read.
+  // 3x stations workspace (12 stations): cold pick <= 240 KB, no full overview read, the target's model fields cut.
   const three = await seedColdWorkspace("cold-3x-pick", 12);
   try {
     await openCold(three.sql, three.ids, three.primary);
@@ -4827,7 +4830,8 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     assert.ok((pick3x.ok.value?.options?.length ?? 0) >= 1 && pick3x.ok.value?.otherStations === false, JSON.stringify(pick3x.ok).slice(0, 300));
     assert.ok(pick3x.count.bytes <= 240 * 1024, `cold 3x stations pick read ${pick3x.count.bytes} > 245760 bytes`);
     const pick3xWork = (await pion.call(three.sql, "budget.overviewWork", {}, false)).ok;
-    assert.equal(pick3xWork.overviewsRead, 1, `cold 3x pick must read only target full overview: ${JSON.stringify(pick3xWork)}`);
+    assert.equal(pick3xWork.overviewsRead, 0, `cold 3x pick must read no full overview: ${JSON.stringify(pick3xWork)}`);
+    assert.equal(pick3xWork.modelOverviewsCut, 1, `cold 3x pick must read only the target's model overview cut: ${JSON.stringify(pick3xWork)}`);
     if (process.env.CORE_PERF_PRINT) {
       console.log(JSON.stringify({ label: "cold.pick.3x", bytes: pick3x.count.bytes, limit: 240 * 1024 }));
     }

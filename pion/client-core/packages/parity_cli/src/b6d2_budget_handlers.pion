@@ -343,6 +343,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     return ok_resp(base_codec::json_obj([
       ("overviewsRead", base_codec::json_int(oc.overviews_read)),
+      ("modelOverviewsCut", base_codec::json_int(oc.model_slim_reads)),
       ("overviewsDecorated", base_codec::json_int(oc.overviews_decorated)),
       ("profiledPartsDecorated", base_codec::json_int(oc.profiled_parts_decorated)),
       ("pickRuns", base_codec::json_int(oc.pick_runs)),
