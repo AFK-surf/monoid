@@ -234,3 +234,68 @@ test "write_i64 exact decimal output across boundaries including Int64 MIN/MAX" 
     expect(got == want, "write_i64 mismatch: got=" + got + " want=" + want)
   }
 }
+
+test "sql_write_target_table names a single-table write alone, fail-open otherwise" {
+  let named = [
+    ("INSERT INTO profile_status(profile) VALUES(?)", "profile_status"),
+    ("insert or replace into Profile_Status (profile) values (?);", "profile_status"),
+    ("  REPLACE INTO profile_status VALUES(1)  ", "profile_status"),
+    ("UPDATE profile_status SET quota_json='{}' WHERE profile=?1", "profile_status"),
+    ("update or ignore sessions set x=1", "sessions"),
+    ("DELETE FROM sessions WHERE id=?", "sessions"),
+  ]
+  for c in named {
+    expect(sql_write_target_table(c.0) == Some(c.1), "named: " + c.0)
+  }
+  let unknown = [
+    "INSERT INTO a VALUES(1); INSERT INTO b VALUES(2)", "CREATE TABLE a (x)", "DROP TABLE a",
+    "WITH q AS (SELECT 1) INSERT INTO a SELECT * FROM q", "INSERT INTO main.a VALUES(1)", "INSERT INTO \"a\" VALUES(1)",
+    "UPDATE main.a SET x=1", "DELETE a", "PRAGMA synchronous = NORMAL", "ROLLBACK", "",
+  ]
+  for sql in unknown {
+    expect(sql_write_target_table(sql) is None, "unknown: " + sql)
+  }
+}
+
+test "note_table_write moves a write's own table, every table where it is not known, and none for reads" {
+  let db = Db::mock_for_test(1L)
+  let ps0 = db.table_generation("profile_status")
+  let s0 = db.table_generation("sessions")
+  // reads, beginning, committing, savepoints and their release move nothing
+  for sql in ["SELECT * FROM profile_status", "PRAGMA data_version", "BEGIN", "BEGIN IMMEDIATE", "COMMIT", "SAVEPOINT sp", "RELEASE sp"] {
+    db.note_table_write(sql, true)
+  }
+  for sql in ["BEGIN", "BEGIN DEFERRED", "BEGIN IMMEDIATE", "COMMIT", "SAVEPOINT sp", "RELEASE sp"] {
+    db.note_table_write(sql, false)
+  }
+  expect(db.table_generation("profile_status") == ps0 && db.table_generation("sessions") == s0, "nothing moved")
+  // another table's writes leave profile_status's
+  for sql in ["INSERT INTO sessions(id) VALUES(1)", "UPDATE sessions SET x=1", "DELETE FROM sessions"] {
+    let before = db.table_generation("sessions")
+    db.note_table_write(sql, false)
+    expect(db.table_generation("sessions") > before, "sessions moved: " + sql)
+    expect(db.table_generation("profile_status") == ps0, "profile_status stays: " + sql)
+  }
+  // its own writes move it
+  for sql in [
+    "INSERT INTO profile_status(profile) VALUES(?)", "INSERT OR REPLACE INTO profile_status(profile) VALUES(?)",
+    "UPDATE profile_status SET check_json=? WHERE profile=?", "DELETE FROM profile_status WHERE profile=?",
+  ] {
+    let before = db.table_generation("profile_status")
+    let s = db.table_generation("sessions")
+    db.note_table_write(sql, false)
+    expect(db.table_generation("profile_status") == before + 1L, "profile_status moved: " + sql)
+    expect(db.table_generation("sessions") == s, "sessions stays: " + sql)
+  }
+  // a rollback (prepared as a read, or run by exec as a write), DDL, several statements: every table
+  let cases = [
+    ("ROLLBACK", true), ("rollback to sp", true), ("ROLLBACK", false), ("ROLLBACK TO sp", false), ("CREATE TABLE z (x)", false),
+    ("INSERT INTO a VALUES(1); INSERT INTO b VALUES(2)", false), ("PRAGMA synchronous = NORMAL;", false),
+  ]
+  for c in cases {
+    let p = db.table_generation("profile_status")
+    let s = db.table_generation("sessions")
+    db.note_table_write(c.0, c.1)
+    expect(db.table_generation("profile_status") == p + 1L && db.table_generation("sessions") == s + 1L, "all moved: " + c.0)
+  }
+}
