@@ -356,17 +356,19 @@ fn profile_view_with(
   base_codec::json_obj(out)
 }
 
-// Every profile's check and allowance as kept, by profile.
+// Every profile's check and allowance as kept, by profile (none where the read failed, even part way: a row at a time,
+// no row made a map first).
 fn statuses_kept(db : sql_db::Db) -> Map[String,(base_codec::Json,base_codec::Json)] {
   let out : Map[String,(base_codec::Json,base_codec::Json)] = Map::new()
-  let parsed = fn(r : Map[String,base_codec::Json], k : String) -> base_codec::Json {
-    match base_codec::json_parse(text_column(r,k)) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }
+  let parsed = fn(text : String) -> base_codec::Json {
+    match base_codec::json_parse(text) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }
   }
-  match db.all("SELECT profile,check_json,quota_json FROM profile_status LIMIT 1000",[]) {
-    Ok(rows) => { for r in rows { out.set(text_column(r,"profile"),(parsed(r,"check_json"),parsed(r,"quota_json"))) } }
-    Err(_) => ()
+  match db.each_row("SELECT profile, check_json, quota_json FROM profile_status LIMIT 1000", [], fn(cur : sql_db::RowCursor) -> Unit {
+    out.set(cur.str(0),(parsed(cur.str(1)),parsed(cur.str(2))))
+  }) {
+    Ok(_) => out
+    Err(_) => Map::new()
   }
-  out
 }
 
 // What the overview says of a profile's sharing (share/index.ts `profileView`; null: not shared).
