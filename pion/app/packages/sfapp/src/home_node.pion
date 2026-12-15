@@ -197,10 +197,15 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
   let bell = match bell { Some(x) => x, None => fn() { true } }
   let shown = match shown { Some(x) => x, None => fn() { true } }
 
-  sf::top_ground_fade_node(v, fn(s) {
-    let top = status_top_now(s.window_w())
-    if top > 0.0 { top + 20.0 } else { 0.0 }
-  }, fn(_) { 20.0 }, loc="src/sfapp/home_node.pion@stillfail")
+  // (Apple iOS 26 UIScrollEdgeEffect.soft, as Settings' page bar: whole behind the system status bar, then a progressive
+  // blur over the bar's pills and 24pt under them, so no row passes sharp between the pills)
+  narrow_bar_scrim_node(v, fn(s) {
+    let w = s.window_w()
+    if status_top_now(w) > 0.0 { top_bar_h_at(w) + 24.0 } else { 0.0 }
+  }, fn(s) {
+    let w = s.window_w()
+    top_bar_h_at(w) - status_top_now(w) + 24.0
+  })
   // (what 待处理 lists at its most urgent: sfdesk's bell_tone)
   let tone = signals::computed(fn(_) { collections::opt_map(workspace(), fn(w) { sfdesk::bell_tone(src, w) }).unwrap_or("") }, same=fn(a, b) { a == b }, loc="src/sfapp/home_node.pion@stillfail")
   let lit = fn() { bell() && collections::opt_map(workspace(), fn(w) { sfdesk::bell_lit(src, w) }).unwrap_or(false) }

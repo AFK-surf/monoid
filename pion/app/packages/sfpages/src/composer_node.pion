@@ -726,15 +726,36 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
       .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), smooth=true, loc="src/sfpages/composer_node.pion@stillfail")
       .points(.Is(false))
       |> ignore
+      // As the last line leaves, its remaining height uncovers the same
+      // 64 pt of page color that the edge uses for its spatial fade.
+      let shown = fn(u : view::View) -> Double {
+        let sending = sf::dmin(1.0, sent_over(u) / composer_backdrop_fade)
+        sf::dmax(sending, sf::dmax(opened(u), if soft { typing.shown(u) } else { 0.0 }))
+      }
+      // (with a soft keyboard, a progressive blur in the page's ground instead (sf::scroll_edge_fill_decorate), as the
+      // phone's bars have: coming and going with the band as the ground would, none behind the resting capsule)
+      if soft {
+        band.alpha(.By(fn() { shown(band) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      }
       band.box(fn(fill) {
-        fill.ground(.By(fn() {
-          if made is Some(m) && (m.away)() { return 0L }
-          // As the last line leaves, its remaining height uncovers the same
-          // 64 pt of page color that the edge uses for its spatial fade.
-          let sending = sf::dmin(1.0, sent_over(fill) / composer_backdrop_fade)
-          let alpha = sf::dmax(sending, sf::dmax(opened(fill), if soft { typing.shown(fill) } else { 0.0 }))
-          if alpha <= 0.0 { 0L } else { sf::alpha(fill_ground(), alpha) }
-        }), loc="src/sfpages/composer_node.pion@stillfail")
+        if soft {
+          sf::scroll_edge_fill_decorate(fill, fill_ground, active=fn() {
+            let away = match made {
+              Some(m) => (m.away)()
+              Option::None => false
+            }
+            !away && fill_ground() != 0L && shown(fill) > 0.0
+          })
+          |> ignore
+        } else {
+          fill.ground(.By(fn() {
+            if made is Some(m) && (m.away)() { return 0L }
+            let alpha = shown(fill)
+            if alpha <= 0.0 { 0L } else { sf::alpha(fill_ground(), alpha) }
+          }), loc="src/sfpages/composer_node.pion@stillfail")
+          |> ignore
+        }
+        fill
         .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .points(.Is(false))
