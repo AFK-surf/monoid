@@ -52,7 +52,8 @@ let att_empty_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, l
 
 // origin: attention.mbt:712:1:28:28
 fn att_item() -> ui::Style {
-  style_kept("att_item", fn() { ui::style(w=.Full, px=.Exact(12.0), py=.S2, gap=.Exact(2.0), radius=.Exact(10.0)) })
+  // (its sides' room where its list stands: attention_item_node, band_pad_in; round as a sidebar's item: side_item_corner)
+  style_kept("att_item", fn() { ui::style(w=.Full, py=.S2, gap=.Exact(2.0), radius=.Exact(sf::side_item_corner())) })
 }
 
 ///|
@@ -148,9 +149,12 @@ fn att_quick_detail() -> ui::Style {
 // origin: attention.pion (a card's answer's detail to a finger: wraps on narrow phones rather than clipping)
 let att_quick_detail_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L4_75, wrap=true)
 
+// origin: attention_side_node.pion (its head's keys' side: 28, 通知设置 round its half)
+let att_head_key_side : Double = 28.0
+
 // origin: attention_side_node.pion (its head: compact single-row header + the filters in effect as pills, 0px while none is)
 fn att_side_head() -> ui::Style {
-  style_kept("att_side_head", fn() { ui::style(w=.Full, pl=.S4, pr=.Exact(9.0), pt=.S2, pb=.S1, gap=.S1) })
+  style_kept("att_side_head", fn() { ui::style(w=.Full, pr=.Exact(9.0), pt=.S2, pb=.S1, gap=.S1) })
 }
 
 // origin: attention_side_node.pion (its name and 通知设置 at its end, their middles on one line)
@@ -892,7 +896,8 @@ fn colab_gpus_head_divider() -> ui::Style {
 
 // origin: jobs.mbt:136:1:27:27
 fn job_end() -> ui::Style {
-  css_kept("w=S6 pt=S2_5 align=ACenter")
+  // (its 16 mark on its first line, the name's 20: 2 under the row's top, never centred on the lines under it)
+  css_kept("w=S6 pt=S0_5 align=ACenter")
 }
 
 // origin: jobs.mbt:141:1:32:32
@@ -940,7 +945,7 @@ let jobs_head_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, w
 
 // origin: jobs.mbt:199:1:30:30
 fn jobs_group() -> ui::Style {
-  css_kept("w=Full gap=S1")
+  css_kept("w=Full gap=S0_5")
 }
 
 // origin: jobs.mbt:205:1:29:29
@@ -1094,7 +1099,7 @@ let jobs_list_over : Double = 4.0
 let jobs_list_under : Double = 8.0
 
 // origin: jobs_tab_node.mbt:405:1:29:29
-let jobs_row_gap : Double = 4.0
+let jobs_row_gap : Double = sf::lit_apart
 
 // origin: jobs_tab_node.mbt:408:1:31:31
 let jobs_group_gap : Double = 6.0

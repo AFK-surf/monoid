@@ -803,7 +803,7 @@ fn attention_acts(src : sfbase::Source, i : codec::Json) -> Array[(String, Strin
 /// (always to a finger, which hovers over nothing) what it offers (attention_acts: shown only while it can be pressed,
 /// never a clear one under the hand), each done then `done`; `lit`: the one open beside the list. A plain card's answers
 /// under its line where `quick`: each's detail its tip (a finger's: under them). Pressed, `go`.
-fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : Bool, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, go : () -> Unit) -> Unit {
+fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : Bool, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
   let _ = quick
   let ws_name = match ws_name { Some(v2) => v2, None => fn() { "" } }
@@ -812,6 +812,10 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
   let is_snoozed = match snoozed { Some(v2) => v2, None => false }
   let is_history = match history { Some(v2) => v2, None => false }
   let done = match done { Some(v2) => v2, None => fn(_) { } }
+  // (in a sidebar its words as far in as a sidebar's rows' are where it stands, the room of another row under it while
+  // one is: sf::band_pad_in, sf::list_more)
+  let at = match at { Some(v2) => v2, None => sf::ListAt::Side }
+  let more = match more { Some(v2) => v2, None => fn() { false } }
 
   let v = fn() { Some(i()) }
   // (how long a login has left, a minute at a time counted from its own end: armed as its end comes and again as that
@@ -922,7 +926,11 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       let on = sf::lit_in_node(r) || lit()
       let base = if mobile {
         if on { att_item_mobile_on() } else { att_item_mobile() }
-      } else if on { att_item_on() } else { att_item() }
+      } else {
+        let own = if on { att_item_on() } else { att_item() }
+        let side = own.then(ui::style(px=sf::room_of(sf::band_pad_in(at))))
+        if more() { side.then(ui::style(mb?=sf::list_more(at).base.pb)) } else { side }
+      }
       match top_gap() {
         Some(sp) => base.then(ui::style(mt=sp))
         Option::None => base

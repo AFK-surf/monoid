@@ -271,8 +271,10 @@ test "attention_linear: an archive from the inbox lets the chat go there as it i
 }
 
 ///|
-/// Check the rendered icons, including repeated ones, against each row's title.
-fn inbox_columns(t : ui::Tester, left : Double, right : Double) -> (Double, Double) {
+/// Check the rendered icons, including repeated ones, against each row's title: each row's icon column `inset` in from
+/// the list's `left` (its words' as far in as a sidebar's rows' are on a desk: sf::band_pad_in; a phone's 16), its
+/// title 10 past the 18 wide column, its time ending `inset` in from `right`.
+fn inbox_columns(t : ui::Tester, left : Double, right : Double, inset : Double) -> (Double, Double) {
   guard ui::view_tree() is Some(tree) else { panic("missing inbox tree") }
   let drawn = tree.drawn()
   let words = t.words()
@@ -288,8 +290,8 @@ fn inbox_columns(t : ui::Tester, left : Double, right : Double) -> (Double, Doub
     d.x >= left && d.x < right && (d.y + d.h / 2.0 - snoozed.2 - snoozed.4 / 2.0).abs() < 2.0 &&
     tree.drawn_name(d.id) == "/icon/chevron-right/"
   }) is Some(arrow) else { panic("missing snoozed chevron") }
-  if arrow.x + arrow.w / 2.0 != left + 25.0 || snoozed.1 != left + 44.0 {
-    panic("snoozed header missed the inbox columns")
+  if arrow.x + arrow.w / 2.0 != left + inset + 9.0 || snoozed.1 != left + inset + 28.0 {
+    panic("snoozed header missed the inbox columns: chevron at \{arrow.x + arrow.w / 2.0}, words at \{snoozed.1}, list starts at \{left}")
   }
   let mut weekly = (0.0, 0.0)
   for row in [
@@ -316,11 +318,11 @@ fn inbox_columns(t : ui::Tester, left : Double, right : Double) -> (Double, Doub
       "key-2" => 19.0
       _ => 18.0
     }
-    let center = if row.3 == "key-2" { 24.5 } else { 25.0 }
-    if icon.x + icon.w / 2.0 != left + center || icon.w != size || title.1 != left + 44.0 || summary.1 != title.1 {
+    let center = inset + (if row.3 == "key-2" { 8.5 } else { 9.0 })
+    if icon.x + icon.w / 2.0 != left + center || icon.w != size || title.1 != left + inset + 28.0 || summary.1 != title.1 {
       panic("\{row.0}: icon at \{icon.x}, title at \{title.1}, summary at \{summary.1}, list starts at \{left}")
     }
-    if (time.1 + time.3 - right + 16.0).abs() > 1.0 {
+    if (time.1 + time.3 - right + inset).abs() > 1.0 {
       panic("\{row.0}: time ends at \{time.1 + time.3}, list ends at \{right}")
     }
     if row.0 == "周报的模板" { weekly = (icon.x, title.1) }
@@ -330,7 +332,9 @@ fn inbox_columns(t : ui::Tester, left : Double, right : Double) -> (Double, Doub
 
 ///|
 fn inbox_read_in_place(t : ui::Tester, left : Double, right : Double, phone : Bool) -> Unit {
-  let before = inbox_columns(t, left, right)
+  // (a phone's rows 16 in from its edges; a desk's sidebar's words as far in as its other lists' rows': sf::band_pad_in)
+  let inset = if phone { 16.0 } else { sf::band_pad_in(.Side) }
+  let before = inbox_columns(t, left, right, inset)
   t.tap_text("改好了：加了本周进展一栏")
   t.run_for(ui::move_most_ms)
   if phone {
@@ -341,7 +345,7 @@ fn inbox_read_in_place(t : ui::Tester, left : Double, right : Double, phone : Bo
   }
   t.run_for(ui::move_most_ms)
   if t.query(.Button, label="清除已读（2）") is Option::None { panic("chat not kept read") }
-  if inbox_columns(t, left, right) != before { panic("icon or title moved after reading") }
+  if inbox_columns(t, left, right, inset) != before { panic("icon or title moved after reading") }
 }
 
 ///|
@@ -356,9 +360,11 @@ test "attention inbox: phone icons, titles, summaries and times stay aligned aft
 ///|
 test "attention inbox: desktop icons, titles, summaries and times stay aligned after reading" {
   let t = linear_open([])
+  // (its rows' box as far in from the sidebar's edges as every place's list's (sf::list_line_in), its heading's words over
+  // their words: the list's left the heading's words less the rows' words' room, band_pad_in)
   let head = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "收件箱" && w.5 > 0.5 }))
-  let left = head.1 - 16.0
-  inbox_read_in_place(t, left, left + 340.0, false)
+  let left = head.1 - sf::band_pad_in(.Side)
+  inbox_read_in_place(t, left, left + 340.0 - sf::list_line_in(.Side), false)
 }
 
 ///|

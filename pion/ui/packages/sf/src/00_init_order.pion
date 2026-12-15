@@ -8344,18 +8344,20 @@ pub let mouse_chat_list : ChatList = ChatList::{
   reorder: motion::move_damped,
 }
 
-/// The Comma look's chat list under a finger: its rows' ground round as Comma's controls.
+/// The Comma look's chat list under a finger: its rows of one line round as Comma's sidebar's lists' (rounded-lg:
+/// side_compact_corner).
 let comma_touch_chat_list : ChatList = ChatList::{
   ..touch_chat_list,
-  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=.Exact(comma_control_corner))),
-  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_control_corner))),
+  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=.Exact(comma_group_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_group_corner))),
 }
 
-/// The Comma look's chat list with a mouse: its rows' ground round as Comma's controls, not a sidebar capsule's.
+/// The Comma look's chat list with a mouse: its rows of one line round as Comma's sidebar's lists' (rounded-lg:
+/// side_compact_corner), not a sidebar capsule's.
 let comma_mouse_chat_list : ChatList = ChatList::{
   ..mouse_chat_list,
-  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=rounded(comma_control_corner))),
-  side_drop: ui::css("w=Full").then(ui::style(radius=rounded(comma_control_corner))),
+  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=.Exact(comma_group_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_group_corner))),
 }
 
 // origin: tokens.mbt:1102:1:28:40

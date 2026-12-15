@@ -800,6 +800,8 @@ test "待处理's sidebar: a row's right click menu open as its row goes down ou
     if apv_drawn(t, one_h) { panic("frame \{f}: its menu still drawn over another row") }
   }
   t.run_for(ui::move_most_ms)
+  // (its rows 2 apart (sf::list_more): 对话 013 brought into view, under the list's foot as it begins)
+  apv_side_to(t, "对话 013")
   let (x2, y2, w2, h2) = collections::opt_unwrap(apv_at(t, "对话 013"))
   t.right_click(x2 + w2 / 2.0, y2 + h2 / 2.0)
   t.run_for(ui::move_most_ms)

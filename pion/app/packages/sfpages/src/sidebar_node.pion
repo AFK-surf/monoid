@@ -2087,7 +2087,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         // (its chevron centred in the rows' end column, where their last marks stand)
         sf::style_node(row, fn() {
           sf::theme().chat_list.heading
-          .then(sf::list_row_in(at))
+          .then(sf::list_row_in(at, one_line=true))
           .then(sf::list_end_column_in(group_chevron, at))
         }, loc="src/sfpages/sidebar_node.mbt:1984:11-1988:13@stillfail")
         row
