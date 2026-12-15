@@ -987,6 +987,7 @@ fn ReadingStepper::read_thread_window(
         title: title,
         wants_messages: wants_messages,
         wants_chat: chat_hit,
+        has_edits: None,
         prefetched: None,
         body: body,
         chat: chat,
@@ -1021,21 +1022,27 @@ fn ReadingStepper::read_thread_window(
         _ => return
       }
       st.end = c.json(1)
-      // A long thread still yields at every P1, including a page of misses. Negative n is legal.
-      if !self.batch_messages || c.is_null(1) || c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
-      if c.is_one(3) { edited.push(st.id) } else { plain.push(st.id) }
+      if !self.batch_messages || c.is_null(1) { return }
+      let has_edits = c.is_one(3)
+      st.has_edits = Some(has_edits)
+      // Read long threads in separate pages. Negative n is legal.
+      if c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
+      if has_edits { edited.push(st.id) } else { plain.push(st.id) }
       let n = c.raw_i64(1)
       max_end = Some(match max_end { Some(m) if m > n => m; _ => n })
     }) {
       Ok(_) => ()
       Err(e) => return window_broken(win, end_keys, e.message)
     }
+    // A window of only long threads also needs a revision for the per-thread scan.
+    if self.batch_messages {
+      self.window_revision = match tx.data_version() {
+        Ok(v) => Some((v, tx.total_changes()))
+        Err(_) => return Ok(())
+      }
+    }
     match max_end {
       Some(n) => {
-        self.window_revision = match tx.data_version() {
-          Ok(v) => Some((v, tx.total_changes()))
-          Err(_) => return Ok(())
-        }
         self.read_candidates(tx, win, plain, false, n)?
         self.read_candidates(tx, win, edited, true, n)?
       }

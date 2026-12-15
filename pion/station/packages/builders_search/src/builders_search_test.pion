@@ -758,7 +758,7 @@ test "Pages bounds heap retention to offset + limit across 2,003 matching docs (
   let asc = KindBucket::{ heap: [], count: 0 }
   for i in 0..<2003 {
     let id = "chat-" + i.to_string()
-    kind_bucket_add(asc, want, 0, false, Some(1000.0 + i.to_double()), i, fn() -> String { id })
+    let _ = kind_bucket_add(asc, want, 0, false, Some(1000.0 + i.to_double()), i, fn() -> Result[String, String] { Ok(id) })
   }
   expect_bs(asc.count == 2003, "asc count == 2003, got " + asc.count.to_string())
   expect_bs(asc.heap.length() <= want && asc.heap.length() == 15, "asc heap bounded to 15, got " + asc.heap.length().to_string())
@@ -770,9 +770,9 @@ test "Pages bounds heap retention to offset + limit across 2,003 matching docs (
   let mut built = 0
   for i in 0..<2003 {
     let id = "desc-" + i.to_string()
-    kind_bucket_add(desc, want, 0, false, Some(5000.0 - i.to_double()), i, fn() -> String {
+    let _ = kind_bucket_add(desc, want, 0, false, Some(5000.0 - i.to_double()), i, fn() -> Result[String, String] {
       built += 1
-      id
+      Ok(id)
     })
   }
   expect_bs(desc.count == 2003, "desc count == 2003, got " + desc.count.to_string())
@@ -804,4 +804,22 @@ test "sqlite_thread_lt is strict numeric order and unknown for anything else" {
   expect_bs(!sqlite_thread_lt(base_codec::json_str("1"), base_codec::json_int(2)), "text is not known")
   expect_bs(!sqlite_thread_lt(base_codec::json_int(1), base_codec::json_str("2")), "text is not known")
   expect_bs(!sqlite_thread_lt(base_codec::json_null(), base_codec::json_int(2)), "null is not known")
+}
+
+test "a full message bucket counts ties and skips their lookups but propagates errors for better hits" {
+  let list = KindBucket::{ heap: [], count: 0 }
+  let mut built = 0
+  for i in 0..<1200 {
+    expect_bs(kind_bucket_add(list, 13, 0, false, Some(1.0), i, fn() -> Result[String, String] {
+      built += 1
+      Ok(i.to_string())
+    }).is_ok(), "build message")
+  }
+  expect_bs(list.count == 1200 && built == 13, "count all ties and keep the first 13")
+  match kind_bucket_add(list, 13, 0, false, Some(2.0), 1200, fn() -> Result[String, String] { Err("runtime") }) {
+    Err("runtime") => ()
+    _ => panic("lost runtime error")
+  }
+  sort_by(list.heap, compare_ranked)
+  expect_bs(list.heap[5].hit_json == "5" && list.heap[12].hit_json == "12", "offset page")
 }
