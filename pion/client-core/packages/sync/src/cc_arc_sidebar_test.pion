@@ -430,3 +430,49 @@ test "an Arc list filtered: a pinned its top names that the filter leaves out ta
     gp_must(wide.length() >= 2 && wide[0] == arc_k("a1") && wide[1] == arc_k("a0"), which + " window 40: " + wide.join(" "))
   }
 }
+
+test "an Arc list: an empty folder its top puts first stays as the window cuts a folder named before it" {
+  let mk = fn() -> ClientCore {
+    let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows())
+    match store::put_workspace_pref(core.db, OPS_WS, "choice:projectsInfo", "{\"alpha\":{},\"beta\":{},\"gamma\":{},\"zzz\":{}}") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+    arc_set_top(core, ["project:zzz"])
+    core
+  }
+  for rows in [4, 5, 6] {
+    let shape = arc_shape(arc_groups_of(mk(), 1, rows))
+    gp_must(shape.starts_with("project:zzz= "), "window " + rows.to_string() + ": " + shape)
+    gp_must(shape.split("project:zzz=").length() == 2, "window " + rows.to_string() + " puts zzz twice: " + shape)
+    gp_must(!shape.contains("project:gamma="), "window " + rows.to_string() + " shows an empty folder past its cut: " + shape)
+  }
+}
+
+test "an Arc list: a window cut inside a folder shows no empty folder listed after it before the folder is whole" {
+  let mk = fn() -> ClientCore {
+    let now = 1790000000000L
+    let rows : Array[base_codec::Json] = [
+      gp_chat("a0", 1, "alpha", now - 1000L, running=true),
+      gp_chat("a1", 2, "alpha", now - 2000L, running=true),
+      gp_chat("b0", 3, "beta", now - 3000L, running=true),
+    ]
+    let core = gp_core_with(effect::Runtime::new(), FileStation::new(), rows)
+    match store::put_workspace_pref(core.db, OPS_WS, "choice:projectsInfo", "{\"alpha\":{},\"beta\":{},\"zzz\":{}}") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+    arc_set_top(core, ["project:alpha", "project:zzz"])
+    core
+  }
+  let w1 = arc_groups_of(mk(), 1, 1)
+  gp_must(arc_shape(w1) == "project:alpha=a0", "window 1: " + arc_shape(w1))
+  gp_must(arc_n(w1, "more") == 2, "window 1 more " + arc_n(w1, "more").to_string())
+  let w2 = arc_groups_of(mk(), 1, 2)
+  gp_must(arc_shape(w2) == "project:alpha=a1,a0 project:zzz=", "window 2: " + arc_shape(w2))
+  gp_must(arc_n(w2, "more") == 1, "window 2 more " + arc_n(w2, "more").to_string())
+  let w3 = arc_groups_of(mk(), 1, 3)
+  gp_must(arc_shape(w3) == "project:alpha=a1,a0 project:zzz= project:beta=b0", "window 3: " + arc_shape(w3))
+  // (no `more` is sent once none is left)
+  gp_must(arc_n(w3, "more") == -1, "window 3 more " + arc_n(w3, "more").to_string())
+}

@@ -1425,8 +1425,8 @@ pub fn project_chats(
   } else { folders_none() }
   let day_rows = arc_shown(day_rows, totals, paging, arc_pins)
   match list.groups_made(day_rows, totals, lang, paging, filter.group_by_project, first, folders~, folder_order~) {
-    (Some(groups), rest) => {
-      view_fields.push(("groups", base_codec::json_arr(with_folders(groups, totals, folders))))
+    (Some(groups), rest, cut_key) => {
+      view_fields.push(("groups", base_codec::json_arr(with_folders(groups, totals, folders, top=match paging { Some(pg) => pg.top; None => [] }, cut_key~))))
       match rest { Some(n) => more = n; None => () }
     }
     _ => ()
