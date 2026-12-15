@@ -1589,3 +1589,62 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(runPlan([p]).cold_start, "true", `merge_group cold_start true for shipped ${p}`);
   }
 });
+
+test("station_win_arm64_tests decouples station-win-arm64-tests from pion/station-host, pion/station-main, and installers", () => {
+  const runPlan = (path: string, extraEnv: Record<string, string> = {}) => {
+    const r = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `${path}\n`,
+      env: { ...process.env, range: "x..y", GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME: "merge_group", ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return Object.fromEntries(
+      r.stdout.trim().split("\n").map((l) => {
+        const i = l.indexOf("=");
+        return [l.slice(0, i), l.slice(i + 1)] as [string, string];
+      }),
+    );
+  };
+
+  for (const p of [
+    "pion/station-host/host_sessions/src/slack_cards.pion",
+    "pion/station-host/host_upkeep/src/copies.pion",
+    "pion/station-main/packages/station_ops/src/foo.pion",
+    "cloud/src/install-windows.ts",
+  ]) {
+    const out = runPlan(p);
+    assert.equal(out.station, "true", `merge_group station true for ${p}`);
+    assert.equal(out.station_win_arm64_tests, "false", `merge_group station_win_arm64_tests false for ${p}`);
+  }
+
+  for (const p of [
+    "station/src/terminals/terminals.ts",
+    "station/test/runner-windows.test.ts",
+    "station/test/setup-env.mjs",
+    "pion/cli/packages/cli/src/main.pion",
+    "pion/station/packages/reader_serve/src/foo.pion",
+    "pion/rules/packages/usage_summary/src/usage.pion",
+    "pion/base/packages/base_codec/src/codec.pion",
+  ]) {
+    assert.equal(runPlan(p).station_win_arm64_tests, "true", `merge_group station_win_arm64_tests true for ${p}`);
+    assert.equal(
+      runPlan(p, { GITHUB_EVENT_NAME: "pull_request" }).station_win_arm64_tests,
+      "false",
+      `pull_request station_win_arm64_tests false for ${p}`,
+    );
+  }
+
+  assert.equal(
+    runPlan("docs/development.md", { range: "all" }).station_win_arm64_tests,
+    "true",
+    "range=all enables station_win_arm64_tests",
+  );
+  assert.equal(
+    runPlan("pion/station/packages/reader_serve/src/reader_serve_test.pion").station_win_arm64_tests,
+    "false",
+    "pion-reader unit test does not trigger station_win_arm64_tests",
+  );
+  assert.match(pipeline, /station_win_arm64_tests: \$\{\{ steps\.plan\.outputs\.station_win_arm64_tests \}\}/);
+  assert.match(pipeline, /needs\.plan\.outputs\.station_win_arm64_tests == 'true'/);
+});

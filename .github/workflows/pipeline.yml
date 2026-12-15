@@ -96,6 +96,7 @@ jobs:
       check_rust_matrix: ${{ steps.plan.outputs.check_rust_matrix }}
       win_installer_test: ${{ steps.plan.outputs.win_installer_test }}
       station_windows_test: ${{ steps.plan.outputs.station_windows_test }}
+      station_win_arm64_tests: ${{ steps.plan.outputs.station_win_arm64_tests }}
       side_core: ${{ steps.plan.outputs.side_core }}
       cold_start: ${{ steps.plan.outputs.cold_start }}
       mac_build_macos: ${{ steps.plan.outputs.mac_build_macos }}
@@ -253,6 +254,9 @@ jobs:
             if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
               want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
             fi
+            if grep -qE '^station_win_arm64_tests=true$' "$RUNNER_TEMP/plan"; then
+              want=$(add_parts "$want" runner:win32-arm64 pion-reader:win32-arm64 cli:win32-arm64)
+            fi
             if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               want="$want $BRANCH_MAC_SHELL_STATION"
             fi
@@ -306,6 +310,9 @@ jobs:
             if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
               missing_want="$missing_want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               [ -n "$missing_win" ] || missing_win=$(pick $BRANCH_WIN_READER)
+            fi
+            if grep -qE '^station_win_arm64_tests=true$' "$RUNNER_TEMP/plan"; then
+              missing_want=$(add_parts "$missing_want" runner:win32-arm64 pion-reader:win32-arm64 cli:win32-arm64)
             fi
             if [ -z "$missing_mac_shell_station" ] && grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
@@ -1488,7 +1495,7 @@ jobs:
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
   station-win-arm64-tests:
     needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station_win_arm64_tests == 'true' && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:

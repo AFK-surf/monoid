@@ -164,10 +164,14 @@ decide() {
   # Run the Windows on ARM64 PowerShell installer tests when any file in its transitive closure changes (without triggering a station release on main).
   win_installer_test=false
   if has '^(cloud/(package\.json|test/install-windows\.test\.ts|src/(install-windows|i18n|here)\.ts)|client/i18n/(brand\.ts|catalog/[^/]+/(common|cloud)\.json)|bin/stillfail\.ps1|\.node-version|scripts/plan\.sh)$' || has_but '^\.github/' "$standalone_wf"; then win_installer_test=true; fi
-  # Run the station's Windows tests (ui-windows, station-win-arm64, station-win-arm64-tests) when only those tests change,
+  # Run the station's Windows tests (ui-windows, station-win-arm64) when only those tests change,
   # which plan no station (and release none on main).
   station_windows_test=false
   if has '^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
+  # Run station-win-arm64-tests only when its transitive inputs (Node station, runner, pion-reader, cli, and its tests)
+  # change, decoupling it from pion/station-host/, pion/station-main/, cloud/src/install*.ts, and release scripts.
+  station_win_arm64_tests=false
+  if [ "${range:-}" = all ] || has '^(station/(src/|native/runner/|assets/|package\.json$|pnpm-lock\.yaml$|test/(setup-env\.mjs|reference/process\.ts|runner-windows\.test\.ts|terminals\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/rules/packages/usage_summary/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when the shared client auth/delta paths, station lock paths, or e2e harnesses
   # (e2e/, the Pion core's stdio driver they run) change.
   # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start;
@@ -253,6 +257,7 @@ decide() {
     windows_natives=false
     launcher_windows=false
     station_windows_test=false
+    station_win_arm64_tests=false
     win_installer_test=false
     if [ "$station_tests" = true ]; then
       if ! has '^(station/|scripts/(check\.sh|station-slice\.sh|share-stripped-tests\.mjs|scale-gate\.ts)$)' && ! has_but '^\.github/' "$standalone_wf"; then
@@ -313,6 +318,7 @@ print() {
     echo "check_rust_matrix=$check_rust_matrix"
     echo "win_installer_test=$win_installer_test"
     echo "station_windows_test=$station_windows_test"
+    echo "station_win_arm64_tests=$station_win_arm64_tests"
     echo "side_core=$side_core"
     echo "cold_start=$cold_start"
     echo "mac_build_macos=$mac_build_macos"

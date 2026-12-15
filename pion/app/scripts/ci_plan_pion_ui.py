@@ -188,8 +188,6 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("scripts/with-timeout.sh",), ("client_core_test",)),
     # (dynamically invoked by station/src/updates/release.ts when applying deltas from a checkout)
     (("scripts/delta.ts",), ("client_core_contract",)),
-    # The Windows host and client-core tests prune their Git caches before each save.
-    (("pion/app/scripts/prune_pion_git_cache.py",), ("host_win", "client_core_test")),
     # (the root's package.json and pnpm-lock.yaml)
     (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
     # (what the live contract reads beside the API)
@@ -235,10 +233,14 @@ def _is_fullstack_pr_direct(p: str) -> bool:
 _HOST_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/check-android-java.py",
     "pion/app/scripts/check-native-host.sh",
+    "pion/app/scripts/check-terminal.sh",
+    "pion/app/scripts/check-zero-hermes.sh",
+    "pion/app/scripts/linux.sh",
+    "pion/app/scripts/env.sh",
     "pion/app/scripts/link-stillfail.sh",
+    "pion/app/scripts/build-stillfail.sh",
+    "pion/app/scripts/core-init-sym.sh",
     "pion/app/scripts/android-pion.sh",
-    "pion/app/scripts/mac-app.sh",
-    "pion/app/scripts/win.sh",
     "pion/app/pion.toml",
     "pion/app/pion.lock",
     "pion/ui/pion.toml",
@@ -269,10 +271,6 @@ def _is_host_pr_direct(p: str) -> bool:
         return True
     if p.startswith(("pion/ui/", "pion/app/")) and "/native/" in p:
         return True
-    if p.startswith("pion/app/scripts/"):
-        base = p.rsplit("/", 1)[-1].lower()
-        if any(tok in base for tok in ("host", "android", "link")):
-            return True
     return False
 
 
@@ -343,6 +341,123 @@ def _is_coverage_ledger_app_input(p: str) -> bool:
     return "_test" not in base and "_wbtest" not in base and "fixture" not in base
 
 
+# Packages tested in `pion-ui-check`'s `pionc test --release --json pion/app -p ...` command.
+_UI_CHECK_APP_TEST_PACKAGES = frozenset({
+    "core",
+    "sfscreens",
+    "sfapp_assets_native",
+    "sfcore",
+    "sfbase",
+    "app_state",
+    "settings",
+    "sfgraphic",
+    "sffixture",
+    "sfreplay",
+    "sfdesk",
+    "sf_smoke",
+})
+
+# Leaf or specialized `pion/app/packages/<pkg>/` directories whose full consumer set is narrower than the whole app
+# (unknown new packages continue to fail open).
+_APP_LEAF_PACKAGE_GROUPS: dict[str, tuple[str, ...]] = {
+    "sfapp_realsize": ("ui_suites",),
+    "sfrealsize": ("ui_suites",),
+    "sfapp_pages_test": ("ui_suites",),
+    # `sf_smoke` (tested in `pion-ui-check`) dev-depends on `sfapptest`.
+    "sfapptest": ("ui_check", "ui_suites"),
+    "sfreplay_flows": ("ui_suites",),
+    "sfstorybook": ("ui_smoke",),
+    "stillfail_web": ("ui_suites", "fullstack"),
+    "sffilm": ("host",),
+    "stillfail_host": ("ui_check", "host", "host_win"),
+}
+
+# Explicit consumer groups for existing `pion/app/scripts/*` files (excluding `ALL_TRIGGER_EXACT` and
+# `ci_run_sharded_tests.py`; unknown new files under `pion/app/scripts/` continue to fail open).
+_APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
+    "pion/app/scripts/android-pion.sh": ("ui_check", "host"),
+    "pion/app/scripts/android.sh": ("ui_check",),
+    "pion/app/scripts/bench-android.sh": ("ui_check",),
+    "pion/app/scripts/bench.sh": ("ui_check",),
+    "pion/app/scripts/beta.sh": ("ui_check",),
+    "pion/app/scripts/build-stillfail.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/check-android-java.py": ("ui_check", "host"),
+    "pion/app/scripts/check-hygiene.sh": ("ui_check",),
+    "pion/app/scripts/check-invar-pin.sh": ("ui_check",),
+    "pion/app/scripts/check-native-host.sh": ("ui_check", "host", "host_win"),
+    "pion/app/scripts/check-shell-syntax.py": ("ui_check",),
+    "pion/app/scripts/check-terminal.sh": ("ui_check", "host"),
+    "pion/app/scripts/check-window-globals.py": ("ui_check",),
+    "pion/app/scripts/check-zero-hermes-test.sh": ("ui_check",),
+    "pion/app/scripts/check-zero-hermes.sh": ("ui_check", "host"),
+    "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
+    "pion/app/scripts/core-init-sym.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/core.sh": ("ui_check",),
+    "pion/app/scripts/env.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/film.sh": ("ui_check",),
+    "pion/app/scripts/ios-bundle.sh": ("ui_check",),
+    "pion/app/scripts/ios-product-test.sh": ("ui_check",),
+    "pion/app/scripts/ios.sh": ("ui_check",),
+    "pion/app/scripts/link-stillfail.sh": ("ui_check", "ui_suites", "host", "host_win"),
+    "pion/app/scripts/linux.sh": ("ui_check", "host"),
+    "pion/app/scripts/mac-app.sh": ("ui_check",),
+    "pion/app/scripts/mac-dmg-test.sh": ("ui_check",),
+    "pion/app/scripts/mac-dmg.sh": ("ui_check",),
+    "pion/app/scripts/pages-motion-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/pion_git_checkouts.sh": ("ui_check", "host_win"),
+    "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test"),
+    "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/rerecord.sh": ("ui_check", "ui_suites"),
+    "pion/app/scripts/sfstorybook_known_upstream_red.json": ("ui_smoke",),
+    "pion/app/scripts/test-stillfail-web.mjs": ("ui_suites",),
+    "pion/app/scripts/test_check_android_java.py": ("ui_check",),
+    "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
+    "pion/app/scripts/test_ci_plan_pion_ui.py": ("ui_check",),
+    "pion/app/scripts/test_ci_run_sharded_tests.py": ("ui_check",),
+    "pion/app/scripts/test_pion_git_checkouts.py": ("ui_check",),
+    "pion/app/scripts/test_prune_pion_git_cache.py": ("ui_check",),
+    "pion/app/scripts/testflight-asc.sh": ("ui_check",),
+    "pion/app/scripts/testflight-guard-test.sh": ("ui_check",),
+    "pion/app/scripts/testflight-guard.sh": ("ui_check",),
+    "pion/app/scripts/testflight-product-test.sh": ("ui_check",),
+    "pion/app/scripts/testflight-product.sh": ("ui_check",),
+    "pion/app/scripts/testflight-sign-test.sh": ("ui_check",),
+    "pion/app/scripts/testflight-sign.sh": ("ui_check",),
+    "pion/app/scripts/testflight.sh": ("ui_check",),
+    "pion/app/scripts/ui-motion-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/web-app.sh": ("ui_check",),
+    "pion/app/scripts/win-compiler.sh": ("ui_check", "host_win"),
+    "pion/app/scripts/win.sh": ("ui_check", "host_win"),
+    "pion/app/scripts/window-globals-baseline.json": ("ui_check",),
+}
+
+# Existing non-.sh files in `pion/app/scripts/` not referenced by any `pion-ui.yml` job or `pion-ui-check` test.
+_APP_SCRIPT_IGNORED = frozenset({
+    "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/scripts/gen-carried.mjs",
+    "pion/app/scripts/ios-product-test.m",
+    "pion/app/scripts/mac-dmg-bg.swift",
+    "pion/app/scripts/mac-dmg-layout.py",
+    "pion/app/scripts/mac-icon.swift",
+    "pion/app/scripts/mac_dmg_layout_test.py",
+    "pion/app/scripts/memory-idb.mjs",
+    "pion/app/scripts/switches_known_upstream_red.json",
+    "pion/app/scripts/test-pdf-web.mjs",
+    "pion/app/scripts/test_bench_android.py",
+    "pion/app/scripts/trace.mjs",
+    "pion/app/scripts/trace_test.mjs",
+    "pion/app/scripts/waitfor.mjs",
+})
+
+
+def _app_package_name(p: str) -> str | None:
+    if not p.startswith("pion/app/packages/"):
+        return None
+    rest = p[len("pion/app/packages/"):]
+    pkg, sep, _ = rest.partition("/")
+    return pkg if sep and pkg else None
+
+
 def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, event: str | None = None) -> dict[str, bool]:
     if force_all:
         return {k: True for k in ALL_KEYS}
@@ -353,7 +468,12 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if not p:
             continue
 
-        if main:
+        is_core_or_base_test = p.endswith("_test.pion") and p.startswith((
+            "pion/client-core/packages/",
+            "pion/base/packages/",
+        ))
+
+        if main and not is_core_or_base_test:
             for inputs, groups in MAIN_INPUTS:
                 if any(p.startswith(i) if i.endswith("/") else p == i for i in inputs):
                     for k in groups:
@@ -365,7 +485,54 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if p in ALL_TRIGGER_EXACT:
             return {k: True for k in ALL_KEYS}
 
-        if p.startswith("pion/ui/packages/sf_assets_data/"):
+        app_pkg = _app_package_name(p)
+        handled_narrow = False
+
+        if is_core_or_base_test:
+            out["client_core_test"] = True
+            if p.startswith(RULES_SCHED_SHARED_PREFIXES):
+                out["rules_sched"] = True
+            handled_narrow = True
+        elif p in _APP_SCRIPT_IGNORED:
+            handled_narrow = True
+        elif p in _APP_SCRIPT_GROUPS:
+            for k in _APP_SCRIPT_GROUPS[p]:
+                out[k] = True
+            handled_narrow = True
+        elif p.startswith("pion/ui/packages/") and p.endswith("_test.pion"):
+            out["ui_check"] = True
+            handled_narrow = True
+        elif app_pkg is not None and app_pkg in _APP_LEAF_PACKAGE_GROUPS:
+            if app_pkg == "stillfail_host" and p.startswith("pion/app/packages/stillfail_host/src/") and p.endswith("_test.pion"):
+                out["host"] = True
+            else:
+                for k in _APP_LEAF_PACKAGE_GROUPS[app_pkg]:
+                    out[k] = True
+                if app_pkg == "sfreplay_flows" and _is_coverage_ledger_app_input(p):
+                    out["client_core_contract"] = True
+            handled_narrow = True
+        elif app_pkg is not None and p.endswith("_test.pion"):
+            if app_pkg in _UI_CHECK_APP_TEST_PACKAGES:
+                out["ui_check"] = True
+                handled_narrow = True
+            elif app_pkg == "sfapp":
+                out["ui_smoke"] = True
+                out["ui_suites"] = True
+                if p.endswith("/kept_styles_wbtest_test.pion"):
+                    out["ui_check"] = True
+                handled_narrow = True
+            elif app_pkg == "stillfail":
+                out["ui_smoke"] = True
+                handled_narrow = True
+            elif app_pkg == "sfpages":
+                out["ui_suites"] = True
+                if p.endswith("/kept_styles_wbtest_test.pion"):
+                    out["ui_check"] = True
+                handled_narrow = True
+
+        if handled_narrow:
+            pass
+        elif p.startswith("pion/ui/packages/sf_assets_data/"):
             out["ui_check"] = True
             out["ui_smoke"] = True
             out["ui_suites"] = True
@@ -374,27 +541,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["client_core_test"] = True
         elif p.startswith("pion/app/android/"):
             out["host"] = True
-        elif p == "pion/app/scripts/check-android-java.py":
-            out["ui_check"] = True
-            out["host"] = True
-        elif p == "pion/app/scripts/test_check_android_java.py":
-            out["ui_check"] = True
-        elif p in (
-            "pion/app/scripts/prune_pion_git_cache.py",
-            "pion/app/scripts/test_prune_pion_git_cache.py",
-            # (pion-ui-check's shell syntax gate and its tests, and the upgrade preflight that gate holds to bash 3.2)
-            "pion/app/scripts/check-shell-syntax.py",
-            "pion/app/scripts/test_check_shell_syntax.py",
-            "pion/app/scripts/ci-upgrade-preflight.sh",
-        ):
-            out["ui_check"] = True
-        elif p in (
-            "pion/app/scripts/ui-motion-weights.json",
-            "pion/app/scripts/pages-motion-weights.json",
-            "pion/app/scripts/replay-motion-weights.json",
-        ):
-            out["ui_check"] = True
-            out["ui_suites"] = True
         elif p.startswith(("pion/ui/", "pion/app/")):
             # (the Wasm VM mini-programs run on is pion-packages' `wasm_vm`, pinned by pion/app's pion.toml and
             # pion.lock; pion/wasm_vm, its spec runner, benches and fixtures, is pion-wasm-vm.yml's alone)
@@ -457,7 +603,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p.startswith(("client/i18n/", "shared/")) or p in CORE_SHARED:
             out["client_core_test"] = True
 
-        if (
+        if not handled_narrow and (
             p.startswith(("pion/ui/packages/", "pion/app/packages/"))
             or p in ("pion/app/pion.toml", "pion/app/pion.lock")
             or (p.startswith(CLIENT_CORE_PREFIXES) and not p.startswith("pion/client-core/test/"))
@@ -807,6 +953,7 @@ def _is_main_ignored(path: str) -> bool:
         or path in _MAIN_IGNORED_GITHUB_FILES
         or path in _MAIN_IGNORED_SCRIPT_FILES
         or path in _MAIN_IGNORED_EXACT
+        or path in _APP_SCRIPT_IGNORED
         or path.startswith(_MAIN_IGNORED_ACTION_PREFIXES)
         or path.startswith(_MAIN_IGNORED_PREFIXES)
     )
