@@ -780,6 +780,7 @@ MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 PR_RUNS_LOOKED_AT = 5
 MAIN_CACHE_MAX_AGE_S = 4 * 3600
+SOFT_CACHE_MAX_AGE_S = 1800
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 MAIN_DEADLINE_S = 45.0
 
@@ -794,6 +795,36 @@ MAIN_CACHE_GROUPS = (
     "host_token",
     "host_engines",
 )
+
+# Match the host and station scopes in .github/actions/pion-cas/action.yml.
+MAIN_HARD_CACHE_SEED_INPUTS = {
+    k: ("pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh", "pion/base/pion.toml", "pion/rules/pion.toml") + (
+        ("pion/station-host/pion.toml", CODECGEN_WORKSPACE_MANIFEST, "pion/sched/pion.toml")
+        if k.startswith("host_") else ("pion/station/pion.toml", "pion/station-main/pion.toml")
+    )
+    for k in MAIN_CACHE_GROUPS
+}
+MAIN_SOFT_CACHE_SEED_INPUTS = {
+    k: ("pion/station/", "pion/station-main/", "pion/rules/", "pion/base/") + (
+        ("pion/station-host/", "pion/sched/packages/sched_core/", CODECGEN_RT_PREFIX) if k.startswith("host_") else ()
+    )
+    for k in MAIN_CACHE_GROUPS
+}
+MAIN_SOFT_CACHE_EXCLUDED_PREFIXES = (
+    "pion/station-host/tests/", "pion/station-main/scripts/", "pion/station/scripts/", "pion/station/docs/",
+    "pion/rules/proofs/", "pion/rules/protocol/", "pion/rules/scripts/", "pion/rules/test/",
+)
+
+
+def _hard_cache_input(k: str, path: str) -> bool:
+    if path in MAIN_HARD_CACHE_SEED_INPUTS[k] or path.startswith(".github/actions/pion-cas/"):
+        return True
+    # The station scope hashes the harness lockfiles, but excludes its sources and manifest.
+    roots = ("pion/station-host/",) if k.startswith("host_") else (
+        "pion/station/", "pion/station-main/", "pion/station-test-harness/",
+    )
+    return path.endswith("/pion.lock") and path.startswith(roots)
+
 
 PLAN_STEP = "Plan pion-station-main jobs"
 MAIN_UNIT_STEP = "Pion fmt, check, and unit tests"
@@ -1489,8 +1520,9 @@ def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
 def _fresh_main_cache_groups(
     raw_runs: list[dict], repo: str, run_id: int, run_number: int,
     jobs_of, groups: set[str], now_epoch: float, deadline: float, log,
+    paths_by_sha: dict[str, list[str]],
 ) -> set[str]:
-    """Return the subset of `groups` that actually executed and passed (not skipped) in a push:main run within 4h."""
+    """Check inputs since each group last ran and passed on main within 4h."""
     remaining = set(groups)
     fresh: set[str] = set()
     if not remaining:
@@ -1516,10 +1548,39 @@ def _fresh_main_cache_groups(
             log(f"main CAS freshness run {r['id']} jobs unavailable ({type(e).__name__}: {e})")
             break
         ev = group_evidence(r_jobs)
-        for k in list(remaining):
-            if ev.get(k) is None and _exact_runs(k, r_jobs):
-                fresh.add(k)
-                remaining.remove(k)
+        passed = {k for k in remaining if ev.get(k) is None and _exact_runs(k, r_jobs)}
+        if not passed:
+            continue
+        # Runs are newest first. An older pass cannot override this cache writer.
+        remaining -= passed
+        rid = r["id"]
+        sha = str(r["head_sha"]).lower()
+        try:
+            if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                raise ValueError(f"invalid head_sha {sha!r}")
+            if sha not in paths_by_sha:
+                _git("merge-base", "--is-ancestor", sha, "HEAD")
+                paths_by_sha[sha] = _changes(sha, "HEAD")
+            paths = paths_by_sha[sha]
+        except Exception as e:
+            log(f"{sorted(passed)}: refreshing main CAS cache (cannot verify ancestry or diff "
+                f"for main run {rid} at {sha!r}: {type(e).__name__}: {e})")
+            continue
+        for k in sorted(passed):
+            hard = next((p for p in paths if _hard_cache_input(k, p)), None)
+            if hard:
+                log(f"{k}: refreshing main CAS cache (hard cache input {hard!r} changed since main run {rid})")
+                continue
+            soft = next((p for p in paths if p.startswith(MAIN_SOFT_CACHE_SEED_INPUTS[k])
+                         and not p.startswith(MAIN_SOFT_CACHE_EXCLUDED_PREFIXES)
+                         and not is_test_source(p) and not is_doc_only(p) and not p.endswith(".md")), None)
+            if soft:
+                reason = f"shared source {soft!r} changed since main run {rid} {int(age)}s ago"
+                if age > SOFT_CACHE_MAX_AGE_S:
+                    log(f"{k}: refreshing main CAS cache ({reason} > {SOFT_CACHE_MAX_AGE_S}s)")
+                    continue
+                log(f"{k}: throttling main CAS refresh ({reason} <= {SOFT_CACHE_MAX_AGE_S}s)")
+            fresh.add(k)
     return fresh
 
 
@@ -1540,6 +1601,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id, run_number = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_NUMBER"])
 
+    paths_by_sha: dict[str, list[str]] = {head: []}
     jobs_cache: dict[int, list[dict]] = {}
 
     def jobs_of(rid: int) -> list[dict]:
@@ -1603,7 +1665,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                     log("baseline's commit is not an ancestor of this one: all")
                     valid_base = False
             if valid_base:
-                paths = _changes(sha, "HEAD")
+                paths = paths_by_sha[sha] = _changes(sha, "HEAD")
                 log(f"{len(paths)} files changed since the baseline")
                 if base.get("run_attempt") != 1:
                     evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_BOOL_KEYS}
@@ -1651,7 +1713,9 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                     continue
                 if anc_sha not in anc_changed_cache:
                     try:
-                        anc_changed_cache[anc_sha] = _input_changes(_changes(anc_sha, "HEAD"))
+                        if anc_sha not in paths_by_sha:
+                            paths_by_sha[anc_sha] = _changes(anc_sha, "HEAD")
+                        anc_changed_cache[anc_sha] = _input_changes(paths_by_sha[anc_sha])
                     except (OSError, subprocess.SubprocessError):
                         break
                 anc_changed = anc_changed_cache[anc_sha]
@@ -1668,10 +1732,11 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
 
     stale_check = {k for k in tree_reused if not out[k] and k in MAIN_CACHE_GROUPS}
     if stale_check:
-        fresh = _fresh_main_cache_groups(raw_runs, repo, run_id, run_number, jobs_of, stale_check, now, deadline, log)
+        fresh = _fresh_main_cache_groups(raw_runs, repo, run_id, run_number, jobs_of, stale_check, now, deadline, log,
+                                         paths_by_sha)
         for k in sorted(stale_check - fresh):
             out[k] = True
-            why[k] = "refreshing main CAS cache (no non-skipped push: main pass within 4h)"
+            why[k] = "refreshing main CAS cache (no fresh push: main cache within 4h)"
 
     for k in ALL_BOOL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
