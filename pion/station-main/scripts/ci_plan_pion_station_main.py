@@ -315,6 +315,8 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ("test_harness", "host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
     (("pnpm-lock.yaml", "cloud/package.json", "cloud/pnpm-lock.yaml"),
      ("host_portable_x64", "host_token")),
+    (("shared/shapes/",),
+     ("host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity")),
 )
 
 
@@ -657,7 +659,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
 
 WORKFLOW = ".github/workflows/pion-station-main.yml"
 MAIN_RUNS_LOOKED_AT = 5
-MAX_SKIP_REUSE_DEPTH = 5
+MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 PR_RUNS_LOOKED_AT = 5
@@ -956,6 +958,8 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
     "scripts/gate-rerun-check.mjs",
     "scripts/agents-paths.ts",
     "scripts/features-check.ts",
+    "pion/station/scripts/ci_plan_pion_station.py",
+    "pion/station/scripts/test_ci_plan_pion_station.py",
 })
 
 
@@ -1040,7 +1044,16 @@ def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of,
         start, end = str(prev.get("head_sha") or ""), str(cur.get("head_sha") or "")
         if prev["id"] == cur["id"] or not re.fullmatch(r"[0-9a-f]{40}", start) or start in (end, head):
             break
-        _git("merge-base", "--is-ancestor", start, end)
+        try:
+            _git("merge-base", "--is-ancestor", start, end)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1:
+                raise
+            # GitHub Actions can assign a lower run_number to a newer main commit (end < start < head).
+            # Skip such an out-of-order entry on linear main history while keeping fail-open for forks.
+            _git("merge-base", "--is-ancestor", end, start)
+            _git("merge-base", "--is-ancestor", start, head)
+            continue
         seg_changed = _input_changes(_changes(start, end))
         pending -= set(seg_changed)
         if not pending or time.monotonic() >= deadline:
@@ -1237,14 +1250,14 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         tree_reused = set(ALL_BOOL_KEYS)
         try:
             listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
-                          f"&exclude_pull_requests=true&per_page=20", token, deadline)
+                          f"&exclude_pull_requests=true&per_page=25", token, deadline)
             raw_runs = listing.get("workflow_runs") or []
         except Exception as e:
             log(f"main push runs lookup skipped after verified full pass ({type(e).__name__}: {e}); refreshing main CAS cache groups only")
             raw_runs = []
     else:
         listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-station-main.yml/runs?branch=main&event=push"
-                      f"&exclude_pull_requests=true&per_page=20", token, deadline)
+                      f"&exclude_pull_requests=true&per_page=25", token, deadline)
         raw_runs = listing.get("workflow_runs") or []
         base, api_jobs, passed, prior_chain = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
         for x in passed:
