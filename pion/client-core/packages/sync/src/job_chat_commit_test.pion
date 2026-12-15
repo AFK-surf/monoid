@@ -197,7 +197,7 @@ test "job chat commit: the immediate fleet subscription follows activity, runnin
   write(prefix + "\"title\":\"changed\",\"lastActiveAt\":0}")
   jcm_must(co_ran(sh, start, views::sql_fleet_active_today()) == 0, "unrelated title")
   let now = rt.now().to_string()
-  for data in [
+  for i, data in [
     "\"lastActiveAt\":" + now,
     "\"lastActiveAt\":" + now + ",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]",
     "\"lastActiveAt\":" + now + ",\"archived\":{\"at\":" + now + "}",
@@ -208,7 +208,8 @@ test "job chat commit: the immediate fleet subscription follows activity, runnin
     for ev in core.drain_pending_wire_events() {
       if ev.0.contains("\"id\":88,") { sent = true }
     }
-    jcm_must(sent && co_ran(sh, at, views::sql_fleet_active_today()) == 1, "immediate fleet " + data)
+    jcm_must(sent && co_ran(sh, at, views::sql_fleet_active_today()) == 0, "immediate fleet " + data)
+    jcm_must(co_ran(sh, at, views::sql_fleet_archived_days()) == (if i == 2 { 1 } else { 0 }), "archive reads " + data)
   }
   sh.dispose()
 }

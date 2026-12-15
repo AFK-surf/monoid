@@ -11,11 +11,9 @@ export const KNOWN_RUN = {
   "chats grouped | stations | 9a60ec23cfb52af3 | stepsMax": 10164,
   "connect | chats | f8a1423f2dbf18c0 | steps": 1522,
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
-  "fleet | chats | 27b20984e9467050 | steps": 529,
-  "fleet | chats | 27b20984e9467050 | stepsMax": 632,
   "fleet | chats | 483854e5a678ceb7 | steps": 182,
   "fleet | chats | 483854e5a678ceb7 | stepsMax": 186,
-  "fleet | stations | 27b20984e9467050 | calls": 15,
+  "fleet | stations | ecdcf16cd4c9ccef | calls": 15,
   "fleet | stations | 483854e5a678ceb7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
   "fleet | stations | 6249c7111fcf4c8b | steps": 603,
@@ -37,12 +35,9 @@ export const KNOWN_RUN = {
 export const KNOWN_TEN = {
   "connect | chats | f8a1423f2dbf18c0 | steps": 5022,
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 5022,
-  "fleet | chats | 27b20984e9467050 | steps": 1782,
-  "fleet | chats | 27b20984e9467050 | stepsMax": 2124,
   "fleet | chats | 483854e5a678ceb7 | steps": 572,
   "fleet | chats | 483854e5a678ceb7 | stepsMax": 576,
-  "fleet | stations | 27b20984e9467050 | calls": 50,
-  "fleet | stations | 27b20984e9467050 | stepsMax": 416,
+  "fleet | stations | ecdcf16cd4c9ccef | calls": 50,
   "fleet | stations | 483854e5a678ceb7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
   "fleet | stations | 6249c7111fcf4c8b | steps": 1898,
@@ -91,8 +86,8 @@ export const WHY = {
     "Whether a station's overview is readable as fitted (station_fit). otherPresets at fifty stations reads one station's fit again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
   "20b17f23098d5937":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "27b20984e9467050":
-    "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Ten times (fleet, stations): the most steps of one station's run (204 → 416), under SLACK and STEP_FREE at three times. Mender: the database performance line.",
+  "ecdcf16cd4c9ccef":
+    "Fleet checks the active time range once per authorized station on first read. Mender: the database performance line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
