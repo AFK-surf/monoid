@@ -27,5 +27,5 @@ fn run_count_defs(filling : Bool) -> Array[(String, String)] {
 }
 
 pub fn maint_run_counts(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
-  maint_counts(db, b, n, true)
+  maint_counts(db, b, n, CountSource::Running)
 }

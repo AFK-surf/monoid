@@ -5,10 +5,6 @@
 
 /// `<way> | <knob> | <fingerprint> | <kind>`: the most of its measure with the knob three times.
 export const KNOWN_RUN = {
-  "chats grouped | chats | 9a60ec23cfb52af3 | steps": 4027,
-  "chats grouped | chats | 9a60ec23cfb52af3 | stepsMax": 4027,
-  "chats grouped | stations | 9a60ec23cfb52af3 | steps": 10164,
-  "chats grouped | stations | 9a60ec23cfb52af3 | stepsMax": 10164,
   "fleet | stations | ecdcf16cd4c9ccef | calls": 15,
   "fleet | stations | 9b5c994343b63ef7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
@@ -62,8 +58,6 @@ export const WHY = {
     "Fleet reads one running count per online station by primary key. Mender: the database performance line.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "9a60ec23cfb52af3":
-    "Grouped chat list counts aggregated from chat_counts per (station, project) bucket across all stations in the workspace: scales with workspace stations (3440 -> 10164 at 3x stations) and sparse bucket fill (3440 -> 4027 at 3x chats), previously masked when chats grouped output grew above G_EDGE at 3x. Mender: the database performance line.",
   "6249c7111fcf4c8b":
     "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":
