@@ -246,3 +246,11 @@ let pending_core_failed : signals::Ref[Option[String]] = signals::ref_new(Option
 
 // origin: reports.mbt:526:1:27:27
 let weights_floor : Int = 32768
+
+// reports.pion: SHOWN_QUIET_AWAY_MS
+/// Away at least this long (the core's `CHECK_AWAY_MS`: its links asked again), the app back in front is kept quiet.
+let SHOWN_QUIET_AWAY_MS : Double = 3000.0
+
+// reports.pion: SHOWN_QUIET_MS
+/// How long the app back in front is kept quiet (`core::defer_wire_for`): its first frames and entry motion.
+let SHOWN_QUIET_MS : Double = 350.0

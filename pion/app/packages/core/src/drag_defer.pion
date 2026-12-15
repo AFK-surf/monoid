@@ -11,7 +11,9 @@ import "signals"
 // `waiting`, a value with bytes beside it, one that reads another's value) takes what waited for that one first (all
 // that waits, where it may read another's), so each subscription takes its messages in the order the core said them.
 // What waits is let go of, never taken, where its subscription's authorization, connection or core changes
-// (Client::invalidate_scope_inner, restarted, refresh_topic, stop): it was the old one's. Nothing waits before the
+// (Client::invalidate_scope_inner, restarted, refresh_topic, stop): it was the old one's. The app back in front waits
+// the same way for a moment (defer_wire_for), so its first frames and entry motion lay out no backlog of whole values,
+// taken in one batch as that moment ends. Nothing waits before the
 // core's handshake, while a conversation is recorded or given again, in the background, or where the app set no timer
 // (set_drag_flush_scheduler).
 
@@ -113,8 +115,9 @@ fn Client::take_sub_drag_deferred(self : Client, id : Int) -> Array[LaterItem] {
 }
 
 ///|
-/// Nothing waits: what did is let go of, never taken.
+/// Nothing waits: what did is let go of, never taken (and no quiet window stands: what it covered is gone).
 fn Client::clear_drag_deferred(self : Client) -> Unit {
+  wire_defer_until.v = -1.0
   for id in self.drag_deferred_ids {
     match collections::ordered_map_get_mapkey(self.subs, id) {
       Some(s) => {
@@ -224,6 +227,35 @@ fn drag_moving(now : Double) -> Bool {
 }
 
 ///|
+/// The app's next `ms` kept quiet (the app back in front, its first frames and entry motion): what the core says of a
+/// topic already shown waits as it does while a finger drags, taken in one batch as the time is up (drag_flush_tick).
+/// A first answer, a call's, an error and a value with bytes are taken as they come; so is everything where the app
+/// set no timer (set_drag_flush_scheduler). A finger's drag counts nothing of it (drag_moving).
+pub fn defer_wire_for(ms : Double) -> Unit {
+  if ms <= 0.0 {
+    return
+  }
+  let now = decode_now_ms()
+  if now >= 0.0 && now + ms > wire_defer_until.v {
+    wire_defer_until.v = now + ms
+  }
+}
+
+///|
+/// Whether the app is kept quiet at `now` (defer_wire_for); one over, or reaching further than wire_defer_most (the
+/// clock gone back), let go of.
+fn drag_quiet(now : Double) -> Bool {
+  if wire_defer_until.v < 0.0 {
+    return false
+  }
+  if now < 0.0 || now > wire_defer_until.v || wire_defer_until.v - now > wire_defer_most {
+    wire_defer_until.v = -1.0
+    return false
+  }
+  true
+}
+
+///|
 /// Whether what waits has waited `drag_defer_cap_ms` by `now`.
 fn drag_cap_hit(now : Double) -> Bool {
   drag_defer_since.v >= 0.0 && now - drag_defer_since.v >= drag_defer_cap_ms
@@ -246,11 +278,12 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
     return false
   }
   if drag_flush_scheduler.v is Option::None || tracer.v is Some(_) || receive_hook.v is Some(_) || !drag_foreground() {
+    wire_defer_until.v = -1.0
     flush_drag_deferred()
     return false
   }
   let now = decode_now_ms()
-  if !drag_moving(now) || drag_cap_hit(now) {
+  if !(drag_moving(now) || drag_quiet(now)) || drag_cap_hit(now) {
     flush_drag_deferred()
     return false
   }
@@ -355,15 +388,18 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
 }
 
 ///|
-/// A turn of drag_flush_tick set for as the drag stops (`wire_moving_ms` after the last move) or what waits has
-/// waited its most, whichever is first, between 16 and 110 ms from now; one set already stands.
+/// A turn of drag_flush_tick set for as the drag stops (`wire_moving_ms` after the last move) and a quiet window ends
+/// (defer_wire_for), or what waits has waited its most, whichever is first, between 16 and 110 ms from now; one set already stands.
 fn schedule_drag_flush(now : Double) -> Unit {
   if drag_flush_scheduled.v {
     return
   }
-  let rem_move = (wire_moving_ms - (now - wire_moving_at.v)).to_int() + 5
-  let rem_cap = if drag_defer_since.v >= 0.0 { (drag_defer_cap_ms - (now - drag_defer_since.v)).to_int() } else { rem_move }
-  let wait = if rem_move < rem_cap { rem_move } else { rem_cap }
+  let rem_move = if drag_moving(now) { (wire_moving_ms - (now - wire_moving_at.v)).to_int() + 5 } else { 0 }
+  // (a quiet window ends later than the drag's: waited out too)
+  let rem_quiet = if wire_defer_until.v >= 0.0 { (wire_defer_until.v - now).to_int() + 5 } else { rem_move }
+  let rem_wait = if rem_quiet > rem_move { rem_quiet } else { rem_move }
+  let rem_cap = if drag_defer_since.v >= 0.0 { (drag_defer_cap_ms - (now - drag_defer_since.v)).to_int() } else { rem_wait }
+  let wait = if rem_wait < rem_cap { rem_wait } else { rem_cap }
   schedule_drag_flush_in(if wait < 16 { 16 } else if wait > 110 { 110 } else { wait })
 }
 
@@ -390,7 +426,10 @@ pub fn drag_flush_tick() -> Unit {
     return
   }
   let now = decode_now_ms()
-  if drag_foreground() && drag_moving(now) && !drag_cap_hit(now) {
+  if !drag_foreground() {
+    wire_defer_until.v = -1.0
+    flush_drag_deferred()
+  } else if (drag_moving(now) || drag_quiet(now)) && !drag_cap_hit(now) {
     schedule_drag_flush(now)
   } else {
     flush_drag_deferred()

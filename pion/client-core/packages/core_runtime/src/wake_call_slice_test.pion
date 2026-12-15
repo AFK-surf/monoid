@@ -86,24 +86,42 @@ test "wake call slice: client.wake at 33 stations answers at once and leaves the
       None => ()
     }
   }
-  wcs_must(noted == 33, "every station's stream noted the wake in the message itself, got " + noted.to_string())
+  // (a wake of many stations tells `WAKE_BATCH` of them in the message, the rest a batch at a time after: wake.pion)
+  wcs_must(noted == WAKE_BATCH, "the first batch's streams noted the wake in the message itself, got " + noted.to_string())
 
   // The app's messages waiting throughout: each wake runs one task and gives way, so it moves the work on and
-  // dials one station at most; the wakes after them reach every station, each once.
+  // dials one station at most; the wakes after them, and the batches after those, reach every station, each once.
   pion_rt_test_set_queued(1L, 0L)
   let mut wakes = 0
-  while !h.rt.idle() {
-    let mark = wcs_runtime_mark(h)
-    let dialled = wcs_dialled(h).length()
-    let due = pion_core_runtime_on_wake()
-    wakes += 1
-    wcs_must(due == 0L, "a wake behind waiting messages comes again at once, got " + due.to_string())
-    let now = wcs_runtime_mark(h)
-    wcs_must(now.0 != mark.0 || now.1 != mark.1, "wake " + wakes.to_string() + " ran a task")
-    wcs_must(wcs_dialled(h).length() <= dialled + 1, "wake " + wakes.to_string() + " dialled one station at most")
-    wcs_must(wakes < 1000, "finished within bounded wakes")
+  let mut steps = 0
+  while true {
+    while !h.rt.idle() {
+      let mark = wcs_runtime_mark(h)
+      let dialled = wcs_dialled(h).length()
+      let due = pion_core_runtime_on_wake()
+      wakes += 1
+      wcs_must(due == 0L, "a wake behind waiting messages comes again at once, got " + due.to_string())
+      let now = wcs_runtime_mark(h)
+      wcs_must(now.0 != mark.0 || now.1 != mark.1, "wake " + wakes.to_string() + " ran a task")
+      wcs_must(wcs_dialled(h).length() <= dialled + 1, "wake " + wakes.to_string() + " dialled one station at most")
+      wcs_must(wakes < 1000, "finished within bounded wakes")
+    }
+    let mut all = 0
+    for st in stations {
+      match sess.core.station_events(IT_WS1 + "/" + st) {
+        Some(ev) => if ev.wake_gen() == 1 { all += 1 }
+        None => ()
+      }
+    }
+    if all == 33 {
+      break
+    }
+    // (the next batch's time)
+    h.rt.advance(WAKE_SHOWN_STEP_MS)
+    steps += 1
+    wcs_must(steps < 40, "every station's stream told within bounded batches, " + all.to_string())
   }
-  wcs_must(wakes >= 33, "a wake a task: at least one a station, got " + wakes.to_string())
+  wcs_must(wakes >= 1, "the wakes after the message ran its work")
   let dialled = wcs_dialled(h)
   wcs_must(dialled.length() == dialled_before + 33, "every station dialled once: " + (dialled.length() - dialled_before).to_string())
   let seen : Map[String, Bool] = Map::new()

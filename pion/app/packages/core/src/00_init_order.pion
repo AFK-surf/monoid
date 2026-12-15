@@ -148,6 +148,15 @@ let wire_moving_at : signals::Ref[Double] = signals::ref_new(-1.0)
 /// Inclusive window after the last move on the decode clock, in milliseconds.
 let wire_moving_ms : Double = 100.0
 
+// drag_defer.pion: wire_defer_until
+/// Until when (decode_now_ms's clock) the app's first frames back in front are kept quiet (defer_wire_for): what the
+/// core says of a topic already shown waits as it does while a finger drags; -1 none.
+let wire_defer_until : signals::Ref[Double] = signals::ref_new(-1.0)
+
+// drag_defer.pion: wire_defer_most
+/// The longest a quiet window may stand from now: one reaching further (the clock gone back) is let go of.
+let wire_defer_most : Double = 1000.0
+
 // drag_defer.pion: drag_defer_cap_ms
 /// The longest a subscription's messages wait while a finger keeps dragging, in milliseconds on decode_now_ms's clock:
 /// a drag longer than this takes them whole then, so what waits is never starved by a drag that does not end. It is
