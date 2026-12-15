@@ -188,10 +188,7 @@ pub fn listed_search_find(
     Some(base_codec::Json::Num(n, _)) => n == 1.0
     _ => false
   }
-  let untitled = match base_codec::json_get(doc, "title") {
-    Some(base_codec::Json::Str(_)) => false
-    _ => true
-  }
+  let untitled = chat_row_title_opt(doc, lang).is_none()
   let has_origin = match base_codec::json_get(doc, "origin") {
     Some(base_codec::Json::Null) | None => false
     _ => true

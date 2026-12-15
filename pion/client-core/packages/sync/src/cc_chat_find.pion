@@ -98,7 +98,7 @@ enum ChatFindFrom {
 
 /// The key rows are made under: this core's and its language's (a row made otherwise is made again).
 fn ClientCore::chat_find_key(self : ClientCore) -> String {
-  "pion/1/" + self.lang + "/"
+  "pion/2/" + self.lang + "/"
 }
 
 /// Whether the searches read `chat_find` (its table made here or found as this core makes it).

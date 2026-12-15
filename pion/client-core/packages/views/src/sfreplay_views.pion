@@ -485,6 +485,14 @@ pub fn project_chat_peek_raw(
   if is_archived {
     extra.push(("archived", base_codec::json_bool(true)))
   }
+  // (its record's `lastActiveAt`, which the listed row lets go of, for its time in words: `chat_whole_row_shown`)
+  match base_codec::json_get(raw, "lastActiveAt") {
+    Some(at) => extra.push(("lastActiveAt", at))
+    None => match base_codec::json_get(raw, "lastActive") {
+      Some(at) => extra.push(("lastActiveAt", at))
+      None => ()
+    }
+  }
   base_codec::json_obj(extra)
 }
 

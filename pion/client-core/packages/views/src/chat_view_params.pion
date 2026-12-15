@@ -598,7 +598,8 @@ pub fn project_chat_by_params(
         }
       }
       eff_archived = eff_archived || j_bool(chat_doc, "archived")
-      // Check optimistic `changing` archive overlay for unchatted session/anchor (`views.ts:6238-6240`).
+      // Check optimistic `changing` archive and rename overlays for unchatted session/anchor (`views.ts:6238-6240`).
+      let mut rename_ov : Option[String] = None
       match store::list_changing_for_station(db, eff_station) {
         sql::SqlResult::Ok(chs) => {
           let (cid_m, _) = collect_changing_overlays(chs)
@@ -616,16 +617,20 @@ pub fn project_chat_by_params(
                 Some(b) => eff_archived = b
                 None => ()
               }
+              rename_ov = match cid_m.get(anchor) {
+                Some(ov) if ov.rename_title.is_some() => ov.rename_title
+                _ => match cid_m.get(sess) {
+                  Some(ov) => ov.rename_title
+                  None => None
+                }
+              }
             }
             None => ()
           }
         }
         sql::SqlResult::Err(_) => ()
       }
-      let title = match j_opt_str(chat_doc, "title") {
-        Some(t) => t
-        None => i18n::tr(lang, "core-views.new_chat")
-      }
+      let title = chat_view_title(chat_doc, None, rename_ov, lang)
       let out : Array[(String, base_codec::Json)] = [
         ("archived", base_codec::json_bool(eff_archived)),
         ("me", chat_viewer(viewer_email)),

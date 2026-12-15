@@ -1387,14 +1387,14 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
               let row_j = views::project_chat_peek_raw(
                 final_st,
                 final_sess,
-                raw_row,
+                archived_row_in_words(raw_row, self.lang),
                 briefs,
                 self.viewer_marks,
                 self.rt.now(),
                 lang=self.lang,
                 fails_gone=self.current_fails_gone_for_station(final_st),
               )
-              return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(row_j), tolerant=true), None))
+              return Some(protocol::CoreEvent::Value(id, self.chat_peek_archived_shown(row_j), None))
             }
           }
           ChatPeekState::Loaded(None, ag) => {
@@ -1419,7 +1419,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
     }
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(j), tolerant=true), None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.chat_peek_archived_shown(j), None))
   }
 }
 

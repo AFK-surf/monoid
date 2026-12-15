@@ -1275,19 +1275,7 @@ pub fn project_chat(
     Some(_) => j_arr(thread_json, "people")
     None => j_arr(chat_doc, "people")
   }
-  let title = match chat_row_ov.rename_title {
-    Some(rt_title) => if rt_title.length() > 0 { rt_title } else { i18n::tr(lang, "core-views.new_chat") }
-    None => match j_opt_str(chat_doc, "title") {
-      Some(t) => t
-      None => match thread_rec {
-        Some(_) => match j_opt_str(thread_json, "title") {
-          Some(t) => t
-          None => i18n::tr(lang, "core-views.new_chat")
-        }
-        None => i18n::tr(lang, "core-views.new_chat")
-      }
-    }
-  }
+  let title = chat_view_title(chat_doc, match thread_rec { Some(_) => Some(thread_json); None => None }, chat_row_ov.rename_title, lang)
 
   let eff_archived_bool = match chat_row_ov.archive_override {
     Some(ab) => ab

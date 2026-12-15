@@ -95,7 +95,7 @@ fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : 
     ("id", base_codec::json_str(id)),
     ("session", base_codec::json_str(id)),
     ("thread", present::cj_at(hit, "thread")),
-    ("title", base_codec::json_str(if title.length() > 0 { title } else { i18n::tr(lang, "core-views.new_chat") })),
+    ("title", base_codec::json_str(views::chat_title_or_new(Some(title), lang))),
     ("agents", base_codec::json_arr([])),
     ("unread", base_codec::json_bool(false)),
     ("mine", base_codec::json_bool(false)),

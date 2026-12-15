@@ -518,8 +518,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           let k = match linked.get(href) { Some(s) => s; None => continue }
           let c = match found.get(k) { Some(c) => c; None => continue }
           if c.archived && !c.marked { continue }
-          let title = c.title.unwrap_or("")
-          let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(if title == "" { i18n::tr(lang, "core-views.new_chat") } else { title }))]
+          let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(views::chat_title_or_new(c.title, lang)))]
           match c.thread { Some(t) => fields.push(("thread", base_codec::json_int(t))); None => () }
           if c.archived { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", kj_str(i18n::tr(lang, "core-views.search.archived")))) }
           let agents = memo.agents_of(k, c.json, lang)
