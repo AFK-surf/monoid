@@ -970,3 +970,40 @@ test "paged sidebar grouped by project: running chat finishing under pointer sta
   t.run_for(ui::move_most_ms * 2.0)
   if paged_y(t, "Run-1") is Some(_) { panic("Run-1 must exit once pointer leaves sidebar") }
 }
+
+///|
+test "paged sidebar grouped by project: press more to show unclassified chats already loaded during hover" {
+  let base = fixture_app("projects-grouped")
+  let loaded = signals::signal(false)
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let page = signals::computed(fn(_) {
+    let items = []
+    if loaded.get() {
+      for i in 0..<12 { items.push(held_row("Stopped-\{i}", 1, false)) }
+    }
+    let groups = [
+      obj([("kind", .String("unclassified")), ("key", .String("unclassified")), ("label", .String("未分类")), ("items", .Array(items)), ("chatCount", .Number(12.0, None))]),
+      obj([("kind", .String("project")), ("project", .String("P01")), ("key", .String("project:P01")), ("label", .String("P01")), ("items", .Array([held_row("Active", 1, false)])), ("chatCount", .Number(1.0, None))]),
+    ]
+    sfbase::Topic::{ value: Some(obj([("groups", .Array(groups)), ("projects", .True), ("more", .Number(0.0, None))])), error: None, version: if loaded.get() { 2 } else { 1 } }
+  }, loc="src/sfapp/chats_window_wbtest_test.pion@stillfail")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chats" && settings::text(Some(codec::Json::Object(params)), "groupBy") == "project" { page.get() } else { (base.topic_read)(name, params) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/chats_window_wbtest_test.pion:993@stillfail")
+  t.run_for(window_opened_ms)
+  let more = sf::t("web-main.projects.group_more", args=[("n", "12")])
+  let at = match paged_y(t, more) { Some(y) => y; None => panic("missing unclassified group link") }
+  t.move_to(140.0, at)
+  t.run_for(ui::move_most_ms)
+  // A previously expanded group can get its rows back when it reopens under the pointer.
+  loaded.set(true)
+  t.run_for(ui::move_most_ms)
+  if paged_y(t, more) != Some(at) || paged_y(t, "Stopped-0") is Some(_) { panic("hover must keep the link in place") }
+  t.press_at(140.0, at)
+  t.release(140.0, at)
+  t.run_for(ui::move_most_ms)
+  if paged_y(t, more) is Some(_) || paged_y(t, "Stopped-0") is None || paged_y(t, "Stopped-11") is None {
+    panic("press must reveal the loaded rows without moving the pointer")
+  }
+}
