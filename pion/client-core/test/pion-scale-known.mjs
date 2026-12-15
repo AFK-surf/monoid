@@ -17,9 +17,6 @@ export const KNOWN_RUN = {
   "fleet | stations | 6249c7111fcf4c8b | steps": 603,
   "fleet | stations | 6249c7111fcf4c8b | stepsMax": 603,
   "tags | stations | a8d3780a0d8bd51c | calls": 15,
-  "usageWorkload 30d | stations | * | perOutCalls": 8,
-  "usageWorkload station | stations | * | perOutCalls": 8,
-  "usageWorkload | stations | * | perOutCalls": 8,
 };
 
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
@@ -47,12 +44,6 @@ export const KNOWN_TEN = {
   "usage | stations | * | perOutSteps": 215,
   "usage | stations | 13fc0b7b76050789 | stepsPerG": 98,
   "usage | stations | c14fb781a9157e72 | stepsPerG": 117,
-  "usageWorkload 30d | stations | * | perOutCalls": 20,
-  "usageWorkload 30d | stations | * | perOutSteps": 240,
-  "usageWorkload station | stations | * | perOutCalls": 20,
-  "usageWorkload station | stations | * | perOutSteps": 240,
-  "usageWorkload | stations | * | perOutCalls": 20,
-  "usageWorkload | stations | * | perOutSteps": 240,
 };
 
 export const GROWS_RUN = {
@@ -68,7 +59,7 @@ export const FULLSCAN = {};
 /// What each statement the tables name is (its fingerprint; `*` a whole way's), and who mends it.
 export const WHY = {
   "*":
-    "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, usage (its statements' steps grow with the stations named), usageWorkload and its 30d and station kinds (steps 24 → 240), profile, stationMove chats most, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
+    "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, usage (its statements' steps grow with the stations named), profile, stationMove chats most, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
   "13fc0b7b76050789":
     "Each named station's usage rollup (usage_rollup, address IN json_each): a run's steps grow with the workspace's stations (26 → 98 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "183936e5fd467a1b":
