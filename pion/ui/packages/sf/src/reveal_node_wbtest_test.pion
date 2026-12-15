@@ -277,17 +277,26 @@ test "a room on two lines said as a node, opened and closed a second time (the o
   // (each number the same but for what working it out in another order leaves in its last digits: the scene's
   // instance buffer holds and moves them in single precision)
   let near = fn(a : Double, b : Double) { (a - b).abs() <= 1.0e-4 }
+  // (but where they are down: on its way the node's words slide as one rigid piece, set on the pixels only at rest
+  // (invar 3783873), the old one's each frame on the pixels, so each frame's words are all one `dy` off the old one's,
+  // under half a point; at rest they are the same, held by the test before)
+  let dys = collections::arr_makei(old.length(), fn(k) {
+    let (o, n) = (old[k], new[k])
+    if o.0.length() >= 1 && n.0.length() >= 1 { n.0[0].1 - o.0[0].1 } else { 0.0 }
+  })
   let alike = collections::arr_makei(old.length(), fn(k) {
     let (o, n) = (old[k], new[k])
+    let dy = dys[k]
+    dy.abs() <= 0.5 &&
     o.0.length() == n.0.length() &&
-    collections::arr_iter(o.0).zip(collections::arr_iter(n.0)).all(fn(p) { near(p.0 .0, p.1 .0) && near(p.0 .1, p.1 .1) && p.0 .2 == p.1 .2 }) &&
+    collections::arr_iter(o.0).zip(collections::arr_iter(n.0)).all(fn(p) { near(p.0 .0, p.1 .0) && near(p.0 .1 + dy, p.1 .1) && p.0 .2 == p.1 .2 }) &&
     o.1.length() == n.1.length() &&
 
     collections::arr_iter(o.1)
     .zip(collections::arr_iter(n.1))
     .all(fn(p) {
       p.0 .0 == p.1 .0 &&
-      near(p.0 .1, p.1 .1) &&
+      near(p.0 .1 + dy, p.1 .1) &&
       near(p.0 .2, p.1 .2) &&
       near(p.0 .3, p.1 .3) &&
       near(p.0 .4, p.1 .4) &&
