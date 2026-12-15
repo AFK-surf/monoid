@@ -44,7 +44,7 @@ fn ClientCore::station_legacy_lock_wait(self : ClientCore, st : String, cause : 
 
 /// `views.ts` `stations(scope)`: the workspace's stations as its view lists them (`None`: its view not here, or not
 /// one this account may read now).
-fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[(String) -> Bool] = None) -> Option[Array[present::StationInfo]] {
+fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[(String) -> Bool] = None, with_last_seen : Bool = true) -> Option[Array[present::StationInfo]] {
   let view = match self.workspace_doc_or_none(ws) {
     Some(j) => j
     None => return None
@@ -66,10 +66,10 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
       Some(f) => f(address)
       None => !present::link_down(state, last, cause)
     }
-    if !online { offline.push(address) }
+    if with_last_seen && !online { offline.push(address) }
     stations.push((s, id, address, online))
   }
-  if offline.length() > 1 { self.preload_station_last_seen(ws, offline) }
+  if with_last_seen && offline.length() > 1 { self.preload_station_last_seen(ws, offline) }
   for row in stations {
     let (s, id, address, online) = row
     let emoji = present::cj_text(s, "emoji")
@@ -92,7 +92,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[
       os_icon: os.is_some(),
       online,
       // (`#stationsOf`'s `lastSeen`: the cloud's where it is up, else the later of the cloud's and this device's last contact)
-      last_seen: if online { present::pt_u64(present::cj_get(s, "last_seen")) } else { self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")) },
+      last_seen: if !with_last_seen { None } else if online { present::pt_u64(present::cj_get(s, "last_seen")) } else { self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")) },
       version: match present::cj_get(s, "version") { Some(v) => v; None => base_codec::Json::Null },
       joined: present::cj_true(s, "joined"),
     })
