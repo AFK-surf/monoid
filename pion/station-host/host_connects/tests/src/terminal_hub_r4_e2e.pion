@@ -704,7 +704,8 @@ fn test_terminal_hub_typist_behind_told_the_end(w : World, base : String) -> Res
     let view_h = h.clone()
     let view_tok = host_runtime::CancelToken::new()
     let view_done = AtomicInt::new(0)
-    let flood = "awk 'BEGIN{s=\"\"; for(j=0;j<16;j++) s=s \"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\"; for(i=0;i<" + HUB_END_FLOOD_LINES.to_string() + ";i++) printf \"%04d:%s\\n\", i, s}' && exit 3\n"
+    // The shell can print its prompt after the command echo. Start a new line so the prompt cannot prefix 0000:.
+    let flood = "awk 'BEGIN{printf \"\\n\"; s=\"\"; for(j=0;j<16;j++) s=s \"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\"; for(i=0;i<" + HUB_END_FLOOD_LINES.to_string() + ";i++) printf \"%04d:%s\\n\", i, s}' && exit 3\n"
     let _ = tcp_write(w, cli, head_rw + "\n" + host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, flood))
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
