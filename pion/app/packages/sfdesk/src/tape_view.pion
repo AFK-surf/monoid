@@ -127,7 +127,9 @@ fn tape_off() -> Unit {
 /// confirmed in the workspace's safe mode, nor 连接 or 用量, a page across the pane).
 pub fn tape_holds(src : sfbase::Source, w : sfbase::Workspace, width : Double) -> Bool {
   let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
-  let bare = place_bare(lit_place())
+  let lit = lit_place()
+  // (远程 with nothing open: its launchpad the pane's whole, as a place with no sidebar)
+  let bare = place_bare(lit) || (lit == "remote" && sfbase::remote_workspace_on_now() && !sfpages::remote_sidebar_shown())
   !gated && !bare && (sf::layout(width) is sf::Layout::Medium || sf::native_on() || sf::native_able())
 }
 

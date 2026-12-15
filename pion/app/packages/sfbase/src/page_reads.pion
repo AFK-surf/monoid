@@ -382,7 +382,9 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     Page::Place("remote") => {
       let terms_on = (src.asks_terminals)()
       OpenReads::{
-        asks: ({ let joined : Array[(String, collections::OrderedMap[String, codec::Json])] = []; joined.push(stations); let rest : Array[(String, collections::OrderedMap[String, codec::Json])] = if wide { [("prefs", collections::ordered_map_new())] } else { [] }; for x in rest { joined.push(x) }; joined }),
+        // (the prefs too: 实验性功能's remoteWorkspace says which 远程 is drawn; the wide frame's workbench's tabs, as it
+        // was, kept in them)
+        asks: [stations, ("prefs", collections::ordered_map_new())],
         then: Some(fn(read) {
           let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []
           match read(stations) {

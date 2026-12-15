@@ -27,6 +27,8 @@ on:
       - "pion/station-host/host_sessions/src/plugins_door.pion"
       - "pion/station-host/host_plugins/src/install.pion"
       - "pion/station-host/host_plugins/src/asks.pion"
+      - "station/src/mesh/ws-records-routes.ts"
+      - "pion/station-host/host_mesh/src/ws_records_plane.pion"
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
@@ -3829,6 +3831,9 @@ jobs:
             pion/station-host/host_sessions/src/plugins_door.pion
             pion/station-host/host_plugins/src/install.pion
             pion/station-host/host_plugins/src/asks.pion
+            # (a workspace's records' routes the contract pins, both stations')
+            station/src/mesh/ws-records-routes.ts
+            pion/station-host/host_mesh/src/ws_records_plane.pion
             client/i18n
             shared
             web/public/avatars

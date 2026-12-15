@@ -23,6 +23,7 @@ import { followLock } from "./lock-sync.ts";
 import { followPersons } from "./person-sync.ts";
 import { tellLocks } from "./lock-events.ts";
 import { followMarks, stationMarksOf, tellMarks } from "./station-marks.ts";
+import { followRecords, tellRecords, wsRecordsOf } from "./ws-records.ts";
 import { followWays, tellWays, waysOf } from "./ways.ts";
 import { personChainsOf } from "./serve.ts";
 import { deviceBuildsOf } from "./device-builds.ts";
@@ -235,6 +236,16 @@ export const MeshLive = Layer.effectDiscard(
       );
       yield* Effect.acquireRelease(
         Effect.sync(() => tellMarks(stationMarksOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
+        (stop) => Effect.sync(stop),
+      );
+      // The workspaces' records (mesh/ws-records.ts): each full station keeps them all, brought level row by row with
+      // the others (through the hub where it serves `records`: hub-sync.ts), and their changes told to the devices.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => followRecords(wsRecordsOf(cloud.state), cloud.state, call, undefined, (ws) => hub()?.carriesRecords(ws) ?? false, watchHub)),
+        (stop) => Effect.sync(stop),
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => tellRecords(wsRecordsOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
         (stop) => Effect.sync(stop),
       );
       // Offline rescue trust snapshot (<data>/rescue/trust.json + .bak), debounced on cloud/ways/lock changes.

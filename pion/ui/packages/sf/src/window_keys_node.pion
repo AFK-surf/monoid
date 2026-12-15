@@ -56,21 +56,23 @@ fn window_keys_at_line(kl : KeysLine, roots : paint::CornerRoots) -> (Double, Do
 /// when omitted, falls back to `whole` + `layout(width)`. `dark`: when true in Light mode (e.g. over a dark full-window
 /// video stage), switches the pill glass, solid fallback, and button icons/hover wash to dark-surface styling.
 /// `dock`: in a window of the run beside the first, what takes what it shows back there (移回主窗口), its key first in
-/// the pill, before minimize (`[移回主窗口 | − | □ | ×]`); none (the first window's, a window run alone), the three.
+/// the pill, before minimize (`[移回主窗口 | − | □ | ×]`), named `dock_label` where the app says it otherwise; none (the
+/// first window's, a window run alone), the three.
 /// `close`: what its close button does, where the app says it otherwise than the window's own close (the first window
 /// hidden while another of the run is the app whole); none, the window's own close (@ui.window_act 3).
 
-pub fn window_keys_node(root : view::View, whole? : () -> Bool, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], close? : () -> Unit, loc~ : String = "") -> Unit {
+pub fn window_keys_node(root : view::View, whole? : () -> Bool, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], dock_label? : () -> String, close? : () -> Unit, loc~ : String = "") -> Unit {
   let whole = match whole { Some(v) => v, None => fn() { false } }
   let dark = match dark { Some(v) => v, None => fn() { false } }
 
-  window_keys_made(loc=loc, root, whole, fn(_) { }, line?=line, dark=dark, dock?=dock, close?=close)
+  window_keys_made(loc=loc, root, whole, fn(_) { }, line?=line, dark=dark, dock?=dock, dock_label?=dock_label, close?=close)
 }
 
 ///|
 /// window_keys_node's buttons, `made` given their pill as it is made (a test's hold on it).
 
-fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -> Unit, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], close? : () -> Unit, loc~ : String = "") -> Unit {
+fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -> Unit, line? : () -> KeysLine, dark? : () -> Bool, dock? : () -> Option[() -> Unit], dock_label? : () -> String, close? : () -> Unit, loc~ : String = "") -> Unit {
+  let dock_label = match dock_label { Some(f) => f, None => fn() { t("web-pages.window.backToMain") } }
   let dark = match dark { Some(v2) => v2, None => fn() { false } }
   let dock = match dock { Some(f) => f, None => fn() { Option::None } }
   // (whether its pill holds 移回主窗口, the window's own to know (window_keys_w: its width, what is kept clear of it),
@@ -135,7 +137,7 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
       // (移回主窗口 first, as the window's own: the maximize button still second from the right)
       r.show(at_once=true, docked, fn(k) {
         k.row(.Is(true)) |> ignore
-        icon_button_by(loc=loc, k, "window-dock", fn() { t("web-pages.window.backToMain") }, fn(_) {
+        icon_button_by(loc=loc, k, "window-dock", dock_label, fn(_) {
           match signals::untracked(dock) {
             Some(f) => f()
             Option::None => ()

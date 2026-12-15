@@ -51,11 +51,13 @@ fn foot_jobs_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Double {
   let trouble = foot_trouble_of(src, workspace) is Some(_)
   let jobs = foot_jobs_of(src, workspace) > 0
+  // (a sign-in waited for, an agent driving a screen: a line of its own over the rest, as tall as the trouble's)
+  let live = if sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 { 2.0 * ui::Space::S2.px() + ui::Space::S8.px() } else { 0.0 }
   if !trouble && !jobs {
-    return 0.0
+    return live
   }
   let line = if trouble { ui::Space::S8.px() } else { ui::Space::S6.px() }
-  2.0 * ui::Space::S2.px() + line
+  live + 2.0 * ui::Space::S2.px() + line
 }
 
 ///|
@@ -67,7 +69,21 @@ fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool) -> Unit {
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
-  o.show(at_once=true, fn() { trouble() is Some(_) || jobs() > 0 }, fn(band) {
+  let band_shows = fn() { trouble() is Some(_) || jobs() > 0 }
+  // (a sign-in waited for, an agent driving a screen (远程's tabs and windows that want the person), a line of its own
+  // over the band, the lists left clear over it: lists_foot_h; the rest the rail's 远程's count says, quietly)
+  // (the new 远程's alone: 实验性功能's remoteWorkspace)
+  o.show(at_once=true, fn() { sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }, fn(line) {
+    sf::style_node(line, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + (if band_shows() { 0.0 } else { side_foot_inset(at().bar) })))) }, loc="src/sfdesk/lists.pion@stillfail")
+    line.fades(.Is((0.0, 14.0, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    line.box(fn(scrim) {
+      scrim.over(.Is(true), loc="src/sfdesk/lists.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/lists.pion@stillfail")
+    |> ignore
+    foot_live_node(line, src)
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  o.show(at_once=true, band_shows, fn(band) {
     sf::style_node(band, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar)))) }, loc="src/sfdesk/lists.pion@stillfail")
     band.fades(.Is((0.0, 14.0, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
     band.box(fn(scrim) {
@@ -107,6 +123,65 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
     }, loc="src/sfdesk/lists.pion@stillfail")
   }, loc="src/sfdesk/lists.pion@stillfail")
 }
+
+///|
+/// What wants the person in the foot's line `line` (lists_foot_node's: sfpages' remote_urgent_rows, a sign-in waited
+/// for, a screen an agent drives): its mark (in the accent) and its words (sfpages' remote_live_words: its name, or how
+/// many), pressed the one come back to, or their list over it (from its line, as wide as the sidebar), and the one's ×
+/// closing it.
+fn foot_live_node(line : view::View, src : sfbase::Source) -> Unit {
+  let rows = fn() { sfpages::remote_urgent_rows(src) }
+  let shown : signals::Ref[Int] = signals::ref_new(0)
+  let chip : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  line.box(fn(k) {
+    k.grow(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    chip.v = Some(sf::count_chip_node(k, fn() { sfpages::remote_live_words(rows) }, fn(_) {
+      if signals::untracked(fn() { rows().length() }) == 1 {
+        sfpages::remote_live_open_one(src, rows)
+        return
+      }
+      let from : sf::Anchor = match chip.v {
+        Some(c) if c.alive() => .Node(c)
+        _ => .Unanchored
+      }
+      sf::panel_nodes(sf::t("web-pages.remote.live.heading"), fn(v, close) {
+        let tips = match sf::panel_tips_of(v) {
+          Some(t) => t
+          Option::None => sf::TipLayer::new(fn() { Option::None })
+        }
+        sfpages::remote_live_list_node(v, src, rows, tips, close)
+        // (none open any more: nothing left to show)
+        v.reacts(fn() { rows().is_empty() }, at_start=false, fn(none) {
+          if none && shown.v > 0 {
+            sf::close_presented_of(shown.v)
+          }
+        })
+      }, from=from, w=foot_live_list_w, side=view::Side::Top, along=.Start, offset=6.0, hugs=true, gone=fn() { shown.v = 0 })
+      shown.v = sf::last_presented()
+    }, lead=fn(r) {
+      sf::icon_node(r, "monitor", foot_glyph, .By(fn() { if sfpages::remote_live_lit(rows) { sf::theme().p.primary } else { sf::theme().p.text } }), name_now=fn() { sfpages::remote_live_icon(rows) }, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    }, look=sf::ChipLook::Row, loc="src/sfdesk/lists.pion@stillfail"),)
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  |> ignore
+  // (the one's ×, always there: nothing else closes it here)
+  line.show(fn() { rows().length() == 1 }, fn(x) {
+    sf::icon_button_node(x, "close", fn() { sfpages::remote_live_end_label(rows) }, fn() { sfpages::remote_live_end_one(src, rows) }, size=ui::Space::S8.px(), icon_size=foot_live_close_icon, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  line.owns(fn() {
+    if shown.v > 0 {
+      sf::close_presented_of(shown.v)
+    }
+  })
+  |> ignore
+}
+
+///|
+/// The list of what is open now from the sidebar's foot: about as wide as the sidebar.
+let foot_live_list_w : Double = 280.0
+
+///|
+/// The foot's ×'s cross.
+let foot_live_close_icon : Double = 14.0
 
 ///|
 /// The foot's 运行中 list (open_jobs_node) presented over its chip `chip` as wide.jobs_open comes to say so: a panel 280

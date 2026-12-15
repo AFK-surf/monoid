@@ -741,7 +741,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false)]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]
@@ -1231,3 +1231,7 @@ let fixture_terminal_made_cwd : String = "~/still.fail/app"
 
 // origin: terminal_fixture.mbt:106:1:45:45
 let fixture_terminal_made_screen : String = "\u{1b}[32m~/still.fail/app\u{1b}[0m \u{1b}[36mmain\u{1b}[0m \u{1b}[32m❯\u{1b}[0m "
+
+// (remote_folders_fixture.pion: 远程's folders and bookmarks as the made-up core keeps them, put back as a fixture is
+// made: fix_records_seed)
+let fix_records : Array[codec::Json] = []

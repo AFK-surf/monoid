@@ -181,7 +181,9 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                   (_, Some(u)) if (match u { .Setting(_) | sfbase::Page::Place(_) => true, _ => false }) => Some(sfbase::back_label(u))
                   _ => Option::None
                 },
-                top: 0.0,
+                // (the new 远程's launchpad names itself in its own title at its top: under the window's own buttons'
+                // band where they are the app's, never under them)
+                top: if page() == sfbase::Page::Place("remote") && sfbase::remote_workspace_on_now() && ui::window_keys_own_now() { sf::window_keys_band } else { 0.0 },
                 foot: 0.0,
                 named: false,
               }
@@ -249,33 +251,32 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("place/stations", fn(a, core, here, stint, frame, width) {
       stations_place_node(a, src, core, here, stint, frame, width, tips=tips)
     })
+    // (远程: its canvas beside its sidebar of tabs, the launchpad (remote_hub_node) while none is shown, its tabs' bars
+    // the pane's top row, clear of the folded sidebar's keys and the window's corner as a chat's bar is)
     sfbase::Page::Place("remote") =>
-    Some(("place/remote", fn(v, _page, _under, _stint, k) {
-      v.switch_by(fn() {
-        sfbase::workspace_owners_version.get() |> ignore
-        collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, sfbase::workspace_explicit_owner_of(w.id)) })
-      }, fn(p, ws_id) {
-        guard ws_id is Some((wid, _)) else { return }
-        sfbase::record_entry_identity(k, wid)
-        pane_made_host(p, src, k)
-        let ends = pane_chat_bar_ends(src, p)
-        let width = fn() {
-          let ww = p.window_w()
-          match sfbase::workspace_in_view(src).0 {
-            Some(w) => ww - fold_target(src, w, ww).1.col
-            Option::None => ww
-          }
+    made_k("place/remote", fn(a, core, here, _stint, frame, width, k) {
+      let ends = pane_chat_bar_ends(src, a)
+      let bar_ends = sf::BarEnds::{
+        start: fn() { sf::dmax(12.0, (ends.start)(true)) },
+        end: fn() { (ends.end)(false, false) },
+        over: ends.over,
+      }
+      // (实验性功能's remoteWorkspace off: its workbench, the tabs of the station's views opened from the list beside
+      // it, as it was)
+      a.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+        b.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+        if on {
+          sfpages::remote_arc_canvas_node(b, src, fn() { here().workspace }, tips, fn(c) {
+            sfpages::remote_hub_node(c, src, fn() { here().workspace }, on_back=core.pop, frame=frame, width=width, tips=tips, live_listed=false)
+          }, bar_ends=bar_ends, width=width, shown=pane_shows(k))
+        } else {
+          sfpages::remote_workbench_node(b, src, fn() { here().workspace }, tips, bar_ends=bar_ends, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
+            side_screen_shown(src, st, sc) ||
+            (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
+          })
         }
-        sfpages::remote_workbench_node(p, src, fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, wid, fn(w) { w.id }) }, tips, bar_ends=sf::BarEnds::{
-          start: fn() { sf::dmax(12.0, (ends.start)(true)) },
-          end: fn() { (ends.end)(false, false) },
-          over: ends.over,
-        }, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
-          side_screen_shown(src, st, sc) ||
-          (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
-        })
       }, loc="src/sfdesk/page_pane.pion@stillfail")
-    }),)
+    })
     // (a place of the rail's whose page is one of those: that page, at the stack's root (no back over it, place_page's),
     // made under its own kind)
     // (a place of the rail's whose page is one of those: that page, at the stack's root (no back over it, place_page's),

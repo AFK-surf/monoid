@@ -1453,6 +1453,24 @@ function boardDraftsOf(now: number): J {
   return { drafts, owed: [], met: UP.map((a) => a.slice(3)), files: { maple: ["f-0"], studio: ["f-6"] }, took: true };
 }
 
+/// A workspace's records as the device keeps them (`cc_ws_records.pion`): the 远程 page of a real team, eight folders
+/// (the team's and the person's own) and forty bookmarks of its stations' screens and terminals, two deleted.
+function wsRecordsOf(now: number): J {
+  const rows: J = {};
+  const put = (r: J) => void (rows[`${r.kind}\u001f${r.scope}\u001f${r.owner}\u001f${r.id}`] = r);
+  for (let i = 0; i < 8; i++) {
+    const scope = i < 3 ? "team" : "personal";
+    put({ kind: "remote_folder", scope, owner: scope === "team" ? "" : "a@x.com", id: `f${i}`, rank: String.fromCharCode(86 + i), body: { name: `${pick(TITLES, i)}`.slice(0, 24) }, updatedAt: now - i * HOUR, updatedBy: STATIONS[i % 4]!.id });
+  }
+  for (let i = 0; i < 40; i++) {
+    const st = STATIONS[i % 4]!;
+    const scope = i % 5 === 0 ? "team" : "personal";
+    const target = i % 2 === 0 ? { kind: "screen", station: st.id.padEnd(64, "0").slice(0, 64), screen: `screen-${i}` } : { kind: "terminal", station: st.id.padEnd(64, "0").slice(0, 64), cwd: `/Users/a/work/${pick(TITLES, i)}`.slice(0, 48) };
+    put({ kind: "remote_item", scope, owner: scope === "team" ? "" : "a@x.com", id: `i${i}`, rank: `V${i}`, body: { folderId: `f${i % 8}`, title: `${pick(TITLES, i + 3)}`.slice(0, 40), target, stationName: st.name }, updatedAt: now - i * 60_000, updatedBy: st.id, ...(i >= 38 ? { deletedAt: now - DAY } : {}) });
+  }
+  return { rows, viewer: "a@x.com", revs: Object.fromEntries(UP.map((a) => [a.slice(3), 50])) };
+}
+
 /// What the device holds once a draft of 待派发 was edited on another device of theirs at `at` (carried to it as a
 /// station told `boardDrafts`).
 export function boardDraftsChanged(base: number, at: number): J {
@@ -1561,6 +1579,7 @@ export function records(now: number): [string, string, unknown][] {
     ["choice", "ws:ws:presetUsage", [{ id: "p-app", count: 5, last: now - 2 * HOUR }]],
     ["presetRecords", "ws", presetRecordsOf(now)],
     ["boardDrafts", "ws", boardDraftsOf(now)],
+    ["wsRecords", "ws", wsRecordsOf(now)],
     // The owner's Git commit identity (views/git-identity.ts): taken by the stations up, the one from before too old to keep it.
     [
       "gitIdentityPrefs",

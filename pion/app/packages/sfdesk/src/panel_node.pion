@@ -740,7 +740,9 @@ fn side_screen_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatR
     s.owns(fn() {
       match sfbase::app.nav.top() {
         sfbase::Page::Screen(top) if top.station == at.station && top.screen == at.screen => ()
-        sfbase::Page::Place("remote") if sfpages::remote_has_screen(src, at.station, at.screen) => ()
+        // (a tab of 远程's workspace shows it still; 实验性功能's remoteWorkspace off, its workbench)
+        _ if signals::untracked(fn() { sfbase::remote_workspace_on(src) }) && sfbase::remote_space_has_screen(at.station, at.screen) => ()
+        sfbase::Page::Place("remote") if !signals::untracked(fn() { sfbase::remote_workspace_on(src) }) && sfpages::remote_has_screen(src, at.station, at.screen) => ()
         _ => sfpages::screen_left_key(src, screen_id, at.station, at.screen)
       }
     })

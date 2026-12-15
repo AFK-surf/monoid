@@ -90,6 +90,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "stationResources" => self.evaluate_station_resources_topic(id, topic)
     "drivePlace" => self.evaluate_drive_place_topic(id, topic)
     "boardDrafts" => self.evaluate_board_drafts_topic(id, topic)
+    "wsRecords" => self.evaluate_ws_records_topic(id, topic)
     "downloads" => self.evaluate_downloads_topic(id, topic)
     "profiles" => self.evaluate_profiles_topic(id, topic)
     "profilesOverview" => self.evaluate_profiles_overview_topic(id, topic)

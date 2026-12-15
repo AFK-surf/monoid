@@ -64,7 +64,7 @@ fn term_sess_key(station : String, terminal_id : String) -> String {
 ///|
 /// Release a preserved terminal session once its tab, page and standalone window are all gone.
 pub fn terminal_left(station : String, terminal : String) -> Unit {
-  if sfbase::window_has_terminal(station, terminal) {
+  if sfbase::window_has_terminal(station, terminal) || sfbase::remote_space_has_terminal(station, terminal) {
     return
   }
   let key = term_sess_key(station, terminal)
@@ -593,6 +593,28 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "state") => {
           let st = collections::ordered_map_get_mapkey(o, "state")
           state.set(st)
+          // (ended while a tab of 远程's held it unseen: its tab gone, its stream let go of once this answer is done
+          // with: sfbase's remote_space. Its view may outlive the tab a while (远程's place kept unseen, made again only
+          // as it is shown), so the stream, over, is let go of here once nothing holds it; the view keeps what it drew)
+          match settings::text(st, "phase") {
+            "ended" | "failed" | "gone" | "denied" | "outdated" => {
+              let (station, tid) = (sess.station, sess.terminal_id)
+              ui::after_frame(fn() {
+                let held = sfbase::remote_space_has_terminal(station, tid)
+                sfbase::remote_space_evict_terminal(station, tid)
+                if held && !sfbase::window_has_terminal(station, tid) && !sfbase::remote_space_has_terminal(station, tid) {
+                  match sess.call_ref.v {
+                    Some(c) => {
+                      (sess.src.cancel)(c)
+                      sess.call_ref.v = Option::None
+                    }
+                    Option::None => ()
+                  }
+                }
+              })
+            }
+            _ => ()
+          }
           let real_id = settings::text(st, "id")
           if real_id != "" && real_id != "new" && real_id != sess.terminal_id {
             let old_k = sess.session_key
@@ -681,7 +703,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         sfbase::Page::Terminal(top_at) => top_at.station == at.station && top_at.terminal == tid
         _ => false
       }
-      if !keep_open() && !sfbase::window_has_terminal(at.station, tid) && !still_on_top {
+      // (a tab of 远程's holds it still: let go of as the tab closes, terminal_left)
+      if !keep_open() && !sfbase::window_has_terminal(at.station, tid) && !still_on_top && !sfbase::remote_space_has_terminal(at.station, tid) {
         sess.close()
         if collections::ordered_map_get_mapkey(terminal_sessions, sess.session_key) is Some(prev) && physical_equal(prev, sess) {
           terminal_sessions.remove(sess.session_key)
@@ -1269,7 +1292,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         } else {
           sf::t("web-pages.screen.look")
         }
-      }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, loc="src/sfpages/terminal_view_node.pion@stillfail")
+      }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, back_to_main_label=fn() { if sfbase::remote_workspace_on_now() { sf::t("web-pages.remote.arc.toTab") } else { sf::t("web-pages.window.backToMain") } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }
   }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   let last_kb : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { v.keyboard_inset() }))

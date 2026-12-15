@@ -42,6 +42,37 @@ pub fn inbox_on(src : Source) -> Bool {
 }
 
 ///|
+/// Whether the new 远程 (实验性功能's `remoteWorkspace`: its workspace of tabs, its folders, its machines' lists and
+/// panel, a sign-in's window of its own, the phone's strip of what is open) is on on this device, as its prefs say now.
+/// Off, 远程 is as it was: its workbench beside the stations' list (sfpages' remote_legacy_node).
+pub fn remote_workspace_on(src : Source) -> Bool {
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  settings::feature_from(prefs, "remoteWorkspace")
+}
+
+///|
+/// remote_workspace_on's as the prefs were last told (features_from_prefs), for what has no source at hand. Followed.
+pub fn remote_workspace_on_now() -> Bool {
+  remote_workspace_feature.get()
+}
+
+///|
+// monoid-process-global: the device's 实验性功能 switch for the new 远程 (remoteWorkspace), one for every window as the prefs are
+let remote_workspace_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
+///|
+/// What the new 远程 holds of this run let go of as its switch is turned off (features_from_prefs): its tabs (what
+/// each shows let go of: Shell's `release`), the machines' panel, 一键整理's plan and what a mouse carries.
+pub fn remote_workspace_off_reset() -> Unit {
+  remote_space_close_all()
+  (remote_workspace_off_hook.v)()
+}
+
+///|
+// monoid-process-global: what sfpages puts away of the new 远程's transient parts as its switch goes off (its panel, the plan, a carry), set once as it is linked
+pub let remote_workspace_off_hook : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+
+///|
 /// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
@@ -54,6 +85,15 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     if was_on && !bd {
       board_transient_reset()
       (board_listed.v)()
+    }
+  }
+  // (the new 远程: off again, what it holds of this run let go of, its old workbench in its place)
+  let rw = settings::feature_from(prefs, "remoteWorkspace")
+  if rw != remote_workspace_feature.untracked() {
+    let was_on = remote_workspace_feature.untracked()
+    remote_workspace_feature.set(rw)
+    if was_on && !rw {
+      remote_workspace_off_reset()
     }
   }
   let cq = settings::feature_from(prefs, "cmdQuote")

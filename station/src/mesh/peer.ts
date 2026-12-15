@@ -14,6 +14,7 @@ import { LocalStreamHandoffError } from "./front.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
 import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
 import { answerMarks, stationMarksOf } from "./station-marks.ts";
+import { answerRecords, wsRecordsOf } from "./ws-records.ts";
 import { answerWays, waysOf } from "./ways.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
 import { peerRelaysOf } from "./peer-relays.ts";
@@ -847,6 +848,8 @@ export async function answerPeerRequest(
       // When this station is a rig in `workspace`, disallow stationMarks / meshScopes / meshRelays and
       // route everything else through remote.handle (where rig.#guard enforces the explicit rig method allowlist).
       : !localIsRig && typeof method === "string" && method.startsWith("stationMarks.") ? answerMarks(stationMarksOf(cloud), request, workspace ?? cloud.home() ?? "")
+      // The workspace's records (mesh/ws-records.ts), kept level row by row between its full stations.
+      : !localIsRig && typeof method === "string" && method.startsWith("wsRecords.") ? answerRecords(wsRecordsOf(cloud), request, workspace ?? cloud.home() ?? "")
       : !localIsRig && (method === "meshScopes.exchange" || method === "meshRelays.exchange" || method === "meshRelays.revoke") && meshDirectory ? await meshDirectory(peer, workspace ?? cloud.home() ?? "", request)
       : localIsRig && (method === "projects.names" || method === "thread.classify") ? (() => { throw new Error(`a rig does not answer ${method}`); })()
       : await remote.handle(workspace, peer, request ?? null);

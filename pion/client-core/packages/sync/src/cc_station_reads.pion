@@ -549,6 +549,7 @@ fn ClientCore::station_stream_opened(
   if !resumed {
     self.read_chat_moves(st)
     self.read_station_marks(st)
+    self.read_ws_records(st)
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
@@ -911,6 +912,11 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "inboxState" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.inbox_carry(st)
+    }
+  } else if name == "wsRecords" {
+    // (the workspace's records changed there: views/ws-records.ts reads what changed since it read last)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.read_ws_records(st)
     }
   } else if name == "boardDrafts" {
     // (its person's drafts of 待派发 changed: `views/board-drafts.ts` likewise)

@@ -452,14 +452,16 @@ fn files_bindings(m : Int) -> Array[view::Binding] {
 }
 
 ///|
-/// The Remote multi-tab workbench (`Remote`), the app's own, never changed.
+/// 远程's workspace of tabs (`Remote`), the app's own, never changed: its ⌘ keys wherever the keyboard is in it (a
+/// terminal shown takes it, and its keys are a terminal's: none of them ⌘), ⌃⇥ out of a field alone.
 fn remote_bindings(m : Int) -> Array[view::Binding] {
+  let remote_cmd : view::KeyWhen = .In("Remote")
   let remote : view::KeyWhen = .All([.In("Remote"), .Not(.In("Field"))])
   let shift = ui::mod_shift_key
   let b = fn(code : Int, mods : Int, action : String, when : view::KeyWhen) -> view::Binding {
     view::Binding::{ keys: [view::Stroke::{ code: code, mods: mods }], action: action, when: when }
   }
-  [b(ui::key_of_char('t'), m, "remote.tab_new", remote), b(ui::key_of_char('w'), m, "remote.tab_close", remote), b(ui::key_tab, ui::mod_ctrl, "remote.tab_next", remote), b(ui::key_of_char(']'), m | shift, "remote.tab_next", remote), b(ui::key_tab, ui::mod_ctrl | shift, "remote.tab_back", remote), b(ui::key_of_char('['), m | shift, "remote.tab_back", remote)]
+  [b(ui::key_of_char('t'), m, "remote.tab_new", remote_cmd), b(ui::key_of_char('w'), m, "remote.tab_close", remote_cmd), b(ui::key_tab, ui::mod_ctrl, "remote.tab_next", remote), b(ui::key_of_char(']'), m | shift, "remote.tab_next", remote_cmd), b(ui::key_tab, ui::mod_ctrl | shift, "remote.tab_back", remote), b(ui::key_of_char('['), m | shift, "remote.tab_back", remote_cmd)]
 }
 
 ///|

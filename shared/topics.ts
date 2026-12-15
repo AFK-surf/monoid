@@ -128,6 +128,9 @@ export const TOPICS = {
   otherPresets: { scope: S },
   /// A person's drafts of 待派发 in a workspace, as the device carries them (views/board-drafts.ts).
   boardDrafts: { scope: S },
+  /// A workspace's records of `kinds` (`a,b`; the remote page's folders and bookmarks when none), as its stations keep
+  /// them (cc_ws_records.pion).
+  wsRecords: { workspace: S, kinds: ["string", "def"] },
   shareIn: { scope: S, source: S, query: ["string", "def"] },
   pick: { station: S, of: S },
   chatJobs: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"], summary: ["bool", "skipFalse"] },

@@ -1657,6 +1657,18 @@ pub fn open_page(p : Page) -> Unit {
   if window_front(p) {
     return
   }
+  // (a sign-in's screen a window of its own; a station's screen or terminal a tab of 远程's (the wide frame's, put in
+  // place; a phone's, on the stack over what it was opened from): Shell's `window`)
+  if (shell.v.window)(p) {
+    return
+  }
+  open_page_here(p)
+}
+
+///|
+/// Page `p` opened in the app's window, where the layout has it there (open_page's, never sent to a window of its own:
+/// a page taken back from its window, window_page_on_top).
+pub fn open_page_here(p : Page) -> Unit {
   // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
   match p {
     .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page(p) }) => return
@@ -1707,6 +1719,9 @@ pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, codec
 /// layout has it (Shell's `open_over`).
 pub fn open_page_over(p : Page) -> Unit {
   if window_front(p) {
+    return
+  }
+  if (shell.v.window)(p) {
     return
   }
   // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
@@ -1772,6 +1787,7 @@ pub fn reset() -> Unit {
   history_reset()
   last_reset()
   ahead_reset()
+  remote_space_reset()
   remote_tabs_reset()
   switch_reset()
   app.picked.set("")
@@ -1883,6 +1899,7 @@ pub fn reset() -> Unit {
   absolute_times.set(false)
   // whether the board or Cmd-click quote is enabled
   board_feature.set(false)
+  remote_workspace_feature.set(false)
   cmd_quote_feature.set(false)
   plugins_feature.set(false)
   // a chat's messages out of avatars (emit.mbt)
@@ -1913,11 +1930,10 @@ pub fn reset() -> Unit {
   shell.v = bare_shell()
   beside_room_now.set(false)
   tab_full_reset()
-  // the page shown alone in a window of its own (window.mbt) and remote workbench tabs (remote_tabs.mbt)
+  // the page shown alone in a window of its own (window.mbt)
   lone_page.v = Option::None
   first_lone.v = Option::None
   lone_shown.v = signals::signal(Option::None)
-  remote_tabs_reset()
   windows_open.clear()
   windows_here_reset()
   windows_here_version.set(0)

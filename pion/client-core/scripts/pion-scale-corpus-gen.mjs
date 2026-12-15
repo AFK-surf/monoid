@@ -449,7 +449,7 @@ function keptRows() {
       pref(at < 0 ? key.slice(3) : key.slice(3, at), `choice:${at < 0 ? "" : key.slice(at + 1)}`, value);
     } else if (table === "vaultItems") pref(wsOf(key), `vaultItems:${key.slice(wsOf(key).length + 1)}`, value);
     else if (table === "memberships") pref(wsOf(key), `memberships:${key}`, value);
-    else if (["lock", "presetRecords", "boardDrafts", "gitIdentityPrefs", "vault"].includes(table)) pref(key, table, value);
+    else if (["lock", "presetRecords", "boardDrafts", "wsRecords", "gitIdentityPrefs", "vault"].includes(table)) pref(key, table, value);
     else if (table !== "lockPending") throw new Error(`a record of ${table}: kept where?`);
   }
   return out;

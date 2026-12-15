@@ -81,6 +81,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   project: "ProjectDetailView",
   tags: "TagsView",
   boardDrafts: "BoardDraftsView",
+  wsRecords: "WsRecordsView",
   shareIn: "ShareInView",
   pick: "PickView",
   chatJobs: "ChatJobsView",

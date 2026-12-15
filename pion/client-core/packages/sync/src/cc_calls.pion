@@ -249,6 +249,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "inbox.keep" => return self.call_inbox_keep(id, params)
     "inbox.clearRead" => return self.call_inbox_clear_read(id, params)
     "board.drafts" => return self.call_board_drafts(id, params)
+    "wsRecords.batch" => return self.call_ws_records_batch(id, params)
+    "remote.organizePlan" => return self.call_remote_organize(id, params)
     "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
     "notice.claim" => return self.call_notice_claim(id, params)
     "notice.pushed" => return self.call_notice_pushed(id, params)

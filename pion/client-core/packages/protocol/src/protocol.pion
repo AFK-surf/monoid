@@ -255,6 +255,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("q", ParamKind::PStr, ParamHow::HReq),
     ])
   }
+  if name == "wsRecords" {
+    return Some([("workspace", ParamKind::PStr, ParamHow::HReq), ("kinds", ParamKind::PStr, ParamHow::HDef)])
+  }
   if name == "chatRow" || name == "chatWatch" || name == "chatFeedback" {
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
   }

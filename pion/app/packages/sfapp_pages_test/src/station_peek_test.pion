@@ -564,6 +564,98 @@ test "a login screen opened beside a chat closes its tab when the login browser 
 }
 
 ///|
+test "大屏, windows of this run: a sign-in's screen from the chat's login card opens in a window of its own (screen-login, an ordinary one), the chat staying as it is; its screen gone as the sign-in ends, its window closes" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let receive : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, params, bytes, value, done) {
+    if name == "screen.view" {
+      receive.v = Some(value)
+      7001
+    } else { (base.stream)(name, params, bytes, value, done) }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:540")
+  // (实验性功能's remoteWorkspace on: the new 远程's)
+  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 720.0)
+  t.run_for(ui::move_most_ms)
+  let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" })
+  (core.open_screen)("ws1/st1", "desktop")
+  t.run_for(ui::move_most_ms)
+  // (the chat as it was: no tab beside it, nothing over it)
+  if !(sfbase::app.nav.top() == .Chat(r)) { panic("the chat stays in view") }
+  if sfapptest::side_now(r).0.contains("screen:[\"ws1/st1\",\"desktop\"]") { panic("no tab beside the chat") }
+  if t.windows_beside().length() != 1 { panic("a window of its own") }
+  let wid = t.windows_beside()[0].0
+  let page = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "", until_gone: true })
+  if sfbase::window_here_page(wid) != Some(page) { panic("the window shows the sign-in's screen") }
+  // (its role a sign-in's, read back as one: an ordinary window, never floating over the system's prompts)
+  let what = collections::opt_unwrap(sfbase::window_text(page))
+  if !what.contains("\"role\":\"screen-login\"") || !what.contains("\"untilGone\":true") { panic("made as a sign-in's: " + what) }
+  if sfbase::window_page(what) != Some(page) { panic("read back as the sign-in's screen") }
+  // its screen gone: its window closed
+  (collections::opt_unwrap(receive.v))(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("gone"))])))])), Option::None)
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("its window closed as the sign-in ends") }
+  if !(sfbase::app.nav.top() == .Chat(r)) { panic("the chat still in view") }
+}
+
+///|
+test "大屏, windows of this run: 新建终端 asked twice opens two tabs of 远程's (new#1, new#2), no window; the station naming the first, its tab keyed by that terminal, its one stream going on" {
+  sfapp::new_run()
+  let base = sffixture::fixture("terminal")
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let asked : Array[String] = []
+  let cancelled : Array[Int] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, params, bytes, value, done) {
+    if name == "terminal.view" {
+      answers.push(value)
+      asked.push(settings::text(Some(params), "terminal"))
+      8000 + answers.length()
+    } else { (base.stream)(name, params, bytes, value, done) }
+  }, cancel: fn(id) { cancelled.push(id); (base.cancel)(id) } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp_pages_test/station_peek_test.pion:590")
+  // (实验性功能's remoteWorkspace on: the new 远程's)
+  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", codec::Json::True)]))]), fn(_) { })
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 880.0, 580.0)
+  t.set_window_beside_size(2, 880.0, 580.0)
+  t.run_for(ui::move_most_ms)
+  let top = sfbase::app.nav.top()
+  sfbase::open_terminal("ws1/st1", "new", "", "")
+  t.run_for(ui::move_most_ms)
+  sfbase::open_terminal("ws1/st1", "new", "", "")
+  t.run_for(ui::move_most_ms)
+  ignore(top)
+  if t.windows_beside().length() != 0 { panic("no window of its own") }
+  if sfbase::app.nav.top() != .Place("remote") { panic("远程 put in place") }
+  let ids = collections::arr_map(sfbase::remote_space_tabs("ws1"), fn(x) {
+    match x.page {
+      sfbase::Page::Terminal(at) => at.terminal
+      _ => ""
+    }
+  })
+  if ids.length() != 2 || !(ids[0].starts_with("new#") && ids[1].starts_with("new#") && ids[0] != ids[1]) { panic("each its own new terminal: " + ids.join(",")) }
+  // the station names the one shown: its tab keyed by that terminal, its stream the same
+  (answers[answers.length() - 1])(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-9")), ("cwd", codec::Json::String("/work/proj")), ("phase", codec::Json::String("live"))])))])), Option::None)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_terminal("ws1/st1", "term-9") { panic("the tab keyed by the terminal named") }
+  if cancelled != [] { panic("its one stream going on: cancelled " + collections::arr_map(cancelled, fn(x) { x.to_string() }).join(",")) }
+  // a way to it again shows that tab, no third
+  sfbase::open_terminal("ws1/st1", "term-9", "/work/proj", "")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 2 || t.windows_beside().length() != 0 { panic("no third tab nor a window for the terminal named") }
+}
+
+///|
 test "a wide chat's station card, its 文件 open beside it, 机器详情 pressed: the card and its menu go, the menu's words not jumping on their way out" {
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::decide_core(calls, "chat-station-tag", wide=true, loc="src/sfapp_pages_test/station_peek_test.mbt:563:11-563:60@stillfail")

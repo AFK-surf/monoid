@@ -23,6 +23,8 @@ import { type Admitted, managesStation, readOnly, revoked, verifyMemberOf } from
 import { foldChain, takeChain } from "./person-sync.ts";
 import { AT_ODDS, PersonFull, isRetiredChain } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
+import { wsRecordsOf } from "./ws-records.ts";
+import { recordsBodyMost, recordsRoute } from "./ws-records-routes.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf, waysRefusalCode } from "./ways.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -1185,12 +1187,12 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
     return socket(m, stream, reader, head, path);
   }
   const pathOnly = path.split("?")[0] ?? path;
-  const maxBody = pathOnly === "/admin/api/lock/device-keys" ? TOFU_MAX_BODY_BYTES : undefined;
+  const maxBody = pathOnly === "/admin/api/lock/device-keys" ? TOFU_MAX_BODY_BYTES : recordsBodyMost(pathOnly);
   let body: Buffer;
   try {
     body = await reader.rest(maxBody);
   } catch (e) {
-    if (e instanceof BodyTooLargeError) return answer(413, { error: "pre-registration payload is too large" });
+    if (e instanceof BodyTooLargeError) return answer(413, { error: pathOnly === "/admin/api/lock/device-keys" ? "pre-registration payload is too large" : "the body is too large" });
     throw e;
   }
   if (path === "/admin/api/mesh/leaf/events" && method === "GET") {
@@ -1295,6 +1297,12 @@ async function handledOf(m: Pick<Members, "cloud" | "admin" | "up">, method: str
     const handled = applyUniversalS1aGetTag(method, rest, headers, viewer, langOfCore(headers), json(status, said));
     return { handled, headers, rest };
   }
+  // The workspace's records (mesh/ws-records.ts): the 远程 page's folders and bookmarks.
+  // (only for its own routes: a Cloud a test makes may have no `rigIn`, and every other route goes on as before)
+  const records = route.startsWith("/ws-records") && m.cloud.rigIn(viewer.workspace || m.cloud.home() || "") === null
+    ? recordsRoute(wsRecordsOf(m.cloud), method, route, at < 0 ? [] : queryPairs(rest.slice(at + 1)), body, viewer, viewer.workspace || m.cloud.home() || "")
+    : null;
+  if (records !== null) return { handled: json(records[0], records[1]), headers, rest };
   const lockPart = /^\/lock\/(person|devices|device-keys|bodies|logs|heads|given)$/.exec(route);
   if (lockPart) {
     if (lockPart[1] === "device-keys" && (method === "PUT" || method === "DELETE")) {

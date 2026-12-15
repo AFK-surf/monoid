@@ -120,7 +120,7 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
           let pages = sfbase::app.nav.pages()
           if pages.length() >= 2 { sfbase::back_label(pages[pages.length() - 2]) } else { sf::t("common.back") }
         }
-        sfpages::terminal_pane_node(n, src, at, back=back, on_back=fn() { sfbase::close_page(.Terminal(at)) |> ignore }, top=fn() { 0.0 }, width=fn() { n.window_w() }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
+        sfpages::terminal_pane_node(n, src, at, back=back, on_back=fn() { sfbase::close_page(.Terminal(at)) |> ignore }, top=fn() { 0.0 }, width=fn() { n.window_w() }, on_resolved=fn(real_id, real_cwd) { terminal_named(at, real_id, real_cwd) }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
       }
       Some(Read(at)) => {
         wide_page_overlay(n, fn() { sfbase::close_page(.DriveRead(at)) |> ignore })
@@ -177,4 +177,16 @@ fn pick_back_node(v : view::View, src : sfbase::Source) -> Unit {
   v.show(at_once=true, fn() { sfbase::workspace_in_view(src).0 is Some(_) && sfbase::picked.get().ts != "" }, fn(b) {
     b.over(.Is(true), loc="src/sfapp/tape_shell.pion@stillfail").takes_back(fn() { sfbase::pick_clear() }) |> ignore
   }, loc="src/sfapp/tape_shell.pion@stillfail")
+}
+
+///|
+/// A new terminal (`at`) named by its station (`real_id`, in its folder `real_cwd`): its tab of 远程's keyed by it
+/// (sfbase's remote_space_page_replace), and on top of the stack the page made that terminal's in its place, what it
+/// streams going on (sfpages' terminal_pane_node keeps it for the page on top).
+fn terminal_named(at : sfbase::TerminalAt, real_id : String, real_cwd : String) -> Unit {
+  let next : sfbase::Page = .Terminal(sfbase::TerminalAt::{ ..at, terminal: real_id, cwd: if real_cwd != "" { real_cwd } else { at.cwd } })
+  sfbase::remote_space_page_replace(.Terminal(at), next)
+  if sfbase::app.nav.top() == sfbase::Page::Terminal(at) {
+    sfbase::app.nav.replace(next)
+  }
 }
