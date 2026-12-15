@@ -1232,6 +1232,29 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual({k for k, v in out2.items() if v}, {k for k, v in out1.items() if not v})
 
 
+class ClientCoreCasSeedTest(unittest.TestCase):
+    def test_every_directory_the_client_core_cas_is_keyed_by_seeds_main(self) -> None:
+        # (a directory added to the CAS key and not here would leave main's CAS cold behind every merged PR again)
+        import ci_plan_pion_ui as m
+        with open(WORKFLOW_PATH, encoding="utf-8") as f:
+            text = f.read()
+        steps = re.findall(r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,6}?.*hashFiles\(([^)]*)\)", text)
+        self.assertTrue(steps, "no client-core CAS key step found in pion-ui.yml")
+        seeds = m.MAIN_CACHE_SEED_INPUTS["client_core_test"]
+        for args in steps:
+            globs = re.findall(r"'([^']+)'", args)
+            self.assertTrue(globs, args)
+            for g in globs:
+                self.assertTrue(g.endswith("/**"), g)
+                self.assertIn(g[:-2], seeds, f"{g} keys the client-core CAS but does not seed main's")
+        self.assertIn("pion/app/TOOLCHAIN", seeds)
+        self.assertIn("pion/app/TOOLCHAIN_SEED", seeds)
+        self.assertIn("pion/client-core", m._ALL_CACHE_SEED_PATHS)
+        self.assertTrue(m._cache_seed_matches("pion/base/packages/sql/src/a.pion", "pion/base/"))
+        self.assertFalse(m._cache_seed_matches("pion/baseline/a.pion", "pion/base/"))
+        self.assertFalse(m._cache_seed_matches("pion/app/TOOLCHAIN_SEED", "pion/app/TOOLCHAIN"))
+
+
 class WorkflowConditionsTest(unittest.TestCase):
     """Who plans what: a branch and a PR as before, a push to main against its last run, a dispatch or a call all."""
 
@@ -1491,11 +1514,12 @@ class MainPushTest(unittest.TestCase):
         head_tree = self.git("rev-parse", "HEAD^{tree}")
         mg_sha = "d" * 40
         mg_run = self.base(mg_sha, id=90, run_number=90, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
-        # 1. Whole green merge_group at exact same tree skips all groups without even needing a main baseline.
+        # 1. Whole green merge_group at exact same tree skips all groups. main's runs are still listed: whether a
+        #    group must run to save main's caches is told by what changed since main's baseline, however far back.
         got, logs = self.run_main([], jobs={90: _history_jobs()}, mg_runs=[mg_run], mg_trees={mg_sha: head_tree})
         self.assertEqual(got, set(), logs)
         self.assertIn("merge_group tree match: run 90", "\n".join(logs))
-        self.assertNotIn("listing", self.gets)
+        self.assertIn("listing", self.gets)
 
         # 2. Partial merge_group (some groups passed, others planned-skipped) combines with main baseline.
         mg_partial = _history_jobs("ui_suites", "host_win")
@@ -1704,9 +1728,13 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_tc],
             mg_trees={mg_tc_sha: tc_tree},
         )
-        self.assertEqual(got, {"ui_check", "host_win", "ui_suites"}, logs)
+        self.assertEqual(got, {"ui_check", "host_win", "ui_suites", "client_core_test"}, logs)
         self.assertIn(
             "host_win: run (refresh main cache after 'pion/app/TOOLCHAIN' changed; merge_group does not save main caches)",
+            "\n".join(logs),
+        )
+        self.assertIn(
+            "client_core_test: run (refresh main cache after 'pion/app/TOOLCHAIN' changed; merge_group does not save main caches)",
             "\n".join(logs),
         )
 
@@ -1742,6 +1770,183 @@ class MainPushTest(unittest.TestCase):
             jobs={54: _history_jobs(), 95: _history_jobs()},
             mg_runs=[mg_c],
             mg_trees={mg_c_sha: tree_c},
+        )
+        self.assertEqual(got, set(), logs)
+
+    def test_client_core_cas_inputs_refresh_main_cache(self) -> None:
+        # A change under any directory the client-core CAS is keyed by, with a same-tree merge_group green for every
+        # group: push: main runs client_core_test alone, to save main's CAS (merge_group saves none).
+        base = self.git("rev-parse", "HEAD")
+        for n, path in enumerate((
+            "pion/client-core/packages/sync/src/foo.pion",
+            "pion/base/packages/sql/src/foo.pion",
+            "pion/station/packages/sqlite_ffi/src/foo.pion",
+        )):
+            self.commit(path)
+            tree = self.git("rev-parse", "HEAD^{tree}")
+            mg_sha = str(n + 4) * 40
+            mg = self.base(mg_sha, id=96 + n, run_number=96 + n, event="merge_group", head_branch=f"gh-readonly-queue/main/pr-cc{n}")
+            got, logs = self.run_main(
+                [self.base(base, id=60 + n, run_number=60 + n)],
+                jobs={60 + n: _history_jobs(), 96 + n: _history_jobs()},
+                mg_runs=[mg],
+                mg_trees={mg_sha: tree},
+            )
+            self.assertEqual(got, {"client_core_test"}, logs)
+            self.assertIn(
+                f"client_core_test: run (refresh main cache after {path!r} changed; merge_group does not save main caches)",
+                "\n".join(logs),
+            )
+            base = self.git("rev-parse", "HEAD")
+
+        # The next push changes none of them (its baseline ran client_core_test): every group skips as merge_group passed.
+        self.commit("pion/ui/src/bar.pion")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "7" * 40
+        mg = self.base(mg_sha, id=99, run_number=99, event="merge_group", head_branch="gh-readonly-queue/main/pr-ui")
+        got, logs = self.run_main(
+            [self.base(base, id=63, run_number=63)],
+            jobs={63: _history_jobs(), 99: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
+        )
+        self.assertEqual(got, set(), logs)
+
+    def test_main_cache_refresh_reads_the_baseline_past_any_window(self) -> None:
+        # A client-core change, then more doc-only commits than the ancestor window (none of them a finished push:
+        # main), with a same-tree merge_group green for every group: main's CAS was last saved at the baseline,
+        # before the change, so client_core_test runs.
+        import ci_plan_pion_ui as m
+        base = self.git("rev-parse", "HEAD")
+        self.commit("pion/client-core/packages/sync/src/foo.pion")
+        for i in range(m.ANCESTOR_MG_DEPTH):
+            self.commit(f"docs/n{i}.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "8" * 40
+        mg = self.base(mg_sha, id=99, run_number=99, event="merge_group", head_branch="gh-readonly-queue/main/pr-w")
+        got, logs = self.run_main(
+            [self.base(base, id=60, run_number=60)],
+            jobs={60: _history_jobs(), 99: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
+        )
+        self.assertEqual(got, {"client_core_test"}, logs)
+        self.assertIn(
+            "client_core_test: run (refresh main cache after 'pion/client-core/packages/sync/src/foo.pion' changed; "
+            "merge_group does not save main caches)",
+            "\n".join(logs),
+        )
+
+        # Once a push: main after the change has finished client_core_test, docs alone skip every group.
+        refreshed = self.git("rev-parse", "HEAD")
+        self.commit("docs/after.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "9" * 40
+        mg = self.base(mg_sha, id=100, run_number=100, event="merge_group", head_branch="gh-readonly-queue/main/pr-x")
+        got, logs = self.run_main(
+            [self.base(refreshed, id=61, run_number=61)],
+            jobs={61: _history_jobs(), 100: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
+        )
+        self.assertEqual(got, set(), logs)
+
+    def test_main_cache_refresh_fails_open_without_a_verified_baseline(self) -> None:
+        import ci_plan_pion_ui as m
+        from unittest.mock import patch
+        seeds = set(m.MAIN_CACHE_SEED_INPUTS)
+        self.commit("docs/a.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "e" * 40
+        mg = self.base(mg_sha, id=101, run_number=101, event="merge_group", head_branch="gh-readonly-queue/main/pr-y")
+        # 1. main has runs, but none is a baseline (all cancelled before any job): every cache-seeding group runs.
+        cancelled = self.base(self.shas[2], id=70, run_number=70, conclusion="cancelled")
+        got, logs = self.run_main([cancelled], jobs={70: [], 101: _history_jobs()}, mg_runs=[mg], mg_trees={mg_sha: tree})
+        self.assertEqual(got, seeds, logs)
+        self.assertIn(
+            "client_core_test: run (refresh main cache (no verified main baseline); merge_group does not save main caches)",
+            "\n".join(logs),
+        )
+        # 2. A baseline whose commit is not an ancestor of this one: the same.
+        stranger = self.base("f" * 40, id=71, run_number=71)
+        got, logs = self.run_main([stranger], jobs={71: _history_jobs(), 101: _history_jobs()}, mg_runs=[mg], mg_trees={mg_sha: tree})
+        self.assertEqual(got, seeds, logs)
+        # 3. No run of main at all and its history cannot be read: the same.
+        with patch.object(m, "_recent_cache_seed_paths", return_value=None):
+            got, logs = self.run_main([], jobs={101: _history_jobs()}, mg_runs=[mg], mg_trees={mg_sha: tree})
+        self.assertEqual(got, seeds, logs)
+        self.assertIn(
+            "client_core_test: run (refresh main cache (main's history cannot be read); merge_group does not save main caches)",
+            "\n".join(logs),
+        )
+
+    def test_main_cache_refresh_after_a_baseline_that_did_not_finish_the_group(self) -> None:
+        # The baseline's client_core_test was cancelled or failed, so it may have saved no CAS: docs alone and a
+        # same-tree merge_group green for every group still run it.
+        base = self.git("rev-parse", "HEAD")
+        self.commit("docs/b.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        for n, conclusion in enumerate(("cancelled", "failure")):
+            jobs = _history_jobs()
+            for j in jobs:
+                if j["name"] in GROUP_RUNS["client_core_test"]:
+                    j["conclusion"] = conclusion
+            mg_sha = str(n + 5) * 40
+            mg = self.base(mg_sha, id=102 + n, run_number=102 + n, event="merge_group", head_branch=f"gh-readonly-queue/main/pr-z{n}")
+            got, logs = self.run_main(
+                [self.base(base, id=72 + n, run_number=72 + n, conclusion="failure")],
+                jobs={72 + n: jobs, 102 + n: _history_jobs()},
+                mg_runs=[mg],
+                mg_trees={mg_sha: tree},
+            )
+            self.assertEqual(got, {"client_core_test"}, logs)
+            self.assertIn(
+                f"client_core_test: run (refresh main cache (baseline run {72 + n} did not finish client_core_test); "
+                "merge_group does not save main caches)",
+                "\n".join(logs),
+            )
+
+    def test_main_cache_refresh_after_a_baseline_cancelled_past_its_plan(self) -> None:
+        import ci_plan_pion_ui as m
+        seeds = set(m.MAIN_CACHE_SEED_INPUTS)
+        # 1. The baseline (at a client-core change) was cancelled after its plan began: every job after the plan was
+        #    skipped, each as one skipped as planned looks, and saved nothing. Docs alone and a same-tree merge_group
+        #    green for every group still run each cache-seeding group.
+        base = self.commit("pion/client-core/src/foo.pion")
+        self.commit("docs/next.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        jobs = _history_jobs(*ALL_KEYS)
+        for j in jobs:
+            if j["name"] == "plan":
+                j["conclusion"] = "cancelled"
+                j["started_at"] = "2026-12-15T00:00:00Z"
+        mg_sha = "a1" * 20
+        mg = self.base(mg_sha, id=99, run_number=99, event="merge_group", head_branch="gh-readonly-queue/main/pr-c1")
+        got, logs = self.run_main(
+            [self.base(base, id=60, run_number=60, conclusion="cancelled")],
+            jobs={60: jobs, 99: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
+        )
+        self.assertEqual(got, seeds, logs)
+        self.assertIn(
+            "client_core_test: run (refresh main cache (baseline run 60 did not finish client_core_test); "
+            "merge_group does not save main caches)",
+            "\n".join(logs),
+        )
+
+        # 2. A clean baseline that skipped every group as planned (its run and plan succeeded, its first attempt):
+        #    its skips are taken as planned, so docs alone skip every group.
+        base = self.git("rev-parse", "HEAD")
+        self.commit("docs/next2.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "b2" * 20
+        mg = self.base(mg_sha, id=100, run_number=100, event="merge_group", head_branch="gh-readonly-queue/main/pr-c2")
+        got, logs = self.run_main(
+            [self.base(base, id=61, run_number=61)],
+            jobs={61: _history_jobs(*ALL_KEYS), 100: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
         )
         self.assertEqual(got, set(), logs)
 
