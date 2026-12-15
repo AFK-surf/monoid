@@ -11,6 +11,7 @@ import "sql"
 import "sqlite_shell"
 import "store"
 import "views"
+import "wire"
 
 fn ClientCore::chat_gpus_reference(self : ClientCore, id : Int64, topic : protocol::Topic, parses : Array[Int]) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
@@ -198,13 +199,13 @@ fn cgk_colab_profile(st : Int, i : Int, n : Int, checked_at : String) -> String 
 }
 
 /// Station `st`'s overview: `plain` big accounts, and Colab accounts with machines on every other station.
-fn cgk_overview(st : Int, plain : Int, checked_at : String, formerly : Array[String] = [], machines : Int = 4) -> String {
+fn cgk_overview(st : Int, plain : Int, checked_at : String, formerly : Array[String] = [], machines : Int = 4, colab : Option[Bool] = None) -> String {
   let ps = StringBuilder::new()
   for i in 0..<plain {
     if i > 0 { ps.write_string(",") }
     ps.write_string(cgk_plain_profile(st, i))
   }
-  if st % 2 == 1 {
+  if colab.unwrap_or(st % 2 == 1) {
     for i in 0..<2 {
       ps.write_string(",")
       ps.write_string(cgk_colab_profile(st, i, machines, checked_at))
@@ -235,6 +236,7 @@ fn cgk_strs(xs : Array[String]) -> Array[base_codec::Json] {
 
 struct CgkRig {
   core : ClientCore
+  sh : sqlite_shell::SqliteShell
   addrs : Array[String]
   // (the second workspace's stations, `CGK_WS2`)
   addrs2 : Array[String]
@@ -256,8 +258,9 @@ fn cgk_workspace(ws : String, ids : Array[Int]) -> String {
   sb.to_string()
 }
 
-/// `n` stations of `OPS_WS` (`st1`..), and 3 of `CGK_WS2` (`st21`..`st23`), each with `plain` big accounts.
-fn cgk_rig(n : Int, plain : Int) -> CgkRig {
+/// `n` stations of `OPS_WS` (`st1`..), and 3 of `CGK_WS2` (`st21`..`st23`), each with `plain` big accounts, the odd
+/// ones (or those of `colab`, where it names any) with two Colab accounts of `machines` machines each.
+fn cgk_rig(n : Int, plain : Int, machines : Int = 4, colab : Array[Int] = []) -> CgkRig {
   let rt = effect::Runtime::new()
   rt.advance(1800000000)
   let sh = sqlite_shell::SqliteShell::new(rt)
@@ -273,7 +276,8 @@ fn cgk_rig(n : Int, plain : Int) -> CgkRig {
   let _ = store::upsert_workspace(core.db, CGK_WS2, cgk_workspace(CGK_WS2, [21, 22, 23]), confirmed=Some(1000L))
   for i in 1..=n {
     if i > 1 { core.attach_station_transport(addrs[i - 1], fs.transport(), workspace=OPS_WS) }
-    cgk_put(core.db, addrs[i - 1], cgk_overview(i, plain, "1797107500000"))
+    let with_colab = if colab.length() > 0 { Some(colab.contains(i)) } else { None }
+    cgk_put(core.db, addrs[i - 1], cgk_overview(i, plain, "1797107500000", machines~, colab=with_colab))
   }
   let addrs2 : Array[String] = []
   for i in [21, 22, 23] {
@@ -286,7 +290,7 @@ fn cgk_rig(n : Int, plain : Int) -> CgkRig {
   core.db.trace_reads = Some(fn(sql_text : String) -> Unit {
     if sql_text.contains("FROM station_part_profiles WHERE address") { part_reads[0] += 1 }
   })
-  CgkRig::{ core: core, addrs: addrs, addrs2: addrs2, part_reads: part_reads }
+  CgkRig::{ core: core, sh: sh, addrs: addrs, addrs2: addrs2, part_reads: part_reads }
 }
 
 /// What one evaluation said and cost: its statements reading a part, the parts asked of the store, the parts parsed.
@@ -498,7 +502,8 @@ test "chat_gpus kept: two texts of one length and one CRC-32 are told apart" {
 }
 
 test "chat_gpus kept: the texts kept stay within their budget, and a station whose text is not kept is parsed again as it moves" {
-  let r = cgk_rig(33, 50)
+  // (what is kept of a part is cut to its machines: enough of them to pass the budget)
+  let r = cgk_rig(33, 50, machines=600)
   let t = cgk_topic(r.addrs[0], "s-2")
   let _ = cgk_eval(r, t, "cold")
   let kept = r.core.chat_gpus_kept
@@ -519,7 +524,7 @@ test "chat_gpus kept: the texts kept stay within their budget, and a station who
   cgk_must(unkept >= 0, "a station past the budget keeps no text")
   let st = unkept + 1
   // (its overview written the same: its text not kept, parsed again)
-  cgk_put(r.core.db, r.addrs[unkept], cgk_overview(st, 50, "1797107500000"))
+  cgk_put(r.core.db, r.addrs[unkept], cgk_overview(st, 50, "1797107500000", machines=600))
   let same = cgk_eval(r, t, "unkept written the same")
   cgk_must(same.asked == 1 && same.parsed == 1, "a station whose text is not kept is parsed again, got " + cgk_cost(same))
   // (moved: what it says now is said)
@@ -533,5 +538,283 @@ test "chat_gpus kept: the texts kept stay within their budget, and a station who
   cgk_must(kept.raw_bytes() == 0 && kept.stations.length() == 0, "purged: its texts no longer counted: " + kept.raw_bytes().to_string())
   kept.clear()
   cgk_must(kept.raw_bytes() == 0, "cleared")
+  r.core.stop()
+}
+
+/// Station `st`'s overview of the profiles given as their text.
+fn cgk_overview_of(st : Int, profiles : Array[String]) -> String {
+  "{\"id\":\"st" + st.to_string() + "\",\"name\":\"Station " + st.to_string() + "\",\"online\":true,\"viewer\":{\"via\":\"local\"},\"connects\":[],\"profiles\":[" + profiles.join(",") + "],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"mesh\":null,\"slackUsers\":[],\"slackTeams\":[],\"slackApps\":[],\"disk\":null,\"updates\":[],\"logins\":[]}"
+}
+
+/// A profile's text with its `id` said as `id` (`None`: said not at all).
+fn cgk_with_id(profile : String, id : Option[String]) -> String {
+  let fs = match base_codec::json_parse(profile) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => panic("cgk_with_id: bad profile")
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fs {
+    if f.0 != "id" { out.push(f) }
+  }
+  match id {
+    Some(x) => out.insert(0, ("id", base_codec::json_str(x)))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+/// `overview` told on station `address`'s stream, as a station says it: the row written, and held parsed by its
+/// stream (`rd.kept`).
+fn cgk_tell(r : CgkRig, address : String, overview : String, name : String = "overview") -> Unit {
+  let ev = if r.core.events.station == address {
+    r.core.events
+  } else {
+    match r.core.extra_events.get(address) {
+      Some(ev) => ev
+      None => panic("cgk_tell: no stream of " + address)
+    }
+  }
+  match ev.apply_sse_batch([wire::Event::{ id: None, name: name, data: overview }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("cgk_tell: " + e.to_string())
+  }
+}
+
+/// Every station's stream let go of the row it held parsed.
+fn cgk_unheld(r : CgkRig) -> Unit {
+  r.core.events.rd.kept = None
+  for k in r.core.extra_events.keys() {
+    match r.core.extra_events.get(k) { Some(ev) => ev.rd.kept = None; None => () }
+  }
+}
+
+test "chat_gpus kept: a station whose stream holds its row parsed is made of it, nothing read or parsed, as read cold says" {
+  let r = cgk_rig(12, 30)
+  // (st2: an `id` said twice, the last naming no machine; st4: the last naming them; st6: a Colab account of no `id`)
+  let dup = cgk_with_id(cgk_colab_profile(2, 0, 4, "1797107500000"), Some("dup"))
+  let plain2 = cgk_with_id(cgk_plain_profile(2, 0), Some("dup"))
+  let plain4 = cgk_with_id(cgk_plain_profile(4, 0), Some("dup"))
+  let dup4 = cgk_with_id(cgk_colab_profile(4, 0, 4, "1797107500000"), Some("dup"))
+  let none6 = cgk_with_id(cgk_colab_profile(6, 0, 4, "1797107500000"), None)
+  for i in 1..=12 {
+    let ov = match i {
+      2 => cgk_overview_of(2, [dup, cgk_plain_profile(2, 1), plain2])
+      4 => cgk_overview_of(4, [plain4, cgk_plain_profile(4, 1), dup4])
+      6 => cgk_overview_of(6, [none6, cgk_plain_profile(6, 1)])
+      _ => cgk_overview(i, 29, "1797107600000")
+    }
+    cgk_tell(r, r.addrs[i - 1], ov)
+  }
+  for a in r.addrs {
+    cgk_must(r.core.warm_overview_fields(a).is_some(), "every stream holds its row: " + a)
+  }
+  r.core.chat_gpus_kept.clear()
+  let topics = [cgk_topic(r.addrs[0], "s-2"), cgk_topic(r.addrs[3], "s-0"), cgk_topic(r.addrs[1], "s-0"), cgk_topic(r.addrs[5], "s-1")]
+  let warm : Array[String] = []
+  let first = cgk_eval(r, topics[0], "warm")
+  cgk_must(first.reads == 0 && first.asked == 0 && first.parsed == 0, "warm: nothing read, asked or parsed, got " + cgk_cost(first))
+  cgk_must(first.said.contains("vm-1-0-2") && first.said.contains("vm-11-1-2"), "warm: the machines serving st1's s-2: " + first.said)
+  warm.push(first.said)
+  for k in 1..<topics.length() {
+    warm.push(cgk_hot(r, topics[k], "warm " + k.to_string()).said)
+  }
+  cgk_must(warm[1].contains("vm-4-0-0") && !warm[2].contains("vm-2-0-") && !warm[3].contains("vm-6-0-"), "the last of an id said, none of no id: " + warm[1] + " / " + warm[2] + " / " + warm[3])
+  // (a handle read only, or one whose parts are not made: never of what a stream holds)
+  r.core.db.set_read_only(true)
+  r.core.chat_gpus_kept.clear()
+  let o = cgk_eval(r, topics[0], "read only")
+  cgk_must(o.asked == 12 && o.said == warm[0], "read only: read of the store, got " + cgk_cost(o))
+  r.core.db.set_read_only(false)
+  r.core.db.verified_tables.remove("station_part")
+  r.core.chat_gpus_kept.clear()
+  let u = cgk_eval(r, topics[0], "parts not made")
+  cgk_must(u.asked == 12 && u.said == warm[0], "parts not made: read of the store, got " + cgk_cost(u))
+  r.core.db.verified_tables.set("station_part", true)
+  // (the streams let go of their rows: read cold, said the same)
+  cgk_unheld(r)
+  r.core.chat_gpus_kept.clear()
+  for k in 0..<topics.length() {
+    let c = cgk_eval(r, topics[k], "cold " + k.to_string())
+    cgk_must(c.said == warm[k], "cold says what warm said: " + k.to_string())
+    if k == 0 { cgk_must(c.asked == 12 && c.reads == 12 && c.parsed == 8, "cold: each read once, the eight naming machines parsed (st2 and st4 an id twice), got " + cgk_cost(c)) }
+  }
+  r.core.stop()
+}
+
+test "chat_gpus kept: a part is read cut to its machines, said as read whole, and a profile of no machine moving parses nothing" {
+  let r = cgk_rig(12, 30, colab=[3, 8])
+  let t = cgk_topic(r.addrs[0], "s-2")
+  let mut whole = 0
+  let mut cut = 0
+  for a in r.addrs {
+    whole += match store::station_part_source(r.core.db, a, "profiles") { sql::SqlResult::Ok((Some(x), true)) => x.length(); _ => panic("whole " + a) }
+    cut += match store::station_chat_gpus_source(r.core.db, a) { sql::SqlResult::Ok((Some(x), true)) => x.length(); _ => panic("cut " + a) }
+  }
+  cgk_must(whole > 800000 && cut < 4096, "12 stations' parts cut from " + whole.to_string() + " to " + cut.to_string() + " UTF-16 units")
+  let cold = cgk_eval(r, t, "cold")
+  cgk_must(cold.reads == 12 && cold.asked == 12 && cold.parsed == 2, "cold: the two naming machines parsed, got " + cgk_cost(cold))
+  cgk_must(cold.said.contains("vm-3-0-2") && cold.said.contains("vm-8-1-2"), "their machines said: " + cold.said)
+  // (the windows of st3's accounts of no machine moved, written by this core: read again, its text the same, nothing
+  // parsed; an account added or gone is a key more or less of it, parsed again)
+  cgk_put(r.core.db, r.addrs[2], cgk_overview(3, 30, "1797107500000", colab=Some(true)).replace("\"usedPercent\":12", "\"usedPercent\":13"))
+  let other = cgk_eval(r, t, "another account moved")
+  cgk_must(other.asked == 1 && other.parsed == 0 && other.said == cold.said, "another account moved: nothing parsed, got " + cgk_cost(other))
+  // (the Colab account's check moved: parsed again)
+  cgk_put(r.core.db, r.addrs[2], cgk_overview(3, 30, "1797107900000", colab=Some(true)))
+  let moved = cgk_eval(r, t, "the machines' account moved")
+  cgk_must(moved.asked == 1 && moved.parsed == 1, "its machines' account moved: parsed again, got " + cgk_cost(moved))
+  let _ = cgk_hot(r, t, "kept again")
+  // (texts written straight into SQLite, each said as read whole says it)
+  let m1 = "{\"id\":\"vm-a\",\"pool\":{\"chat\":{\"session\":\"s-2\"}}}"
+  let m2 = "{\"id\":\"vm-b\",\"pool\":{\"chat\":{\"session\":\"s-2\"}}}"
+  let cases : Array[(String, String, Array[String])] = [
+    ("malformed", "{\"p\":{\"quota\":{\"machines\":[" + m1, []),
+    ("an array", "[{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]}}]", ["vm-a"]),
+    ("an id twice, the last of no machine", "{\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]}},\"p\":{\"id\":\"p\"}}", []),
+    ("an id twice, the last of machines", "{\"p\":{\"id\":\"p\"},\"q\":{\"id\":\"q\",\"email\":\"lin@example.com\"},\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]}}}", ["vm-a"]),
+    ("a quota twice, the last of no machine", "{\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]},\"quota\":{\"checkedAt\":1}}}", []),
+    ("a quota twice, the last of machines", "{\"p\":{\"id\":\"p\",\"quota\":{\"checkedAt\":1},\"quota\":{\"checkedAt\":2,\"machines\":[" + m1 + "]}}}", ["vm-a"]),
+    ("machines twice", "{\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "],\"machines\":[" + m2 + "]}}}", ["vm-b"]),
+    ("an email twice", "{\"p\":{\"id\":\"p\",\"email\":\"a@example.com\",\"email\":\"b@example.com\",\"quota\":{\"machines\":[" + m1 + "]}}}", ["b@example.com"]),
+    ("a key escaped", "{\"p\":{\"id\":\"p\",\"qu\\u006fta\":{\"m\\u0061chines\":[" + m2 + "]}},\"q\":{\"id\":\"q\",\"quota\":{\"machines\":[]}}}", ["vm-b"]),
+    // (an escaped key beside one said twice, the text naming `"machines"` only of an account of none)
+    ("an escaped key beside an email twice", "{\"p\":{\"id\":\"p\",\"email\":\"a@example.com\",\"email\":\"b@example.com\",\"quota\":{\"m\\u0061chines\":[" + m1 + "]}},\"q\":{\"machines\":[]}}", ["vm-a", "b@example.com"]),
+    // (a key of U+0000, which SQLite's keys cut short, beside the key it would be cut to)
+    ("a key of U+0000", "{\"p\\u0000x\":{\"id\":\"x\",\"quota\":{\"machines\":[" + m1 + "]}},\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m2 + "]}}}", ["vm-a", "vm-b"]),
+    ("not an object", "{\"p\":3,\"q\":{\"id\":\"q\",\"quota\":{\"machines\":[" + m2 + "]}}}", ["vm-b"]),
+  ]
+  for c in cases {
+    match r.core.db.run("UPDATE station_part_profiles SET profiles = ?1 WHERE address = ?2", params=[base_codec::json_str(c.1), base_codec::json_str(r.addrs[0])]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("raw write: " + e.message)
+    }
+    let got = cgk_eval(r, t, c.0)
+    if c.2.length() == 0 {
+      cgk_must(!got.said.contains("vm-a") && !got.said.contains("vm-b"), c.0 + ": " + got.said)
+    }
+    for want in c.2 {
+      cgk_must(got.said.contains(want), c.0 + ": " + want + " in " + got.said)
+    }
+  }
+  // (a part not filled yet: read of its overview, as before)
+  match r.core.db.run("UPDATE station_part_profiles SET profiles = NULL WHERE address = ?1", params=[base_codec::json_str(r.addrs[2])]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("null: " + e.message)
+  }
+  cgk_must(match store::station_chat_gpus_source(r.core.db, r.addrs[2]) { sql::SqlResult::Ok((Some(_), false)) => true; _ => false }, "a part not filled is read of its overview")
+  let unfilled = cgk_eval(r, t, "not filled")
+  cgk_must(unfilled.said.contains("vm-3-0-2"), "a part not filled: " + unfilled.said)
+  // (a read that fails is never taken as none: what was kept stands)
+  let kept = r.core.chat_gpus_kept
+  let before = match kept.stations.get(r.addrs[7]) { Some(e) => e.machines.length(); None => panic("st8 kept") }
+  cgk_must(before > 0, "st8's machines kept")
+  r.core.invalidate_overview_cache(r.addrs[7])
+  r.sh.refuse.set("sql.all", "disk I/O error")
+  let failed = r.core.chat_gpus_station(r.addrs[7])
+  r.sh.refuse.remove("sql.all")
+  cgk_must(failed.is_none(), "a failed read answers none for now")
+  cgk_must(match kept.stations.get(r.addrs[7]) { Some(e) => e.machines.length() == before; None => false }, "what was kept stands")
+  let again = cgk_eval(r, t, "read again")
+  cgk_must(again.said.contains("vm-8-0-2"), "read again: " + again.said)
+  r.core.stop()
+}
+
+fn cgk_raw(r : CgkRig, stmt : String, address : String) -> Unit {
+  match r.core.db.run(stmt, params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("raw: " + e.message)
+  }
+}
+
+test "chat_gpus kept: a station's part written apart from the row its stream holds, or the row read again, is never made of what the stream holds" {
+  let r = cgk_rig(4, 4)
+  let st = r.addrs[0]
+  let t = cgk_topic(st, "s-0")
+  let _ = cgk_eval(r, t, "cold")
+  let mut n = 0
+  // (st1's overview told anew on its stream: held, and its part proved made of it)
+  let rewarm = fn(at : String) -> Unit {
+    cgk_tell(r, st, cgk_overview(1, 4, at))
+    cgk_must(r.core.warm_overview_profiles_fields(st).is_some(), "st1 held with its part")
+    let w = cgk_eval(r, t, "warm at " + at)
+    cgk_must(w.asked == 0 && w.said.contains("vm-1-0-0"), "warm: nothing asked, got " + cgk_cost(w) + " " + w.said)
+  }
+  let statements = [
+    "UPDATE station_part_profiles SET profiles = '{}' WHERE address = ?1",
+    "DELETE FROM station_part_profiles WHERE address = ?1",
+    "UPDATE station_part_profiles SET profiles = NULL WHERE address = ?1",
+  ]
+  for stmt in statements {
+    n += 1
+    rewarm("17971075" + n.to_string() + "0000")
+    cgk_raw(r, stmt, st)
+    cgk_must(r.core.warm_overview_fields(st).is_some() && r.core.warm_overview_profiles_fields(st).is_none(), "the row held, its part not proved: " + stmt)
+    let c = cgk_eval(r, t, stmt)
+    cgk_must(c.asked >= 1, "read of the store: " + stmt + ", got " + cgk_cost(c))
+    let again = cgk_eval(r, t, stmt + " again")
+    cgk_must(again.said == c.said, "asked again says the same: " + stmt)
+  }
+  // (an empty part is said as empty, never as the machines the stream holds)
+  n += 1
+  rewarm("17971075" + n.to_string() + "0000")
+  cgk_raw(r, statements[0], st)
+  let emptied = cgk_eval(r, t, "emptied")
+  cgk_must(!emptied.said.contains("vm-1-0-0"), "the emptied part's machines are none: " + emptied.said)
+  // (in a transaction rolled back)
+  n += 1
+  rewarm("17971075" + n.to_string() + "0000")
+  match r.core.db.exec("BEGIN IMMEDIATE") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("begin: " + e.message) }
+  cgk_raw(r, statements[0], st)
+  let inside = cgk_eval(r, t, "inside a transaction")
+  cgk_must(!inside.said.contains("vm-1-0-0"), "inside: the emptied part said: " + inside.said)
+  match r.core.db.exec("ROLLBACK") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("rollback: " + e.message) }
+  let back = cgk_eval(r, t, "rolled back")
+  cgk_must(back.said.contains("vm-1-0-0") && back.asked >= 1, "rolled back: read again, as before: " + cgk_cost(back) + " " + back.said)
+  // (a part emptied apart, then the row written again leaving the part as it stood (a patch of its name alone, or the
+  // overview told whole with its accounts' inputs as they were): the part never proved again of what the stream holds)
+  for whole in [false, true] {
+    n += 1
+    let at = "17971075" + n.to_string() + "0000"
+    rewarm(at)
+    cgk_raw(r, statements[0], st)
+    let emptied = cgk_eval(r, t, "emptied before a write leaving the part")
+    cgk_must(!emptied.said.contains("vm-1-0-0"), "emptied: " + emptied.said)
+    if whole {
+      cgk_tell(r, st, cgk_overview(1, 4, at).replace("\"name\":\"Station 1\"", "\"name\":\"Renamed 1\""))
+    } else {
+      cgk_tell(r, st, "{\"set\":{\"name\":\"renamed\"}}", name="overview-patch")
+    }
+    cgk_must(r.core.warm_overview_profiles_fields(st).is_none(), "a part emptied apart is not proved again (whole " + whole.to_string() + ")")
+    let after = cgk_eval(r, t, "after a write leaving the part")
+    cgk_must(!after.said.contains("vm-1-0-0"), "the emptied part stays said as empty (whole " + whole.to_string() + "): " + after.said)
+    let again = cgk_eval(r, t, "after a write leaving the part, again")
+    cgk_must(again.said == after.said, "again the same")
+  }
+  // (a part proved and untouched, its row written again leaving it as it stood: still proved, nothing asked)
+  for whole in [false, true] {
+    n += 1
+    let at = "17971075" + n.to_string() + "0000"
+    rewarm(at)
+    if whole {
+      cgk_tell(r, st, cgk_overview(1, 4, at).replace("\"name\":\"Station 1\"", "\"name\":\"Renamed 2\""))
+    } else {
+      cgk_tell(r, st, "{\"set\":{\"name\":\"renamed2\"}}", name="overview-patch")
+    }
+    cgk_must(r.core.warm_overview_profiles_fields(st).is_some(), "proved still (whole " + whole.to_string() + ")")
+    let kept = cgk_eval(r, t, "proved still")
+    cgk_must(kept.asked == 0 && kept.said.contains("vm-1-0-0"), "nothing asked, its machines said: " + cgk_cost(kept))
+  }
+  // (the row written apart and read again by the stream (a patch of its readings alone): held, its part never proved)
+  n += 1
+  rewarm("17971075" + n.to_string() + "0000")
+  let moved = cgk_overview(1, 4, "1797107599999", machines=2)
+  match r.core.db.run("UPDATE station SET json = ?1 WHERE address = ?2 AND kind = 'overview'", params=[base_codec::json_str(moved), base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("row: " + e.message)
+  }
+  cgk_tell(r, st, "{\"set\":{\"processes\":[]}}", name="overview-patch")
+  cgk_must(r.core.warm_overview_profiles_fields(st).is_none(), "a row read again proves no part")
+  let reread = cgk_eval(r, t, "the row read again")
+  cgk_must(reread.asked >= 1, "read of the store, got " + cgk_cost(reread))
   r.core.stop()
 }

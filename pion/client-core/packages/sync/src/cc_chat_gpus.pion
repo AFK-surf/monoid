@@ -2,7 +2,8 @@
 // 1:1 with `client/core-ts/src/views/views.ts` `#chatGpus`), aggregating across all
 // readable stations in the chat's workspace. What each station's `profiles` part says of its pool machines serving a
 // chat is kept apart, station by station (`ChatGpusKept`): read again only as the part's row generations move, parsed
-// again only as its text moves, so a refresh on one station's overview parses none of the others'.
+// again only as its text moves, so a refresh on one station's overview parses none of the others'. That text is the part
+// cut by SQLite to what is read of it, or none where the row a station's stream holds parsed makes it.
 
 import "base_codec"
 import "present"
@@ -155,9 +156,59 @@ fn chat_gpus_machines(parsed : base_codec::Json) -> Array[ChatGpusMachine] {
   out
 }
 
+/// The profiles of an overview's fields as its `profiles` part reads them once parsed: those that are objects naming
+/// an `id` as text (`store`'s `project_part`), one an `id`, where the first of that `id` stood and as the last of it
+/// says (`base_codec::json_parse` keeps a key's last value at its first place).
+fn chat_gpus_part_profiles(fs : Array[(String, base_codec::Json)]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let at : Map[String, Int] = Map::new()
+  match base_codec::json_obj_get(fs, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      for p in ps {
+        match p {
+          base_codec::Json::Obj(_) =>
+          match base_codec::json_get(p, "id") {
+            Some(base_codec::Json::Str(id)) =>
+            match at.get(id) {
+              Some(i) => out[i] = p
+              None => {
+                at.set(id, out.length())
+                out.push(p)
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The last parsed station row, only while this connection can prove both it and the `profiles` part made of it in the
+/// same write are current (`kept_profiles_part`): a part written apart from its row (a raw statement, its row deleted,
+/// a rollback) or a row read again here is never taken as made of it.
+fn ClientCore::warm_overview_profiles_fields(self : ClientCore, station : String) -> Option[Array[(String, base_codec::Json)]] {
+  if self.db.is_read_only() || !self.db.verified_tables.contains("station_part") || !store::row_cache_trusted(self.db) { return None }
+  let events = if self.events.station == station { Some(self.events) } else { self.extra_events.get(station) }
+  match events {
+    Some(ev) => {
+      let ov_gen = store::station_overview_row_gen_sync(self.db, station)
+      match (ev.rd.kept, ev.rd.kept_profiles_part) {
+        (Some((id, at, fs)), Some((pid, pat, spp))) if id == self.db.id && at == ov_gen && pid == id && pat == ov_gen && spp == store::station_part_row_gen_sync(self.db, station, true) => Some(fs)
+        _ => None
+      }
+    }
+    None => None
+  }
+}
+
 /// What station `station`'s `profiles` part says of its pool machines serving a chat, as kept where it stands as it was
-/// read (no statement), else read again and parsed only where its text moved; `None` where it cannot be read or holds
-/// none.
+/// read (no statement), else made of the row its stream holds parsed (`warm_overview_profiles_fields`), else read again cut to
+/// what is read of it (`store::station_chat_gpus_source`) and parsed only where that text moved; `None` where it
+/// cannot be read or holds none.
 fn ClientCore::chat_gpus_station(self : ClientCore, station : String) -> Option[Array[ChatGpusMachine]] {
   let kept = self.chat_gpus_kept
   let stamp = chat_gpus_stamp(self.db, station)
@@ -166,8 +217,20 @@ fn ClientCore::chat_gpus_station(self : ClientCore, station : String) -> Option[
     Some(e) if stamp.length() > 0 && e.stamp == stamp => return Some(e.machines)
     _ => ()
   }
+  // (the row a station's stream holds parsed, while it and the part made of it in the same write are provably current:
+  // the part as `project_part` makes it, nothing read or parsed; never where the generations cannot hold them)
+  if stamp.length() > 0 {
+    match self.warm_overview_profiles_fields(station) {
+      Some(fs) => {
+        let machines = chat_gpus_machines(base_codec::json_arr(chat_gpus_part_profiles(fs)))
+        kept.put(station, stamp, "", machines)
+        return Some(machines)
+      }
+      None => ()
+    }
+  }
   kept.read += 1
-  let (raw, from_part) = match store::station_part_source(self.db, station, "profiles") {
+  let (raw, from_part) = match store::station_chat_gpus_source(self.db, station) {
     sql::SqlResult::Ok((Some(text), from_part)) => (text, from_part)
     sql::SqlResult::Ok((None, _)) => {
       kept.remove(station)

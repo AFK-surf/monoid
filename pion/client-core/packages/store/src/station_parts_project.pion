@@ -469,7 +469,9 @@ fn write_parts(
 
 /// Only this writer changes made. The triggers still project every write by an older core.
 /// Return the station change count even when none of the projections changed. `pre`: the texts `json_text` was made
-/// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of.
+/// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of. `profiles_checked`
+/// is told `true` where its `profiles` part was written, or found as it projects, by this write (never where the part
+/// was left as it stood, its inputs taken as unmoved, nor where the triggers project it).
 pub fn upsert_overview_with_parts(
   b : sql::Burst,
   station : String,
@@ -480,6 +482,7 @@ pub fn upsert_overview_with_parts(
   prev_fields : Option[Array[(String, base_codec::Json)]],
   fallback : String,
   pre : Option[OverviewTexts] = None,
+  profiles_checked : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
@@ -529,6 +532,14 @@ pub fn upsert_overview_with_parts(
   }
   match write_parts(b, station, value, true, edits, texts).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => sql::SqlResult::Ok(n)
+    _ => {
+      // (its `profiles` part written or found as it projects, in this write: said where asked)
+      match (profiles_checked, edits) {
+        (Some(out), None) => out.push(true)
+        (Some(out), Some(ed)) if part_edited("profiles", ed) => out.push(true)
+        _ => ()
+      }
+      sql::SqlResult::Ok(n)
+    }
   }
 }
