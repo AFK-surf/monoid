@@ -141,11 +141,27 @@ fn window_keys_side(roots? : paint::CornerRoots) -> Double {
 }
 
 ///|
+/// On the tape, how far under the window's top the pill holding the buttons stands: on the tape's line (tape_line_now);
+/// in Comma's look on its panels' bars' keys' line (the panel window_in under the window's top, its bar tape_bar_over
+/// taller, its keys bar_keys_top under that), the pill's room over them less.
+pub fn window_keys_top_tape() -> Double {
+  if comma_look_set.untracked() {
+    window_in + tape_bar_over() + bar_keys_top() - window_keys_pill_pad
+  } else {
+    window_in + tape_line_now() - window_keys_pill_pad
+  }
+}
+
+///|
 /// On the tape, how far in from the window's side the pill holding the buttons stands: concentric with the top right
 /// corner of the panel at the window's edge, its buttons on the tape's line as that bar's last key is, the window's
 /// corner worked out from `roots` (window_keys_side's).
 fn window_keys_side_tape(roots? : paint::CornerRoots) -> Double {
   let roots = match roots { Some(v) => v, None => ui::corner_roots() }
+  // (in Comma's look as far in from the window's side as from its top: window_keys_top_tape)
+  if comma_look_set.untracked() {
+    return window_keys_top_tape()
+  }
 
   window_in + line_end_in(tape_edge.radius(roots), window_keys_in(), side=window_keys_pill_h())
 }
