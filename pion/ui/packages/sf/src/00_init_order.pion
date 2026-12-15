@@ -8452,6 +8452,18 @@ fn sheet_title_row() -> ui::Style {
   style_kept(441, fn() { ui::css("row w=Full pt=S0_5 pb=S3_5 align=AFirstLine").then(ui::style(px=room(sheet_panel_sides))) })
 }
 
+///|
+/// The title row of a sheet with `compact_head` and an end (`head_end`: a drawer's ↗): drawn up into the stack's top
+/// bleed (`sheet_stack_over`), 5pt under the grabber, its title and its end on one middle at least a 32pt button tall,
+/// 4pt over what it holds; 51pt from the sheet's top to its foot where the grabber's band and `sheet_title_row` take 73pt.
+fn sheet_title_row_compact() -> ui::Style {
+  style_kept(455, fn() { ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, min_h=.Fixed(32.0), mt=room(-10.0), pb=.S1, px=room(sheet_panel_sides)) })
+}
+
+///|
+/// A title cut to one line in `sheet_title_row_compact`, as a page's bar says its title (16pt).
+let sheet_title_words_one_line : ui::TextStyle = ui::text_style(size=.Xl, leading=.L6, weight=.Semibold, color=.Fg, wrap=false, max_lines=1, w=.Cut)
+
 // origin: presenters.mbt:2238:1:31:31
 fn sheet_panel() -> ui::Style {
   style_kept(442, fn() { ui::style(w=.Full, px=room(sheet_panel_sides), pb=room(sheet_panel_foot), gap=.S2_5) })

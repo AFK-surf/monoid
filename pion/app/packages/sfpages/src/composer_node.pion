@@ -692,12 +692,17 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
       Some(_) => scrim.laid_nowhere(.By(roomy), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
       Option::None => ()
     }
-    // (in a sheet itself (a side chat's: composer_in_sheet), none: the sheet's glass is its ground, which a page's
-    // ground cut off at the sheet's foot would stand out from as a band)
+    // (in a sheet itself (a side chat's: composer_in_sheet), the sheet's own ground where it is solid and docked
+    // (sf::sheet_solid_ground_of: a chat's, the page's ground), so what it holds fades out under its composer as on the
+    // page, past its foot the same colour as it; none where its glass is its ground, which a page's ground cut off at
+    // the sheet's foot would stand out from as a band)
     let in_sheet = scrim.lent(composer_in_sheet_lent) is Some(_)
+    let sheet_ground = sf::sheet_solid_ground_of(scrim)
     let fill_ground = fn() {
-      if (made is Option::None && ui::system_tabletop() is Some(_)) || in_sheet {
+      if made is Option::None && ui::system_tabletop() is Some(_) {
         0L
+      } else if in_sheet {
+        sheet_ground().unwrap_or(0L)
       } else {
         sf::theme().p.bg
       }
@@ -1949,9 +1954,11 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (the cursor gone: a box a moment more, then a capsule; back in it before then, still a box; gone to its notice's
   // choice's menu, a box while that is open, and let go so once it shuts, the cursor not back)
   // (and while a picture is open over the window or something is presented over it: let go once that is gone, nothing
-  // of it going its way unseen behind)
+  // of it going its way unseen behind; over it, not the sheet it is in itself (a chat's drawer), or it is never let go
+  // there)
+  let presented_over = sf::presenting_over_of(foot)
   let held_behind = fn() {
-    composing_node.choosing_cache.get(draft).unwrap_or(false) || sfbase::viewer.get() is Option::Some(_) || sf::presenting()
+    composing_node.choosing_cache.get(draft).unwrap_or(false) || sfbase::viewer.get() is Option::Some(_) || presented_over()
   }
   let let_go = fn() {
     foot.at_moment(foot.cause_at() + let_go_ms, fn() {

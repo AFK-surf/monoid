@@ -1899,6 +1899,9 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
         Option::None => ()
       }
     }, grounded=false, loc="src/sfapp/sheets.pion@stillfail")
+    // (its glyph's ink, not its unground 32pt box, as far in from the sheet's side as the title's is from the other:
+    // the box's 8pt round the 16pt glyph and the glyph's own 2pt)
+    .margin(.Is((0.0, 0.0, -10.0, 0.0)), loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
   }
   sf::panel_nodes(
@@ -1908,6 +1911,11 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
     solid_panel=true,
     live=live,
     head_end=head_end,
+    // (the chat's own title, however long: one line, cut, as its page's bar says it)
+    title_one_line=true,
+    // (on the chat page's own ground, what is on it drawn as there, its head as compact as the page's bar)
+    solid_ground=fn() { sf::theme().p.bg },
+    compact_head=true,
     gone=clear_if_same,
     fn(v, close) {
       close_ref.v = close
@@ -1954,6 +1962,9 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
     from=.Unanchored,
     tall=0.9,
     solid_panel=true,
+    // (on the chat page's own ground, what is on it drawn as there, its head as compact as the page's bar)
+    solid_ground=fn() { sf::theme().p.bg },
+    compact_head=true,
     gone=fn() {
       if side_sheet_open.v > 0 {
         side_sheet_open.v = side_sheet_open.v - 1

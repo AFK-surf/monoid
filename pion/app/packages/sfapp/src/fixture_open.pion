@@ -218,6 +218,16 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       sf::set_words(sfbase::fill)
       (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }), 390.0)
     }
+    // (a notification's chat in the drawer over it on a phone: the chat itself; -long: one whose title runs past a line)
+    "chat-notice-sheet" => {
+      sf::set_words(sfbase::fill)
+      open_notice_chat_sheet(src, r) |> ignore
+    }
+    "chat-notice-sheet-long" => {
+      sf::set_words(sfbase::fill)
+      open_notice_chat_sheet(src, sfbase::ChatRef::{ station: "ws1/st1", session: "s-notice", title: "完善 Monoid Comma 风格 UI 贯彻与跨端视觉核对清单", station_name: "Willow" })
+      |> ignore
+    }
     "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     open_subchats(src, r)
     "chat-job" => {
