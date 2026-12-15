@@ -299,6 +299,18 @@ fn post_cloud_logs_http_cancel(
   })
 }
 
+// A send that failed is said at most once in LOG_SAY_FAILED_MS, stamped when the send ended: one that waited out the
+// stop's budget is said 1.5 s on, not at the batch's start (`now`, which the batch's own records keep).
+fn say_not_sent(h : LogExportHandle, at : Int64, err : String) -> Unit {
+  let last = h.said_failed.lock()
+  let should_say = at - last > LOG_SAY_FAILED_MS
+  if should_say { h.said_failed.set(at) }
+  h.said_failed.unlock()
+  if should_say {
+    write_stderr_raw(js_json::format_iso_ms(at) + "  WARN telemetry: the station's log not sent error=" + err + "\n")
+  }
+}
+
 fn drain_handle_with(
   h : LogExportHandle,
   now_ms : () -> Int64,
@@ -364,13 +376,7 @@ fn drain_handle_with(
     match send(body, now, timeout_ms) {
       LogSendResult::Sent => ()
       LogSendResult::Refused(_, err) => {
-        let last = h.said_failed.lock()
-        let should_say = now - last > LOG_SAY_FAILED_MS
-        if should_say { h.said_failed.set(now) }
-        h.said_failed.unlock()
-        if should_say {
-          write_stderr_raw(js_json::format_iso_ms(now) + "  WARN telemetry: the station's log not sent error=" + err + "\n")
-        }
+        say_not_sent(h, now_ms(), err)
         return false
       }
       LogSendResult::Retryable(err) => {
@@ -382,13 +388,7 @@ fn drain_handle_with(
         h.waiting.set(nw)
         h.dropped.store(nd)
         h.waiting.unlock()
-        let last = h.said_failed.lock()
-        let should_say = now - last > LOG_SAY_FAILED_MS
-        if should_say { h.said_failed.set(now) }
-        h.said_failed.unlock()
-        if should_say {
-          write_stderr_raw(js_json::format_iso_ms(now) + "  WARN telemetry: the station's log not sent error=" + err + "\n")
-        }
+        say_not_sent(h, now_ms(), err)
         return false
       }
     }

@@ -63,6 +63,40 @@ test "leave_run: what a station taking over wrote stays, the same words too" {
   debug_assert(pid_in(dir + "/hub.json") == 5353L, "hub.json is the next station's")
 }
 
+test "stop_run: run/ is let go before the last logs are flushed, so the next station locks at once" {
+  // The lock is a socketpair's end on Windows (host_runtime AGENTS.md), not a descriptor `close` takes.
+  if station_sys::os_name() == "win32" { return }
+  let close = fn(fd : Int) -> Unit { let _ = host_close_fd_raw(fd) }
+  let dir = run_test_dir("stop")
+  let pid = getpid().to_int64()
+  let lock = host_run_lock(dir.as_cstr())
+  debug_assert(lock >= 0, "this station holds run/")
+  debug_assert(host_run_lock(dir.as_cstr()) == -2, "while held, the next station waits")
+  let (control, status_id, mcp_unix_id) = run_test_mine(dir, pid, -1)
+  let hold = RunHold::new(dir, lock)
+  hold.status_id = status_id
+  hold.mcp_unix_id = mcp_unix_id
+  let mut flushed = false
+  stop_run(hold, pid, control, close, fn() -> Unit {
+    // The flush may wait 1.5 s on the cloud: by now run/ must be the next station's to take.
+    for f in ["hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left while the logs flush") }
+    let next = host_run_lock(dir.as_cstr())
+    debug_assert(next >= 0, "the next station locks run/ while the logs flush")
+    if next >= 0 { close(next) }
+    flushed = true
+  })
+  debug_assert(flushed, "the logs flushed")
+  debug_assert(hold.lock == -1 && hold.status == -1 && hold.mcp_unix == -1, "all let go")
+  // Let go again (main's own after the log scope): nothing closed twice, nothing of the next station's removed.
+  run_test_put(dir, "hub.json", "{\"pid\":5353}")
+  let_go_run(hold, pid, control, close)
+  debug_assert(pid_in(dir + "/hub.json") == 5353L, "the next station's hub.json stays")
+  let again = host_run_lock(dir.as_cstr())
+  debug_assert(again == -2 || again >= 0, "run/ lock usable")
+  if again >= 0 { close(again) }
+  let _ = station_sys::unlink(dir + "/hub.json")
+}
+
 test "launcher_ports: Windows' launcher's `<mcp>,<admin>`, else none" {
   debug_assert(launcher_ports(Some("4761,4760")) == (4761, 4760), "both ports")
   for bad in ["", "4761", "4761,", ",4760", "0,4760", "4761,0", "4761,4760,1", "-1,4760", "a,4760", "65536,4760", "4761, 4760"] {
