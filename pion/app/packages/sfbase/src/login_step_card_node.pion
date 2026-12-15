@@ -78,11 +78,11 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
       sf::style_node(card, fn() {
         match (in_sheet, use_glass, marked) {
           (true, _, true) => sf::look_style(login_card_body_marked, sf::card_corner).then(lc_card_across())
-          (true, _, false) => sf::look_style(login_card_body, sf::card_corner).then(lc_card_across())
+          (true, _, false) => login_card_body_now().then(lc_card_across())
           (false, true, true) => login_card_body_glass_marked()
           (false, true, false) => login_card_body_glass()
           (false, false, true) => sf::look_style(login_card_body_marked, sf::card_corner)
-          (false, false, false) => sf::look_style(login_card_body, sf::card_corner)
+          (false, false, false) => login_card_body_now()
         }
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       if in_sheet {

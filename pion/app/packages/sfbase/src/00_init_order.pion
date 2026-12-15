@@ -3976,6 +3976,11 @@ let login_step_none : LoginStep = LoginStep::{
 pub let login_card_body : ui::Style = ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::login_card_corner, bg=.A(.Fg, .O5), align=.AStart)
 
 // origin: login_step_card_node.mbt:425:1:41:41
+pub fn login_card_body_now() -> ui::Style {
+  login_card_body_glass().then(sf::quiet_card_ground())
+}
+
+///|
 fn login_card_body_glass() -> ui::Style {
   style_kept("login_card_body_glass", fn() { ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::look_radius(sf::login_card_corner), align=.AStart) })
 }

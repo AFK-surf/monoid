@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "headless"
 import "paint"
@@ -218,7 +219,7 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
       let ft = (p.round_foot)()
       let ft_x = (p.round_across)()
       if ft > 0.001 || ft_x > 0.001 {
-        let at = paint::capsule_in(dialog_r, button_height())
+        let at = dialog_foot_inset()
         sheet_actions_at().then(ui::style(mr=room((at - sheet_panel_sides) * ft_x), mb=room((at - sheet_panel_foot) * ft)))
       } else {
         sheet_actions_at()
@@ -282,14 +283,15 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
               chosen_in(serial, it.select)
             }
           }, disabled=off, fn(tile) {
+            if comma_look_set.untracked() { comma_ui::card_tile_decorate(tile, ground=fn() { theme().p.card }, edge_color=fn() { theme().p.line }) |> ignore } else { tile.ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O5)) })) |> ignore }
             tile
             .min_height(.Is(Some(56.0)), loc="src/controls/sheet_shows_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_shows_node.pion@ui")
             .lies_along(.Is(.Middle), loc="src/controls/sheet_shows_node.pion@ui")
             .gap(.Is(4.0), loc="src/controls/sheet_shows_node.pion@ui")
             .padding(.Is((8.0, 10.0, 8.0, 9.0)), loc="src/controls/sheet_shows_node.pion@ui")
-            .corners(.By(fn() { Some(menu_quick_corners(idx, quick_n(), dialog_row_corner)) }), loc="src/controls/sheet_shows_node.pion@ui")
-            .ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O5)) }), loc="src/controls/sheet_shows_node.pion@ui")
+            .corners(.By(fn() { Some(menu_quick_corners(idx, quick_n(), look_corner(dialog_row_corner))) }), loc="src/controls/sheet_shows_node.pion@ui")
+
             |> ignore
             hover_ground_node(tile)
             tile.each(fn() {

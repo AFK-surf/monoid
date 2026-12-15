@@ -315,7 +315,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
                 fv.box(fn(r) { style_node(r, fn() { foot_rule().then(ui::style(mx=room(-panel_pad))) }, loc="src/controls/panel_node.pion@ui") }, loc="src/controls/panel_node.pion@ui") |> ignore
               }
               fv.box(fn(row) {
-                let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(paint::capsule_in(r_menu, button_height())))) } else { panel_corner_foot() }
+                let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(panel_foot_inset()))) } else { panel_corner_foot() }
                 style_node(row, fn() { panel_foot_at().then(at) }, in_row=false, loc="src/controls/panel_node.pion@ui")
                 row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_node.pion@ui") |> ignore
                 f(row, close)

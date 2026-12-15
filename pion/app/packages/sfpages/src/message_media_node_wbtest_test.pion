@@ -33,7 +33,7 @@ fn media_one() -> sfbase::Attachment {
 ///|
 /// A message with the picture in a column 390 wide, its picture asked of its station through `images` (each asking
 /// kept in `asks`, answered when the test says), `calls` what the core is asked.
-fn media_tester(images : sfbase::ChatImages, asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)], platform? : Int, share? : Option[MessageShare], h? : Double) -> ui::Tester {
+fn media_tester(images : sfbase::ChatImages, asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)], platform? : Int, share? : Option[MessageShare], h? : Double, paired_comma? : Bool) -> ui::Tester {
   let platform = match platform { Some(x) => x, None => 0 }
   let share = match share { Some(x) => x, None => Option::None }
   let h = match h { Some(x) => x, None => 400.0 }
@@ -53,11 +53,12 @@ fn media_tester(images : sfbase::ChatImages, asks : Array[((codec::Json) -> Unit
       sf::presented(c)
     })
   }, tree=fn(root) {
+    if paired_comma is Some(comma) { sf::set_comma_look(comma) }
     ui::set_tree_theme(sf::ui_theme_now)
     let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest.mbt:54:34-54:58@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest.mbt:54:17-54:71@stillfail")
     let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest.mbt:55:36-55:52@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest.mbt:55:19-55:65@stillfail")
     let tips = sf::TipLayer::new(fn() { Some(popup) })
-    message_files_node(col, src, tips, MessageFilesAt::{ ..files_place(), share: fn() { share } }, fn() { [media_one()] }, fn() { false }, fn() { Option::None }, fn() { "" })
+    message_files_node(col, src, tips, MessageFilesAt::{ ..files_place(), share: fn() { share } }, fn() { if paired_comma is Some(_) { [media_one(), video_one()] } else { [media_one()] } }, fn() { false }, fn() { Option::None }, fn() { "" })
     sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest.mbt:58:7-58:32@stillfail")
   }, w=430.0, h=h, platform=platform, images=[("mem:media/pic.png", 800, 600)], loc="src/sfpages/message_media_node_wbtest.mbt:43:11-64:4@stillfail")
   t.draw()
@@ -793,5 +794,50 @@ test "comma look: a picture is cut within its rim (a surface's half-point line),
     if !(cut_in && corner_in && rim_free) {
       panic("\{c.0}: picture cut \{p[60]},\{p[61]},\{p[62]},\{p[63]} r\{p[24]}; rim \{r[0]},\{r[1]} \{r[2]}x\{r[3]} r\{r[36]}, its cut \{r[16]},\{r[17]},\{r[18]},\{r[19]}")
     }
+  }
+}
+
+///|
+test "waiting image and video share one neutral layer and matching outlines and badge insets" {
+  for comma in [false, true] {
+    let t = media_tester(sfbase::ChatImages::new(), [], h=800.0, paired_comma=comma)
+    let rings = fn() {
+      collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - coming_pill_h).abs() < 0.01 && (r.3 - coming_pill_h).abs() < 0.01 })
+    }
+    t.run_for(coming_after_ms - media_test_hair)
+    if !rings().is_empty() || !t.all(.ProgressBar).is_empty() { panic("waiting badge flashed before 300ms") }
+    t.run_for(coming_in_ms + media_test_hair * 2.0)
+    if rings().length() != 1 { panic("only the picture should have a standalone waiting badge") }
+    let nodes = collections::opt_unwrap(ui::view_tree()).drawn()
+    let (vw, vh) = video_box()
+    for size in [(media_test_w, media_test_h), (vw, vh)] {
+      let faces = collections::arr_filter(nodes, fn(d) { (d.w - size.0).abs() < 1.0 && (d.h - size.1).abs() < 1.0 })
+      let neutral = collections::arr_filter(faces, fn(d) { d.ground == ui::tree_theme().color(.Neutral) })
+      let outlined = collections::arr_filter(faces, fn(d) { d.edge.0 == 0.5 })
+      let radius = if comma { 16.0 } else { sf::message_file_corner }
+      if neutral.length() != 1 || outlined.length() != (if comma { 1 } else { 0 }) ||
+      !collections::arr_iter(faces).any(fn(d) { d.radius == radius }) {
+        panic("comma=\{comma} media=\{size.0}x\{size.1} neutral=\{neutral.length()} outlines=\{outlined.length()}")
+      }
+    }
+    let inset = if comma { 4.0 } else { 14.0 }
+    let shade = match sf::video_shade { .Data(v) => v, _ => panic("expected capsule shade") }
+    let badges = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
+    for size in [(media_test_w, media_test_h), (vw, vh)] {
+      let face = collections::arr_filter(nodes, fn(d) { (d.w - size.0).abs() < 1.0 && (d.h - size.1).abs() < 1.0 && d.ground == ui::tree_theme().color(.Neutral) })[0]
+      if (!comma || size.1 == vh) && !collections::arr_iter(badges).any(fn(r) { (r.0 - face.x - inset).abs() < 1.0 && (face.y + face.h - r.1 - r.3 - inset).abs() < 1.0 }) {
+        panic("missing bottom badge at \{inset}pt on \{size.0}x\{size.1}")
+      }
+      if comma && size.1 != vh && !collections::arr_iter(rings()).any(fn(r) { (r.0 + r.2 / 2.0 - face.x - face.w / 2.0).abs() < 1.0 && (r.1 + r.3 / 2.0 - face.y - face.h / 2.0).abs() < 1.0 }) { panic("waiting badge off center") }
+      if size.1 == vh {
+        let mark = t.get(.ProgressBar, label=sf::t("web-main.projects.loading")).rect
+        let video_badges = collections::arr_filter(badges, fn(r) { r.1 >= face.y && r.1 < face.y + face.h })
+        if video_badges.length() != 1 { panic("expected just the video duration capsule") }
+        let badge = video_badges[0]
+        if (mark.2 - 12.0).abs() > 0.5 || (mark.0 + mark.2 / 2.0 - badge.0 - badge.3 / 2.0).abs() > 0.5 ||
+        (mark.1 + mark.3 / 2.0 - badge.1 - badge.3 / 2.0).abs() > 0.5 { panic("video spinner outside the leading icon slot") }
+      }
+    }
+    sf::set_comma_look(false)
   }
 }

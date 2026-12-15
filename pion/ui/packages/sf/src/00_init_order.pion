@@ -728,12 +728,14 @@ let confirm_top : Double = 24.0
 
 // origin: confirm_node.mbt:515:1:37:37
 fn dialog_facts_card() -> ui::Style {
-  css_kept(29, "w=Full px=S4 py=S3 gap=S1_5 bg=A(Fg,O5) clip justify=JCenter")
+  style_kept(29, fn() {
+    ui::css("w=Full px=S4 py=S3 gap=S1_5 clip justify=JCenter").then(quiet_card_ground())
+  })
 }
 
 // origin: confirm_node.mbt:519:1:45:45
 fn dialog_facts_popover_card() -> ui::Style {
-  style_kept(30, fn() { ui::css("w=Full py=S2_5 gap=S1_5 bg=A(Fg,O5) clip").then(ui::style(px=room(text_in - panel_pad))) })
+  style_kept(30, fn() { ui::css("w=Full py=S2_5 gap=S1_5 clip").then(quiet_card_ground()).then(ui::style(px=room(text_in - panel_pad))) })
 }
 
 // origin: confirm_node.mbt:523:1:40:40
@@ -2903,7 +2905,9 @@ pub let desk_mark : Double = 14.0
 
 // origin: page.mbt:540:1:37:37
 fn panel_card_ground() -> ui::Style {
-  css_kept(150, "w=Full bg=A(Fg,O5) clip")
+  style_kept(150, fn() {
+    ui::css("w=Full clip").then(quiet_card_ground())
+  })
 }
 
 // origin: page.mbt:550:5:34:34
@@ -7992,7 +7996,7 @@ let option_row_corner : Double = row_corner
 
 // origin: parts.mbt:1081:1:35:35
 fn ask_line_ground() -> ui::Style {
-  style_kept(415, fn() { ui::css("bg=A(Fg,O5)").then(ui::style(radius=rounded(option_row_corner))) })
+  style_kept(415, fn() { quiet_card_ground().then(ui::style(radius=rounded(option_row_corner))) })
 }
 
 // origin: tokens.mbt:237:5:33:33

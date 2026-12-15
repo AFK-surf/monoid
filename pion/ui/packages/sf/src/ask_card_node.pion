@@ -1,4 +1,4 @@
-import "comma_tokens"
+import "comma_ui"
 import "collections"
 import "glass"
 import "signals"
@@ -29,7 +29,7 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
     .gap(.Is(ask_card_gap), loc="src/controls/ask_card_node.pion@ui")
     |> ignore
     if comma_made {
-      comma_surface_decorate(k, look_corner(card_corner), ground=ground, light=comma_tokens::shadow_sm, dark=comma_tokens::shadow_dark_sm) |> ignore
+      comma_ui::host_surface_decorate(k, radius=look_corner(card_corner), ground=ground, level=.Sm) |> ignore
     } else {
       k.radius(.Is(look_corner(card_corner))).ground(.By(ground)) |> ignore
     }
@@ -49,7 +49,7 @@ pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::
   let radius = match radius { Some(v) => v, None => look_corner(card_corner) }
 
   if comma_look_now() {
-    return comma_surface_decorate(node, radius, ground=fn() { theme().p.raised }, light=comma_tokens::shadow_sm, dark=comma_tokens::shadow_dark_sm, clips=true)
+    return comma_ui::host_surface_decorate(node, radius=radius, ground=fn() { theme().p.raised }, level=.Sm, clips=true)
   }
   glass::liquid_sheet_surface_decorate(node, radius=radius, solid=fn() { theme().p.card }, shadow=glass_control_shadow, solid_edge=fn() { (0.5, rule_color()) }).clips(.Is(true), loc="src/controls/ask_card_node.pion@ui")
 }

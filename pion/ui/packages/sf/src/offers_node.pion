@@ -311,7 +311,7 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
           .beside(anchor.id(), side=side, along=view::Along::Start, offset=offset, padding=8.0, width=.Anchor)
           .max_height(.By(fn() { Some(dmax(0.0, over_room(shown).1 - 16.0)) }), loc="src/controls/offers_node.pion@ui")
           |> ignore
-          glass::liquid_panel_surface_decorate(p, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, clips=true)
+          if comma_look_set.untracked() { comma_active_surface(p, panel_ground, fn() { true }, radius=r_menu, clips=true) } else { glass::liquid_panel_surface_decorate(p, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, clips=true) }
           .alpha(.By(fn() { look().alpha }), loc="src/controls/offers_node.pion@ui")
           .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/offers_node.pion@ui")
           .carries_until(fn() { way.ends_at() })

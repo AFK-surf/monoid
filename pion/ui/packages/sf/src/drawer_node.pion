@@ -1,3 +1,4 @@
+import "comma_ui"
 import "dmath"
 import "glass"
 import "headless"
@@ -142,7 +143,7 @@ pub fn drawer_node(parent : view::View, open : () -> Bool, label : () -> String,
       .height(.By(fn() { Some(dmax(0.0, layer.window_h() - 2.0 * spec.inset)) }), loc="src/controls/drawer_node.pion@ui")
       .margin(.Is((spec.inset, spec.inset, spec.inset, spec.inset)), loc="src/controls/drawer_node.pion@ui")
       |> ignore
-      let surface = if comma_look_now() { comma_surface_decorate(card, look_corner(spec.radius), clips=true) } else { glass::liquid_drawer_surface_decorate(card, radius=look_corner(spec.radius), solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, clips=true) }
+      let surface = if comma_look_set.untracked() { comma_ui::host_surface_decorate(card, ground=panel_ground, radius=look_corner(spec.radius), clips=true) } else { glass::liquid_drawer_surface_decorate(card, radius=look_corner(spec.radius), solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, clips=true) }
       surface
       .offset(.By(fn() {
         let dx = if dr.dragging() {

@@ -251,7 +251,7 @@ test "menu quick bar: only the two outside top corners follow the panel, includi
         } else {
           quick_menu_tester(items, false, comma, [], width=width)
         }
-        let outer = if sheet { dialog_row_corner } else { menu_item_corner() }
+        let outer = if sheet { look_corner(dialog_row_corner) } else { menu_item_corner() }
         let inner = dmin(outer, 8.0)
         let expected = [(outer, inner, inner, inner), (inner, inner, inner, inner), (inner, outer, inner, inner)]
         let check = fn() {

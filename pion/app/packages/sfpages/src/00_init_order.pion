@@ -5206,7 +5206,7 @@ let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]
 
 // origin: message_decision_node.mbt:841:1:35:35
 fn cache_cold_card() -> ui::Style {
-  css_kept("w=Full bg=A(Fg,O5)")
+  style_kept("cache_cold_card", fn() { ui::css("w=Full").then(sf::quiet_card_ground()) })
 }
 
 // origin: message_decision_node.mbt:845:1:41:41
@@ -17131,12 +17131,12 @@ let sf_side_signal_col_base : Double = 56.0
 
 // origin: station_info_node.mbt:416:1:27:27
 fn si_card() -> ui::Style {
-  css_kept("w=Full px=S4 py=S3 gap=S2_5 bg=A(Fg,O5) clip justify=JCenter")
+  style_kept("si_card", fn() { ui::css("w=Full px=S4 py=S3 gap=S2_5 clip justify=JCenter").then(sf::quiet_card_ground()) })
 }
 
 // origin: station_info_node.mbt:420:1:35:35
 fn si_popover_card() -> ui::Style {
-  style_kept("si_popover_card", fn() { ui::css("w=Full py=S2_5 gap=S2 bg=A(Fg,O5) clip").then(ui::style(px=sf::room_of(sf::text_in - sf::panel_pad))) })
+  style_kept("si_popover_card", fn() { ui::css("w=Full py=S2_5 gap=S2 clip").then(sf::quiet_card_ground()).then(ui::style(px=sf::room_of(sf::text_in - sf::panel_pad))) })
 }
 
 // origin: station_info_node.mbt:426:1:31:31
@@ -18995,7 +18995,7 @@ let ot_note_title : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, c
 let ot_note_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
 
 fn ot_review() -> ui::Style {
-  css_kept("w=Full p=S4 gap=S3 bg=A(Fg,O5) clip")
+  style_kept("ot_review", fn() { ui::css("w=Full p=S4 gap=S3 clip").then(sf::quiet_card_ground()) })
 }
 
 fn ot_review_field() -> ui::Style {
