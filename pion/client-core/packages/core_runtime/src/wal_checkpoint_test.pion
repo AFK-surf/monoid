@@ -1,10 +1,11 @@
 // The account's log checkpointed while nothing waits (`wal_checkpoint.pion`), on real SQLite through the runtime's own
 // send and wakes: hidden, once after `WAL_HIDE_DELAY_MS` and only if still hidden, under the same account, with
-// something written; shown, after `WAL_IDLE_QUIET_MS` of the app saying nothing and `WAL_IDLE_CKPT_WRITES` writes, at a
-// wake's tail alone, never while the app's messages wait.
+// something written; and one reckoning with the wake's quiet checkpoint (`wal_checkpoint_wake`), so neither makes a
+// second for what the other gave back.
 
 import "base_codec"
 import "sql"
+import "sync"
 
 let WC_CKPT : String = "PRAGMA wal_checkpoint(PASSIVE)"
 
@@ -112,38 +113,63 @@ test "hidden: another account mounted, a read-only database, a transaction open 
   pf_must(wc_ckpts(f, start) == 0, "stopped: " + wc_ckpts(f, start).to_string())
 }
 
-test "shown: a wake's tail checkpoints after the quiet and enough writes, never while the app's messages wait" {
+/// The clock moved `ms` on with what the core told taken as the app's frame takes it, and the core woken till quiet.
+fn wc_idle(f : PfFix, ms : Int) -> Unit {
+  let _ = f.sess.core.outbox.take()
+  wc_after(f, ms)
+  let _ = f.sess.core.outbox.take()
+  pf_quiet(f, "taken")
+}
+
+/// The account's own: its first views made, nothing it keeps up left to do (`maint_pending`), the writes it owes said.
+fn wc_settled(f : PfFix) -> Unit {
+  f.sess.core.maint_viewed()
+  wc_idle(f, 120000)
+  pf_must(f.sess.core.maint_pending() == 0, "nothing kept up left: " + f.sess.core.maint_pending().to_string())
+}
+
+test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake's quiet one makes no second" {
   let f = pf_open(1)
-  pf_send("{\"id\":9221,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
-  wc_after(f, WAL_IDLE_QUIET_MS.to_int() + 1000)
-  // (the writes since the last checkpoint one short: what the core wrote on its own till now counted as before it)
-  wc_write(f, WAL_IDLE_CKPT_WRITES.to_int() - 1)
-  f.sess.wal_ckpt_writes = sql::statements(f.sess.sh).write_calls - WAL_IDLE_CKPT_WRITES + 1L
+  wc_settled(f)
+  wc_write(f, 3)
+  pf_must(f.sess.core.db.wal_dirty_writes() >= 3L, "owed: " + f.sess.core.db.wal_dirty_writes().to_string())
   let start = f.s.ran.length()
-  let _ = pion_core_runtime_on_wake()
-  pf_must(wc_ckpts(f, start) == 0, "too few writes: " + wc_ckpts(f, start).to_string())
-  f.sess.wal_ckpt_writes = sql::statements(f.sess.sh).write_calls - WAL_IDLE_CKPT_WRITES + 1L
-  // (enough written, the app asking something now: not within the quiet, its end due)
+  wc_hide(9231)
+  wc_idle(f, 200)
+  pf_must(wc_ckpts(f, start) == 1, "one at the delay: " + wc_ckpts(f, start).to_string())
+  pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "nothing owed after it: " + f.sess.core.db.wal_dirty_writes().to_string())
+  // (hidden on, the wake's quiet one due 5 s after the last ask, then on to a minute: nothing owed, none)
+  for ms in [4800, 1000, 25000, 30000] {
+    wc_idle(f, ms)
+    pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "nothing written since")
+    pf_must(wc_ckpts(f, start) == 1, "no second after " + ms.to_string() + " ms: " + wc_ckpts(f, start).to_string())
+  }
+  // (written again while hidden: the wake's one alone gives it back, once, after the gap)
+  wc_write(f, 2)
+  wc_idle(f, 30000)
+  pf_must(wc_ckpts(f, start) == 2, "the wake's one for what came after: " + wc_ckpts(f, start).to_string())
+  pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "given back")
+  wc_idle(f, 60000)
+  pf_must(wc_ckpts(f, start) == 2, "none more: " + wc_ckpts(f, start).to_string())
+  pf_close(f, "hidden, then quiet")
+}
+
+test "shown: the wake's quiet checkpoint alone, once enough is owed and the app said nothing for a while, never twice" {
+  let f = pf_open(1)
+  wc_show(9241)
+  wc_settled(f)
+  let start = f.s.ran.length()
+  wc_write(f, (sync::WAL_CKPT_SHOWN_MIN_WRITES - 1L).to_int())
+  wc_idle(f, 60000)
+  pf_must(wc_ckpts(f, start) == 0, "too few owed: " + wc_ckpts(f, start).to_string())
   wc_write(f, 1)
-  pf_send("{\"id\":9222,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
-  let asked = f.s.ran.length()
-  let due = pion_core_runtime_on_wake()
-  pf_must(wc_ckpts(f, asked) == 0, "within the quiet: " + wc_ckpts(f, asked).to_string())
-  pf_must(due > 0L && due <= WAL_IDLE_QUIET_MS, "the quiet's end due: " + due.to_string())
-  f.h.rt.advance(WAL_IDLE_QUIET_MS.to_int() - 1)
-  let _ = pion_core_runtime_on_wake()
-  pf_must(wc_ckpts(f, asked) == 0, "a moment before the quiet's end: " + wc_ckpts(f, asked).to_string())
-  // (the quiet over, the app's messages waiting: none)
-  f.h.rt.advance(1)
-  pion_rt_test_set_queued(1L, 0L)
-  let _ = pion_core_runtime_on_wake()
-  pion_rt_test_set_queued(0L, 0L)
-  pf_must(wc_ckpts(f, asked) == 0, "messages waiting: " + wc_ckpts(f, asked).to_string())
-  // (nothing waits: one, and the writes counted from it)
-  let _ = pion_core_runtime_on_wake()
-  pf_must(wc_ckpts(f, asked) == 1, "the quiet over: " + wc_ckpts(f, asked).to_string())
-  pf_must(wal_writes_since(f.sess) == 0L, "the writes counted from it")
-  wc_after(f, WAL_IDLE_QUIET_MS.to_int() * 2)
-  pf_must(wc_ckpts(f, asked) == 1, "nothing written since: " + wc_ckpts(f, asked).to_string())
-  pf_close(f, "idle checkpoint")
+  wc_show(9242)
+  wc_idle(f, 29000)
+  pf_must(wc_ckpts(f, start) == 0, "within the quiet: " + wc_ckpts(f, start).to_string())
+  wc_idle(f, 2000)
+  pf_must(wc_ckpts(f, start) == 1, "the quiet over: " + wc_ckpts(f, start).to_string())
+  pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "given back")
+  wc_idle(f, 120000)
+  pf_must(wc_ckpts(f, start) == 1, "nothing owed, none more: " + wc_ckpts(f, start).to_string())
+  pf_close(f, "shown quiet checkpoint")
 }
