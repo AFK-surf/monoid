@@ -13,13 +13,6 @@ fn get_str(j : base_codec::Json, key : String) -> String {
   }
 }
 
-fn get_opt_str(j : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
 fn get_json(j : base_codec::Json, key : String) -> base_codec::Json {
   match base_codec::json_get(j, key) {
     Some(v) => v
@@ -54,7 +47,7 @@ fn err_resp(msg : String) -> String {
   base_codec::json_stringify(base_codec::json_obj([("err", base_codec::json_str(msg))]))
 }
 
-fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw : ViewWorkState, world : World) -> String {
+fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, world : World) -> String {
   match handle_l3_op(op, args, sess) {
     Some(r) => return r
     None => ()
@@ -67,22 +60,6 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
     let resp = budget_call(op, args, sess, world)
     if !sess.db.is_closed() { let _ = sess.db.flush_soon() }
     return resp
-  }
-  if op.starts_with("viewwork.") {
-    match vw.direct_sql {
-      Some(ds) => ds.reset_counts()
-      None => ()
-    }
-    let resp = viewwork_call(op, args, sess, vw, world)
-    let out = match vw.direct_sql {
-      Some(ds) if ds.count_enabled && resp.starts_with("{\"ok\":") && resp.ends_with("}") =>
-      resp.slice(0, resp.length() - 1) + ",\"sqlCount\":" + base_codec::json_stringify(ds.counts_json()) + "}"
-      _ => resp
-    }
-    // (what the call left in the account's deferred transaction committed before its host's next step, as `budget.*`;
-    // after its count, which says the call's own statements alone)
-    if !sess.db.is_closed() { let _ = sess.db.flush_soon() }
-    return out
   }
   match handle_l5_real_op(op, args, world) {
     Some(r) => return r
@@ -107,7 +84,6 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
 
 fn main(world : World) -> Unit {
   let sess = ParityCoreSession::new("ws1", "ws1/s1")
-  let vw = ViewWorkState::new()
   while true {
     match io_read_line(world) {
       None => {
@@ -115,13 +91,6 @@ fn main(world : World) -> Unit {
           Some(ds) => {
             ds.close()
             sess.direct_sql = None
-          }
-          None => ()
-        }
-        match vw.direct_sql {
-          Some(ds) => {
-            ds.close()
-            vw.direct_sql = None
           }
           None => ()
         }
@@ -133,7 +102,7 @@ fn main(world : World) -> Unit {
         }
         let resp = match base_codec::json_parse(line) {
           base_codec::JsonParseResult::Err(e) => err_resp("json parse error: " + e)
-          base_codec::JsonParseResult::Ok(req) => handle_op(get_str(req, "op"), get_json(req, "args"), sess, vw, world)
+          base_codec::JsonParseResult::Ok(req) => handle_op(get_str(req, "op"), get_json(req, "args"), sess, world)
         }
         io_println(world, resp)
       }

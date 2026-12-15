@@ -1,8 +1,5 @@
-// Real 3-scale view-work harness RPC handlers for `parity_cli`.
-// Drives the real `ClientCore`, `StationEvents`, `StationTransport`, `StationEventStream`,
-// `VaultHost`, `AsksHost`, and turn-level drain (`core_runtime/src/drain.pion` equivalent)
-// against real SQLite databases with zero module-global mutable state.
-
+// The scale gates run a core and its station hosts in the same process, on one private SQLite connection.
+import "gate_frame"
 import "base_codec"
 import "crypto"
 import "effect"
@@ -36,9 +33,17 @@ struct ViewWorkState {
   mut vault_seed : Bytes
   mut vault_key_id : String
   mut vault_box_pub : String
-  mut direct_sql : Option[DirectSql]
 }
 
+struct ViewWorkSession {
+  rt : effect::Runtime
+  db : sql::Sql
+  core : sync::ClientCore
+  gs : GateSql
+  hosts : ViewWorkState
+  mut next : Int
+  ids : Map[Int, String]
+}
 fn ViewWorkState::new() -> ViewWorkState {
   ViewWorkState::{
     replies: Map::new(),
@@ -59,36 +64,20 @@ fn ViewWorkState::new() -> ViewWorkState {
     vault_seed: Bytes::new(32),
     vault_key_id: "",
     vault_box_pub: "",
-    direct_sql: None,
   }
 }
 
-fn ViewWorkState::reset(self : ViewWorkState) -> Unit {
-  self.replies.clear()
-  self.resources_chunks.clear()
-  self.drive_watch_chunks.clear()
-  self.events_streams.clear()
-  self.rates_stations.clear()
-  self.started = false
-  self.net_readings.clear()
-  self.way_readings.clear()
-  self.changelog_feed = None
-  self.changelog_record = None
-  self.vault_storage.clear()
-  self.vault_secure.clear()
-  self.lock_seed = Bytes::new(32)
-  self.lock_entries.clear()
-  self.lock_ws = ""
-  self.vault_seed = Bytes::new(32)
-  self.vault_key_id = ""
-  self.vault_box_pub = ""
-  match self.direct_sql {
-    Some(ds) => {
-      ds.close()
-      self.direct_sql = None
-    }
-    None => ()
-  }
+fn ViewWorkSession::stop(self : ViewWorkSession) -> Unit {
+  self.core.stop()
+  let _ = self.db.flush_soon()
+  self.hosts.resources_chunks.clear()
+  self.hosts.drive_watch_chunks.clear()
+  self.hosts.events_streams.clear()
+}
+
+fn ViewWorkSession::close(self : ViewWorkSession) -> Unit {
+  self.stop()
+  self.gs.close()
 }
 
 fn vw_seed(tag : Int) -> Bytes {
@@ -137,13 +126,13 @@ fn vw_push_wire(out : Array[base_codec::Json], raw : String) -> Unit {
 }
 
 /// A turn drained as the runtime's drain tells it (`frame_told`), the frames it sent.
-fn vw_drain_frames(sess : ParityCoreSession) -> Array[base_codec::Json] {
+fn vw_drain_frames(sess : ViewWorkSession) -> Array[base_codec::Json] {
   let _ = sess.rt.run_ready()
   let out : Array[base_codec::Json] = []
   for item in sess.core.drain_pending_wire_events() {
     vw_push_wire(out, item.0)
   }
-  frame_told(sess, true, true, true)
+  gate_frame::frame_told(sess.core, true, true, true)
   let _ = sess.rt.run_ready()
   for item in sess.core.drain_pending_wire_events() {
     vw_push_wire(out, item.0)
@@ -161,7 +150,7 @@ fn vw_drain_frames(sess : ParityCoreSession) -> Array[base_codec::Json] {
     for item in sess.core.drain_pending_wire_events() {
       vw_push_wire(out, item.0)
     }
-    frame_told(sess, true, true, true)
+    gate_frame::frame_told(sess.core, true, true, true)
   }
   let _ = sess.rt.run_ready()
   for item in sess.core.drain_pending_wire_events() {
@@ -192,21 +181,21 @@ fn vw_parse_cloud_workspace_fixture(j : base_codec::Json) -> sync::CloudWorkspac
       id: j_s(s, "id"),
       name: j_s(s, "name"),
       online: sync::cloud_station_online(s),
-      url: get_opt_str(s, "url"),
-      endpoint_id: get_opt_str(s, "endpointId"),
-      relay: get_opt_str(s, "relay"),
+      url: j_os(s, "url"),
+      endpoint_id: j_os(s, "endpointId"),
+      relay: j_os(s, "relay"),
       ips,
-      mode: get_opt_str(s, "mode"),
-      emoji: get_opt_str(s, "emoji"),
-      icon: get_opt_str(s, "icon"),
-      version: get_opt_str(s, "version"),
+      mode: j_os(s, "mode"),
+      emoji: j_os(s, "emoji"),
+      icon: j_os(s, "icon"),
+      version: j_os(s, "version"),
       joined: j_b(s, "joined"),
     })
   }
   sync::CloudWorkspace::{ id, name, rev, members, stations, raw: j }
 }
 
-fn vw_station_events_for(sess : ParityCoreSession, st : String) -> Option[sync::StationEvents] {
+fn vw_station_events_for(sess : ViewWorkSession, st : String) -> Option[sync::StationEvents] {
   if st.length() == 0 {
     return Some(sess.core.events)
   }
@@ -304,7 +293,7 @@ fn vw_make_event_stream(vw : ViewWorkState, st : String) -> sync::StationEventSt
   }
 }
 
-fn vw_install_hosts(sess : ParityCoreSession, vw : ViewWorkState) -> Unit {
+fn vw_install_hosts(sess : ViewWorkSession, vw : ViewWorkState) -> Unit {
   let rt = sess.rt
   sess.core.set_frame_driven(fn() -> Bool { true })
   sess.core.set_asks_host(sync::AsksHost::{
@@ -355,77 +344,66 @@ fn vw_install_hosts(sess : ParityCoreSession, vw : ViewWorkState) -> Unit {
   })
 }
 
-fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession, vw : ViewWorkState, world : World) -> String {
-  if op == "viewwork.close" {
-    sess.core.stop()
-    vw.reset()
-    return ok_resp(base_codec::json_bool(true))
+fn vw_open(gs : GateSql, args : base_codec::Json) -> Result[ViewWorkSession, String] {
+  let vw = ViewWorkState::new()
+  let rt = effect::Runtime::new_at(None, j_i64(args, "startMs"))
+  let sh = gate_shell(rt, gs)
+  let db = if j_b(args, "openAccount") {
+    match store::open_account_db(sh, "viewwork", slack_read=Some(sync::slack_read_item)) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => return Err(e.to_string())
+    }
+  } else {
+    match sql::Sql::open(sh, "viewwork") {
+      sql::SqlResult::Ok(db) => db
+      sql::SqlResult::Err(e) => return Err(e.to_string())
+    }
   }
-  if op == "viewwork.open" {
-    sess.core.stop()
-    vw.reset()
-    match j_oi64(args, "startMs") {
-      Some(start) => sess.rt = effect::Runtime::new_at(None, start)
-      None => ()
-    }
-    let sh = match j_os(args, "dbPath") {
-      Some(db_path) =>
-      match DirectSql::open(db_path, j_s(args, "pragma"), j_b(args, "countSql")) {
-        Ok(ds) => {
-          vw.direct_sql = Some(ds)
-          make_direct_sqlite_shell(sess.rt, ds)
+  let ws = j_s(args, "workspace")
+  let st = j_s(args, "station")
+  let core = sync::ClientCore::new(ws, st, rt, db, vw_make_transport(vw, st), fn() -> Unit {})
+  let sess = ViewWorkSession::{ rt, db, core, gs, hosts: vw, next: 100, ids: Map::new() }
+  sess.core.utc_offset_min = j_i(args, "offsetMin")
+  let sub = j_s(args, "sub")
+  if sub.length() > 0 { let _ = sess.core.set_db_account_sub(sub) }
+  sess.core.set_viewer(j_s(args, "email"), sub=sub, role="owner")
+  match base_codec::json_get(args, "me") {
+    Some(me_j) if me_j is base_codec::Json::Obj(_) => {
+      let user = j_get(me_j, "user")
+      let wss : Array[sync::CloudWorkspaceRef] = []
+      for w in get_arr(me_j, "workspaces") {
+        let wid = j_s(w, "id")
+        let wrole = j_s(w, "role")
+        if wid.length() > 0 {
+          wss.push(sync::CloudWorkspaceRef::{ id: wid, name: j_s(w, "name"), role: wrole })
+          sess.core.membership.set_role(wid, wrole)
         }
-        Err(e) => return err_resp(e)
       }
-      None => make_real_sqlite_shell(sess.rt, world)
+      let relays = get_str_arr(me_j, "relay_urls")
+      let me = sync::CloudMe::{
+        sub: j_s(user, "sub"),
+        email: j_s(user, "email"),
+        name: j_s(user, "name"),
+        workspaces: wss,
+        relays,
+        raw: me_j,
+      }
+      let _ = sess.core.commit_cloud_me(me, now_ms=sess.rt.now())
     }
-    sess.db = if j_b(args, "openAccount") {
-      match store::open_account_db(sh, "viewwork", slack_read=Some(sync::slack_read_item)) {
-        sql::SqlResult::Ok(h) => h.db
-        sql::SqlResult::Err(e) => return err_resp(e.to_string())
-      }
-    } else {
-      match sql::Sql::open(sh, "viewwork") {
-        sql::SqlResult::Ok(db) => db
-        sql::SqlResult::Err(e) => return err_resp(e.to_string())
-      }
-    }
-    let ws = j_s(args, "workspace")
-    let st = j_s(args, "station")
-    sess.core = sync::ClientCore::new(ws, st, sess.rt, sess.db, vw_make_transport(vw, st), fn() -> Unit {})
-    sess.core.utc_offset_min = j_i(args, "offsetMin")
-    let sub = j_s(args, "sub")
-    if sub.length() > 0 { let _ = sess.core.set_db_account_sub(sub) }
-    sess.core.set_viewer(j_s(args, "email"), sub=sub, role="owner")
-    match base_codec::json_get(args, "me") {
-      Some(me_j) if me_j is base_codec::Json::Obj(_) => {
-        let user = get_json(me_j, "user")
-        let wss : Array[sync::CloudWorkspaceRef] = []
-        for w in get_arr(me_j, "workspaces") {
-          let wid = j_s(w, "id")
-          let wrole = j_s(w, "role")
-          if wid.length() > 0 {
-            wss.push(sync::CloudWorkspaceRef::{ id: wid, name: j_s(w, "name"), role: wrole })
-            sess.core.membership.set_role(wid, wrole)
-          }
-        }
-        let relays = get_str_arr(me_j, "relay_urls")
-        let me = sync::CloudMe::{
-          sub: j_s(user, "sub"),
-          email: j_s(user, "email"),
-          name: j_s(user, "name"),
-          workspaces: wss,
-          relays,
-          raw: me_j,
-        }
-        let _ = sess.core.commit_cloud_me(me, now_ms=sess.rt.now())
-      }
-      _ => ()
-    }
-    sess.core.set_online(true)
-    vw_install_hosts(sess, vw)
-    return ok_resp(base_codec::json_bool(true))
+    _ => ()
   }
+  sess.core.set_online(true)
+  vw_install_hosts(sess, vw)
+  Ok(sess)
+}
+
+fn ViewWorkSession::call(self : ViewWorkSession, op : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
+  let result = vw_action(op, args, self, self.hosts)
+  if !self.db.is_closed() { let _ = self.db.flush_soon() }
+  result
+}
+
+fn vw_action(op : String, args : base_codec::Json, sess : ViewWorkSession, vw : ViewWorkState) -> Result[base_codec::Json, String] {
   if op == "viewwork.attachStation" {
     let st = j_s(args, "station")
     let ws = j_s(args, "workspace")
@@ -441,7 +419,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     sess.core.set_station_net_reader(st, fn() -> Option[base_codec::Json] { vw.net_readings.get(st) })
     sess.core.set_station_way_reader(st, fn() -> Option[(Option[String], Option[String])] { vw.way_readings.get(st) })
     sess.core.note_station_link(st, if online { sync::ConnectionState::Connected } else { sync::ConnectionState::Disconnected("offline") })
-    return ok_resp(base_codec::json_bool(true))
+    return Ok(base_codec::json_bool(true))
   }
   if op == "viewwork.start" {
     let rates = get_str_arr(args, "ratesStations")
@@ -469,10 +447,10 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     let _ = sess.rt.run_ready()
     sess.core.resources_tune()
     let _ = sess.rt.run_ready()
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.wire" {
-    let msg = get_json(args, "msg")
+    let msg = j_get(args, "msg")
     let out : Array[base_codec::Json] = []
     match sess.core.handle_wire(base_codec::json_stringify(msg)) {
       Some((reply, _)) => vw_push_wire(out, reply)
@@ -480,7 +458,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     }
     let extra = vw_drain_frames(sess)
     for f in extra { out.push(f) }
-    return ok_resp(base_codec::json_arr(out))
+    return Ok(base_codec::json_arr(out))
   }
   if op == "viewwork.wireBatch" {
     let msgs = get_arr(args, "msgs")
@@ -493,7 +471,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     }
     let extra = vw_drain_frames(sess)
     for f in extra { out.push(f) }
-    return ok_resp(base_codec::json_arr(out))
+    return Ok(base_codec::json_arr(out))
   }
   if op == "viewwork.stationReply" {
     let st = j_s(args, "station")
@@ -502,22 +480,22 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       Some(base_codec::Json::Num(n, _)) => n.to_int()
       _ => 200
     }
-    let body = base_codec::json_stringify(get_json(args, "body")).to_bytes()
+    let body = base_codec::json_stringify(j_get(args, "body")).to_bytes()
     vw_set_reply(vw, st, path, status, body)
-    return ok_resp(base_codec::json_bool(true))
+    return Ok(base_codec::json_bool(true))
   }
   if op == "viewwork.streamChunk" {
     let kind = j_s(args, "kind")
     let st = j_s(args, "station")
     let ev_name = j_s(args, "event")
-    let data = base_codec::json_stringify(get_json(args, "body"))
+    let data = base_codec::json_stringify(j_get(args, "body"))
     let chunk = ("event: " + ev_name + "\ndata: " + data + "\n\n").to_bytes()
     if kind == "resources" {
       sess.core.resources_tune()
       let _ = sess.rt.run_ready()
       match vw.resources_chunks.get(st) {
         Some(on_chunk) => on_chunk(chunk)
-        None => return err_resp("no open resources stream for " + st)
+        None => return Err("no open resources stream for " + st)
       }
     } else if kind == "driveWatch" {
       let mut sent = false
@@ -530,71 +508,71 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
           }
         }
       }
-      if !sent { return err_resp("no open driveWatch stream for " + st) }
+      if !sent { return Err("no open driveWatch stream for " + st) }
     } else if kind == "events" {
       match vw.events_streams.get(st) {
         Some((_, on_chunk)) => on_chunk(chunk)
-        None => return err_resp("no open events stream for " + st)
+        None => return Err("no open events stream for " + st)
       }
     } else {
-      return err_resp("unknown streamChunk kind: " + kind)
+      return Err("unknown streamChunk kind: " + kind)
     }
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.netSample" {
     let st = j_s(args, "station")
-    vw.net_readings.set(st, get_json(args, "reading"))
-    match get_opt_str(args, "way") {
-      Some(w) => vw.way_readings.set(st, (Some(w), get_opt_str(args, "relay")))
+    vw.net_readings.set(st, j_get(args, "reading"))
+    match j_os(args, "way") {
+      Some(w) => vw.way_readings.set(st, (Some(w), j_os(args, "relay")))
       None => ()
     }
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.stationEvent" {
     let st = j_s(args, "station")
     let evs = match vw_station_events_for(sess, st) {
       Some(e) => e
-      None => return err_resp("unknown station: " + st)
+      None => return Err("unknown station: " + st)
     }
-    let event = wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) }
+    let event = wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(j_get(args, "body")) }
     match evs.apply_sse_batch([event]) {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+      sql::SqlResult::Ok(_) => return Ok(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
   if op == "viewwork.sharedMarks" {
     let st = j_s(args, "station")
     let evs = match vw_station_events_for(sess, st) {
       Some(e) => e
-      None => return err_resp("unknown station: " + st)
+      None => return Err("unknown station: " + st)
     }
-    match evs.apply_marks_to_db(get_json(args, "body"), true, shared_fence="fixture") {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    match evs.apply_marks_to_db(j_get(args, "body"), true, shared_fence="fixture") {
+      sql::SqlResult::Ok(_) => return Ok(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
   if op == "viewwork.sharedDelta" {
     let st = j_s(args, "station")
     let evs = match vw_station_events_for(sess, st) {
       Some(e) => e
-      None => return err_resp("unknown station: " + st)
+      None => return Err("unknown station: " + st)
     }
     let rows = get_arr(args, "rows")
     let gone = get_str_arr(args, "gone")
     match evs.apply_shared_changed_delta(rows, gone, shared_fence=Some("fixture")) {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+      sql::SqlResult::Ok(_) => return Ok(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
   if op == "viewwork.entries" {
     let st = j_s(args, "station")
     let evs = match vw_station_events_for(sess, st) {
       Some(e) => e
-      None => return err_resp("unknown station: " + st)
+      None => return Err("unknown station: " + st)
     }
     match evs.apply_thread_entries(j_i(args, "thread"), args, quiet=false) {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.message)
+      sql::SqlResult::Ok(_) => return Ok(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return Err(e.message)
     }
   }
   if op == "viewwork.link" {
@@ -604,10 +582,10 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       _ => sync::ConnectionState::Disconnected("offline")
     }
     sess.core.note_station_link(j_s(args, "station"), state)
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.cloudWorkspace" {
-    let raw = get_json(args, "value")
+    let raw = j_get(args, "value")
     let ws = vw_parse_cloud_workspace_fixture(raw)
     match sess.core.commit_cloud_workspace(ws) {
       Ok(_) => {
@@ -618,9 +596,9 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
             sess.core.emit_wire_out(json, bytes=bytes)
           }
         }
-        return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+        return Ok(base_codec::json_arr(vw_drain_frames(sess)))
       }
-      Err(e) => return err_resp(e)
+      Err(e) => return Err(e)
     }
   }
   if op == "viewwork.changelog" {
@@ -633,7 +611,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       Some(feed) => { vw.changelog_feed = Some(base_codec::json_stringify(feed).to_bytes()) }
     }
     sess.core.changelog_start()
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.lockSeed" {
     let ws = j_s(args, "workspace")
@@ -706,14 +684,14 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
         // Rotate the open stream onto the post-seed authGen (matching a real station's subsequent event/heartbeat).
         on_chunk("event: ping\ndata: {}\n\n".to_bytes())
       }
-      None => return err_resp("no open events stream for lockSeed on " + st)
+      None => return Err("no open events stream for lockSeed on " + st)
     }
     let _ = sess.rt.run_ready()
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.lockApprove" {
     let st = j_s(args, "station")
-    if vw.lock_entries.length() == 0 { return err_resp("lockSeed must run before lockApprove") }
+    if vw.lock_entries.length() == 0 { return Err("lockSeed must run before lockApprove") }
     let prev = vw_entry_hash(vw.lock_entries[vw.lock_entries.length() - 1])
     let seq = vw.lock_entries.length()
     let target_sub = j_s(args, "sub")
@@ -749,9 +727,9 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
         // between `approved` and later `viewwork.streamChunk` causes such as `rates`).
         on_chunk("event: ping\ndata: {}\n\n".to_bytes())
       }
-      None => return err_resp("no open events stream for lockApprove on " + st)
+      None => return Err("no open events stream for lockApprove on " + st)
     }
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.vaultSeed" {
     let ws = j_s(args, "workspace")
@@ -763,7 +741,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     let key_id = sync::ed25519_key_id(seed)
     let box_pub = match crypto::x25519_public_key(box_seed) {
       Ok(b) => base_codec::hex_encode(b)
-      Err(_) => return err_resp("x25519_public_key failed")
+      Err(_) => return Err("x25519_public_key failed")
     }
     vw.vault_seed = seed
     vw.vault_key_id = key_id
@@ -804,16 +782,16 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     ])
     let signed_vault = match sync::sign_vault_record(seed, vault_core::tag_vault, sync::codec_to_form(header_raw)) {
       Ok(r) => sync::form_to_codec(r)
-      Err(e) => return err_resp("sign vault: " + e)
+      Err(e) => return Err("sign vault: " + e)
     }
     let evs = match vw_station_events_for(sess, st) {
       Some(e) => e
-      None => return err_resp("unknown station for vaultSeed: " + st)
+      None => return Err("unknown station for vaultSeed: " + st)
     }
     let _ = evs.apply_sse_batch([wire::Event::{ id: None, name: "vault", data: base_codec::json_stringify(signed_vault) }])
     let uses_path = "/vault/uses?vault=" + vid
     vw_set_reply(vw, st, uses_path, 200, base_codec::json_stringify(base_codec::json_obj([("uses", base_codec::json_arr([]))])).to_bytes())
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.vaultItem" {
     let ws = j_s(args, "workspace")
@@ -841,27 +819,27 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     ])
     let signed_item = match sync::sign_vault_record(vw.vault_seed, vault_core::tag_item, sync::codec_to_form(raw_item)) {
       Ok(r) => sync::form_to_codec(r)
-      Err(e) => return err_resp("sign vault item: " + e)
+      Err(e) => return Err("sign vault item: " + e)
     }
     let evs = match vw_station_events_for(sess, st) {
       Some(e) => e
-      None => return err_resp("unknown station for vaultItem: " + st)
+      None => return Err("unknown station for vaultItem: " + st)
     }
     match evs.apply_sse_batch([wire::Event::{ id: None, name: "vault-item", data: base_codec::json_stringify(signed_item) }]) {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+      sql::SqlResult::Ok(_) => return Ok(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
   if op == "viewwork.vaultUsed" {
     let st = j_s(args, "station")
     let vid = j_s(args, "vault")
     let iid = j_s(args, "item")
-    let uses = get_json(args, "uses")
+    let uses = j_get(args, "uses")
     let uses_path = "/vault/uses?vault=" + vid
     vw_set_reply(vw, st, uses_path, 200, base_codec::json_stringify(base_codec::json_obj([("uses", uses)])).to_bytes())
     let evs = match vw_station_events_for(sess, st) {
       Some(e) => e
-      None => return err_resp("unknown station for vaultUsed: " + st)
+      None => return Err("unknown station for vaultUsed: " + st)
     }
     let req = base_codec::json_obj([
       ("id", base_codec::json_str(j_s(args, "requestId"))),
@@ -876,42 +854,41 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       ("status", base_codec::json_str("granted")),
     ])
     match evs.apply_sse_batch([wire::Event::{ id: None, name: "vault-request", data: base_codec::json_stringify(req) }]) {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+      sql::SqlResult::Ok(_) => return Ok(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
   if op == "viewwork.subchat" {
     let st = j_s(args, "station")
     let path = j_s(args, "path")
-    let body = base_codec::json_stringify(get_json(args, "body")).to_bytes()
+    let body = base_codec::json_stringify(j_get(args, "body")).to_bytes()
     vw_set_reply(vw, st, path, 200, body)
     vw_set_reply(vw, st, path + "&again=1", 200, body)
     sess.core.search_station_changed(st)
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
-  // (what is allocated from now on counted alone, where the profiling runtime is linked: `pc-scale-gate.test.mjs`)
   if op == "viewwork.settled" {
     // (the workspace's access confirmed again, as a running app's is once its stations answered)
     sess.core.membership.clear_pending_auth_confirm(j_s(args, "workspace"))
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.memoryTold" {
-    sess.core.station_memory_told(j_s(args, "station"), j_s(args, "event"), get_json(args, "body"))
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    sess.core.station_memory_told(j_s(args, "station"), j_s(args, "event"), j_get(args, "body"))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.stationDocPut" {
-    match store::upsert_station_doc(sess.core.db, j_s(args, "station"), j_s(args, "kind"), base_codec::json_stringify(get_json(args, "body")), confirmed=Some(sess.core.rt.now())) {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    match store::upsert_station_doc(sess.core.db, j_s(args, "station"), j_s(args, "kind"), base_codec::json_stringify(j_get(args, "body")), confirmed=Some(sess.core.rt.now())) {
+      sql::SqlResult::Ok(_) => return Ok(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
   if op == "viewwork.stationContact" {
     sess.core.note_station_contact_now(j_s(args, "station"))
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.keepFile" {
     sess.core.keep_file(j_s(args, "station"), j_s(args, "session"), j_s(args, "name"), "thumb", "image/png", "AAAA")
-    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+    return Ok(base_codec::json_arr(vw_drain_frames(sess)))
   }
   if op == "viewwork.pageWork" {
     let work = sess.core.chat_page_reads.work.unwrap_or(Map::new())
@@ -920,7 +897,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     for k in work.keys() {
       fields.push((k, base_codec::json_int(work.get(k).unwrap_or(0))))
     }
-    return ok_resp(base_codec::json_obj(fields))
+    return Ok(base_codec::json_obj(fields))
   }
   if op == "viewwork.counters" {
     let c = sess.core.overview_cache
@@ -934,11 +911,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       ("stationRowsUnaccounted", base_codec::json_int(c.station_rows.unaccounted)),
     ])
     c.reset_counters()
-    return ok_resp(out)
-  }
-  if op == "viewwork.profReset" {
-    pion_prof_reset()
-    return ok_resp(base_codec::json_bool(true))
+    return Ok(out)
   }
   if op == "viewwork.advance" {
     let total = j_i(args, "ms")
@@ -949,7 +922,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     let out : Array[base_codec::Json] = []
     if total == 0 {
       for f in vw_drain_frames(sess) { out.push(f) }
-      return ok_resp(base_codec::json_arr(out))
+      return Ok(base_codec::json_arr(out))
     }
     match fixed_step {
       Some(step) => {
@@ -985,9 +958,9 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
         }
       }
     }
-    return ok_resp(base_codec::json_arr(out))
+    return Ok(base_codec::json_arr(out))
   }
-  err_resp("unknown viewwork operation: " + op)
+  Err("unknown viewwork operation: " + op)
 }
 
 /// The profiling runtime's counters set back to none (`native/prof_reset.c`: nothing where it is not linked).

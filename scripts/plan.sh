@@ -35,7 +35,7 @@ decide() {
   # Part by part.
   static=()
   local pion_nonshipped_app='^pion/app/packages/(app_state|sf_smoke|sfapp_pages_test|sfapp_realsize|sfapptest|sfbench|sffilm|sffixture|sfkept|sfplugin_fixture|sfrealsize|sfreplay|sfreplay_flows|sfscreens|sfstorybook|stillfail_host_rerecord)/'
-  local pion_nonshipped_core='^pion/client-core/packages/(alloc_gate|core_gate|live_shell_smoke|parity_cli|sqlite_shell)/'
+  local pion_nonshipped_core='^pion/client-core/packages/(alloc_gate|core_gate|gate_frame|live_shell_smoke|parity_cli|sqlite_shell)/'
   local pion_beta_excl='(_test\.(pion|c)$|/test_[^/]+\.py$|/ci_plan_[^/]+\.py$|/README\.md$|'"${pion_nonshipped_app}|${pion_nonshipped_core}"')'
   # A reviewed stable release gets a fresh, pinned web artifact even when only its notes changed.
   if has '^docs/releases/'; then static+=(web-beta); fi
