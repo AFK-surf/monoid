@@ -1365,6 +1365,7 @@ export class Copies {
       onZstd: (v) => { this.#peerZstd.set(peer, v); },
       patch: this.#peerPatch.get(peer) === true,
       onPatch: (v) => { this.#peerPatch.set(peer, v); },
+      retryStopping: { sleep: (ms) => this.#d.fibers.sleep(ms), stopped: () => this.#closed },
     });
   }
 
