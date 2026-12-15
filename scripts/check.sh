@@ -554,18 +554,17 @@ if part ts; then
   if touches '^web/(src|ui)/'; then
     step "type sizes from tokens" sh -c '! git grep -nE "fontSize: *(\"[0-9.]+(px|rem)|[0-9])|font: *\"[^\"]*[0-9.]+px" -- "web/src/*.css.ts" "web/ui/*.css.ts"'
     # Three weights: 400, 500 to stand out, 600 for titles (the official site's hero aside).
-    step "three type weights" sh -c '! git grep -nE "fontWeight: *\"?(100|200|300|[5-6][1-9]0|[5-6][0-9][1-9]|7[0-9]{2}|8[0-9]{2}|9[0-9]{2}|bold|bolder|lighter)\b" -- "web/src/*.css.ts" "web/ui/*.css.ts" ":!web/src/site/"'
+    step "three type weights" sh -c '! git grep -nE "fontWeight: *\"?(100|200|300|[5-6][1-9]0|[5-6][0-9][1-9]|7[0-9]{2}|8[0-9]{2}|9[0-9]{2}|bold|bolder|lighter)\b" -- "web/src/*.css.ts" "web/ui/*.css.ts"'
     # The safe area is read through --safe-top … (styles/global.css.ts), never env() itself: the stories put the page on
     # each phone's by setting those.
     step "safe area through its vars" sh -c '! git grep -n "env(safe-area-inset" -- "web/src/*.ts" "web/src/*.tsx" "web/ui/*.ts" "web/ui/*.tsx" ":!web/src/styles/global.css.ts"'
-    # Motion reduced is read from the page's root (@stillfail/ui styles/still.ts STILL, motion.ts reducedMotion), which
-    # the 外观 page's setting decides when it says so; a media query of its own would not hear the setting. The official
-    # site's own motion, before its script runs, goes by the query.
-    step "reduced motion from the root" sh -c '! git grep -n "prefers-reduced-motion" -- "web/src/*.ts" "web/src/*.tsx" "web/ui/*.ts" "web/ui/*.tsx" ":!web/ui/src/motion.ts" ":!web/ui/src/styles/still.ts" ":!web/src/site/"'
-    # Motion reduced is one clock, not a way of its own (motion.ts reducedMotion): a script plays through it (Motion's
-    # animate, play, motionMs, glideShare) and does what it does as ever, its motion only taking no time. What loops
-    # (motion.ts restingLoop), the phone's bar on its own springs and the official site's pointer play are all that ask.
-    step "reduced motion as one clock" sh -c '! git grep -nE "reducedMotion\(\)|\.animate\(" -- "web/src/*.ts" "web/src/*.tsx" "web/ui/*.ts" "web/ui/*.tsx" ":!web/ui/src/motion.ts" ":!web/src/mobile/Bar.tsx" ":!web/src/site/motion.ts"'
+    # Motion reduced is read from the page's root (@stillfail/ui styles/still.ts STILL), which the 外观 page's setting
+    # decides when it says so (motion.ts followMotion, the one place that reads the system's query); a media query of
+    # its own would not hear the setting.
+    step "reduced motion from the root" sh -c '! git grep -n "prefers-reduced-motion" -- "web/src/*.ts" "web/src/*.tsx" "web/ui/*.ts" "web/ui/*.tsx" ":!web/ui/src/motion.ts" ":!web/ui/src/styles/still.ts"'
+    # Motion reduced is one clock, not a way of its own (styles/global.css.ts): what moves does as ever, its motion only
+    # taking no time, so no script asks whether it is reduced or plays a motion of its own.
+    step "reduced motion as one clock" sh -c '! git grep -nE "reducedMotion\(\)|\.animate\(" -- "web/src/*.ts" "web/src/*.tsx" "web/ui/*.ts" "web/ui/*.tsx"'
     # No corner of its own in what a change adds: a corner is a token (vars.r*) or follows what it sits in (align.ts
     # surface/inner, docs/ui-panels.md); circles, capsules and marks of 4 or less may say theirs, as may a line that says
     # why with "own corner:".
