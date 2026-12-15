@@ -281,25 +281,29 @@ pub struct Folders {
 /// What a list grouped by project shows of the folders past what its rows made (`withFolders`): each folder no group is
 /// of shown as an empty one among the folders by name, before the unclassified (`has_info` marked as `make_group`
 /// marks the groups made).
-pub fn with_folders(groups : Array[base_codec::Json], totals : Map[String, GroupCounts], folders : Folders) -> Array[base_codec::Json] {
+pub fn with_folders(groups : Array[base_codec::Json], totals : Map[String, GroupCounts], folders : Folders, top~ : Array[String] = [], cut_key~ : Option[String] = None) -> Array[base_codec::Json] {
   if folders.empty.length() == 0 { return groups }
   let has : Array[String] = []
   for g in groups { has.push(j_str(g, "key")) }
+  let filled = fn(k : String) -> Bool { match totals.get(k) { Some(c) => c.chat_count > 0; None => false } }
   // (a folder with chats is never one of no chat, shown or past the window; and none is put past where the window cut
-  // the folders: before the first with chats it does not show, by name)
-  let mut cut : Option[String] = None
-  for k in totals.keys() {
-    let filled = match totals.get(k) { Some(c) => c.chat_count > 0; None => false }
-    if filled && k.starts_with("project:") && !has.contains(k) {
-      let n = k.slice(8, k.length())
-      cut = match cut { Some(c) if c <= n => Some(c); _ => Some(n) }
-    }
+  // the folders: before the first with chats it does not show, in the order the list shows them, an Arc list's `top`
+  // first: `GroupPaging::order_of`)
+  let keys : Array[String] = []
+  for k in totals.keys() { if k.starts_with("project:") && filled(k) { keys.push(k) } }
+  for n in folders.empty { keys.push("project:" + n) }
+  let order = arc_group_order(group_order_of(keys), top)
+  let at_of : Map[String, Int] = Map::new()
+  for i, k in order { at_of.set(k, i) }
+  let mut cut_at = order.length()
+  for i, k in order {
+    if i < cut_at && ((filled(k) && !has.contains(k)) || cut_key == Some(k)) { cut_at = i }
   }
   let names : Array[String] = []
   for n in folders.empty {
-    let filled = match totals.get("project:" + n) { Some(c) => c.chat_count > 0; None => false }
-    let before = match cut { Some(c) => n < c; None => true }
-    if !has.contains("project:" + n) && !filled && before && !names.contains(n) { names.push(n) }
+    let k = "project:" + n
+    let at = at_of.get(k).unwrap_or(order.length())
+    if !has.contains(k) && !filled(k) && at < cut_at && !names.contains(n) { names.push(n) }
   }
   if names.length() == 0 { return groups }
   let named : Array[(String, base_codec::Json)] = []
@@ -1240,7 +1244,7 @@ fn ListReads::open_take(self : ListReads, paging : Option[GroupPaging]) -> Unit 
 /// The groups of a list grouped by project (`grouped`; none for another list), paged where `paging` says how
 /// (`#chatsMade`), with how many rows more it has there; what they show is kept with the list's reads: the groups shown
 /// and expanded, the chat open and what it moved of them (`OpenShown`).
-fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : Option[GroupPaging], grouped : Bool, window_limit : Int, folders : Folders = folders_none(), folder_order : String = "") -> (Option[Array[base_codec::Json]], Option[Int]) {
+fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : Option[GroupPaging], grouped : Bool, window_limit : Int, folders : Folders = folders_none(), folder_order : String = "") -> (Option[Array[base_codec::Json]], Option[Int], Option[String]) {
   self.emitted_groups.clear()
   self.expanded_groups.clear()
   self.open_chat_station = ""
@@ -1250,28 +1254,28 @@ fn ListReads::groups_made(self : ListReads, day_rows : Array[DayRow], totals : M
   self.open_hidden = []
   let pg = match paging {
     Some(pg) => pg
-    None => return (if grouped { Some(project_groups_of(day_rows, totals, lang, folders~, manual=folder_order_map(folder_order))) } else { None }, None)
+    None => return (if grouped { Some(project_groups_of(day_rows, totals, lang, folders~, manual=folder_order_map(folder_order))) } else { None }, None, None)
   }
   self.open_take(paging)
   for rk in pg.rows.keys() {
     if pg.rows.get(rk).unwrap_or(0) > 0 { self.expanded_groups.set(rk, true) }
   }
   let open = OpenShown::new()
-  let (groups, rest) = project_groups_paged(day_rows, totals, lang, pg, window_limit, open, folders~, open_extra=self.open_extra)
+  let (groups, rest, cut_key) = project_groups_paged(day_rows, totals, lang, pg, window_limit, open, folders~, open_extra=self.open_extra)
   self.open_injected = open.injected
   self.open_hidden = open.hidden
   for g in groups {
     let gk = j_str(g, "key")
     if gk.length() > 0 { self.emitted_groups.set(gk, true) }
   }
-  (Some(groups), Some(rest))
+  (Some(groups), Some(rest), cut_key)
 }
 
 /// The list's rows as project groups, paged (`projectGroupsPaged`): dynamic priority-first with strict 3-tier order
 /// (pinned -> unpinned priority -> unpinned stopped), `cap = min(count, max(active, rows_of(key)))`, `first` rows in all,
 /// collapsed groups take 0 quota, and `openChat` is kept alive in any emitted group (collapsed or uncollapsed) without
 /// consuming `rem` or changing `more`.
-fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : GroupPaging, first : Int, open : OpenShown, folders : Folders = folders_none(), open_extra : Bool = false) -> (Array[base_codec::Json], Int) {
+fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts], lang : String, paging : GroupPaging, first : Int, open : OpenShown, folders : Folders = folders_none(), open_extra : Bool = false) -> (Array[base_codec::Json], Int, Option[String]) {
   let unclassified = GroupBucket::{ items: [], breaks: [] }
   let by_project : Map[String, GroupBucket] = Map::new()
   let keys : Array[String] = []
@@ -1300,6 +1304,8 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
   let mut rem = first
   let mut more = 0
   let mut stopped = false
+  // (the group the window first cut short: the folders after it in the list's order are not shown yet)
+  let mut cut_key : Option[String] = None
   for key in paging.order_of(keys) {
     let bucket = if key == "unclassified" { unclassified } else { by_project.get(key).unwrap_or(GroupBucket::{ items: [], breaks: [] }) }
     let (kind, label, project) = if key == "unclassified" {
@@ -1365,6 +1371,7 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
     if read < take { take = read }
     if take < cap {
       stopped = true
+      if cut_key.is_none() { cut_key = Some(key) }
       if take == 0 && !(open_at >= 0 && open_extra) {
         more += cap
         continue
@@ -1412,5 +1419,5 @@ fn project_groups_paged(rows : Array[DayRow], totals : Map[String, GroupCounts],
     rem -= take
     more += cap - take
   }
-  (out, more)
+  (out, more, cut_key)
 }
