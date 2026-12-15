@@ -369,7 +369,8 @@ test("Antigravity calls settle speed at turn end across chunks with crossing too
   pack(transcript);
   w.each((s) => {
     s.db.exec("UPDATE usage SET gen_ms = 0, gen_output = 0; UPDATE usage_files SET speed = ',,,'");
-    s.db.prepare("UPDATE usage_counter SET through = ? WHERE id = 1").run(t0 + 120_000);
+    // As a station from before timing left it: its startup pass has not looked back yet.
+    s.db.prepare("UPDATE usage_counter SET through = ?, timed_v = 0 WHERE id = 1").run(t0 + 120_000);
   });
   const ts2 = new ReferenceUsageCounter({ store: w.ts, config: () => ({ dataDir: w.data, profiles }), clock: w.time.clock });
   const mb2 = new UsageCounter({ store: w.mb, config: () => ({ dataDir: w.data, profiles }), clock: w.time.clock, mb: binary });
