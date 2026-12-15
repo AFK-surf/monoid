@@ -1482,6 +1482,8 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       return
     }
     w.field.commit_composing() |> ignore
+    // (taken: a pasted bare link's title come late no longer turns it into a mention under the words taken)
+    sfbase::refs_cancel_paste_lookups(w.key)
     let words = sfbase::refs_serialized(w.key, w.field)
     let name = collections::opt_map(own.stations_by.peek(st), fn(s) { s.name }).unwrap_or("")
     let from = match card_at.v {
@@ -2220,6 +2222,8 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
     guard !saving.v && !saved_ok.v else { return }
     let st = station.untracked()
     field.commit_composing()
+    // (taken: a pasted bare link's title come late no longer reads as an edit made while it saved)
+    sfbase::refs_cancel_paste_lookups(edit_key)
     let title = sfbase::refs_serialized(edit_key, field)
     if gone.v && sfbase::board_unsaved_edit(ws, id) == Some((title, st)) { return }
     saving.v = true

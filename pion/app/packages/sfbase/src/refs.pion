@@ -60,6 +60,20 @@ fn refs_release(f : RefField) -> Unit {
 }
 
 ///|
+/// Lets go of the titles draft `key`'s pasted bare links are still looked up for (refs_lookup_bare_links): what is in
+/// its field stays as it is, so the words a send took are not made into `@title` under it.
+pub fn refs_cancel_paste_lookups(key : String) -> Unit {
+  match collections::ordered_map_get_mapkey(ref_fields, key) {
+    Some(f) => {
+      for stop in collections::ordered_map_values_iter(f.paste_watchers).collect() {
+        stop()
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
 pub fn refs_drop(key : String) -> Unit {
   match collections::ordered_map_get_mapkey(ref_fields, key) {
     Some(f) => {

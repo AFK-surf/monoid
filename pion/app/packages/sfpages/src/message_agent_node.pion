@@ -335,7 +335,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       (None, Some((path, _))) => message_path_held(src, here.station, signals::untracked(m).by.agent, path, rect)
       (None, None) => {
         let now = signals::untracked(m)
-        message_link_held_for(href, rect, link_to_in(now)(href), src=src)
+        message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href))
       }
     }
   }

@@ -588,7 +588,7 @@ test "a failure the viewer may report, its words too long for the line: they are
 }
 
 ///|
-test "right-clicking links in a message offers per-type menus for service, chat, and external web links" {
+test "right-clicking links in a message offers per-type menus for service, chat, and external web links; a chat's copied with its title as HTML" {
   let calls : Array[Made] = []
   let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
   let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
@@ -615,8 +615,9 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在浏览器中打开链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:693: service menu offers 在浏览器中打开链接") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:694: service menu offers 复制链接") }
   if !(t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:695: service menu must not offer 打开对话") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != svc_url || t.clipboard_html() != "" { panic("a service's link copied alone: " + t.clipboard() + " | " + t.clipboard_html()) }
   // 2. Right-click chat link: offers 打开对话, 在浏览器中打开链接, 复制链接 (not 打开服务).
   let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
   t.right_click(cx + cw / 2.0, cy + ch / 2.0)
@@ -625,8 +626,10 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在浏览器中打开链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:703: chat menu offers 在浏览器中打开链接") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:704: chat menu offers 复制链接") }
   if !(t.find("打开服务") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:705: chat menu must not offer 打开服务") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != chat_url { panic("a chat's link copied as it is: " + t.clipboard()) }
+  if t.clipboard_html() != "<a href=\"" + chat_url + "\">目标对话</a>" { panic("a chat's link copied with its title as HTML: " + t.clipboard_html()) }
   // 3. Right-click external web link: offers 打开链接 (the app's browser), 在系统浏览器中打开, 复制链接; nothing of a chat or a service.
   let (ex, ey, ew, eh) = t.run_rects("外部文档")[0]
   t.right_click(ex + ew / 2.0, ey + eh / 2.0)
@@ -634,8 +637,9 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在系统浏览器中打开") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:712: external menu offers 在系统浏览器中打开") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:713: external menu offers 复制链接") }
   if !(t.find("打开服务") is Option::None && t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:714: external menu has no in-app open items") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != ext_url || t.clipboard_html() != "" { panic("a web page's link copied alone: " + t.clipboard() + " | " + t.clipboard_html()) }
   // 4. Hovering the web service capsule shows its title once (never repeating the `:8080` status tag in the title).
   t.move_to(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)

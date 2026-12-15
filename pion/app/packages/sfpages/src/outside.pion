@@ -68,7 +68,7 @@ fn outside_body(v : view::View, src : sfbase::Source, s : sfbase::OutsideAsk, cl
     sf::style_node(list, fn() { outside_list() }, loc="src/sfpages/outside.pion@stillfail")
     // (the chats an asking is about are said before it opens, and are its own: one asked again is another asking, in
     // another panel)
-    { let it = s.chats.iter(); while true { match (it.next)() { Some(x) => {
+    { let it = signals::untracked(fn() { s.chats.iter() }); while true { match (it.next)() { Some(x) => {
       list.box(fn(item) {
         sf::style_node(item, fn() { outside_item() }, loc="src/sfpages/outside.pion@stillfail")
         // (wrapping, its lines as far apart as what is on one: an old view's flow)
