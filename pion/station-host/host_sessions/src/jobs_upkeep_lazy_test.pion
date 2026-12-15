@@ -57,3 +57,110 @@ test "job upkeep: a steady pass over cached ended jobs opens no reader and still
   st.close()
   jno_rm_dir(dir)
 }
+
+// A fresh ask (the parts door's `/parts/ask/upkeep`) reads every job's end from the store again: an end the store's
+// writer changed from outside is seen at once, while the patrol's asks still pass over the cached ends with no reader.
+fn jul_fixture(name : String) -> (String, station_store::Store, String, Int64) {
+  let dir = scratch(name)
+  let st = jpi_open_file(dir + "/stillfail.db")
+  jp_add_session(st.db, "s1", None)
+  let now_ms = host_shim::wall_ms()
+  let logs = dir + "/jobs/logs"
+  let _ = station_sys::mkdir_p(logs)
+  jno_must_run(
+    st.db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('done','s1','done','true',?1,NULL,'done','exited',NULL,0,?2,?3,0,?4,0)",
+    [base_codec::json_str(dir), sql_db::int64_to_json(now_ms - 5000L), sql_db::int64_to_json(now_ms - 1000L), base_codec::json_str(logs + "/done.log")],
+  )
+  jl_must(station_sys::write_file_atomic(logs + "/done.log", "x".to_bytes()), "write done.log")
+  (dir, st, logs, now_ms)
+}
+
+fn jul_age_done(st : station_store::Store) -> Unit {
+  jno_must_run(st.db, "UPDATE jobs SET ended_at = ended_at - ?1 WHERE id = 'done'", [sql_db::int64_to_json(station_jobs::JOB_LOGS_KEPT_MS + 60000L)])
+}
+
+fn jul_take(waits : WaitPool) -> JobUpkeepJob {
+  match waits.queue.try_recv() {
+    Ok(Some(Job::JobUpkeepAsked(job))) => { let _ = waits.held.fetch_add(-1); job }
+    _ => panic("expected a queued job upkeep pass")
+  }
+}
+
+test "job upkeep: a fresh ask reads ends the store changed from outside, the patrol's keeps to the cache" {
+  let (dir, st, logs, now_ms) = jul_fixture("jobs-upkeep-fresh")
+  let jm = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_s : String, _t : String) -> Unit {}, fn(_j : station_jobs::JobRecord) -> Unit {})
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let gate = JobUpkeepGate::new()
+  let waits = WaitPool::new(1, 4)
+  let mut opens = 0
+  let open = fn() -> Result[sql_db::Db, String] {
+    opens = opens + 1
+    match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=250) {
+      Ok(ro) => match ro.exec("PRAGMA query_only = ON;") { Ok(_) => Ok(ro); Err(e) => { ro.close(); Err(e.message) } }
+      Err(e) => Err(e.message)
+    }
+  }
+  let pass = fn(fresh : Bool) -> Int {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    jl_must(gate.request(waits, box, dir, jm, now_ms, host_http::Pending::waiting(ch), fresh=fresh).is_none(), "the pass goes off the actor")
+    jul_take(waits).run_opening(open)
+    jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "the pass told its end")
+    gate.finished(waits, box, dir, jm, now_ms)
+    jl_must(!gate.in_flight, "the gate is idle after the pass")
+    match ch.try_recv() { Ok(Some(r)) => r.status; _ => -1 }
+  }
+
+  jl_must(pass(false) == 200 && opens == 1, "the first pass reads done's end, got " + opens.to_string())
+  jl_must(pass(false) == 200 && opens == 1, "a steady patrol pass opens no reader")
+  // The store's writer ages done past its keep window from outside the gate.
+  jul_age_done(st)
+  jl_must(pass(false) == 200 && opens == 1, "the patrol's pass keeps to the cache")
+  jl_must((station_jobs::sys_fs().lstat)(logs + "/done.log").is_some(), "the cached end keeps done.log on the patrol's pass")
+  jl_must(pass(true) == 200 && opens == 2, "a fresh ask reads the store again, got " + opens.to_string())
+  jl_must((station_jobs::sys_fs().lstat)(logs + "/done.log").is_none(), "the fresh pass collects the aged job's log")
+  let held = gate.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> Bool { kt.get("done").is_some() })
+  jl_must(!held, "the collected job is not cached")
+  jl_must(!gate.pending_fresh, "nothing fresh is left owed")
+
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "job upkeep: a fresh ask during a pass drops the cache only after that pass wrote its ends back" {
+  let (dir, st, logs, now_ms) = jul_fixture("jobs-upkeep-fresh-inflight")
+  let jm = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_s : String, _t : String) -> Unit {}, fn(_j : station_jobs::JobRecord) -> Unit {})
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let gate = JobUpkeepGate::new()
+  let waits = WaitPool::new(1, 4)
+  let ch1 : Channel[host_http::Reply] = Channel::new(1)
+  let ch2 : Channel[host_http::Reply] = Channel::new(1)
+
+  // 1) The patrol's pass is queued; a fresh ask comes while it is in flight and waits behind it.
+  jl_must(gate.request(waits, box, dir, jm, now_ms, host_http::Pending::waiting(ch1)).is_none(), "first pass queued")
+  let first = jul_take(waits)
+  jl_must(gate.request(waits, box, dir, jm, now_ms, host_http::Pending::waiting(ch2), fresh=true).is_none(), "fresh ask deferred")
+  jl_must(gate.in_flight && gate.pending.length() == 1 && gate.pending_fresh, "the fresh ask waits behind the pass in flight")
+  // 2) The first pass reads done's end as it was and writes it into the cache as it ends.
+  first.run()
+  let cached_old = gate.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> Bool { kt.get("done") == Some(now_ms - 1000L) })
+  jl_must(cached_old, "the pass in flight wrote done's old end back (a drop before it would be undone)")
+  // 3) The store's writer ages done after that read; the gate starts the fresh pass only after dropping the cache.
+  jul_age_done(st)
+  jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "first pass told its end")
+  gate.finished(waits, box, dir, jm, now_ms)
+  let empty = gate.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> Bool { kt.length() == 0 })
+  jl_must(empty && !gate.pending_fresh, "the cache is dropped as the fresh pass starts")
+  jul_take(waits).run()
+  jl_must((station_jobs::sys_fs().lstat)(logs + "/done.log").is_none(), "the fresh pass sees the store's new end and collects done.log")
+  jl_must(match ch1.try_recv() { Ok(Some(r)) => r.status == 200; _ => false }, "first ask answered")
+  jl_must(match ch2.try_recv() { Ok(Some(r)) => r.status == 200; _ => false }, "fresh ask answered")
+  jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "fresh pass told its end")
+  gate.finished(waits, box, dir, jm, now_ms)
+  jl_must(!gate.in_flight, "gate idle")
+
+  st.close()
+  jno_rm_dir(dir)
+}

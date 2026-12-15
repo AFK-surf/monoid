@@ -11,6 +11,9 @@ import "station_common"
 
 pub enum Command {
   JobUpkeep
+  // An upkeep asked outright (the parts door's `/parts/ask/upkeep`): it reads every job's end afresh from the store,
+  // never `JobUpkeepGate`'s cache of ends, so a store changed from outside is seen.
+  JobUpkeepFresh
   StopJob(String)
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
@@ -663,9 +666,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
 
 // The jobs' upkeep asked of the sessions actor, its answer not waited for (an upkeep pass goes on without it): the
 // pool's thread never held by a sessions actor that stalled.
-pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
+// `fresh` (an upkeep asked outright, not the patrol's) drops the cached job ends before its pass.
+pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request], fresh~ : Bool = false) -> Unit {
   let done : Channel[host_http::Reply] = Channel::new(1)
-  if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
+  let command = if fresh { Command::JobUpkeepFresh } else { Command::JobUpkeep }
+  if box.try_send(Request::Http(command, host_http::Pending::waiting(done))) { wake() }
 }
 
 // Only the disk worker waits for relief. A rejected ask must wake it too.
