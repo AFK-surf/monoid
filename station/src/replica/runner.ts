@@ -4,7 +4,7 @@
 import { sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { MbProcess, readerBinary } from "../read/mb-reader.ts";
-import { readerTelemetry } from "../read/reader-telemetry.ts";
+import { cpuMsOf, readerTelemetry } from "../read/reader-telemetry.ts";
 import type { Passed, Places, Told } from "./export.ts";
 
 /// A pass, and whether the station has no chat of its own (a copy is taken back only into such a one).
@@ -93,12 +93,12 @@ export class ProgramRunner implements Runner {
   #begin(resolved?: string): Thread {
     if (this.#worker !== null) return this.#worker;
     const worker = this.#isDefaultStart ? exportThread(this.#o, resolved) : this.#start(this.#o);
-    worker.on("message", (m: { id: number; answer?: unknown; error?: string }) => {
+    worker.on("message", (m: { id: number; answer?: unknown; error?: string; cpuMs?: number }) => {
       const w = this.#waiting.get(m.id);
       this.#waiting.delete(m.id);
       const told = (ok: boolean) => {
         if (w !== undefined && !w.close && worker instanceof MbProcess) {
-          readerTelemetry.recordCall(worker.engine, worker.mode, wall.now() - w.at, ok);
+          readerTelemetry.recordCall(worker.engine, worker.mode, wall.now() - w.at, ok, cpuMsOf(m));
         }
       };
       if (m.error !== undefined) {

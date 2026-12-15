@@ -779,3 +779,9 @@ test "Pages bounds heap retention to offset + limit across 2,003 matching docs (
   expect_bs(desc.heap.length() <= want && desc.heap.length() == 15, "desc heap bounded to 15, got " + desc.heap.length().to_string())
   expect_bs(built == 15, "build_hit skipped for non-top-K docs (15 calls, not 2003), got " + built.to_string())
 }
+
+test "cpu_ms_field says a query's own thread CPU in ms to 0.1 ms" {
+  expect_bs(cpu_ms_field(0L) == ",\"cpuMs\":0", "an empty query says 0: " + cpu_ms_field(0L))
+  expect_bs(cpu_ms_field(300000L) == ",\"cpuMs\":0.3", "0.3 ms is kept: " + cpu_ms_field(300000L))
+  expect_bs(cpu_ms_field(-1L) == ",\"cpuMs\":0", "a negative span is 0")
+}

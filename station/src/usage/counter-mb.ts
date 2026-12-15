@@ -7,7 +7,7 @@ import { sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { MbProcess, readerBinary } from "../read/mb-reader.ts";
-import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
+import { type TelemetryEngine, cpuMsOf, readerTelemetry } from "../read/reader-telemetry.ts";
 import type { TranscriptLocationHints } from "../read/transcript.ts";
 
 /// How long a program with nothing asked of it is kept.
@@ -111,12 +111,13 @@ export class MbUsageCounter {
     const child = new MbProcess(binary, ["--builder", "usage-counter", "--db", this.#db, "--sep", sep], { engine });
     this.started++;
     this.#process = child;
-    child.on("message", (answer: MbReadAnswer & { id?: number; error?: string }) => {
+    child.on("message", (said: MbReadAnswer & { id?: number; error?: string; cpuMs?: number }) => {
+      const { cpuMs: _cpuMs, ...answer } = said;
       if (answer.id === undefined) return;
       const waiting = this.#waiting.get(answer.id);
       if (!waiting) return;
       this.#waiting.delete(answer.id);
-      readerTelemetry.recordCall(child.engine, child.mode, wall.now() - waiting.at, answer.error === undefined);
+      readerTelemetry.recordCall(child.engine, child.mode, wall.now() - waiting.at, answer.error === undefined, cpuMsOf(said));
       if (answer.error !== undefined) waiting.reject(new Error(answer.error));
       else waiting.resolve(answer);
       this.#idleLater();

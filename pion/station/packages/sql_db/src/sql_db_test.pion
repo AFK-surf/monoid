@@ -299,3 +299,34 @@ test "note_table_write moves a write's own table, every table where it is not kn
     expect(db.table_generation("profile_status") == p + 1L && db.table_generation("sessions") == s + 1L, "all moved: " + c.0)
   }
 }
+
+test "cpu_ms_of_ns keeps 0.1 ms, clamps a negative span, and with_cpu_ms appends cpuMs last" {
+  expect(cpu_ms_of_ns(0L) == 0.0, "zero ns is 0 ms")
+  expect(cpu_ms_of_ns(-5000000L) == 0.0, "negative span is 0 ms")
+  expect(cpu_ms_of_ns(99999L) == 0.0, "under 0.1 ms is 0")
+  expect(cpu_ms_of_ns(300000L) == 0.3, "0.3 ms is kept")
+  expect(cpu_ms_of_ns(12345678L) == 12.3, "12.345678 ms floors to 12.3")
+  expect(cpu_ms_text_of_ns(0L) == "0", "0 ms is written 0")
+  expect(cpu_ms_text_of_ns(-1L) == "0", "a negative span is written 0")
+  expect(cpu_ms_text_of_ns(300000L) == "0.3", "0.3 ms is written 0.3")
+  expect(cpu_ms_text_of_ns(5000000L) == "5", "5 ms is written 5, as JSON.stringify does")
+  expect(cpu_ms_text_of_ns(12345678L) == "12.3", "12.345678 ms is written 12.3")
+  let obj = with_cpu_ms(base_codec::json_obj([("id", base_codec::json_int(7)), ("ok", base_codec::json_bool(true))]), 1.5)
+  match obj {
+    base_codec::Json::Obj(fields) => {
+      expect(fields.length() == 3, "cpuMs is one more field")
+      let (k0, _) = fields[0]
+      let (k2, v2) = fields[2]
+      expect(k0 == "id", "the answer's own fields stay first")
+      match v2 {
+        base_codec::Json::Num(n, _) => expect(k2 == "cpuMs" && n == 1.5, "cpuMs is appended last")
+        _ => expect(false, "cpuMs is a number")
+      }
+    }
+    _ => expect(false, "an object stays an object")
+  }
+  match with_cpu_ms(base_codec::json_arr([base_codec::json_int(1)]), 1.5) {
+    base_codec::Json::Arr(items) => expect(items.length() == 1, "a non-object answer is left as it is")
+    _ => expect(false, "a non-object answer is left as it is")
+  }
+}

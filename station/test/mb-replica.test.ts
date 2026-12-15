@@ -27,6 +27,7 @@ import { Store } from "../src/store/store.ts";
 import { HOME, ORIGIN, OTHER, attach, chat, dataDir, station } from "./replica-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
 
+import { withoutCpuMs } from "./builder-cpu.ts";
 type Json = any;
 const binary = pionBinary();
 const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
@@ -43,7 +44,7 @@ type ExportOptions = { batchBytes?: number; fold?: boolean; transcriptPassFiles?
 /// The program's export, asked as the runner asks it, the time said with each ask (the test's).
 class MbExport {
   readonly #p: MbProcess;
-  readonly #waiting = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
+  readonly #waiting = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void; close: boolean }>();
   #next = 0;
   now = NOW;
 
@@ -60,6 +61,8 @@ class MbExport {
     this.#p.on("message", (m: Json) => {
       const w = this.#waiting.get(m.id);
       this.#waiting.delete(m.id);
+      // (every answer but `close`'s says the thread CPU it took)
+      if (w !== undefined && !w.close) m = withoutCpuMs(m, "a replica-export answer");
       if (m.error !== undefined) w?.reject(new Error(m.error));
       else w?.resolve(m.answer);
     });
@@ -72,7 +75,7 @@ class MbExport {
   ask(m: Json): Promise<Json> {
     const id = ++this.#next;
     return new Promise((resolve, reject) => {
-      this.#waiting.set(id, { resolve, reject });
+      this.#waiting.set(id, { resolve, reject, close: m.type === "close" });
       this.#p.postMessage({ ...m, id, now: this.now });
     });
   }

@@ -15,11 +15,11 @@ import { type Asker, type Group, terms } from "./match.ts";
 import type { FileSearch } from "./files.ts";
 /// What a looker is told, and what it answers.
 export type Told = { type: "query"; id: number; query: string; asker: Asker; kinds?: string[]; limit?: number; offset?: number; archived?: boolean; cancel?: SharedArrayBuffer };
-export type Answered = { id: number; groups?: Group[]; error?: string } | { scopePending: true } | { sessionListPending: true };
+export type Answered = { id: number; groups?: Group[]; error?: string; cpuMs?: number } | { scopePending: true } | { sessionListPending: true };
 import { SearchScopeBuilder } from "./scope-builder.ts";
 import { SessionListBuilder } from "../read/session-list-builder.ts";
 import { type BackfillOptions, MbProcess, readerBinary } from "../read/mb-reader.ts";
-import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
+import { type TelemetryEngine, cpuMsOf, readerTelemetry } from "../read/reader-telemetry.ts";
 
 /// How long a search may take before it is answered with nothing.
 const QUERY_MS = 30_000;
@@ -143,7 +143,7 @@ export class Search {
       if (!waiter) return;
       this.#waiting.delete(answer.id);
       waiter.timer();
-      if (waiter.engine !== null) readerTelemetry.recordCall(waiter.engine, "search", wall.now() - waiter.at, answer.error === undefined);
+      if (waiter.engine !== null) readerTelemetry.recordCall(waiter.engine, "search", wall.now() - waiter.at, answer.error === undefined, cpuMsOf(answer));
       if (answer.error !== undefined) waiter.reject(new Error(answer.error));
       else waiter.resolve({ groups: answer.groups ?? [], building: false });
       this.#idleLater();

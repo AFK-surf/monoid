@@ -25,6 +25,7 @@ import { zstdCompressSync } from "node:zlib";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
+import { withoutCpuMs } from "./builder-cpu.ts";
 import { testClock } from "./hub-fakes.ts";
 import { bare, golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
@@ -605,10 +606,12 @@ test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lin
   const twinRes = await runWire("twin", bins.pion);
   const pionRes = await runWire("pion", bins.pion);
 
-  const normalizeErr = (ans: Record<string, unknown>) =>
-    typeof ans.error === "string"
-      ? { ...ans, error: ans.error.replace(/^src\/[^ ]+ FAILED: /, "") }
-      : ans;
+  const normalizeErr = (ans: Record<string, unknown>) => {
+    const body = withoutCpuMs(ans, "usage-counter wire");
+    return typeof body.error === "string"
+      ? { ...body, error: body.error.replace(/^src\/[^ ]+ FAILED: /, "") }
+      : body;
+  };
 
   assert.equal(pionRes.answers.length, 4, "empty line ignored; 4 requests -> 4 responses");
   GOLDEN.check("wire responses must be 0-diff between the twin and Pion", pionRes.answers.map(normalizeErr), "wire responses must be 0-diff between the twin and Pion");
