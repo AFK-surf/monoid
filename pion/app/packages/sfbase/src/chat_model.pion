@@ -454,6 +454,9 @@ pub struct LinkedChat {
   pub archived : Bool
   pub note : String
   pub thread : Option[Double]
+  /// its agents (maker, runtime; maker "" where its model names none), one of each maker in their order, as the core
+  /// says them (its `agents`): the marks its mention leads with
+  pub agents : Array[(String, String)]
 }
 
 ///|
@@ -852,7 +855,7 @@ pub fn message_of(m : codec::Json) -> Message {
     },
     chats: collections::arr_map(settings::items(s, "chats"), fn(c) -> LinkedChat {
       let c = Some(c)
-      LinkedChat::{ href: settings::text(c, "href"), title: settings::text(c, "title"), archived: settings::flag(c, "archived"), note: settings::text(c, "note"), thread: opt_number(c, "thread") }
+      LinkedChat::{ href: settings::text(c, "href"), title: settings::text(c, "title"), archived: settings::flag(c, "archived"), note: settings::text(c, "note"), thread: opt_number(c, "thread"), agents: linked_agents(c) }
     }),
     proposal: match settings::field(s, "proposal") {
       p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => Some(MessageProposal::{
@@ -2012,4 +2015,27 @@ pub fn chat_jobs_background_count(j : Option[codec::Json]) -> Int {
 /// The last part of a station's path, whether it came from Windows or Unix.
 pub fn base_name(path : String) -> String {
   dv_name(path)
+}
+
+///|
+/// A linked chat's agents as the core says them (`agents`: `{runtime, maker?}`), one of each maker (or runtime, where
+/// its model names none) in their order, as agent_groups keeps them.
+fn linked_agents(c : Option[codec::Json]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for a in settings::items(c, "agents") {
+    let maker = settings::text(Some(a), "maker")
+    let runtime = settings::text(Some(a), "runtime")
+    let key = if maker != "" { maker } else { runtime }
+    let mut has = false
+    for o in out {
+      if (if o.0 != "" { o.0 } else { o.1 }) == key {
+        has = true
+        break
+      }
+    }
+    if !has {
+      out.push((maker, runtime))
+    }
+  }
+  out
 }

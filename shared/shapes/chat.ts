@@ -553,7 +553,12 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["archived", opt("bool"), { doc: "It is archived (its station's archivedRows). Absent otherwise." }],
     ["note", opt("String"), { doc: "Where it stands in words, where its list's row is not there to say it: 已归档. Absent otherwise." }],
     ["thread", opt("i64"), { client: opt("I54"), doc: "Its thread, for a link to one of its messages (`messagePeek`). Absent for a chat with none." }],
+    ["agents", opt(vec("LinkedAgent")), { doc: "Its agents, one of each model maker in the order they come, for the marks its mention leads with. Absent when\narchived, its record not read, or with none." }],
   ], { doc: "A chat a message links to (views.ts #linkedChats)." }),
+  LinkedAgent: struct([
+    ["runtime", "RuntimeKind"],
+    ["maker", opt("String"), { doc: "Who made its model, by id (`maker_anthropic`'s `anthropic`). Absent where its model names none." }],
+  ], { doc: "An agent of a linked chat (`LinkedChat.agents`), one of each maker." }),
   Opener: struct([
     ["station", "String", { doc: "Its station's address." }],
     ["session", "String", { doc: "Its key: the list's id of it." }],

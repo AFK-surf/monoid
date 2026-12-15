@@ -254,7 +254,7 @@ test "mention_s11: delayed handover frame-by-frame continuity, zero bracket flic
   if !(ref_links == [("发布清单", link1), ("发布清单", link2)]) {
     panic("duplicate-name distinct targets lost: " + ref_links.length().to_string())
   }
-  let painted = "对比 @发布清单 和 @发布清单 重点 v2\nPage\nhttps://example.org/page\nStudio 上的文件：/a.txt"
+  let painted = "对比 发布清单 和 发布清单 重点 v2\nPage\nhttps://example.org/page\nStudio 上的文件：/a.txt"
   let layout = fn() {
     match board_words_at(t, painted) {
       Some(rect) => rect
@@ -285,7 +285,7 @@ test "mention_s11: delayed handover frame-by-frame continuity, zero bracket flic
   }
   for i in 0..<2 {
     // Include a neighbour to distinguish equal text. The middle of each range is inside the chip.
-    let rects = t.run_rects(if i == 0 { "@发布清单 和" } else { "@发布清单 重点" })
+    let rects = t.run_rects(if i == 0 { "发布清单 和" } else { "发布清单 重点" })
     if rects.is_empty() { panic("missing painted link") }
     let (x, y, width, height) = rects[0]
     t.tap(x + width / 2.0, y + height / 2.0)
