@@ -157,6 +157,8 @@ fn Plane::hub_issue(self : Plane, op : String, args : Array[(String, base_codec:
 
 fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.mark_marks_sync_dirty()
+  // (a peer back on the roster is asked at once; the records' backoffs stand)
+  self.hub.records.dirty = true
   self.hub_recheck(secs)
   let h = self.hub
   if h.sleep_committed { return }

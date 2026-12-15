@@ -65,6 +65,8 @@ struct WsRecordsPlane {
   mut serial : Int64
   mut generation : Int64
   mut dirty : Bool
+  // (the roster was current at the last step: once it is again, every peer is looked at, as marks_sync does)
+  mut was_peers_current : Bool
   level : Map[String, Int64]
   inflight : Map[String, Bool]
   again : Map[String, Bool]
@@ -77,8 +79,19 @@ struct WsRecordsPlane {
 fn WsRecordsPlane::new(data : String) -> WsRecordsPlane {
   WsRecordsPlane::{
     store: WsRecordsStore::new(data), replies: ReplyQueue::new(128), serial: 0L, generation: 0L, dirty: true,
-    level: Map::new(), inflight: Map::new(), again: Map::new(), retries: Map::new(), pending: Map::new(), hub: Map::new(),
+    was_peers_current: false, level: Map::new(), inflight: Map::new(), again: Map::new(), retries: Map::new(), pending: Map::new(), hub: Map::new(),
   }
+}
+
+/// Whether a step looks at the roster: rows or peers changed, or a backoff ran out for a peer not asked already (one
+/// asked is woken by its answer, never its backoff).
+fn WsRecordsPlane::wakes(self : WsRecordsPlane, now : Int64) -> Bool {
+  if self.dirty { return true }
+  for k in self.retries.keys() {
+    if self.inflight.contains(k) { continue }
+    match self.retries.get(k) { Some((_, d)) if d <= now => return true; _ => () }
+  }
+  false
 }
 
 fn records_err(msg : String) -> String { base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])) }
@@ -379,14 +392,22 @@ fn Plane::sync_records_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 /// Each full station of each workspace this station is in brought level where its rows moved on since (`followRecords`).
+/// A backoff wakes the step only for a peer not asked already, and one no longer looked at (gone from the roster, its
+/// workspace now the hub's, or level) is let go of: a backoff left behind would wake every step and read the rev again.
 fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : (String, String, base_codec::Json, Int64) -> Result[Unit, String]) -> Unit {
   let st = self.hub.records
   let store = self.client.store
-  if !store.peers_current || store.removed() { return }
-  let mut due = false
-  for k in st.retries.keys() { match st.retries.get(k) { Some((_, d)) if d <= now => { due = true; break }; _ => () } }
-  if !st.dirty && !due { return }
+  if !store.peers_current || store.removed() {
+    st.was_peers_current = false
+    return
+  }
+  if !st.was_peers_current {
+    st.was_peers_current = true
+    st.dirty = true
+  }
+  if !st.wakes(now) { return }
   st.dirty = false
+  let looked : Map[String, Bool] = Map::new()
   for m in store.memberships(secs.to_double()) {
     if m.rig.is_some() { continue }
     let ws = m.workspace
@@ -398,18 +419,26 @@ fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : 
         _ => continue
       }
       let k = records_key(ws, pid)
+      looked.set(k, true)
       if st.inflight.contains(k) {
         if st.level.get(k) != Some(at) { st.again.set(k, true) }
         continue
       }
+      // (the rest not looked at: their backoffs are kept for the next step)
       if st.inflight.length() >= RECORDS_MAX_INFLIGHT { st.dirty = true; return }
       match st.retries.get(k) { Some((_, d)) if d > now => continue; _ => () }
-      if st.level.get(k) == Some(at) { continue }
+      if st.level.get(k) == Some(at) {
+        let _ = st.retries.remove(k)
+        continue
+      }
       st.inflight.set(k, true)
       let req = base_codec::json_obj([("method", base_codec::json_str("wsRecords.digest"))])
       self.records_ask(ws, pid, req, RecordsPending::{ ws, peer: pid, at, generation: st.generation, phase: RecordsPhase::Digest, want: [], give: [] }, now, dispatch)
     }
   }
+  let gone : Array[String] = []
+  for k in st.retries.keys() { if !looked.contains(k) && !st.inflight.contains(k) { gone.push(k) } }
+  for k in gone { let _ = st.retries.remove(k) }
 }
 
 // ── through a hub that keeps records ──
