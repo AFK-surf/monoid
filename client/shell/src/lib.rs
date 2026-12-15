@@ -55,7 +55,7 @@ pub use sqlite_ffi::*;
 pub use crypto::{sf_mlkem768_decapsulate, sf_mlkem768_encapsulate, sf_mlkem768_public, sf_mlkem768_validate_public};
 pub use ffi::{
     Complete, Media, Say, sf_free, sf_shell_call, sf_shell_call_sync, sf_shell_screen_ack, sf_shell_screen_ack_wait, sf_shell_screen_input, sf_shell_set_media, sf_shell_set_say, sf_shell_start,
-    sf_shell_stats, sf_shell_stop, sf_utc_offset_min,
+    sf_shell_stats, sf_shell_stop,
 };
 #[cfg(target_os = "android")]
 pub use ffi::sf_shell_init_android;
@@ -429,7 +429,7 @@ impl Inner {
             | "tar.pack"
             | "tar.unpack"
             | "tar.file" => self.run_zstd(op, &a, bytes).await,
-            "fs.put" | "fs.rotate" | "storage.get" | "storage.set" | "storage.delete" => self.run_fs_async(op, &a, bytes).await,
+            "fs.put" | "storage.get" | "storage.set" | "storage.delete" => self.run_fs_async(op, &a, bytes).await,
             #[cfg(feature = "station")]
             "image.thumb" => image_thumb::run(a, bytes).await,
             #[cfg(feature = "station")]
