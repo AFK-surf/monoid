@@ -108,8 +108,17 @@ fn S3Backup::reconfigure(self : S3Backup) -> Unit {
   self.notify()
 }
 
-fn S3Backup::close(self : S3Backup) -> Unit {
+// A handover's (copies.ts `#close` with `handover`) aborts at once: the next process already runs on this data
+// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for. A cold stop gives the
+// worker its last level, ten seconds at most.
+fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
   self.closed.store(1)
+  if handover {
+    // (closed before the cancel: the worker makes no new token, skips every target and ends)
+    self.reconfigure()
+    self.wake.close()
+    return
+  }
   self.notify()
   match self.drained.recv_timeout(10000L) {
     Err(_) => self.reconfigure()

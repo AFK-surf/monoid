@@ -187,3 +187,10 @@ test "W24: the export's answer is made whole once, at the read ending its line (
   w24_must(small.take("{\"id\":1".to_bytes()) == Ok(None), "no newline yet")
   w24_must(small.take(",\"answer\":{}}\n".to_bytes()) == Ok(Some("{\"id\":1,\"answer\":{}}\n")), "joined at its newline")
 }
+
+test "D270: a handover's copies stop drains nothing and gives the exporter 200 ms; a cold stop drains within 2 s" {
+  let (drain, grace) = copies_stop_plan(true)
+  debug_assert(!drain && grace == 200L, "handover: next process takes the deletions up")
+  let (cold_drain, cold_grace) = copies_stop_plan(false)
+  debug_assert(cold_drain && cold_grace == 2000L, "cold stop: deletions exported first")
+}
