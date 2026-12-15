@@ -706,6 +706,9 @@ test "station profiles list: single compact status line, core profileStates, bor
       |> ignore
     })
     t.draw()
+    // (those turned off by hand, folded at the foot (a station from before says no kind: its own word, enabled), opened)
+    t.click(.Button, label="手动停用，1 个账号")
+    t.run_for(ui::move_most_ms)
     if !(t.audit() == []) { panic("station profiles list audit failed: " + t.audit().join("; ")) }
     let words = collections::arr_map(t.words(), fn(x) { x.0 })
     let count = fn(s : String) -> Int { collections::arr_filter(words, fn(x) { x == s }).length() }

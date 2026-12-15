@@ -97,7 +97,7 @@ test "present_profile: #9773's sign-in, its kind of account, its check and troub
   )
   pst_has(
     p("{\"id\":\"c\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"},\"quota\":{\"state\":\"blocked\"}}"),
-    "{\"group\":\"colab\",\"signInProvider\":\"Google Colab\",\"signInKind\":\"colab\",\"kindText\":\"Google Colab\",\"checkText\":\"Refused\",\"checkTone\":\"red\",\"checkLine\":\"Not checked yet\",\"usesText\":\"Google Colab GPU compute\",\"providerName\":\"Google Colab\",\"providerMark\":\"colab\",\"trouble\":{\"title\":\"Provider refused this account\",\"detail\":\"The provider gave no reason\",\"next\":\"Resolve it with the provider as the reason above says (lift a suspension, verify the account, …), then recheck quota\",\"action\":\"quota\",\"label\":\"Recheck quota\"}}",
+    "{\"group\":\"colab\",\"signInProvider\":\"Google Colab\",\"signInKind\":\"colab\",\"kindText\":\"Google Colab\",\"checkText\":\"Disabled by provider\",\"checkTone\":\"red\",\"checkLine\":\"Not checked yet\",\"usesText\":\"Google Colab GPU compute\",\"providerName\":\"Google Colab\",\"providerMark\":\"colab\",\"trouble\":{\"title\":\"Provider refused this account\",\"detail\":\"The provider gave no reason\",\"next\":\"Resolve it with the provider as the reason above says (lift a suspension, verify the account, …), then recheck quota\",\"action\":\"quota\",\"label\":\"Recheck quota\"}}",
     "Colab blocked",
   )
   pst_has(
@@ -117,7 +117,7 @@ test "present_profile: #9773's sign-in, its kind of account, its check and troub
   )
   pst_has(
     p("{\"id\":\"x\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"unavailable\",\"detail\":\"codex {\\\"status\\\":401}\"},\"enabled\":false}"),
-    "{\"group\":\"chatgpt\",\"signInKind\":\"chatgpt\",\"checkText\":\"Disabled\",\"checkTone\":\"neutral\",\"checkLine\":\"\",\"trouble\":null}",
+    "{\"group\":\"chatgpt\",\"signInKind\":\"chatgpt\",\"checkText\":\"Manually disabled\",\"checkTone\":\"neutral\",\"checkLine\":\"\",\"trouble\":null}",
     "disabled: no trouble",
   )
 }

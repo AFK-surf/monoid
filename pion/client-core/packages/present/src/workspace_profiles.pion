@@ -148,14 +148,71 @@ fn wp_state(text : String, tone : String) -> base_codec::Json {
   base_codec::json_obj([("text", base_codec::json_str(text)), ("tone", base_codec::json_str(tone))])
 }
 
-/// `stateOf`: how an account is where that is not simply fine (null), and whether it needs a look.
-fn WpCtx::state_of(self : WpCtx, usable : Bool, host_name : String, p : base_codec::Json, on : Option[(Array[String], base_codec::Json)], serves_here : Bool) -> (base_codec::Json, Bool) {
+fn wp_state_kind(text : String, tone : String, kind : String) -> base_codec::Json {
+  base_codec::json_obj([("text", base_codec::json_str(text)), ("tone", base_codec::json_str(tone)), ("kind", base_codec::json_str(kind))])
+}
+
+/// The station a copy's host is, by name (its pool's is said by `profile_host_disabled_text`; "": not a copy).
+fn WpCtx::copy_host_name(self : WpCtx, p : base_codec::Json) -> String {
+  let host = wp_str(cj_at(cj_at(p, "share"), "host"))
+  if host == "" { "" } else { self.name(host) }
+}
+
+/// A trouble's state, of the provider's refusal (`kind` `provider`) where its provider refused it.
+fn wp_trouble_kind(state : base_codec::Json, p : base_codec::Json) -> base_codec::Json {
+  if cj_string(cj_at(p, "quota"), "state") == Some("blocked") {
+    cj_with(state, "kind", base_codec::json_str("provider"))
+  } else {
+    state
+  }
+}
+
+/// Of an account's copies (none of its own here), the first its host station or pool turned off: its pool's name (a
+/// pool's) and its host station's id.
+pub fn wp_host_off(list : Array[(ProfilesStation, base_codec::Json)]) -> Option[(Option[String], String)] {
+  for x in list {
+    if profile_host_disabled(x.1) {
+      let share = cj_at(x.1, "share")
+      return Some((if cj_string(share, "origin") == Some("pool") { Some(ps_pool_name(share)) } else { None }, wp_str(cj_at(share, "host"))))
+    }
+  }
+  None
+}
+
+/// How an account nobody can use is, of all its copies whichever is listed first: turned off where it is lent from
+/// (`host_off`: its pool's name, its host station's name; only where none of its own is here, whose people's word
+/// stands over a copy's), else away (`avail`: a copy turned on and serving here is only not reached), else withheld
+/// from this workspace, else turned off by hand.
+fn WpCtx::off_state(self : WpCtx, host_off : Option[(Option[String], String)], avail : Bool, any_serves : Bool, host_name : String) -> (base_codec::Json, Bool) {
   let lang = self.lang
+  match host_off {
+    Some((pool, host)) => return (wp_state_kind(host_disabled_words(pool, host, lang), "amber", "host"), false)
+    None => ()
+  }
+  if avail {
+    let words = if host_name == "" { i18n::tr(lang, "core-views.profiles.awayHere") } else { i18n::tr(lang, "core-views.profiles.away", [("station", host_name)]) }
+    return (wp_state(words, "red"), true)
+  }
+  if !any_serves {
+    return (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral", "manual"), false)
+  }
+  (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabled"), "neutral", "manual"), false)
+}
+
+/// `stateOf`: how an account is where that is not simply fine (null), and whether it needs a look; `kind` says why it
+/// is off where it is (`manual`, `host`, `provider`).
+/// `copy_host` names a copy's host station, as `profile_host_disabled_text` says it ("" when not known): never the
+/// station named away (`host_name`), which may be none.
+fn WpCtx::state_of(self : WpCtx, usable : Bool, host_name : String, copy_host : String, p : base_codec::Json, on : Option[(Array[String], base_codec::Json)], serves_here : Bool) -> (base_codec::Json, Bool) {
+  let lang = self.lang
+  if profile_host_disabled(p) && !usable {
+    return (wp_state_kind(profile_host_disabled_text(p, copy_host, lang), "amber", "host"), false)
+  }
   if cj_false(p, "enabled") && !usable {
-    return (wp_state(i18n::tr(lang, "core-views.present.profile.disabled"), "neutral"), false)
+    return (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabled"), "neutral", "manual"), false)
   }
   if !serves_here && !usable {
-    return (wp_state(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral"), false)
+    return (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral", "manual"), false)
   }
   if !usable {
     let words = if host_name == "" { i18n::tr(lang, "core-views.profiles.awayHere") } else { i18n::tr(lang, "core-views.profiles.away", [("station", host_name)]) }
@@ -163,7 +220,7 @@ fn WpCtx::state_of(self : WpCtx, usable : Bool, host_name : String, p : base_cod
   }
   match on {
     Some((stations, q)) => {
-      let (state, look) = self.state_of(true, host_name, q, None, true)
+      let (state, look) = self.state_of(true, host_name, self.copy_host_name(q), q, None, true)
       if cj_none(state) || stations.length() == 0 {
         return (state, look)
       }
@@ -180,9 +237,9 @@ fn WpCtx::state_of(self : WpCtx, usable : Bool, host_name : String, p : base_cod
   if cj_is_obj(cj_at(p, "trouble")) {
     let trouble = cj_at(p, "trouble")
     return if green {
-      (wp_state(wp_str(cj_at(trouble, "title")), "amber"), true)
+      (wp_trouble_kind(wp_state(wp_str(cj_at(trouble, "title")), "amber"), p), true)
     } else {
-      (wp_state(check_text, wp_js(cj_at(p, "checkTone"))), true)
+      (wp_trouble_kind(wp_state(check_text, wp_js(cj_at(p, "checkTone"))), p), true)
     }
   }
   if green || check_text == "" {
@@ -397,7 +454,7 @@ pub fn profile_listed_row(shown : base_codec::Json, lang : String) -> base_codec
       ("trouble", base_codec::Json::Obj(_)) => out.push(("trouble", base_codec::json_obj(wp_picked(f.1, ["title", "action"]))))
       // (as its shapes declare them, `Access` and `ProfileShare`, plus internal pool fields `origin`/`poolName` for index & availability)
       ("access", base_codec::Json::Obj(_)) => out.push(("access", base_codec::json_obj(wp_picked(f.1, ["kind", "key", "provider", "service", "endpoint", "protocol", "login"]))))
-      ("share", base_codec::Json::Obj(_)) => out.push(("share", base_codec::json_obj(wp_picked(f.1, ["id", "role", "host", "allow", "allowAuto", "reachable", "pausable", "users", "origin", "poolName"]))))
+      ("share", base_codec::Json::Obj(_)) => out.push(("share", base_codec::json_obj(wp_picked(f.1, ["id", "role", "host", "allow", "allowAuto", "reachable", "pausable", "hostOff", "users", "origin", "poolName"]))))
       ("quota", base_codec::Json::Obj(_)) => {
         let q = wp_picked(f.1, ["state", "detail", "creditsText", "windows"])
         let quota : Array[(String, base_codec::Json)] = []
@@ -626,7 +683,10 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
   // (what the row shows: an owning copy usable without trouble, else usable, else on a station up, else any)
   let rank = fn(i : Int) -> Int {
     let m = members[i]
-    if !owns(m) { 0 } else if cj_true(m, "usable") && !troubled(i) { 4 } else if cj_true(m, "usable") { 3 } else if cj_true(m, "online") { 2 } else { 1 }
+    if !owns(m) {
+      // (a borrowed copy one can use before one that cannot, whichever station lists it first)
+      if cj_true(m, "usable") && !troubled(i) { 2 } else if cj_true(m, "usable") { 1 } else { 0 }
+    } else if cj_true(m, "usable") && !troubled(i) { 6 } else if cj_true(m, "usable") { 5 } else if cj_true(m, "online") { 4 } else { 3 }
   }
   let mut at = 0
   for i in 0..<members.length() {
@@ -726,7 +786,7 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
     } else {
       ""
     }
-    let (state, _) = self.state_of(serves_here[i] && !cj_false(profile, "enabled"), source_name, profile, None, serves_here[i])
+    let (state, _) = self.state_of(serves_here[i] && !cj_false(profile, "enabled"), source_name, source_name, profile, None, serves_here[i])
     places_by_id.set(sid, wp_place(m, cj_at(m, "profileId"), cj_true(m, "usable"), source_name, state))
   }
   // (allowed before a copy of it came: its place kept, waiting)
@@ -910,7 +970,12 @@ fn WpCtx::item_rest(
   let away_at = wp_stations_of(away)
   let away_name = if away_only { "" } else if away_at.length() > 0 { away_at.join(sep) } else { self.host_label(key.starts_with("pool:"), share, host) }
   let on = if signed_in.length() > 1 { wp_trouble_on(list, members, s.id) } else { None }
-  let (state, look) = self.state_of(usable, away_name, p, on, any_serves)
+  let (state, look) = if usable {
+    self.state_of(usable, away_name, self.copy_host_name(p), p, on, any_serves)
+  } else {
+    let off = if editable { None } else { wp_host_off(list) }
+    self.off_state(match off { Some((pool, host)) => Some((pool, self.name(host))); None => None }, available.length() > 0, any_serves, away_name)
+  }
   let email = cj_string(p, "email").unwrap_or("")
   let title = if (subscription || cj_string(cj_at(p, "access"), "kind") == Some("service")) && email != "" { email } else { wp_str(cj_at(p, "name")) }
   if self.overview_only {

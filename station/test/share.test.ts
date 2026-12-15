@@ -158,11 +158,13 @@ test("a shared key profile is copied to the other station, key and all; stopping
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).access.key, "sk-new", "the key is retained");
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).share.hostOff, true);
   assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.pausable, undefined, "host-disabled copy cannot be unpaused on borrower");
+  assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.hostOff, true, "host-disabled copy says so");
   a.config.update((raw) => { delete raw.profiles[0].enabled; });
   await settle(a, b);
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).enabled, undefined, "enabling propagates too");
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).share.hostOff, undefined);
   assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.pausable, true);
+  assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.hostOff, undefined, "hostOff and pausable never both");
   // Paused on the borrowing station (accounts/index.ts putProfile): so it stays as its host edits it, disables it and
   // enables it again.
   b.config.update((raw) => { const c = raw.profiles.find((p: any) => p.id === id); c.share.paused = true; c.enabled = false; });
@@ -2037,6 +2039,7 @@ test("disabled hosted subscription refuses share.lend and share.slotClaim withou
   assert.equal(b.config.raw().profiles[0].enabled, false);
   assert.equal(b.config.raw().profiles[0].share.hostOff, true);
   assert.equal(b.sharing.profileView(b.config.raw().profiles[0])?.pausable, undefined);
+  assert.equal(b.sharing.profileView(b.config.raw().profiles[0])?.hostOff, true);
 
   await a.sharing.close();
   await b.sharing.close();

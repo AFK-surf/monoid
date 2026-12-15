@@ -602,6 +602,7 @@ fn fixture_reset() -> Unit {
   fx_colab_login.v = false
   fx_colab_chat.v = false
   fx_long_name.v = false
+  fx_profile_states.v = false
   fx_connects_waiting.v = false
 }
 
@@ -1518,6 +1519,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-quota-login" => fx.trouble = "quota-login"
     "settings-profile-quota-expiry" => fx.reset_expiry = true
     "settings-profiles-long-name" => fx_long_name.v = true
+    "settings-profiles-states" => fx_profile_states.v = true
     "settings-profile-quota-kinds" => fx.reset_kinds = true
     "settings-profile-blocked" => fx.trouble = "blocked"
     "settings-profile-signin" => fx.trouble = "login"
@@ -1947,6 +1949,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
+    "settings-profiles-states" => "profiles"
     "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
@@ -2240,6 +2243,34 @@ fn fx_profiles() -> Array[codec::Json] {
   if fx.copy_shown {
     // Maple's Claude subscription borrowed here (share role user): its station pauses it (`enabled`), edits nothing else.
     profiles.push(fx_profile("bx", "maple@example.com", "subscription", if fx.copy_enabled { "green" } else { "neutral" }, if fx.copy_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", [("email", str("maple@example.com")), ("share", obj(({ let out : Array[(String, codec::Json)] = []; out.push(("id", str("sh2"))); out.push(("role", str("user"))); out.push(("host", str("st2"))); out.push(("allow", codec::Json::Null)); out.push(("reachable", codec::Json::True)); out.push(("pausable", codec::Json::True)); let src : Array[(String, codec::Json)] = if fx.profile_withheld { [("workspaces", codec::Json::Array([str("ws1"), str("ws2")]))] } else { [] }; for x in src { out.push(x) }; out }))), ("enabled", (if fx.copy_enabled { codec::Json::True } else { codec::Json::False })), ("usedBy", codec::Json::Array([]))]))
+  }
+  if fx_profile_states.v {
+    let blocked = obj([("title", str("服务商拒绝了这个账号")), ("detail", str("账号已被服务商暂停")), ("next", str("在服务商处解除暂停后重新查询额度")), ("action", str("quota")), ("label", str("重新查询额度"))])
+    profiles.push(fx_profile("st-bob", "bob@example.com", "subscription", "red", "被服务商停用", "claude", "Claude 订阅", [("stateKind", str("provider")), ("email", str("bob@example.com")), ("planText", str("Max 5x")), ("trouble", blocked), ("quota", obj([("state", str("blocked")), ("detail", str("账号已被服务商暂停")), ("windows", codec::Json::Array([]))])), ("usedBy", codec::Json::Array([]))]))
+    profiles.push(fx_profile("st-cat", "cat@example.com", "subscription", "amber", "已被 AFK Pool 停用", "claude", "Claude 订阅", [("stateKind", str("host")), ("email", str("cat@example.com")), ("planText", str("Max 20x")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("share", obj([("id", str("sh-pool1")), ("role", str("user")), ("host", str("pool1")), ("origin", str("pool")), ("poolName", str("AFK Pool")), ("allow", codec::Json::Null), ("reachable", codec::Json::True), ("hostOff", codec::Json::True)])), ("usedBy", codec::Json::Array([]))]))
+    profiles.push(fx_profile("st-dan", "dan@example.com", "subscription", "neutral", "手动停用", "claude", "Claude 订阅", [("stateKind", str("manual")), ("email", str("dan@example.com")), ("planText", str("Pro")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("usedBy", codec::Json::Array([]))]))
+    profiles.push(fx_profile("st-eve", "eve@example.com", "subscription", "neutral", "手动停用", "chatgpt", "ChatGPT 订阅", [("stateKind", str("manual")), ("email", str("eve@example.com")), ("planText", str("Plus")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("usedBy", codec::Json::Array([]))]))
+    profiles.push(fx_profile("st-fay", "fay@example.com", "subscription", "neutral", "对此 workspace 停用", "claude", "Claude 订阅", [("stateKind", str("manual")), ("email", str("fay@example.com")), ("planText", str("Pro")), ("usable", codec::Json::False), ("usedBy", codec::Json::Array([]))]))
+    // (each kind's together, as the core lists them)
+    let kinds : Array[String] = []
+    for p in profiles {
+      let g = text(Some(p), "group")
+      if !kinds.contains(g) {
+        kinds.push(g)
+      }
+    }
+    let sorted : Array[codec::Json] = []
+    for g in kinds {
+      for p in profiles {
+        if text(Some(p), "group") == g {
+          sorted.push(p)
+        }
+      }
+    }
+    profiles.clear()
+    for p in sorted {
+      profiles.push(p)
+    }
   }
   if fx.several {
     fx_several(profiles)
@@ -4177,6 +4208,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
           obj([("text", str(text(field(pv, "trouble"), "title"))), ("tone", str("amber"))])
         } else if green {
           codec::Json::Null
+        } else if text(pv, "stateKind") != "" {
+          obj([("text", str(text(pv, "checkText"))), ("tone", str(text(pv, "checkTone"))), ("kind", str(text(pv, "stateKind")))])
         } else {
           obj([("text", str(text(pv, "checkText"))), ("tone", str(text(pv, "checkTone")))])
         }
