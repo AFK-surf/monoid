@@ -10,7 +10,7 @@
   `@$((JOB_END - 35))` (by what follows it), `JOB_END` set by the first step minus 5 s setup (preview ios/windows 8). Linux and iOS (`xcode-27`) unit stores
   key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
-- Pion station jobs use `actions/pion-cas` before builds (one CAS slot `pion-cas-v2-*` per writer; all `station-host-e2e` shards read one slot, only `faults-0` writes it). Share `pion.lock` checkouts (`pion-station-git-v2-*` for station/station-main/harness, `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`); drop bare mirrors before saving; save only on main with `reserve` seconds before `JOB_END`; skip caches on persistent self-hosted runners. `station/side/pion-station-sessions-host-e2e.test.ts` runs in `check-base` (`scripts/check.sh` part station, `g3_paths`; `test/g3-gate-plan.test.ts`), not as its own job.
+- Pion station jobs use `actions/pion-cas` (one `pion-cas-v2-*` slot per writer; all `station-host-e2e` shards read one slot, only `faults-0` writes it). Share `pion.lock` checkouts (`pion-station-git-v2-*` for station/station-main/harness, `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`); drop bare mirrors before saving; the action saves only on main with `reserve` seconds before `JOB_END`; skip self-hosted caches. `station/side/pion-station-sessions-host-e2e.test.ts` runs in `check-base` (`scripts/check.sh` part station, `g3_paths`; `test/g3-gate-plan.test.ts`), not as its own job.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
   (Linux jobs except JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`, `pion-client-core-test`) and
   `workflows/pion-station-main.yml` (Linux jobs; `actions/ensure-sqlite-dev` installs `libsqlite3-dev` when absent)
@@ -34,7 +34,7 @@
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
   use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). `desktop-build` uses R2 `--hand`.
-  `workflows/macos-pion-cache.yml` warms hosted CAS and toolchains. Keep the four `natives-mac*` builds separate
+  `workflows/macos-pion-cache.yml` alone may save hosted CAS on `release/*` after a manual warm. Keep the four `natives-mac*` builds separate
   so readers and the station shell can finish within five minutes. On main's self-hosted Macs these jobs and
   `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
   env), never `--publish` (Shanghai's uploads cut at 5m; native-artifacts keeps main's newest 10); `macos-26` or no

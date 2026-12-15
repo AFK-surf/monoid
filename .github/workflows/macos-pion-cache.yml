@@ -33,7 +33,10 @@ permissions:
 
 jobs:
   check:
-    if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.MINI1 != 'off')
+    if: >-
+      github.repository_owner == 'AFK-surf' &&
+      ((github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.MINI1 != 'off')) ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
@@ -210,21 +213,32 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          warm_package() {
+            pionc test --json --package "$1" --filter "$2" pion/station-host |
+              node -e '
+                const out = require("fs").readFileSync(0, "utf8");
+                process.stdout.write(out);
+                const line = out.trim().split("\n").reverse().find((l) => l.startsWith("{"));
+                if (!line) { console.error("missing json summary"); process.exit(1); }
+                const r = JSON.parse(line);
+                if (!r.ok || r.passed !== 1) { console.error("expected one passed warm test:", r); process.exit(1); }
+              '
+          }
           case "${{ matrix.name }}" in
             macos)
-              pionc test --json --exclude host_sessions pion/station-host
+              if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+                # A filter must match to link the full package test binary. Leave the suite to pipeline.yml.
+                warm_package host_upkeep "bootstrap: parse_bootstrap_request"
+                warm_package host_mesh "the plane's side lane takes"
+                warm_package host_connects "parity(farview): farview_size_for"
+              else
+                pionc test --json --exclude host_sessions pion/station-host
+              fi
               ;;
             macos-sessions)
               # Compile and link the full host_sessions test binary into ~/.cache/pion/cas (obj/sig/testbin/testmeta)
               # while executing only a single pure-string test (<1 ms) instead of the 2,100+ live test suite.
-              out=$(pionc test --json --package host_sessions --filter "Claude OAuth code checks ignore URL fragments" pion/station-host)
-              printf '%s\n' "$out"
-              node -e '
-                const line = process.argv[1].trim().split("\n").reverse().find((l) => l.startsWith("{"));
-                if (!line) { console.error("missing json summary"); process.exit(1); }
-                const r = JSON.parse(line);
-                if (!r.ok || r.passed < 1) { console.error("expected >= 1 passed warm test:", r); process.exit(1); }
-              ' "$out"
+              warm_package host_sessions "Claude OAuth code checks ignore URL fragments"
               ;;
             macos-build)
               # Phase 1 build only (release host_main + 6 debug contract/integration binaries); skips Phase 2 test execution.
@@ -260,7 +274,17 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-      - if: steps.install.outputs.ready == 'true' && steps.warm.outcome == 'success'
+      # The shared action only writes on main. Actions scopes this identical key to the dispatched branch.
+      - name: Save release branch Pion CAS
+        if: >-
+          github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/') &&
+          steps.warm.outcome == 'success' && steps.pion-cas.outputs.hit != 'true' && steps.pion-cas.outputs.key != ''
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/pion/cas
+          key: ${{ steps.pion-cas.outputs.key }}
+      - if: github.ref == 'refs/heads/main' && steps.install.outputs.ready == 'true' && steps.warm.outcome == 'success'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with:
