@@ -238,7 +238,8 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   h
 }
 
-pub fn CopiesHandle::stop(self : CopiesHandle) -> Unit {
+// `handover`: the next process took over this data directory (copies.ts `#close`), so the S3 worker is aborted, not drained.
+pub fn CopiesHandle::stop(self : CopiesHandle, handover : Bool = false) -> Unit {
   let _ = self.deleting.lock()
   let stopped = self.stop.load() == COPIES_STOPPED
   self.stop.store(COPIES_STOPPED)
@@ -247,7 +248,7 @@ pub fn CopiesHandle::stop(self : CopiesHandle) -> Unit {
   self.deletion_drained.close()
   host_runtime::cancel(self.stop_token)
   self.roster_latch.close()
-  self.s3.close()
+  self.s3.close(handover=handover)
   self.peers.close()
   self.answers.close()
   self.chats.close()
