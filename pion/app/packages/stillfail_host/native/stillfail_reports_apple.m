@@ -650,6 +650,21 @@ static NSString *sf_watchdog_trace_detail(NSDictionary *kept) {
   double ms = [raw isKindOfClass:NSNumber.class] ? [raw doubleValue] : 0;
   if (!(ms >= 1 && ms < 1e12)) return nil;
   NSString *head = [NSString stringWithFormat:@"hang_ms=%llu", (unsigned long long)ms];
+  if ([kept[@"worker"] isEqual:@"core"]) {
+    head = [head stringByAppendingString:@" worker=core"];
+    // Reserve room for the core and include both kinds of worker even
+    // when the runtime has many shell threads. Keep symbols local.
+    for (NSString *role in @[@"shell", @"disk"]) {
+      for (id item in sf_array(kept[@"threads"])) {
+        NSDictionary *stack = sf_dict(item);
+        if (![stack[@"thread"] isEqual:role]) continue;
+        NSDictionary *top = sf_wd_frames(stack[@"frames"]).firstObject;
+        if (!top) continue;
+        head = [head stringByAppendingFormat:@" %@=%@", role, sf_detail_frame(top)];
+        break;
+      }
+    }
+  }
   NSString *app = sf_detail_app(kept[@"app_version"], kept[@"app_build"]);
   if (app) head = [head stringByAppendingFormat:@" %@", app];
   return sf_detail_with_frames(head, sf_wd_frames(kept[@"frames"]));
@@ -1345,6 +1360,72 @@ static NSArray<NSDictionary *> *sf_wd_symbolize_addrs(const uintptr_t *addrs, si
   }
   return out;
 }
+
+#if TARGET_OS_IPHONE || defined(SF_REPORTS_CAPTURE_TEST)
+#include <pthread.h>
+
+// Take the core, disk and all Tokio workers in one report. Release every
+// send right, even for an unnamed thread or one which exited during the walk.
+static NSArray<NSDictionary *> *sf_core_stacks(void) {
+  thread_act_array_t threads = NULL;
+  mach_msg_type_number_t count = 0;
+  if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return @[];
+  NSMutableArray *stacks = [NSMutableArray array];
+  for (mach_msg_type_number_t i = 0; i < count; ++i) {
+    pthread_t thread = pthread_from_mach_thread_np(threads[i]);
+    char name[64] = {0};
+    if (thread && pthread_getname_np(thread, name, sizeof name) == 0) {
+      int core = !strcmp(name, "still.fail core") || !strcmp(name, "still.fail_core");
+      int disk = !strcmp(name, "stillfail-disk");
+      if (core || disk || !strcmp(name, "stillfail-shell")) {
+        uintptr_t addresses[64];
+        int leaf = 0;
+        size_t n = sf_wd_capture_addrs(threads[i], addresses, 64, &leaf);
+        NSArray *frames = sf_wd_symbolize_addrs(addresses, n, leaf);
+        [stacks insertObject:@{@"thread": core ? @"core" : disk ? @"disk" : @"shell", @"frames": frames}
+                     atIndex:core ? 0 : stacks.count];
+      }
+    }
+    mach_port_deallocate(mach_task_self(), threads[i]);
+  }
+  vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof *threads);
+  return stacks;
+}
+
+typedef struct {
+  uint64_t ticket, last, elapsed;
+  int nudged, reported, shown;
+} sf_core_watch;
+
+enum { SF_NUDGE = 1, SF_CAPTURE = 2, SF_SHOW = 4, SF_HIDE = 8 };
+
+// A gap in probes can be an iOS suspension. Count only consecutive running
+// seconds, including those spent servicing a silent push in the background.
+static int sf_core_tick(sf_core_watch *w, uint64_t ticket, uint64_t now) {
+  if (ticket != w->ticket || !(ticket & 1)) {
+    int hide = w->shown;
+    *w = (sf_core_watch){.ticket = ticket, .last = now};
+    return hide ? SF_HIDE : 0;
+  }
+  int actions = 0;
+  if (now - w->last > 5000) w->elapsed = 0;
+  else w->elapsed += now - w->last;
+  w->last = now;
+  if (!w->nudged && w->elapsed >= 5000) {
+    actions |= SF_NUDGE;
+    w->nudged = 1;
+  }
+  if (!w->reported && w->elapsed >= 10000) {
+    actions |= SF_CAPTURE;
+    w->reported = 1;
+  }
+  if (!w->shown && w->elapsed >= 20000) {
+    actions |= SF_SHOW;
+    w->shown = 1;
+  }
+  return actions;
+}
+#endif
 #endif
 
 /// The system's major version as a hang summary says it (`os_major`: 15, 26): the major number alone, 0 none.
@@ -1568,6 +1649,30 @@ static void sf_hang_local(NSString *line) {
   });
 }
 
+static void sf_keep_watchdog(uint64_t hang_ms, NSArray *frames, NSArray *stacks) {
+  if (!sf_app_bundle() || !sf_reporting()) return;
+  double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
+  NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
+  NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
+  if (stacks) {
+    kept[@"worker"] = @"core";
+    kept[@"threads"] = stacks;
+  }
+  if (frames.count) kept[@"frames"] = frames;
+  // (the app that hung, as a MetricKit report says its own: the next start may be a newer one)
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  if (sf_string(info[@"CFBundleShortVersionString"])) kept[@"app_version"] = info[@"CFBundleShortVersionString"];
+  if (sf_string(info[@"CFBundleVersion"])) kept[@"app_build"] = info[@"CFBundleVersion"];
+  NSString *path = [sf_kept_dir() stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
+  [NSFileManager.defaultManager createDirectoryAtPath:sf_kept_dir() withIntermediateDirectories:YES attributes:nil error:nil];
+  NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
+  if (data) [data writeToFile:path atomically:YES];
+  dispatch_async(reports_queue, ^{
+    NSArray *all = kept_reports();
+    for (NSUInteger i = 0; i + SF_MOST < all.count; i++) [NSFileManager.defaultManager removeItemAtPath:all[i][@"path"] error:nil];
+  });
+}
+
 /// Keep a hang marker for the next launch even if the app is force-quit during the deadlock.
 static void sf_watchdog_record(uint64_t hang_ms) {
   uintptr_t addrs[64];
@@ -1591,24 +1696,71 @@ static void sf_watchdog_record(uint64_t hang_ms) {
   }
   // (said while it is still held: a hang that never ends, the app force-quit, leaves this line and no `hang` line after it)
   sf_hang_local(local);
-  if (!sf_app_bundle() || !sf_reporting()) return;
-  double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
-  NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
-  NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
-  if (frames.count) kept[@"frames"] = frames;
-  // (the app that hung, as a MetricKit report says its own: the next start may be a newer one)
-  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-  if (sf_string(info[@"CFBundleShortVersionString"])) kept[@"app_version"] = info[@"CFBundleShortVersionString"];
-  if (sf_string(info[@"CFBundleVersion"])) kept[@"app_build"] = info[@"CFBundleVersion"];
-  NSString *path = [sf_kept_dir() stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
-  [NSFileManager.defaultManager createDirectoryAtPath:sf_kept_dir() withIntermediateDirectories:YES attributes:nil error:nil];
-  NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
-  if (data) [data writeToFile:path atomically:YES];
-  dispatch_async(reports_queue, ^{
-    NSArray *all = kept_reports();
-    for (NSUInteger i = 0; i + SF_MOST < all.count; i++) [NSFileManager.defaultManager removeItemAtPath:all[i][@"path"] error:nil];
-  });
+  sf_keep_watchdog(hang_ms, frames, nil);
 }
+
+#if TARGET_OS_IPHONE
+extern uint64_t mb_core_watch_ticket(void);
+extern int mb_core_watch_nudge(uint64_t ticket);
+extern void stillfail_push_core_idle(void);
+extern void mb_perf_note(const char *text);
+extern void stillfail_core_watch_hint(uint64_t ticket);
+
+static void sf_core_record(uint64_t ms) {
+  NSArray<NSDictionary *> *stacks = sf_core_stacks();
+  NSMutableString *line = [NSMutableString stringWithFormat:@"watchdog: core stalled %llu ms", ms];
+  for (NSDictionary *stack in stacks) {
+    [line appendFormat:@" | %@", stack[@"thread"]];
+    NSUInteger shown = 0;
+    for (NSDictionary *frame in stack[@"frames"]) {
+      if (++shown > 6) break;
+      [line appendFormat:@" %@+0x%llx", frame[@"binary"], [frame[@"offset"] unsignedLongLongValue]];
+    }
+  }
+  mb_perf_note(line.UTF8String);
+  sf_hang_local(line);
+  NSDictionary *first = stacks.firstObject;
+  sf_keep_watchdog(ms, [first[@"thread"] isEqual:@"core"] ? first[@"frames"] : nil, stacks);
+}
+
+// Only the transition out of idle arms a probe. This entry point runs under
+// the core mutex, so never call back into the core here or wait on a queue.
+static atomic_int core_armed;
+static dispatch_queue_t core_queue;
+static sf_core_watch core_watch;
+void stillfail_core_watch_start(void);
+
+static void sf_core_probe(void) {
+  uint64_t ticket = mb_core_watch_ticket();
+  int actions = sf_core_tick(&core_watch, ticket, sf_uptime_ms());
+  // A producer can briefly own the queue mutex. Try again on the next
+  // probe only if the same ticket is still outstanding.
+  if ((actions & SF_NUDGE) && !mb_core_watch_nudge(ticket)) core_watch.nudged = 0;
+  if (actions & SF_CAPTURE) {
+    uint64_t ms = core_watch.elapsed;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      if (mb_core_watch_ticket() == ticket) sf_core_record(ms);
+    });
+  }
+  if (actions & SF_SHOW) stillfail_core_watch_hint(ticket);
+  if (actions & SF_HIDE) stillfail_core_watch_hint(0);
+  if (ticket & 1) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), core_queue, ^{ sf_core_probe(); });
+  } else {
+    // A producer could have seen the old arm between our snapshot and disarm.
+    atomic_exchange(&core_armed, 0);
+    if (mb_core_watch_ticket() & 1) stillfail_core_watch_start();
+    else stillfail_push_core_idle();
+  }
+}
+
+void stillfail_core_watch_start(void) {
+  if (atomic_exchange(&core_armed, 1)) return;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ core_queue = dispatch_queue_create("stillfail-core-watchdog", DISPATCH_QUEUE_SERIAL); });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), core_queue, ^{ sf_core_probe(); });
+}
+#endif
 
 static void sf_watchdog_start(void) {
   wd_queue = dispatch_queue_create("stillfail-watchdog", DISPATCH_QUEUE_SERIAL);

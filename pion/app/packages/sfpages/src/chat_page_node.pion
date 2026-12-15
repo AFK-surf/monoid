@@ -275,6 +275,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }
         o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/chat_page_node.pion@stillfail") |> ignore
         let error_text = fn() {
+          if sfbase::core_stalled.get() { return sf::t("android-chat.chat.coreStalled") }
           match src.topic("chat", sfbase::chat_params(r)).get().error {
             Some(e) => {
               let msg = match e {

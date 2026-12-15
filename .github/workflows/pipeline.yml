@@ -1838,6 +1838,14 @@ jobs:
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o "$RUNNER_TEMP/stillfail_reports_apple_test" > "$RUNNER_TEMP/apple-reports.log" 2>&1 && "$RUNNER_TEMP/stillfail_reports_apple_test" >> "$RUNNER_TEMP/apple-reports.log" 2>&1; then echo "· Apple memory runaway reports test … ok"
             else echo "· Apple memory runaway reports test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-reports.log"; status=1; fi
           fi
+          # The core watchdog uses Darwin semaphores and the iOS worker loop.
+          if touches '^pion/client-core/packages/core_abi/native/(core_pion|core_watch_test)\.c$'; then
+            for sanitizer in address,undefined thread; do
+              if clang -Wall -Wextra -Werror -fsanitize="$sanitizer" pion/client-core/packages/core_abi/native/core_watch_test.c -o "$RUNNER_TEMP/core_watch_test" &&
+                 "$RUNNER_TEMP/core_watch_test"; then echo "· Core watchdog ($sanitizer) … ok"
+              else echo "· Core watchdog ($sanitizer) … FAILED"; status=1; fi
+            done
+          fi
           # (iOS's silent push over the Pion core: ASan/UBSan)
           if touches '^pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$'; then
             d=pion/app/packages/stillfail_host/native

@@ -26,6 +26,7 @@
 #include <unistd.h>
 #elif defined(__APPLE__)
 #include <pthread/qos.h>
+#include <TargetConditionals.h>
 #endif
 #include <stddef.h>
 #include <stdio.h>
@@ -169,6 +170,61 @@ static int g_in_flight_emits = 0;
 // Counts finished stops, so a concurrent `mb_core_stop` waits for the stop it saw, not a later one.
 static uint64_t g_stops_done = 0;
 static pthread_t g_worker;
+
+#if defined(__APPLE__) && (TARGET_OS_IPHONE || defined(CORE_WATCH_TEST))
+// Writers own g_lock. Odd means work is outstanding. Only worker progress
+// changes an odd ticket: more messages behind a stuck one must not reset it.
+// Hosts without a watchdog (e.g. standalone drivers) need no extra linkage.
+static void (*g_watch_start)(void);
+static uint64_t g_ticket;
+// g_ready lets the caller return before on_start runs. Migrations in
+// on_start are neither an idle point for a join nor an interactive turn.
+static int g_watch_ready;
+
+// A process-lifetime callback, installed before start. It only schedules a
+// probe and must never wait for the worker or call back into the core.
+void mb_core_register_watch(void (*start)(void)) {
+    pthread_mutex_lock(&g_lock);
+    g_watch_start = start;
+    pthread_mutex_unlock(&g_lock);
+}
+
+uint64_t mb_core_watch_ticket(void) {
+    return __atomic_load_n(&g_ticket, __ATOMIC_ACQUIRE);
+}
+
+static void watch_work(int progress) {
+    if (!g_watch_ready) return;
+    uint64_t ticket = mb_core_watch_ticket();
+    if (!(ticket & 1)) {
+        __atomic_store_n(&g_ticket, ticket + 1, __ATOMIC_RELEASE);
+        if (g_watch_start) g_watch_start();
+    } else if (progress) {
+        __atomic_store_n(&g_ticket, ticket + 2, __ATOMIC_RELEASE);
+    }
+}
+
+static void watch_idle(void) {
+    uint64_t ticket = mb_core_watch_ticket();
+    if (ticket & 1) __atomic_store_n(&g_ticket, ticket + 1, __ATOMIC_RELEASE);
+}
+
+int mb_core_watch_nudge(uint64_t ticket) {
+    if (pthread_mutex_trylock(&g_lock) != 0) return 0;
+    int pending = (ticket & 1) && ticket == mb_core_watch_ticket() && g_started && !g_stopping;
+    if (pending) pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+    return pending;
+}
+static void watch_ready(int ready) {
+    g_watch_ready = ready;
+    if (!ready) watch_idle();
+}
+#else
+#define watch_ready(ready) ((void)0)
+#define watch_work(progress) ((void)0)
+#define watch_idle() ((void)0)
+#endif
 
 static char *g_data_dir = NULL;
 static char *g_cloud_origin = NULL;
@@ -326,6 +382,7 @@ void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx) {
     if (on_wake != NULL) {
         // A driver attached to a running core gets its first `on_wake` to arm timers.
         if (g_started && !g_stopping) {
+            watch_work(0);
             g_wake_pending = 1;
         }
     } else {
@@ -375,6 +432,7 @@ void mb_core_wake(void) {
     ensure_cond_init();
     pthread_mutex_lock(&g_lock);
     if (g_started && !g_stopping) {
+        watch_work(0);
         g_wake_pending = 1;
         pthread_cond_signal(&g_cond);
     }
@@ -457,6 +515,7 @@ static void *core_worker_main(void *arg) {
     }
 
     pthread_mutex_lock(&g_lock);
+    watch_ready(!g_stopping);
     // First `on_wake` right after `on_start` lets the driver arm its timers.
     g_wake_pending = 1;
     // Messages handled since the last `on_wake`.
@@ -488,6 +547,7 @@ static void *core_worker_main(void *arg) {
             }
             __atomic_sub_fetch(&g_queued, 1, __ATOMIC_RELEASE);
             g_taken_wait_ms = (mono_now_ns() - node->queued_ns) / 1000000;
+            watch_work(1);
             mb_core_driver_t cur_drv = g_driver;
             pthread_mutex_unlock(&g_lock);
 
@@ -523,6 +583,7 @@ static void *core_worker_main(void *arg) {
             if (wake_fn == NULL) {
                 continue;
             }
+            watch_work(1);
             g_in_flight_wake = 1;
             pthread_mutex_unlock(&g_lock);
             int64_t delay_ms = wake_fn(wake_ctx);
@@ -555,6 +616,7 @@ static void *core_worker_main(void *arg) {
                 }
                 idle_trimmed = 1;
                 if (trim != NULL) {
+                    watch_work(1);
                     pthread_mutex_unlock(&g_lock);
                     trim();
                     pthread_mutex_lock(&g_lock);
@@ -565,6 +627,7 @@ static void *core_worker_main(void *arg) {
                 continue;
             }
         }
+        watch_idle();
         if (full_waits && (!g_has_deadline || full_at < g_deadline_ns)) {
             // Work left untrimmed: wake for `on_trim_all` once its interval is up (`now` read just above).
             timed_wait_locked(full_at, now);
@@ -702,14 +765,13 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
         g_head = node;
     }
     g_tail = node;
+    watch_work(0);
     __atomic_add_fetch(&g_queued, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&g_cond);
     pthread_mutex_unlock(&g_lock);
 }
 
-void mb_core_stop(void) {
-    ensure_cond_init();
-    pthread_mutex_lock(&g_lock);
+static void stop_locked(void) {
     if (!g_started) {
         pthread_mutex_unlock(&g_lock);
         return;
@@ -730,6 +792,7 @@ void mb_core_stop(void) {
         return;
     }
     g_stopping = 1;
+    watch_ready(0);
     pthread_cond_broadcast(&g_cond);
     pthread_t tid = g_worker;
     pthread_mutex_unlock(&g_lock);
@@ -758,6 +821,26 @@ void mb_core_stop(void) {
     pthread_cond_broadcast(&g_stopped_cond);
     pthread_mutex_unlock(&g_lock);
 }
+
+void mb_core_stop(void) {
+    ensure_cond_init();
+    pthread_mutex_lock(&g_lock);
+    stop_locked();
+}
+
+#if defined(__APPLE__) && (TARGET_OS_IPHONE || defined(CORE_WATCH_TEST))
+// A timed-out push must not join a stuck worker. Claim the stop under the
+// same mutex that starts the next callback, or leave it for the idle probe.
+int mb_core_stop_if_idle(void) {
+    if (pthread_mutex_trylock(&g_lock) != 0) return 0;
+    if (!g_watch_ready || (mb_core_watch_ticket() & 1)) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    stop_locked();
+    return 1;
+}
+#endif
 
 int mb_core_screen_ack(double call, double ts) {
     pthread_mutex_lock(&g_lock);
