@@ -120,6 +120,22 @@
       "notes": "The production context query seeks turns_by_end with 200/600 unrelated sessions and 1000/3000 prior turns. A recorded warm start without a working directory needs a real turn within the current interval. The plans use neither a scan nor a temporary sort."
     },
     {
+      "ts_file": "station/test/cap-im-buttons.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_connects/src/cap_im_buttons_test.pion", "test": "feishu capChoice card renders 2 buttons for switch=true and 1 primary button for switch=false"},
+        {"file": "pion/station-host/host_connects/src/cap_im_buttons_test.pion", "test": "feishu_run_card_action handles cap_action ok, stale, duplicate, and err"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "station_said_post attaches capChoice card JSON for feishu and slack, and omits for telegram/internal"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "slack capChoice blocks and cap_action callback parsing match Node"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "connect_chat_event roundtrips cap-action <-> capAction and forbids stopping retry"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "cap_action_validate_and_apply handles reassign, retry, stale, and cross-thread forgery"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "cap_action_validate resolves multi-workspace scoped surfaces (feishu:tk1@W2:fs1 and slack:T1@W2:sl1)"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "FB-168 Feishu/Lark and Slack capChoice interactive buttons, callback handling, cross-station connect.event capAction wire roundtrip, and owning-station validation/execution are 1:1 implemented and verified on both Node and Pion."
+    },
+    {
       "ts_file": "station/test/new-account-cap.test.ts",
       "status": "ported_new",
       "pion_tests": [

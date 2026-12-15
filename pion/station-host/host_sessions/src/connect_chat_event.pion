@@ -59,6 +59,18 @@ fn chat_event_of(
       ("user", base_codec::json_str(ev.author)),
       ("code", base_codec::json_str(ev.text)),
     ])
+  } else if ev.kind == "cap-action" {
+    let parsed = match base_codec::json_parse(ev.text) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+    base_codec::json_obj([
+      ("type", base_codec::json_str("capAction")),
+      ("channel", base_codec::json_str(ev.channel)),
+      ("threadTs", base_codec::json_str(ev.thread_ts)),
+      ("ts", base_codec::json_str(ev.message_ts)),
+      ("user", base_codec::json_str(ev.author)),
+      ("action", base_codec::json_str(field(parsed, "action"))),
+      ("session", base_codec::json_str(field(parsed, "session"))),
+      ("turn", base_codec::json_str(field(parsed, "turn"))),
+    ])
   } else {
     let msg_fields : Array[(String, base_codec::Json)] = [
       ("channel", base_codec::json_str(ev.channel)),
@@ -97,7 +109,7 @@ fn chat_event_of(
 
 // Whether an event of kind `kind` is one a `ChatEvent` says (`chat_event_of`): a press, a pairing or a pause's end is not.
 fn is_chat_event_kind(kind : String) -> Bool {
-  kind == "slack" || kind == "feishu" || kind == "group" || kind == "telegram" || kind == "weixin" || kind == "slack-edit" || kind == "telegram-edit" || kind == "slack-stop" || kind == "group-stop" || kind == "slack-login-code" || kind == "slack-own-notice" || kind == "slack-bot-notice"
+  kind == "slack" || kind == "feishu" || kind == "group" || kind == "telegram" || kind == "weixin" || kind == "slack-edit" || kind == "telegram-edit" || kind == "slack-stop" || kind == "group-stop" || kind == "slack-login-code" || kind == "cap-action" || kind == "slack-own-notice" || kind == "slack-bot-notice"
 }
 
 // A `ChatEvent` of connect `c` of this station's, as its platform would give it here (`chat_event_of` read back), or why
@@ -137,6 +149,14 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
     return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: if kind == "group" { "group-stop" } else { "slack-stop" }, text: at })
   }
   if typ == "loginCode" { return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: "slack-login-code", author: field(event, "user"), text: field(event, "code") }) }
+  if typ == "capAction" {
+    let payload = base_codec::json_stringify(base_codec::json_obj([
+      ("action", base_codec::json_str(field(event, "action"))),
+      ("session", base_codec::json_str(field(event, "session"))),
+      ("turn", base_codec::json_str(field(event, "turn"))),
+    ]))
+    return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: "cap-action", author: field(event, "user"), text: payload })
+  }
   Err("a " + typ + " event is not one a connect gives")
 }
 

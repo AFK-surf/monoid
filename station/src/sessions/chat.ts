@@ -99,7 +99,22 @@ export type ChatEvent =
   | { type: "stop"; channel: string; threadTs: string; ts: string; localAt?: number | null }
   /// A login card's field answered (Slack): what its page gave (a code), for the login the card at `ts` is of. Never a
   /// message of the thread: the code goes to the login's command alone. Throws what refused it, said to that person.
-  | { type: "loginCode"; channel: string; threadTs: string; ts: string; user: string; code: string };
+  | { type: "loginCode"; channel: string; threadTs: string; ts: string; user: string; code: string }
+  /// A cap-queue card's action button pressed (Feishu/Lark or Slack): retry (jump queue) or reassign (switch account).
+  /// Never recorded as a chat message. Throws `CapActionStale` when the queue notice is no longer active.
+  | { type: "capAction"; channel: string; threadTs: string; ts: string; user: string; action: "retry" | "reassign"; session: string; turn: string };
+
+/// Raised by a `capAction` handler when the target cap-queue notice is no longer active, already acted on, or invalid.
+export class CapActionStale extends Error {
+  readonly capStale = true;
+  constructor(message = "cap action is no longer active") {
+    super(message);
+    this.name = "CapActionStale";
+  }
+}
+
+export const isCapActionStale = (error: unknown): boolean =>
+  error instanceof CapActionStale || (typeof error === "object" && error !== null && (error as { capStale?: unknown }).capStale === true);
 
 /// A channel or group a bot is in. `kind`: a Slack channel (a new thread in it); a Feishu topic group (a new topic); a
 /// Feishu group (the group's conversation, taken over:「会话怎么分」); a group connect's space (a new topic of its own).

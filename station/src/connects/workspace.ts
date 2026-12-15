@@ -17,7 +17,7 @@ import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { Agents } from "../sessions/agents.ts";
-import { type ChatEvent, markNotice } from "../sessions/chat.ts";
+import { CapActionStale, type ChatEvent, isCapActionStale, markNotice } from "../sessions/chat.ts";
 import type { ConnectKind } from "../sessions/config.ts";
 import { type Hub, Retiring } from "../sessions/hub.ts";
 import { ControlPlane, MeshSide, Parts, Paths, Peers, StationConfig, Store } from "../services.ts";
@@ -552,16 +552,14 @@ export class WorkspaceConnects {
       if (id === null || event == null) throw new Error("Hub connector handover not found");
       const thread = threadOfEvent(event);
       if (this.d.hub().movedTo(id, thread.channel, thread.threadTs) !== null) throw new Error("This station has handed the Hub connector chat on");
-      await this.d.hub().receive(id, event);
-      return { ok: true };
+      return this.runTakenEvent(id, event);
     }
     const known = knownIn(request?.connect);
     if (request?.kept === true) {
       const id = known === null ? "" : localOf(known, this.d.here());
       const entry = this.entryOf(id);
       if (known === null || typeof workspace !== "string" || entry === undefined || this.workspaceOf(entry) !== workspace || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
-      await this.receive(id, request.event as ChatEvent);
-      return { ok: true };
+      return this.runKeptEvent(id, request.event as ChatEvent);
     }
     const d: Described | undefined = request?.described;
     if (known === null || typeof d?.kind !== "string" || typeof workspace !== "string" || d.workspace !== workspace || !this.inWorkspace(workspace, peer)) throw new Error("no such connect");
@@ -577,18 +575,19 @@ export class WorkspaceConnects {
     const thread = threadOfEvent(event);
     const moved = this.d.hub().movedTo(id, thread.channel, thread.threadTs);
     if (moved !== null && moved !== this.d.here()) {
+      let ans: Json;
       try {
-        await this.askEvent(moved, { method: EVENT, workspace, connect: known, described: d, event }, event.type !== "loginCode");
+        ans = await this.askEvent(moved, { method: EVENT, workspace, connect: known, described: d, event }, event.type !== "loginCode" && event.type !== "capAction");
       } catch (e) {
         // Preserve post-write ambiguity across the relay hop so the connect's station pins instead of failing over.
         if (mayHaveTaken(e)) throw new Error(`${AMBIGUOUS_RELAY} — query the same task key`);
         throw e;
       }
+      if (event.type === "capAction") return { ok: true, status: ans?.status === "stale" ? "stale" : "ok" };
       return { ok: true };
     }
     if (event.type !== "message") {
-      await this.d.hub().receive(id, event);
-      return { ok: true };
+      return this.runTakenEvent(id, event);
     }
     const noteNames = () => {
       // Its people and channel named here as there (the pages read them from this station's names book).
@@ -616,6 +615,34 @@ export class WorkspaceConnects {
     return { ok: true };
   }
 
+  private async runTakenEvent(id: string, event: ChatEvent): Promise<Json> {
+    if (event.type !== "capAction") {
+      await this.d.hub().receive(id, event);
+      return { ok: true };
+    }
+    try {
+      await this.d.hub().receive(id, event);
+      return { ok: true, status: "ok" };
+    } catch (error) {
+      if (isCapActionStale(error)) return { ok: true, status: "stale" };
+      throw error;
+    }
+  }
+
+  private async runKeptEvent(id: string, event: ChatEvent): Promise<Json> {
+    if (event.type !== "capAction") {
+      await this.receive(id, event);
+      return { ok: true };
+    }
+    try {
+      await this.receive(id, event);
+      return { ok: true, status: "ok" };
+    } catch (error) {
+      if (isCapActionStale(error)) return { ok: true, status: "stale" };
+      throw error;
+    }
+  }
+
   private async takenFromHub(request: Json, workspace: string): Promise<Json> {
     const described: Described | undefined = request?.described;
     const connect = typeof request?.connect === "string" ? /^([a-zA-Z0-9_-]{1,128})@hub$/.exec(request.connect)?.[1] : undefined;
@@ -626,25 +653,27 @@ export class WorkspaceConnects {
     }
     const message = event?.type === "message" || event?.type === "ownNotice";
     const item = message ? event.message : event;
-    if (!["message", "ownNotice", "changed", "stop", "loginCode"].includes(event?.type)
+    if (!["message", "ownNotice", "changed", "stop", "loginCode", "capAction"].includes(event?.type)
       || typeof item?.channel !== "string" || !item.channel || typeof item.threadTs !== "string" || !item.threadTs
       || typeof item.ts !== "string" || !item.ts
       || ((message || event.type === "changed") && typeof item.text !== "string")
       || (message && (typeof item.user !== "string" || !item.user))
-      || (event.type === "loginCode" && (typeof item.user !== "string" || typeof item.code !== "string"))) {
+      || (event.type === "loginCode" && (typeof item.user !== "string" || typeof item.code !== "string"))
+      || (event.type === "capAction" && (typeof item.user !== "string" || (item.action !== "retry" && item.action !== "reassign") || typeof item.session !== "string" || typeof item.turn !== "string"))) {
       throw new Declined("Invalid Hub connector event");
     }
     const sleep = this.d.sleep ?? ((ms: number) => Effect.runPromise(Effect.sleep(Duration.millis(ms))));
     for (const backoff of [100, 250, 0]) {
       try {
         await this.deliverFromHub(workspace, connect, described, event);
-        return { ok: true };
+        return event.type === "capAction" ? { ok: true, status: "ok" } : { ok: true };
       } catch (error) {
+        if (event.type === "capAction" && isCapActionStale(error)) return { ok: true, status: "stale" };
         const { code, errcode } = (error ?? {}) as NodeJS.ErrnoException & { errcode?: number };
         const busy = typeof errcode === "number" && ((errcode & 255) === 5 || (errcode & 255) === 6);
         const retryable = error instanceof Retiring || error instanceof NoLink || error instanceof PeerGone
           || busy || code === "EBUSY" || code === "EAGAIN";
-        if (!backoff || event.type === "loginCode" || !retryable) throw error;
+        if (!backoff || event.type === "loginCode" || event.type === "capAction" || !retryable) throw error;
         await sleep(backoff);
         if (this.d.connectorHub?.(workspace) === null) throw new Declined("Hub connector access ended");
       }
@@ -672,7 +701,8 @@ export class WorkspaceConnects {
     await this.remote.learnHub(id, workspace, described, connect);
     const moved = this.d.hub().movedTo(id, thread.channel, thread.threadTs);
     if (moved !== null && moved !== this.d.here()) {
-      await this.d.bus.ask(moved, { method: EVENT, workspace, hubRelay: true, connect: `${connect}@hub`, event });
+      const ans = await this.d.bus.ask(moved, { method: EVENT, workspace, hubRelay: true, connect: `${connect}@hub`, event });
+      if (event.type === "capAction" && ans?.status === "stale") throw new CapActionStale();
     } else {
       await this.d.hub().receive(id, event);
     }
@@ -997,7 +1027,8 @@ export class WorkspaceConnects {
   private async forward(station: string, id: string, ws: string, event: ChatEvent) {
     const d = this.described(id);
     if (d === null) throw new Error("the connect is not connected");
-    await this.askEvent(station, { method: EVENT, workspace: ws, connect: knownOf(id, this.d.here()), described: d, event }, event.type !== "loginCode");
+    const ans = await this.askEvent(station, { method: EVENT, workspace: ws, connect: knownOf(id, this.d.here()), described: d, event }, event.type !== "loginCode" && event.type !== "capAction");
+    if (event.type === "capAction" && ans?.status === "stale") throw new CapActionStale();
   }
 
   /// Of each connect moved here that is not routed, the chats of it still on their way here (`move`'s `awaiting`),
@@ -1086,7 +1117,11 @@ export class WorkspaceConnects {
     if (handed !== undefined) {
       const to = await handed.to;
       // (only while it is not this station's: one of that id here again, added anew by a person, is this one's)
-      if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) return void (await this.askEvent(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event }, event.type !== "loginCode"));
+      if (to !== null && (this.entryOf(id) === undefined || this.asking.has(id))) {
+        const ans = await this.askEvent(to, { method: EVENT, workspace: handed.ws, connect: knownOf(id, this.d.here()), kept: true, event }, event.type !== "loginCode" && event.type !== "capAction");
+        if (event.type === "capAction" && ans?.status === "stale") throw new CapActionStale();
+        return;
+      }
       if (to !== null && this.handing.get(id) === handed) this.handing.delete(id);
     }
     const hub = this.d.hub();
@@ -1115,12 +1150,14 @@ export class WorkspaceConnects {
         if (event.type === "message") {
           await this.own(id)?.post(thread, markNotice(`⚠️ ${tr(stationLang(), "station.connect.stationGone", { station: this.nameOf(ws, there) })}`), []).catch(() => {});
         }
+        if (event.type === "capAction") throw new CapActionStale();
         if (event.type !== "message" || !event.message.addressed) return;
       } else if (there !== null) {
         try {
           await this.forward(there, id, ws, event);
           this.awayTold.delete(key);
         } catch (e) {
+          if (event.type === "capAction") throw e;
           log.warn("connects", "an event of a chat on another station did not get there", { connect: id, station: there, error: (e as Error).message });
           // (said once while it stays away, and again to each message that mentions the bot)
           if (event.type === "message" && (!this.awayTold.has(key) || event.message.addressed)) {

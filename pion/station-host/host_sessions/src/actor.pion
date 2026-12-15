@@ -918,8 +918,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               // (a connect moved here whose chats are still on their way: kept for them, in order: connects_awaiting_live.pion)
               Some(ConnectInbound(ev)) if keep_for_awaited(data, ev) => ()
               Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
+              Some(ConnectInbound(ev)) if ev.kind == "cap-action" => handle_feishu_cap_action_inbound(w, s, engine, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
-                if slack_pressed(w, db, data, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
+                if slack_pressed(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }

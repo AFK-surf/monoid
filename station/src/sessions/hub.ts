@@ -61,7 +61,7 @@ import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
-import { isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
+import { CapActionStale, isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
@@ -1997,6 +1997,7 @@ export class Hub {
     if (event.type === "message") return this.accept(connectId, event.message);
     if (event.type === "ownNotice") return this.acceptOwnNotice(connectId, event.message);
     if (event.type === "loginCode") return this.enterCode(connectId, event);
+    if (event.type === "capAction") return this.handleCapAction(connectId, event);
     if (event.type === "stop") {
       const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
       if (!thread) return;
@@ -2041,6 +2042,61 @@ export class Hub {
     const email = (await chat?.userEmail?.(event.user).catch(() => null)) ?? null;
     const name = (await chat?.userName?.(event.user).catch(() => null)) ?? null;
     this.logins.answer(card.login, event.code, email ? { name: name ?? email, email } : undefined);
+  }
+
+  /// Accepted `(session, turnId)` cap-queue actions (bounded) to guard against millisecond double-clicks.
+  private readonly capActionsTaken = new Set<string>();
+
+  /// A cap-queue card's action button pressed on Feishu/Lark or Slack: validates thread ownership, latest session_cap
+  /// turn, and eligibility, then asynchronously triggers `retryFailed` or `reassign` so the platform callback returns
+  /// in milliseconds. Throws `CapActionStale` when no longer active.
+  private async handleCapAction(connectId: string, event: Extract<ChatEvent, { type: "capAction" }>) {
+    const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
+    if (!thread) throw new CapActionStale();
+    const members = this.store.threadSessions(thread.id).filter((m) => m.connect === connectId);
+    let targetKey: string | null = null;
+    if (event.session !== "") {
+      if (members.some((m) => m.session === event.session)) targetKey = event.session;
+    } else if (event.turn !== "") {
+      for (const m of members) {
+        const t = this.store.latestTurnWithProfile(m.session);
+        if (t?.id === event.turn) { targetKey = m.session; break; }
+      }
+    }
+    if (targetKey === null) throw new CapActionStale();
+    const row = this.store.getSession(targetKey);
+    if (!row || row.running || row.archivedAt !== null || this.heldChats.has(targetKey)) throw new CapActionStale();
+    const actor = this.actors.get(targetKey);
+    if (actor && !actor.acceptsCapMove()) throw new CapActionStale();
+    const turn = this.store.latestTurnWithProfile(targetKey);
+    const about = turn?.summary.about;
+    if (
+      !turn
+      || turn.summary.outcome !== "failed"
+      || turn.summary.detail !== "other: session_cap"
+      || (event.turn !== "" && turn.id !== event.turn)
+      || !about || about.thread <= 0 || about.seq <= 0
+      || (turn.profile !== null && turn.profile !== "" && turn.profile !== row.profile)
+    ) {
+      throw new CapActionStale();
+    }
+    if (event.action === "reassign") {
+      if (row.profilePinned || !this.store.hasRunInContext(row) || !this.store.hasPending(targetKey)) throw new CapActionStale();
+      const entry = this.store.getEntry(about.thread, about.seq);
+      if (entry?.authorKind !== STATION_AUTHOR || entry.ts !== about.ts || !capChoiceNotice(entry.noticeCode?.key)) {
+        throw new CapActionStale();
+      }
+    }
+    const dedupKey = `${targetKey}\0${turn.id}`;
+    if (this.capActionsTaken.has(dedupKey)) throw new CapActionStale();
+    this.capActionsTaken.add(dedupKey);
+    if (this.capActionsTaken.size > 500) this.capActionsTaken.delete(this.capActionsTaken.values().next().value!);
+    const actionWork = event.action === "reassign"
+      ? this.reassign(targetKey, about.thread, about.seq)
+      : this.retryFailed(targetKey, about.thread, about.seq);
+    void actionWork.catch((error) => {
+      log.warn("hub", `cap ${event.action} failed`, { session: targetKey, error: (error as Error).message });
+    });
   }
 
   /// Accepts one message seen by a connect, one at a time per thread. Resolves once it is durably recorded (or

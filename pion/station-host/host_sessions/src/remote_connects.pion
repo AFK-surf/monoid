@@ -422,8 +422,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     let item = if message { prop(event,"message") } else { event }
     let channel = field(item,"channel")
     let thread = field(item,"threadTs")
-    if !["message", "changed", "ownNotice", "stop", "loginCode"].contains(kind) || channel == "" || thread == "" || field(item,"ts") == "" ||
-    (message && field(item,"user") == "") || ((message || kind == "changed") && !(prop(item,"text") is Str(_))) {
+    if !["message", "changed", "ownNotice", "stop", "loginCode", "capAction"].contains(kind) || channel == "" || thread == "" || field(item,"ts") == "" ||
+    (message && field(item,"user") == "") || ((message || kind == "changed") && !(prop(item,"text") is Str(_))) ||
+    (kind == "capAction" && (field(item,"action") != "retry" && field(item,"action") != "reassign")) {
       req.answer(Err("Invalid Hub connector event"))
       return
     }
@@ -468,7 +469,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     if target != "" && target != here {
       if relayed { req.answer(Err("This station has handed the Hub connector chat on")); return }
       let out = with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true))
-      let retry = if kind == "loginCode" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
+      let retry = if kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
       self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit { req.answer(reply) },unreached=retry)
       return
     }
@@ -488,8 +489,33 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(false))]),None)))
       return
     }
+    if kind == "capAction" {
+      let ckind = field(desc, "kind")
+      let team = field(desc, "team")
+      let surface = if ckind == "slack" { "slack:" + team } else if team != "" { ckind + ":" + team } else { ckind }
+      let status = handle_cap_action(w, s, engine, self.db, owner, local, surface, channel, thread, field(item, "action"), field(item, "session"), field(item, "turn"), workspace=req.workspace, home_ws=home)
+      if status == "err" {
+        req.answer(Err("cap action failed"))
+      } else {
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str(status))]), None)))
+      }
+      return
+    }
   } else {
     let home_ws = home_workspace(w, self.data).unwrap_or("")
+    if field(ev, "type") == "capAction" {
+      let (local, surface) = match resolve_connect_event_surface(self.db, self.data, home_ws, here, req.peer, req.workspace, request) {
+        Ok(v) => v
+        Err(e) => { req.answer(Err(e)); return }
+      }
+      let status = handle_cap_action(w, s, engine, self.db, owner, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "action"), field(ev, "session"), field(ev, "turn"), workspace=req.workspace, home_ws~)
+      if status == "err" {
+        req.answer(Err("cap action failed"))
+      } else {
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str(status))]), None)))
+      }
+      return
+    }
     if field(ev, "type") == "loginCode" {
       let (local, surface) = match resolve_connect_event_surface(self.db, self.data, home_ws, here, req.peer, req.workspace, request) {
         Ok(v) => v
@@ -754,7 +780,7 @@ fn submit_remote_group_live(
           ("params", base_codec::json_arr([thread, mts_j, base_codec::json_str(status_text), page_j])),
         ])
         let _ = submit_routed_forward(connect_pool, waits, Job::PeerConnectForward(PeerConnectForward::{
-          plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: req, on_done: None,
+          plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: req, on_done: None, on_status: None,
         }))
         return
       }
@@ -775,6 +801,7 @@ fn submit_remote_group_live(
         target: station,
         request,
         on_done: None,
+        on_status: None,
       }))
     }
   }

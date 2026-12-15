@@ -6,7 +6,7 @@
 import { presetCopyOf, presetInstructions } from "./presets.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
 import { markNotice, sessionKey, type ChatSurface } from "./chat.ts";
-import { capChoiceNotice } from "./accounts.ts";
+import { capActionNotice, capChoiceNotice } from "./accounts.ts";
 import { sessionSkills } from "./agent-home.ts";
 import { extractSlashInvocations, formatSkillInvocations, type ResolvedSkill } from "./skills.ts";
 import { writeFile } from "node:fs/promises";
@@ -148,8 +148,8 @@ export type SessionStore = {
 };
 
 /// A chat surface, as far as a session uses one (chat/mod.rs `ChatSurface`).
-export type Surface = Pick<ChatSurface, "platform" | "sessionLink"> & {
-  post(thread: { channel: string; threadTs: string }, text: string, files: unknown[]): Promise<string>;
+export type Surface = Pick<ChatSurface, "platform" | "sessionLink" | "cards"> & {
+  post(thread: { channel: string; threadTs: string }, text: string, files: unknown[], card?: unknown): Promise<string>;
   userName?(user: string): Promise<string | null>;
   userHandle?(user: string): Promise<string | null>;
   working?(thread: { channel: string; threadTs: string }, messageTs: string | null, status: string, page?: string | null): void;
@@ -447,7 +447,7 @@ export async function afreshSettle(deps: SessionDeps, key: string, turn: string)
   return { declared, underWay: declared === null, rotated: true, owed: false };
 }
 
-export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange, notice?: NoticeCode | null): Promise<boolean> {
+export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange, notice?: NoticeCode | null, turnId: string | null = null): Promise<boolean> {
   const store = deps.store;
   const latest = store.latestThread(key);
   const chat = latest ? deps.chat(latest.connect) : undefined;
@@ -458,20 +458,34 @@ export async function postNotice(deps: SessionDeps, key: string, text: string, p
   try {
     const { channel, threadTs } = latest.thread;
     let outgoing = text;
-    if (capChoiceNotice(notice?.key) && latest.connect !== INTERNAL_CONNECT && latest.thread.surface !== STILLFAIL_SURFACE) {
+    let capCard: Record<string, unknown> | null = null;
+    const external = latest.connect !== INTERNAL_CONNECT && latest.thread.surface !== STILLFAIL_SURFACE;
+    const via = chat.platform?.();
+    const isFeishu = via === "feishu" || via === "lark";
+    const isSlack = via === "slack";
+    if (external && capChoiceNotice(notice?.key)) {
       // Only this thread's own session may share its page. A single-session connect or a handoff can lead elsewhere.
       const label = tr(stationLang(), "station.slack.viewSession");
       const page = key === sessionKey(latest.connect, channel, threadTs) ? deps.pageOf?.(key) : undefined;
       let hint = label;
       if (page) {
         // A queued turn has no Feishu status card to carry its link.
-        const via = chat.platform?.();
-        if (via === "feishu" || via === "lark") hint = `${label} ${page}`;
+        if (isFeishu) hint = chat.cards === true ? `[${label}](${page})` : `${label} ${page}`;
         else hint = chat.sessionLink ? chat.sessionLink(page, label) ?? label : `<${page}|${label}>`;
       }
       outgoing += `\n${hint}`;
     }
-    const ts = await chat.post({ channel, threadTs }, markNotice(outgoing), []);
+    if (external && capActionNotice(notice?.key) && chat.cards === true && (isFeishu || isSlack)) {
+      capCard = {
+        type: "capChoice",
+        session: key,
+        turn: turnId ?? "",
+        switch: capChoiceNotice(notice?.key),
+      };
+    }
+    const ts = capCard !== null
+      ? await chat.post({ channel, threadTs }, markNotice(outgoing), [], capCard)
+      : await chat.post({ channel, threadTs }, markNotice(outgoing), []);
     const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}), ...(notice ? { notice } : {}) });
     recorded?.([latest.thread.id, n, ts]);
     return true;

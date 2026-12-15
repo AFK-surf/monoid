@@ -14,6 +14,9 @@ export const CARD_CHARS = 6000;
 /// What a button or a form says back when pressed: the thread it answers in (`t`), and what was chosen (`l`).
 export type Answer = { sf: "answer"; t: string; l?: string };
 
+/// What a cap-queue action button says back when pressed.
+export type CapActionValue = { sf: "cap_action"; a: "retry" | "reassign"; t: string; k: string; tid: string };
+
 const card = (elements: Json[], summary?: string, header?: Json): Json => ({
   schema: "2.0",
   config: { update_multi: true, enable_forward: true, ...(summary ? { summary: { content: summary } } : {}) },
@@ -73,6 +76,43 @@ export function questionCard(text: string, question: Json, thread: string, lang:
     return card(elements, undefined, { title: plain(tr(lang, "station.card.asking")), template: "orange" });
   }
   return card(elements);
+}
+
+/// A cap-queue notice card: its text plus Retry (and Switch account when `switch` is true) callback buttons.
+export function capChoiceCard(text: string, c: Json, thread: string, lang: Lang): Json {
+  const elements: Json[] = [];
+  if (text.trim() !== "") elements.push(markdown(text));
+  const session = typeof c?.session === "string" ? c.session : "";
+  const turn = typeof c?.turn === "string" ? c.turn : "";
+  const canSwitch = c?.switch === true;
+  const retryVal: CapActionValue = { sf: "cap_action", a: "retry", t: thread, k: session, tid: turn };
+  elements.push({
+    tag: "button",
+    text: plain(tr(lang, "station.cap.retry")),
+    type: canSwitch ? "default" : "primary_filled",
+    width: "fill",
+    behaviors: [{ type: "callback", value: retryVal }],
+  });
+  if (canSwitch) {
+    const switchVal: CapActionValue = { sf: "cap_action", a: "reassign", t: thread, k: session, tid: turn };
+    elements.push({
+      tag: "button",
+      text: plain(tr(lang, "station.cap.switchAccount")),
+      type: "primary_filled",
+      width: "fill",
+      behaviors: [{ type: "callback", value: switchVal }],
+    });
+  }
+  return card(elements);
+}
+
+/// A cap-queue card once an action was accepted: its text, who chose what, green header, no buttons.
+export function capActedCard(text: string, who: string, actionLabel: string, lang: Lang): Json {
+  const elements: Json[] = [];
+  if (text.trim() !== "") elements.push(markdown(text));
+  const line = who.trim() !== "" ? tr(lang, "station.cap.acted", { name: who, action: actionLabel }) : actionLabel;
+  elements.push(note(line));
+  return card(elements, undefined, { title: plain(actionLabel), template: "green" });
 }
 
 /// A question's card once answered: its text, and who answered what; nothing to press any more.

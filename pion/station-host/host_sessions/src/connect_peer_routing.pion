@@ -314,7 +314,7 @@ fn may_have_taken_peer_reply(rep : host_mesh::PeerReply) -> Bool {
 
 fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
   let ev_type = field(prop(request, "event"), "type")
-  ev_type == "loginCode" || ev_type == "slack-login-code"
+  ev_type == "loginCode" || ev_type == "slack-login-code" || ev_type == "capAction" || ev_type == "cap-action"
 }
 
 fn ask_connect_event_with_stopping_retry_with(
