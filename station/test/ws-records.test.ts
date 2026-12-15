@@ -235,16 +235,25 @@ test("followRecords: a change here brings each peer level, one offline tried aga
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
   assert.deepEqual(b.records.digest(WS), a.records.digest(WS), "brought level as the retry came");
   stop();
-  // A station from before says it knows no such method: nothing tried again until rows change.
-  const c = station(A);
-  let tries = 0;
-  const stopC = followRecords(c.records, c.cloud, async () => (tries++, Promise.reject(new Error("unknown method wsRecords.digest"))), c.timers.after);
-  await new Promise((r) => setImmediate(r));
-  c.timers.fire();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(tries, 1);
-  stopC();
-  for (const s of [a, b, c]) s.close();
+  for (const s of [a, b]) s.close();
+  // A station from before, or of another workspace, refuses for good: nothing tried again until rows change.
+  for (const refusal of [
+    "unknown method wsRecords.digest",
+    "session and task key are required (at most 256 / 128 bytes)",
+    "unknown wsRecords method",
+    "unsupported peer method wsRecords.digest",
+    "wsRecords.digest is not open to other workspaces: only reading and writing in the chats shared with them",
+  ]) {
+    const c = station(A);
+    let tries = 0;
+    const stopC = followRecords(c.records, c.cloud, async () => (tries++, Promise.reject(new Error(refusal))), c.timers.after);
+    await new Promise((r) => setImmediate(r));
+    c.timers.fire();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(tries, 1, refusal);
+    stopC();
+    c.close();
+  }
 });
 
 test("through a hub that keeps records: one station's batch reaches the other by the hub's state alone", async () => {

@@ -209,3 +209,52 @@ test "two stations brought level past what one answer carries (200 KiB): asked a
   a.hub.records.store.close()
   b.hub.records.store.close()
 }
+
+// The refusals a station's syncs take as for good (peer.ts `peerSyncUnavailable`), as production said them.
+let PEER_SYNC_REFUSALS : Array[String] = [
+  "session and task key are required (at most 256 / 128 bytes)",
+  "session and task key is required",
+  "unknown stationMarks method",
+  "unknown wsRecords method",
+  "Unknown method",
+  "no such method",
+  "unsupported peer method wsRecords.digest",
+  "unsupported peer request",
+  "wsRecords.digest is not open to other workspaces: only reading and writing in the chats shared with them",
+]
+
+test "peer_sync_unavailable: every refusal for good, not found only where asked, a failure for now never" {
+  for why in PEER_SYNC_REFUSALS {
+    wsr_must(peer_sync_unavailable(why) && peer_sync_unavailable(why, include_not_found=true), "for good: " + why)
+  }
+  wsr_must(peer_sync_unavailable("not found", include_not_found=true), "not found where asked")
+  wsr_must(!peer_sync_unavailable("blob not found"), "a missing blob is not a station from before")
+  for why in ["peer request timed out", "station unreachable", "database is locked", "peer not admitted", "busy"] {
+    wsr_must(!peer_sync_unavailable(why) && !peer_sync_unavailable(why, include_not_found=true), "tried again: " + why)
+  }
+}
+
+test "a station refusing the records for good is level: asked once, no retry, not asked again" {
+  for why in PEER_SYNC_REFUSALS {
+    let a = wsr_plane(67, 68, "refused")
+    let ana = wsr_viewer("member", "ana@x")
+    let _ = a.ws_records_route(ana, "POST", "/ws-records/batch", "{\"ops\":[" + wsr_folder("t1", "A team", "team") + "]}")
+    let mut asked = 0
+    let pending : Array[Int64] = []
+    let dispatch = fn(_ws : String, _peer : String, _req : base_codec::Json, token : Int64) -> Result[Unit, String] {
+      asked += 1
+      pending.push(token)
+      Ok(())
+    }
+    a.hub.records.dirty = true
+    a.records_step_with(1000L, 1000L, dispatch)
+    for tok in pending { a.records_reply(tok, Err(why), 1000L, dispatch) }
+    wsr_must(asked == 1, "asked once: " + why)
+    wsr_must(a.hub.records.retries.length() == 0, "no retry: " + why)
+    pending.clear()
+    a.hub.records.dirty = true
+    a.records_step_with(1000L + RECORDS_RETRY_MOST_MS, 1000L, dispatch)
+    wsr_must(asked == 1, "not asked again: " + why)
+    a.hub.records.store.close()
+  }
+}

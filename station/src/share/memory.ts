@@ -34,6 +34,7 @@ import { portableName } from "../ops/paths.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome, workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { MemoryProgram } from "./memory-mb.ts";
 import { HUB_PEER } from "../mesh/hub-protocol.ts";
+import { peerSyncUnavailable } from "../mesh/peer.ts";
 import type { HubMirror } from "../mesh/hub-sync.ts";
 
 type Json = any;
@@ -272,9 +273,9 @@ export function memoryFollowed(rel: string): boolean {
 const newer = (a: Rec, b: Rec): boolean =>
   a.at !== b.at ? a.at > b.at : a.by !== b.by ? a.by > b.by : a.hash > b.hash;
 
-/// A station from before the memory was shared: nothing to bring level with it.
+/// A station from before the memory was shared, or one refusing it: nothing to bring level with it.
 /// (Before 0.1.9133 a station answers a method it does not know as a task's request it lacks the keys of.)
-const before = (e: unknown) => /unsupported peer method|unknown memory method|session and task key are required/i.test((e as Error)?.message ?? "");
+const before = (e: unknown) => peerSyncUnavailable(e);
 
 export class MemorySync {
   readonly #deps: MemoryDeps;

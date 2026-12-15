@@ -1,5 +1,4 @@
 import "base_codec"
-import "jscase"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
@@ -310,11 +309,8 @@ fn Memory::put(self : Memory, ws : String, request : base_codec::Json) -> Result
   Ok(base_codec::json_obj([("taken", base_codec::json_bool(true))]))
 }
 
-// A station from before the memory was shared: nothing to bring level with it.
-fn before(e : String) -> Bool {
-  let l = jscase::lower(e)
-  l.contains("unsupported peer method") || l.contains("unknown memory method") || l.contains("session and task key are required") || l.contains("unsupported peer request") || l.contains("unknown method")
-}
+// A station from before the memory was shared, or one refusing it: nothing to bring level with it.
+fn before(e : String) -> Bool { host_mesh::peer_sync_unavailable(e) }
 
 fn Memory::hub_changed_on(self : Memory, l : Levels, ws : String) -> Unit {
   let _ = self
