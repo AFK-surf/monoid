@@ -304,3 +304,106 @@ test "the open jobs' list: every job it lists is held open whatever its state, a
   jk_must(base_codec::json_stringify(jobs[1]) == "{\"id\":\"j2\",\"session\":\"a\",\"state\":\"exited\",\"port\":null}", "the exited one as listed, no station put in: " + base_codec::json_stringify(jobs[1]))
   jk_must(base_codec::json_get(jobs[0], "station").is_none(), "no station put in the running one either")
 }
+
+test "resumed stream after restart hydrates authoritative open jobs from SQLite without re-fetching GET /jobs" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st1 = AgStation::new()
+  let core1 = ag_core(rt, sim_db, st1, "codex", false)
+  let station = ch_st("st1")
+  core1.note_station_link(station, ConnectionState::Connected)
+  let listed = base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("j-svc")),
+      ("session", base_codec::json_str("s1")),
+      ("name", base_codec::json_str("PR Board")),
+      ("port", base_codec::json_int(18765)),
+      ("state", base_codec::json_str("running")),
+      ("chat", base_codec::json_obj([("title", base_codec::json_str("Main"))])),
+    ]),
+  ])
+  match core1.events.apply_jobs(listed) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => jk_must(false, "jobs applied")
+  }
+  let _ = core1.db.flush_soon()
+  core1.stop()
+
+  // Restart a second core over the same persisted DB and resume its SSE stream.
+  let st2 = AgStation::new()
+  let core2 = ag_core(rt, sim_db, st2, "codex", false)
+  core2.note_station_link(station, ConnectionState::Connected)
+  let (_, before_auth) = core2.jobs_for_station(station)
+  jk_must(!before_auth, "fresh core starts without in-memory authoritative jobs")
+  core2.jobs_stream_opened(station, true)
+  let _ = rt.run_ready()
+
+  jk_must(st2.count("GET", "/jobs?chats=0") == 0, "resumed stream does not re-fetch GET /jobs?chats=0")
+  let (jobs, authoritative) = core2.jobs_for_station(station)
+  let raw = base_codec::json_stringify(base_codec::json_arr(jobs))
+  jk_must(authoritative && jobs.length() == 1, "hydrated open job from SQLite: " + raw)
+  jk_must(raw.contains("\"name\":\"PR Board\""), "hydrated job keeps name: " + raw)
+  jk_must(raw.contains("\"port\":18765"), "hydrated job keeps port: " + raw)
+  jk_must(raw.contains("\"chat\":{\"title\":\"Main\"}"), "hydrated job restores chat object: " + raw)
+}
+
+test "resumed stream with zero open jobs skips spurious JobChanged and inflight snapshot skips hydration" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st1 = AgStation::new()
+  let core1 = ag_core(rt, sim_db, st1, "codex", false)
+  let station = ch_st("st1")
+  core1.note_station_link(station, ConnectionState::Connected)
+  match core1.events.apply_jobs(base_codec::json_arr([])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => jk_must(false, "empty jobs applied")
+  }
+  let _ = core1.db.flush_soon()
+  core1.stop()
+
+  // While a jobs snapshot is in flight, hydrate_authoritative_jobs_from_db does not clobber state.
+  let st2 = AgStation::new()
+  let core2 = ag_core(rt, sim_db, st2, "codex", false)
+  core2.note_station_link(station, ConnectionState::Connected)
+  let (gen, _) = core2.events.begin_jobs_snapshot()
+  jk_must(core2.events.hydrate_authoritative_jobs_from_db() == 0, "inflight snapshot blocks DB hydration")
+  jk_must(!core2.events.has_authoritative_jobs(), "authoritative_jobs_loaded stays false while snapshot inflight")
+  core2.events.end_jobs_snapshot(gen)
+
+  let _ = core2.outbox.take()
+  core2.jobs_stream_opened(station, true)
+  let _ = rt.run_ready()
+  let mut saw_job_changed = false
+  for ev in core2.outbox.take() {
+    match ev {
+      CoreEvent::JobChanged(_, _, _) => saw_job_changed = true
+      _ => ()
+    }
+  }
+  jk_must(!saw_job_changed, "zero open jobs does not emit spurious JobChanged")
+  jk_must(core2.events.has_authoritative_jobs(), "zero open jobs still marks authoritative_jobs_loaded")
+}
+
+test "fresh stream open fetches GET /jobs?chats=0 only when a job surface is shown" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  core.note_station_link(station, ConnectionState::Connected)
+  core.jobs_stream_opened(station, false)
+  let _ = rt.run_ready()
+  jk_must(st.count("GET", "/jobs?chats=0") == 0, "fresh stream without job surface does not fetch GET /jobs?chats=0")
+
+  // Subscribing to longJobs triggers GET /jobs?chats=0 and populates authoritative open jobs.
+  let _ = mt_sub(core, 1L, "longJobs", [("scope", base_codec::json_str(CH_WS))])
+  let _ = rt.run_ready()
+  jk_must(st.count("GET", "/jobs?chats=0") == 1, "subscribing to longJobs requests GET /jobs?chats=0")
+  st.answer("GET", "/jobs?chats=0", 200, "[{\"id\":\"j-fresh\",\"session\":\"s1\",\"name\":\"Board\",\"port\":18765,\"state\":\"running\"}]")
+  let _ = rt.run_ready()
+  let (jobs, authoritative) = core.jobs_for_station(station)
+  let raw = base_codec::json_stringify(base_codec::json_arr(jobs))
+  jk_must(authoritative && jobs.length() == 1, "fresh stream populates authoritative jobs: " + raw)
+  jk_must(raw.contains("\"name\":\"Board\""), "fresh job keeps name: " + raw)
+  jk_must(raw.contains("\"port\":18765"), "fresh job keeps port: " + raw)
+}

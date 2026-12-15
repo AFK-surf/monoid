@@ -1591,6 +1591,28 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
     }
+  } else if stmt == "SELECT id, session, chat, json FROM job WHERE station = ? AND open = 1 ORDER BY ord ASC, rowid ASC" {
+    let pref = p_str(p, 0) + ":"
+    let jks = self.jobs.keys()
+    for i in 0..<jks.length() {
+      let jk = jks[i]
+      if jk.starts_with(pref) {
+        let ov = match self.job_open.get(jk) { Some(v) => v; None => 1 }
+        if ov == 1 {
+          let jid = jk.slice(pref.length(), jk.length())
+          let j = self.jobs.get(jk).unwrap_or("{}")
+          let chat_j = match self.job_chat.get(jk) { Some(Some(s)) => base_codec::json_str(s); _ => base_codec::json_null() }
+          let sess_j = match base_codec::json_parse(j) {
+            base_codec::JsonParseResult::Ok(pj) => match base_codec::json_get(pj, "session") {
+              Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
+              _ => base_codec::json_null()
+            }
+            _ => base_codec::json_null()
+          }
+          rows.push(base_codec::json_arr([base_codec::json_str(jid), sess_j, chat_j, base_codec::json_str(j)]))
+        }
+      }
+    }
   } else if stmt == "SELECT id, ord, json, chat, open FROM job WHERE station = ? AND id IN (SELECT value FROM json_each(?))" {
     let st = p_str(p, 0)
     let want_ids = sim_json_strs(p_str(p, 1))
