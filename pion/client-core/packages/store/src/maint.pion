@@ -244,7 +244,15 @@ pub fn maint_failed(e : shell::ShellError) -> MaintStepped {
 fn maint_checkpoint(db : sql::Sql) -> Unit {
   match db.all("PRAGMA wal_checkpoint(TRUNCATE)") {
     sql::SqlResult::Err(_) => ()
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(rows) => wal_checkpoint_answered(db, rows)
+  }
+}
+
+/// A checkpoint's row read: one not held back (`busy` 0, or no row from a shell that says none) gave the WAL back, so
+/// no quiet `PASSIVE` one is owed for the writes before it (`Sql::clear_wal_dirty_writes`).
+pub fn wal_checkpoint_answered(db : sql::Sql, rows : Array[Array[base_codec::Json]]) -> Unit {
+  if rows.length() == 0 || sql::col_int64(rows[0], 0) == 0L {
+    db.clear_wal_dirty_writes()
   }
 }
 

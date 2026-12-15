@@ -1,0 +1,83 @@
+// The account's WAL given back in a quiet (`PRAGMA wal_checkpoint(PASSIVE)`), so it is never left to grow to
+// `wal_autocheckpoint`'s 4,000 pages and written whole, with both its `fsync()`s, by whatever commit comes next: a
+// shown page's `COMMIT` or a pref's write a person waits on. With `synchronous = NORMAL` a commit syncs nothing; only a
+// checkpoint does. Run by `core_runtime`'s `wal_checkpoint_wake` after the register's step, where no task is pending,
+// one account's slot a wake: hidden, 5 s after the app last asked anything, for any write; shown, 30 s after, and only
+// once `WAL_CKPT_SHOWN_MIN_WRITES` are owed. Never on the web (its worker's SQLite keeps no WAL on disk), a temporary or
+// read-only handle, or before the first views.
+
+import "sql"
+import "store"
+
+/// Writes owed before a shown app's quiet checkpoint is worth one (a hidden app's goes for any).
+pub let WAL_CKPT_SHOWN_MIN_WRITES : Int64 = 64L
+
+/// A checkpoint held back by a reader (`busy`), or failed, is tried again no sooner than this.
+pub let WAL_CKPT_BUSY_BACKOFF_MS : Int64 = 30000L
+
+/// After one, the next waits at least this long however much is written: a hidden app whose stations keep writing syncs
+/// at most twice a minute, never once a wake.
+pub let WAL_CKPT_GAP_MS : Int64 = 30000L
+
+/// One quiet checkpoint of the account's WAL where it is due (see the file's head): `None` nothing owed now (or one just
+/// made, or one failed, nothing to wake for), `Some(ms)` the next due then. `wal_checkpoint_ran` says whether this one
+/// ran a statement.
+pub fn ClientCore::wal_checkpoint_turn(self : ClientCore, now : Int64, hidden : Bool, web : Bool) -> Option[Int64] {
+  self.maint.wal_ckpt_ran = false
+  let db = self.db
+  if web || db.temporary || db.is_read_only() || db.is_closed() || self.membership.is_unauthenticated() || !self.maint.begun {
+    return None
+  }
+  let writes = db.wal_dirty_writes()
+  if writes <= 0L {
+    return None
+  }
+  let min_writes = if hidden { 1L } else { WAL_CKPT_SHOWN_MIN_WRITES }
+  if writes < min_writes {
+    return None
+  }
+  let idle_need = if hidden { store::MAINT_IDLE_HIDDEN_MS } else { store::MAINT_IDLE_MS }
+  let quiet_at = self.maint.asked + idle_need
+  let held = self.maint.wal_ckpt_not_before
+  let due = if held > quiet_at { held } else { quiet_at }
+  if now < due {
+    // (a failed one's wait is no reason to wake: the next wake after it tries again)
+    if self.maint.wal_ckpt_failed && due == held {
+      return None
+    }
+    return Some(due - now)
+  }
+  self.maint.wal_ckpt_ran = true
+  // (the burst's deferred commit settled first: a checkpoint gives back only what is committed)
+  match db.flush_soon() {
+    sql::SqlResult::Err(_) => {
+      self.maint.wal_ckpt_not_before = now + WAL_CKPT_BUSY_BACKOFF_MS
+      self.maint.wal_ckpt_failed = false
+      return Some(WAL_CKPT_BUSY_BACKOFF_MS)
+    }
+    sql::SqlResult::Ok(_) => ()
+  }
+  match db.all("PRAGMA wal_checkpoint(PASSIVE)") {
+    sql::SqlResult::Ok(rows) if rows.length() == 0 || sql::col_int64(rows[0], 0) == 0L => {
+      db.clear_wal_dirty_writes()
+      self.maint.wal_ckpt_not_before = now + WAL_CKPT_GAP_MS
+      self.maint.wal_ckpt_failed = false
+      None
+    }
+    sql::SqlResult::Ok(_) => {
+      self.maint.wal_ckpt_not_before = now + WAL_CKPT_BUSY_BACKOFF_MS
+      self.maint.wal_ckpt_failed = false
+      Some(WAL_CKPT_BUSY_BACKOFF_MS)
+    }
+    sql::SqlResult::Err(_) => {
+      self.maint.wal_ckpt_not_before = now + WAL_CKPT_BUSY_BACKOFF_MS
+      self.maint.wal_ckpt_failed = true
+      None
+    }
+  }
+}
+
+/// Whether the last `wal_checkpoint_turn` ran a checkpoint (or tried to).
+pub fn ClientCore::wal_checkpoint_ran(self : ClientCore) -> Bool {
+  self.maint.wal_ckpt_ran
+}
