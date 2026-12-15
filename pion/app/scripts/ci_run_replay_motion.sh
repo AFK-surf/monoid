@@ -1,10 +1,12 @@
 #!/bin/sh
-# Both jobs must select the same tests before the runner splits them by weight.
+# Run the graduated sfreplay_flows 60/120fps motion judge suite (extra args forwarded, e.g. --reuse-testbin).
 set -eu
+shard="$1"
+shift
 export MBUI_APP_MOD="$PWD/pion/app"
 start=$(date +%s)
 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-  --shard "$1" \
+  --shard "$shard" \
   --fps 60,120 \
   --weights-file pion/app/scripts/replay-motion-weights.json \
   --include-file bar_going_down_test.pion \
@@ -31,5 +33,5 @@ python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flow
   --include-file viewer_test.pion \
   --include-file wide_new_chat_test.pion \
   --include-file wide_places_test.pion \
-  --chunk-size 1 --jobs 4
-echo "Phase sfreplay_flows motion 60+120fps ($1): $(( $(date +%s) - start ))s"
+  --chunk-size 4 --jobs 4 "$@"
+echo "Phase sfreplay_flows motion 60+120fps ($shard): $(( $(date +%s) - start ))s"

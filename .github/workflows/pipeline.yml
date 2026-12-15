@@ -1289,6 +1289,12 @@ jobs:
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/node
+            station/native/launcher
+            station/native/screen
+            station/src/ops
       - uses: ./.github/actions/node
       # Key by rustc -vV + both Cargo.lock files (single 32-hex id -> cache-prune kind `launcher-windows`):
       # omitting rustc left an exact hit on an older image's target/ that recompiled every crate from scratch on every run.
@@ -1364,6 +1370,21 @@ jobs:
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            station
+            shared
+            client
+            cloud
+            bin
+            test
+            pion/rules/js
+            pion/station-host/host_upkeep/native
+            pion/station-host/host_runtime/native
+            pion/station-host/host_main/native
+            pion/station-host/tests
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -1460,6 +1481,17 @@ jobs:
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            station
+            shared
+            client/i18n
+            cloud
+            bin
+            pion/rules/js
+            pion/station-host/tests
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -1570,6 +1602,15 @@ jobs:
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            station
+            shared
+            client/i18n
+            bin
+            pion/rules/js
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -1605,6 +1646,12 @@ jobs:
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/node
+            cloud
+            client/i18n
+            bin
       - uses: ./.github/actions/node
       - name: The installer's architecture on Windows on ARM64
         run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses|handover reason|its own is not out|RescueTakesOver|RollbackRestart' cloud/test/install-windows.test.ts
@@ -1827,6 +1874,16 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/node
+            scripts
+            station/native
+            station/src/ops
+            station/test/fixtures
+            libs/mesh-transport
+            client
+            vendor
       - run: bash scripts/git-history.sh main
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
@@ -2135,7 +2192,23 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            shared
+            client
+            web/src/core
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/station/packages/sqlite_ffi
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
+            pion/app/scripts
+            pion/ui
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       # (the path scale-corpus.yml saves it at: a cache is found by its path as well as its key)
       - id: key
         run: |
@@ -2184,7 +2257,19 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &cloud-static-paths |
+            .github
+            scripts
+            cloud
+            web
+            website
+            docs
+            client
+            shared
+            pion/rules/js
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       # (the browser's iroh, the bundle's only native part, for the web app alone; a run naming no part, as one that
       # changed only .github/deploy.sh, bundles deploy.py's default parts, the web app's among them)
       - if: needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')
@@ -2221,6 +2306,8 @@ jobs:
       - if: runner.os == 'macOS'
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *check-station-paths
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
@@ -3210,16 +3297,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: &cloud-static-paths |
-            .github
-            scripts
-            cloud
-            web
-            website
-            docs
-            client
-            shared
-            pion/rules/js
+          sparse-checkout: *cloud-static-paths
       - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
         with: { pnpm-save: 'false' }
@@ -3354,6 +3432,22 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &tui-paths |
+            .github
+            scripts
+            pion/tui
+            pion/app/packages/core
+            pion/app/native
+            pion/app/scripts
+            pion/ui
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/station/packages/sqlite_ffi
+            pion/station/scripts
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: 'shell-station:linux-x64 shell-station:linux-arm64' }
@@ -3401,6 +3495,8 @@ jobs:
       TUI_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *tui-paths
       - uses: ./.github/actions/node
       - id: pion-ui
         uses: ./.github/actions/pion-ui
@@ -3665,6 +3761,11 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            pion/updater
+            pion/base
+            pion/station/scripts
       - id: updater-cache
         uses: actions/cache/restore@v6
         with:
@@ -4205,6 +4306,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 20
+          sparse-checkout: &pion-app-win-paths |
+            .github
+            scripts
+            pion/app
+            pion/ui
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/sched
+            pion/wasm_vm
+            pion/station/packages/sqlite_ffi
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
+            shared
+            client/i18n
+            web/public/avatars
       # Node alone, the image's (or the Actions cache's) as preview.yml's windows job takes it
       - id: node-keep
         run: |
@@ -4478,6 +4595,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 20
+          sparse-checkout: *pion-app-win-paths
       - uses: ./.github/actions/node
       - uses: ./.github/actions/msvc
       - name: The Windows natives' keys

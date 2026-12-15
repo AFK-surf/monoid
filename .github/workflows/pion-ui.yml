@@ -2001,7 +2001,8 @@ jobs:
           restore-keys: |
             pion-ui-git-v8-
 
-      # Start with the pages cache. Both motion jobs reuse the app packages for their half of the replay tests.
+      # (sfapp_pages_test's motion gates alone, saving no CAS: the pages tests' slot is the closest; sfreplay_flows' motion
+      # gates split 1/2 in pion-app-replay-flows (reusing its compiled test binary) and 2/2 in pion-app-realsize)
       - name: Restore Pion CAS
         uses: actions/cache/restore@v6
         with:
@@ -2041,11 +2042,6 @@ jobs:
             --include-file-substr viewer_outer_test \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/2)
-        env:
-          MBUI_TEST_MOTION: "judge"
-        run: sh pion/app/scripts/ci_run_replay_motion.sh 1/2
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2531,8 +2527,15 @@ jobs:
           # pion/app/scripts/rerecord.sh, never pinned as known red).
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
             --shard "1/1" \
-            --chunk-size 4 --jobs 4
+            --chunk-size 4 --jobs 4 \
+            --save-testbin "$RUNNER_TEMP/sfreplay_flows.testbin"
           echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
+
+      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/2)
+        if: github.event_name != 'schedule'
+        env:
+          MBUI_TEST_MOTION: "judge"
+        run: sh pion/app/scripts/ci_run_replay_motion.sh 1/2 --reuse-testbin "$RUNNER_TEMP/sfreplay_flows.testbin"
 
       - name: Check CAS save budget
         id: save-budget
@@ -3960,6 +3963,7 @@ jobs:
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
             cd "$test_root"
+            [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             TIMEFORMAT="client-core release tests: %3R s"
             # (every CPU: pionc builds and runs the packages' tests one at a time unless told; a cold CAS on 4 CPUs of a busy
             # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
