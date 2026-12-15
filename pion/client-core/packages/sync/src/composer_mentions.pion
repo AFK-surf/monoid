@@ -55,15 +55,21 @@ pub fn ComposerManager::check_revision(
     None => ()
   }
   if mismatch {
-    let keys = self.alias_keys(key)
-    if !self.telling {
-      self.telling = true
-      (self.on_tell)(keys)
-      self.telling = false
-    }
-    return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+    return Err(self.draft_changed(key))
   }
   Ok(())
+}
+
+/// `draft_changed` refused of draft `key`, its topic said again as it is: the page refused shows what the draft holds
+/// now, never waiting on a write of its own to bring it.
+fn ComposerManager::draft_changed(self : ComposerManager, key : String) -> protocol::CoreError {
+  let keys = self.alias_keys(key)
+  if !self.telling {
+    self.telling = true
+    (self.on_tell)(keys)
+    self.telling = false
+  }
+  protocol::CoreError::{ code: "draft_changed", message: "draft changed" }
 }
 
 /// `composer.text` with optional encoding version and conditional migration preconditions
@@ -102,18 +108,18 @@ pub fn ComposerManager::text_checked(
   if has_cond {
     match if_draft_id {
       Some(want) => if self.ensure_id(s) != want {
-        return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+        return Err(self.draft_changed(key))
       }
       None => ()
     }
     match if_content_rev {
       Some(want) => if s.content_rev != want {
-        return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+        return Err(self.draft_changed(key))
       }
       None => ()
     }
     if if_legacy && s.encoding >= DRAFT_ENCODING_SERIALIZED {
-      return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+      return Err(self.draft_changed(key))
     }
   }
   let next_enc = match encoding {
@@ -129,6 +135,33 @@ pub fn ComposerManager::text_checked(
   s.encoding = next_enc
   let ver = self.changed(key, s, count=false, soon=soon)
   Ok((ver, self.ensure_id(s), s.content_rev, s.encoding))
+}
+
+/// What draft `key` is at now, as its topic says it (`project_value`): its `draftId` (made where it has none) and
+/// `contentRev`. `None` where it cannot be read.
+pub fn ComposerManager::rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
+  }
+}
+
+/// What draft `key` is at before a write, of what is held in memory alone (`rev_of`'s fields): a draft not held is not
+/// read for it, so a write refused leaves what is held as it was (no other draft let go of for its room). `None` there:
+/// the page has nothing of it newer than its topic, which says what it is.
+pub fn ComposerManager::held_rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.states.get(self.alias_keys(key)[0]) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
+  }
+}
+
+/// Draft `key`'s `version` now, as its topic says it. `None` where it cannot be read.
+pub fn ComposerManager::version_of(self : ComposerManager, key : String) -> Option[Int] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some(s.version)
+    None => None
+  }
 }
 
 /// `composer.take` with atomic expected `(draftId, contentRev)` verification.

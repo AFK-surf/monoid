@@ -132,9 +132,14 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
   // (a send taken: a pasted bare link's title come late no longer turns it into a mention under the words it took)
   refs_cancel_paste_lookups(key)
   let has_outside = !src.read_only && station.contains("/") && has_outside_mention(station, words)
-  if has_outside {
+  let armed = !src.read_only && station.contains("/") && (has_outside || arm_take)
+  if armed {
     match collections::ordered_map_get_mapkey(writings, key) {
-      Some(w) if w.state.in_flight_text > 0 => {
+      // (a write of it not answered yet: what is checked is what the core has once it is (writing_ack), so a share
+      // never carries a revision the core has passed, nor a take goes unchecked past a write of another window that
+      // write's answer would show (writing_follows). Words of its own on their way alone hold a plain send back
+      // nothing: they are told whole, and the take after takes them, nothing of another's words left)
+      Some(w) if w.pending.untracked() > w.state.in_flight_text || (has_outside && w.state.in_flight_text > 0) => {
         let want = words::js_space_trim(words)
         let was_recalled = collections::ordered_set_contains_mapkey(writing_recalled, key)
         let seq = w.state.local_content_seq
@@ -161,8 +166,7 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     }
     if arm_take && !src.read_only && station.contains("/") {
       match collections::ordered_map_get_mapkey(writings, key) {
-        Some(w) if w.state.in_flight_text == 0 && w.pending.untracked() == 0 =>
-        outside_arm_take_expect_for(key, w.state.draft_id, w.state.content_rev)
+        Some(w) if writing_answered(w) => outside_arm_take_expect_for(key, w.state.draft_id, w.state.content_rev)
         _ => ()
       }
     }
@@ -239,6 +243,17 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
       if recheck { toast_later(sf::t("web-main.outside.changed")) }
     }
   })
+}
+
+///|
+/// Whether every write of draft `w` is answered and the core holds what it shows (`core_sync`, its words told:
+/// `pending_before_adopt`): its `draft_id` and `content_rev` are then what the core has (writing_ack), the revision a
+/// send may expect. Else a send expects none (`writing_take` brings the core in step first, its own writes answered).
+fn writing_answered(w : Writing) -> Bool {
+  w.state.in_flight_text == 0 &&
+  w.pending.untracked() == 0 &&
+  w.state.core_sync == .Synced &&
+  w.state.pending_before_adopt is Option::None
 }
 
 ///|
