@@ -589,12 +589,7 @@ fn upsert_chat_change_in_burst(
   let cid = j_str(payload, "id")
   // (rows held across bursts only where this put reads its row alone)
   let hot = if prior.is_none() && prior_row.is_none() && known.is_none() { hot } else { None }
-  let archived = if replace { 1 } else { match base_codec::json_get(payload, "archived") {
-    Some(base_codec::Json::Bool(true)) => 1
-    Some(base_codec::Json::Obj(_)) => 1
-    Some(base_codec::Json::Num(v, _)) => if v != 0.0 { 1 } else { 0 }
-    _ => 0
-  } }
+  let archived = if replace { 1 } else { chat_archive_key(payload) }
   let count_active = !(need_counts is views::CountRead::Skip) && archived == 0
   let existing : Option[ChatExistingRow] = match (prior_row, prior, known) {
     (Some(row), _, _) => Some(row)
@@ -794,7 +789,7 @@ fn finish_chat_change(
     None => false
   }
   // (what `chat` and `chat_row` had been written as this put began, for the rows held across bursts)
-  let gens = (b.db.table_generation("chat"), b.db.table_generation("chat_row"))
+  let gens = (b.db.table_generation("chat"), b.db.table_generation("chat_row"), b.db.table_generation("chat_tag"))
   if same_row {
     let mut changed = false
     let mut chat_writes = 0
@@ -829,9 +824,8 @@ fn finish_chat_change(
     }
     match hot {
       Some(h) => {
-        // (a row read with its tags never held)
-        let tags = count_reads_tags(if count_active { need_counts } else { views::CountRead::Skip })
-        h.settle(b.db, gens, chat_writes, 0, archived, cid, if chat_writes == 0 && !tags { existing } else { None })
+        let keep = chat_writes == 0 && (!count_active || !count_reads_tags(need_counts) || chat_tags_match(existing, need_counts))
+        h.settle(b.db, gens, chat_writes, 0, archived, cid, if keep { existing } else { None })
       }
       None => ()
     }
@@ -1430,70 +1424,4 @@ pub fn StationEvents::switch_db(self : StationEvents, new_db : sql::Sql) -> Unit
   self.heard_soon_losses = new_db.soon_rollback_count()
   self.mirror.soon_commits = new_db.soon_commit_count()
   self.mirror.soon_losses = new_db.soon_rollback_count()
-}
-
-/// The rows of a station's `chat` a burst of rows will write, read once for all of them before (one statement: the
-/// row each will be written over, by archived and id, `upsert_chat_change_in_burst`'s `existing`).
-struct ChatRowsKnown {
-  rows : Map[String, ChatExistingRow]
-  /// The archived and ids asked of it: each taken once, a second of one read as it then is.
-  asked : Map[String, Bool]
-}
-
-fn ChatRowsKnown::holds(self : ChatRowsKnown, archived : Int, id : String) -> Bool {
-  self.asked.contains(archived.to_string() + "\u{1}" + id)
-}
-
-/// Nothing held any more: each read as it then is (something else wrote the table meanwhile).
-fn ChatRowsKnown::forget(self : ChatRowsKnown) -> Unit {
-  self.asked.clear()
-  self.rows.clear()
-}
-
-fn ChatRowsKnown::take(self : ChatRowsKnown, archived : Int, id : String) -> Option[ChatExistingRow] {
-  let key = archived.to_string() + "\u{1}" + id
-  let _ = self.asked.remove(key)
-  self.rows.get(key)
-}
-
-/// `items`' rows of `station`'s `chat`, read in one statement (`ChatRowsKnown`), each as `upsert_chat_change_in_burst`
-/// reads it alone.
-fn StationEvents::chat_rows_known_in_burst(self : StationEvents, b : sql::Burst, items : Array[base_codec::Json]) -> sql::SqlResult[ChatRowsKnown] {
-  let ids : Array[base_codec::Json] = []
-  let asked : Map[String, Bool] = Map::new()
-  for item in items {
-    let id = j_str(item, "id")
-    if id.length() == 0 { continue }
-    let archived = match base_codec::json_get(item, "archived") {
-      Some(base_codec::Json::Bool(true)) => 1
-      Some(base_codec::Json::Obj(_)) => 1
-      Some(base_codec::Json::Num(v, _)) => if v != 0.0 { 1 } else { 0 }
-      _ => 0
-    }
-    asked.set(archived.to_string() + "\u{1}" + id, true)
-    ids.push(base_codec::json_str(id))
-  }
-  let rows : Map[String, ChatExistingRow] = Map::new()
-  if ids.length() == 0 {
-    return sql::SqlResult::Ok(ChatRowsKnown::{ rows, asked })
-  }
-  let station = self.station
-  let counted = self.old_columns()
-  let extra = count_columns(counted)
-  let kept = b.db.verified_tables.contains("chat_row")
-  let read = if kept {
-    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key,c.archived,c.id" + extra + chat_target_columns_c + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=?1 AND c.archived IN (0, 1) AND c.id IN (SELECT value FROM json_each(?2))"
-  } else {
-    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL, archived, id" + extra + chat_target_columns + (if extra == "" { " FROM chat" } else { " FROM chat c" }) + " WHERE station = ?1 AND archived IN (0, 1) AND id IN (SELECT value FROM json_each(?2))"
-  }
-  // (each as the row alone is read: with its kept key where it is listed and kept, `upsert_chat_change_in_burst`;
-  // its archived and id between its first columns and its count columns)
-  match b.query_each(read, [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids)))], fn(r : sql::SqlRow) -> Bool {
-    let id = r.col_text(11)
-    rows.set(r.col_int(10).to_string() + "\u{1}" + id, read_chat_existing_row(r, id, counted, 0, 8, 9, 12))
-    true
-  }) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(ChatRowsKnown::{ rows, asked })
-  }
 }
