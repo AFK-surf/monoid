@@ -745,7 +745,7 @@ fn info_title_node(h : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
     |> ignore
     line.show(at_once=true, open, fn(b) {
       sf::style_node(b, fn() { info_rename().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, info_rename_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
-      sf::rippled_node(b, fn() { open_rename(src, r, signals::untracked(thread), signals::untracked(title), from=.Node(b)) }, ({ let v : Double = info_rename_side; v }) / 2.0, fn() { sfbase::tr("android-chat.rename.title") }, loc="src/sfapp/sheets.pion@stillfail")
+      sf::rippled_node(b, fn() { open_rename(src, r, signals::untracked(thread), signals::untracked(title), from=.Node(b)) }, sf::icon_key_corner(info_rename_side / 2.0), fn() { sfbase::tr("android-chat.rename.title") }, loc="src/sfapp/sheets.pion@stillfail")
       sf::icon_node(b, "edit", info_icon, .By(fn() { sf::theme().p.text }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1250,7 +1250,7 @@ fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
       if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
         sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
       }
-    }, ({ let x : Double = agent_stop_h; x }) / 2.0, fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
+    }, sf::word_key_corner(agent_stop_h), fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
     b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
       if busy {
         sf::spinner_node(i, size=agent_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore

@@ -107,12 +107,14 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       } else {
         signals::untracked(fn() { ui::tree_theme().corner(.Xl2) })
       }
+      // (as it is drawn: its ground's corner and its press's alike)
+      let drawn = if narrow && card { corner } else { look_corner(corner) }
       r
       .row(.Is(true), loc="src/controls/choice_row_node.pion@ui")
       .gap(.Is(if compact { panel_row_gap } else { 12.0 }), loc="src/controls/choice_row_node.pion@ui")
       .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/choice_row_node.pion@ui")
       .padding(.Is((side, over, side, over)), loc="src/controls/choice_row_node.pion@ui")
-      .radius(.Is(if narrow && card { corner } else { look_corner(corner) }), loc="src/controls/choice_row_node.pion@ui")
+      .radius(.Is(drawn), loc="src/controls/choice_row_node.pion@ui")
       .min_height(.By(fn() { Some(t().items.least) }), loc="src/controls/choice_row_node.pion@ui")
       .lines_up(.By(fn() { Some(if under() { view::Along::Start } else { .Middle }) }), loc="src/controls/choice_row_node.pion@ui")
       |> ignore
@@ -122,7 +124,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       grounded(g)
       if narrow {
         // (a finger's press rippling over it, its corner the row's: row_ripple's)
-        rippled_look(loc=loc, r, .Is(corner), fn() { ch.press() })
+        rippled_look(loc=loc, r, .Is(drawn), fn() { ch.press() })
       }
       // its end: what it has of its own, then its check while it is the one chosen; none of the row's room while it has
       // neither (the old one's end, drawing nothing)

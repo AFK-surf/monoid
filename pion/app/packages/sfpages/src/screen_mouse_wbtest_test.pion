@@ -56,7 +56,7 @@ test "with keyboard and mouse: the viewer's bar across the top, the picture unde
   if !(r.labelled("Esc") is Option::None) { panic("assertion failed at screen_mouse_wbtest.mbt:45: expected true") }
   // the picture under the bar, the window's width
   let u = r.ui()
-  if !(u.stage_xy().1 >= sf::viewer_bar_h) { panic("assertion failed at screen_mouse_wbtest.mbt:48: expected true") }
+  if !(u.stage_xy().1 >= sf::viewer_bar_h()) { panic("assertion failed at screen_mouse_wbtest.mbt:48: expected true") }
   if !(u.box_w.get() == 1280.0) { panic("assert_eq failed at screen_mouse_wbtest.mbt:49") }
   if !(r.t.squeeze_faults() == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:50") }
   r.tap_label(tr("common.back"))
@@ -528,7 +528,7 @@ test "over the picture driving it the mouse is the screen's pointer, in its shap
   if !(pointer_now(r.sess(), r.ui()) is Option::None) { panic("assertion failed at screen_mouse_wbtest.mbt:534: expected true") }
   if !(r.t.cursor() == view::Cursor::IBeam) { panic("assert_eq failed at screen_mouse_wbtest.mbt:535") }
   // up on the bar: the station's pointer drawn again
-  r.t.move_to(mx, sf::viewer_bar_h / 2.0)
+  r.t.move_to(mx, sf::viewer_bar_h() / 2.0)
   r.t.draw()
   if !(pointer_now(r.sess(), r.ui()) is Some(_)) { panic("assertion failed at screen_mouse_wbtest.mbt:539: expected true") }
   mouse_done(r)

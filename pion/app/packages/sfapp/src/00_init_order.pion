@@ -1058,7 +1058,7 @@ let info_title : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color
 
 // origin: sheets.mbt:830:1:31:31
 fn info_rename() -> ui::Style {
-  css_kept("w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  style_kept("info_rename", fn() { ui::css("w=S8 h=S8 align=ACenter justify=JCenter").then(ui::style(radius=sf::icon_key_radius())) })
 }
 
 // origin: sheets.mbt:833:1:33:33
@@ -1116,7 +1116,7 @@ let agent_title_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold,
 
 // origin: sheets.mbt:1350:1:30:30
 fn agent_stop() -> ui::Style {
-  css_kept("row min_h=S8 px=S3_5 py=S1 gap=S1_5 radius=Full align=ACenter")
+  style_kept("agent_stop", fn() { ui::css("row min_h=S8 px=S3_5 py=S1 gap=S1_5 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: sheets.mbt:1353:1:29:29

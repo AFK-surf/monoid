@@ -145,7 +145,8 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
       bar.box(fn(rule) {
         rule
         .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
-        .height(.Is(Some(1.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
+        // (a surface's line, half a point)
+        .height(.Is(Some(sf::comma_surface_edge_w)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
         .points(.Is(false))
         .ground(.By(fn() { sf::surface_outline().1 }), loc="src/sfdesk/panel_bar_node.pion@stillfail")
         |> ignore
@@ -405,7 +406,8 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let key_hint = fn(action : String) -> String {
     settings::key_label(src.topic("prefs", collections::ordered_map_new()).get().value, action)
   }
-  let strip_h = if on_tape { bar_button_side() } else { 44.0 }
+  // (off the tape the bar's room under its line: in Comma's look its window bar's, less that line)
+  let strip_h = if on_tape { bar_button_side() } else if sf::comma_look_now() { sf::wide_bar_h() - sf::hairline_h } else { 44.0 }
 
   sf::tab_strip_node(p, sf::TabStripSpec::{
     group_label: fn() { sf::t("web-pages.screen.tabs") },

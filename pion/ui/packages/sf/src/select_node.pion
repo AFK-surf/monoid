@@ -78,11 +78,15 @@ pub fn select_node(parent : view::View, value : () -> String, options : () -> Ar
       } else if p >= 1.0 {
         field_edge(hot=true)
       } else {
-        (control_edge_w, mix(field_edge(hot=true).1, p, field_edge(hot=false).1))
+        (control_edge_now(), mix(field_edge(hot=true).1, p, field_edge(hot=false).1))
       }
     }), loc="src/controls/select_node.pion@ui")
     .alpha(.By(fn() { off_w.shown(b) }), loc="src/controls/select_node.pion@ui")
     |> ignore
+    // (in Comma's look its field's xs shadow, Dropdown's shadow-xs)
+    if comma_look_set.untracked() {
+      b.shadow(.By(fn() { comma_shadow_xs() }), loc="src/controls/select_node.pion@ui") |> ignore
+    }
     motion::press_feel(b, live=fn() { !d.disabled() }, hovers=false, loc="src/controls/select_node.pion@ui") |> ignore
     if !whole {
       b.max_width(.Is(Some(select_w)), loc="src/controls/select_node.pion@ui") |> ignore

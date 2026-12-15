@@ -131,7 +131,9 @@ fn new_bar_of(b : view::View, src : sfbase::Source, w : sfbase::Workspace, ends 
       sf::icon_button_node(e, "folder", fn() { sf::t("web-pages.chat.files") }, fn() { new_files_set(src, w.id, !new_files_open(src, w.id)) }, tips=tips, size=sf::bar_key_side(), linked=ends.linked, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-    bar_room_node(bar, fn() { (ends.end)(beside(), false) })
+    // (its last a key alone, not a group: in Comma's look off the tape as far in from the window's side as from its top,
+    // past the room a group's edge stands out from its keys: sf::window_end_in's `bare`)
+    bar_room_node(bar, fn() { (ends.end)(beside(), false) + (if sf::comma_look_now() && !wide.tape.get() && !ui::window_keys_own_now() { sf::bar_group_pad } else { 0.0 }) })
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
   bar_room_node(b, fn() {

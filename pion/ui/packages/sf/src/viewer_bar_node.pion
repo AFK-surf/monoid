@@ -108,7 +108,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       let bar_over = fn() { window_keys_bar_over_now() }
       b
       .alpha(.By(fn() { (1.0 - gone.shown(b)) * shown(b) }), loc="src/controls/viewer_bar_node.pion@ui")
-      .offset(.By(fn() { (0.0, -(viewer_bar_h + bar_over() + top()) * gone.shown(b)) }), loc="src/controls/viewer_bar_node.pion@ui")
+      .offset(.By(fn() { (0.0, -(viewer_bar_h() + bar_over() + top()) * gone.shown(b)) }), loc="src/controls/viewer_bar_node.pion@ui")
       // (gone or going, it takes no press: what is under it does)
       .presses(.By(fn() { !hidden() }))
       |> ignore
@@ -117,7 +117,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       // soft progressive scroll-edge behind frameless scrollable-document titles (explicitly opted in by overlay callers)
       b.show(at_once=true, fn() { !held() && name() != "" && viewer_bar_backdrop(b) == ScrollEdge }, fn(edge) {
         edge.over(.Is(true), loc="src/controls/viewer_bar_node.pion@ui").lies_along(.Is(view::Lies::Start), loc="src/controls/viewer_bar_node.pion@ui") |> ignore
-        top_scroll_edge_node(edge, fn(_) { top() + viewer_bar_h + bar_over() + ui::Space::px(.S4) }, fn(_) { viewer_bar_h + bar_over() + ui::Space::px(.S4) }, bg=fn() { ink().ground }, shield=false, loc="src/controls/viewer_bar_node.pion@ui")
+        top_scroll_edge_node(edge, fn(_) { top() + viewer_bar_h() + bar_over() + ui::Space::px(.S4) }, fn(_) { viewer_bar_h() + bar_over() + ui::Space::px(.S4) }, bg=fn() { ink().ground }, shield=false, loc="src/controls/viewer_bar_node.pion@ui")
         |> ignore
       }, loc="src/controls/viewer_bar_node.pion@ui")
       // lightweight zero-blur dark top gradient over bright or dark video frames (`player_node`)
@@ -126,8 +126,8 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         .over(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
         .lies_along(.Is(view::Lies::Start), loc="src/controls/viewer_bar_node.pion@ui")
         .width_share(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui")
-        .height(.By(fn() { Some(top() + viewer_bar_h + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
-        .fades(.By(fn() { (0.0, 0.0, 0.0, viewer_bar_h + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
+        .height(.By(fn() { Some(top() + viewer_bar_h() + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
+        .fades(.By(fn() { (0.0, 0.0, 0.0, viewer_bar_h() + bar_over() + ui::Space::px(.S6)) }), loc="src/controls/viewer_bar_node.pion@ui")
         |> ignore
         scrim.box(fn(fill) {
           fill.width_share(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui").height_share(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui").ground(.Is(0x00000099L), loc="src/controls/viewer_bar_node.pion@ui").points(.Is(false)) |> ignore
@@ -145,7 +145,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         row
         .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
         .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
-        .height(.By(fn() { Some(viewer_bar_h + bar_over()) }), loc="src/controls/viewer_bar_node.pion@ui")
+        .height(.By(fn() { Some(viewer_bar_h() + bar_over()) }), loc="src/controls/viewer_bar_node.pion@ui")
         .gap(.Is(ui::Space::px(.S4)), loc="src/controls/viewer_bar_node.pion@ui")
         .padding(.By(fn() {
           (bar_start_in(), bar_over(), bar_end_in(width()), hairline_h)

@@ -256,3 +256,58 @@ test "comma shells: two keys side by side, a bar's group's or alone, stand gap-x
   }
   csh_end(fails)
 }
+
+///|
+/// What is pressed in `t` whose press is cut by another corner than its ground's: each button pressed by a finger at
+/// its middle (then let go away from it), the boxes drawn on its rect round by more than one corner.
+fn csh_press_faults(t : ui::Tester) -> Array[String] {
+  let out : Array[String] = []
+  let buttons = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is view::Role::Button && s.rect.2 > 0.0 && s.rect.3 > 0.0 })
+  for s in buttons {
+    let (x, y, w, h) = s.rect
+    t.touch_at(0, x + w / 2.0, y + h / 2.0, t.time())
+    t.run_for(120.0)
+    let on = collections::arr_filter(t.boxes_held(), fn(b) { b.kind != "text" && b.radius > 0.0 && (b.x - x).abs() < 0.5 && (b.y - y).abs() < 0.5 && (b.w - w).abs() < 0.5 && (b.h - h).abs() < 0.5 })
+    let radii : Array[Double] = []
+    for b in on {
+      let r = if b.radius > dmin(b.w, b.h) / 2.0 { dmin(b.w, b.h) / 2.0 } else { b.radius }
+      if !collections::arr_iter(radii).any(fn(q) { (q - r).abs() < 0.01 }) { radii.push(r) }
+    }
+    if radii.length() > 1 { out.push("\{s.label}: \{collections::arr_map(radii, fn(r) { r.to_string() }).join(" / ")}") }
+    // (in Comma's look a key of an icon alone, square, is radius-sm, never a circle)
+    if comma_look_now() && (w - h).abs() < 0.5 && radii.length() == 1 && radii[0] != comma_icon_key_corner {
+      out.push("\{s.label}: a key of an icon alone round by \{radii[0]}")
+    }
+    // (let go far from it, so nothing is pressed)
+    t.touch_at(1, x + w / 2.0, y + h + 200.0, t.time())
+    t.touch_at(2, x + w / 2.0, y + h + 200.0, t.time())
+    t.run_for(ui::move_most_ms)
+  }
+  out
+}
+
+///|
+test "comma shells: every key and row pressed is cut by its ground's corner (radius-sm keys, rounded-md words), still.fail's look's alike" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    set_comma_look(comma)
+    let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, dark=false, platform=2, loc="src/controls/comma_shells_wbtest_test.pion:5@ui")
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      set_comma_look(comma)
+      root.padding(.Is((20.0, 40.0, 20.0, 20.0)), loc="src/controls/comma_shells_wbtest_test.pion@ui").gap(.Is(16.0), loc="src/controls/comma_shells_wbtest_test.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      bar_key_node(root, fn() { "more" }, fn() { "键" }, fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      sheet_flat_key_node(root, "chevron-left", fn() { "返回" }, fn() { }, side=44.0, icon_size=20.0, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      disc_key_node(root, fn() { "停止" }, fn() { }, side=28.0, ground=fn() { theme().p.chip }, fn(_) { }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+      quiet_row_node(root, fn() { "行" }, fn(b) { words_node(b, fn() { "行" }, fn() { pg_row_title }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore }, press=fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      ask_line_button_node(root, fn() { "忽略" }, 20.0, fn() { false }, fn() { }, loc="src/controls/comma_shells_wbtest_test.pion@ui") |> ignore
+      pick_tiles_node(root, fn() { "选" }, fn() { [("a", "甲"), ("b", "乙")] }, fn(_, _) { }, fn(_) { }, loc="src/controls/comma_shells_wbtest_test.pion@ui")
+    }, theme=ui_theme_now)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    for f in csh_press_faults(t) {
+      fails.push("comma \{comma}: \{f}")
+    }
+  }
+  csh_end(fails)
+}

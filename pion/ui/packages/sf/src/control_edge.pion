@@ -15,6 +15,14 @@ import "ui"
 // moved to 00_init_order.pion: control_edge_w
 
 ///|
+/// How thick an outlined control's edge is as the look has it: a hairline; in Comma's look a control's outline, a
+/// point (InputBase's ring-1, Dropdown's border: comma_control_edge_w). Read untracked: a change of the look makes
+/// what draws it again.
+pub fn control_edge_now() -> Double {
+  if comma_look_set.untracked() { comma_control_edge_w } else { control_edge_w }
+}
+
+///|
 /// An outlined non-form control's edge now: `hot` (pointed at) the theme's `Border`; `solid` (on the page's own ground,
 /// no line of its own) the ground's; else the theme's `Line`.
 pub fn control_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
@@ -22,7 +30,7 @@ pub fn control_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
   let solid = match solid { Some(v) => v, None => false }
 
   let t = ui::tree_theme()
-  (control_edge_w, t.color(if hot { .Border } else if solid { .Bg } else { ui::Color::Line }))
+  (control_edge_now(), t.color(if hot { .Border } else if solid { .Bg } else { ui::Color::Line }))
 }
 
 ///|
@@ -50,5 +58,5 @@ pub fn field_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
   } else {
     mix(t.color(.Border), 0.65, t.color(.Surface))
   }
-  (control_edge_w, c)
+  (control_edge_now(), c)
 }

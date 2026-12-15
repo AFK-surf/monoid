@@ -1753,7 +1753,7 @@ test "viewer on the tree, a wide window, a mouse: its bars hidden, the bar acros
   let drawn = wide_bar_after_click(true, half)
   let none = wide_bar_after_click(false, half)
   match drawn {
-    Some(y) => { if !(y < -1.0 && y > -sf::viewer_bar_h) { panic("assertion failed at preview_tree_wbtest.mbt:1794: under way: \{dmath::format_double_shortest(y)}") } }
+    Some(y) => { if !(y < -1.0 && y > -sf::viewer_bar_h()) { panic("assertion failed at preview_tree_wbtest.mbt:1794: under way: \{dmath::format_double_shortest(y)}") } }
     Option::None => { panic("abort: fail at preview_tree_wbtest.mbt:1795: frames: the bar gone half its way") }
   }
   if !(none == drawn) { panic("assert_eq failed at preview_tree_wbtest.mbt:1797: no frame between: as far up as with them") }
@@ -1806,7 +1806,7 @@ fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double,
     _ => panic("unreachable")
   }
   let before = t.window_drags()
-  let (x, y) = (sf::dmax(back.0, 0.0) + back.2 + 100.0, sf::viewer_bar_h / 2.0)
+  let (x, y) = (sf::dmax(back.0, 0.0) + back.2 + 100.0, sf::viewer_bar_h() / 2.0)
   t.touch(0, x, y)
   t.touch(2, x, y)
   t.draw()
@@ -1862,7 +1862,7 @@ test "viewer on the tree, a wide window, the bar across the top the same coming 
 fn wide_bar_out(t : ui::Tester) -> Bool {
   match wide_bar_top(t) {
     Option::None => true
-    Some(y) => y <= -sf::viewer_bar_h
+    Some(y) => y <= -sf::viewer_bar_h()
   }
 }
 

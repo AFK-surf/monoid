@@ -145,21 +145,28 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       room.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui") |> ignore
       room.box(fn(card) {
         let comma_made = comma_look_set.untracked()
+        // (in Comma's look its settings card as wide_group's: its rows across all of it, a hairline between them)
+        let flush = flush_list_card(card)
+        let inset = if flush { 0.0 } else { pad }
         card
         .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
         // (each piece its own ground to rule 7: its one row `pad` in from its top and its foot too, so the rows of the
         // card stand twice that apart)
-        .padding(.Is((pad, pad, pad, pad)), loc="src/controls/card_piece_node.pion@ui")
+        .padding(.Is((inset, inset, inset, inset)), loc="src/controls/card_piece_node.pion@ui")
         .min_height(.By(fn() { least(corner) }), loc="src/controls/card_piece_node.pion@ui")
         .corners(.By(fn() { corners(corner) }), loc="src/controls/card_piece_node.pion@ui")
         .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/card_piece_node.pion@ui")
         .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
-        corner_card_node(card, fn() { corner }, inset=fn() { pad })
-        rows(card)
-        if comma_made {
-          piece_rim_node(card, top, foot, corner)
+        if flush {
+          flush_piece(card, corner)
+        } else {
+          corner_card_node(card, fn() { corner }, inset=fn() { pad })
+          rows(card)
+          if comma_made {
+            piece_rim_node(card, top, foot, corner)
+          }
         }
       }, loc="src/controls/card_piece_node.pion@ui")
       |> ignore
