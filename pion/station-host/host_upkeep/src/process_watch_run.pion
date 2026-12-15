@@ -46,6 +46,8 @@ pub struct ProcessWatchHandle {
   need_dir : Channel[Bool]
   need_pj_woken : AtomicInt
   need_pj : Channel[Bool]
+  need_sn_woken : AtomicInt
+  need_sn : Channel[Bool]
   most : Int
 }
 
@@ -60,7 +62,7 @@ pub fn ProcessWatchHandle::new(most : Int) -> ProcessWatchHandle {
     let _ = stop_job_slots.send(0)
     let _ = pressure_slots.send(0)
   }
-  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),oom_kills:Mutex::new([]),oom_notices:Channel::new(64),oom_notice_slots:oom_notice_slots,stop_jobs:Channel::new(64),stop_job_slots:stop_job_slots,pressure_updates:Channel::new(64),pressure_slots:pressure_slots,followers:Mutex::new(Map::new()),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),need_dir_woken:AtomicInt::new(0),need_dir:Channel::new(1),need_pj_woken:AtomicInt::new(0),need_pj:Channel::new(1),most:most}
+  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),oom_kills:Mutex::new([]),oom_notices:Channel::new(64),oom_notice_slots:oom_notice_slots,stop_jobs:Channel::new(64),stop_job_slots:stop_job_slots,pressure_updates:Channel::new(64),pressure_slots:pressure_slots,followers:Mutex::new(Map::new()),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),need_dir_woken:AtomicInt::new(0),need_dir:Channel::new(1),need_pj_woken:AtomicInt::new(0),need_pj:Channel::new(1),need_sn_woken:AtomicInt::new(0),need_sn:Channel::new(1),most:most}
 }
 
 fn deliver_stop_job(h : ProcessWatchHandle, job_id : String, on_warn : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Unit {
@@ -193,10 +195,10 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
       ports,
       fn() -> Int64 { clock_now_ms(w) },
       fn(on_seen : (Seen) -> Unit) -> Unit {
-        look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_seen=on_seen)
+        look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=on_seen)
       },
       fn(on_seen : (Seen) -> Unit) -> Unit {
-        oom_sample_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_seen=on_seen)
+        oom_sample_once(w, data, token, lp.watch, on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=on_seen)
       },
       fn(now : Int64) -> Unit {
         kills_due(w, data, token, lp, now)
@@ -274,6 +276,22 @@ pub fn ProcessWatchHandle::next_need_process_jobs(self : ProcessWatchHandle) -> 
   }
 }
 
+fn ProcessWatchHandle::signal_need_sandbox_names(self : ProcessWatchHandle) -> Unit {
+  if self.stopped.load() == 0 && self.need_sn_woken.fetch_add(1) == 0 {
+    let _ = self.need_sn.send(true)
+  }
+}
+
+pub fn ProcessWatchHandle::next_need_sandbox_names(self : ProcessWatchHandle) -> Bool {
+  match self.need_sn.recv() {
+    Some(_) => {
+      self.need_sn_woken.store(0)
+      true
+    }
+    None => false
+  }
+}
+
 fn watch_refused(done : host_http::Pending) -> Unit {
   let _ = done.send(host_http::Reply::{status:503,body:"{\"error\":\"the station is stopping or busy: ask again\"}"})
 }
@@ -339,6 +357,7 @@ pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
   self.pressure_updates.close()
   self.need_dir.close()
   self.need_pj.close()
+  self.need_sn.close()
   self.wake.close()
 }
 
@@ -527,20 +546,26 @@ fn runner_parts_of(ids : Array[String]) -> Array[(String, String)] {
 // verifying `key_part(key) == part` so shortened sandbox-name collisions never misattribute runners.
 // Returns `Ok(None)` when the index is absent, disabled, not yet phase 2, or dirty journal exceeds 64 rows.
 fn runner_name_sessions(db : sql_db::Db, runners : Array[(String, String)]) -> Result[Option[Map[String, String]], sql_db::SqlError] {
-  db.deferred_tx_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Option[Map[String, String]], sql_db::SqlError] {
+  Ok(runner_name_lookup(db, runners)?.0)
+}
+
+// `runner_name_sessions` with whether the lookup wants the builder (sandbox-name-builder.ts `runners`): not ready
+// yet, or ready with keys still to save (`dirty`), so the journal is drained before it outgrows the overlay.
+fn runner_name_lookup(db : sql_db::Db, runners : Array[(String, String)]) -> Result[(Option[Map[String, String]], Bool), sql_db::SqlError] {
+  db.deferred_tx_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[(Option[Map[String, String]], Bool), sql_db::SqlError] {
     if !(db.has_schema("table", "sandbox_name_meta")?) {
-      return Ok(None)
+      return Ok((None, true))
     }
     let prepared = db.first(
       "SELECT 1 FROM sandbox_name_meta WHERE id = 1 AND version = ?1 AND enabled = 1 AND phase = 2",
       [base_codec::json_int(SANDBOX_NAME_VERSION)],
     )?
     if prepared.is_none() {
-      return Ok(None)
+      return Ok((None, true))
     }
     let dirty_rows = db.all(SANDBOX_DIRTY_BATCH_SQL, [base_codec::json_int(RUNNER_DIRTY_LIMIT + 1)])?
     if dirty_rows.length() > RUNNER_DIRTY_LIMIT {
-      return Ok(None)
+      return Ok((None, true))
     }
     let wanted : Map[String, Bool] = Map::new()
     for pair in runners { wanted.set(pair.1, true) }
@@ -600,17 +625,23 @@ fn runner_name_sessions(db : sql_db::Db, runners : Array[(String, String)]) -> R
         _ => ()
       }
     }
-    Ok(Some(found))
+    Ok((Some(found), dirty_rows.length() > 0))
   })
 }
 
 // Resolves runner IDs to session keys using bounded `runner_name_sessions` first, falling back to live/all
-// session scan only when the sandbox_name index is unready or dirty > 64 (`jobs/memory.ts` `runnerSessions`).
-fn resolve_runner_sessions(db : sql_db::Db, runner_ids : Array[String]) -> Result[Map[String, String], sql_db::SqlError] {
+// session scan only when the sandbox_name index is unready or dirty > 64 (`jobs/memory.ts` `runnerSessions`). Whenever
+// the lookup wants its builder, `on_need_sandbox_names` asks for it (sandbox-name-builder.ts `runners` `prepare`).
+fn resolve_runner_sessions(db : sql_db::Db, runner_ids : Array[String], on_need_sandbox_names : () -> Unit = fn() -> Unit { () }) -> Result[Map[String, String], sql_db::SqlError] {
   if runner_ids.length() == 0 { return Ok(Map::new()) }
   let parts = runner_parts_of(runner_ids)
   if parts.length() == 0 { return Ok(Map::new()) }
-  match runner_name_sessions(db, parts)? {
+  let (named, needs_backfill) = match runner_name_lookup(db, parts) {
+    Ok(got) => got
+    Err(e) => { on_need_sandbox_names(); return Err(e) }
+  }
+  if needs_backfill { on_need_sandbox_names() }
+  match named {
     Some(found) => return Ok(found)
     None => ()
   }
@@ -929,6 +960,7 @@ fn seen_now(
   io_scope : Option[Scope] = None,
   on_need_dir : () -> Unit = fn() -> Unit { () },
   on_need_process_jobs : () -> Unit = fn() -> Unit { () },
+  on_need_sandbox_names : () -> Unit = fn() -> Unit { () },
 ) -> Option[Seen] {
   let table = ps_table(w, token)?
   let at = clock_now_ms(w)
@@ -949,7 +981,7 @@ fn seen_now(
         Ok((js, ji)) => { jobs = js; jobs_info = ji }
         Err(e) => io_eprintln(w, "process_watch: running jobs query failed: " + e.message)
       }
-      match resolve_runner_sessions(db, runner_ids) {
+      match resolve_runner_sessions(db, runner_ids, on_need_sandbox_names=on_need_sandbox_names) {
         Ok(found) => runner_sessions = found
         Err(e) => io_eprintln(w, "process_watch: runner_name_sessions failed: " + e.message)
       }
@@ -1015,15 +1047,15 @@ fn seen_now(
 }
 
 // Lightweight background OOM unit snapshot (WATCH_MS = 10s on Linux, independent of `/resources` page opens).
-fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs) { Some(s) => s; None => return }
+fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
+  let seen = match seen_now(w, data, token, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => s; None => return }
   watch.record_oom_snapshot(seen.at, seen.table, seen.whose, seen.own, seen.jobs_info)
   on_seen(seen)
 }
 
 // One look: the machine's table, the store's running jobs and live chats, the runners, what each used.
-fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs) { Some(s) => s; None => return }
+fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
+  let seen = match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => s; None => return }
   let mine : Array[WatchedProc] = []
   let pids : Array[Int] = []
   for p in seen.table { if seen.whose.contains(p.pid) { mine.push(p); pids.push(p.pid) } }
