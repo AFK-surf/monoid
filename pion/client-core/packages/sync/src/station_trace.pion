@@ -313,13 +313,24 @@ fn StationEventStream::with_client_trace(
     if !reports.enabled { return (headers, on_head, k) }
     let trace = reports.station_span(st, "GET", path, parent=reports.request_parent(st, path, headers))
     trace.put("stillfail.stream", base_codec::json_bool(true))
+    let headed = [false]
     (station_trace_headers(headers, trace), fn(hs) {
+      headed[0] = true
       note_station_span_path(reports, trace, way)
       reports.end_http_span(trace, 200, -1)
       on_head(hs)
     }, fn(answer) {
       note_station_span_path(reports, trace, way)
-      reports.end_station_open(trace, answer)
+      if answer is effect::Exit::Succeeded(_) && !headed[0] {
+        // (ended before any head: no answer of the station's, an open failed as `StationEvents` takes it, `eof`,
+        // never a `200`; said here, as `client_allowed_error_type` keeps to the codes a transport fails with)
+        if !trace.ended {
+          trace.put("error.type", base_codec::json_str("eof"))
+        }
+        reports.end_http_span(trace, 0, -1, failed=true)
+      } else {
+        reports.end_station_open(trace, answer)
+      }
       k(answer)
     })
   }
