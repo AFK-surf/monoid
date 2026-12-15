@@ -44,8 +44,15 @@ fn ot_overview(profiles : Array[base_codec::Json]) -> base_codec::Json {
     ("updates", base_codec::json_arr([])),
     ("context", base_codec::json_str("x")),
     ("machineLogins", base_codec::json_arr([base_codec::json_int(1)])),
+    ("slackApps", base_codec::json_arr([base_codec::json_obj([("appId", base_codec::json_str("A1")), ("name", base_codec::json_str("App \"1\" 中"))])])),
+    ("connectDirectory", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("c")), ("rate", base_codec::Json::Num(0.5, "0.50"))])])),
+    ("telegramPairings", base_codec::json_str("not a list")),
+    ("connectRuntimeChange", base_codec::json_bool(true)),
+    ("weixinRegistrations", base_codec::json_arr([])),
+    ("comma", base_codec::json_bool(true)),
     // (a key twice: `json_get` reads the first, the field list keeps both)
     ("features", base_codec::json_arr([])),
+    ("slackApps", base_codec::json_arr([])),
   ])
 }
 
@@ -137,6 +144,8 @@ test "overview texts: projections joined of the written texts are the projection
   let odd = base_codec::json_obj([
     ("disk", base_codec::Json::Null), ("viewer", base_codec::Json::Null), ("counts", base_codec::Json::Null),
     ("profiles", base_codec::json_obj([("id", base_codec::json_str("x"))])), ("settings", base_codec::json_int(1)),
+    ("connects", base_codec::json_str("x")), ("connectDirectory", base_codec::Json::Null), ("telegram", base_codec::json_bool(true)),
+    ("feishuRegistrations", base_codec::json_arr([])), ("group", base_codec::json_bool(true)), ("connectRuntimeChange", base_codec::json_int(1)),
   ])
   let _ = ot_write(db, odd, None, None)
   let _ = ot_write(db, base_codec::json_obj([]), None, None)

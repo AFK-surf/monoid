@@ -563,9 +563,32 @@ fn pt_is_arr(v : Option[base_codec::Json]) -> Bool {
 /// `times`: every time in a value in words beside it (copy-on-write: unchanged subtrees return by reference).
 pub fn present_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match value {
-    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(value, c, PtMade::{ stamps: None })
+    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(value, c, PtMade::{ stamps: None }, false)
     _ => value
   }
+}
+
+/// `present_times` of what is only checked against its shape (`overview_fits`): the same value but each stamp's words
+/// (`present_stamp`'s `ago`, `full` and `until`, words of the moment and the clock alone, never anything else) left
+/// empty, every other part made as `present_times` makes it. A stamp's words are `String` whatever they say, so the
+/// value conforms to a shape exactly where `present_times`' does.
+fn present_times_fit(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  match value {
+    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(value, c, PtMade::{ stamps: None }, true)
+    _ => value
+  }
+}
+
+/// `present_stamp` with its words left empty (`present_times_fit`).
+fn present_stamp_unsaid(ms : Double, c : PresentClock) -> base_codec::Json {
+  let empty = base_codec::json_str("")
+  base_codec::json_obj([
+    ("past", base_codec::json_bool(ms <= c.now.to_double())),
+    ("at", pt_num(ms)),
+    ("ago", empty),
+    ("full", empty),
+    ("until", empty),
+  ])
 }
 
 /// The stamps one `present_times` made, by their moment: a moment said again in the value is said with the stamp
@@ -575,7 +598,7 @@ struct PtMade {
 }
 
 /// `present_stamp` of `ms`, made once a `present_times`.
-fn pt_stamp(ms : Double, c : PresentClock, made : PtMade) -> base_codec::Json {
+fn pt_stamp(ms : Double, c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
   match made.stamps {
     Some(list) => {
       for i in 0..<list.length() {
@@ -583,26 +606,26 @@ fn pt_stamp(ms : Double, c : PresentClock, made : PtMade) -> base_codec::Json {
           return list[i].1
         }
       }
-      let st = present_stamp(ms, c)
+      let st = if fit { present_stamp_unsaid(ms, c) } else { present_stamp(ms, c) }
       list.push((ms, st))
       st
     }
     None => {
-      let st = present_stamp(ms, c)
+      let st = if fit { present_stamp_unsaid(ms, c) } else { present_stamp(ms, c) }
       made.stamps = Some([(ms, st)])
       st
     }
   }
 }
 
-fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade) -> base_codec::Json {
+fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
   match value {
     base_codec::Json::Arr(xs) => {
       let mut out : Option[Array[base_codec::Json]] = None
       for i in 0..<xs.length() {
         let orig = xs[i]
         let next = match orig {
-          base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(orig, c, made)
+          base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => pt_times(orig, c, made, fit)
           _ => orig
         }
         if !physical_equal(next, orig) {
@@ -622,12 +645,12 @@ fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade) -> base_c
         None => value
       }
     }
-    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, made)
+    base_codec::Json::Obj(from) => pt_times_obj(value, from, c, made, fit)
     _ => value
   }
 }
 
-fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock, made : PtMade) -> base_codec::Json {
+fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)], c : PresentClock, made : PtMade, fit : Bool) -> base_codec::Json {
   let n = from.length()
   let mut has_windows = false
   let mut has_state = false
@@ -667,7 +690,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
                 s
               }
             }
-            base_codec::json_obj_set(st, from[i].0, pt_stamp(if kind == 1 { num * 1000.0 } else { num }, c, made))
+            base_codec::json_obj_set(st, from[i].0, pt_stamp(if kind == 1 { num * 1000.0 } else { num }, c, made, fit))
           }
         }
         continue
@@ -703,7 +726,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
         drop_scoped = true
       } else {
-        let next = pt_times(v, c, made)
+        let next = pt_times(v, c, made, fit)
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -722,7 +745,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
       if !windows_is_arr {
-        let next = pt_times(v, c, made)
+        let next = pt_times(v, c, made, fit)
         if !physical_equal(next, v) {
           let arr = match out {
             Some(a) => a
@@ -736,7 +759,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         }
       }
     } else if key != "time" {
-      let next = pt_times(v, c, made)
+      let next = pt_times(v, c, made, fit)
       if !physical_equal(next, v) {
         let arr = match out {
           Some(a) => a

@@ -1,0 +1,192 @@
+// An overview told whole read against the text it was told in (`overview_whole_shortcut`): each top-level field's
+// value text, and each profile's, as the station wrote it, set beside the text this core kept of the overview it holds.
+// Where the text told runs as the text kept, each field is found where the one before it ended (its key's and value's
+// text compared at once, no byte of it walked), and one told in the very text kept is taken as the value kept, so the
+// diff (`overview_text_diff`) walks no tree of it; only a field told otherwise is walked to its end. Text not as
+// `json_stringify` writes it (white space, a key told twice) takes nothing and leaves every field to the diff, never a
+// field said unmoved that moved. None held (as after a start) reads nothing so: reading the row and walking its text
+// costs what it would save.
+
+import "base_codec"
+import "store"
+
+/// Where `t[i]` begins a string (`"`): the offset just past its closing quote; -1 where it does not close.
+fn ots_string_end(t : String, i : Int) -> Int {
+  let n = t.length()
+  let mut j = i + 1
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 92 {
+      j += 2
+      continue
+    }
+    if c == 34 {
+      return j + 1
+    }
+    j += 1
+  }
+  -1
+}
+
+/// Where `t[i]` begins a value: the offset just past it, for a value followed by `,`, `}` or `]`; -1 where it does not
+/// end so, or is not one as `json_stringify` writes it at its own level (white space before it or in a number or word
+/// ends nothing: no place is ever guessed).
+fn ots_value_end(t : String, i : Int) -> Int {
+  let n = t.length()
+  if i >= n {
+    return -1
+  }
+  let c0 = t.code_unit_at(i)
+  if c0 == 34 {
+    return ots_string_end(t, i)
+  }
+  if c0 == 123 || c0 == 91 {
+    let mut depth = 0
+    let mut j = i
+    while j < n {
+      let c = t.code_unit_at(j)
+      if c == 34 {
+        j = ots_string_end(t, j)
+        if j < 0 {
+          return -1
+        }
+        continue
+      }
+      if c == 123 || c == 91 {
+        depth += 1
+      } else if c == 125 || c == 93 {
+        depth -= 1
+        if depth == 0 {
+          return j + 1
+        }
+      }
+      j += 1
+    }
+    return -1
+  }
+  // (a number, `true`, `false` or `null`: digits, letters, `.`, `+` and `-` alone, to the first `,`, `}` or `]`)
+  let mut j = i
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 44 || c == 125 || c == 93 {
+      return if j > i { j } else { -1 }
+    }
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 46 || c == 43 || c == 45) {
+      return -1
+    }
+    j += 1
+  }
+  -1
+}
+
+/// Whether `t[from..)` is the text `w` followed by one of `stop` (each a byte): a whole value read so (its text ends
+/// where it is followed by `,`, `}` or `]`, which no value's text runs on past), compared byte for byte.
+fn ots_value_is(t : String, from : Int, w : String, stop : Int) -> Bool {
+  let end = from + w.length()
+  end < t.length() && (t.code_unit_at(end) == 44 || t.code_unit_at(end) == stop) && t.view(from, end).eq_str(w)
+}
+
+/// The items of the array told at `t[from..)` set beside the texts kept of the array at the same place (`kept`, of the
+/// items `prev`): each told in its text kept is the item kept. The offset just past the array, and the places of the
+/// items so; -1 where it is not one array of `n` items as `json_stringify` writes one.
+fn ots_items_told(t : String, from : Int, n : Int, kept : Array[store::OverviewProfileText], prev : Array[base_codec::Json], same : Array[Int]) -> Int {
+  if from + 1 >= t.length() || t.code_unit_at(from) != 91 {
+    return -1
+  }
+  if n == 0 {
+    return if t.code_unit_at(from + 1) == 93 { from + 2 } else { -1 }
+  }
+  let mut p = from + 1
+  for j in 0..<n {
+    let end = if j < kept.length() && j < prev.length() && physical_equal(kept[j].value, prev[j]) && ots_value_is(t, p, kept[j].text, 93) {
+      same.push(j)
+      p + kept[j].text.length()
+    } else {
+      ots_value_end(t, p)
+    }
+    if end < 0 || end >= t.length() {
+      return -1
+    }
+    let c = t.code_unit_at(end)
+    if j < n - 1 {
+      if c != 44 { return -1 }
+      p = end + 1
+    } else {
+      return if c == 93 { end + 1 } else { -1 }
+    }
+  }
+  -1
+}
+
+/// The fields of `next` (an overview told whole, parsed of `raw`) whose text in `raw` is the text kept of the field at
+/// the same place of the overview kept (`prev`, written as `kept` says, field for field), each put in `next` as the
+/// very value kept; and of `profiles`, where it moved, each profile whose text is the one kept at its place. Only where
+/// `raw` is read so to its end, its fields one for one with `next`'s: a key told twice (`json_parse` keeps one, in the
+/// first's place) leaves more fields told than parsed, and nothing is taken of it. What is kept is of what was parsed
+/// (no key twice in it), so a value told in its text is that value.
+fn ots_share_told(
+  raw : String,
+  prev : Array[(String, base_codec::Json)],
+  next : Array[(String, base_codec::Json)],
+  kept : OverviewJsonKept,
+) -> Unit {
+  let n = next.length()
+  let len = raw.length()
+  if n == 0 || n > prev.length() || n > kept.fields.length() || len < 2 || raw.code_unit_at(0) != 123 {
+    return
+  }
+  let fields : Array[Int] = []
+  let items : Array[Int] = []
+  let mut items_of = -1
+  let mut p = 1
+  for i in 0..<n {
+    let f = kept.fields[i]
+    let k = next[i].0
+    // (the field kept at its place is the overview kept's at its place: its text is that value's)
+    if f.key != k || prev[i].0 != k || !physical_equal(f.value, prev[i].1) {
+      return
+    }
+    let kl = f.key_text.length()
+    if p + kl >= len || raw.code_unit_at(p + kl) != 58 || !raw.view(p, p + kl).eq_str(f.key_text) {
+      return
+    }
+    let vs = p + kl + 1
+    let end = if ots_value_is(raw, vs, f.text, 125) {
+      fields.push(i)
+      vs + f.text.length()
+    } else {
+      match (k == "profiles", kept.profiles, prev[i].1, next[i].1) {
+        // (the profiles kept are the field's own where its index names this place)
+        (true, Some(texts), base_codec::Json::Arr(ps), base_codec::Json::Arr(qs)) if kept.index.get(k) == Some(i) && texts.length() == ps.length() => {
+          items_of = i
+          ots_items_told(raw, vs, qs.length(), texts, ps, items)
+        }
+        _ => ots_value_end(raw, vs)
+      }
+    }
+    if end < 0 || end >= len {
+      return
+    }
+    let c = raw.code_unit_at(end)
+    if i < n - 1 {
+      if c != 44 { return }
+      p = end + 1
+    } else if c != 125 || end != len - 1 {
+      return
+    }
+  }
+  for i in fields {
+    next[i] = prev[i]
+  }
+  if items_of < 0 {
+    return
+  }
+  match (prev[items_of].1, next[items_of].1) {
+    (base_codec::Json::Arr(ps), base_codec::Json::Arr(qs)) => {
+      for j in items {
+        qs[j] = ps[j]
+      }
+    }
+    _ => ()
+  }
+}

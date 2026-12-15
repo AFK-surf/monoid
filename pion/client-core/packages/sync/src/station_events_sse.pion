@@ -579,6 +579,7 @@ fn StationEvents::apply_one_sse_event(
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
   held_marks : Option[HeldMarksCache] = None,
+  raw : String = "",
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
@@ -847,7 +848,8 @@ fn StationEvents::apply_one_sse_event(
       _ => ()
     }
     self.woke.overview_dirty_gen += 1
-    return self.write_overview(b, payload, pending_events)
+    // (the text it was told in beside it: `overview_text_slices.pion`)
+    return self.write_overview(b, payload, pending_events, raw=if raw.length() > 0 { Some(raw) } else { None })
   }
   sql::SqlResult::Ok(0)
 }
@@ -898,10 +900,11 @@ fn StationEvents::write_overview(
   edited : Option[Map[String, Option[base_codec::Json]]] = None,
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
   overview_tag : Option[(String, String)] = None,
+  raw : Option[String] = None,
 ) -> sql::SqlResult[Int] {
   // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
   // what it says as kept taken as the very values kept, so what is made of them is found where it is)
-  let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag) } else { (None, None, false, value) }
+  let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag, raw) } else { (None, None, false, value) }
   match shortcut { Some(r) => return r; None => () }
   // (what it moved of what is kept: its text, its columns, its account fields, its fit and the pages' baselines)
   let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)

@@ -338,6 +338,7 @@ fn StationEvents::overview_whole_shortcut(
   b : sql::Burst,
   value : base_codec::Json,
   overview_tag : Option[(String, String)],
+  raw : Option[String],
 ) -> (Option[sql::SqlResult[Int]], Option[Map[String, Option[base_codec::Json]]], Bool, base_codec::Json) {
   let next_fs = match value {
     base_codec::Json::Obj(fs) => fs
@@ -346,6 +347,11 @@ fn StationEvents::overview_whole_shortcut(
   let prev_fs = match self.rd.kept {
     Some((id, at, fs)) if id == b.db.id && store::row_cache_trusted(b.db) && at == store::station_overview_row_gen_sync(b.db, self.station) => fs
     _ => return (None, None, false, value)
+  }
+  // (each field and profile told in the text kept of it taken as the one kept, no tree walked: `overview_text_slices.pion`)
+  match (raw, self.overview_json_kept(b.db)) {
+    (Some(t), Some(kj)) => ots_share_told(t, prev_fs, next_fs, kj)
+    _ => ()
   }
   let (diff, order_same, twice, interned) = overview_text_diff(prev_fs, next_fs)
   if twice {
