@@ -4050,8 +4050,7 @@ jobs:
           T0="$(date +%s)"
           # Build one parity_cli for both lanes beside the live contract (no packages installed: none of it needs any).
           # One lane runs the 3-scale view work, then the account and station scale gate; the other the app's
-          # recordings replayed (sfreplay-audit), the core's own cases on real SQLite (b6d1b2a-core, maint-md-kept), its
-          # topics' and update card's answers (core-views) and the vectors.
+          # recordings replayed (sfreplay-audit), the core's own cases on real SQLite (b6d1b2a-core) and the vectors.
           (
             set -euo pipefail
             T1="$(date +%s)"
@@ -4112,9 +4111,7 @@ jobs:
               # (beside the contract on the same CPUs)
               node --test --test-concurrency=2 --test-timeout=90000 \
                 pion/client-core/test/sfreplay-audit.test.mjs \
-                pion/client-core/test/b6d1b2a-core.test.mjs \
-                pion/client-core/test/maint-md-kept.test.mjs \
-                pion/client-core/test/core-views.test.mjs
+                pion/client-core/test/b6d1b2a-core.test.mjs
               node pion/client-core/scripts/gen-tofu-vectors.mjs --check
               echo "Replay audit, the core's SQLite cases and vectors: $(( $(date +%s) - T4 ))s"
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &

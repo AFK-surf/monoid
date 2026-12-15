@@ -288,10 +288,6 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
   if op == "digest.version" {
     return ok_resp(base_codec::json_str(protocol::value_version(get_json(args, "value"))))
   }
-  match handle_asks_op(op, args) {
-    Some(r) => return r
-    None => ()
-  }
   err_resp("unknown op: " + op)
 }
 
