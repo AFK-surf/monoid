@@ -1,0 +1,113 @@
+import "base_codec"
+import "sql_db"
+
+// Other stations' `outflowChats` of this station (comma_indexes.pion `Read`), kept on the index keeper's thread alone.
+// As a chat here moves, every other station of the workspace reads this station's chats within a second or two, each
+// with its own now: one answer serves them all while nothing it was made of changed. The reader takes no clock (`now`
+// is read by no part of readops_usage `outflow_chats_json`), so an answer is what the store (`PRAGMA data_version` of
+// the keeper's own connection: another connection's commit), the people files and the config (`usage_aux_sig`, as for
+// `outflowUsage`: comma_usage_cache.pion) and the ask without its now (`comma_chats_cache_key`) are.
+
+// Answers kept at most (the latest used last).
+let OUTFLOW_CHATS_CACHE_CAP : Int = 32
+
+struct ChatsKept {
+  key : String
+  version : Int64
+  aux : String
+  answer : String
+}
+
+struct ChatsCache {
+  mut kept : Array[ChatsKept]
+}
+
+fn ChatsCache::new() -> ChatsCache { ChatsCache::{ kept: [] } }
+
+fn ChatsCache::clear(self : ChatsCache) -> Unit {
+  self.kept.clear()
+}
+
+// Kept again without the one under `key` and, past the cap, the least used; `last` (when set) put last.
+fn ChatsCache::keep(self : ChatsCache, key : String, last : Option[ChatsKept]) -> Unit {
+  let rest : Array[ChatsKept] = []
+  for k in self.kept { if k.key != key { rest.push(k) } }
+  let room = if last is Some(_) { OUTFLOW_CHATS_CACHE_CAP - 1 } else { OUTFLOW_CHATS_CACHE_CAP }
+  let next : Array[ChatsKept] = []
+  let skip = if rest.length() > room { rest.length() - room } else { 0 }
+  for i in skip..<rest.length() { next.push(rest[i]) }
+  match last { Some(k) => next.push(k); None => () }
+  self.kept = next
+}
+
+/// What an `outflowChats` answer of the workspace `ws` (`home`: and of no workspace) is asked by, but for the asker's
+/// now: the language and the words said in it (`said`: the product names them too), where its pages are, and every
+/// other field of the ask (`asked`, but `now`, `words` and `pages`) by name, each value as it came.
+fn comma_chats_cache_key(
+  ws : String,
+  home : Bool,
+  lang_str : String,
+  pages : Option[base_codec::Json],
+  asked : base_codec::Json,
+  said : base_codec::Json,
+) -> String {
+  let fields : Array[(String, base_codec::Json)] = []
+  match asked {
+    Obj(fs) => { for f in fs { if f.0 != "now" && f.0 != "words" && f.0 != "pages" { fields.push(f) } } }
+    _ => ()
+  }
+  let names : Array[String] = []
+  for f in fields { if !names.contains(f.0) { names.push(f.0) } }
+  names.sort()
+  let sb = StringBuilder::new()
+  sb.write_string(ws)
+  sb.write_byte(0 as Byte)
+  sb.write_string(if home { "1" } else { "0" })
+  sb.write_byte(0 as Byte)
+  sb.write_string(lang_str)
+  sb.write_byte(0 as Byte)
+  sb.write_string(base_codec::json_stringify(said))
+  sb.write_byte(0 as Byte)
+  sb.write_string(match pages { Some(p) => base_codec::json_stringify(p); None => "-" })
+  sb.write_byte(0 as Byte)
+  // (a name given twice is said as the reader takes it: its last value)
+  for n in names {
+    let mut v = base_codec::json_null()
+    for f in fields { if f.0 == n { v = f.1 } }
+    sb.write_string(base_codec::json_stringify(base_codec::json_str(n)))
+    sb.write_byte(58 as Byte)
+    sb.write_string(base_codec::json_stringify(v))
+    sb.write_byte(0 as Byte)
+  }
+  sb.to_string()
+}
+
+/// The `outflowChats` asked under `key`, kept as it is answered. `fill` reads it (the answer, and whether it changed
+/// the store on `db` itself as it read: then not kept).
+fn ChatsCache::answer(
+  self : ChatsCache,
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  fill : () -> Result[(String, Bool), String],
+) -> Result[String, String] {
+  let version = match usage_data_version(db) { Some(v) => v; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
+  let aux = match usage_aux_sig(data) { Some(a) => a; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
+  for i in 0..<self.kept.length() {
+    let k = self.kept[i]
+    if k.key != key { continue }
+    if k.version == version && k.aux == aux {
+      if i != self.kept.length() - 1 { self.keep(key, Some(k)) }
+      return Ok(k.answer)
+    }
+    break
+  }
+  let (answer, made) = fill()?
+  // (kept only if the store stands as it was read: one written as it was read could be half in the answer)
+  self.keep(key, if !made && usage_data_version(db) == Some(version) {
+    Some(ChatsKept::{ key: key, version: version, aux: aux, answer: answer })
+  } else {
+    None
+  })
+  Ok(answer)
+}
