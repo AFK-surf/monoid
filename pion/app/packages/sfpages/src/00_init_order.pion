@@ -300,7 +300,7 @@ fn run_name_column() -> ui::Style {
 
 // origin: agent_card_node.mbt:249:1:41:41
 fn agent_card_head_round() -> ui::Style {
-  style_kept("agent_card_head_round", fn() { ui::style(radius=sf::look_radius(sf::row_radius)) })
+  style_kept("agent_card_head_round", fn() { ui::style(radius=sf::menu_item_radius()) })
 }
 
 // origin: agent_card_node.mbt:339:1:41:41

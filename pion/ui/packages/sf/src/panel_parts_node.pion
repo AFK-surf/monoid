@@ -453,10 +453,11 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
         None => if sheet_listed { -sheet_in } else if across > 0.0 { across } else if drawer { drawer_out } else { reach() }
       }
     }
+    let comma = comma_look_set.untracked()
     let words_at = fn() {
       match foot {
         Some(f) => f()
-        None => if sheet_listed { at.words - sheet_in } else if across > 0.0 { across } else if drawer { at.words + drawer_out } else { text_in + reach() }
+        None => if sheet_listed { at.words - sheet_in } else if across > 0.0 { across } else if drawer { at.words + drawer_out } else if comma && at.small && at.words > 0.0 { at.words + reach() } else { text_in + reach() }
       }
     }
     // (a sheet's list's: a sheet's row's corner, as a pick's rows are (pick_row_node), its words a row's padding in; a
@@ -471,7 +472,6 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       // (a drawer's whose ground stands at its column: drawer)
       dialog_row_corner
     }
-    let comma = comma_look_set.untracked()
     if foot is Some(_) {
       style_node(r, fn() { menu_row_capsule() }, loc="src/controls/panel_parts_node.pion@ui")
     } else if (at.small || at.col is Option::None) && comma {
