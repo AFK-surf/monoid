@@ -782,7 +782,7 @@ fn window_broken(win : Map[String, ThreadPrep], keys : Array[String], msg : Stri
   Ok(())
 }
 
-/// Read threads `ids[start..end]` (one P2 window, at most 128) in five statements at most: their rows, their
+/// Read threads `ids[start..end]` (one P2 window, at most 128) with four metadata statements: their rows, their
 /// members' sessions, and only for those the asker sees, the first person message where the title needs it, and only
 /// for those searched further, their last entry. Each thread comes out as reading it alone would have made it.
 fn ReadingStepper::read_thread_window(
@@ -935,7 +935,8 @@ fn ReadingStepper::read_thread_window(
     } else {
       ""
     }
-    if !wants_messages && !has(title + "\n" + body, self.words) {
+    let chat_hit = wants_chat && has(title + "\n" + body, self.words)
+    if !wants_messages && !chat_hit {
       continue
     }
     // `sessions[0]` is its row as read, so its `conv` is what `sql_db::conversation_of` would read again.
@@ -983,7 +984,8 @@ fn ReadingStepper::read_thread_window(
         surface: surface,
         title: title,
         wants_messages: wants_messages,
-        wants_chat: wants_chat,
+        wants_chat: chat_hit,
+        prefetched: None,
         body: body,
         chat: chat,
         refs: refs,
@@ -1004,27 +1006,46 @@ fn ReadingStepper::read_thread_window(
     end_ids.push(searched[i].id)
     end_keys.push(thread_key(searched[i].id))
   }
-  let ends : Map[String, base_codec::Json] = Map::new()
-  let (emarks, eparams) = in_list(end_ids)
-  match db.all(thread_ends_sql(emarks), eparams) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        ends.set(thread_key(row_field(rs[i], "_tid")), row_field(rs[i], "n"))
+  let read = fn(tx : sql_db::Db) -> Result[Unit, String] {
+    self.window_revision = None
+    let (marks, params) = in_list(end_ids)
+    let plain : Array[base_codec::Json] = []
+    let edited : Array[base_codec::Json] = []
+    let mut max_end : Option[Int64] = None
+    for st in searched { win.set(thread_key(st.id), ThreadPrep::Ready(st)) }
+    match tx.each_row(thread_ends_sql(marks, self.batch_messages), params, fn(c : sql_db::RowCursor) -> Unit {
+      let st = match win.get(thread_key(c.json(0))) {
+        Some(ThreadPrep::Ready(t)) => t
+        _ => return
       }
+      st.end = c.json(1)
+      // A long thread still yields at every P1, including a page of misses. Negative n is legal.
+      if !self.batch_messages || c.is_null(1) || c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
+      if c.is_one(3) { edited.push(st.id) } else { plain.push(st.id) }
+      let n = c.raw_i64(1)
+      max_end = Some(match max_end { Some(m) if m > n => m; _ => n })
+    }) {
+      Ok(_) => ()
+      Err(e) => return window_broken(win, end_keys, e.message)
     }
-    Err(e) => {
-      window_broken(win, end_keys, e.message)?
-      return Ok(win)
+    match max_end {
+      Some(n) => {
+        self.window_revision = match tx.data_version() {
+          Ok(v) => Some((v, tx.total_changes()))
+          Err(_) => return Ok(())
+        }
+        self.read_candidates(tx, win, plain, false, n)?
+        self.read_candidates(tx, win, edited, true, n)?
+      }
+      None => ()
     }
+    Ok(())
   }
-  for i in 0..<searched.length() {
-    let st = searched[i]
-    let end_n = match ends.get(end_keys[i]) {
-      Some(n) => n
-      None => base_codec::json_null()
-    }
-    st.end = end_n
-    win.set(end_keys[i], ThreadPrep::Ready(st))
+  // A later P2 window can see new edits. Probe the partial index in the same snapshot as the body read.
+  if self.batch_messages {
+    db.savepoint_swallow_err("search_messages", read, fn(e : sql_db::SqlError) -> String { e.message })?
+  } else {
+    read(db)?
   }
   Ok(win)
 }
@@ -1132,4 +1153,51 @@ fn ReadingStepper::read_jobs_window(
     }
   }
   Ok(out)
+}
+
+/// Keep at most one batch per scan. For dense results use the ordinary P1 path instead of buffering a window.
+fn ReadingStepper::read_candidates(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  win : Map[String, ThreadPrep],
+  ids : Array[base_codec::Json],
+  edited : Bool,
+  end : Int64,
+) -> Result[Unit, String] {
+  if ids.length() == 0 { return Ok(()) }
+  let (marks, params) = in_list(ids)
+  let scan = message_scan(self.words, marks, params.length(), edited)
+  params.push(sql_db::int64_to_json(end))
+  for arg in scan.args { params.push(arg) }
+  let hits : Map[String, Array[MatchedMessage]] = Map::new()
+  for id in ids { hits.set(thread_key(id), []) }
+  let mut count = 0
+  match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    count = count + 1
+    let k = thread_key(c.json(7))
+    match (win.get(k), hits.get(k)) {
+      (Some(ThreadPrep::Ready(st)), Some(ms)) => {
+        match json_num_of(st.end) {
+          Some(n) if c.double(0) <= n => match_message(c, self.words, ms)
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if count <= SEARCH_BATCH {
+    for id in ids {
+      let k = thread_key(id)
+      match win.get(k) {
+        Some(ThreadPrep::Ready(st)) => {
+          st.prefetched = hits.get(k)
+        }
+        _ => ()
+      }
+    }
+  }
+  Ok(())
 }
