@@ -970,7 +970,7 @@ test "b6e3 R5 P1-3, P2-1, P2-3: Astra #3 inflight_gen preemption on auth confirm
   let mut active_q = 0
   let mut archived_q = 0
   for stmt in sim_f.ran {
-    if stmt == views::sql_fleet_running() { running_q += 1 }
+    if stmt == views::sql_fleet_running() || stmt == views::sql_fleet_count() { running_q += 1 }
     if stmt == views::sql_fleet_active_today() { active_q += 1 }
     if stmt == views::sql_fleet_archived_days() { archived_q += 1 }
   }

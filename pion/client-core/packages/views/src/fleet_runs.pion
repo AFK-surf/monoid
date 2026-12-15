@@ -7,6 +7,11 @@ import "store"
 let fleet_max_stations : Int = 256
 let fleet_max_ids : Int = 4096
 
+struct Running {
+  mut count : Int
+  members : Map[String, Bool]
+}
+
 struct FleetRuns {
   mut db_id : Int
   mut auth : Int
@@ -18,7 +23,7 @@ struct FleetRuns {
   mut arch_from : Int64
   active_today : Map[String, Bool]
   archived_days : Map[String, Array[(Int64, Int)]]
-  by_station : Map[String, Map[String, Bool]]
+  by_station : Map[String, Running]
 }
 
 fn FleetRuns::new() -> FleetRuns {
@@ -36,7 +41,7 @@ fn FleetRuns::drop(self : FleetRuns, station : String) -> Unit {
 fn FleetRuns::drop_running(self : FleetRuns, station : String) -> Unit {
   match self.by_station.get(station) {
     Some(ids) => {
-      self.size -= ids.length()
+      self.size -= ids.members.length()
       self.by_station.remove(station)
     }
     None => ()
@@ -106,16 +111,12 @@ fn FleetRuns::told(self : FleetRuns, station : String, id : String, before : Opt
   }
   let old = count_run(delta.old)
   let next = count_run(delta.next)
-  if ids.contains(id) != (old == 1) { self.drop_running(station); return }
-  if old == next { return }
-  if next == 1 {
-    if self.size >= fleet_max_ids { self.drop_running(station); return }
-    ids.set(id, true)
-    self.size += 1
-  } else {
-    ids.remove(id)
-    self.size -= 1
+  if ids.count < old || ids.members.get(id).unwrap_or(old == 1) != (old == 1) {
+    self.drop_running(station)
+    return
   }
+  ids.count += next - old
+  if ids.members.contains(id) { ids.members.set(id, next == 1) }
 }
 
 /// Running needs an online station. The day counts also include offline
@@ -153,30 +154,63 @@ fn FleetRuns::trusted(self : FleetRuns, db : sql::Sql, gen : Int64) -> Bool {
   self.db_id == db.id && self.gen == gen && db.verified_tables.contains("station_fit") && !db.is_read_only()
 }
 
-/// Borrowed for the current projection only. A fleet alone never requests
-/// extra columns on writes. An incomplete notification loses the station.
-pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String) -> Map[String, Bool] {
+pub fn sql_fleet_count() -> String {
+  "SELECT n FROM chat_running_counts WHERE station = ?1"
+}
+
+pub fn sql_fleet_member() -> String {
+  "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND state IS 'run'"
+}
+
+pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String) -> Int {
   let cache = self.fleet
   let gen = db.table_generation("chat")
   let trusted = cache.trusted(db, gen)
   if trusted {
-    match cache.by_station.get(station) { Some(ids) => return ids; None => () }
+    match cache.by_station.get(station) { Some(hit) => return hit.count; None => () }
   }
-  let ids : Map[String, Bool] = Map::new()
-  match store::rows_typed(db, sql_fleet_running(), [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Err(_) => return ids
-    sql::SqlResult::Ok(rows) => {
-      for id in rows {
-        if id != "" { ids.set(id, true) }
-      }
+  let key = [sql::SqlParam::Text(station)]
+  let mut count = 0
+  if db.verified_tables.contains("chat_running_counts") {
+    match store::rows_typed(db, sql_fleet_count(), key, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+      sql::SqlResult::Err(_) => return 0
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { count = rows[0] }
+    }
+  } else {
+    match store::rows_typed(db, sql_fleet_running(), key, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Err(_) => return 0
+      sql::SqlResult::Ok(rows) => { for id in rows { if id != "" { count += 1 } } }
     }
   }
-  if trusted && db.table_generation("chat") == gen && cache.by_station.length() < fleet_max_stations &&
-  ids.length() <= fleet_max_ids - cache.size {
-    cache.by_station.set(station, ids)
-    cache.size += ids.length()
+  if trusted && db.table_generation("chat") == gen && cache.by_station.length() < fleet_max_stations {
+    cache.by_station.set(station, Running::{ count, members: Map::new() })
   }
-  ids
+  count
+}
+
+// Only remote jobs need membership. Remember both hits and misses under
+// the same generation as the count, bounded independently of chat volume.
+pub fn RowsMemo::fleet_member(self : RowsMemo, db : sql::Sql, station : String, id : String) -> Bool {
+  if id == "" { return false }
+  let cache = self.fleet
+  let gen = db.table_generation("chat")
+  let kept = if cache.trusted(db, gen) { cache.by_station.get(station) } else { None }
+  match kept {
+    Some(run) => match run.members.get(id) { Some(hit) => return hit; None => () }
+    None => ()
+  }
+  let hit = match db.all(sql_fleet_member(), params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+    sql::SqlResult::Err(_) => return false
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+  }
+  match kept {
+    Some(run) if db.table_generation("chat") == gen && cache.size < fleet_max_ids => {
+      run.members.set(id, hit)
+      cache.size += 1
+    }
+    _ => ()
+  }
+  hit
 }
 
 pub fn RowsMemo::fleet_active_today(self : RowsMemo, db : sql::Sql, station : String, active_from : Int64, today_to : Int64) -> Bool {
