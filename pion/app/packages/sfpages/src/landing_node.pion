@@ -232,7 +232,7 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[cod
   .width_share(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail")
   .padding(.Is((0.0, card_in, 0.0, foot_in)), loc="src/sfpages/landing_node.pion@stillfail")
   .gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/landing_node.pion@stillfail")
-  .radius(.By(fn() { th().corner(.Xl3) }), loc="src/sfpages/landing_node.pion@stillfail")
+  .radius(.By(fn() { if sf::comma_look_now() { sf::comma_card_corner } else { th().corner(.Xl3) } }), loc="src/sfpages/landing_node.pion@stillfail")
   .ground(.By(fn() { th().color(.Surface) }), loc="src/sfpages/landing_node.pion@stillfail")
   |> ignore
   let id = fn() { settings::text(Some(p().1), "id") }

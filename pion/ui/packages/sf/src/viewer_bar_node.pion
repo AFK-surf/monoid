@@ -363,7 +363,7 @@ fn bar_back_corner() -> Double {
 /// The corner radius of the bar's right tools pill: a full 18pt capsule (`(32 + 2×2) / 2`) on every platform, matching
 /// `window_keys_node` and `back_node`.
 fn bar_tools_pill_corner() -> Double {
-  (tool_side + 2.0 * viewer_tools_pad) / 2.0
+  if comma_look_now() { comma_control_corner + viewer_tools_pad } else { (tool_side + 2.0 * viewer_tools_pad) / 2.0 }
 }
 
 ///|

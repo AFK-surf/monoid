@@ -1,6 +1,5 @@
 import "collections"
 import "motion"
-import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -120,8 +119,10 @@ pub fn said_row_node(parent : view::View, title : () -> String, value : (view::V
     .gap(.Is(12.0), loc="src/controls/parts_node.pion@ui")
     .padding(.Is(if narrow { (text_in, text_in, text_in, text_in) } else { (text_in, wide_row_over, text_in, wide_row_over) }), loc="src/controls/parts_node.pion@ui")
     .radius(.By(fn() {
-      if narrow {
-        paint::concentric(group_corner, list_pad)
+      if list_row_flush(parent) {
+        0.0
+      } else if narrow {
+        look_concentric(group_corner, list_pad)
       } else if at.list {
         list_row_corner(r)
       } else {

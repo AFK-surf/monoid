@@ -1,0 +1,84 @@
+import "collections"
+import "sf"
+import "ui"
+
+/// Check the painted control in its real fixture. Its size and creator distinguish it
+/// from avatars, status dots and the separate glass controls above the composer.
+test "Comma toolbars, cards and controls keep their corners in the app" {
+  for sample in [
+    ("chat-letters-pop", 1280, 308, 36, "ui/src/controls/panel_parts_node.pion"),
+    ("chat-preview-csv", 600, 234, 36, "ui/src/controls/viewer_bar_node.pion"),
+    ("reader-bars", 360, 336, 143, "ui/src/controls/reader_node.pion"),
+    ("settings-local-fonts", 1280, 760, 202, ""),
+    ("chat-publish", 360, 336, 40, "ui/src/controls/viewer_frame.pion"),
+    ("landing-invited", 360, 300, 134, "stillfail/src/sfpages/landing_node.pion"),
+    ("newchat-preset-theirs", 1280, 101, 28, "ui/src/controls/page_node.pion"),
+    ("files-split", 1280, 356, 32, "ui/src/controls/tab_bar_node.pion"),
+    ("screen-full", 360, 40, 40, "ui/src/controls/text_action_node.pion"),
+    ("drive-upload", 360, 32, 32, "ui/src/controls/icon_button_node.pion"),
+  ] {
+    let (mode, width, box_w, box_h, source) = sample
+    let h = if width == 360 { 740.0 } else if width == 600 { 760.0 } else { 800.0 }
+    let t = screen_in(mode, ("", width.to_double(), h, if width == 360 { 2 } else { 0 }, ""), "zh", comma=true, moves_held=false)
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut seen = false
+    for d in tree.drawn() {
+      if d.w.to_int() == box_w && (d.h.to_int() == box_h || (mode == "reader-bars" && d.h > 125.0 && d.h < 150.0)) && d.radius > 0.0 && tree.source_of(d.id).0 == source {
+        if mode == "drive-upload" {
+          // The upload controls sit below the navigation bar, on a card 12pt
+          // inside the viewport. The outermost key needs 8pt of its own room.
+          if d.y < 80.0 { continue }
+          if width.to_double() - 12.0 - (d.x + d.w) < 8.0 {
+            panic("upload key touches the trailing edge of its card")
+          }
+        }
+        if mode == "chat-letters-pop" && d.radius != sf::comma_menu_row_corner { panic("chat info row has a \{d.radius}pt corner") }
+        seen = true
+        if d.radius >= 18.0 || d.radius >= d.h / 2.0 - 0.5 || d.radius >= d.w / 2.0 - 0.5 {
+          panic("\{mode} has a \{d.radius}pt corner on a \{d.w} × \{d.h} control")
+        }
+      }
+    }
+    if !seen { panic("missing painted control in \{mode}") }
+    if mode == "newchat-preset-theirs" {
+      // All three labels must have their own 28pt control on the same composer row.
+      t.drive("key escape\nwait 450\n") |> ignore
+      let mut row_y = -1.0
+      let mut last_end = 0.0
+      for label in ["线上排障", "Willow", "Opus 5.5"] {
+        let mut found = false
+        for word in t.words_said() {
+          if word.0 != label { continue }
+          for d in tree.drawn() {
+            if d.h == 28.0 && d.x >= last_end && d.x <= word.1 && d.x + d.w >= word.1 + word.3 &&
+            d.y <= word.2 && d.y + d.h >= word.2 + word.4 && (row_y < 0.0 || d.y == row_y) && d.radius > 0.0 {
+              if d.radius != 8.0 { panic("wrong inline corner for " + label) }
+              row_y = d.y
+              last_end = d.x + d.w
+              found = true
+              break
+            }
+          }
+          if found { break }
+        }
+        if !found { panic("missing inline chooser for " + label) }
+      }
+    }
+    t.frame()
+  }
+  let phone = screen_in("newchat-preset-theirs", ("", 390.0, 844.0, 2, ""), "zh", comma=true, moves_held=false)
+  phone.drive("key escape\nwait 450\n") |> ignore
+  let phone_tree = collections::opt_unwrap(ui::view_tree())
+  let mut floating = 0
+  let mut model = 0
+  for d in phone_tree.drawn() {
+    let maker = phone_tree.source_of(d.id).0
+    if d.h == 30.0 && d.w > d.h && d.radius > 0.0 && (maker == "ui/src/controls/page_node.pion" || maker == "stillfail/src/sfpages/model_triple.pion") {
+      if d.radius < d.h / 2.0 { panic("floating composer control lost its capsule") }
+      floating += 1
+      if maker == "stillfail/src/sfpages/model_triple.pion" { model += 1 }
+    }
+  }
+  if floating != 3 || model != 1 { panic("missing floating composer controls") }
+  sf::set_comma_look(false)
+}

@@ -845,3 +845,43 @@ test "tag picker: removable selected chips, multi-select existing tags, max-3 sw
   }
   if !(t.audit() == []) { panic("audit failed in read-only tag picker") }
 }
+
+test "Comma project, tag and add triggers share a 6pt hover" {
+  cp_reset()
+  let src = cp_source(fn(_, _, _) { })
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c7", title: "Tags", station_name: "st1" }
+  let cv = cp_chat_view(true, [], tags=["ios"])
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(row) {
+      row.row(.Is(true)).height(.Is(Some(sf::wide_bar_h()))) |> ignore
+      chat_bar_project_attrs_node(row, src, chat, fn() { Some(cv) }, tips)
+    }) |> ignore
+  }, w=900.0, h=700.0, platform=0, env=[("MBUI_LOOK", "comma")])
+  t.run_for(ui::move_most_ms)
+  for label in ["monoid", "#ios", proj_t("web-main.projects.tags_add")] {
+    let r = t.get(.Button, label=label).rect
+    t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) {
+      (d.x, d.y, d.w, d.h) == r && d.radius == 6.0
+    }) { panic("missing 6pt hover for " + label) }
+  }
+  sf::set_comma_look(false)
+  sffixture::fx_projects_reset()
+}
+
+test "Comma editors and mark controls keep their corners when the look changes" {
+  for comma in [true, false] {
+    sf::set_comma_look(comma)
+    for control in [go_field_box(), code_field_box(), triple_small(), triple_style(), new_capsule_in_row(), new_capsule_in_row_marked(), mark_mode_bar()] {
+      if control.base.radius != Some(if comma { ui::Radius::Exact(8.0) } else { .Full }) { panic("unexpected control radius") }
+    }
+    if rename_look().base.radius != Some(if comma { ui::Radius::Exact(6.0) } else { .Full }) { panic("unexpected rename radius") }
+    for glass in [glass_chooser_marked_box(), glass_chooser_box()] {
+      if glass.base.radius != Some(ui::Radius::Full) { panic("floating chooser lost its glass capsule") }
+    }
+  }
+}

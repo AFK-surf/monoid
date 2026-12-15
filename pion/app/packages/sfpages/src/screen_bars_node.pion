@@ -32,11 +32,11 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
     v
     .width(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
-    .radius(if pane {
+    .radius(if sf::comma_look_now() { .Is(sf::comma_icon_key_corner) } else if pane {
       .By(fn() {
         match sf::bar_keys_link() {
           Some(link) => link.radius(ui::tree_corner_roots_now())
-          Option::None => if sf::comma_look_now() { sf::comma_icon_key_corner } else { side / 2.0 }
+          Option::None => side / 2.0
         }
       })
     } else {
